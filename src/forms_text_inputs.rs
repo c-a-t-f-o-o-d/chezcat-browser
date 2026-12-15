@@ -11,12 +11,13 @@ pub(crate) enum InputPlan {
     CheckableValue { node: usize, initial: String, value: Editor, caption: String, transition: Option<(Kind, Vec<usize>)> },
     CheckableType { node: usize, kind: Kind, uncheck: Vec<usize> },
     CheckableText { node: usize, initial: String, value: Editor, caption: String, state: TextInputState, password: bool },
+    CheckableHidden { node: usize, initial: String, value: Editor },
     Default(TextDefaultPlan),
     Checked { node: usize, present: bool, synchronize: bool },
 }
 impl InputPlan {
     pub(crate) fn retained_bytes(&self) -> usize {
-        match self { Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, caption, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
+        match self { Self::CheckableHidden { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, caption, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
     }
     pub(crate) fn commit(self, forms: &mut Forms) {
         match self {
@@ -56,6 +57,12 @@ impl InputPlan {
                 control.kind = Kind::Text; control.text_state = state; control.password = password;
                 control.initial = initial; control.value = value; control.caption = caption;
                 control.dirty_value = false; control.last_value_change_user = false;
+            },
+            Self::CheckableHidden { node, initial, value } => {
+                let control = forms.controls.get_mut(&node).expect("Prepared checkable-to-hidden INPUT");
+                control.kind = Kind::Hidden; control.password = false; control.text_state = TextInputState::Plain;
+                control.initial = initial; control.value = value; control.caption.clear();
+                // Default/on to default changes neither dirty flag nor checkedness.
             },
             Self::Default(plan) => plan.commit(forms),
             Self::Checked { node, present, synchronize } => {
@@ -239,6 +246,20 @@ impl Forms {
         caption.try_reserve(text.chars().take(256).map(char::len_utf8).sum()).map_err(|_|"Text transition caption reservation failed.")?;
         caption.extend(text.chars().take(256));
         Ok(InputPlan::CheckableText { node, initial, value, caption, state, password })
+    }
+
+    pub(crate) fn prepare_checkable_hidden(&self, node: usize, attribute: Option<&str>) -> Result<InputPlan, String> {
+        let control = self.controls.get(&node).filter(|c| matches!(c.kind,Kind::Checkbox|Kind::Radio))
+            .ok_or("Hidden transition requires a native checkable INPUT.")?;
+        // Hidden uses the content default, not the absent default/on value.
+        let text = attribute.unwrap_or("");
+        if text.encode_utf16().count() > MAX_VALUE_UNITS { return Err("Hidden transition value exceeds the native INPUT allowance.".into()); }
+        self.text_payload(Some((node,&control.name,text.len(),text.len())))?;
+        let initial = copy_text(text)?;
+        let mut value = Editor::default();
+        value.chars.try_reserve(text.chars().count()).map_err(|_| "Hidden transition editor reservation failed.")?;
+        value.chars.extend(text.chars());
+        Ok(InputPlan::CheckableHidden { node, initial, value })
     }
 
     pub(crate) fn prepare_noncheckable_checkable(&self, node: usize, kind: Kind, attribute: Option<&str>) -> Result<InputPlan, String> {
