@@ -69,6 +69,8 @@ enum Action {
     HistoryClear,
     HstsClear,
     ConfirmHstsClear,
+    CookieClear,
+    ConfirmCookieClear,
     RecordHistory,
     Retention(Option<u16>),
     ClearOnExit,
@@ -114,6 +116,7 @@ enum PanelKind {
     HistorySearch,
     HistoryClear,
     HstsClear,
+    CookieClear,
     EditFolder { id: Option<u32> },
     FolderDestination,
     DeleteFolder { id: u32 },
@@ -628,6 +631,32 @@ impl App {
                 if let Some(panel) = &mut self.browser_panel {
                     panel.error = error;
                 }
+            }
+        }
+    }
+
+    fn show_cookie_clear(&mut self) {
+        let mut panel = BrowserPanel::new(PanelKind::CookieClear, Action::ConfirmCookieClear);
+        panel.return_panel = self.browser_panel.take().map(Box::new);
+        self.begin_browser_panel(panel);
+    }
+
+    fn confirm_cookie_clear(&mut self) {
+        if !self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::CookieClear)) {
+            return;
+        }
+        match self.cookies.clear() {
+            Ok(removed) => {
+                self.leave_browser_panel();
+                if let Some(panel) = &mut self.browser_panel { panel.error.clear(); }
+                self.sync_browser_panel();
+                self.status = format!("Cleared {removed} session cookies across all open tabs. History and HTTPS rules are unchanged.");
+                self.failed = false;
+            }
+            Err(error) => {
+                self.status = error.clone();
+                self.failed = false;
+                if let Some(panel) = &mut self.browser_panel { panel.error = error; }
             }
         }
     }
@@ -1415,6 +1444,12 @@ impl App {
                     true,
                 );
                 add(
+                    Action::CookieClear,
+                    Rect { x: body.x, y: body.y + 546 - panel.scroll, w: body.w, h: 34 },
+                    "Clear session cookies...",
+                    true,
+                );
+                add(
                     Action::Apply,
                     Rect {
                         x: body.x,
@@ -1563,6 +1598,13 @@ impl App {
                     true,
                 );
             }
+            PanelKind::CookieClear => {
+                let width = ((body.w - 8) / 2).max(1);
+                add(Action::ConfirmCookieClear,
+                    Rect { x: body.x, y: footer, w: width, h: 32 }, "Clear cookies", true);
+                add(Action::Cancel,
+                    Rect { x: body.x + width + 8, y: footer, w: width, h: 32 }, "Cancel", true);
+            }
             PanelKind::HistoryClear => {
                 for (i, (range, label)) in [
                     (crate::history::ClearRange::Hour, "Last hour"),
@@ -1635,7 +1677,7 @@ impl App {
         if action == Action::ThemeCatalog { return true; }
         if matches!(action, Action::Password(_)) { return true; }
         if action==Action::AboutText {return true;}
-        if matches!(action, Action::HistoryOptions | Action::HstsClear) {
+        if matches!(action, Action::HistoryOptions | Action::HstsClear | Action::CookieClear) {
             return self
                 .browser_panel
                 .as_ref()
@@ -1790,6 +1832,7 @@ impl App {
                 Action::HistoryOptions,
                 Action::BlockingOptions,
                 Action::HstsClear,
+                Action::CookieClear,
                 Action::ThemeCatalog,
                 Action::DarkMode,
                 Action::DarkPages,
@@ -1858,6 +1901,11 @@ impl App {
                 Action::Cancel,
                 Action::Close,
             ],
+            PanelKind::CookieClear => &[
+                Action::ConfirmCookieClear,
+                Action::Cancel,
+                Action::Close,
+            ],
             PanelKind::HistoryClear => &[
                 Action::ClearRange(crate::history::ClearRange::Hour),
                 Action::ClearRange(crate::history::ClearRange::Day),
@@ -1889,7 +1937,7 @@ impl App {
             Some(PanelKind::BlockingRules) => self.browser_body().h.max(272),
             Some(PanelKind::HistoryOptions) => 390,
             Some(PanelKind::HistoryClear) => 300,
-            Some(PanelKind::HstsClear) => 112,
+            Some(PanelKind::HstsClear | PanelKind::CookieClear) => 112,
             Some(PanelKind::HistorySearch) => 102,
             Some(PanelKind::EditBookmark { .. }) => 280,
             Some(PanelKind::EditFolder { .. }) => 180,
@@ -2084,6 +2132,8 @@ impl App {
             Action::HistoryClear => self.show_history_clear(),
             Action::HstsClear => self.show_hsts_clear(),
             Action::ConfirmHstsClear => self.confirm_hsts_clear(),
+            Action::CookieClear => self.show_cookie_clear(),
+            Action::ConfirmCookieClear => self.confirm_cookie_clear(),
             Action::ApplyHistory => self.apply_history_options(),
             Action::ConfirmClear => self.confirm_history_clear(),
             Action::HistoryRow(id) => {
@@ -2569,6 +2619,7 @@ impl App {
             PanelKind::HistorySearch => "Search history",
             PanelKind::HistoryClear => "Clear history",
             PanelKind::HstsClear => "Clear learned HTTPS rules",
+            PanelKind::CookieClear => "Clear session cookies",
             PanelKind::EditBookmark { index: None } => "Add bookmark",
             PanelKind::EditBookmark { .. } => "Edit bookmark",
         };
@@ -2584,7 +2635,7 @@ impl App {
                 Icon::Settings
             }
             PanelKind::History | PanelKind::HistoryClear => Icon::History,
-            PanelKind::HstsClear => Icon::Key,
+            PanelKind::HstsClear | PanelKind::CookieClear => Icon::Key,
             PanelKind::HistorySearch => Icon::Search,
             PanelKind::EditBookmark { .. } => Icon::Bookmark,
         };
@@ -2849,6 +2900,14 @@ impl App {
                 canvas.text(body.x, body.y + 50 - panel.scroll,
                     "Future secure visits can learn these rules again.",
                     1, palette.muted);
+            }
+            PanelKind::CookieClear => {
+                canvas.text(body.x, body.y + 5 - panel.scroll,
+                    "Remove in-memory cookies from every open tab.", 1, palette.foreground);
+                canvas.text(body.x, body.y + 28 - panel.scroll,
+                    "Pages may sign you out; future visits can set new cookies.", 1, palette.muted);
+                canvas.text(body.x, body.y + 50 - panel.scroll,
+                    "History, bookmarks and HTTPS rules are unchanged.", 1, palette.muted);
             }
             PanelKind::HistoryClear => {
                 canvas.text(
@@ -3228,7 +3287,7 @@ fn panel_button(
     );
     let destructive = matches!(
         control.action,
-        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmDeleteFolder
+        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmCookieClear | Action::ConfirmDeleteFolder
     );
     let (background, foreground) = if !control.enabled {
         (palette.background, palette.muted)
