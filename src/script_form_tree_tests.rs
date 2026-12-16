@@ -89,8 +89,8 @@ fn form_tree_keeps_foreign_and_unsupported_resource_descendants_guarded() {
         let (mut doc,mut forms,mut page)=fixture(SOURCE);
         run(&mut doc,&mut forms,&mut page,"var blocked=document.createElementNS('urn:foreign','form');");
         let before=format!("{:?}",doc.nodes);
-        let error=page.runtime.execute("document.getElementById('mount').appendChild(blocked);",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();
-        assert!(error.contains("DOM tree mutation"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);
+        run(&mut doc,&mut forms,&mut page,"var refused=false;try{document.getElementById('mount').appendChild(blocked);}catch(e){refused=e instanceof DOMException&&e.name==='NotSupportedError';}if(!refused||blocked.parentNode!==null||blocked.isConnected)throw 'foreign form authority refusal';");
+        assert_eq!(format!("{:?}",doc.nodes),before);
     }
     for tag_name in ["object","fieldset","legend","video"] {
         let (mut doc,mut forms,mut page)=fixture(&format!("<html><body><form id=blocked><{tag_name}></{tag_name}></form><div id=mount></div></body></html>"));
