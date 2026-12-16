@@ -5,6 +5,8 @@ use crate::paint::ClipRect;
 use std::sync::Arc;
 #[cfg(test)]
 static PAINT_OFFSCREEN_BACKGROUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PAINT_OFFSCREEN_HORIZONTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
     pub(super) document: &'a Document,
@@ -29,6 +31,15 @@ pub(super) struct DocumentPainter<'a> {
 }
 
 impl DocumentPainter<'_> {
+    #[inline]
+    fn horizontal_paint_visible(&self, x: i32, width: i32) -> bool {
+        #[cfg(test)]
+        if PAINT_OFFSCREEN_HORIZONTAL.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        x < self.width && x.saturating_add(width) > 0
+    }
+
     pub(super) fn paint(
         &self,
         draw_video_controls: impl Fn(&mut Canvas, usize, ClipRect),
@@ -81,7 +92,8 @@ impl DocumentPainter<'_> {
                     }
                     let rect = &self.page.controls[index];
                     let y = rect.y + top - self.scroll;
-                    if y >= bottom || y.saturating_add(rect.height) <= top {
+                    if y >= bottom || y.saturating_add(rect.height) <= top
+                        || !self.horizontal_paint_visible(rect.x, rect.width) {
                         continue;
                     }
                     if let Some(control) = self.forms.controls.get(&rect.node) {
@@ -105,13 +117,15 @@ impl DocumentPainter<'_> {
                     color,
                     alpha, .. } => {
                     let y = y + top - self.scroll;
-                    if y < bottom && y.saturating_add(height) > top {
+                    if y < bottom && y.saturating_add(height) > top
+                        && self.horizontal_paint_visible(x, width) {
                         canvas.fill_rect_alpha(x, y, width, height, (self.background_color)(color), alpha);
                     }
                 }
                 PaintItem::RoundedRect { x, y, width, height, color, alpha, radius, border, background_insets,.. } => {
                     let y = y + top - self.scroll;
-                    if y < bottom && y.saturating_add(height) > top {
+                    if y < bottom && y.saturating_add(height) > top
+                        && self.horizontal_paint_visible(x, width) {
                         canvas.fill_color_box(x, y, width, height, radius,
                             (self.background_color)(color), alpha, background_insets,
                             border.map(|border| crate::paint::UniformBorder {
@@ -144,7 +158,8 @@ impl DocumentPainter<'_> {
                     presentation,
                 } => {
                     let y = y + top - self.scroll;
-                    if y >= bottom || y.saturating_add(height) <= top {
+                    if y >= bottom || y.saturating_add(height) <= top
+                        || !self.horizontal_paint_visible(x, width) {
                         continue;
                     }
                     if crate::html_canvas::element(self.document, node) {
@@ -368,6 +383,74 @@ mod offscreen_background_bench_tests {
         PAINT_OFFSCREEN_BACKGROUNDS.store(false, Ordering::Relaxed);
         assert!(checksums.iter().all(|value| *value == checksums[0]));
         eprintln!("background paint checksum={} items={}", checksums[0], app.page.items.len());
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(dir.join("tile.ppm"));
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+#[cfg(test)]
+mod horizontal_paint_bench_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "repeatable wide-page App paint measurement"]
+    fn wide_page_horizontal_paint_measurement() {
+        let dir = std::env::temp_dir().join(format!("chezcat-wide-paint-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("tile.ppm"), b"P6\n2 2\n255\n\x10\x70\xc0\x10\x70\xc0\x10\x70\xc0\x10\x70\xc0").unwrap();
+        let path = dir.join("page.html");
+        let mut html = String::from("<!doctype html><style>body{margin:0}.row{display:flex;width:60000px}.far{flex:0 0 120px;height:36px;border-radius:6px;background:#4378ab}.far img{width:48px;height:24px}</style><p>Visible page header</p><div style=height:6000px></div><div class=row>");
+        for _ in 0..400 {
+            html.push_str("<div class=far><img src=tile.ppm alt=tile><input value=go></div>");
+        }
+        html.push_str("</div><div style=height:1000px></div>");
+        std::fs::write(&path, html).unwrap();
+        let mut app = App::new();
+        app.resize(320, 240);
+        app.open(&path);
+        app.wait_for_load();
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        let image_count = app.page.items.iter().filter(|item| matches!(item, PaintItem::Image { .. })).count();
+        let rounded_count = app.page.items.iter().filter(|item| matches!(item, PaintItem::RoundedRect { .. })).count();
+        let offscreen_images = app.page.items.iter().filter(|item| matches!(item, PaintItem::Image { x, .. } if *x >= 320)).count();
+        let offscreen_rounded = app.page.items.iter().filter(|item| matches!(item, PaintItem::RoundedRect { x, .. } if *x >= 320)).count();
+        let offscreen_controls = app.page.items.iter().filter(|item| matches!(item, PaintItem::Control(index) if app.page.controls[*index].x >= 320)).count();
+        assert!(image_count >= 300, "fixture images: {image_count}");
+        assert!(rounded_count >= 300, "fixture rounded boxes: {rounded_count}");
+        assert!(offscreen_images >= 300 && offscreen_rounded >= 300 && offscreen_controls >= 300,
+            "fixture must exercise horizontal culling: images={offscreen_images} rounded={offscreen_rounded} controls={offscreen_controls}");
+        app.scroll_by(6_000);
+        assert!(app.scroll >= 5_000);
+        let mut checksums = Vec::new();
+        for batch in 0..6 {
+            let modes = if batch % 2 == 0 {
+                [("baseline", true), ("culled", false)]
+            } else {
+                [("culled", false), ("baseline", true)]
+            };
+            for (mode, old_path) in modes {
+                PAINT_OFFSCREEN_HORIZONTAL.store(old_path, Ordering::Relaxed);
+                let _ = app.paint_document();
+                let start = Instant::now();
+                let mut checksum = 0u64;
+                for _ in 0..30 {
+                    let canvas = app.paint_document().canvas;
+                    checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                        sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                    });
+                    std::hint::black_box(checksum);
+                }
+                checksums.push(checksum);
+                eprintln!("wide paint mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
+            }
+        }
+        PAINT_OFFSCREEN_HORIZONTAL.store(false, Ordering::Relaxed);
+        assert!(checksums.iter().all(|value| *value == checksums[0]));
+        eprintln!("wide paint checksum={} items={} images={} rounded={} offscreen_images={} offscreen_rounded={} offscreen_controls={}",
+            checksums[0], app.page.items.len(), image_count, rounded_count, offscreen_images, offscreen_rounded, offscreen_controls);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(dir.join("tile.ppm"));
         let _ = std::fs::remove_dir(dir);
