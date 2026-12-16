@@ -406,3 +406,46 @@ if(!scrollVideo.seeking||!scrollVideo.paused||scrollVideo.currentTime!==1.25)thr
     assert_eq!((app.history_index, app.history.len()), history);
     clean(&app);
 }
+
+#[test]
+fn scroll_into_view_actual_app_reveals_distant_element() {
+    let fixture = Fixture::new();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView();document.title='Revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, 0);
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Revealed");
+    assert!(app.scroll > 0, "distant element must move into the viewport");
+    let rect = app.page.border_rects[id(&app, "bottom-marker")].unwrap();
+    let screen_y = app.content_top() + rect.y - app.scroll;
+    assert!(screen_y >= app.content_top() && screen_y < app.content_bottom());
+    assert_eq!(screen_pixel(&app.draw(), rect.x + 5, screen_y + 5), 0x228844);
+    let start_scroll = app.scroll;
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView(false);document.title='End';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "End");
+    assert!(app.scroll < start_scroll);
+    let bottom = app.content_top() + rect.y + rect.height - app.scroll;
+    assert_eq!(bottom, app.content_bottom(), "boolean false aligns the measured end");
+
+    let end_scroll = app.scroll;
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){action.scrollIntoView();document.title='Fixed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Fixed");
+    assert_eq!(app.scroll, end_scroll, "fixed element does not move the root viewport");
+
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "var spare=document.createElement('div');spare.scrollIntoView();");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, end_scroll, "detached element has no scroll box");
+}
