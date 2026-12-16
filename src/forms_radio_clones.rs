@@ -1,9 +1,9 @@
-//! Radio state is copied privately into the existing native clone transaction.
+//! Checkable state is copied privately into the existing native clone transaction.
 //! https://html.spec.whatwg.org/multipage/input.html#the-input-element
 use super::*;
 
 impl Forms {
-    pub(crate) fn add_radio_clones(
+    pub(crate) fn add_checkable_clones(
         &self,
         doc: &Document,
         sources: &[(usize, usize)],
@@ -44,7 +44,8 @@ impl Forms {
             let original = self
                 .controls
                 .get(&source)
-                .filter(|c| c.kind == Kind::Radio && native_radio_input(doc, source))
+                .filter(|c| c.kind == Kind::Radio && native_radio_input(doc, source)
+                    || c.kind == Kind::Checkbox && fragment_checkbox_input(doc, source))
                 .ok_or("Cloning requires an existing native HTML radio INPUT.")?;
             if destination < clone_root
                 || self.controls.contains_key(&destination)
@@ -134,7 +135,7 @@ impl Forms {
                 select_fragments::fragment_editor_control_with_value(
                     doc,
                     source,
-                    Kind::Radio,
+                    original.kind,
                     name,
                     initial_copy,
                     value,
@@ -144,7 +145,7 @@ impl Forms {
             control.checked = original.checked;
             control.dirty_checked = original.dirty_checked;
             control.group_root = clone_root;
-            // Metadata assembly uses only this copied radio's own attributes:
+            // Metadata assembly uses only this copied checkable's own attributes:
             // no owner or disabled-fieldset state leaks from the source tree.
             plan.additions.insert(destination, control);
             plan.retained_bytes = total;

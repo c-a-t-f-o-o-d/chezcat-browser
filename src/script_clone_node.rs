@@ -260,7 +260,7 @@ impl Bridge<'_> {
         let mut plan = vec![(root, None, 1usize)];
         let mut staged = Vec::new();
         let mut textareas = Vec::new();
-        let mut radios = Vec::new();
+        let mut checkables = Vec::new();
         let mut bytes = 0usize;
         while staged.len() < plan.len() {
             let offset = staged.len();
@@ -298,17 +298,18 @@ impl Bridge<'_> {
                 let textarea = tag == "textarea" && self.owned_native_textarea(source);
                 let text_input = tag == "input" && self.native_text_input(source) && forms::fragment_text_input(self.doc,source) && item.children.is_empty() && self.doc.attr(source,"form").is_none();
                 let radio = tag == "input" && self.owned_native_radio(source);
+                let checkbox = tag == "input" && self.owned_native_checkbox(source) && self.doc.attr(source,"form").is_none();
                 let svg=item.namespace==crate::html::Namespace::Svg;
-                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || textarea || text_input || radio || image || style || script.is_some())
+                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || textarea || text_input || radio || checkbox || image || style || script.is_some())
                     || attrs.iter().any(|attr| attr.name.namespace.is_empty()
                         && (script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")))) {
                     return Err("Cloning this element or its native state is not implemented.".into());
                 }
-                if textarea || text_input || radio {
-                    if self.forms.controls.len().saturating_add(textareas.len()).saturating_add(radios.len()) >= forms::MAX_CONTROLS {
+                if textarea || text_input || radio || checkbox {
+                    if self.forms.controls.len().saturating_add(textareas.len()).saturating_add(checkables.len()) >= forms::MAX_CONTROLS {
                         return Err("Native form control limit reached before native control cloning.".into());
                     }
-                    let controls=if textarea || text_input {&mut textareas} else {&mut radios};
+                    let controls=if textarea || text_input {&mut textareas} else {&mut checkables};
                     controls.try_reserve(1).map_err(|_| "Native control clone plan reservation failed.")?;
                     controls.push((source, base + offset));
                 }
@@ -349,15 +350,49 @@ impl Bridge<'_> {
                 state.copies(copies)
             })?)
         };
-        if !radios.is_empty() {
+        if !checkables.is_empty() {
             let mut plan=form_plan.unwrap_or_else(||forms::SelectFormPlan {
                 additions:std::collections::BTreeMap::new(),metadata:Vec::new(),radio_checked:Vec::new(),retained_bytes:0,
             });
             let state=&mut *self.state;
-            self.forms.add_radio_clones(self.doc,&radios,base,&mut plan,retained_limit,|work,copies| {
+            self.forms.add_checkable_clones(self.doc,&checkables,base,&mut plan,retained_limit,|work,copies| {
                 state.work(work)?;state.copies(copies)
             })?;
             form_plan=Some(plan);
+        }
+        // Native state was copied from the source, but ownership belongs to
+        // the new detached topology. Resolve it before publishing any handle.
+        // Do not consult source owners or connect the clone to the live tree.
+        if let Some(native) = form_plan.as_mut() {
+            for (&node, control) in &mut native.additions {
+                let mut ancestor = Some(node);
+                let mut owner = None;
+                let mut depth = 0usize;
+                while let Some(index) = ancestor {
+                    self.state.work(1)?;
+                    depth += 1;
+                    let offset = index.checked_sub(base).filter(|&i| i < staged.len())
+                        .ok_or("Cloned native control ancestry escaped its staged tree.")?;
+                    if depth > dom_tree::MAX_DOM_DEPTH {
+                        return Err("Cloned native control ancestry limit reached.".into());
+                    }
+                    let item = &staged[offset].node;
+                    if item.namespace != crate::html::Namespace::Html
+                        && !(item.namespace == crate::html::Namespace::None && matches!(item.kind,NodeKind::DocumentFragment)) {
+                        return Err("Cloned native controls require known HTML ancestry.".into());
+                    }
+                    if let NodeKind::Element {tag,..} = &item.kind {
+                        if index != node && (matches!(tag.as_str(),"head"|"script"|"style"|"template"|"iframe"|"object"|"datalist")
+                            || tag == "noscript" && self.doc.scripting_enabled) {
+                            return Err("Cloned native controls in an inert context are not implemented.".into());
+                        }
+                        if tag == "form" && owner.is_none() { owner = Some(index); }
+                    }
+                    ancestor = staged[offset].parent;
+                }
+                control.owner = owner;
+                control.group_root = base;
+            }
         }
         let bytes = bytes.checked_add(form_plan.as_ref().map_or(0, |plan| plan.retained_bytes))
             .ok_or("DOM/native control clone size overflow.")?;

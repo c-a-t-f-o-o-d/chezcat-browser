@@ -67,6 +67,9 @@ mod script_clone_node;
 #[cfg(test)]
 #[path = "script_clone_node_tests.rs"]
 mod script_clone_node_tests;
+#[cfg(test)]
+#[path = "script_form_clone_tests.rs"]
+mod script_form_clone_tests;
 #[path = "script_node_contains.rs"]
 mod script_node_contains;
 #[cfg(test)]
