@@ -1255,3 +1255,80 @@ fn settings_new_tab_radio_choice_is_staged_keyboard_accessible_and_persistent() 
     app.show_settings();
     assert_eq!(app.browser_panel.as_ref().unwrap().new_tab_focus, crate::profile::NewTabFocus::Foreground);
 }
+
+#[test]
+fn settings_clear_learned_https_rules_is_profile_scoped_and_preserves_history() {
+    let fixture = Fixture::new();
+    let first_path = fixture.0.join("first-hsts.txt");
+    let second_path = fixture.0.join("second-hsts.txt");
+    let first = Arc::new(crate::http::hsts::Store::open(first_path.clone()).unwrap());
+    let second = crate::http::hsts::Store::open(second_path.clone()).unwrap();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    let fields = vec![("Strict-Transport-Security".into(), "max-age=3600".into())];
+    first.observe(&secure, &fields, std::time::SystemTime::now(), Instant::now()).unwrap();
+    second.observe(&secure, &fields, std::time::SystemTime::now(), Instant::now()).unwrap();
+    let old_generation = first.clear_generation();
+
+    let mut app = App::new();
+    app.use_trust_store(Arc::new(crate::trust::Store::unconfigured().with_hsts_store(first.clone())));
+    app.attach_profile(Store::open(fixture.profile()).unwrap());
+    app.open(&fixture.file("page.html", "<title>Private page</title><p>Keep me</p>"));
+    assert!(!app.failed, "{}", app.status);
+    app.configure_browsing_history(&app.browsing_history.policy_token(),
+        crate::history::Policy { enabled: true, retention_days: None, clear_on_exit: false },
+        crate::history::now()).unwrap();
+    app.browsing_history_changed();
+    assert!(app.browsing_history.record(crate::history::now(), "Kept visit", "https://keep.example/").unwrap().is_some());
+    let profile_before = app.profile.data().clone();
+    let history_before = app.browsing_history.data().clone();
+
+    app.show_settings();
+    click_visible(&mut app, Action::HstsClear);
+    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::HstsClear));
+    click(&mut app, Action::Cancel);
+    assert!(first.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap().secure);
+    click_visible(&mut app, Action::HstsClear);
+    click(&mut app, Action::ConfirmHstsClear);
+    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::Settings));
+    assert!(app.status.contains("History and bookmarks are unchanged"));
+    assert_eq!(app.profile.data(), &profile_before);
+    assert_eq!(app.browsing_history.data(), &history_before);
+    assert_eq!(first.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap(), plain);
+    assert!(!first.observe_at_generation(&secure, &fields, std::time::SystemTime::now(), Instant::now(), old_generation).unwrap());
+    assert_eq!(crate::http::hsts::Store::open(first_path).unwrap()
+        .transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap(), plain);
+    assert!(crate::http::hsts::Store::open(second_path).unwrap()
+        .transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap().secure);
+}
+
+#[test]
+fn settings_clear_learned_https_rules_reports_durable_failure_without_success() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("hsts.txt");
+    let store = Arc::new(crate::http::hsts::Store::open(path.clone()).unwrap());
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    store.observe(&secure, &[("Strict-Transport-Security".into(), "max-age=3600".into())],
+        std::time::SystemTime::now(), Instant::now()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut app = App::new();
+    app.use_trust_store(Arc::new(crate::trust::Store::unconfigured().with_hsts_store(store.clone())));
+    app.attach_profile(Store::open(fixture.profile()).unwrap());
+    app.open(&fixture.file("page.html", "<title>Keep history</title>"));
+    assert!(!app.failed, "{}", app.status);
+    let visits_before = app.browsing_history.data().entries.len();
+    let lock_path = path.with_file_name("hsts.txt.lock");
+    std::fs::write(&lock_path, b"other writer").unwrap();
+
+    app.show_settings();
+    click_visible(&mut app, Action::HstsClear);
+    click(&mut app, Action::ConfirmHstsClear);
+    let panel = app.browser_panel.as_ref().unwrap();
+    assert!(matches!(panel.kind, PanelKind::HstsClear));
+    assert!(!panel.error.is_empty());
+    assert!(app.status.starts_with("Transport security:"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(app.browsing_history.data().entries.len(), visits_before);
+    assert!(store.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).is_err());
+}
