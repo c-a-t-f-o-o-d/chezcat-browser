@@ -508,6 +508,68 @@ fn grouped_rule_candidates_preserve_source_order_and_live_keys_within_budget() {
 }
 
 #[test]
+fn compound_class_candidates_skip_unrelated_variants_and_keep_live_cascade_order() {
+    use std::fmt::Write;
+    let mut doc = crate::html::parse(concat!(
+        "<link id=theme rel=stylesheet><div id=probe class='item variant-731'></div>",
+        "<div id=base class=item></div><div id=modifier class=variant-731></div>",
+    ));
+    let (probe, base, modifier) = (id(&doc, "probe"), id(&doc, "base"), id(&doc, "modifier"));
+    let mut source = String::new();
+    for n in 0..2048 {
+        writeln!(source, ".item.variant-{n}{{opacity:.25}}").unwrap();
+    }
+    source.push_str(concat!(
+        ".item.item{width:23px}.item{width:7px}",
+        ".item.variant-731,.item.active{opacity:.5}.variant-731.item{opacity:.75}",
+        ":is(.item.variant-731,.other){height:42px}",
+    ));
+    let external = HashMap::from([(id(&doc, "theme"), source)]);
+    let first = cached(&doc, &external, None);
+    let cache = first.stylesheet_cache.as_ref().unwrap();
+    let context = MatchContext {
+        doc: &doc, parents: &[], previous_elements: &[], sibling_slots: None,
+        checked: None, charge_text: false, scope: None, relative_anchor: None,
+    };
+    let orders = cache.0.candidates.for_element(&context, probe, cache.0.rules.len(), None)
+        .unwrap().collect::<Vec<_>>();
+    assert!(orders.len() < 64, "visited {} of 2053 rules", orders.len());
+    assert!(orders.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(orders.contains(&731));
+    assert_eq!(opacity(&first, probe), 0.75);
+    assert_eq!(first.styles[probe].height, Length::Px(42.0));
+    assert_eq!(first.styles[base].width, Length::Px(23.0));
+    assert_eq!((opacity(&first, base), opacity(&first, modifier)), (1.0, 1.0));
+
+    attribute(&mut doc, probe, "class", "variant-903 item");
+    attribute(&mut doc, base, "class", "item active item");
+    let next = cached(&doc, &external, Some(cache));
+    assert!(cache.shares_rules(next.stylesheet_cache.as_ref().unwrap()));
+    assert_eq!((opacity(&next, probe), opacity(&next, base)), (0.25, 0.5));
+    assert_eq!(next.styles[probe].height, Length::Auto);
+}
+
+#[test]
+fn compound_class_candidates_charge_secondary_keys_before_hashing() {
+    let mut rules = Vec::new();
+    parse_sheet(&".item{opacity:.1}".repeat(65), &mut rules);
+    let cost = |rules: &[Rule]| {
+        let (mut work, mut copies) = (usize::MAX, usize::MAX);
+        RuleCandidates::build(rules, Some(&mut CssBudget::new(&mut work, &mut copies))).unwrap();
+        usize::MAX - work
+    };
+    let single = cost(&rules);
+    let variant = "variant";
+    rules.last_mut().unwrap().selectors[0].parts[0].classes.push(variant.into());
+    let total = cost(&rules);
+    assert_eq!(total, single + 1 + variant.len());
+    let (mut short, mut copies) = (total - 1, usize::MAX);
+    let result = RuleCandidates::build(&rules, Some(&mut CssBudget::new(&mut short, &mut copies)));
+    assert_eq!(result.err().as_deref(), Some("CSS computation work limit reached."));
+    assert_eq!(short, 0);
+}
+
+#[test]
 fn font_discovery_and_refused_siblings_keep_large_sheets_indexed_without_publication() {
     let mut doc = crate::html::parse(
         "<link id=a rel=stylesheet><link id=b rel=stylesheet><section class=owner><div class=title id=probe>Text</div></section>",

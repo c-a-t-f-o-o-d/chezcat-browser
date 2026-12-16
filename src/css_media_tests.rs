@@ -254,3 +254,29 @@ fn css_media_conditional_font_faces_remain_deferred_without_flattening() {
         "deferred nested face must not swallow adjacent active ordinary rules");
     // This tests discovery only. Actual absence of font HTTP requests is an App/loader assertion.
 }
+
+#[test]
+fn css_media_orientation_and_boolean_features_use_the_current_viewport() {
+    let wide = environment(960, 540, Hover::Hover);
+    assert_eq!(serialize_media_query_list("(Orientation: PORTRAIT)"), "(orientation: portrait)");
+    assert_eq!(serialize_media_query_list("(min-width)"), "not all");
+    let square = environment(540, 540, Hover::None);
+    let tall = environment(540, 960, Hover::Unknown);
+    for (query, expected) in [
+        ("screen and (orientation: landscape) and (hover)", [true, false, false]),
+        ("(Orientation: PORTRAIT)", [false, true, true]),
+        ("(width) and (height) and (orientation)", [true, true, true]),
+        ("not screen and (hover)", [false, true, false]),
+        ("not screen and (orientation: sideways)", [false, false, false]),
+        ("(min-width)", [false, false, false]),
+    ] {
+        let media = serialize_media_query_list(query);
+        for (env, matches) in [wide, square, tall].into_iter().zip(expected) {
+            assert_eq!(query_applies(query, env), matches, "{query}");
+            assert_eq!(media_query_list_matches(&media, Some(env)), matches, "{media}");
+        }
+    }
+    assert!(!query_applies("(width)", environment(0, 480, Hover::Hover)));
+    assert!(!query_applies("(height)", environment(640, 0, Hover::Hover)));
+    assert!(!media_query_list_matches("(orientation: portrait)", None));
+}

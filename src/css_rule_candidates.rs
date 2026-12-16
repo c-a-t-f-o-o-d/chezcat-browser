@@ -80,6 +80,12 @@ impl RuleCandidates {
         let mut index = Self {
             rows, words, mask: buckets - 1, occupied: [0; KEY_WORDS], has_unkeyed: false, needed: [false; 4],
         };
+        // Build-only row counts. A common base class should not make every
+        // element with that class visit all of its component variants.
+        let mut loads = if words > 1 {
+            if let Some(meter) = meter.as_deref_mut() { meter.work(KEY_WORDS * 64)?; }
+            Some([0u16; KEY_WORDS * 64])
+        } else { None };
         for (order, rule) in rules.iter().enumerate() {
             let bit = 1u64 << (order % 64);
             let word = order / 64;
@@ -103,8 +109,26 @@ impl RuleCandidates {
                         index.rows[word] |= bit;
                         break 'list;
                     };
-                    if let Some(meter) = meter.as_deref_mut() { meter.work(name.len())?; }
-                    let key = bucket(kind, name, index.mask);
+                    if let Some(meter) = meter.as_deref_mut() {
+                        meter.work(name.len() + usize::from(loads.is_some()))?;
+                    }
+                    let mut key = bucket(kind, name, index.mask);
+                    if let Some(loads) = &mut loads {
+                        // Each class in the same subject compound is required.
+                        // Pick just one row, keeping the first on ties. A
+                        // collision or saturation only affects selectivity.
+                        if let (Kind::Class, Some(part)) = (kind, alternative.parts.last()) {
+                            for class in part.classes.iter().skip(1) {
+                                if loads[key] == 0 { break; }
+                                if let Some(meter) = meter.as_deref_mut() { meter.work(1 + class.len())?; }
+                                let other = bucket(kind, class, index.mask);
+                                if loads[other] < loads[key] { key = other; }
+                            }
+                        }
+                        if index.rows[(key + 1) * words + word] & bit == 0 {
+                            loads[key] = loads[key].saturating_add(1);
+                        }
+                    }
                     index.needed[kind as usize] = true;
                     index.occupied[key / 64] |= 1 << (key % 64);
                     index.rows[(key + 1) * words + word] |= bit;
