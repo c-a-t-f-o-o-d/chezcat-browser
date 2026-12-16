@@ -1626,6 +1626,12 @@ pub trait Host {
     ) -> Result<(), (&'static str, String)> {
         Ok(())
     }
+
+    /// Converted text-control range operation. None denotes a fatal resource
+    /// failure; a named exception preserves the browser's native exception kind.
+    fn set_control_selection_range(&mut self, _object: u32, _method: &str, _args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        Err((Some("NotSupportedError"), "Native control selection ranges are unavailable.".into()))
+    }
     fn number_setter(&self, _object: u32, _property: &str) -> bool {
         false
     }
@@ -11634,6 +11640,7 @@ impl Runtime {
                 adjacent_interface::TEXT | adjacent_interface::ELEMENT => &args[..args.len().min(2)],
                 ELEMENT_STYLE_GET | SVG_STYLE_GET | NODE_VALUE_GET | NODE_HAS_CHILDREN | ELEMENT_REMOVE | CHARACTER_REMOVE | DOCTYPE_REMOVE => &[][..],
                 ELEMENT_STYLE_SET | SVG_STYLE_SET | NODE_VALUE_SET => &args[..args.len().min(1)],
+                "\0HTMLInputElement.setSelectionRange" | "\0HTMLTextAreaElement.setSelectionRange" => &args[..args.len().min(3)],
                 _ => args,
             }
         };
@@ -11734,7 +11741,7 @@ impl Runtime {
                 return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));
             }
             if kind == "NotSupportedError"
-                && (control_validity_interface(method).is_some()||validity_state_operation(method)||control_custom_validity_interface(method).is_some()||control_validation_operation(method).is_some()||matches!(method, DOCUMENT_IMPORT_NODE | HTML_FORM_SUBMIT | HTML_FORM_RESET | HTML_FORM_CHECK | HTML_FORM_REPORT | HTML_FORM_REQUEST | "\0HTMLInputElement.get.willValidate" | "\0HTMLButtonElement.get.willValidate" | "\0HTMLSelectElement.get.willValidate" | "\0HTMLTextAreaElement.get.willValidate" | "\0HTMLInputElement.select" | "\0HTMLTextAreaElement.select" | TEXTAREA_VALUE_GET | TEXTAREA_VALUE_SET | "\0HTMLTextAreaElement.get.selectionStart" | "\0HTMLTextAreaElement.set.selectionStart" | "\0HTMLTextAreaElement.get.selectionEnd" | "\0HTMLTextAreaElement.set.selectionEnd" | "\0Media.load" | "\0Media.pause" | "\0Node.cloneNode"))
+                && (control_validity_interface(method).is_some()||validity_state_operation(method)||control_custom_validity_interface(method).is_some()||control_validation_operation(method).is_some()||matches!(method, DOCUMENT_IMPORT_NODE | HTML_FORM_SUBMIT | HTML_FORM_RESET | HTML_FORM_CHECK | HTML_FORM_REPORT | HTML_FORM_REQUEST | "\0HTMLInputElement.get.willValidate" | "\0HTMLButtonElement.get.willValidate" | "\0HTMLSelectElement.get.willValidate" | "\0HTMLTextAreaElement.get.willValidate" | "\0HTMLInputElement.select" | "\0HTMLTextAreaElement.select" | "\0HTMLInputElement.setSelectionRange" | "\0HTMLTextAreaElement.setSelectionRange" | TEXTAREA_VALUE_GET | TEXTAREA_VALUE_SET | "\0HTMLTextAreaElement.get.selectionStart" | "\0HTMLTextAreaElement.set.selectionStart" | "\0HTMLTextAreaElement.get.selectionEnd" | "\0HTMLTextAreaElement.set.selectionEnd" | "\0Media.load" | "\0Media.pause" | "\0Node.cloneNode"))
             {
                 let exception=self.native_dom_exception(kind,&message)?;
                 return Err(Fault::thrown(exception));
@@ -12003,6 +12010,16 @@ impl Runtime {
         if method==text_split_interface::METHOD{return self.split_native_text(object,args,host);}
         if method==node_normalize_interface::METHOD{return self.normalize_native_node(object,host);}
         if character_data_interface::operation(method).is_some(){let edit=host.prepare_character_data_edit(object,method,args).map_err(Fault::new)?;if !edit.value.is_string(){return Err(Fault::new("Native CharacterData edit requires an already-converted string."));}self.host_set_character_data_splice(object,edit,host)?;return Ok(Value::Undefined);}
+
+        if matches!(method, "\0HTMLInputElement.setSelectionRange" | "\0HTMLTextAreaElement.setSelectionRange") {
+            self.validate_native_access(object,host)?;
+            return match host.set_control_selection_range(object,method,args) {
+                Ok(value) => Ok(value),
+                Err((None,message)) => Err(Fault::new(message)),
+                Err((Some("TypeError"),message)) => Err(Fault::exception("TypeError",message)),
+                Err((Some(kind),message)) => Err(Fault::thrown(self.native_dom_exception(kind,&message)?)),
+            };
+        }
         let ticket=self.prepare_host_microtask(host,object,method,args,false)?;
         host.native_operation_caller(self.native_access_caller
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));

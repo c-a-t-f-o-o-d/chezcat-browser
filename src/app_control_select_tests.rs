@@ -1,6 +1,27 @@
 //! Native application selection followed by real text replacement.
 use super::*;
 #[test]
+fn control_range_actual_app_pointer_select_then_native_substring_replacement() {
+ struct Fixture(PathBuf);impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+ let file=Fixture(std::env::temp_dir().join(format!("chezcat-control-range-{}.html",std::process::id())));
+ std::fs::write(&file.0,r#"<!doctype html><title>Substring selection widget</title><style>input,textarea{display:block;width:260px;height:50px;margin:20px}</style><input id=x name=x value=ABCD><textarea id=a name=a>ABCD</textarea><input id=neighbor value=keep><p id=result>Waiting</p><script>
+ var x=document.getElementById('x'),a=document.getElementById('a'),events=0;function choose(e){if(!e.isTrusted)throw 'trusted click';this.setSelectionRange(1,3);document.getElementById('result').textContent=this.id+' selected '+this.selectionStart+':'+this.selectionEnd;}x.onclick=choose;a.onclick=choose;document.addEventListener('select',function(e){if(!e.isTrusted||!e.bubbles||e.cancelable)throw 'select flags';events++;});function edited(e){if(!e.isTrusted||this.value!=='AZD')throw 'native substring replacement';document.getElementById('result').textContent=this.id+' replaced';}x.oninput=edited;a.oninput=edited;
+ </script>"#).unwrap();
+ let mut app=App::new();app.resize(800,600);app.set_javascript_enabled(true);app.open(&file.0);
+ assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+ for id in ["x","a"] {
+  let node=(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();
+  let rect=app.page.controls.iter().find(|c|c.node==node).unwrap();let(x,y)=(rect.x+20,rect.y+20+app.content_top()-app.scroll);
+  app.pointer_down(x,y,false);app.pointer_up(x,y);
+  assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+  assert_eq!(app.forms.controls[&node].value.range(),1..3);
+  app.text_input('Z');assert_eq!(app.forms.controls[&node].value.text(),"AZD");
+  assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());let _=app.draw();
+ }
+ let neighbor=(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some("neighbor")).unwrap();assert_eq!(app.forms.controls[&neighbor].value.text(),"keep");
+ assert!(app.page.runs.iter().any(|r|r.text.contains("replaced")));
+}
+#[test]
 fn control_select_actual_app_pointer_select_then_native_replacement() {
  struct Fixture(PathBuf); impl Drop for Fixture {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
  let file=Fixture(std::env::temp_dir().join(format!("chezcat-control-select-{}.html",std::process::id())));

@@ -5896,6 +5896,7 @@ impl Host for Bridge<'_> {
     }
 
     fn preserves_dom_string_argument(&self,object:u32,method:&str,index:usize)->bool{
+        if script_control_select::range_method(method) && index == 2 {return true;}
         if method==crate::javascript::message_channel_interface::BROADCAST{return index==0;}
         if method == "\0BeforeUnloadEvent.set.returnValue" { return index == 0; }
         if method==crate::javascript::range_interface::CONTEXTUAL_FRAGMENT {return index==0;}
@@ -6065,7 +6066,12 @@ impl Host for Bridge<'_> {
             ||matches!(property,"data"|"nodeValue")&&self.mutation_observation_target(object)==Some(true)
             ||property=="textContent"&&!self.attr_receiver(object)&&self.text_content_receiver(object)
     }
+
+    fn set_control_selection_range(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        self.control_range(object,method,args)
+    }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if script_control_select::range_method(method) {return &[(0,false),(1,false),(2,true)];}
         if object == DOCUMENT_FONTS && method == "check" {
             return match args.get(1) {
                 None | Some(Value::Undefined) => &[(0, true)],
@@ -6611,6 +6617,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if script_control_select::range_method(method) {return 2;}
         if object == DOCUMENT_FONTS && method == "check" { return 1; }
         if crate::javascript::file_reader_interface::read_operation(method) { return 1; }
         if matches!(method, crate::javascript::message_channel_interface::EVENT | crate::javascript::message_channel_interface::INIT) {
