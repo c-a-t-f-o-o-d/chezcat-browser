@@ -96,3 +96,14 @@ fn form_clone_submit_uses_copy_values_without_changing_source() {
     "#);
     assert_eq!(p.take_navigation().unwrap().target.display(),"https://form-clone.test/result?note=copied&choice=yes");
 }
+
+#[test]
+fn form_clone_explicit_association_descendants_refuse_without_publishing_state() {
+    for leaf in ["<input type=radio form=other name=vote checked>", "<textarea form=other name=note>seed</textarea>"] {
+        let (mut d,mut f,mut p)=fixture(&format!("<html><body><form id=other></form><form id=source>{leaf}</form></body></html>"));
+        let before=snapshot(&d,&f,&p);
+        assert_eq!(p.console_eval(&mut d,&mut f,"document.getElementById('source').cloneNode(true)").errors,1,"{}",p.report());
+        assert_eq!(snapshot(&d,&f,&p),before);
+        eval(&mut d,&mut f,&mut p,"var source=document.getElementById('source');if(source.firstChild.form!==document.getElementById('other')||!source.isConnected)throw 'source association changed';var shell=source.cloneNode();if(shell.firstChild!==null)throw 'shallow form acquired descendants';");
+    }
+}

@@ -390,6 +390,9 @@ impl Bridge<'_> {
                     }
                     ancestor = staged[offset].parent;
                 }
+                if owner.is_some() && self.doc.attr(plan[node - base].0, "form").is_some() {
+                    return Err("Cloning form descendants with explicit form associations is not implemented.".into());
+                }
                 control.owner = owner;
                 control.group_root = base;
             }
