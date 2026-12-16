@@ -67,6 +67,8 @@ pub(super) const PROPERTIES: &[&str] = &[
     "justify-items",
     "justify-self",
     "left",
+    "letter-spacing",
+    "line-break",
     "line-height",
     "list-style-type",
     "margin",
@@ -102,6 +104,8 @@ pub(super) const PROPERTIES: &[&str] = &[
     "text-align",
     "text-decoration",
     "text-decoration-line",
+    "text-shadow",
+    "text-transform",
     "text-wrap-mode",
     "top",
     "touch-action",
@@ -111,6 +115,8 @@ pub(super) const PROPERTIES: &[&str] = &[
     "white-space",
     "white-space-collapse",
     "width",
+    "word-break",
+    "word-spacing",
     "z-index",
 ];
 
@@ -242,7 +248,7 @@ pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
 
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
-    matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+    crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "flex" | "text-align" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
@@ -548,6 +554,30 @@ mod tests {
         let mut page = Page::for_test();
         assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
         (doc, forms, page)
+    }
+
+    #[test]
+    fn inline_style_text_resets_support_detached_measurement_and_live_declarations() {
+        let (mut doc, mut forms, mut page) = fixture();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+            var span = document.createElement('span'), style = span.style;
+            style.letterSpacing = 'normal';
+            style.lineBreak = 'auto';
+            style.textTransform = 'none';
+            style.textShadow = 'none';
+            style.wordBreak = style.wordSpacing = 'normal';
+            if (style.length !== 6 || style.lineBreak !== 'auto' || style.wordSpacing !== 'normal'
+                || style.getPropertyValue('text-transform') !== 'none') throw 'detached reset';
+            document.body.appendChild(span);
+            style.setProperty('letter-spacing', 'normal', 'important');
+            style.setProperty('letter-spacing', 'invalid');
+            if (style.letterSpacing !== 'normal' || style.getPropertyPriority('letter-spacing') !== 'important')
+                throw 'invalid reset';
+            if (style.removeProperty('word-break') !== 'normal' || style.wordBreak !== ''
+                || style.textShadow !== 'none' || style.length !== 5) throw 'live declarations';
+            document.body.removeChild(span);
+        "#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
     }
 
     #[test]

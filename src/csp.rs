@@ -314,7 +314,7 @@ impl PolicySet {
         Ok(())
     }
 
-    pub(crate) fn allows_initial_blank_frame(&self) -> Result<(), String> {
+    pub(crate) fn check_script_sandbox(&self) -> Result<(), String> {
         for policy in self.active(usize::MAX)? { policy.allow_sandbox()?; }
         Ok(())
     }

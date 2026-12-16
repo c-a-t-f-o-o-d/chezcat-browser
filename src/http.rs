@@ -977,6 +977,7 @@ pub struct Pool<'a> {
     cookie_origin: Option<HttpUrl>,
     cookie_context: Option<bool>,
     document_origin: Option<HttpUrl>,
+    public_document: bool,
     document_filter: Option<&'a ResourceFilter<'a>>,
     hop_timeout: Duration,
     overall_timeout: Duration,
@@ -1023,6 +1024,7 @@ impl<'a> Pool<'a> {
             cookie_origin: None,
             cookie_context: None,
             document_origin: None,
+            public_document: false,
             document_filter: None,
             hop_timeout: REQUEST_TIMEOUT,
             overall_timeout: OVERALL_TIMEOUT,
@@ -1076,11 +1078,12 @@ impl<'a> Pool<'a> {
         self
     }
 
-    /// Restrict script-triggered document requests and every redirected target
-    /// to the initiating document's origin and the configured request filter.
-    /// Ordinary user document navigation leaves this unset.
-    pub fn with_document_origin(mut self, origin: Option<HttpUrl>) -> Self {
+    /// Pin all document hops to the selected origin. A cross-origin
+    /// Location GET additionally requires a public socket destination.
+    /// The previous top-level URL for cookie policy stays unchanged.
+    pub fn with_document_origin(mut self, origin: Option<HttpUrl>, public_only: bool) -> Self {
         self.document_origin = origin;
+        self.public_document = public_only;
         self
     }
 
@@ -1325,6 +1328,7 @@ impl<'a> Pool<'a> {
         url: &HttpUrl,
         deadline: Deadline<'a>,
         allow_reuse: bool,
+        public_only: bool,
         events: &mut Vec<String>,
         trace: &network_trace::Ticket,
     ) -> Result<Lease<'_, 'a>, String> {
@@ -1335,7 +1339,8 @@ impl<'a> Pool<'a> {
                 .state
                 .lock()
                 .map_err(|_| "HTTP connection pool failed.")?;
-            if allow_reuse {
+            // An idle connection may have been established without address screening.
+            if allow_reuse && !public_only {
                 if let Some(index) = state
                     .idle
                     .iter()
@@ -1402,6 +1407,7 @@ impl<'a> Pool<'a> {
                     io.clone(),
                     events,
                     trace,
+                    public_only,
                 )?;
                 io.reset(); // Handshake bytes are not HTTP response bytes.
                 lease.connection = Some(Connection {
@@ -1444,7 +1450,7 @@ impl<'a> Pool<'a> {
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.trace_method(), &url.display(), kind);
             let mut lease =
-                match self.acquire(url, deadline, attempt == 0 && retain, events, &trace) {
+                match self.acquire(url, deadline, attempt == 0 && retain, document && self.public_document, events, &trace) {
                     Ok(lease) => lease,
                     Err(error) => {
                         trace.fail(&error);
@@ -1745,10 +1751,11 @@ fn open<'a>(
     io: Arc<ExchangeIo>,
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
+    public_only: bool,
 ) -> Result<NetworkStream<'a>, String> {
     if !url.secure {
         return Ok(NetworkStream::Plain(Socket {
-            stream: connect(url, cancel, deadline, events, trace)?,
+            stream: connect(url, cancel, deadline, events, trace, public_only)?,
             io,
         }));
     }
@@ -1758,7 +1765,7 @@ fn open<'a>(
     let mut entropy = [0u8; 64];
     random::fill(&mut entropy)?;
     let stream = Socket {
-        stream: connect(url, cancel, deadline, events, trace)?,
+        stream: connect(url, cancel, deadline, events, trace, public_only)?,
         io,
     };
     let deadline_check: DeadlineCheck<'a> = Box::new(move || {

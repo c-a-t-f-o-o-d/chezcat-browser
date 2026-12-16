@@ -76,10 +76,33 @@ pub struct LoadOptions {
     /// Previous top-level document, for conservative SameSite cookie checks.
     pub cookie_origin: Option<crate::url::HttpUrl>,
     pub cookie_same_site: Option<bool>,
-    /// Script-triggered document loads must retain this origin at every hop.
+    /// Committed source of an automatic document navigation, independent of its destination.
     pub script_origin: Option<crate::url::HttpUrl>,
     /// The initiating document's CSP for a form submission.
     pub form_policy: Option<Arc<csp::PolicySet>>,
+}
+
+impl LoadOptions {
+    /// Forms (including GET forms) always retain their initiating origin.
+    /// Only a direct Location GET can select a different HTTPS origin. Bind
+    /// the initial request and every redirect to that one destination.
+    fn script_document_pin(
+        &self, initial: &Location, request: &http::Request,
+    ) -> Result<(Option<crate::url::HttpUrl>, bool), String> {
+        let Some(source) = &self.script_origin else { return Ok((None, false)) };
+        let target = initial.url.as_ref().ok_or("Script navigation requires a web destination.")?;
+        if source.same_origin(target) {
+            return Ok((Some(source.clone()), false));
+        }
+        if matches!(request, http::Request::Get)
+            && self.form_policy.is_none()
+            && self.cookie_origin.as_ref() == Some(source)
+            && navigation::secure_location_target(source, target)
+        {
+            return Ok((Some(target.clone()), true));
+        }
+        Err("Cross-origin script navigation requires an eligible HTTPS Location GET.".into())
+    }
 }
 
 impl Default for LoadOptions {
@@ -120,25 +143,26 @@ pub struct Script {
     pub label: ScriptLabel,
 }
 
-// The label's text is diagnostic only. Trusted classic sources separately
-// retain the permitted error visibility from the loader or network admission.
+// Script type and error visibility are captured during preparation. DOM
+// mutations cannot turn a module into a global script or change its authority.
 #[derive(Debug)]
 pub struct ScriptLabel {
     text: String,
     error_visibility: crate::javascript::ClassicErrorVisibility,
     network: bool,
+    pub(crate) module: bool,
     pub(crate) meta_referrer_policy: Option<html::MetaReferrerPolicy>,
 }
 
 impl ScriptLabel {
     fn parser_inline(text: String) -> Self {
-        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report, network: false, meta_referrer_policy: None }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report, network: false, module: false, meta_referrer_policy: None }
     }
 
     pub(crate) fn network(url: &crate::url::HttpUrl, muted_errors: bool) -> Self {
         use crate::javascript::ClassicErrorVisibility::{Muted, Report};
         let error_visibility = if muted_errors { Muted } else { Report };
-        Self { text: url.display(), error_visibility, network: true, meta_referrer_policy: None }
+        Self { text: url.display(), error_visibility, network: true, module: false, meta_referrer_policy: None }
     }
 
     pub(crate) fn error_filename(&self) -> Option<&str> {
@@ -157,7 +181,7 @@ impl ScriptLabel {
 
 impl From<String> for ScriptLabel {
     fn from(text: String) -> Self {
-        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly, network: false, meta_referrer_policy: None }
+        Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::DiagnosticOnly, network: false, module: false, meta_referrer_policy: None }
     }
 }
 
@@ -1043,6 +1067,14 @@ pub fn load_request_with_options(
     Ok(loaded)
 }
 
+fn document_attachment(disposition: Option<&str>, cross_origin_location: bool) -> Result<bool, String> {
+    let download = disposition.is_some_and(crate::downloads::is_attachment);
+    if download && cross_origin_location {
+        return Err("Automatic cross-origin navigation cannot start a download.".into());
+    }
+    Ok(download)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_request_progressively(
     initial: &Location,
@@ -1074,12 +1106,13 @@ fn load_request_progressively(
             Ok(())
         }
     };
+    let (document_pin, cross_origin_location) = options.script_document_pin(initial, request)?;
     let pool = http::Pool::new(cancel, trust)
         .with_resource_filter(&resource_filter)
         .with_network_trace(network.clone())
         .with_cookie_session(cookies, options.cookie_origin.clone())
         .with_cookie_context(options.cookie_same_site)
-        .with_document_origin(options.script_origin.clone())
+        .with_document_origin(document_pin, cross_origin_location)
         .with_document_filter(&document_filter);
     let mut location = initial.clone();
     let mut final_request = http::Request::Get;
@@ -1111,10 +1144,7 @@ fn load_request_progressively(
         document_redirected = response.redirected;
         response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
         final_cookie_same_site = response.cookie_same_site;
-        if response
-            .header("content-disposition")
-            .is_some_and(crate::downloads::is_attachment)
-        {
+        if document_attachment(response.header("content-disposition"), cross_origin_location)? {
             let events = response.events.clone();
             deliver(Delivery::Download(Box::new(response)))?;
             return Ok(LoadEnd {
@@ -1485,7 +1515,7 @@ fn load_request_progressively(
         "LOAD TIMING: document/parse {} ms; resources {} ms; total {} ms. {} resource attempts; {} reused references ({} earlier failures). Reuse ends with this document load.",
         stats.document_ready.as_millis(), total.saturating_sub(stats.document_ready).as_millis(), total.as_millis(), stats.attempts, stats.reused, stats.reused_failures
     ));
-    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Linked stylesheets use ordinary or explicit CORS checks according to the element. Images, fonts and script navigation retain the document origin. Classic scripts may cross origins only over HTTPS from HTTPS pages, with CSP and request checks at each hop. Marked scripts require CORS authorization and use the selected credential mode. Unmarked scripts omit credentials after origin exit.".to_owned());
+    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Linked stylesheets use ordinary or explicit CORS checks according to the element. Top-level Location can navigate to another HTTPS site. Automatic redirects stay on the selected origin. Classic scripts may cross origins only over HTTPS from HTTPS pages, with CSP and request checks at each hop. Marked scripts require CORS authorization and use the selected credential mode. Unmarked scripts omit credentials after origin exit.".to_owned());
     Ok(LoadEnd {
         download: false,
         events,
@@ -1579,6 +1609,7 @@ fn load_critical_resources(
     let mut css_usage=css::StylesheetUsage::default();
     let mut script_bytes=loaded.scripts.iter().map(|script|script.source.len()).sum::<usize>();
     let mut script_payload=loaded.scripts.iter().map(Script::payload_bytes).sum::<usize>();
+    let mut module_urls = std::collections::HashSet::new();
     let order = css::document_order(&loaded.document);
     let referrer_policies = parser_referrer_policies(&loaded.document, &order, &inert, cancel)?;
     for node in order {
@@ -1614,7 +1645,8 @@ fn load_critical_resources(
             continue;
         }
         let target = reference.unwrap_or("");
-        let parser_async = kind == "SCRIPT" && reference.is_some() && loaded.document.attr(node, "async").is_some();
+        let module = kind == "SCRIPT" && script_kind(&loaded.document, node) == ScriptKind::Module;
+        let parser_async = kind == "SCRIPT" && !module && reference.is_some() && loaded.document.attr(node, "async").is_some();
         let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
         let label: String = if kind == "SCRIPT" && reference.is_none() {
             format!("inline node {node}")
@@ -1643,7 +1675,18 @@ fn load_critical_resources(
                 if let Some(reason) = &loaded.scripting_blocked {
                     return Err(reason.clone());
                 }
-                check_script(&loaded.document, node)?;
+                if module {
+                    if reference.is_none() || loaded.location.url.is_none()
+                        || item.namespace != html::Namespace::Html || loaded.document.attr(node, "async").is_some()
+                    {
+                        return Err("Only deferred external HTML modules on web pages are supported.".into());
+                    }
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                        before_source: loaded.scripts.len(),
+                    });
+                } else {
+                    check_script(&loaded.document, node)?;
+                }
                 if integrity.is_some() && loaded.location.url.is_none() {
                     return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
                 }
@@ -1668,7 +1711,7 @@ fn load_critical_resources(
                     script_bytes+=bytes;
                     return Ok("queued classic script after document parsing".to_owned());
                 }
-                check_classic_script_event(&loaded.document, node)?;
+                if !module { check_classic_script_event(&loaded.document, node)?; }
             }
             if target.trim().is_empty() {
                 if kind == "SCRIPT" && target.is_empty() {
@@ -1705,7 +1748,15 @@ fn load_critical_resources(
                     return Err(error);
                 }
             };
-            let cors_mode = http::CorsSettingsMode::from_attribute(loaded.document.attr(node, "crossorigin"));
+            let mut cors_mode = http::CorsSettingsMode::from_attribute(loaded.document.attr(node, "crossorigin"));
+            if module {
+                if cors_mode == http::CorsSettingsMode::NoCors {
+                    cors_mode = http::CorsSettingsMode::Anonymous;
+                }
+                if resolved.fragment.is_some() {
+                    return Err("Module URLs with fragments are not supported.".into());
+                }
+            }
             let network_classic = kind == "SCRIPT"
                 && item.namespace == html::Namespace::Html
                 && loaded.location.url.is_some()
@@ -1792,7 +1843,30 @@ fn load_critical_resources(
             }
             let (bytes, encoding, resolved_location, muted_errors) = if let Some(url) = &resolved.url {
                 let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
-                if kind == "SCRIPT" {
+                if module {
+                    // Only direct, same-origin requests are supported. Check
+                    // each element's CSP and request rules before any reuse.
+                    if !origin.same_origin(url) {
+                        return Err("External modules must stay on the document origin.".into());
+                    }
+                    let key = url.display();
+                    if module_urls.contains(&key) {
+                        if integrity.is_some() {
+                            return Err("Cannot revalidate module integrity without the original response bytes.".into());
+                        }
+                        let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
+                        let mut label = ScriptLabel::network(url, false);
+                        label.module = true;
+                        retain_script(&mut loaded.scripts, &mut script_payload, Script {
+                            node, label, source: String::new(),
+                        }, limit)?;
+                        was_reused = true;
+                        stats.reused += 1;
+                        pool.network_trace().reused(&key, kind, false);
+                        return Ok("reused a deferred module from this document".into());
+                    }
+                    module_urls.try_reserve(1).map_err(|_| "Could not reserve module URL storage.")?;
+                } else if kind == "SCRIPT" {
                     http::check_classic_script_origin(origin, url).inspect_err(&mut record_policy_refusal)?;
                 } else {
                     http::check_stylesheet_request(origin, url)?;
@@ -1812,6 +1886,9 @@ fn load_critical_resources(
                 };
                 trace_attempted = true;
                 let guard = |target: &crate::url::HttpUrl| {
+                    if module && target != url {
+                        return Err("Redirected JavaScript modules are not supported.".into());
+                    }
                     let target = Location {
                         url: Some(target.clone()),
                         path: None,
@@ -1937,18 +2014,25 @@ fn load_critical_resources(
                 style_bases.insert(node, resolved_location);
                 Ok(format!("loaded {resolved_name}"))
             } else {
-                let source = decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?;
+                let source = if module {
+                    // A legacy document encoding or Content-Type charset must
+                    // never change module source interpretation.
+                    decode_module(&bytes, script_limit, &|| check_cancel(cancel))?
+                } else {
+                    decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?
+                };
                 let bytes=source.len();
                 let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
-                let label = match (muted_errors, resolved_location.url.as_ref()) {
+                let mut label = match (muted_errors, resolved_location.url.as_ref()) {
                     (Some(muted), Some(url)) => ScriptLabel::network(url, muted),
                     _ => resolved_name.clone().into(),
                 };
+                label.module = module;
                 retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label},limit)?;
                 script_bytes+=bytes;
-                Ok(format!(
-                    "queued classic script after document parsing: {resolved_name}"
-                ))
+                if module { module_urls.insert(resolved_name.clone()); }
+                let kind = if module { "deferred module" } else { "classic script" };
+                Ok(format!("queued {kind} after document parsing: {resolved_name}"))
             }
         })();
         let meta_referrer_policy = referrer_policies.get(node).copied().flatten();
@@ -2131,6 +2215,7 @@ fn load_fonts(
                             .any(|&(start, end)| (start..=end).contains(code))
                     }))
         {
+            loaded.fonts.record_page_face(face, false);
             unused += 1;
             continue;
         }
@@ -2330,6 +2415,7 @@ fn load_fonts(
                 failures.join("; ")
             })
         })();
+        loaded.fonts.record_page_face(face, result.is_ok());
         stats.record("FONT", &label, reused, result, &mut loaded.events);
     }
     if unused > 0 {
@@ -2898,10 +2984,18 @@ pub(crate) fn check_classic_script_event(doc: &Document, node: usize) -> Result<
     Ok(())
 }
 
+fn decode_module(bytes: &[u8], limit: usize, check: &dyn Fn() -> Result<(), String>) -> Result<String, String> {
+    use crate::text_codec::{self, Encoding};
+    if Encoding::bom(bytes).is_some_and(|bom| bom != Encoding::UTF8) {
+        return Err("JavaScript module source must be UTF-8.".into());
+    }
+    text_codec::decode(bytes, Encoding::UTF8, limit, check)
+}
+
 fn check_script(doc: &Document, node: usize) -> Result<(), String> {
     match script_kind(doc, node) {
         ScriptKind::Classic => {}
-        ScriptKind::Module => return Err("JavaScript modules are not implemented.".into()),
+        ScriptKind::Module => return Err("A module cannot execute as a classic script.".into()),
         ScriptKind::Inert => {
             let value = doc.attr(node, "type").or_else(|| doc.attr(node, "language")).unwrap_or_default();
             return Err(format!("Non-classic script type {} is inert.", value.chars().take(80).collect::<String>()));
@@ -3447,6 +3541,12 @@ mod tests {
             .select(&["Page Face".into()], 700, false)
             .unwrap();
         assert!(Arc::ptr_eq(&plain.font, &bold.font));
+        let ready = |book: &fonts::Book, family: &str, text: &str| {
+            book.page_fonts.check(&[family.into()], 400, false, text, |_| Ok(())).unwrap()
+        };
+        assert!(ready(&loaded.fonts, "Page Face", "A"));
+        assert!(!ready(&loaded.fonts, "Page Face", "Ж"));
+        assert!(!ready(&loaded.fonts, "Invisible", "A"));
         assert!(loaded
             .events
             .iter()
@@ -3460,6 +3560,7 @@ mod tests {
         )))
         .unwrap();
         assert_eq!(blocked.fonts.len(), 0);
+        assert!(!ready(&blocked.fonts, "Page Face", "A"));
         assert!(blocked
             .events
             .iter()
@@ -3836,6 +3937,53 @@ throw new Error('hidden detail');
                         "/ok.js" | "/last.js" | "/integrity-mismatch.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
                         "/redirect.js" => { status=302; extra="Location: /last.js\r\n".into(); String::new() },
                         "/foreign-redirect.js" => { status=302; extra=format!("Location: http://localhost:{port}/unfetched.js\r\n"); String::new() },
+                        "/module-order" => r#"
+                            <script type=module src="/standalone.js" onload="order+='L'"></script>
+                            <script>var order='A'; document.addEventListener('DOMContentLoaded',function(){order+='D';});</script>
+                            <script defer src="/classic-deferred.js"></script>
+                            <script type=MODULE src="/standalone.js" onload="order+='R'"></script>
+                            <script type=module src="/other.js"></script>
+                        "#.into(),
+                        "/standalone.js" => {
+                            mime = "text/javascript;charset=windows-1252";
+                            r#"var localName='é';
+                            if (this !== undefined || document.currentScript !== null ||
+                                document.readyState !== 'interactive') throw 'module context';
+                            window.readLocal=function(){return localName;};
+                            order+='M';"#.into()
+                        },
+                        "/classic-deferred.js" => {
+                            mime = "text/javascript";
+                            "if (!document.currentScript || typeof localName !== 'undefined') throw 'leak'; order+='C';".into()
+                        },
+                        "/other.js" => {
+                            mime = "text/javascript";
+                            "let localName='second'; if(window.readLocal()===localName)throw 'scope'; order+='B';".into()
+                        },
+                        "/module-errors" => r#"
+                            <script>var order='';</script>
+                            <script type=module src="/graph.js" onerror="order+='E'" onload="order+='L'"></script>
+                            <script type=module src="/graph.js" onerror="order+='E'" onload="order+='L'"></script>
+                            <script type=module src="/next.js"></script>
+                        "#.into(),
+                        "/graph.js" => {
+                            mime = "text/javascript";
+                            "order+='bad'; import './dependency.js';".into()
+                        },
+                        "/next.js" => { mime="text/javascript"; "order+='N';".into() },
+                        "/module-denials" => format!(r#"
+                            <script type=module>throw 'inline';</script>
+                            <script async type=module src="/never-async.js"></script>
+                            <script type=module src="http://localhost:{port}/never-foreign.js"></script>
+                            <script type=module src="/foreign-redirect.js"></script>
+                            <script type=module src="/bad.js"></script>
+                            <script type=module integrity="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" src="/integrity-mismatch.js"></script>
+                        "#),
+                        "/module-csp" => {
+                            extra="Content-Security-Policy: script-src 'none'\r\n".into();
+                            "<script type=module src=/never-csp.js></script>".into()
+                        },
+                        "/module.js" => { mime = "text/javascript"; "var moduleLocal=3;".to_owned() },
                         "/bad.js" => "<html>This is not JavaScript</html>".to_owned(),
                         "/no-type.js" => { mime=""; "var missingType=1;".to_owned() },
                         "/csp" => { extra="Content-Security-Policy: script-src 'self'\r\n".into(); "<script src=/ok.js></script><script>blocked()</script>".into() },
@@ -4164,6 +4312,57 @@ throw new Error('hidden detail');
     }
 
     #[test]
+    fn standalone_modules_are_deferred_isolated_utf8_and_evaluated_once() {
+        let site = Site::new();
+        let mut loaded = site.load("/module-order", http::FetchMode::Normal, true);
+        assert_eq!(loaded.scripts.len(), 5, "{:?}", loaded.events);
+        assert_eq!(site.requests.lock().unwrap().iter()
+            .filter(|request| request.starts_with("GET /standalone.js ")).count(), 1);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&loaded.location);
+        page.set_resource_base(&loaded.base);
+        let mut forms = crate::forms::Forms::new(&loaded.document);
+        let outcome = page.start(&mut loaded.document, &mut forms, &loaded.scripts);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let result = page.console_eval(&mut loaded.document, &mut forms,
+            "if(order!=='AMLCRBD' || window.readLocal()!=='é' || typeof localName!=='undefined')throw order;");
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn standalone_modules_reuse_failed_parse_without_classic_fallback() {
+        let site = Site::new();
+        let mut loaded = site.load("/module-errors", http::FetchMode::Normal, true);
+        let mut page = crate::scripting::Page::new();
+        page.set_location(&loaded.location);
+        page.set_resource_base(&loaded.base);
+        let mut forms = crate::forms::Forms::new(&loaded.document);
+        let run = page.start(&mut loaded.document, &mut forms, &loaded.scripts);
+        assert_eq!(run.errors, 1, "{}", page.report());
+        let result = page.console_eval(&mut loaded.document, &mut forms, "if (order !== 'EEN') throw order;");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let requests = site.requests.lock().unwrap();
+        let paths: Vec<_> = requests.iter().map(|r| r.split_whitespace().nth(1).unwrap()).collect();
+        assert_eq!(paths, ["/module-errors", "/graph.js", "/next.js"]);
+    }
+
+    #[test]
+    fn standalone_modules_apply_origin_mime_integrity_csp_and_source_limits() {
+        let site = Site::new();
+        for path in ["/module-denials", "/module-csp"] {
+            let loaded = site.load(path, http::FetchMode::Normal, true);
+            assert!(loaded.scripts.is_empty(), "{:?}", loaded.events);
+        }
+        let requests = site.requests.lock().unwrap();
+        let paths: Vec<_> = requests.iter().map(|r| r.split_whitespace().nth(1).unwrap()).collect();
+        assert_eq!(paths, ["/module-denials", "/foreign-redirect.js", "/bad.js", "/integrity-mismatch.js", "/module-csp"]);
+        assert_eq!(decode_module(b"\xef\xbb\xbfabc", 3, &|| Ok(())).unwrap(), "abc");
+        assert!(decode_module(b"\xff\xfea\0", 16, &|| Ok(())).is_err());
+        assert!(decode_module(b"abcd", 3, &|| Ok(())).is_err());
+        assert!(decode_module(b"x", 3, &|| Err("cancelled".into())).is_err());
+    }
+
+    #[test]
     fn script_network_loading_enforces_mime_origin_integrity_csp_and_full_reload() {
         let site = Site::new();
         let loaded = site.load("/page", http::FetchMode::FullReload, true);
@@ -4173,7 +4372,7 @@ throw new Error('hidden detail');
                 .iter()
                 .map(|s| s.source.as_str())
                 .collect::<Vec<_>>(),
-            ["var a=1;", "var external=2;", "var external=2;"]
+            ["var a=1;", "var external=2;", "var external=2;", "var moduleLocal=3;"]
         );
         let requests = site.requests.lock().unwrap().clone();
         assert_eq!(
@@ -4189,7 +4388,8 @@ throw new Error('hidden detail');
                 "/bad.js",
                 "/no-type.js",
                 "/foreign-redirect.js",
-                "/integrity-mismatch.js"
+                "/integrity-mismatch.js",
+                "/module.js"
             ]
         );
         assert!(requests
@@ -5509,3 +5709,7 @@ throw marker;
 #[cfg(test)]
 #[path="loader_media_query_tests.rs"]
 mod media_query_tests;
+
+#[cfg(test)]
+#[path = "loader_location_tests.rs"]
+mod location_tests;

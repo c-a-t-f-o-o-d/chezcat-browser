@@ -8,6 +8,15 @@ use std::sync::Arc;
 
 pub(super) const NAVIGATION_REQUEST_ALLOWANCE: usize = 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocationOperation {
+    Assign,
+    Replace,
+    Reload,
+    Hash,
+    Search,
+}
+
 #[derive(Clone, Debug)]
 pub struct Navigation {
     pub target: Location,
@@ -61,9 +70,7 @@ impl Bridge<'_> {
     fn queue_navigation(
         &mut self,
         reference: &str,
-        replace: bool,
-        reload: bool,
-        hash_setter: bool,
+        operation: LocationOperation,
     ) -> Result<(), String> {
         if self.state.retiring || self.state.beforeunload_dispatching {
             return Ok(());
@@ -79,18 +86,28 @@ impl Bridge<'_> {
             .as_ref()
             .ok_or("Script navigation currently requires an HTTP or HTTPS document.")?;
         let target = crate::navigation::resolve(reference, current)?;
-        if hash_setter && current.fragment.as_deref().unwrap_or("") == target.fragment.as_deref().unwrap_or("") {
+        if operation == LocationOperation::Hash
+            && current.fragment.as_deref().unwrap_or("") == target.fragment.as_deref().unwrap_or("")
+        {
             return Ok(());
         }
-        if target
-            .url
-            .as_ref()
-            .is_none_or(|url| !origin.same_origin(url))
-        {
-            return Err(
-                "Script navigation must keep the document's scheme, host and port in this build."
-                    .into(),
-            );
+        let destination = target.url.as_ref().ok_or("Location requires a web destination.")?;
+        // A child can hold a reference to the main Location. Only the main
+        // window itself may request an origin change, and only for a full URL.
+        if !origin.same_origin(destination) {
+            if !matches!(operation, LocationOperation::Assign | LocationOperation::Replace)
+                || self.state.navigation_incumbent != Some(WINDOW)
+                || !crate::navigation::secure_location_target(origin, destination)
+            {
+                return Err(
+                    "Cross-origin Location navigation requires an eligible top-level HTTPS request."
+                        .into(),
+                );
+            }
+            if self.state.history.active.is_some() {
+                self.validate_history_active().map_err(|(_, message)| message)?;
+            }
+            self.state.dynamic.policy.check_script_sandbox()?;
         }
         if self.state.navigation_requests >= NAVIGATION_REQUEST_ALLOWANCE {
             return Err("Script navigation request limit reached (16 per document).".into());
@@ -105,9 +122,10 @@ impl Bridge<'_> {
             // HTML Location-object navigate: auto becomes replace only before
             // complete loading without transient incumbent-window activation.
             // Capture here, not when App later drains the completed JS job.
-            replace: replace || (!self.state.document_complete
-                && !self.state.incumbent_has_transient_activation(Instant::now())),
-            reload,
+            replace: matches!(operation, LocationOperation::Replace | LocationOperation::Reload)
+                || (!self.state.document_complete
+                    && !self.state.incumbent_has_transient_activation(Instant::now())),
+            reload: operation == LocationOperation::Reload,
             fragment_navigation: reference.contains('#'),
         });
         Ok(())
@@ -120,9 +138,8 @@ impl Bridge<'_> {
         value: &Value,
     ) -> Result<(), String> {
         let text = self.text(value)?;
-        let hash_setter = object == LOCATION && property == "hash";
-        let reference = if hash_setter {
-            format!("#{}", text.strip_prefix('#').unwrap_or(&text))
+        let (reference, operation) = if object == LOCATION && property == "hash" {
+            (format!("#{}", text.strip_prefix('#').unwrap_or(&text)), LocationOperation::Hash)
         } else if object == LOCATION && property == "search" {
             let location = self
                 .state
@@ -130,7 +147,9 @@ impl Bridge<'_> {
                 .as_ref()
                 .ok_or("Location is unavailable.")?;
             let query = text.strip_prefix('?').unwrap_or(&text);
-            let mut reference = location.pathname.clone();
+            // A pathname beginning with "//" must not become an authority
+            // when the URL is resolved again after a query edit.
+            let mut reference = format!("{}{}", location.origin, location.pathname);
             if !text.is_empty() {
                 reference.push('?');
                 reference.push_str(&query.replace('#', "%23"));
@@ -139,11 +158,11 @@ impl Bridge<'_> {
                 reference.push('#');
                 reference.push_str(fragment);
             }
-            reference
+            (reference, LocationOperation::Search)
         } else {
-            text
+            (text, LocationOperation::Assign)
         };
-        self.queue_navigation(&reference, false, false, hash_setter)
+        self.queue_navigation(&reference, operation)
     }
 
     pub(super) fn location_call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -152,7 +171,12 @@ impl Bridge<'_> {
             "assign" | "replace" => {
                 let value = args.first().ok_or("Location navigation needs a URL.")?;
                 let reference = self.text(value)?;
-                self.queue_navigation(&reference, method == "replace", false, false)?;
+                let operation = if method == "replace" {
+                    LocationOperation::Replace
+                } else {
+                    LocationOperation::Assign
+                };
+                self.queue_navigation(&reference, operation)?;
             }
             "reload" => {
                 let reference = self
@@ -162,7 +186,7 @@ impl Bridge<'_> {
                     .ok_or("Location is unavailable.")?
                     .href
                     .clone();
-                self.queue_navigation(&reference, true, true, false)?;
+                self.queue_navigation(&reference, LocationOperation::Reload)?;
             }
             _ => return Err(format!("Location method {method:?} is not supported.")),
         }
@@ -328,6 +352,130 @@ mod tests {
     }
 
     #[test]
+    fn top_level_https_location_crosses_origins_only_on_commit() {
+        for (statement, replace) in [
+            ("window.location = target;", false),
+            ("document.location = target;", false),
+            ("location.href = target;", false),
+            ("location.assign({toString:function(){return target;}});", false),
+            ("location.replace(target);", true),
+        ] {
+            let (mut doc, mut forms, mut page) = deferred(&format!(
+                "window.onload = function () {{
+                    var target = 'https://other.test/next?q=1#part', before = location.href;
+                    setTimeout(function () {{
+                        {statement}
+                        if (location.href !== before || document.URL !== before) throw 'premature commit';
+                    }}, 3000);
+                }};"
+            ));
+            page.set_history_context(HistoryData::Null, true, 1);
+            page.finish_loading(&mut doc, &mut forms);
+            assert!(!page.has_navigation_request());
+            let due = page.state.timers.deadline().unwrap();
+            let outcome = page.poll_timer_at(&mut doc, &mut forms, due).unwrap();
+            assert_eq!(outcome.errors, 0, "{statement}\n{}", page.report());
+            assert_eq!(page.state.location.as_ref().unwrap().href, "https://www.example.test/bridge");
+            let request = page.take_navigation().unwrap();
+            assert_eq!(request.target.display(), "https://other.test/next?q=1#part");
+            assert_eq!(request.replace, replace);
+            assert!(!request.reload);
+            assert!(matches!(request.request, crate::http::Request::Get));
+            assert!(request.form_policy.is_none());
+        }
+    }
+
+    #[test]
+    fn stale_document_timer_cannot_request_a_cross_origin_navigation() {
+        let (mut doc, mut forms, mut page) = deferred(
+            "setTimeout(function () { location.href = 'https://other.test/next'; }, 3000);",
+        );
+        page.set_history_context(HistoryData::Null, true, 1);
+        page.finish_loading(&mut doc, &mut forms);
+        let active = page.state.history.active.as_ref().unwrap().clone();
+        active.borrow_mut().update(
+            crate::session_history::Entry {
+                location: crate::navigation::address(
+                    "https://www.example.test/new", &Location::home(),
+                ).unwrap(),
+                document: 1,
+                request: crate::http::Request::Get,
+                scroll: 0,
+                scroll_restoration: Default::default(),
+                data: HistoryData::Null,
+            },
+            false,
+        ).unwrap();
+        let due = page.state.timers.deadline().unwrap();
+        let outcome = page.poll_timer_at(&mut doc, &mut forms, due).unwrap();
+        assert_eq!(outcome.errors, 1, "{}", page.report());
+        assert!(page.report().contains("fully active document"), "{}", page.report());
+        assert_eq!(page.state.navigation_requests, 0);
+        assert!(!page.has_navigation_request());
+    }
+
+    #[test]
+    fn cross_origin_location_does_not_relax_history_or_sandbox() {
+        let (mut doc, mut forms, mut page) = deferred("");
+        page.set_history_context(HistoryData::Null, true, 1);
+        page.finish_loading(&mut doc, &mut forms);
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+            var failures = 0, target = 'https://other.test/next';
+            try { history.pushState(1, '', target); } catch (e) { if (e.name === 'SecurityError') failures++; }
+            try { history.replaceState(2, '', target); } catch (e) { if (e.name === 'SecurityError') failures++; }
+            if (failures !== 2 || history.length !== 1 || history.state !== null) throw 'history changed';
+        "#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        page.state.dynamic.policy.add_header("sandbox allow-scripts");
+        let result = page.console_eval(&mut doc, &mut forms, "location.assign(target);");
+        assert_eq!(result.errors, 1, "{}", page.report());
+        assert!(page.report().contains("sandbox"), "{}", page.report());
+        assert_eq!(page.state.navigation_requests, 0);
+        assert!(!page.has_navigation_request());
+    }
+
+    #[test]
+    fn location_component_edits_and_reload_preserve_network_like_paths() {
+        let address = "https://www.example.test//other.test/next?q=1#part";
+        for (statement, suffix) in [
+            ("location.search = '?q=2';", "?q=2#part"),
+            ("location.hash = '#new';", "?q=1#new"),
+            ("location.reload();", "?q=1#part"),
+        ] {
+            let mut page = run_from(address, statement);
+            assert_eq!(page.error_count(), 0, "{statement}\n{}", page.report());
+            assert_eq!(
+                page.take_navigation().unwrap().target.display(),
+                format!("https://www.example.test//other.test/next{suffix}")
+            );
+        }
+    }
+
+    #[test]
+    fn child_cannot_redirect_the_main_location_across_origins() {
+        for operation in [
+            "loc.href = target;",
+            "loc.assign(target);",
+            "replace.call(loc, target);",
+        ] {
+            let mut page = run(&format!(
+                "var frame=document.createElement('iframe'); frame.hidden=true;
+                 document.body.appendChild(frame);
+                 var child=frame.contentWindow.Function('loc','replace','target',{operation:?});
+                 location.assign('/keep');
+                 child(location, location.replace, 'https://other.test/next');"
+            ));
+            assert_eq!(page.error_count(), 1, "{operation}\n{}", page.report());
+            assert!(page.report().contains("Cross-origin Location"), "{}", page.report());
+            assert_eq!(page.state.navigation_requests, 1);
+            assert_eq!(
+                page.take_navigation().unwrap().target.display(),
+                "https://www.example.test/keep"
+            );
+        }
+    }
+
+    #[test]
     fn transient_activation_is_native_bounded_and_not_synthetic_dispatch() {
         let handler = "document.addEventListener('keydown',function(){location.assign('/destination');});";
         let (mut doc, mut forms, mut page) = deferred(handler);
@@ -414,13 +562,19 @@ mod tests {
         for source in [
             "location.assign('file:///etc/passwd');",
             "location.href='javascript:throw 1';",
-            "location.replace('https://other.test/');",
+            "location.replace('https://user:pass@other.test/');",
+            "location.assign('https://localhost/');",
+            "location.href='https://127.0.0.1/';",
             "location.href='http://www.example.test/';",
             "for(var i=0;i<17;i++)location.assign('/search?q='+i);",
+            "for(var i=0;i<17;i++)location.assign('https://other.test/?q='+i);",
         ] {
             let page = run(source);
             assert_eq!(page.error_count(), 1, "{}\n{}", source, page.report());
         }
+        let mut insecure = run_from("http://www.example.test/", "location.assign('https://other.test/');");
+        assert_eq!(insecure.error_count(), 1, "{}", insecure.report());
+        assert!(insecure.take_navigation().is_none());
         let page = run("document.cookie='a=one; Path=/; Secure';if(document.cookie!=='a=one')throw Error('session cookie');document.cookie='a=; Path=/; Max-Age=0; Secure';if(document.cookie!=='')throw Error('deletion');");
         assert_eq!(page.error_count(), 0, "{}", page.report());
     }

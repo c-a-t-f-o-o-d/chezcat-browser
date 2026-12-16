@@ -673,7 +673,10 @@ pub(crate) fn parse_contextual_fragment_units(input:&[u16],context:&str,scriptin
 }
 
 fn checked_fragment(input:&str,context:&str,scripting:bool,contextual_svg:bool)->Result<Document,String>{
-    if !matches!(context, "div" | "span" | "p" | "a" | "section" | "article" | "main" | "header" | "footer" | "aside" | "nav" | "li" | "ul" | "ol" | "dl" | "dt" | "dd" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "em" | "b" | "strong" | "i" | "u" | "small" | "label" | "pre" | "blockquote" | "body" | "title" | "textarea" | "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "select" | "optgroup" | "option" | "template" | "noscript") {
+    // Cell contents use the ordinary in-body fragment path. The checked
+    // token loop still rejects row/cell boundaries and table recovery, so
+    // input cannot close the context or create siblings in the outer row.
+    if !matches!(context, "td" | "th" | "div" | "span" | "p" | "a" | "section" | "article" | "main" | "header" | "footer" | "aside" | "nav" | "li" | "ul" | "ol" | "dl" | "dt" | "dd" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "em" | "b" | "strong" | "i" | "u" | "small" | "label" | "pre" | "blockquote" | "body" | "title" | "textarea" | "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "select" | "optgroup" | "option" | "template" | "noscript") {
         return Err("HTML fragment parsing for this element context is not implemented.".into());
     }
     parse_internal_with_svg(input, Some(context), scripting, None, None, contextual_svg)
