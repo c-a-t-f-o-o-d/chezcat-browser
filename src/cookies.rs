@@ -135,6 +135,17 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
+    /// Clear every cookie in this in-memory browser session. The shared lock
+    /// makes the action atomic across tabs and network workers. A later
+    /// response may establish a new cookie; no names or values are returned.
+    pub fn clear(&self) -> Result<usize, String> {
+        let mut store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        let removed = store.cookies.len();
+        store.cookies.clear();
+        Ok(removed)
+    }
+
     /// Process one Set-Cookie field value, not a comma-joined header list.
     /// Rejected input leaves existing live cookies intact; errors contain no
     /// input data. Expired cookies are discarded before capacity checks.
@@ -715,6 +726,27 @@ fn cookie_date(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_removes_http_only_and_partitioned_cookies_without_disclosing_values() {
+        let session = Session::default();
+        let first = url("https://first.example.test/");
+        let resource = url("https://resource.other.test/");
+        session.set_http(&first, "private=secret; HttpOnly; Secure; Path=/").unwrap();
+        session.set_http_with_access(&resource,
+            "partitioned=secret; Secure; Partitioned; SameSite=None; Path=/",
+            Access::new(Some(&first), &resource), false).unwrap();
+        assert!(session.request_header(&first, true, false).contains("private=secret"));
+        assert!(session.request_header_with_access(&resource,
+            Access::new(Some(&first), &resource), false, false).contains("partitioned=secret"));
+        assert_eq!(session.clear().unwrap(), 2);
+        assert_eq!(session.request_header(&first, true, false), "");
+        assert_eq!(session.request_header_with_access(&resource,
+            Access::new(Some(&first), &resource), false, false), "");
+        assert_eq!(session.clear().unwrap(), 0);
+        session.set_document(&first, "new=value; Secure; Path=/").unwrap();
+        assert_eq!(session.document(&first), "new=value");
+    }
 
     #[test]
     fn partitioned_cookies_keep_same_name_replacement_and_deletion_within_the_top_level_site() {

@@ -278,6 +278,10 @@ fn settings_apply_controls_scripts_images_zoom_home_and_persists() {
     key(&mut app, 0x09);
     assert!(focus(&app) == Action::BlockingOptions);
     key(&mut app, 0x09);
+    assert_eq!(focus(&app), Action::HstsClear);
+    key(&mut app, 0x09);
+    assert_eq!(focus(&app), Action::CookieClear);
+    key(&mut app, 0x09);
     assert_eq!(focus(&app), Action::ThemeCatalog);
     for _ in 0..app.browser_focus_order().len() {
         if focus(&app) == Action::Apply {
@@ -1254,6 +1258,34 @@ fn settings_new_tab_radio_choice_is_staged_keyboard_accessible_and_persistent() 
         crate::profile::NewTabFocus::Foreground);
     app.show_settings();
     assert_eq!(app.browser_panel.as_ref().unwrap().new_tab_focus, crate::profile::NewTabFocus::Foreground);
+}
+
+#[test]
+fn settings_clear_session_cookies_is_confirmed_shared_and_preserves_profile_state() {
+    let fixture = Fixture::new();
+    let mut first = fixture.app("<title>Session</title>");
+    let mut second = App::new();
+    second.cookies = first.cookies.clone();
+    let origin = crate::url::parse("https://account.example.test/").unwrap().0;
+    first.cookies.set_http(&origin, "session=private; HttpOnly; Secure; Path=/").unwrap();
+    assert!(second.cookies.request_header(&origin, true, false).contains("session=private"));
+    let profile_before = first.profile.data().clone();
+    let history_before = first.browsing_history.data().clone();
+
+    first.show_settings();
+    click_visible(&mut first, Action::CookieClear);
+    assert!(matches!(first.browser_panel.as_ref().unwrap().kind, PanelKind::CookieClear));
+    click(&mut first, Action::Cancel);
+    assert!(second.cookies.request_header(&origin, true, false).contains("session=private"));
+    click_visible(&mut first, Action::CookieClear);
+    click(&mut first, Action::ConfirmCookieClear);
+    assert!(matches!(first.browser_panel.as_ref().unwrap().kind, PanelKind::Settings));
+    assert_eq!(second.cookies.request_header(&origin, true, false), "");
+    assert!(first.status.contains("1 session cookies across all open tabs"));
+    assert_eq!(first.profile.data(), &profile_before);
+    assert_eq!(first.browsing_history.data(), &history_before);
+    first.cookies.set_document(&origin, "new=value; Secure; Path=/").unwrap();
+    assert_eq!(second.cookies.document(&origin), "new=value");
 }
 
 #[test]
