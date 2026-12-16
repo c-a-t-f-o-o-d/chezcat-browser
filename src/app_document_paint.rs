@@ -12,6 +12,8 @@ static PAINT_OFFSCREEN_HORIZONTAL_TEXT: std::sync::atomic::AtomicBool = std::syn
 #[cfg(test)]
 static PAINT_OFFSCREEN_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
+static PAINT_OFFSCREEN_CHUNK_SKIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
 static PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
@@ -129,11 +131,33 @@ impl DocumentPainter<'_> {
             self.height,
             (self.background_color)(0xffffff),
         );
-        for (item_index, item) in self.page.items.iter().enumerate() {
-            if item_index % 64 == 0 && interrupt.is_some_and(|signal| signal.is_cancelled()) {
-                return None;
+        // Opacity transitions require every item; ordinary pages can skip whole offscreen chunks.
+        let skip_chunks = opacity.is_none();
+        #[cfg(test)]
+        let skip_chunks = skip_chunks
+            && !PAINT_OFFSCREEN_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed)
+            && !PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed)
+            && !PAINT_OFFSCREEN_HORIZONTAL.load(std::sync::atomic::Ordering::Relaxed)
+            && !PAINT_OFFSCREEN_HORIZONTAL_TEXT.load(std::sync::atomic::Ordering::Relaxed)
+            && !PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed)
+            && !PAINT_OFFSCREEN_CHUNK_SKIP.load(std::sync::atomic::Ordering::Relaxed);
+        let mut next_index = 0;
+        while next_index < self.page.items.len() {
+            if next_index % layout::PAINT_CHUNK_SIZE == 0 {
+                if interrupt.is_some_and(|signal| signal.is_cancelled()) {
+                    return None;
+                }
+                if paint_refused { break; }
+                if skip_chunks && self.page.paint_chunk_offscreen(
+                    next_index / layout::PAINT_CHUNK_SIZE, self.scroll, bottom - top,
+                ) {
+                    next_index = (next_index + layout::PAINT_CHUNK_SIZE).min(self.page.items.len());
+                    continue;
+                }
             }
-            if paint_refused { break; }
+            let item_index = next_index;
+            next_index += 1;
+            let item = &self.page.items[item_index];
             if let Some(painter) = &mut opacity {
                 painter.advance(&mut canvas, item_index);
                 if painter.hidden() { continue; }
@@ -406,6 +430,12 @@ mod offscreen_bench_tests {
         assert!(app.page.runs.len() >= 1_000, "fixture needs many text runs");
         app.scroll_by(24_000);
         assert!(app.scroll >= 10_000);
+        let total_chunks = app.page.items.len().div_ceil(layout::PAINT_CHUNK_SIZE);
+        let offscreen_chunks = (0..total_chunks)
+            .filter(|&index| app.page.paint_chunk_offscreen(index, app.scroll, app.viewport_height()))
+            .count();
+        assert!(offscreen_chunks >= 100, "fixture needs offscreen chunks: {offscreen_chunks}");
+        eprintln!("paint chunks={total_chunks} offscreen_chunks={offscreen_chunks}");
         let mut checksums = Vec::new();
         for batch in 0..6 {
             let modes = if batch % 2 == 0 {
@@ -432,6 +462,69 @@ mod offscreen_bench_tests {
         PAINT_OFFSCREEN_CLIP_SETUP.store(false, Ordering::Relaxed);
         assert!(checksums.iter().all(|value| *value == checksums[0]));
         eprintln!("paint checksum={} runs={}", checksums[0], app.page.runs.len());
+    }
+}
+
+#[cfg(test)]
+mod paint_chunk_bench_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "repeatable paired long-page paint-chunk measurement"]
+    fn long_page_chunk_skip_measurement() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "chezcat-paint-chunks-{}-{}.html",
+            std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut html = String::from("<!doctype html><style>body{margin:0}p{margin:0;height:24px;color:#123456}</style>");
+        for i in 0..2_000 {
+            html.push_str(&format!("<p>Readable line {i} for scrolling paint</p>"));
+        }
+        std::fs::write(&path, html).unwrap();
+        let mut app = App::new();
+        app.resize(320, 240);
+        app.open(&path);
+        app.wait_for_load();
+        let _ = std::fs::remove_file(&path);
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        app.scroll_by(24_000);
+        assert!(app.page.runs.len() >= 1_000 && app.scroll >= 10_000);
+        let chunks = app.page.items.len().div_ceil(layout::PAINT_CHUNK_SIZE);
+        let skipped = (0..chunks)
+            .filter(|&index| app.page.paint_chunk_offscreen(index, app.scroll, app.viewport_height()))
+            .count();
+        assert!(skipped >= 100);
+        let mut checksums = Vec::new();
+        for batch in 0..6 {
+            let modes = if batch % 2 == 0 {
+                [("linear", true), ("chunks", false)]
+            } else {
+                [("chunks", false), ("linear", true)]
+            };
+            for (mode, old_path) in modes {
+                PAINT_OFFSCREEN_CHUNK_SKIP.store(old_path, Ordering::Relaxed);
+                let _ = app.paint_document();
+                let start = Instant::now();
+                let mut checksum = 0u64;
+                for _ in 0..30 {
+                    let canvas = app.paint_document().canvas;
+                    checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                        sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                    });
+                    std::hint::black_box(checksum);
+                }
+                checksums.push(checksum);
+                eprintln!("chunk paint mode={mode} batch={batch} ns_per_paint={}",
+                    start.elapsed().as_nanos() / 30);
+            }
+        }
+        PAINT_OFFSCREEN_CHUNK_SKIP.store(false, Ordering::Relaxed);
+        assert!(checksums.iter().all(|value| *value == checksums[0]));
+        eprintln!("chunk paint checksum={} chunks={} skipped={} runs={}",
+            checksums[0], chunks, skipped, app.page.runs.len());
     }
 }
 
