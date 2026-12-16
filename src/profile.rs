@@ -352,20 +352,36 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("Cannot inspect the profile: {error}")),
     };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    if profile_link(&metadata) || !metadata.is_file() {
         return Err("The profile must be a regular file, not a directory or symbolic link.".into());
     }
     if metadata.len() > MAX_PROFILE_BYTES as u64 {
         return Err("The profile exceeds the 1 MiB file limit.".into());
     }
-    let file = File::open(path).map_err(|error| format!("Cannot open the profile: {error}"))?;
-    if !file
+    #[cfg(windows)]
+    let expected = fs::canonicalize(path)
+        .map_err(|error| format!("Cannot resolve the profile: {error}"))?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
+        options.read(true).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        options.open(path)
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path);
+    let file = file.map_err(|error| format!("Cannot open the profile: {error}"))?;
+    let opened = file
         .metadata()
-        .map_err(|error| format!("Cannot inspect the opened profile: {error}"))?
-        .is_file()
-    {
+        .map_err(|error| format!("Cannot inspect the opened profile: {error}"))?;
+    if profile_link(&opened) || !opened.is_file() {
         return Err("The opened profile is not a regular file.".into());
     }
+    if opened.len() > MAX_PROFILE_BYTES as u64 {
+        return Err("The profile exceeds the 1 MiB file limit.".into());
+    }
+    #[cfg(windows)]
+    ensure_profile_identity(&file, &expected)?;
     let mut bytes = Vec::new();
     file.take(MAX_PROFILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -374,6 +390,55 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("The profile exceeds the 1 MiB file limit.".into());
     }
     Ok(Some(bytes))
+}
+
+fn profile_link(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return metadata.file_attributes() & 0x400 != 0;
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+#[cfg(windows)]
+fn ensure_profile_identity(file: &File, expected: &Path) -> Result<(), String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        let length = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        if length == 0 {
+            return Err(format!("Cannot resolve the opened profile: {}", std::io::Error::last_os_error()));
+        }
+        if length < path.len() {
+            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
+            if actual != expected {
+                return Err("The opened profile path changed during loading.".into());
+            }
+            return Ok(());
+        }
+        if length > 32768 {
+            return Err("The opened profile path is too long.".into());
+        }
+        path.resize(length + 1, 0);
+    }
 }
 
 fn normalize(data: &mut Data) -> Result<(), String> {
@@ -1249,6 +1314,47 @@ mod tests {
             .unwrap_err()
             .contains("already exists"));
         assert_eq!(store.data(), &Data::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opened_profile_handle_must_match_the_checked_path() {
+        let fixture = Fixture::new();
+        let selected = fixture.file();
+        let alternate = fixture.0.join("alternate-profile.txt");
+        fs::write(&selected, encode(&sample()).unwrap()).unwrap();
+        fs::write(&alternate, encode(&sample()).unwrap()).unwrap();
+        let expected = fs::canonicalize(&selected).unwrap();
+        ensure_profile_identity(&File::open(&selected).unwrap(), &expected).unwrap();
+        assert!(ensure_profile_identity(&File::open(&alternate).unwrap(), &expected)
+            .unwrap_err()
+            .contains("changed"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaced_profile_parent_cannot_redirect_the_opened_handle() {
+        use std::os::windows::fs::symlink_dir;
+        use std::os::windows::fs::OpenOptionsExt;
+        let fixture = Fixture::new();
+        let selected = fixture.0.join("selected");
+        let alternate = fixture.0.join("alternate");
+        fs::create_dir(&selected).unwrap();
+        fs::create_dir(&alternate).unwrap();
+        let profile = selected.join("profile.txt");
+        fs::write(&profile, encode(&sample()).unwrap()).unwrap();
+        fs::write(alternate.join("profile.txt"), encode(&sample()).unwrap()).unwrap();
+        let expected = fs::canonicalize(&profile).unwrap();
+        fs::rename(&selected, fixture.0.join("moved")).unwrap();
+        if let Err(error) = symlink_dir(&alternate, &selected) {
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            return;
+        }
+        let mut options = OpenOptions::new();
+        let opened = options.read(true).custom_flags(0x0020_0000).open(&profile).unwrap();
+        assert!(ensure_profile_identity(&opened, &expected)
+            .unwrap_err()
+            .contains("changed"));
     }
 
     #[test]
