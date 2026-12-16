@@ -11,7 +11,7 @@ use crate::layout::{self, ClientBox, Layout};
 
 #[path = "script_geometry_scroll_offsets.rs"]
 mod scroll_offsets;
-pub(crate) use scroll_offsets::Axis;
+pub(crate) use scroll_offsets::{Axis, ScrollIntoViewBlock};
 
 #[path = "script_geometry_offset_coordinates.rs"]
 mod offset_coordinates;
