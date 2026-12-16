@@ -388,6 +388,7 @@ struct HitRegion {
 }
 
 const HIT_CHUNK_SIZE: usize = 64;
+pub(crate) const PAINT_CHUNK_SIZE: usize = 64;
 
 struct HitChunk {
     left: i32,
@@ -401,6 +402,12 @@ impl HitChunk {
     fn can_contain(&self, x: i32, y: i32) -> bool {
         self.has_fixed || (x >= self.left && x < self.right && y >= self.top && y < self.bottom)
     }
+}
+
+struct PaintChunk {
+    top: i32,
+    bottom: i32,
+    has_fixed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -528,6 +535,7 @@ pub struct ViewportLayout {
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
     hit_chunks: Vec<HitChunk>,
+    paint_chunks: Vec<PaintChunk>,
     pub height: i32,
     pub client_boxes: Vec<Option<ClientBox>>,
     pub scroll_heights: Vec<Option<i32>>,
@@ -564,6 +572,42 @@ pub(crate) enum FragmentScroll {
 }
 
 impl ViewportLayout {
+    /// Fixed items translate on scroll, so their original chunk bounds cannot
+    /// reject a viewport. Other chunks retain final layout coordinates.
+    pub(crate) fn paint_chunk_offscreen(&self, chunk: usize, scroll: i32, height: i32) -> bool {
+        if height <= 0 { return false; }
+        self.paint_chunks.get(chunk).is_some_and(|bounds|
+            !bounds.has_fixed && (bounds.bottom <= scroll
+                || bounds.top >= scroll.saturating_add(height)))
+    }
+
+    fn build_paint_chunks(&mut self) {
+        self.paint_chunks = self.items.chunks(PAINT_CHUNK_SIZE)
+            .zip(self.fixed_items.chunks(PAINT_CHUNK_SIZE))
+            .map(|(items, fixed)| {
+                let bounds = items.iter().map(|item| match item {
+                    PaintItem::Text(index) => {
+                        let run = &self.runs[*index];
+                        (run.y, run.height())
+                    }
+                    PaintItem::Control(index) => {
+                        let control = &self.controls[*index];
+                        (control.y, control.height)
+                    }
+                    PaintItem::Rect { y, height, .. }
+                    | PaintItem::RoundedRect { y, height, .. }
+                    | PaintItem::Background { y, height, .. }
+                    | PaintItem::Image { y, height, .. }
+                    | PaintItem::HitBox { y, height, .. } => (*y, *height),
+                });
+                let (top, bottom) = bounds.fold((i32::MAX, i32::MIN), |(top, bottom), (y, height)| {
+                    (top.min(y), bottom.max(y.saturating_add(height)))
+                });
+                PaintChunk { top, bottom, has_fixed: fixed.iter().any(|&value| value) }
+            })
+            .collect();
+    }
+
     pub(crate) fn has_fixed_paint(&self) -> bool {
         !self.fixed.items.is_empty() || !self.fixed.runs.is_empty() || !self.fixed.controls.is_empty()
     }
@@ -1157,6 +1201,7 @@ fn format_viewport(
         target_nodes: Vec::new(),
         hits: Vec::new(),
         hit_chunks: Vec::new(),
+        paint_chunks: Vec::new(),
         height: 0,
         client_boxes: vec![None; doc.nodes.len()],
         scroll_heights:vec![None;doc.nodes.len()],
@@ -1429,6 +1474,7 @@ fn format_viewport(
     engine.build_hits();
     engine.restore_source_order(budget.as_deref_mut())?;
     engine.finish_visibility_outputs(budget.as_deref_mut())?;
+    engine.layout.build_paint_chunks();
     check()?;
     let indices = |flags: &[bool]| {
         flags
