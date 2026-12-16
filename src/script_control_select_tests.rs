@@ -31,6 +31,7 @@ for(var row of [[HTMLInputElement,RI,x,a],[HTMLTextAreaElement,RA,a,x]]){
  method.call(target,-1,4294967297);if(target.selectionStart!==1||target.selectionEnd!==1)throw 'unsigned wrapping';
  method.call(target,0,Infinity);if(target.selectionEnd!==0)throw 'infinity to zero';
  method.call(target,1,3,'\uD800');if(target.selectionStart!==1||target.selectionEnd!==3)throw 'raw direction default';
+ try{method.call(target,2,2,'backward');throw 'collapsed backward silently lost';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(target.selectionStart!==1||target.selectionEnd!==3)throw 'collapsed direction refusal mutated selection';
  target.setSelectionRange=function(){return 'own';};if(target.setSelectionRange()!=='own'||method.call(target,0,2)!==undefined)throw 'saved method';delete target.setSelectionRange;
  Object.defineProperty(C.prototype,'setSelectionRange',{value:function(){return 'author';},configurable:true});if(target.setSelectionRange()!=='author')throw 'prototype override';method.call(target,1,2);Object.defineProperty(C.prototype,'setSelectionRange',desc);
 }

@@ -113,7 +113,7 @@ impl Bridge<'_> {
             _ => false,
         };
         let Some(control) = self.forms.controls.get(&node) else {
-            if method == INPUT_RANGE && self.fresh_text_input(node) { return Ok(Value::Undefined); }
+            if method == INPUT_RANGE && self.fresh_text_input(node) && !backward { return Ok(Value::Undefined); }
             return Err((Some("NotSupportedError"), "Control range requires an admitted native editor.".into()));
         };
         if !matches!(control.kind, Kind::Text | Kind::TextArea) {
@@ -135,6 +135,11 @@ impl Bridge<'_> {
         let (Some(start), Some(end)) = (a, b) else {
             return Err((Some("NotSupportedError"), "Native scalar editors cannot select a boundary inside a UTF-16 surrogate pair.".into()));
         };
+        // Equal anchor/cursor positions cannot retain a backward direction.
+        // Refuse rather than silently losing a direction change/select event.
+        if backward && start == end {
+            return Err((Some("NotSupportedError"), "Native scalar editors cannot retain a collapsed backward selection direction.".into()));
+        }
         script_text_content::deadline(self.state).map_err(|text| (None, text))?;
         let (anchor, cursor) = if backward { (end, start) } else { (start, end) };
         if control.value.anchor == anchor && control.value.cursor == cursor { return Ok(Value::Undefined); }
