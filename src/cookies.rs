@@ -968,6 +968,19 @@ mod tests {
     }
 
     #[test]
+    fn newly_listed_public_suffix_refuses_cross_tenant_cookie_scope() {
+        let session = Session::default();
+        let tenant = url("https://x.api.br/");
+        let sibling = url("https://y.api.br/");
+        assert!(session
+            .set_at(&tenant, "shared=bad; Domain=api.br; Path=/", true, NOW)
+            .is_err());
+        session.set_at(&tenant, "host=ok; Path=/", true, NOW).unwrap();
+        assert_eq!(request(&session, &tenant), "host=ok");
+        assert_eq!(request(&session, &sibling), "");
+    }
+
+    #[test]
     fn scripts_and_insecure_origins_cannot_overwrite_protected_cookies() {
         let session = Session::default();
         let https = url("https://example.test/login/page");

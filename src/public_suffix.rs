@@ -112,6 +112,13 @@ mod tests {
     }
 
     #[test]
+    fn newly_listed_api_br_is_a_tenant_boundary() {
+        assert!(is_public_suffix("api.br"));
+        assert_eq!(registrable_domain("x.api.br"), Some("x.api.br"));
+        assert_eq!(registrable_domain("y.api.br"), Some("y.api.br"));
+    }
+
+    #[test]
     fn suffix_uses_punycode_rules_and_handles_maximum_label_depth() {
         assert!(is_public_suffix("xn--p1ai"));
         assert_eq!(registrable_domain("a.xn--p1ai"), Some("a.xn--p1ai"));
