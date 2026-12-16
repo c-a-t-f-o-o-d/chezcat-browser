@@ -3,6 +3,16 @@
 //! https://html.spec.whatwg.org/multipage/iframe-embed-object.html
 use super::*;
 
+pub(super) fn accessor(method: &str) -> Option<(&'static str, bool)> {
+    match method {
+        crate::javascript::IFRAME_SRC_GET => Some(("src", false)),
+        crate::javascript::IFRAME_SRC_SET => Some(("src", true)),
+        crate::javascript::IFRAME_SANDBOX_GET => Some(("sandbox", false)),
+        crate::javascript::IFRAME_SANDBOX_SET => Some(("sandbox", true)),
+        _ => None,
+    }
+}
+
 const FRAME_BASE: u32 = 512;
 const FRAME_STRIDE: u32 = 16;
 const MAX_BLANK_FRAMES: usize = 8;
@@ -427,7 +437,20 @@ impl Bridge<'_> {
         // callbacks. Never fabricate a resource request or a deferred load.
     }
 
-    pub(super) fn frame_attribute_guard(&self, node: usize, name: &str) -> Result<(), String> {
+    pub(super) fn frame_attribute_guard(&mut self, node: usize, name: &str) -> Result<(), String> {
+        // A parsed placeholder or a detached element without a browsing context
+        // can reflect src as data. Never retarget a live or retired context.
+        if name == "src" && self.iframe_srcdoc_property(node) {
+            self.charge_frame_attributes(node)?;
+            self.state.work(self.state.blank_frames.len())?;
+            if self.state.blank_frames.iter().any(|frame| frame.owner == node)
+                || self.doc.attr(node, "srcdoc").is_some()
+                || self.doc.attr(node, "sandbox").is_some()
+            {
+                return Err("Changing src on a protected iframe is not implemented.".into());
+            }
+            return Ok(());
+        }
         if tag(self.doc,node)=="iframe" && name=="srcdoc" {
             let connected=self.state.dom.connected.get(node)==Some(&true);
             let created=self.state.dom.created.contains(&node);
@@ -442,6 +465,46 @@ impl Bridge<'_> {
         Ok(())
     }
 
+    pub(super) fn iframe_element_receiver(&self, object: u32) -> bool {
+        self.class_list_element_receiver(object)
+            && node_index(object).is_some_and(|node| self.iframe_srcdoc_property(node))
+    }
+
+    pub(super) fn iframe_attribute_member(&self, object: u32, property: &str) -> bool {
+        matches!(property, "sandbox" | "src") && self.iframe_element_receiver(object)
+    }
+
+    pub(super) fn validate_iframe_accessor(&self, object: u32) -> Result<(), (&'static str, String)> {
+        if self.iframe_element_receiver(object) {
+            Ok(())
+        } else if self.inert_interface(object) == Some("HTMLIFrameElement") {
+            Err(("NotSupportedError", "Inert iframe accessors are not implemented.".into()))
+        } else {
+            Err(("TypeError", "This accessor requires a genuine native HTML iframe.".into()))
+        }
+    }
+
+    fn charge_frame_attributes(&mut self, node: usize) -> Result<(), String> {
+        let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
+        self.state.work(attrs.len())?;
+        self.state.copies(attrs.iter().map(|attr| attr.name.bytes()).sum())
+    }
+
+    pub(super) fn iframe_src_get(&mut self, object: u32) -> Result<Value, String> {
+        self.validate_iframe_accessor(object).map_err(|(_, message)| message)?;
+        let node = self.node(object)?;
+        self.charge_frame_attributes(node)?;
+        self.url_attribute_get(node, "src", "href")
+    }
+
+    pub(super) fn iframe_src_set(&mut self, object: u32, value: &Value) -> Result<(), String> {
+        self.validate_iframe_accessor(object).map_err(|(_, message)| message)?;
+        let node = self.node(object)?;
+        let raw = self.url_attribute_usv(value)?;
+        // Recheck the frame state in the common transaction after JS coercion.
+        self.attribute(node, "src", Some(raw))
+    }
+
     pub(super) fn iframe_srcdoc_property(&self,node:usize)->bool {
         self.doc.nodes.get(node).is_some_and(|item|item.namespace==crate::html::Namespace::Html && tag(self.doc,node)=="iframe")
     }
@@ -451,9 +514,7 @@ impl Bridge<'_> {
             return Err("srcdoc reflection requires known HTML namespace provenance.".into());
         }
         if !self.iframe_srcdoc_property(node) {return Ok(Value::Undefined);}
-        let NodeKind::Element {attrs,..}=&self.doc.nodes[node].kind else {unreachable!()};
-        self.state.work(attrs.len())?;
-        self.state.copies(attrs.iter().map(|attr|attr.name.bytes()).sum())?;
+        self.charge_frame_attributes(node)?;
         let text=self.doc.attr(node,"srcdoc").unwrap_or("");
         if text.len()>self.state.limits.host.string_bytes {return Err("srcdoc exceeds the host string bound.".into());}
         self.state.copies(text.len())?;
@@ -2618,3 +2679,7 @@ mod child_namespace_read_tests;
 #[cfg(test)]
 #[path="script_child_qualified_read_tests.rs"]
 mod child_qualified_read_tests;
+
+#[cfg(test)]
+#[path = "script_iframe_src_tests.rs"]
+mod iframe_src_tests;

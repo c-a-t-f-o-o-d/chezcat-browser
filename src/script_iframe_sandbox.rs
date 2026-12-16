@@ -5,48 +5,16 @@ use super::*;
 // of the permission-relaxation flags is supported. Merely storing a token does
 // not add it to this set. Add future entries only with real enforcement.
 pub(super) const SUPPORTED_TOKENS:&[&str]=&[];
-pub(super) fn accessor(method: &str) -> Option<bool> {
-    match method {
-        crate::javascript::IFRAME_SANDBOX_GET => Some(false),
-        crate::javascript::IFRAME_SANDBOX_SET => Some(true),
-        _ => None,
-    }
-}
 impl Bridge<'_> {
-    pub(super) fn iframe_sandbox_receiver(&self, object: u32) -> bool {
-        self.class_list_element_receiver(object)
-            && node_index(object).is_some_and(|node| self.iframe_srcdoc_property(node))
-    }
-    pub(super) fn iframe_sandbox_member(&self, object: u32, property: &str) -> bool {
-        property == "sandbox" && self.iframe_sandbox_receiver(object)
-    }
-    pub(super) fn validate_iframe_sandbox(
-        &self,
-        object: u32,
-    ) -> Result<(), (&'static str, String)> {
-        if self.iframe_sandbox_receiver(object) {
-            Ok(())
-        } else if self.inert_interface(object) == Some("HTMLIFrameElement") {
-            Err((
-                "NotSupportedError",
-                "Inert iframe sandbox lists are not implemented.".into(),
-            ))
-        } else {
-            Err((
-                "TypeError",
-                "sandbox requires a genuine native HTML iframe.".into(),
-            ))
-        }
-    }
     pub(super) fn iframe_sandbox_get(&mut self, object: u32) -> Result<Value, String> {
-        self.validate_iframe_sandbox(object)
+        self.validate_iframe_accessor(object)
             .map_err(|(_, message)| message)?;
         self.node(object)?;
         self.state.work(1)?;
         Ok(Value::Host(script_class_list::sandbox_handle(object)))
     }
     pub(super) fn iframe_sandbox_set(&mut self, object: u32, value: Value) -> Result<(), String> {
-        self.validate_iframe_sandbox(object)
+        self.validate_iframe_accessor(object)
             .map_err(|(_, message)| message)?;
         self.class_list_set(script_class_list::sandbox_handle(object), "value", value)
     }
