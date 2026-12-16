@@ -253,6 +253,8 @@ extern "system" {
     fn OpenClipboard(owner: Handle) -> i32;
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
+    fn GetClipboardOwner() -> Handle;
+    fn GetClipboardSequenceNumber() -> u32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn GetClipboardData(format: u32) -> Handle;
     fn SetClipboardData(format: u32, memory: Handle) -> Handle;

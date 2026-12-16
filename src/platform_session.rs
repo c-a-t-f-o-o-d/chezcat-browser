@@ -134,6 +134,7 @@ pub(super) unsafe fn native_matches(route: Binding) -> bool {
 }
 pub(super) unsafe fn destroy_route(route: Binding) {
     if route.hwnd != 0 && native_matches(route) {
+        password_clipboard::retire_window(route.hwnd as Handle);
         DestroyWindow(route.hwnd as Handle);
     }
 }
@@ -251,6 +252,7 @@ pub(super) unsafe fn destroyed(hwnd: Handle) {
         if slot.get().is_some_and(|release| release.hwnd == hwnd as usize) { slot.set(None); }
     });
     KillTimer(hwnd, TIMER);
+    password_clipboard::retire_window(hwnd);
     forget_frame_colors(hwnd);
     SetWindowLongPtrW(hwnd, -21, 0);
 }
@@ -1391,6 +1393,10 @@ unsafe extern "system" fn procedure(
     let raw_key = GetWindowLongPtrW(hwnd, -21) as usize;
     if let Some(raw) = registry(|r| r.get(raw_key)).flatten() {
         if raw.closing {
+            if message == 0x0113 && wparam == password_clipboard::EXPIRY_TIMER {
+                password_clipboard::expire(hwnd);
+                return 0;
+            }
             if message == 0x0010 || (message == 0x0113 && wparam == TIMER && matches!(raw.owner, Owner::Main(_))) {
                 finalize(raw);
                 return 0;
@@ -1453,6 +1459,10 @@ unsafe extern "system" fn procedure(
         }
         0x0113 if wparam == TIMER => {
             poll(route);
+            0
+        }
+        0x0113 if wparam == password_clipboard::EXPIRY_TIMER => {
+            password_clipboard::expire(hwnd);
             0
         }
         0x031a | 0x0320 => {
