@@ -459,9 +459,11 @@ fn perform(
             }
             let canonical = fs::canonicalize(path)
                 .map_err(|e| format!("Cannot resolve the source file: {e}"))?;
-            if let Some(root) = &location.root {
-                let root = fs::canonicalize(root)
-                    .map_err(|e| format!("Cannot resolve the source folder: {e}"))?;
+            let canonical_root = location.root.as_ref().map(|root| {
+                fs::canonicalize(root)
+                    .map_err(|e| format!("Cannot resolve the source folder: {e}"))
+            }).transpose()?;
+            if let Some(root) = &canonical_root {
                 if !canonical.starts_with(root) {
                     return Err(
                         "The local download is outside the document's content folder.".into(),
@@ -471,16 +473,14 @@ fn perform(
             if metadata.len() > MAX_DOWNLOAD_BYTES as u64 {
                 return Err("Downloads are limited to 32 MiB in this build.".into());
             }
-            let file =
-                File::open(&canonical).map_err(|e| format!("Cannot open the source file: {e}"))?;
-            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-                return Err("The source changed to a non-regular file.".into());
-            }
+            // Bind the authority check to the handle actually read. The path can
+            // change after symlink_metadata/canonicalize and before it is opened.
+            let (file, length) = open_local_source(&canonical, canonical_root.as_deref())?;
             let name = proposed_filename(&location, suggested.as_deref(), None, None);
             let _ = send.try_send(Update::Ready {
                 name: name.clone(),
                 source: location.display(),
-                total: metadata.len(),
+                total: length,
             });
             wake();
             save_reader(file, folder, &name, cancel, send, wake)
@@ -503,6 +503,74 @@ fn perform(
         }
         Task::Received(response) => save_response(response, None, folder, cancel, send, wake),
     }
+}
+
+fn open_local_source(path: &Path, root: Option<&Path>) -> Result<(File, u64), String> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open the final entry itself, so a swapped symlink cannot silently
+        // redirect the read. Ancestor redirection is checked by handle below.
+        let mut options = OpenOptions::new();
+        options.read(true).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        options.open(path)
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path);
+    let file = file.map_err(|e| format!("Cannot open the source file: {e}"))?;
+    let metadata = file.metadata().map_err(|e| format!("Cannot inspect the opened source: {e}"))?;
+    if is_link(&metadata) || !metadata.is_file() {
+        return Err("The opened source changed to a link or non-regular file.".into());
+    }
+    if metadata.len() > MAX_DOWNLOAD_BYTES as u64 {
+        return Err("Downloads are limited to 32 MiB in this build.".into());
+    }
+    if let Some(root) = root {
+        let opened = opened_source_path(&file, path)?;
+        if !opened.starts_with(root) {
+            return Err("The opened local download is outside the document's content folder.".into());
+        }
+    }
+    Ok((file, metadata.len()))
+}
+
+#[cfg(windows)]
+fn opened_source_path(file: &File, _path: &Path) -> Result<PathBuf, String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS matches fs::canonicalize's
+        // verbatim drive path on Windows. A failed query refuses the download.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        if length == 0 {
+            return Err(format!("Cannot resolve the opened source: {}", std::io::Error::last_os_error()));
+        }
+        if length < path.len() {
+            return Ok(PathBuf::from(OsString::from_wide(&path[..length])));
+        }
+        if length > 32768 {
+            return Err("The opened source path is too long.".into());
+        }
+        path.resize(length + 1, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn opened_source_path(_file: &File, path: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(path).map_err(|e| format!("Cannot resolve the opened source: {e}"))
 }
 
 fn save_response(
