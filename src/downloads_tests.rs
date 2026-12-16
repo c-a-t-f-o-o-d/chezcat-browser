@@ -344,6 +344,51 @@ fn local_sources_cannot_escape_the_established_document_folder() {
 }
 
 #[test]
+fn opened_local_source_checks_the_handle_not_only_the_prechecked_path() {
+    let temp = Temp::new();
+    let document = temp.0.join("document");
+    fs::create_dir(&document).unwrap();
+    let inside = document.join("inside.txt");
+    let outside = temp.0.join("outside.txt");
+    fs::write(&inside, b"inside").unwrap();
+    fs::write(&outside, b"private").unwrap();
+
+    let (mut file, length) = open_local_source(&inside, Some(&document)).unwrap();
+    let mut bytes = String::new();
+    file.read_to_string(&mut bytes).unwrap();
+    assert_eq!(length, 6);
+    assert_eq!(bytes, "inside");
+
+    // This is the handle an attacker wants the checked pathname to resolve to
+    // after the pre-open path checks. Authorization must reject its actual path.
+    assert!(open_local_source(&outside, Some(&document))
+        .unwrap_err()
+        .contains("outside"));
+}
+
+#[cfg(windows)]
+#[test]
+fn swapped_local_source_symlink_is_never_read() {
+    use std::os::windows::fs::symlink_file;
+    let temp = Temp::new();
+    let document = temp.0.join("document");
+    fs::create_dir(&document).unwrap();
+    let source = document.join("source.txt");
+    let outside = temp.0.join("outside.txt");
+    fs::write(&source, b"inside").unwrap();
+    fs::write(&outside, b"private").unwrap();
+    let checked = fs::canonicalize(&source).unwrap();
+    fs::remove_file(&source).unwrap();
+    if let Err(error) = symlink_file(&outside, &source) {
+        // Symlink creation is unavailable on some locked-down Windows hosts.
+        // The handle-path check above still runs on every host.
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+    assert!(open_local_source(&checked, Some(&document)).is_err());
+}
+
+#[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {
         cancelled: &'a AtomicBool,
