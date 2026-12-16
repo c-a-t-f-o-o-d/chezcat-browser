@@ -247,7 +247,7 @@ fn clone_source(doc: &mut Document, forms: &mut Forms, page: &mut Page) -> Resul
 #[test]
 fn radio_clone_later_protected_descendant_rolls_back_native_staging_and_preserves_source_handles() {
     for later in [
-        "<span><input type=checkbox></span>",
+        "<span><input type=file></span>",
         "<span><script type=application/json>{}</script></span>",
     ] {
         let (mut doc, mut forms, mut page) = staged("", later);
