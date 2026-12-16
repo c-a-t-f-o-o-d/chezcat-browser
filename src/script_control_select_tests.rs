@@ -1,4 +1,90 @@
 use super::*;
+#[test]
+fn control_range_saved_child_method_origin_recovery_and_nonmutating_selection() {
+ let(mut d,mut f,mut p)=fixture();let node=id(&d,"x");f.controls.get_mut(&node).unwrap().dirty_value=false;
+ let focus=d.native_focus.get();let nodes=format!("{:?}",d.nodes);
+ run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var childRange=frame.contentWindow.HTMLInputElement.prototype.setSelectionRange;if(childRange===HTMLInputElement.prototype.setSelectionRange)throw 'realm identity';childRange.call(x,1,3,'backward');");
+ assert_eq!((f.controls[&node].value.anchor,f.controls[&node].value.cursor),(3,1));assert!(!f.controls[&node].dirty_value);assert_eq!(f.controls[&node].value.text(),"seed");assert_eq!(d.native_focus.get(),focus);
+ // The frame creation is the only deliberate DOM mutation; selection itself
+ // must not change its stable snapshot or the default/content value.
+ let after_frame=format!("{:?}",d.nodes);assert_ne!(after_frame,nodes);
+ run(&mut d,&mut f,&mut p,"childRange.call(x,0,2);if(x.defaultValue!=='seed'||x.getAttribute('value')!=='seed')throw 'content/default mutation';");assert_eq!(format!("{:?}",d.nodes),after_frame);
+ let before=(f.controls[&node].value.anchor,f.controls[&node].value.cursor);
+ p.set_location(&crate::navigation::address("https://foreign-control-select.test/",&crate::navigation::Location::home()).unwrap());p.begin_job();
+ let error=p.runtime.execute("childRange.call(x,{valueOf:function(){throw 'conversion before origin';}},3);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!((f.controls[&node].value.anchor,f.controls[&node].value.cursor),before);
+ p.set_location(&crate::navigation::address("https://control-select.test/start",&crate::navigation::Location::home()).unwrap());run(&mut d,&mut f,&mut p,"childRange.call(x,1,3);if(x.selectionStart!==1||x.selectionEnd!==3)throw 'origin recovery';");
+}
+#[test]
+fn control_range_canonical_descriptors_ordered_conversions_brands_and_overrides() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var RI=HTMLInputElement.prototype.setSelectionRange,RA=HTMLTextAreaElement.prototype.setSelectionRange;
+for(var row of [[HTMLInputElement,RI,x,a],[HTMLTextAreaElement,RA,a,x]]){
+ var C=row[0],method=row[1],target=row[2],wrong=row[3],desc=Object.getOwnPropertyDescriptor(C.prototype,'setSelectionRange');
+ if(!desc.writable||!desc.enumerable||!desc.configurable||method.length!==2||method.name!=='setSelectionRange'||Object.getOwnPropertyDescriptor(target,'setSelectionRange')!==undefined)throw 'range descriptor';
+ var order=[],start={valueOf:function(){order.push('start');return 1.9;}},end={valueOf:function(){order.push('end');return 3.9;}},direction={toString:function(){order.push('direction');return 'backward';}};
+ if(method.call(target,start,end,direction)!==undefined||target.selectionStart!==1||target.selectionEnd!==3||order.join(',')!=='start,end,direction')throw 'range conversions';
+ order=[];try{method.call(wrong,start,end,direction);throw 'wrong brand';}catch(e){if(!(e instanceof TypeError))throw e;}if(order.length)throw 'brand ran hooks';
+ try{method.call(target,1);throw 'missing end';}catch(e){if(!(e instanceof TypeError))throw e;}
+ try{method.call(target,Symbol('offset'),3);throw 'symbol offset';}catch(e){if(!(e instanceof TypeError))throw e;}
+ try{method.call(target,1n,3);throw 'BigInt offset';}catch(e){if(!(e instanceof TypeError))throw e;}
+ method.call(target,null,undefined);if(target.selectionStart!==0||target.selectionEnd!==0)throw 'nullable numeric conversion';
+ method.call(target,-1,4294967297);if(target.selectionStart!==1||target.selectionEnd!==1)throw 'unsigned wrapping';
+ method.call(target,0,Infinity);if(target.selectionEnd!==0)throw 'infinity to zero';
+ method.call(target,1,3,'\uD800');if(target.selectionStart!==1||target.selectionEnd!==3)throw 'raw direction default';
+ target.setSelectionRange=function(){return 'own';};if(target.setSelectionRange()!=='own'||method.call(target,0,2)!==undefined)throw 'saved method';delete target.setSelectionRange;
+ Object.defineProperty(C.prototype,'setSelectionRange',{value:function(){return 'author';},configurable:true});if(target.setSelectionRange()!=='author')throw 'prototype override';method.call(target,1,2);Object.defineProperty(C.prototype,'setSelectionRange',desc);
+}
+for(var name of ['hidden','box','email']){var control=document.getElementById(name);try{RI.call(control,0,1);throw 'inapplicable input';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}}
+var inert=document.implementation.createHTMLDocument('inert').createElement('textarea');try{RA.call(inert,0,1);throw 'inert backend';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}
+"#);
+}
+#[test]
+fn control_range_queued_events_reentry_detached_and_conversion_mutation() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var RI=HTMLInputElement.prototype.setSelectionRange,order=[];
+x.addEventListener('select',function(){order.push('select');x.setSelectionRange(1,3);});
+x.setSelectionRange(1,3);x.setSelectionRange(1,3);order.push('sync');Promise.resolve().then(function(){order.push('microtask');});setTimeout(function(){order.push('timer');},0);
+if(order.join(',')!=='sync')throw 'synchronous event';
+"#);assert_eq!(p.state.control_selects.0.len(),1);drain(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,r#"
+if(order.join(',')!=='sync,microtask,select,timer')throw 'range task order';
+a.remove();a.setSelectionRange(1,3,'backward');if(a.isConnected||a.selectionStart!==1||a.selectionEnd!==3)throw 'detached native range';
+var converted=0;RI.call(x,{valueOf:function(){converted++;x.value='AB';return 1;}},{valueOf:function(){converted++;return 99;}},{toString:function(){converted++;return 'forward';}});if(converted!==3||x.value!=='AB'||x.selectionStart!==1||x.selectionEnd!==2)throw 'conversion current native state';
+var fresh=document.createElement('input');fresh.setSelectionRange(1,99);fresh.value='ready';fresh.setSelectionRange(1,3);if(fresh.selectionStart!==1||fresh.selectionEnd!==3)throw 'fresh editor recovery';
+"#);
+}
+#[test]
+fn control_range_native_utf16_boundaries_direction_and_atomic_split_refusal() {
+ let(mut d,mut f,mut p)=fixture();
+ run(&mut d,&mut f,&mut p,"x.value='A\\uD83D\\uDE00BC';a.value='A\\uD83D\\uDE00BC';");
+ for (name,method) in [("x",INPUT_RANGE),("a",AREA_RANGE)] {
+  let node=id(&d,name);let object=node_handle(node);
+  p.begin_job();
+  Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range(object,method,&[Value::Number(1.0),Value::Number(3.0),Value::String("backward".into())]).unwrap();
+  assert_eq!((f.controls[&node].value.anchor,f.controls[&node].value.cursor),(2,1));
+  let pending=p.state.control_selects.0.len();
+  p.begin_job();
+  let error=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range(object,method,&[Value::Number(1.0),Value::Number(2.0)]).unwrap_err();
+  assert_eq!(error.0,Some("NotSupportedError"));
+  assert_eq!((f.controls[&node].value.anchor,f.controls[&node].value.cursor),(2,1));
+  assert_eq!(p.state.control_selects.0.len(),pending);
+  p.begin_job();
+  Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range(object,method,&[Value::Number(99.0),Value::Number(4.0)]).unwrap();
+  assert_eq!(f.controls[&node].value.range(),3..3);
+ }
+}
+#[test]
+fn control_range_native_resource_refusal_and_fresh_job_recovery() {
+ for mode in 0..4 {
+  let(mut d,mut f,mut p)=fixture();let node=id(&d,"x");let object=node_handle(node);
+  let saved=(p.state.retained_limit,p.state.limits.copy_bytes);let before=(f.controls[&node].value.anchor,f.controls[&node].value.cursor);
+  p.begin_job();match mode {0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};
+  assert!(Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range(object,INPUT_RANGE,&[Value::Number(1.0),Value::Number(3.0)]).is_err());
+  assert_eq!((f.controls[&node].value.anchor,f.controls[&node].value.cursor),before);assert_eq!(p.state.control_selects.bytes(),0);
+  p.state.retained_limit=saved.0;p.state.limits.copy_bytes=saved.1;p.state.execution_deadline=None;p.begin_job();
+  Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range(object,INPUT_RANGE,&[Value::Number(1.0),Value::Number(3.0)]).unwrap();
+  assert_eq!(f.controls[&node].value.range(),1..3);
+ }
+}
 fn fixture() -> (Document, Forms, Page) {
  let mut d=crate::html::parse("<!doctype html><body><form id=f><input id=x value=seed><textarea id=a>area</textarea><input id=hidden type=hidden value=secret><input id=email type=email value=a@b.test><input id=box type=checkbox checked><div id=other></div></form></body>");d.scripting_enabled=true;
  let mut f=Forms::new(&d);let mut p=Page::for_test();let at=crate::navigation::address("https://control-select.test/start",&crate::navigation::Location::home()).unwrap();p.set_location(&at);p.set_resource_base(&at);

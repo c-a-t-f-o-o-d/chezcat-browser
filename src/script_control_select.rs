@@ -3,8 +3,16 @@ use super::*;
 use std::collections::VecDeque;
 pub(super) const INPUT: &str = "\0HTMLInputElement.select";
 pub(super) const AREA: &str = "\0HTMLTextAreaElement.select";
+pub(super) const INPUT_RANGE: &str = "\0HTMLInputElement.setSelectionRange";
+pub(super) const AREA_RANGE: &str = "\0HTMLTextAreaElement.setSelectionRange";
+pub(super) fn range_method(method: &str) -> bool { matches!(method, INPUT_RANGE | AREA_RANGE) }
+fn unsigned_long(value: &Value) -> Result<usize, (Option<&'static str>, String)> {
+    let Value::Number(value) = value else { return Err((None, "Control range requires converted numeric arguments.".into())); };
+    Ok(if !value.is_finite() || *value == 0.0 { 0 } else { value.trunc().rem_euclid(4294967296.0) as usize })
+}
+
 pub(super) fn interface(method: &str) -> Option<&'static str> {
-    match method { INPUT => Some("HTMLInputElement"), AREA => Some("HTMLTextAreaElement"), _ => None }
+    match method { INPUT | INPUT_RANGE => Some("HTMLInputElement"), AREA | AREA_RANGE => Some("HTMLTextAreaElement"), _ => None }
 }
 #[derive(Default)]
 pub(super) struct SelectTasks(VecDeque<(usize, Instant)>);
@@ -18,7 +26,7 @@ impl Bridge<'_> {
             .filter(|name| matches!(*name, "HTMLInputElement" | "HTMLTextAreaElement"))
     }
     pub(super) fn control_select_member(&self, object: u32, property: &str) -> bool {
-        property == "select" && self.control_select_class(object).is_some()
+        matches!(property, "select" | "setSelectionRange") && self.control_select_class(object).is_some()
     }
     pub(super) fn validate_control_select(&self, object: u32, method: &str) -> Result<(), (&'static str, String)> {
         if self.control_select_class(object) != interface(method) || interface(method).is_none() {
@@ -31,6 +39,7 @@ impl Bridge<'_> {
         Ok(())
     }
     pub(super) fn select_control(&mut self, object: u32, method: &str) -> Result<Value, String> {
+        if range_method(method) { return Err("Range selection requires its converted native range operation.".into()); }
         self.validate_control_select(object, method).map_err(|(_, reason)| reason)?;
         self.state.work(1)?;
         script_text_content::deadline(self.state)?;
@@ -44,6 +53,11 @@ impl Bridge<'_> {
         let end = control.value.chars.len();
         self.state.work(end)?;
         if end == 0 || control.value.anchor == 0 && control.value.cursor == end { return Ok(Value::Undefined); }
+        self.commit_control_selection(node, 0, end)
+    }
+    // Both public operations admit the complete queue/editor update before
+    // changing either. No shared Editor representation or signature changes.
+    fn commit_control_selection(&mut self, node: usize, anchor: usize, cursor: usize) -> Result<Value, String> {
         let queue = &self.state.control_selects.0;
         let len = queue.len();
         let capacity = queue.capacity();
@@ -72,10 +86,59 @@ impl Bridge<'_> {
             self.state.control_selects.0 = queue;
         }
         let control = self.forms.controls.get_mut(&node).unwrap();
-        control.value.select_all();
+        control.value.anchor = anchor;
+        control.value.cursor = cursor;
         self.state.control_selects.0.push_back((node, Instant::now()));
         self.state.layout_changed();
         Ok(Value::Undefined)
+    }
+
+    pub(super) fn control_range(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        self.validate_control_select(object, method).map_err(|(kind, text)| (Some(kind), text))?;
+        self.state.work(1).map_err(|text| (None, text))?;
+        script_text_content::deadline(self.state).map_err(|text| (None, text))?;
+        let node = self.node(object).map_err(|text| (None, text))?;
+        if method == INPUT_RANGE && (forms::input_kind(self.doc.attr(node,"type").unwrap_or("")) != Kind::Text
+            || self.doc.attr(node,"type").is_some_and(|kind|kind.eq_ignore_ascii_case("email"))) {
+            return Err((Some("InvalidStateError"), "This input state has no text selection range.".into()));
+        }
+        if args.len() < 2 { return Err((Some("TypeError"), "setSelectionRange requires two arguments.".into())); }
+        let start = unsigned_long(&args[0])?;
+        let end = unsigned_long(&args[1])?;
+        // DOMString conversion has already run in argument order. Unpaired
+        // surrogate direction strings simply fail to match, like any other word.
+        let backward = match args.get(2) {
+            Some(Value::String(direction)) => direction == "backward",
+            Some(Value::StringUnits(direction)) => direction.iter().copied().eq("backward".encode_utf16()),
+            _ => false,
+        };
+        let Some(control) = self.forms.controls.get(&node) else {
+            if method == INPUT_RANGE && self.fresh_text_input(node) { return Ok(Value::Undefined); }
+            return Err((Some("NotSupportedError"), "Control range requires an admitted native editor.".into()));
+        };
+        if !matches!(control.kind, Kind::Text | Kind::TextArea) {
+            return Err((Some("InvalidStateError"), "This control has no text selection range.".into()));
+        }
+        // One complete UTF-16 length scan and one boundary scan. Charge both,
+        // including failing split-surrogate requests, before examining contents.
+        self.state.work(control.value.chars.len().saturating_mul(2)).map_err(|text| (None, text))?;
+        let total: usize = control.value.chars.iter().map(|ch|ch.len_utf16()).sum();
+        let end = end.min(total);
+        let start = start.min(end);
+        let (mut a, mut b, mut units) = (None, None, 0);
+        for index in 0..=control.value.chars.len() {
+            if units == start { a = Some(index); }
+            if units == end { b = Some(index); break; }
+            if units > end || index == control.value.chars.len() { break; }
+            units += control.value.chars[index].len_utf16();
+        }
+        let (Some(start), Some(end)) = (a, b) else {
+            return Err((Some("NotSupportedError"), "Native scalar editors cannot select a boundary inside a UTF-16 surrogate pair.".into()));
+        };
+        script_text_content::deadline(self.state).map_err(|text| (None, text))?;
+        let (anchor, cursor) = if backward { (end, start) } else { (start, end) };
+        if control.value.anchor == anchor && control.value.cursor == cursor { return Ok(Value::Undefined); }
+        self.commit_control_selection(node, anchor, cursor).map_err(|text| (None, text))
     }
 }
 impl Page {
