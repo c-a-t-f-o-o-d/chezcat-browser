@@ -182,11 +182,12 @@ impl Bridge<'_> {
     }
 
     pub(super) fn text_input_set(&mut self, object: u32, property: &str, value: &Value) -> Result<bool, String> {
-        if property == "checked" && self.input_receiver(object) {
+        if matches!(property, "checked" | "indeterminate") && self.input_receiver(object) {
             let node = self.node(object)?;
             if self.fresh_text_input(node) {
                 let mut plan = self.prepare_created_input_plan(node,None,None)?;
-                plan.set_created_checked(value.truthy())?;
+                if property == "checked" { plan.set_created_checked(value.truthy())?; }
+                else { plan.set_created_indeterminate(value.truthy())?; }
                 self.state.replace_bytes(0,plan.retained_bytes())?;
                 plan.commit(self.forms);
                 self.state.layout_changed();
@@ -236,13 +237,13 @@ impl Bridge<'_> {
             // is known without allocating native value/checkedness state.
             return Ok(Some(Value::Null));
         }
-        if property == "checked" && self.input_receiver(object) {
+        if matches!(property, "checked" | "indeterminate") && self.input_receiver(object) {
             let node = self.node(object)?;
             if self.fresh_text_input(node) {
                 // An untouched detached INPUT has no dirty state to retain.
                 // Observing its default must not admit a text editor or make
                 // its otherwise supported initial type selection unavailable.
-                return Ok(Some(Value::Bool(self.doc.attr(node,"checked").is_some())));
+                return Ok(Some(Value::Bool(property == "checked" && self.doc.attr(node,"checked").is_some())));
             }
         }
         if self.text_input_default_property(object,property) {

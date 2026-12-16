@@ -49,6 +49,7 @@ impl Forms {
             disabled: existing.map_or(doc.attr(node,"disabled").is_some(), |control| control.disabled),
             readonly: doc.attr(node,"readonly").is_some(), required: doc.attr(node,"required").is_some(),
             checked: existing.map_or(doc.attr(node,"checked").is_some(), |control| control.checked),
+            indeterminate: existing.is_some_and(|control| control.indeterminate),
             dirty_checked: existing.is_some_and(|control| control.dirty_checked),
             max_length: existing.map_or(MAX_VALUE_UNITS, |control| control.max_length),
             tab_index: existing.map_or(0, |control| control.tab_index), select: None,
