@@ -121,6 +121,17 @@ impl Bridge<'_> {
     }
 
     pub(super) fn control_range(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        let endpoint = match method {
+            "\0HTMLInputElement.set.selectionStart" => Some((INPUT_RANGE,"selectionStart")),
+            "\0HTMLInputElement.set.selectionEnd" => Some((INPUT_RANGE,"selectionEnd")),
+            "\0HTMLTextAreaElement.set.selectionStart" => Some((AREA_RANGE,"selectionStart")),
+            "\0HTMLTextAreaElement.set.selectionEnd" => Some((AREA_RANGE,"selectionEnd")),
+            _ => None,
+        };
+        if let Some((range,property)) = endpoint {
+            self.validate_control_select(object,range).map_err(|(kind,text)|(Some(kind),text))?;
+            return self.control_endpoint(object,property,args.first().ok_or_else(||(None,"Selection endpoint requires a converted value.".into()))?);
+        }
         self.validate_control_select(object, method).map_err(|(kind, text)| (Some(kind), text))?;
         self.state.work(1).map_err(|text| (None, text))?;
         script_text_content::deadline(self.state).map_err(|text| (None, text))?;
