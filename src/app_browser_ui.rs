@@ -71,6 +71,9 @@ enum Action {
     ConfirmHstsClear,
     CookieClear,
     ConfirmCookieClear,
+    PrivacyOptions,
+    BrowsingClear,
+    ConfirmBrowsingClear,
     RecordHistory,
     Retention(Option<u16>),
     ClearOnExit,
@@ -117,6 +120,8 @@ enum PanelKind {
     HistoryClear,
     HstsClear,
     CookieClear,
+    Privacy,
+    BrowsingClear,
     EditFolder { id: Option<u32> },
     FolderDestination,
     DeleteFolder { id: u32 },
@@ -603,6 +608,59 @@ impl App {
             }
             Err(error) => self.history_panel_error(error),
         }
+    }
+
+    fn show_privacy_options(&mut self) {
+        let mut panel = BrowserPanel::new(PanelKind::Privacy, Action::BrowsingClear);
+        panel.return_panel = self.browser_panel.take().map(Box::new);
+        self.begin_browser_panel(panel);
+    }
+
+    fn show_browsing_clear(&mut self) {
+        let mut panel = BrowserPanel::new(PanelKind::BrowsingClear, Action::ConfirmBrowsingClear);
+        panel.return_panel = self.browser_panel.take().map(Box::new);
+        self.begin_browser_panel(panel);
+    }
+
+    fn confirm_browsing_clear(&mut self) {
+        if !self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::BrowsingClear)) {
+            return;
+        }
+        // These independent authorities cannot form a disk/memory transaction.
+        // Attempt each one and report both successes and failures explicitly.
+        let mut cleared = Vec::new();
+        let mut failed = Vec::new();
+        match self.browsing_history.clear(crate::history::ClearRange::All, crate::history::now()) {
+            Ok(count) => {
+                self.browsing_history_changed();
+                self.visited.clear();
+                self.rebuild_link_colors();
+                cleared.push(format!("{count} saved visit(s)"));
+            }
+            Err(error) => failed.push(format!("history: {error}")),
+        }
+        match self.cookies.clear() {
+            Ok(count) => cleared.push(format!("{count} session cookie(s)")),
+            Err(error) => failed.push(format!("cookies: {error}")),
+        }
+        match self.trust.hsts_store().clear_all(std::time::SystemTime::now(), std::time::Instant::now()) {
+            Ok(()) => cleared.push("learned HTTPS rules".into()),
+            Err(error) => failed.push(format!("HTTPS rules: {error}")),
+        }
+        if failed.is_empty() {
+            self.leave_browser_panel();
+            if let Some(panel) = &mut self.browser_panel { panel.error.clear(); }
+            self.sync_browser_panel();
+            self.status = format!("Cleared {}. Bookmarks, passwords and downloads are unchanged.", cleared.join(", "));
+        } else {
+            self.status = if cleared.is_empty() {
+                format!("Could not clear browsing state: {}", failed.join("; "))
+            } else {
+                format!("Partially cleared browsing state ({}); failed: {}", cleared.join(", "), failed.join("; "))
+            };
+            if let Some(panel) = &mut self.browser_panel { panel.error = self.status.clone(); }
+        }
+        self.failed = false;
     }
 
     fn show_hsts_clear(&mut self) {
@@ -1433,20 +1491,9 @@ impl App {
                     true,
                 );
                 add(
-                    Action::HstsClear,
-                    Rect {
-                        x: body.x,
-                        y: body.y + 498 - panel.scroll,
-                        w: body.w,
-                        h: 34,
-                    },
-                    "Clear learned HTTPS rules...",
-                    true,
-                );
-                add(
-                    Action::CookieClear,
-                    Rect { x: body.x, y: body.y + 546 - panel.scroll, w: body.w, h: 34 },
-                    "Clear session cookies...",
+                    Action::PrivacyOptions,
+                    Rect { x: body.x, y: body.y + 498 - panel.scroll, w: body.w, h: 34 },
+                    "Privacy and clearing...",
                     true,
                 );
                 add(
@@ -1583,6 +1630,24 @@ impl App {
                     true,
                 );
             }
+            PanelKind::Privacy => {
+                for (index, (action, label)) in [
+                    (Action::BrowsingClear, "Clear visits, cookies and HTTPS rules..."),
+                    (Action::CookieClear, "Clear session cookies..."),
+                    (Action::HstsClear, "Clear learned HTTPS rules..."),
+                ].into_iter().enumerate() {
+                    add(action, Rect { x: body.x, y: body.y + 30 + index as i32 * 48 - panel.scroll,
+                        w: body.w, h: 34 }, label, true);
+                }
+                add(Action::Cancel, Rect { x: body.x, y: footer, w: body.w, h: 32 }, "Back", true);
+            }
+            PanelKind::BrowsingClear => {
+                let width = ((body.w - 8) / 2).max(1);
+                add(Action::ConfirmBrowsingClear,
+                    Rect { x: body.x, y: footer, w: width, h: 32 }, "Clear named data", true);
+                add(Action::Cancel,
+                    Rect { x: body.x + width + 8, y: footer, w: width, h: 32 }, "Cancel", true);
+            }
             PanelKind::HstsClear => {
                 let width = ((body.w - 8) / 2).max(1);
                 add(
@@ -1677,11 +1742,11 @@ impl App {
         if action == Action::ThemeCatalog { return true; }
         if matches!(action, Action::Password(_)) { return true; }
         if action==Action::AboutText {return true;}
-        if matches!(action, Action::HistoryOptions | Action::HstsClear | Action::CookieClear) {
-            return self
-                .browser_panel
-                .as_ref()
-                .is_some_and(|panel| matches!(panel.kind, PanelKind::Settings));
+        if matches!(action, Action::HistoryOptions | Action::PrivacyOptions) {
+            return self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::Settings));
+        }
+        if matches!(action, Action::HstsClear | Action::CookieClear | Action::BrowsingClear) {
+            return self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::Privacy));
         }
         matches!(
             action,
@@ -1831,8 +1896,7 @@ impl App {
                 Action::BundledHome,
                 Action::HistoryOptions,
                 Action::BlockingOptions,
-                Action::HstsClear,
-                Action::CookieClear,
+                Action::PrivacyOptions,
                 Action::ThemeCatalog,
                 Action::DarkMode,
                 Action::DarkPages,
@@ -1896,6 +1960,18 @@ impl App {
                 Action::Cancel,
                 Action::Close,
             ],
+            PanelKind::Privacy => &[
+                Action::BrowsingClear,
+                Action::CookieClear,
+                Action::HstsClear,
+                Action::Cancel,
+                Action::Close,
+            ],
+            PanelKind::BrowsingClear => &[
+                Action::ConfirmBrowsingClear,
+                Action::Cancel,
+                Action::Close,
+            ],
             PanelKind::HstsClear => &[
                 Action::ConfirmHstsClear,
                 Action::Cancel,
@@ -1937,7 +2013,8 @@ impl App {
             Some(PanelKind::BlockingRules) => self.browser_body().h.max(272),
             Some(PanelKind::HistoryOptions) => 390,
             Some(PanelKind::HistoryClear) => 300,
-            Some(PanelKind::HstsClear | PanelKind::CookieClear) => 112,
+            Some(PanelKind::HstsClear | PanelKind::CookieClear | PanelKind::BrowsingClear) => 112,
+            Some(PanelKind::Privacy) => 210,
             Some(PanelKind::HistorySearch) => 102,
             Some(PanelKind::EditBookmark { .. }) => 280,
             Some(PanelKind::EditFolder { .. }) => 180,
@@ -2130,6 +2207,9 @@ impl App {
             Action::HistorySearch => self.show_history_search(),
             Action::ApplySearch => self.apply_history_search(),
             Action::HistoryClear => self.show_history_clear(),
+            Action::PrivacyOptions => self.show_privacy_options(),
+            Action::BrowsingClear => self.show_browsing_clear(),
+            Action::ConfirmBrowsingClear => self.confirm_browsing_clear(),
             Action::HstsClear => self.show_hsts_clear(),
             Action::ConfirmHstsClear => self.confirm_hsts_clear(),
             Action::CookieClear => self.show_cookie_clear(),
@@ -2619,6 +2699,8 @@ impl App {
             PanelKind::HistorySearch => "Search history",
             PanelKind::HistoryClear => "Clear history",
             PanelKind::HstsClear => "Clear learned HTTPS rules",
+            PanelKind::Privacy => "Privacy and clearing",
+            PanelKind::BrowsingClear => "Clear visits, cookies and HTTPS rules",
             PanelKind::CookieClear => "Clear session cookies",
             PanelKind::EditBookmark { index: None } => "Add bookmark",
             PanelKind::EditBookmark { .. } => "Edit bookmark",
@@ -2631,11 +2713,11 @@ impl App {
             PanelKind::EditFolder { .. }
             | PanelKind::FolderDestination
             | PanelKind::DeleteFolder { .. } => Icon::Folder,
-            PanelKind::Settings | PanelKind::HistoryOptions | PanelKind::BlockingRules => {
+            PanelKind::Settings | PanelKind::HistoryOptions | PanelKind::BlockingRules | PanelKind::Privacy => {
                 Icon::Settings
             }
             PanelKind::History | PanelKind::HistoryClear => Icon::History,
-            PanelKind::HstsClear | PanelKind::CookieClear => Icon::Key,
+            PanelKind::HstsClear | PanelKind::CookieClear | PanelKind::BrowsingClear => Icon::Key,
             PanelKind::HistorySearch => Icon::Search,
             PanelKind::EditBookmark { .. } => Icon::Bookmark,
         };
@@ -2889,6 +2971,18 @@ impl App {
                     1,
                     palette.muted,
                 );
+            }
+            PanelKind::Privacy => {
+                canvas.text(body.x, body.y + 5 - panel.scroll,
+                    "Choose exactly which browsing state to clear.", 1, palette.foreground);
+            }
+            PanelKind::BrowsingClear => {
+                canvas.text(body.x, body.y + 5 - panel.scroll,
+                    "Remove saved visits, session cookies and learned HTTPS rules.", 1, palette.foreground);
+                canvas.text(body.x, body.y + 28 - panel.scroll,
+                    "Bookmarks, passwords and downloads stay available.", 1, palette.muted);
+                canvas.text(body.x, body.y + 50 - panel.scroll,
+                    "If one store fails, others may already be cleared.", 1, palette.muted);
             }
             PanelKind::HstsClear => {
                 canvas.text(body.x, body.y + 5 - panel.scroll,
@@ -3287,7 +3381,7 @@ fn panel_button(
     );
     let destructive = matches!(
         control.action,
-        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmCookieClear | Action::ConfirmDeleteFolder
+        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmCookieClear | Action::ConfirmBrowsingClear | Action::ConfirmDeleteFolder
     );
     let (background, foreground) = if !control.enabled {
         (palette.background, palette.muted)
