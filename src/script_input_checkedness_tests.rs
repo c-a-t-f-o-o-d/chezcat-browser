@@ -361,7 +361,7 @@ fn input_indeterminate_canonical_state_coercion_attributes_and_reset_are_indepen
     assert_eq!(query(&doc,&forms),original);
     // The explicit reset below deliberately resets every form control.
     eval(&mut doc,&mut forms,&mut page,r#"
-        document.getElementById('f').reset();if(!box.indeterminate||!box.checked||!box.defaultChecked)throw 'reset preserves mixed state';
+        HTMLFormElement.prototype.reset.call(document.getElementById('f'));if(!box.indeterminate||!box.checked||!box.defaultChecked)throw 'reset preserves mixed state';
         for(var falsy of [false,0,'',null,undefined,NaN]){box.indeterminate=falsy;if(box.indeterminate!==false)throw 'boolean false conversion';}
         box.indeterminate=true;watched.disconnect();
         var rejected=0;try{mixed.get.call(document.getElementById('host'));}catch(e){if(e.name==='TypeError')rejected++;}
@@ -384,9 +384,10 @@ fn input_indeterminate_factory_clone_and_type_transitions_keep_identity_not_clon
     eval(&mut doc,&mut forms,&mut page,r#"
         fresh.indeterminate=true;fresh.type='checkbox';if(!fresh.indeterminate)throw 'factory type identity';
         fresh.type='text';fresh.value='kept';if(!fresh.indeterminate||fresh.value!=='kept')throw 'text transition retains mixed flag';
+        fresh.type='checkbox';if(!fresh.indeterminate)throw 'text return retains flag';
         fresh.type='hidden';fresh.value='hidden';if(!fresh.indeterminate||fresh.value!=='hidden')throw 'hidden replacement retains mixed flag';
         fresh.type='checkbox';if(!fresh.indeterminate)throw 'return to checkbox retains flag';
-        var owner=document.getElementById('f');owner.appendChild(fresh);owner.reset();if(!fresh.indeterminate)throw 'connected reset retains flag';
+        var owner=document.getElementById('f');owner.appendChild(fresh);HTMLFormElement.prototype.reset.call(owner);if(!fresh.indeterminate)throw 'connected reset retains flag';
         fresh.remove();if(!fresh.indeterminate)throw 'detached identity retains flag';
     "#);
 }
