@@ -21,13 +21,13 @@ impl Bridge<'_> {
         else {self.attr_element_receiver(object) && node_index(object).is_some_and(|n|self.anchor_url_property(n,"href"))}
     }
 
-    fn anchor_usv(&mut self,value:&Value)->Result<String,String>{
+    pub(super) fn url_attribute_usv(&mut self,value:&Value)->Result<String,String>{
         let Value::StringUnits(units)=value else{return self.text(value)};
         self.state.work(units.len().saturating_mul(2))?;
         let (bytes,_)=DomString::projected_size(units)?;
-        if bytes>self.state.limits.host.string_bytes{return Err("Anchor URL exceeds the host string allowance.".into());}
+        if bytes>self.state.limits.host.string_bytes{return Err("URL exceeds the host string allowance.".into());}
         self.state.copies(bytes)?;
-        let mut text=String::new();text.try_reserve_exact(bytes).map_err(|_|"Cannot reserve anchor USVString.")?;
+        let mut text=String::new();text.try_reserve_exact(bytes).map_err(|_|"Cannot reserve URL USVString.")?;
         text.extend(char::decode_utf16(units.iter().copied()).map(|result|result.unwrap_or(char::REPLACEMENT_CHARACTER)));
         Ok(text)
     }
@@ -63,7 +63,7 @@ impl Bridge<'_> {
     pub(super) fn anchor_reflection_set(&mut self, object:u32,name:&str,value:&Value)->Result<(),String>{
         self.native_node_access(object).map_err(|(_,message)|message)?;
         if self.inert_node_type(object).is_none(){let node=self.node(object)?;return self.anchor_url_set(node,name,value);}
-        let text=self.anchor_usv(value)?;
+        let text=self.url_attribute_usv(value)?;
         let href=if name=="href"{text}else{
             let Some((raw,base))=self.inert_anchor_inputs(object,text.len())? else{return Ok(())};
             let Some(url)=crate::javascript::anchor_url_mutate(&raw,Some(&base),name,&text)? else{return Ok(())};
@@ -80,33 +80,37 @@ impl Bridge<'_> {
 
     // Charge all parser/serializer temporaries before making the first copy.
     // The helper is a pure URL value API, never the navigation admission API.
-    fn anchor_url_inputs(&mut self, node: usize, extra: usize) -> Result<(String, Option<String>), String> {
-        let raw = self.doc.attr(node, "href").unwrap_or("");
+    fn url_attribute_inputs(&mut self, node: usize, attribute: &str, extra: usize) -> Result<(String, Option<String>), String> {
+        let raw = self.doc.attr(node, attribute).unwrap_or("");
         if raw.len().saturating_add(extra) > self.state.limits.host.string_bytes {
-            return Err("Anchor URL exceeds the configured string allowance.".into());
+            return Err("URL exceeds the configured string allowance.".into());
         }
         let base = self.state.dynamic.base.as_ref()
             .or_else(|| self.state.location.as_ref().map(|location| &location.source));
         let cost = dom_compat::url_copy_cost(raw, base)?.checked_add(extra.saturating_mul(20))
-            .ok_or("Anchor URL copy accounting overflow.")?;
+            .ok_or("URL copy accounting overflow.")?;
         self.state.work(cost)?;
         self.state.copies(cost)?;
         let base = self.state.dynamic.base.as_ref()
             .or_else(|| self.state.location.as_ref().map(|location| &location.source))
             .map(crate::navigation::Location::display);
-        Ok((self.doc.attr(node, "href").unwrap_or("").to_owned(), base))
+        Ok((self.doc.attr(node, attribute).unwrap_or("").to_owned(), base))
     }
 
     pub(super) fn anchor_url_get(&mut self, node: usize, name: &str) -> Result<Value, String> {
-        if self.doc.attr(node, "href").is_none() {
+        self.url_attribute_get(node, "href", name)
+    }
+
+    pub(super) fn url_attribute_get(&mut self, node: usize, attribute: &str, name: &str) -> Result<Value, String> {
+        if self.doc.attr(node, attribute).is_none() {
             return self.string(if name == "protocol" { ":" } else { "" });
         }
         // Reborrow live attributes after charging rather than keeping a stale
         // parsed record across an Attr mutation or an effective-base change.
-        let (raw, base) = self.anchor_url_inputs(node, 0)?;
+        let (raw, base) = self.url_attribute_inputs(node, attribute, 0)?;
         if name == "href" && base.as_ref().is_some_and(|base| base.starts_with("file:"))
             && local_reference(&raw) {
-            return self.reflected_url(node, "href");
+            return self.reflected_url(node, attribute);
         }
         let result = crate::javascript::anchor_url_project(&raw, base.as_deref(), name)?;
         match result {
@@ -118,12 +122,12 @@ impl Bridge<'_> {
     pub(super) fn anchor_url_set(&mut self, node: usize, name: &str, value: &Value) -> Result<(), String> {
         // The evaluator performs Web IDL string coercion before this call.
         // Its observable side effects therefore precede the live base/Attr read.
-        let text = self.anchor_usv(value)?;
+        let text = self.url_attribute_usv(value)?;
         if name == "href" {
             return self.attribute(node, "href", Some(text));
         }
         if self.doc.attr(node, "href").is_none() { return Ok(()); }
-        let (raw, base) = self.anchor_url_inputs(node, text.len())?;
+        let (raw, base) = self.url_attribute_inputs(node, "href", text.len())?;
         if let Some(updated) = crate::javascript::anchor_url_mutate(&raw, base.as_deref(), name, &text)? {
             self.attribute(node, "href", Some(updated))?;
         }

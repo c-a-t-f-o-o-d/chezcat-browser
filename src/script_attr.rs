@@ -803,6 +803,9 @@ impl Bridge<'_> {
         let key = name.qualified.as_str();
         if self.accepts_input_type(node, &name, value.as_deref()) { return self.attribute_named_prepared(node, name, value,input); }
         if self.hidden_input_attribute(node,&name,&value)? {return Ok(());}
+        if key == "src" && self.iframe_srcdoc_property(node) {
+            return self.attribute_named_prepared(node, name, value, input);
+        }
         let media_source=key=="src"&&self.media_element_receiver(node_handle(node));
         let media_controls=key=="controls"&&self.media_interface_receiver(node_handle(node));
         let style_metadata=matches!(key,"type"|"media")&&self.created_html_style(node);
@@ -836,7 +839,7 @@ impl Bridge<'_> {
         let content_editable = key == "contenteditable" && self.content_editable_receiver(node_handle(node));
         let canvas_attribute = matches!(key, "width" | "height") && crate::html_canvas::element(self.doc, node);
         let slot_name = key == "name" && self.html_slot_receiver(node_handle(node));
-        let sandbox_attribute=key=="sandbox"&&self.iframe_sandbox_receiver(node_handle(node));
+        let sandbox_attribute=key=="sandbox"&&self.iframe_element_receiver(node_handle(node));
         // Custom hyphenated HTML names are ordinary DOM data, including names
         // used by attribute selectors. The standard hyphenated native names
         // retain their explicit policy; foreign attributes retain their paths.
