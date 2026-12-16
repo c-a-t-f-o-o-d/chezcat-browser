@@ -98,7 +98,7 @@ impl Bridge<'_> {
                 .is_some_and(|node| matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg))
     }
     pub(super) fn class_list_receiver(&self, object: u32) -> bool {
-        element(object).is_some_and(|element| (self.class_list_element_receiver(element)||self.inert_class_element_receiver(element)) && match attribute(object){Some("sandbox")=>self.iframe_sandbox_receiver(element),Some("for")=>self.html_output_receiver(element),Some("rel")=>self.area_rel_receiver(element)||self.form_rel_receiver(element)||self.link_rel_receiver(element),Some("class")=>true,_=>false})
+        element(object).is_some_and(|element| (self.class_list_element_receiver(element)||self.inert_class_element_receiver(element)) && match attribute(object){Some("sandbox")=>self.iframe_element_receiver(element),Some("for")=>self.html_output_receiver(element),Some("rel")=>self.area_rel_receiver(element)||self.form_rel_receiver(element)||self.link_rel_receiver(element),Some("class")=>true,_=>false})
     }
     pub(super) fn exact_class_token_receiver(&self,object:u32)->bool {
         self.class_list_receiver(object)&&matches!(attribute(object),Some("class"|"for"|"rel"))&&element(object).is_some_and(|owner|self.inert_class_element_receiver(owner)||node_index(owner).is_some_and(|node|self.html_class_element(node)))

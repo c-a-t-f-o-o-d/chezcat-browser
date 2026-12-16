@@ -863,6 +863,7 @@ impl Runtime {
                 self.define_host_attribute(prototype,window,"htmlFor","\0HTMLOutputElement.get.htmlFor",Some("\0HTMLOutputElement.set.htmlFor"))?;
             }
             if name == "HTMLIFrameElement" {
+                self.define_host_attribute(prototype, window, "src", super::IFRAME_SRC_GET, Some(super::IFRAME_SRC_SET))?;
                 self.define_host_attribute(prototype,window,"sandbox",super::IFRAME_SANDBOX_GET,Some(super::IFRAME_SANDBOX_SET))?;
             }
             if matches!(name,"HTMLTextAreaElement"|"HTMLInputElement"){let (get,set)=if name=="HTMLTextAreaElement"{("\0HTMLTextAreaElement.get.placeholder","\0HTMLTextAreaElement.set.placeholder")}else{("\0HTMLInputElement.get.placeholder","\0HTMLInputElement.set.placeholder")};self.define_host_attribute(prototype,window,"placeholder",get,Some(set))?;}
