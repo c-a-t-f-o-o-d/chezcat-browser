@@ -1439,6 +1439,11 @@ pub trait Host {
     fn owns_property(&self, _object: u32, _property: &str) -> bool {
         true
     }
+    /// Resource-aware ownership for live native names. Default hosts retain
+    /// their immutable classification; failures precede ordinary allocation.
+    fn owns_property_checked(&mut self, object: u32, property: &str) -> Result<bool, String> {
+        Ok(self.owns_property(object, property))
+    }
     fn readonly_property(&self, _object: u32, _property: &str) -> bool {
         false
     }

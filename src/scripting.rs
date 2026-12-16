@@ -4468,7 +4468,7 @@ impl Host for Bridge<'_> {
         self.dataset_own_key_snapshot(object).map(Some)
     }
     fn unpreventable_extensions(&mut self,object:u32)->Result<bool,String>{
-        if self.collection_receiver(object)||self.node_list_receiver(object){
+        if self.collection_receiver(object)||self.node_list_receiver(object)||self.form_author_receiver(object){
             // Legacy collections stay extensible independently of live contents.
             // The runtime validates the captured native caller before this hook.
             script_text_content::deadline(self.state)?;
@@ -4801,7 +4801,7 @@ impl Host for Bridge<'_> {
             return Some(WINDOW);
         }
         if let Some((owner, _)) = self.message_instance(object) { return Some(owner); }
-        self.range_owner(object).or_else(||self.ordinary_event_owner(object)).or_else(||self.abort_instance(object).map(|(owner, _)| owner)).or_else(||self.standalone_target_owner(object)).or_else(||self.node_list_owner(object)).or_else(||(object==DOCUMENT||self.element_expando_receiver(object)||self.fragment_receiver(object)||self.collection_receiver(object)||self.canvas_context_receiver(object)).then_some(WINDOW))}
+        self.range_owner(object).or_else(||self.ordinary_event_owner(object)).or_else(||self.abort_instance(object).map(|(owner, _)| owner)).or_else(||self.standalone_target_owner(object)).or_else(||self.node_list_owner(object)).or_else(||(object==DOCUMENT||self.element_expando_receiver(object)||self.form_author_receiver(object)||self.fragment_receiver(object)||self.collection_receiver(object)||self.canvas_context_receiver(object)).then_some(WINDOW))}
     fn ordinary_native_fallback(&self,object:u32,property:&str)->bool {
         if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
         if self.canonical_attribute_node_member(object,property){return false;}
@@ -5039,6 +5039,13 @@ impl Host for Bridge<'_> {
         if self.form_receiver(object) && self.class_list_element_receiver(object) {return true;}
         self.range_owner(object).is_some() || object == LOCATION || self.class_list_receiver(object) || self.standalone_target_owner(object).is_some()
             || self.abort_instance(object).is_some()
+    }
+
+    fn owns_property_checked(&mut self, object:u32, property:&str)->Result<bool,String> {
+        if self.form_author_receiver(object) && !self.form_author_reserved(object,property) {
+            return self.form_author_named_property(object,property);
+        }
+        Ok(self.owns_property(object,property))
     }
 
     fn owns_property(&self, object: u32, property: &str) -> bool {
@@ -5294,6 +5301,7 @@ impl Host for Bridge<'_> {
     }
 
     fn inherited_assignment(&self, object: u32, property: &str) -> bool {
+        if self.form_author_receiver(object) && !self.form_author_reserved(object,property){return true;}
         if self.form_rel_list_member(object,property){return true;}
         if property=="classList"&&self.canonical_selector_receiver(object){return true;}
         if script_anchor_url::property(property) && self.native_anchor(object) {return true;}
@@ -13983,6 +13991,11 @@ mod datalist_options_tests;
 
 #[path="script_datalist_options.rs"]
 mod script_datalist_options;
+#[path="script_form_author_properties.rs"]
+mod script_form_author_properties;
+#[cfg(test)]
+#[path="script_form_author_properties_tests.rs"]
+mod form_author_properties_tests;
 #[path="script_select_controlled_options.rs"]
 mod script_select_controlled_options;
 #[cfg(test)]
