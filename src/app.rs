@@ -6019,9 +6019,9 @@ mod rounded_border_tests;
 mod background_clip_tests;
 
 #[cfg(test)]
-#[cfg(test)]
 #[path = "app_control_select_tests.rs"]
 mod control_select_tests;
+#[cfg(test)]
 #[path = "app_text_input_tests.rs"]
 mod text_input_tests;
 

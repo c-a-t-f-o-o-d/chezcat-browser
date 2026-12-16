@@ -99,6 +99,8 @@ mod script_iframe_sandbox;
 mod script_textarea_interface;
 #[path = "script_input_accessors.rs"]
 mod script_input_accessors;
+#[path = "script_control_select.rs"]
+mod script_control_select;
 #[path = "script_content_editable.rs"]
 mod script_content_editable;
 #[path = "script_canvas.rs"]
@@ -658,6 +660,7 @@ struct State {
     message_channels: script_message_channel::State,
     history_events: script_history::HistoryEvents,
     details_toggles: script_details_toggle::ToggleTasks,
+    control_selects: script_control_select::SelectTasks,
     xhr:script_xhr::State,
     file_readers: script_file_reader::Readers,
     fetch: script_fetch::Requests,
@@ -779,6 +782,7 @@ impl State {
             message_channels: script_message_channel::State::default(),
             history_events: script_history::HistoryEvents::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
+            control_selects: script_control_select::SelectTasks::default(),
             xhr:script_xhr::State::default(),
             file_readers: script_file_reader::Readers::default(),
             fetch: script_fetch::Requests::default(),
@@ -1618,6 +1622,7 @@ impl Page {
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
+            .chain(self.state.control_selects.deadline())
             .chain(self.runtime.rejection_notification_deadline())
             .chain(self.interrupted_task_deadline())
             .min()
@@ -1678,6 +1683,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_history_task(doc, forms);
+        }
+        if self.state.control_selects.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return self.poll_control_select(doc, forms);
         }
         if self.state.details_toggles.deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -1817,6 +1827,7 @@ impl Page {
         self.clear_message_tasks();
         self.clear_history_tasks();
         self.clear_details_toggles();
+        self.clear_control_selects();
         self.clear_history_traversals();
         self.state.clear_timers();
         self.state.clear_abort_timeouts();
@@ -3021,7 +3032,7 @@ impl Page {
             self.cancel_media_selection();
             return (false, false);
         }
-        let result = if event=="invalid"{self.event_path_with_detached(doc,target,true)}else{self.event_path(doc, target)};
+        let result = if matches!(event, "invalid" | "select"){self.event_path_with_detached(doc,target,true)}else{self.event_path(doc, target)};
         let path = match result {
             Ok(path) => path,
             Err(error) => {
@@ -4443,7 +4454,7 @@ impl Bridge<'_> {
         if self.fieldset_member(object,property){return true;}
         if self.control_form_member(object,property){return true;}
         if self.output_metadata_member(object,property){return true;}
-        if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property){return true;}
+        if self.control_select_member(object,property)||self.control_custom_validity_member(object,property)||self.control_validation_member(object,property){return true;}
         if self.control_eligibility_member(object,property){return true;}
         if self.fieldset_validation_member(object,property){return true;}
         if self.output_validation_member(object,property){return true;}
@@ -5252,7 +5263,7 @@ impl Host for Bridge<'_> {
         if self.fieldset_member(object,property){return false;}
         if self.control_form_member(object,property){return false;}
         if self.output_metadata_member(object,property){return false;}
-        if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property){return false;}
+        if self.control_select_member(object,property)||self.control_custom_validity_member(object,property)||self.control_validation_member(object,property){return false;}
         if self.control_eligibility_member(object,property){return false;}
         if self.fieldset_validation_member(object,property){return false;}
         if self.output_validation_member(object,property){return false;}
@@ -5269,7 +5280,7 @@ impl Host for Bridge<'_> {
         if self.xhr_index(object).is_some(){return false;}
 
         if self.form_request_member(object,property){return false;}
-        if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){return false;}
+        if self.control_select_member(object,property)||self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){return false;}
         if property=="reset" && self.form_length_receiver(object) && !self.form_named_control(object,property) {return false;}
         if property=="submit" && self.form_submit_method(object).is_some() {return false;}
         if self.range_owner(object).is_some() {return false;}
@@ -6267,6 +6278,7 @@ impl Host for Bridge<'_> {
     }
 
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
+        if script_control_select::interface(method).is_some() && self.event_target_interface(object) { return Some(object); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(WINDOW); }
         if self.event_target_interface(object)&&matches!(method,"dispatchEvent"|"addEventListener"|"removeEventListener"){return Some(object);}
         if script_class_list::operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
@@ -6718,6 +6730,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if script_control_select::interface(method).is_some() { return self.validate_control_select(object, method); }
         if object == DOCUMENT_FONTS && method == "check" {
             return script_font_set::validate(args);
         }
@@ -7543,6 +7556,7 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if let Some(class) = script_control_select::interface(method) { return self.event_target_interface(object) && self.control_select_class(receiver) == Some(class); }
         if script_class_list::operation(method).is_some(){return self.event_target_interface(object)&&self.class_list_receiver(receiver);}
         if script_attr::node_method(method){return self.event_target_interface(object)&&(self.attr_element_receiver(receiver)||self.inert_node_type(receiver)==Some(1));}
         if script_attr::member_operation(method).is_some(){return self.event_target_interface(object)&&self.attr_receiver(receiver);}
@@ -8031,7 +8045,7 @@ impl Host for Bridge<'_> {
         if matches!(property,"hasFeature"|"createHTMLDocument"|"createDocumentType"|"createDocument") && self.inert_implementation(object) {self.state.work(1)?;return Ok(None);}
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(None);}
         if self.form_request_member(object,property){self.state.work(1)?;return Ok(None);}
-        if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(None);}
+        if self.control_select_member(object,property)||self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(None);}
         if property=="reset" && self.form_length_receiver(object) && !self.form_named_control(object,property) {self.state.work(1)?;return Ok(None);}
         if script_inline_style::handle(object) {
             let node = self.style_node(object)?;
@@ -8100,7 +8114,7 @@ impl Host for Bridge<'_> {
     }
     fn delete(&mut self, object: u32, property: &str) -> Result<bool, String> {
         if self.form_request_member(object,property){self.state.work(1)?;return Ok(true);}
-        if self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(true);}
+        if self.control_select_member(object,property)||self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(true);}
         if property=="reset" && self.form_length_receiver(object) && !self.form_named_control(object,property) {self.state.work(1)?;return Ok(true);}
         if script_inline_style::handle(object) { return Ok(self.own_data(object, property)?.is_none()); }
         if self.canvas_context_receiver(object) {self.state.work(1)?;return Ok(true);}
@@ -9924,6 +9938,7 @@ impl Host for Bridge<'_> {
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        if script_control_select::interface(method).is_some() { return self.select_control(object, method); }
         if object == DOCUMENT_FONTS && method == "check" { return self.font_check(args); }
         if method==parent_node_interface::MOVE{return self.state_preserving_move(object,args);}
         if method==parent_node_interface::REPLACE_ALL{return self.parent_replace_all(object,args);}
