@@ -94,5 +94,5 @@ fn form_clone_submit_uses_copy_values_without_changing_source() {
         var copy=original.cloneNode(true);document.body.appendChild(copy);copy.firstChild.value='copied';copy.lastChild.checked=true;
         copy.requestSubmit();if(original.firstChild.value!=='source'||original.lastChild.checked)throw 'source submission state changed';
     "#);
-    assert_eq!(p.take_navigation().unwrap().url,"https://form-clone.test/result?note=copied&choice=yes");
+    assert_eq!(p.take_navigation().unwrap().target.url,"https://form-clone.test/result?note=copied&choice=yes");
 }
