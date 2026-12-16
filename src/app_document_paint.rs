@@ -12,7 +12,7 @@ static PAINT_OFFSCREEN_HORIZONTAL_TEXT: std::sync::atomic::AtomicBool = std::syn
 #[cfg(test)]
 static PAINT_OFFSCREEN_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
-static PAINT_OFFSCREEN_HORIZONTAL_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
     pub(super) document: &'a Document,
@@ -38,15 +38,6 @@ pub(super) struct DocumentPainter<'a> {
 
 impl DocumentPainter<'_> {
     #[inline]
-    fn needs_horizontal_clip(&self, x: i32, width: i32) -> bool {
-        #[cfg(test)]
-        if PAINT_OFFSCREEN_HORIZONTAL_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
-            return true;
-        }
-        self.horizontal_paint_visible(x, width)
-    }
-
-    #[inline]
     fn needs_paint_clip(&self, item: &PaintItem) -> bool {
         #[cfg(test)]
         if PAINT_OFFSCREEN_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
@@ -59,30 +50,27 @@ impl DocumentPainter<'_> {
                 let rect = &self.page.controls[index];
                 let y = rect.y + dy;
                 self.view == View::Page && y < self.bottom && y.saturating_add(rect.height) > self.top
-                    && self.needs_horizontal_clip(rect.x, rect.width)
             }
-            PaintItem::Rect { x, y, width, height, .. }
-            | PaintItem::RoundedRect { x, y, width, height, .. }
-            | PaintItem::Image { x, y, width, height, .. } => {
+            PaintItem::Rect { y, height, .. }
+            | PaintItem::RoundedRect { y, height, .. }
+            | PaintItem::Image { y, height, .. } => {
                 let y = y + dy;
                 y < self.bottom && y.saturating_add(height) > self.top
-                    && self.needs_horizontal_clip(x, width)
             }
-            PaintItem::Background { x, y, width, height, .. } => {
+            PaintItem::Background { y, height, .. } => {
                 #[cfg(test)]
                 if PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed) {
                     return true;
                 }
                 let y = y + dy;
                 self.view == View::Page && y < self.bottom && y.saturating_add(height) > self.top
-                    && self.needs_horizontal_clip(x, width)
             }
             PaintItem::Text(index) => {
                 let run = &self.page.runs[index];
                 let y = run.y + dy;
                 let vertical = y + run.height() > self.top && y < self.bottom;
                 #[cfg(test)]
-                if PAINT_OFFSCREEN_HORIZONTAL_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
+                if PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
                     return vertical;
                 }
                 vertical && self.fallback_text_horizontally_visible(run)
@@ -358,7 +346,7 @@ impl DocumentPainter<'_> {
 }
 
 #[cfg(test)]
-fn measure_horizontal_clip_setup(app: &App, label: &str, expected_checksum: u64) {
+fn measure_horizontal_text_clip_setup(app: &App, expected_checksum: u64) {
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
@@ -370,7 +358,7 @@ fn measure_horizontal_clip_setup(app: &App, label: &str, expected_checksum: u64)
             [("clip-culled", false), ("clip-baseline", true)]
         };
         for (mode, old_path) in modes {
-            PAINT_OFFSCREEN_HORIZONTAL_CLIP_SETUP.store(old_path, Ordering::Relaxed);
+            PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.store(old_path, Ordering::Relaxed);
             let _ = app.paint_document();
             let start = Instant::now();
             let mut checksum = 0u64;
@@ -382,10 +370,10 @@ fn measure_horizontal_clip_setup(app: &App, label: &str, expected_checksum: u64)
                 std::hint::black_box(checksum);
             }
             checksums.push(checksum);
-            eprintln!("{label} mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
+            eprintln!("wide text paint mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
         }
     }
-    PAINT_OFFSCREEN_HORIZONTAL_CLIP_SETUP.store(false, Ordering::Relaxed);
+    PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.store(false, Ordering::Relaxed);
     assert!(checksums.iter().all(|value| *value == expected_checksum));
 }
 
@@ -567,7 +555,6 @@ mod horizontal_paint_bench_tests {
         }
         PAINT_OFFSCREEN_HORIZONTAL.store(false, Ordering::Relaxed);
         assert!(checksums.iter().all(|value| *value == checksums[0]));
-        measure_horizontal_clip_setup(&app, "wide paint", checksums[0]);
         eprintln!("wide paint checksum={} items={} images={} rounded={} offscreen_images={} offscreen_rounded={} offscreen_controls={}",
             checksums[0], app.page.items.len(), image_count, rounded_count, offscreen_images, offscreen_rounded, offscreen_controls);
         let _ = std::fs::remove_file(path);
@@ -629,7 +616,7 @@ mod horizontal_text_bench_tests {
         }
         PAINT_OFFSCREEN_HORIZONTAL_TEXT.store(false, Ordering::Relaxed);
         assert!(checksums.iter().all(|value| *value == checksums[0]));
-        measure_horizontal_clip_setup(&app, "wide text paint", checksums[0]);
+        measure_horizontal_text_clip_setup(&app, checksums[0]);
         eprintln!("wide text paint checksum={} runs={} offscreen_runs={} offscreen_fallback_runs={}",
             checksums[0], app.page.runs.len(), offscreen_runs, offscreen_fallback_runs);
     }
