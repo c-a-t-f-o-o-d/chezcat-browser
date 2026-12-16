@@ -76,6 +76,13 @@ impl InputPlan {
         }
     }
 
+    pub(crate) fn set_created_indeterminate(&mut self, indeterminate: bool) -> Result<(), String> {
+        let Self::Admit { controls, .. } = self else { return Err("Indeterminate admission requires a prepared new INPUT.".into()); };
+        if controls.len() != 1 { return Err("Indeterminate admission requires exactly one new INPUT.".into()); }
+        controls.values_mut().next().unwrap().indeterminate = indeterminate;
+        Ok(())
+    }
+
     pub(crate) fn set_created_checked(&mut self, checked: bool) -> Result<(), String> {
         let Self::Admit { controls, .. } = self else {
             return Err("Checkedness admission requires a prepared new INPUT.".into());

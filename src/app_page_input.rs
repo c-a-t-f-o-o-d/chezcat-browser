@@ -1864,6 +1864,45 @@ mod tests {
     }
 
     #[test]
+    fn input_indeterminate_native_page_activation_clears_and_canceled_activation_restores_both_flags() {
+        let document = crate::html::parse_loaded_document_with_scripting(
+            "<!doctype html><input id=box type=checkbox><input id=other type=checkbox>",
+            true, &|| Ok(())
+        ).unwrap();
+        let mut doc = PageDocument::new(document);
+        let node = |id| (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n,"id")==Some(id)).unwrap();
+        let (box_node, other) = (node("box"), node("other"));
+        let script = crate::loader::Script { node:0, label:"Mixed checkbox listeners".into(), source:r#"
+            var box=document.getElementById('box'),other=document.getElementById('other'),round=0,events='';
+            box.indeterminate=true;
+            box.onclick=function(e){
+                if(!e.isTrusted||box.indeterminate||!box.checked)throw 'preactivation flags';
+                if(round++===0){other.indeterminate=true;other.checked=true;e.preventDefault();}
+                events+='click;';
+            };
+            box.oninput=function(){events+='input;';};
+            box.onchange=function(){events+='change;';};
+        "#.into() };
+        assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors,0);
+        let mut effect=None;
+        let canceled=activate(&mut doc,box_node,None,None,&mut effect);
+        assert!(canceled.prevented);
+        assert_eq!(canceled.errors,0);
+        assert!(!doc.forms.controls[&box_node].checked);
+        assert!(doc.forms.controls[&box_node].indeterminate);
+        assert!(doc.forms.controls[&other].checked && doc.forms.controls[&other].indeterminate);
+        assert!(effect.is_none());
+        let accepted=activate(&mut doc,box_node,None,None,&mut effect);
+        assert!(!accepted.prevented);
+        assert_eq!(accepted.errors,0);
+        assert!(doc.forms.controls[&box_node].checked);
+        assert!(!doc.forms.controls[&box_node].indeterminate);
+        let result=doc.scripting.as_mut().unwrap().console_eval(&mut doc.document,&mut doc.forms,
+            "if(events!=='click;click;input;change;')throw 'activation event order';");
+        assert_eq!(result.errors,0,"{}",doc.scripting.as_ref().unwrap().report());
+    }
+
+    #[test]
     fn native_page_link_release_dispatches_mouse_once_and_reads_the_live_callback_default() {
         let html = "<!doctype html><a href='/before' id='link'>Go</a>";
         let document =
