@@ -6,7 +6,9 @@
 //! <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setclipboarddata>
 
 use super::*;
+use std::cell::Cell;
 use std::sync::atomic::{compiler_fence, Ordering};
+use std::time::{Duration, Instant};
 
 #[link(name = "user32")]
 extern "system" {
@@ -14,6 +16,120 @@ extern "system" {
 }
 
 const GMEM_MOVEABLE_ZEROINIT: u32 = 0x0042;
+pub(super) const EXPIRY_TIMER: usize = 0x4f46;
+const EXPIRY: Duration = Duration::from_secs(30);
+const RETRY_MILLIS: u32 = 1_000;
+
+#[derive(Clone, Copy)]
+struct Lease {
+    window: usize,
+    sequence: u32,
+    deadline: Instant,
+}
+
+impl Lease {
+    fn matches(self, window: Handle, owner: Handle, sequence: u32) -> bool {
+        sequence != 0 && self.window == window as usize
+            && owner as usize == self.window && self.sequence == sequence
+    }
+}
+
+thread_local! {
+    static COPIED: Cell<Option<Lease>> = const { Cell::new(None) };
+}
+
+struct ExpiryTimer { window: Handle, armed: bool, previous: Option<Lease> }
+
+impl ExpiryTimer {
+    unsafe fn arm(window: Handle) -> Result<Self, String> {
+        if GetClipboardSequenceNumber() == 0 {
+            return Err("Windows cannot track clipboard changes; the password was not copied.".into());
+        }
+        if SetTimer(window, EXPIRY_TIMER, EXPIRY.as_millis() as u32, None) == 0 {
+            return Err("Windows could not schedule password clipboard expiry; the password was not copied.".into());
+        }
+        let previous = COPIED.with(Cell::get).filter(|lease| lease.window == window as usize);
+        Ok(Self { window, armed: true, previous })
+    }
+    fn retain(&mut self) { self.armed = false; }
+}
+
+impl Drop for ExpiryTimer {
+    fn drop(&mut self) {
+        if !self.armed { return; }
+        unsafe {
+            if let Some(previous) = self.previous {
+                // SetTimer replaced this window's older lease. A failed new copy
+                // must restore its remaining expiry instead of orphaning it.
+                let remaining = previous.deadline
+                    .checked_duration_since(Instant::now())
+                    .map_or(1, |duration| duration.as_millis().clamp(1, u32::MAX as u128) as u32);
+                SetTimer(self.window, EXPIRY_TIMER, remaining, None);
+            } else {
+                KillTimer(self.window, EXPIRY_TIMER);
+            }
+        }
+    }
+}
+
+/// Clear only a clipboard still owned by this copy. Recheck after opening it:
+/// another application's write can race a pre-open sequence observation.
+unsafe fn clear_lease(lease: Lease, window: Handle) -> bool {
+    let before = GetClipboardSequenceNumber();
+    if before == 0 { return false; }
+    if !lease.matches(window, GetClipboardOwner(), before) {
+        return true;
+    }
+    if OpenClipboard(window) == 0 { return false; }
+    let after = GetClipboardSequenceNumber();
+    // Zero means the window station cannot prove identity. Keep the lease
+    // and retry rather than treating an access failure as replacement data.
+    let cleared = if after == 0 {
+        false
+    } else if !lease.matches(window, GetClipboardOwner(), after) {
+        true
+    } else {
+        EmptyClipboard() != 0
+    };
+    CloseClipboard();
+    cleared
+}
+
+/// The UI thread calls this for the dedicated timer. A busy clipboard is
+/// retried; replacement content and stale timers are never cleared.
+pub(super) unsafe fn expire(window: Handle) {
+    let Some(lease) = COPIED.with(Cell::get) else {
+        KillTimer(window, EXPIRY_TIMER);
+        return;
+    };
+    if lease.window != window as usize {
+        KillTimer(window, EXPIRY_TIMER);
+        return;
+    }
+    if let Some(remaining) = lease.deadline.checked_duration_since(Instant::now()) {
+        let millis = remaining.as_millis().clamp(1, u32::MAX as u128) as u32;
+        SetTimer(window, EXPIRY_TIMER, millis, None);
+        return;
+    }
+    if clear_lease(lease, window) {
+        COPIED.with(|slot| slot.set(None));
+        KillTimer(window, EXPIRY_TIMER);
+    } else {
+        SetTimer(window, EXPIRY_TIMER, RETRY_MILLIS, None);
+    }
+}
+
+/// Closing the owner window ends its copy lease early. A busy clipboard may
+/// resist this final attempt; no other owner's clipboard data is removed.
+pub(super) unsafe fn retire_window(window: Handle) {
+    let lease = COPIED.with(Cell::get);
+    if let Some(lease) = lease.filter(|lease| lease.window == window as usize) {
+        let _ = clear_lease(lease, window);
+        COPIED.with(|slot| slot.set(None));
+    }
+    KillTimer(window, EXPIRY_TIMER);
+}
+
 
 unsafe fn wipe(pointer: *mut u8, bytes: usize) {
     for offset in 0..bytes {
@@ -132,8 +248,8 @@ impl Drop for ClipboardTransaction {
 }
 
 /// The caller must verify the current Windows account password for this action.
-/// Windows owns the copied secret after success; no timer clears later clipboard
-/// contents, and these flags are not a boundary against other local applications.
+/// Windows owns the copied secret after success. A checked timer attempts to
+/// remove unchanged clipboard content; it cannot restrict other local readers.
 pub(super) unsafe fn copy_password(window: Handle, text: &str) -> Result<(), String> {
     if window.is_null() {
         return Err("A browser window is required to copy a saved password.".into());
@@ -151,6 +267,9 @@ pub(super) unsafe fn copy_password(window: Handle, text: &str) -> Result<(), Str
             return Err("Windows could not exclude this password from clipboard history and cloud synchronization.".into());
         }
     }
+    // Refuse before publishing if Windows cannot schedule bounded expiry.
+    // The guard kills the provisional timer on every failure.
+    let mut expiry = ExpiryTimer::arm(window)?;
     // Stage all native allocations before replacing the current clipboard.
     // Each flag uses a serialized DWORD zero; the exclusion format accepts any data.
     let excluded = StagedData::zeroed(size_of::<u32>())?;
@@ -170,8 +289,25 @@ pub(super) unsafe fn copy_password(window: Handle, text: &str) -> Result<(), Str
     excluded.publish(formats[0], METADATA_ERROR)?;
     history.publish(formats[1], METADATA_ERROR)?;
     cloud.publish(formats[2], METADATA_ERROR)?;
-    password.publish(CF_UNICODETEXT, "Windows could not place the password on the clipboard.")?;
-    clipboard.close()
+    if let Err(error) = password.publish(CF_UNICODETEXT, "Windows could not place the password on the clipboard.") {
+        // An unlock failure can occur after SetClipboardData accepted the secret.
+        // While this transaction is still ours, remove any partially published item.
+        EmptyClipboard();
+        return Err(error);
+    }
+    let close_result = clipboard.close();
+    let sequence = GetClipboardSequenceNumber();
+    let owner = GetClipboardOwner();
+    if sequence == 0 || owner != window {
+        // The item may have been accepted but cannot be tracked. Never erase
+        // unrelated replacement content; report the uncertainty to the user.
+        return Err("The password was copied, but Windows could not track its clipboard expiry. Replace the clipboard contents now.".into());
+    }
+    COPIED.with(|slot| slot.set(Some(Lease {
+        window: window as usize, sequence, deadline: Instant::now() + EXPIRY,
+    })));
+    expiry.retain();
+    close_result
 }
 
 #[cfg(test)]
@@ -184,6 +320,19 @@ mod tests {
         let units = PasswordUnits::new(secret).unwrap();
         assert_eq!(units.0.last(), Some(&0));
         assert_eq!(String::from_utf16(&units.0[..units.0.len() - 1]).unwrap(), secret);
+    }
+
+    #[test]
+    fn expiry_identity_preserves_replacement_clipboard_items() {
+        let now = Instant::now();
+        let lease = Lease { window: 7, sequence: 44, deadline: now + EXPIRY };
+        let owner = 7usize as Handle;
+        assert!(lease.matches(owner, owner, 44));
+        assert!(!lease.matches(owner, owner, 45));
+        assert!(!lease.matches(owner, 9usize as Handle, 44));
+        assert!(!lease.matches(owner, owner, 0));
+        assert!(lease.deadline.checked_duration_since(now).is_some());
+        assert!(lease.deadline.checked_duration_since(now + EXPIRY + Duration::from_millis(1)).is_none());
     }
 
     #[test]
