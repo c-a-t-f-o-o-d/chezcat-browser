@@ -2258,7 +2258,7 @@ impl Page {
             }
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
-            let Some((host_copy, host_work)) = self.begin_startup_job(&budget) else { break };
+            let Some((mut host_copy, mut host_work)) = self.begin_startup_job(&budget) else { break };
             // Result and readiness listeners share the startup allowance.
             match step {
                 StartupStep::Source { index, notify_load } => {
@@ -2284,6 +2284,14 @@ impl Page {
                         true
                     };
                     if notify_load && !self.execution_interrupted() {
+                        if !loaded && self.runtime.invocation_failed_fatally() {
+                            // A failed parse cancels its own job. Deliver the
+                            // element error in a fresh job, charging both to
+                            // the same document startup budget.
+                            self.charge_startup_job(&mut budget, host_copy, host_work);
+                            let Some(next) = self.begin_startup_job(&budget) else { break };
+                            (host_copy, host_work) = next;
+                        }
                         let event = if loaded { "load" } else { "error" };
                         self.dispatch_to(doc, forms, node_handle(source.node), event, false, false);
                     }

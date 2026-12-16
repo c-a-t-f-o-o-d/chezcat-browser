@@ -836,9 +836,11 @@ fn string_timer_payload_survives_rearm_and_refunds_on_cancel_or_failure() {
     assert_eq!(start.errors, 0, "{}", page.report());
     let payload = page.state.timer_bytes;
     assert!(payload >= "if(++count===2)clearTimeout(id);".len());
-    poll(&mut page, &mut doc, &mut forms);
+    let due = page.state.timers.deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 0, "{}", page.report());
     assert_eq!(page.state.timer_bytes, payload);
-    poll(&mut page, &mut doc, &mut forms);
+    let due = page.state.timers.deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 0, "{}", page.report());
     assert_eq!(page.state.timer_bytes, 0);
     assert!(page.state.timers.is_empty());
     execute(&mut page, &mut doc, &mut forms,
