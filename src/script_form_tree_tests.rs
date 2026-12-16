@@ -46,11 +46,9 @@ fn form_tree_parser_host_moves_preserve_values_checkedness_reset_and_submission(
         form.reset();if(field.value!=='seed'||!check.checked)throw 'native reset after move';
         form.submit();
     "#);
-    let owner = (0..doc.nodes.len()).find(|&node| doc.attr(node,"id")==Some("f")).unwrap();
-    let current = crate::navigation::address("https://form-tree.test/source", &crate::navigation::Location::home()).unwrap();
-    let target = forms.submit(&doc, owner, None, &current, &current).unwrap();
-    assert!(format!("{target:?}").contains("q=seed"));
-    assert!(format!("{target:?}").contains("choice=yes"));
+    let navigation = page.take_navigation().unwrap();
+    assert_eq!(navigation.target.display(), "https://form-tree.test/result?q=seed&choice=yes");
+    assert!(!navigation.request.is_post());
 }
 
 #[test]
