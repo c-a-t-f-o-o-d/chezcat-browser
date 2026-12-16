@@ -117,7 +117,7 @@ pub(super) fn text_control(doc: &Document, node: usize, name: &str, initial: &st
     Ok((Control { owner: None, group_root: node, kind: Kind::Text, value, password: doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")), text_state, dirty_value: live.is_some(), last_value_change_user: false,
         name: copy_text(name)?, caption, disabled: doc.attr(node, "disabled").is_some(),
         readonly: doc.attr(node, "readonly").is_some(), required: doc.attr(node, "required").is_some(),
-        checked: doc.attr(node, "checked").is_some(), dirty_checked: false,
+        checked: doc.attr(node, "checked").is_some(), indeterminate: false, dirty_checked: false,
         max_length: input_max_length(doc.attr(node,"maxlength")),
         tab_index: doc.attr(node, "tabindex").and_then(parse_tab_index).unwrap_or(0), select: None,
         button_element: false, initial: copy_text(initial)?, initially_checked: doc.attr(node, "checked").is_some(), image_point: (0, 0) }, retained))

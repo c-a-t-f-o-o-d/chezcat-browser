@@ -889,6 +889,7 @@ impl Runtime {
                     ("selectionEnd", "\0HTMLInputElement.get.selectionEnd", "\0HTMLInputElement.set.selectionEnd"),
                     ("checked", "\0HTMLInputElement.get.checked", "\0HTMLInputElement.set.checked"),
                     ("defaultChecked", "\0HTMLInputElement.get.defaultChecked", "\0HTMLInputElement.set.defaultChecked"),
+                    ("indeterminate", "\0HTMLInputElement.get.indeterminate", "\0HTMLInputElement.set.indeterminate"),
                 ] {
                     self.define_host_attribute(prototype, window, key, getter, Some(setter))?;
                 }

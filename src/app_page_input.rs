@@ -417,6 +417,7 @@ fn activate(
     let kind = control.kind;
     let owner = control.owner;
     let old = control.checked;
+    let old_indeterminate = control.indeterminate;
     let previous = (kind == Kind::Radio)
         .then(|| {
             doc.forms
@@ -443,6 +444,7 @@ fn activate(
             doc.forms.check_radio(previous.unwrap());
         } else if let Some(c) = doc.forms.controls.get_mut(&node) {
             c.checked = kind != Kind::Radio && old;
+            if kind == Kind::Checkbox { c.indeterminate = old_indeterminate; }
         }
     } else if changed && doc.forms.controls.get(&node).is_some_and(|c| !c.disabled) {
         merge(&mut out, event(doc, node, "input", false));

@@ -340,3 +340,50 @@ fn input_checkedness_detached_fragment_hidden_metadata_and_failed_admission_keep
         "if(fresh.checked||fresh.getAttribute('checked')!==null)throw 'moved default/reset';",
     );
 }
+
+
+#[test]
+fn input_indeterminate_canonical_state_coercion_attributes_and_reset_are_independent() {
+    let (mut doc,mut forms,mut page)=fixture();
+    let kept=editor(&forms,id(&doc,"neighbor"));
+    let original=query(&doc,&forms);
+    eval(&mut doc,&mut forms,&mut page,r#"
+        var mixed=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'indeterminate');
+        if(!mixed||!mixed.enumerable||!mixed.configurable||typeof mixed.get!=='function'||typeof mixed.set!=='function'||box.indeterminate!==false)throw 'canonical initial flag';
+        var watched=new MutationObserver(function(){});watched.observe(box,{attributes:true});
+        var coercions=0,flag={valueOf:function(){coercions++;return 0;},toString:function(){coercions++;return '';}};
+        mixed.set.call(box,flag);if(!mixed.get.call(box)||coercions||!box.checked||!box.defaultChecked)throw 'WebIDL boolean independent state';
+        if(Object.getOwnPropertyDescriptor(box,'indeterminate')!==undefined||box.hasAttribute('indeterminate')||watched.takeRecords().length)throw 'live flag is not an attribute';
+        box.setAttribute('indeterminate','false');if(!box.indeterminate)throw 'attribute cannot change flag';
+        box.checked=false;if(!box.indeterminate)throw 'checked setter cannot clear mixed state';
+        box.checked=true;
+    "#);
+    assert_eq!(editor(&forms,id(&doc,"neighbor")),kept);
+    assert_eq!(query(&doc,&forms),original);
+    // The explicit reset below deliberately resets every form control.
+    eval(&mut doc,&mut forms,&mut page,r#"
+        document.getElementById('f').reset();if(!box.indeterminate||!box.checked||!box.defaultChecked)throw 'reset preserves mixed state';
+        for(var falsy of [false,0,'',null,undefined,NaN]){box.indeterminate=falsy;if(box.indeterminate!==false)throw 'boolean false conversion';}
+        box.indeterminate=true;watched.disconnect();
+        var rejected=0;try{mixed.get.call(document.getElementById('host'));}catch(e){if(e.name==='TypeError')rejected++;}
+        try{mixed.set.call({},true);}catch(e){if(e.name==='TypeError')rejected++;}
+        if(rejected!==2)throw 'genuine input receiver required';
+    "#);
+    assert!(forms.controls[&id(&doc,"box")].indeterminate);
+}
+
+#[test]
+fn input_indeterminate_factory_clone_and_type_transitions_keep_identity_not_clone_state() {
+    let(mut doc,mut forms,mut page)=fixture();
+    eval(&mut doc,&mut forms,&mut page,r#"
+        box.indeterminate=true;box.checked=false;
+        var copy=box.cloneNode(true);if(copy.indeterminate!==false||copy.checked||!box.indeterminate)throw 'clone has fresh mixed flag and copied checkedness';
+        var fresh=document.createElement('input');if(fresh.indeterminate!==false)throw 'factory initial flag';
+        fresh.indeterminate=true;fresh.type='checkbox';if(!fresh.indeterminate)throw 'factory type identity';
+        fresh.type='text';fresh.value='kept';if(!fresh.indeterminate||fresh.value!=='kept')throw 'text transition retains mixed flag';
+        fresh.type='hidden';fresh.value='hidden';if(!fresh.indeterminate||fresh.value!=='hidden')throw 'hidden replacement retains mixed flag';
+        fresh.type='checkbox';if(!fresh.indeterminate)throw 'return to checkbox retains flag';
+        var owner=document.getElementById('f');owner.appendChild(fresh);owner.reset();if(!fresh.indeterminate)throw 'connected reset retains flag';
+        fresh.remove();if(!fresh.indeterminate)throw 'detached identity retains flag';
+    "#);
+}
