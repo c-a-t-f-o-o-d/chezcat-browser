@@ -387,6 +387,22 @@ struct HitRegion {
     control: Option<usize>,
 }
 
+const HIT_CHUNK_SIZE: usize = 64;
+
+struct HitChunk {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    has_fixed: bool,
+}
+
+impl HitChunk {
+    fn can_contain(&self, x: i32, y: i32) -> bool {
+        self.has_fixed || (x >= self.left && x < self.right && y >= self.top && y < self.bottom)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageControl {
     /// Content coordinates relative to the control's border-box origin.
@@ -511,6 +527,7 @@ pub struct ViewportLayout {
     targets: Vec<String>,
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
+    hit_chunks: Vec<HitChunk>,
     pub height: i32,
     pub client_boxes: Vec<Option<ClientBox>>,
     pub scroll_heights: Vec<Option<i32>>,
@@ -594,23 +611,31 @@ impl ViewportLayout {
             _ => None,
         }).chain(self.unpainted_backgrounds.iter().map(|(node, image)| (*node, image)))
     }
-    pub(crate) fn element_node_at(&self,x:i32,y:i32)->Option<usize>{
-        self.hits.iter().rev().find(|h|ClipRect::new(h.x,h.y,h.width,h.height).contains(x,y)).and_then(|h|(h.node!=0).then_some(h.node))
-    }
-    pub fn link_node_at(&self, x: i32, y: i32) -> Option<usize> {
-        for hit in self.hits.iter().rev() {
-            if x >= hit.x
-                && x < hit.x.saturating_add(hit.width)
-                && y >= hit.y
-                && y < hit.y.saturating_add(hit.height)
+    /// Walk paint-order chunks backward. A chunk with fixed content is always
+    /// scanned because scrolling translates those hits after these bounds form.
+    fn hit_at(&self, x: i32, y: i32) -> Option<&HitRegion> {
+        for (hits, bounds) in self.hits.chunks(HIT_CHUNK_SIZE)
+            .zip(&self.hit_chunks).rev()
+        {
+            if !bounds.can_contain(x, y) {
+                continue;
+            }
+            if let Some(hit) = hits.iter().rev().find(|hit|
+                x >= hit.x && x < hit.x.saturating_add(hit.width)
+                && y >= hit.y && y < hit.y.saturating_add(hit.height))
             {
-                return hit
-                    .link
-                    .and_then(|index| self.target_nodes.get(index))
-                    .copied();
+                return Some(hit);
             }
         }
         None
+    }
+
+    pub(crate) fn element_node_at(&self,x:i32,y:i32)->Option<usize>{
+        self.hit_at(x,y).and_then(|h|(h.node!=0).then_some(h.node))
+    }
+    pub fn link_node_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.hit_at(x, y).and_then(|hit| hit.link)
+            .and_then(|index| self.target_nodes.get(index)).copied()
     }
     /// Fixed content uses the same document-coordinate interface as ordinary
     /// content. Translate only its geometry when the viewport scroll changes;
@@ -692,32 +717,12 @@ impl ViewportLayout {
 
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn control_at(&self, x: i32, y: i32) -> Option<usize> {
-        for hit in self.hits.iter().rev() {
-            if x >= hit.x
-                && x < hit.x.saturating_add(hit.width)
-                && y >= hit.y
-                && y < hit.y.saturating_add(hit.height)
-            {
-                return hit.control;
-            }
-        }
-        None
+        self.hit_at(x, y).and_then(|hit| hit.control)
     }
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn link_at(&self, x: i32, y: i32) -> Option<&str> {
-        for hit in self.hits.iter().rev() {
-            if x >= hit.x
-                && x < hit.x.saturating_add(hit.width)
-                && y >= hit.y
-                && y < hit.y.saturating_add(hit.height)
-            {
-                return hit
-                    .link
-                    .and_then(|index| self.targets.get(index))
-                    .map(String::as_str);
-            }
-        }
-        None
+        self.hit_at(x, y).and_then(|hit| hit.link)
+            .and_then(|index| self.targets.get(index)).map(String::as_str)
     }
 }
 
@@ -1151,6 +1156,7 @@ fn format_viewport(
         targets: Vec::new(),
         target_nodes: Vec::new(),
         hits: Vec::new(),
+        hit_chunks: Vec::new(),
         height: 0,
         client_boxes: vec![None; doc.nodes.len()],
         scroll_heights:vec![None;doc.nodes.len()],
@@ -2273,6 +2279,16 @@ impl<'a> Engine<'a> {
             self.layout.hits.push(hit);
             self.layout.fixed_hits.push(fixed);
         }
+        self.layout.hit_chunks = self.layout.hits.chunks(HIT_CHUNK_SIZE)
+            .zip(self.layout.fixed_hits.chunks(HIT_CHUNK_SIZE))
+            .map(|(hits, fixed)| HitChunk {
+                left: hits.iter().map(|hit| hit.x).min().unwrap(),
+                top: hits.iter().map(|hit| hit.y).min().unwrap(),
+                right: hits.iter().map(|hit| hit.x.saturating_add(hit.width)).max().unwrap(),
+                bottom: hits.iter().map(|hit| hit.y.saturating_add(hit.height)).max().unwrap(),
+                has_fixed: fixed.iter().any(|&value| value),
+            })
+            .collect();
     }
 
     fn separate(&mut self, separator: &'static str) {
@@ -8036,3 +8052,47 @@ mod preserved_gap_tests;
 #[cfg(test)]
 #[path = "layout_negative_leading_tests.rs"]
 mod negative_leading_tests;
+
+#[cfg(test)]
+mod hit_chunk_tests {
+    use super::*;
+    use crate::html::parse;
+
+    #[test]
+    fn long_page_pointer_hits_keep_paint_order_across_scroll() {
+        let mut source = String::from("<body style='margin:0'>");
+        for row in 0..1800 {
+            source.push_str(&format!(
+                "<a href='/row/{row}' style='display:block;height:20px'>row {row}</a>"
+            ));
+        }
+        source.push_str("<a href='/fixed' style='position:fixed;top:0;left:0'>fixed</a>");
+        let mut page = layout(&parse(&source), 320);
+        assert!(page.hits.len() > 3000, "hits={}", page.hits.len());
+        for scroll in [0, 4000, 12000, 0] {
+            page.set_scroll(scroll);
+            for y in [5, 25, 4005, 12005, page.height - 5] {
+                for x in [1, 30, 319, 500] {
+                    let expected = page.hits.iter().rev().find(|hit|
+                        x >= hit.x && x < hit.x.saturating_add(hit.width)
+                        && y >= hit.y && y < hit.y.saturating_add(hit.height));
+                    let link = expected.and_then(|hit| hit.link)
+                        .and_then(|index| page.targets.get(index)).map(String::as_str);
+                    assert_eq!(page.link_at(x, y), link, "link at {x},{y}, scroll={scroll}");
+                    assert_eq!(page.control_at(x, y), expected.and_then(|hit| hit.control));
+                    assert_eq!(page.element_node_at(x, y),
+                        expected.and_then(|hit| (hit.node != 0).then_some(hit.node)));
+                }
+            }
+        }
+        let y = 8_005;
+        let started = std::time::Instant::now();
+        let mut observed = 0usize;
+        for _ in 0..5000 {
+            observed += std::hint::black_box(page.link_at(5, y)).is_some() as usize;
+            observed += std::hint::black_box(page.element_node_at(5, y)).is_some() as usize;
+        }
+        println!("hit_fixture hits={} observed={} elapsed_ns={}", page.hits.len(),
+            observed, started.elapsed().as_nanos());
+    }
+}
