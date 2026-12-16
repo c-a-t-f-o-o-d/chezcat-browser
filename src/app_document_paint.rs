@@ -9,6 +9,8 @@ static PAINT_OFFSCREEN_BACKGROUNDS: std::sync::atomic::AtomicBool = std::sync::a
 static PAINT_OFFSCREEN_HORIZONTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
 static PAINT_OFFSCREEN_HORIZONTAL_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PAINT_OFFSCREEN_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
     pub(super) document: &'a Document,
@@ -33,6 +35,42 @@ pub(super) struct DocumentPainter<'a> {
 }
 
 impl DocumentPainter<'_> {
+    #[inline]
+    fn needs_paint_clip(&self, item: &PaintItem) -> bool {
+        #[cfg(test)]
+        if PAINT_OFFSCREEN_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        let dy = self.top - self.scroll;
+        match *item {
+            PaintItem::HitBox { .. } => false,
+            PaintItem::Control(index) => {
+                let rect = &self.page.controls[index];
+                let y = rect.y + dy;
+                self.view == View::Page && y < self.bottom && y.saturating_add(rect.height) > self.top
+            }
+            PaintItem::Rect { y, height, .. }
+            | PaintItem::RoundedRect { y, height, .. }
+            | PaintItem::Image { y, height, .. } => {
+                let y = y + dy;
+                y < self.bottom && y.saturating_add(height) > self.top
+            }
+            PaintItem::Background { y, height, .. } => {
+                #[cfg(test)]
+                if PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed) {
+                    return true;
+                }
+                let y = y + dy;
+                self.view == View::Page && y < self.bottom && y.saturating_add(height) > self.top
+            }
+            PaintItem::Text(index) => {
+                let run = &self.page.runs[index];
+                let y = run.y + dy;
+                y + run.height() > self.top && y < self.bottom
+            }
+        }
+    }
+
     #[inline]
     fn fallback_text_horizontally_visible(&self, run: &layout::TextRun) -> bool {
         #[cfg(test)]
@@ -93,6 +131,9 @@ impl DocumentPainter<'_> {
                 painter.advance(&mut canvas, item_index);
                 if painter.hidden() { continue; }
             }
+            // Group transitions must advance in paint order, but items already
+            // rejected by their draw arms need no clip lookup or canvas update.
+            if !self.needs_paint_clip(item) { continue; }
             let clip = self.page.paint_clip(item_index).map_or(viewport, |clip| {
                 viewport.intersect(clip.translate_y(top - self.scroll))
             });
@@ -327,19 +368,29 @@ mod offscreen_bench_tests {
         app.scroll_by(24_000);
         assert!(app.scroll >= 10_000);
         let mut checksums = Vec::new();
-        for batch in 0..4 {
-            let start = Instant::now();
-            let mut checksum = 0u64;
-            for _ in 0..12 {
-                let canvas = app.paint_document().canvas;
-                checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
-                    sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
-                });
-                std::hint::black_box(checksum);
+        for batch in 0..6 {
+            let modes = if batch % 2 == 0 {
+                [("baseline", true), ("culled", false)]
+            } else {
+                [("culled", false), ("baseline", true)]
+            };
+            for (mode, old_path) in modes {
+                PAINT_OFFSCREEN_CLIP_SETUP.store(old_path, Ordering::Relaxed);
+                let _ = app.paint_document();
+                let start = Instant::now();
+                let mut checksum = 0u64;
+                for _ in 0..30 {
+                    let canvas = app.paint_document().canvas;
+                    checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                        sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                    });
+                    std::hint::black_box(checksum);
+                }
+                checksums.push(checksum);
+                eprintln!("paint mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
             }
-            checksums.push(checksum);
-            eprintln!("paint batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 12);
         }
+        PAINT_OFFSCREEN_CLIP_SETUP.store(false, Ordering::Relaxed);
         assert!(checksums.iter().all(|value| *value == checksums[0]));
         eprintln!("paint checksum={} runs={}", checksums[0], app.page.runs.len());
     }
