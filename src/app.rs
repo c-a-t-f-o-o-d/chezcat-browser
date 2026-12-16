@@ -2615,6 +2615,7 @@ impl App {
         let owner = control.owner;
         let kind = control.kind;
         let old_checked = control.checked;
+        let old_indeterminate = control.indeterminate;
         let previous_radio = if kind == Kind::Radio {
             self.forms
                 .controls
@@ -2639,7 +2640,11 @@ impl App {
         let changed = self.forms.controls[&node].checked != old_checked;
         if self.script_event(node, "click", true) {
             match kind {
-                Kind::Checkbox => self.forms.controls.get_mut(&node).unwrap().checked = old_checked,
+                Kind::Checkbox => {
+                    let control = self.forms.controls.get_mut(&node).unwrap();
+                    control.checked = old_checked;
+                    control.indeterminate = old_indeterminate;
+                },
                 Kind::Radio => {
                     if let Some(previous) = previous_radio.filter(|&previous|self.forms.same_radio_group(previous,node)) {
                         // Restore this group's former selection. Script changes

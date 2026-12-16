@@ -480,6 +480,8 @@ pub struct Control {
     pub readonly: bool,
     pub required: bool,
     pub checked: bool,
+    /// Live indeterminateness is independent of checked/default state and reset.
+    pub indeterminate: bool,
     pub dirty_checked: bool,
     pub max_length: usize,
     pub tab_index: i32,
@@ -923,7 +925,7 @@ impl Forms {
                 readonly: doc.attr(node, "readonly").is_some(),
                 required: doc.attr(node, "required").is_some(),
                 checked,
-                dirty_checked: false,
+                indeterminate: false, dirty_checked: false,
                 max_length: if kind==Kind::TextArea{textarea_max_length(doc.attr(node,"maxlength"))}else if kind==Kind::Text{input_max_length(doc.attr(node,"maxlength"))}else{doc.attr(node,"maxlength").and_then(|value|value.parse().ok()).unwrap_or(MAX_VALUE_UNITS).min(MAX_VALUE_UNITS)},
                 tab_index: doc
                     .attr(node, "tabindex")
@@ -1009,7 +1011,7 @@ impl Forms {
             return;
         }
         match control.kind {
-            Kind::Checkbox => { control.checked = !control.checked; control.dirty_checked = true; },
+            Kind::Checkbox => { control.checked = !control.checked; control.dirty_checked = true; control.indeterminate = false; },
             Kind::Radio => { control.dirty_checked |= !control.checked; self.check_radio(node); },
             _ => {}
         }
