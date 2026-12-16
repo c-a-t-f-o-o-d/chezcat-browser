@@ -1,3 +1,26 @@
+#[test]
+fn control_endpoint_native_bounds_expand_collapse_and_utf16_refusal() {
+ let(mut d,mut f,mut p)=fixture();
+ for name in ["x","a"] {
+  let n=id(&d,name);let object=node_handle(n);f.controls.get_mut(&n).unwrap().value.anchor=0;f.controls.get_mut(&n).unwrap().value.cursor=4;let before_text=f.controls[&n].value.text();let dirty=f.controls[&n].dirty_value;
+  for (key,value,expected) in [("selectionStart",1.0,1..4),("selectionEnd",3.0,1..3),("selectionStart",4.0,4..4),("selectionEnd",2.0,2..2)] {
+   p.begin_job();Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_endpoint(object,key,&Value::Number(value)).unwrap();assert_eq!(f.controls[&n].value.range(),expected);
+  }
+  assert_eq!(f.controls[&n].value.text(),before_text);assert_eq!(f.controls[&n].dirty_value,dirty);
+ }
+ run(&mut d,&mut f,&mut p,"x.value='A\\uD83D\\uDE00B';x.setSelectionRange(1,3,'backward');");
+ let n=id(&d,"x");let object=node_handle(n);let before=(f.controls[&n].value.anchor,f.controls[&n].value.cursor);let queued=p.state.control_selects.0.len();p.begin_job();
+ let e=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_endpoint(object,"selectionEnd",&Value::Number(2.0)).unwrap_err();assert_eq!(e.0,Some("NotSupportedError"));assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),before);assert_eq!(p.state.control_selects.0.len(),queued);
+}
+#[test]
+fn control_endpoint_native_resource_refusals_and_recovery() {
+ for mode in 0..4 {
+  let(mut d,mut f,mut p)=fixture();let n=id(&d,"x");let object=node_handle(n);f.controls.get_mut(&n).unwrap().value.anchor=0;f.controls.get_mut(&n).unwrap().value.cursor=4;let before=(f.controls[&n].value.anchor,f.controls[&n].value.cursor);let saved=(p.state.retained_limit,p.state.limits.copy_bytes);
+  p.begin_job();match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};
+  assert!(Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_endpoint(object,"selectionStart",&Value::Number(1.0)).is_err());assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),before);assert_eq!(p.state.control_selects.bytes(),0);
+  p.state.retained_limit=saved.0;p.state.limits.copy_bytes=saved.1;p.state.execution_deadline=None;p.begin_job();Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_endpoint(object,"selectionStart",&Value::Number(1.0)).unwrap();assert_eq!(f.controls[&n].value.range(),1..4);
+ }
+}
 use super::*;
 #[test]
 fn control_range_saved_child_method_origin_recovery_and_nonmutating_selection() {
