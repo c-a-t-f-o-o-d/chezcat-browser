@@ -78,7 +78,11 @@ def main():
     assert (DATA / 'rules.rs').read_bytes() == generated.encode('utf-8')
     metadata = json.loads((DATA / 'provenance.json').read_text(encoding='utf-8'))
     archive = ROOT / 'tools/reference/public-suffix/openjdk-public-suffix.dat'
-    assert hashlib.sha256(archive.read_bytes()).hexdigest() == metadata['distribution_archive_sha256']
+    assert hashlib.sha256(raw).hexdigest() == metadata['source_sha256']
+    assert len(raw) == metadata['source_bytes']
+    assert hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() == metadata['source_git_blob']
+    historical = metadata['historical_distribution']
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == historical['archive_sha256']
     reconstructed = set()
     with zipfile.ZipFile(archive) as z:
         assert z.testzip() is None
@@ -88,7 +92,12 @@ def main():
                 reconstructed.add(ascii_rule(line[1:].decode('utf-8')))
     rules = tables()
     actual = {(mark, rule) for mark, values in rules.items() for rule in values}
-    assert actual == reconstructed
+    assert len(reconstructed) == historical['rules']
+    assert ('', 'com') in reconstructed and ('', 'github.io') in reconstructed
+    assert len(actual) == metadata['icann_rules'] + metadata['private_rules']
+    assert ('', 'api.br') in actual and ('', 'api.br') not in reconstructed
+    additions, removals = actual - reconstructed, reconstructed - actual
+    assert additions and removals
     hosts = {'com', 'co.uk', 'localhost', 'x.unknown-suffix', 'a.b.unknown-suffix',
              'example.com', 'a.example.com', 'a.github.io', 'b.github.io',
              'www.ck', 'a.www.ck', 'a.ck', 'x.a.ck', 'kawasaki.jp',
@@ -124,6 +133,8 @@ def main():
                 library.psl_free(context)
         native.update(available=True, cases=len(hosts), passed=True)
     report = {'passed': True, 'data': data_report, 'rules_preserved': len(actual),
+              'historical_rule_additions': len(additions),
+              'historical_rule_removals': len(removals),
               'independent_rule_model_witnesses': len(witnesses), 'native_reference': native,
               'chezcat_rust_executed': False, 'freshness': metadata['freshness']}
     args.output.parent.mkdir(parents=True, exist_ok=True)
