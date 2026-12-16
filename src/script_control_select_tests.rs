@@ -21,7 +21,7 @@ fn control_endpoint_queued_events_direction_detached_and_atomic_refusal() {
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 x.setSelectionRange(0,4);a.setSelectionRange(0,4);"#);drain(&mut d,&mut f,&mut p);
  run(&mut d,&mut f,&mut p,r#"
-seen=[];var order=[];x.onselect=function(){order.push('select');};x.selectionStart=1;x.selectionEnd=3;x.selectionEnd=3;order.push('sync');Promise.resolve().then(function(){order.push('microtask');});if(order.join(',')!=='sync')throw 'synchronous select';
+seen=[];var order=[];x.addEventListener('select',function(){order.push('select');});x.selectionStart=1;x.selectionEnd=3;x.selectionEnd=3;order.push('sync');Promise.resolve().then(function(){order.push('microtask');});if(order.join(',')!=='sync')throw 'synchronous select';
 "#);assert_eq!(p.state.control_selects.0.len(),2);drain(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,r#"
 if(order.join(',')!=='sync,microtask,select,select'||seen.join(',')!=='x,x')throw 'endpoint task ordering';a.remove();a.selectionStart=1;a.selectionEnd=3;if(a.isConnected||a.selectionStart!==1||a.selectionEnd!==3)throw 'detached state';
 x.value='A\uD83D\uDE00B';x.setSelectionRange(1,3,'backward');try{x.selectionEnd=2;throw 'split allowed';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(x.selectionStart!==1||x.selectionEnd!==3)throw 'split mutated';
