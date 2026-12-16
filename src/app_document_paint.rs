@@ -186,12 +186,12 @@ impl DocumentPainter<'_> {
                 }
                 PaintItem::Text(index) => {
                     let run = &self.page.runs[index];
-                    let color = (self.text_color)(run);
                     let y = run.y + top - self.scroll;
                     let h = run.height();
                     if y + h <= top || y >= bottom {
                         continue;
                     }
+                    let color = (self.text_color)(run);
                     let length = run.text.chars().count();
                     let first_match = self.matches.partition_point(|found| found.end.run < index);
                     for (i, found) in self
@@ -256,5 +256,53 @@ impl DocumentPainter<'_> {
         if let Some(painter) = &mut opacity { painter.finish(&mut canvas); }
         canvas.set_clip(None);
         Some(DocumentPaint { canvas, refused: paint_refused })
+    }
+}
+
+#[cfg(test)]
+mod offscreen_bench_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "repeatable long-page paint measurement"]
+    fn long_page_scrolled_paint_measurement() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "chezcat-long-paint-{}-{}.html",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut html = String::from("<!doctype html><style>body{margin:0}p{margin:0;height:24px;color:#123456}</style>");
+        for i in 0..2_000 {
+            html.push_str(&format!("<p>Readable line {i} for scrolling paint</p>"));
+        }
+        std::fs::write(&path, html).unwrap();
+        let mut app = App::new();
+        app.resize(320, 240);
+        app.open(&path);
+        app.wait_for_load();
+        let _ = std::fs::remove_file(&path);
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        assert!(app.page.runs.len() >= 1_000, "fixture needs many text runs");
+        app.scroll_by(24_000);
+        assert!(app.scroll >= 10_000);
+        let mut checksums = Vec::new();
+        for batch in 0..4 {
+            let start = Instant::now();
+            let mut checksum = 0u64;
+            for _ in 0..12 {
+                let canvas = app.paint_document().canvas;
+                checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                    sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                });
+                std::hint::black_box(checksum);
+            }
+            checksums.push(checksum);
+            eprintln!("paint batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 12);
+        }
+        assert!(checksums.iter().all(|value| *value == checksums[0]));
+        eprintln!("paint checksum={} runs={}", checksums[0], app.page.runs.len());
     }
 }
