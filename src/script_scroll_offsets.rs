@@ -89,12 +89,54 @@ impl Bridge<'_> {
     ) -> Result<Value, String> {
         self.validate_scroll_element(object)
             .map_err(|(_, reason)| reason)?;
-        let align_to_top = match args.first() {
-            None | Some(Value::Undefined | Value::Null) => true,
+        let block = match args.first() {
+            None | Some(Value::Undefined | Value::Null) => ScrollIntoViewBlock::Start,
             Some(Value::Object(_) | Value::Host(_) | Value::Function(_)) =>
-                return Err("ScrollIntoViewOptions are not yet supported.".into()),
-            Some(value) => value.truthy(),
+                return Err("scrollIntoView requires runtime ScrollIntoViewOptions conversion.".into()),
+            Some(value) if !value.truthy() => ScrollIntoViewBlock::End,
+            Some(_) => ScrollIntoViewBlock::Start,
         };
+        self.scroll_element_into_view_block(object, block)
+    }
+
+    pub(super) fn element_scroll_into_view_options(
+        &mut self,
+        object: u32,
+        args: &[Value],
+        fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        self.validate_scroll_element(object).map_err(|(_, reason)| reason)?;
+        if !matches!(args.first(), Some(Value::Object(_) | Value::Host(_) | Value::Function(_))) {
+            return self.element_scroll_into_view(object, args);
+        }
+        let Some([("behavior", behavior), ("block", block), ("inline", inline), ("container", container)]) = fields else {
+            return Err("scrollIntoView requires runtime ScrollIntoViewOptions conversion.".into());
+        };
+        if !(matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
+            return Err("Smooth or invalid scrollIntoView behavior is not supported.".into());
+        }
+        if !(matches!(inline, Value::Undefined) || matches!(inline, Value::String(value) if value == "nearest")) {
+            return Err("Horizontal scrollIntoView alignment is not implemented.".into());
+        }
+        if !(matches!(container, Value::Undefined) || matches!(container, Value::String(value) if value == "all" || value == "nearest")) {
+            return Err("Invalid scrollIntoView container option.".into());
+        }
+        let block = match block {
+            Value::Undefined => ScrollIntoViewBlock::Start,
+            Value::String(value) if value == "start" => ScrollIntoViewBlock::Start,
+            Value::String(value) if value == "center" => ScrollIntoViewBlock::Center,
+            Value::String(value) if value == "end" => ScrollIntoViewBlock::End,
+            Value::String(value) if value == "nearest" => ScrollIntoViewBlock::Nearest,
+            _ => return Err("Invalid scrollIntoView block option.".into()),
+        };
+        self.scroll_element_into_view_block(object, block)
+    }
+
+    fn scroll_element_into_view_block(
+        &mut self,
+        object: u32,
+        block: ScrollIntoViewBlock,
+    ) -> Result<Value, String> {
         let node = self.dom_node(object)?;
         self.state.rebuild(self.doc)?;
         if !self.state.dom.connected.get(node).copied().unwrap_or(false) {
@@ -107,7 +149,7 @@ impl Bridge<'_> {
             .ok_or("scrollIntoView requires the document renderer.")?;
         geometry.scroll_into_view(
             self.doc, self.forms, node, root, &self.state.tree.parents,
-            if align_to_top { ScrollIntoViewBlock::Start } else { ScrollIntoViewBlock::End },
+            block,
             &mut self.state.host_work, &mut self.state.copy_work,
         )?;
         Ok(Value::Undefined)
