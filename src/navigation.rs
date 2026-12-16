@@ -8,6 +8,20 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// A full Location change is distinct from access to another document.
+/// Only an HTTPS document can initiate a cross-origin navigation. Restrict
+/// the destination to an HTTPS DNS name on the standard port. The connector
+/// separately checks the actual resolved addresses before connecting.
+pub(crate) fn secure_location_target(source: &HttpUrl, target: &HttpUrl) -> bool {
+    let host = target.host.trim_end_matches('.');
+    source.secure && target.secure && target.port == 443
+        && host.parse::<std::net::IpAddr>().is_err()
+        && crate::public_suffix::registrable_domain(host).is_some()
+        && !["localhost", "local", "internal", "home.arpa"].iter().any(|suffix| {
+            host == *suffix || host.strip_suffix(suffix).is_some_and(|prefix| prefix.ends_with('.'))
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
     pub path: Option<PathBuf>,

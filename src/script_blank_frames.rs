@@ -361,7 +361,7 @@ impl Bridge<'_> {
     pub(super) fn prepare_blank_frames(&mut self, nodes: &[usize], connected: bool, parent: usize) -> Result<Vec<BlankFrame>, String> {
         let owners: Vec<_> = nodes.iter().copied().filter(|&node| tag(self.doc, node) == "iframe").collect();
         if !connected || owners.is_empty() { return Ok(Vec::new()); }
-        self.state.dynamic.policy.allows_initial_blank_frame()?;
+        self.state.dynamic.policy.check_script_sandbox()?;
         if owners.len() != 1 || nodes.len() != 1 {
             return Err("Only direct insertion of one initial blank iframe is implemented.".into());
         }

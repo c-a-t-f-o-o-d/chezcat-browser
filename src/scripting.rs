@@ -272,6 +272,8 @@ use script_slottable::Slottable;
 mod script_element_selectors;
 #[path = "script_document_properties.rs"]
 mod script_document_properties;
+#[path = "script_font_set.rs"]
+mod script_font_set;
 
 #[path = "script_inner_html.rs"]
 mod script_inner_html;
@@ -297,6 +299,7 @@ const PERFORMANCE: u32 = 9;
 const IMAGE_FACTORY: u32 = 10;
 const HISTORY: u32 = 11;
 const PERFORMANCE_TIMING:u32=12;
+const DOCUMENT_FONTS: u32 = 13;
 // Disjoint from nodes, events, class lists, Attrs, standalone targets and maps.
 // The range is representational; policy and actual use bound allocation.
 const NODE_LIST_BASE: u32 = 0x8300_0000;
@@ -566,7 +569,7 @@ enum LoadEvent {
 }
 
 enum StartupStep {
-    Classic { index: usize, notify_load: bool },
+    Source { index: usize, notify_load: bool },
     ExternalError { node: usize, meta_referrer_policy: Option<crate::html::MetaReferrerPolicy> },
     Interactive,
 }
@@ -594,6 +597,7 @@ struct State {
     normalize_plan:Option<script_inert_documents::shared_normalize::Plan>,
     blank_frame_nodes: usize,
     geometry: Option<crate::script_geometry::Geometry>,
+    page_fonts: crate::fonts::PageFonts,
     location: Option<LocationView>,
     navigation: Option<Navigation>,
     navigation_requests: usize,
@@ -714,6 +718,7 @@ impl State {
             normalize_plan:None,
             blank_frame_nodes: 0,
             geometry: None,
+            page_fonts: crate::fonts::PageFonts::default(),
             location: None,
             navigation: None,
             navigation_requests: 0,
@@ -922,9 +927,9 @@ impl State {
     }
 
     fn schedule_timer(&mut self, arguments: &[Value], repeat: bool) -> Result<Value, String> {
-        let Some(callback @ Value::Function(_)) = arguments.first() else {
+        let Some(callback @ (Value::Function(_) | Value::String(_))) = arguments.first() else {
             let method = if repeat { "setInterval" } else { "setTimeout" };
-            return Err(format!("{method} requires a function; string/eval timers are not supported."));
+            return Err(format!("{method} requires a function or scalar string."));
         };
         self.check_pending_timer_capacity()?;
         #[cfg(test)]
@@ -934,12 +939,23 @@ impl State {
                     .into(),
             );
         }
-        let extra = arguments.get(2..).unwrap_or(&[]);
+        // A source timer runs a script in its owning document, without a
+        // callback argument list. Charge the retained source to the same
+        // payload and copy budgets as the function form's arguments.
+        let extra = if let Value::String(source) = callback {
+            if source.len() > self.limits.capacity.source_bytes.min(self.limits.host.string_bytes) {
+                return Err("Timer source exceeds the script or host string limit.".into());
+            }
+            &[][..]
+        } else {
+            arguments.get(2..).unwrap_or(&[])
+        };
         #[cfg(test)]
         if self.limits.test_entry_arenas && extra.len() > self.limits.host.timer_arguments {
             return Err("Timer argument limit reached (30).".into());
         }
         let slots = extra.len().checked_mul(std::mem::size_of::<Value>())
+            .and_then(|bytes| bytes.checked_add(callback.bytes()))
             .ok_or("Timer argument size overflow.")?;
         let bytes = extra.iter().try_fold(slots, |total, value| total.checked_add(value.bytes()))
             .ok_or("Timer argument size overflow.")?;
@@ -959,29 +975,16 @@ impl State {
         let delay = timer_integer(delay_value)?.max(0) as u64;
         let due = timer_deadline(Instant::now(), delay, self.timer_nesting)?;
         let (id,reused_id) = self.prepare_callback_id(CallbackQueue::Timer)?;
+        let callback = retained_storage::copy_value(callback)?;
         let mut copied = Vec::new();
         copied.try_reserve_exact(extra.len()).map_err(|_| "Could not reserve timer argument slots.")?;
         for value in extra {
-            let value = match value {
-                Value::String(text) => {
-                    let mut copy = String::new();
-                    copy.try_reserve_exact(text.len()).map_err(|_| "Could not reserve timer argument text.")?;
-                    copy.push_str(text);
-                    Value::String(copy)
-                }
-                Value::StringUnits(units) => {
-                    let mut copy = Vec::new();
-                    copy.try_reserve_exact(units.len()).map_err(|_| "Could not reserve timer argument code units.")?;
-                    copy.extend_from_slice(units);
-                    Value::StringUnits(copy)
-                }
-                // All other values retain fixed-size primitive or genuine
-                // object/function/native identities, not another payload.
-                _ => value.clone(),
-            };
-            copied.push(value);
+            copied.push(retained_storage::copy_value(value)?);
         }
-        let actual=copied.iter().try_fold(copied.capacity()*std::mem::size_of::<Value>(),|total,value| {
+        let storage = copied.capacity().checked_mul(std::mem::size_of::<Value>())
+            .and_then(|bytes| bytes.checked_add(retained_storage::value_bytes(&callback)))
+            .ok_or("Timer payload storage overflow.")?;
+        let actual=copied.iter().try_fold(storage,|total,value| {
             total.checked_add(retained_storage::value_bytes(value))
         }).ok_or("Timer payload storage overflow.")?;
         let retained=retained.checked_add(actual-bytes).ok_or("Timer payload accounting overflow.")?;
@@ -1000,7 +1003,7 @@ impl State {
             id,
             order: 0,
             due,
-            callback: callback.clone(),
+            callback,
             arguments: copied,
             bytes: actual,
             nesting: self.timer_nesting.saturating_add(1),
@@ -1746,16 +1749,26 @@ impl Page {
         } else {
             "setTimeout"
         };
-        if let Err(error) = self.runtime.invoke(
-            timer.callback.clone(),
-            &timer.arguments,
-            Value::Host(WINDOW),
-            &mut Bridge {
-                doc,
-                forms,
-                state: &mut self.state,
-            },
-        ) {
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        let result = if let Value::String(source) = &timer.callback {
+            // Compile only when due. This classic-script entry uses the
+            // current job's execution limits and the main global environment.
+            match bridge.check_string_timer() {
+                Ok(()) => self.runtime.execute(source, &mut bridge),
+                Err((_, error)) => {
+                    bridge.state.active_timer_cancelled = true;
+                    Err(error)
+                }
+            }
+        } else {
+            self.runtime.invoke(
+                timer.callback.clone(),
+                &timer.arguments,
+                Value::Host(WINDOW),
+                &mut bridge,
+            )
+        };
+        if let Err(error) = result {
             self.state.error(&format!("{method} callback {}", timer.id), &error);
         }
         let may_repeat = !self.state.active_timer_cancelled
@@ -1969,6 +1982,7 @@ impl Page {
         policy: &crate::csp::PolicySet,
         delivery: StartupDelivery,
     ) -> Outcome {
+        let page_fonts = std::mem::take(&mut self.state.page_fonts);
         let geometry = self.state.geometry.take();
         let location = self.state.location.take();
         let cookies = self.state.cookies.clone();
@@ -2002,6 +2016,7 @@ impl Page {
         self.set_navigation_timing(navigation_timing);
         self.set_embedded_video(embedded_video);
         self.state.geometry = geometry;
+        self.state.page_fonts = page_fonts;
         self.state.location = location;
         self.state.cookies = cookies;
         self.state.dynamic.base = resource_base;
@@ -2234,6 +2249,9 @@ impl Page {
             }
             parser_snapshot = snapshot;
         };
+        // A repeated module URL shares the first element's completion, even
+        // when the parser rejected the module or evaluation exhausted a limit.
+        let mut module_results = std::collections::HashMap::<&str, bool>::new();
         for step in sequence.into_iter().chain(inline_error_steps) {
             if self.execution_interrupted() {
                 break;
@@ -2243,15 +2261,31 @@ impl Page {
             let Some((host_copy, host_work)) = self.begin_startup_job(&budget) else { break };
             // Result and readiness listeners share the startup allowance.
             match step {
-                StartupStep::Classic { index, notify_load } => {
+                StartupStep::Source { index, notify_load } => {
                     let source = &sources[index];
                     if self.state.ready == "loading" {
                         apply_parser_snapshot(doc, source.label.meta_referrer_policy);
                         self.state.parser_referrer_cursor = ordered_parser_steps.then_some(source.node);
                     }
-                    self.run_classic_script(doc, forms, source, None);
+                    let loaded = if source.label.module {
+                        let url = source.label.as_str();
+                        if let Some(completed) = module_results.get(url) {
+                            *completed
+                        } else if module_results.try_reserve(1).is_err() {
+                            self.state.error("Module startup", "Could not reserve module result storage.");
+                            break;
+                        } else {
+                            let completed = self.run_script(doc, forms, source, None);
+                            module_results.insert(url, completed);
+                            completed
+                        }
+                    } else {
+                        self.run_script(doc, forms, source, None);
+                        true
+                    };
                     if notify_load && !self.execution_interrupted() {
-                        self.dispatch_to(doc, forms, node_handle(source.node), "load", false, false);
+                        let event = if loaded { "load" } else { "error" };
+                        self.dispatch_to(doc, forms, node_handle(source.node), event, false, false);
                     }
                 }
                 StartupStep::ExternalError { node, meta_referrer_policy } => {
@@ -2391,7 +2425,8 @@ impl Page {
         let deferred = |node| {
             tag(doc, node) == "script"
                 && doc.attr(node, "src").is_some()
-                && doc.attr(node, "defer").is_some()
+                && (doc.attr(node, "defer").is_some()
+                    || crate::loader::script_kind(doc, node) == crate::loader::ScriptKind::Module)
                 && doc.attr(node, "async").is_none()
         };
         for after_parse in [false, true] {
@@ -2407,11 +2442,15 @@ impl Page {
                         });
                     }
                 }
-                if let Some(source) = sources.get(index).filter(|source| deferred(source.node) == after_parse) {
+                if let Some(source) = sources.get(index).filter(|source| (source.label.module || deferred(source.node)) == after_parse) {
                     let node = source.node;
                     let notify_load = doc.nodes.get(node).is_some_and(|node| node.namespace == crate::html::Namespace::Html)
                         && tag(doc, node) == "script" && doc.attr(node, "src").is_some();
-                    sequence.push(StartupStep::Classic { index, notify_load });
+                    if source.label.module {
+                        self.state.work(source.label.as_str().len())?;
+                        self.state.copies(std::mem::size_of::<(&str, bool)>())?;
+                    }
+                    sequence.push(StartupStep::Source { index, notify_load });
                 }
             }
             if !after_parse {
@@ -2422,7 +2461,7 @@ impl Page {
         // mutations only when the admitted blocking callbacks follow arena
         // creation order. Keep the existing per-source policy on other paths.
         let ordered_parser_steps = sequence.iter().map_while(|step| match *step {
-            StartupStep::Classic { index, .. } => Some(sources[index].node),
+            StartupStep::Source { index, .. } => Some(sources[index].node),
             StartupStep::ExternalError { node, .. } => Some(node),
             StartupStep::Interactive => None,
         }).is_sorted();
@@ -3152,8 +3191,8 @@ impl Page {
         if !self.state.enabled {
             return "JavaScript did not run for this document (disabled or blocked by document policy).\n".into();
         }
-        let mut text = format!("ChezCat JavaScript subset\n{} script(s), {} active listener(s), {} error(s).\n{} pending timer(s), {} timer callback(s) executed.\nClassic scripts run after parsing. Events come from supported controls/forms and completed dynamic scripts/stylesheets.\nFunction timers use the document queue. Bounded eval follows the document CSP.\nLocation inspection reflects the displayed document; same-origin assign/replace/reload and href/search/hash writes queue navigation.\nSession cookies are memory-only with host-only/Domain scope and bundled public-suffix boundaries; document.cookie excludes HttpOnly entries.\nDynamic external classic scripts use CSP, MIME, request-blocking and bounded source checks. Cross-origin scripts require HTTPS at both ends. Marked scripts use CORS and the selected credential mode. Unmarked scripts omit credentials after origin exit. Unmarked HTTP(S) dynamic LINK stylesheets use guarded cross-origin loading; marked stylesheets use explicit CORS response checks. Checked innerHTML replaces ordinary HTML fragments with inert injected scripts and real image queues; unsupported parser recovery and native form/resource changes reject before replacement. Main-window HTTP(S) Fetch supports selected buffered uploads, readable response bodies and bounded redirects with explicit referrer suppression. Cross-origin requests use CORS. Credentialed CORS responses require explicit server authorization. Cookies follow the session policy. XMLHttpRequest has an original asynchronous main-document HTTP(S) adapter with CORS preflight, text, ArrayBuffer, JSON and inert HTML document responses, buffered completion and native progress.\n\n", self.state.executed, self.state.listeners.len(), self.state.errors, self.state.timers.len(), self.state.timer_callbacks);
-        text.push_str("Setting iframe.src stores a URL without loading a child document or generating messages.\n");
+        let mut text = format!("ChezCat JavaScript subset\n{} script(s), {} active listener(s), {} error(s).\n{} pending timer(s), {} timer callback(s) executed.\nClassic scripts and same-origin standalone external modules run after parsing. Events come from supported controls/forms and completed dynamic scripts/stylesheets.\nTimers use the document queue. String handlers and bounded eval follow the document CSP.\nLocation shows the committed document. Top-level HTTPS pages can queue navigation to public HTTPS sites. Redirects stay on the selected origin.\nSession cookies are memory-only with host-only/Domain scope and bundled public-suffix boundaries; document.cookie excludes HttpOnly entries.\nDynamic external classic scripts use CSP, MIME, request-blocking and bounded source checks. Cross-origin scripts require HTTPS at both ends. Marked scripts use CORS and the selected credential mode. Unmarked scripts omit credentials after origin exit. Unmarked HTTP(S) dynamic LINK stylesheets use guarded cross-origin loading; marked stylesheets use explicit CORS response checks. Checked innerHTML replaces ordinary HTML fragments with inert injected scripts and real image queues; unsupported parser recovery and native form/resource changes reject before replacement. Main-window HTTP(S) Fetch supports selected buffered uploads, readable response bodies and bounded redirects with explicit referrer suppression. Cross-origin requests use CORS. Credentialed CORS responses require explicit server authorization. Cookies follow the session policy. XMLHttpRequest has an original asynchronous main-document HTTP(S) adapter with CORS preflight, text, ArrayBuffer, JSON and inert HTML document responses, buffered completion and native progress.\n\n", self.state.executed, self.state.listeners.len(), self.state.errors, self.state.timers.len(), self.state.timer_callbacks);
+        text.push_str("Setting iframe.src stores a URL without loading a child document or generating messages. Missing frame replies cannot establish tracking protection.\n");
         let attribution = self.runtime.string_work_failure_report();
         let reachability = self.runtime.persistent_allocation_report();
         let promises = self.runtime.promise_state_report();
@@ -3228,6 +3267,21 @@ fn window_timer_argument(method: &str) -> Option<usize> {
         "setTimeout" | "setInterval" => Some(1),
         "clearTimeout" | "clearInterval" => Some(0),
         _ => None,
+    }
+}
+
+impl Bridge<'_> {
+    fn check_string_timer(&self) -> Result<(), (&'static str, String)> {
+        if !self.state.enabled || !self.doc.scripting_enabled || self.state.retiring {
+            return Err(("SecurityError", "String timers require an active scripting document.".into()));
+        }
+        if self.state.history.active.is_some() {
+            self.validate_history_active()?;
+        }
+        if !self.state.eval_allowed {
+            return Err(("EvalError", "Content Security Policy blocks string timers.".into()));
+        }
+        self.state.dynamic.policy.allows_eval().map_err(|error| ("EvalError", error))
     }
 }
 
@@ -4933,7 +4987,7 @@ impl Host for Bridge<'_> {
             else {(WINDOW,"Node")})
         } else if object==DOCUMENT {Some((WINDOW,"Document"))}
         else if self.attr_receiver(object) {Some((WINDOW,"Node"))} else {None};
-        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY)
+        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY)
             || self.attr_receiver(object) || self.event_receiver(object) || self.class_list_receiver(object) || self.named_map_receiver(object)
             || node_list_index(object).is_some_and(|index|index<self.state.node_lists.len())
             || collection_handle_index(object).is_some_and(|index|index<self.state.dom.collections.len())
@@ -5285,7 +5339,7 @@ impl Host for Bridge<'_> {
         if let Some(window)=self.collection_owner_window(object){return Some(window);}
         if let Some(window) = self.node_list_owner(object) { return Some(window); }
         if self.namespace_receiver(object) {return Some(WINDOW);}
-        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
+        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|DOCUMENT_FONTS|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
     }
     fn bounding_rect_snapshot(&mut self, object: u32) -> Option<Result<[f64; 4], String>> {
         if !self.class_list_element_receiver(object) { return None; }
@@ -5327,6 +5381,7 @@ impl Host for Bridge<'_> {
     }
 
     fn readonly_property(&self, object: u32, property: &str) -> bool {
+        if object == DOCUMENT && property == "fonts" { return true; }
         if self.control_labels_member(object,property){return true;}
         if self.html_label_form_member(object,property){return true;}
         if self.output_form_member(object,property){return true;}
@@ -5989,13 +6044,19 @@ impl Host for Bridge<'_> {
             ||property=="textContent"&&!self.attr_receiver(object)&&self.text_content_receiver(object)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if object == DOCUMENT_FONTS && method == "check" {
+            return match args.get(1) {
+                None | Some(Value::Undefined) => &[(0, true)],
+                _ => &[(0, true), (1, true)],
+            };
+        }
         if method==crate::javascript::message_channel_interface::BROADCAST{return &[(0,true)];}
         if object == WINDOW {
             match window_timer_argument(method) {
                 Some(0) if args.first().is_some_and(needs_timer_number_conversion) => {
                     return &[(0, false)];
                 }
-                Some(1) if matches!(args.first(), Some(Value::Function(_)))
+                Some(1) if matches!(args.first(), Some(Value::Function(_) | Value::String(_)))
                     && args.get(1).is_some_and(needs_timer_number_conversion) =>
                 {
                     return &[(1, false)];
@@ -6149,6 +6210,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return Some(1);}
         if script_attr::node_method(method){return Some(if method=="getAttributeNodeNS"{2}else{1});}
         if let Some(ns)=script_attr::factory_operation(method){return Some(if ns{2}else{1});}
@@ -6194,6 +6256,7 @@ impl Host for Bridge<'_> {
     }
 
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
+        if object == DOCUMENT_FONTS && method == "check" { return Some(WINDOW); }
         if self.event_target_interface(object)&&matches!(method,"dispatchEvent"|"addEventListener"|"removeEventListener"){return Some(object);}
         if script_class_list::operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
         if self.event_target_interface(object)&&(method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some()){return Some(object);}
@@ -6524,6 +6587,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if object == DOCUMENT_FONTS && method == "check" { return 1; }
         if crate::javascript::file_reader_interface::read_operation(method) { return 1; }
         if matches!(method, crate::javascript::message_channel_interface::EVENT | crate::javascript::message_channel_interface::INIT) {
             return 1;
@@ -6643,6 +6707,23 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if object == DOCUMENT_FONTS && method == "check" {
+            return script_font_set::validate(args);
+        }
+        if object == WINDOW && matches!(method, "setTimeout" | "setInterval") {
+            match args.first() {
+                Some(Value::String(_)) => {
+                    if self.state.navigation_incumbent != Some(WINDOW) {
+                        return Err(("SecurityError", "Only the main Window can schedule a string timer.".into()));
+                    }
+                    self.check_string_timer()?;
+                }
+                Some(Value::StringUnits(_)) => {
+                    return Err(("TypeError", "Timer source contains unpaired UTF-16 surrogates.".into()));
+                }
+                _ => {}
+            }
+        }
         if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
             if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
             return self.native_node_access(object);
@@ -7348,6 +7429,7 @@ impl Host for Bridge<'_> {
     }
 
     fn resolve_member_before_call(&self, object: u32) -> bool {
+        if object == DOCUMENT_FONTS { return true; }
         if self.collection_receiver(object){return true;}
         if self.canvas_context_receiver(object) {return true;}
         if self.event_receiver(object) {return true;}
@@ -7381,6 +7463,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if object == DOCUMENT_FONTS { return (property == "check").then_some("check"); }
         if property=="toggleAttribute"&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_node_member(object,property)||script_attr::node_method(property)&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_factory_member(object,property){return None;}
@@ -8530,6 +8613,7 @@ impl Host for Bridge<'_> {
             return Ok(property == "now"||property=="timing"&&self.state.navigation_timing.is_some());
         }
         if object==PERFORMANCE_TIMING {return Ok(self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()));}
+        if object == DOCUMENT_FONTS { return Ok(property == "check"); }
         if object == HISTORY {
             return match property {
                 "state" | "length" | "scrollRestoration" => Ok(true),
@@ -8663,6 +8747,7 @@ impl Host for Bridge<'_> {
                     | "body"
                     | "head"
                     | "images"
+                    | "fonts"
                     | "parentElement"
                     | "parentNode"
                     | "ownerDocument"
@@ -9009,6 +9094,7 @@ impl Host for Bridge<'_> {
         if object == PERFORMANCE {
             return Ok(if property=="timing"&&self.state.navigation_timing.is_some(){Value::Host(PERFORMANCE_TIMING)}else{Value::Undefined});
         }
+        if object == DOCUMENT_FONTS { return Ok(Value::Undefined); }
         if object==PERFORMANCE_TIMING {return self.state.navigation_timing.and_then(|t|t.value(property)).map(|n|Value::Number(n as f64)).ok_or_else(||format!("Unmeasured or unsupported PerformanceTiming member {property:?}."));}
         if object == NAVIGATOR {
             return Ok(match property {
@@ -9174,6 +9260,7 @@ impl Host for Bridge<'_> {
                 "doctype"=>{self.state.work(self.doc.nodes[0].children.len())?;Ok(self.doc.nodes[0].children.iter().copied().find(|&node|matches!(self.doc.nodes[node].kind,NodeKind::DocumentType(_))).map_or(Value::Null,|node|Value::Host(node_handle(node))))},
                 "prerendering" => Ok(Value::Bool(false)),
                 "images" => Ok(Value::Host(DOCUMENT_IMAGES)),
+                "fonts" => Ok(Value::Host(DOCUMENT_FONTS)),
                 "childNodes" => self.create_child_list(DOCUMENT),
                 _ => self.named_document_property(property),
             };
@@ -9596,6 +9683,9 @@ impl Host for Bridge<'_> {
         if object == DOCUMENT_IMAGES {
             return Err("The document image collection is read-only.".into());
         }
+        if object == DOCUMENT_FONTS {
+            return Err("The document font set is read-only.".into());
+        }
         if matches!(object, NAVIGATOR | PLUGINS | MIME_TYPES) {
             return Err("Navigator and plugin information are read-only in this subset.".into());
         }
@@ -9811,6 +9901,7 @@ impl Host for Bridge<'_> {
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        if object == DOCUMENT_FONTS && method == "check" { return self.font_check(args); }
         if method==parent_node_interface::MOVE{return self.state_preserving_move(object,args);}
         if method==parent_node_interface::REPLACE_ALL{return self.parent_replace_all(object,args);}
         if let Some(operation)=script_class_list::operation(method){
@@ -12612,11 +12703,14 @@ window.addEventListener('load',()=>{order+='-load';});"#],
         );
         assert_eq!(doc.title, "Recovered");
         assert!(page.poll_timer_at(&mut doc, &mut forms, now).is_none());
-        let (_, _, page, outcome) = setup(
+        let (mut doc, mut forms, mut page, outcome) = setup(
             "<p>Timers</p>",
-            &["try{setTimeout('document.title=1',0);}catch(e){document.title='Wrong';}"],
+            &["setTimeout(\"document.title='Scheduled'\",0);"],
         );
-        assert_eq!(outcome.errors, 1);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_ne!(doc.title, "Scheduled");
+        assert_eq!(page.poll_timer(&mut doc, &mut forms).unwrap().errors, 0);
+        assert_eq!(doc.title, "Scheduled");
         assert!(page.state.timers.is_empty());
         let (_, _, page, outcome) = setup(
             "<p>Timers</p>",

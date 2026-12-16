@@ -111,6 +111,7 @@ impl PageStartup<'_> {
         page.set_resource_base(self.base.as_ref());
         page.attach_session_history(history.clone(), self.document_epoch, self.base_is_document_url);
         page.set_stylesheet_sources(document, self.styles.as_ref());
+        page.set_page_fonts(self.fonts.page_fonts.clone());
         page.set_initial_images(self.image_sources, self.present_images.as_ref(), self.images_pending, self.images_enabled);
         let geometry = Geometry::new(self.width, self.height, self.zoom, self.styles.as_ref(),
             self.natural_sizes, self.fonts.as_ref()).with_limits(self.geometry_limits);
