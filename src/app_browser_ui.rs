@@ -67,6 +67,8 @@ enum Action {
     ApplySearch,
     HistoryRow(u64),
     HistoryClear,
+    HstsClear,
+    ConfirmHstsClear,
     RecordHistory,
     Retention(Option<u16>),
     ClearOnExit,
@@ -111,6 +113,7 @@ enum PanelKind {
     HistoryOptions,
     HistorySearch,
     HistoryClear,
+    HstsClear,
     EditFolder { id: Option<u32> },
     FolderDestination,
     DeleteFolder { id: u32 },
@@ -596,6 +599,36 @@ impl App {
                 self.failed = false;
             }
             Err(error) => self.history_panel_error(error),
+        }
+    }
+
+    fn show_hsts_clear(&mut self) {
+        let mut panel = BrowserPanel::new(PanelKind::HstsClear, Action::ConfirmHstsClear);
+        panel.return_panel = self.browser_panel.take().map(Box::new);
+        self.begin_browser_panel(panel);
+    }
+
+    fn confirm_hsts_clear(&mut self) {
+        if !self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::HstsClear)) {
+            return;
+        }
+        match self.trust.hsts_store().clear_all(std::time::SystemTime::now(), std::time::Instant::now()) {
+            Ok(()) => {
+                self.leave_browser_panel();
+                if let Some(panel) = &mut self.browser_panel {
+                    panel.error.clear();
+                }
+                self.sync_browser_panel();
+                self.status = "Cleared this profile's learned HTTPS-only rules. History and bookmarks are unchanged.".into();
+                self.failed = false;
+            }
+            Err(error) => {
+                self.status = format!("Transport security: {error}");
+                self.failed = false;
+                if let Some(panel) = &mut self.browser_panel {
+                    panel.error = error;
+                }
+            }
         }
     }
 
@@ -1371,6 +1404,17 @@ impl App {
                     true,
                 );
                 add(
+                    Action::HstsClear,
+                    Rect {
+                        x: body.x,
+                        y: body.y + 498 - panel.scroll,
+                        w: body.w,
+                        h: 34,
+                    },
+                    "Clear learned HTTPS rules...",
+                    true,
+                );
+                add(
                     Action::Apply,
                     Rect {
                         x: body.x,
@@ -1504,6 +1548,21 @@ impl App {
                     true,
                 );
             }
+            PanelKind::HstsClear => {
+                let width = ((body.w - 8) / 2).max(1);
+                add(
+                    Action::ConfirmHstsClear,
+                    Rect { x: body.x, y: footer, w: width, h: 32 },
+                    "Clear HTTPS rules",
+                    true,
+                );
+                add(
+                    Action::Cancel,
+                    Rect { x: body.x + width + 8, y: footer, w: width, h: 32 },
+                    "Cancel",
+                    true,
+                );
+            }
             PanelKind::HistoryClear => {
                 for (i, (range, label)) in [
                     (crate::history::ClearRange::Hour, "Last hour"),
@@ -1576,7 +1635,7 @@ impl App {
         if action == Action::ThemeCatalog { return true; }
         if matches!(action, Action::Password(_)) { return true; }
         if action==Action::AboutText {return true;}
-        if action == Action::HistoryOptions {
+        if matches!(action, Action::HistoryOptions | Action::HstsClear) {
             return self
                 .browser_panel
                 .as_ref()
@@ -1730,6 +1789,7 @@ impl App {
                 Action::BundledHome,
                 Action::HistoryOptions,
                 Action::BlockingOptions,
+                Action::HstsClear,
                 Action::ThemeCatalog,
                 Action::DarkMode,
                 Action::DarkPages,
@@ -1793,6 +1853,11 @@ impl App {
                 Action::Cancel,
                 Action::Close,
             ],
+            PanelKind::HstsClear => &[
+                Action::ConfirmHstsClear,
+                Action::Cancel,
+                Action::Close,
+            ],
             PanelKind::HistoryClear => &[
                 Action::ClearRange(crate::history::ClearRange::Hour),
                 Action::ClearRange(crate::history::ClearRange::Day),
@@ -1824,6 +1889,7 @@ impl App {
             Some(PanelKind::BlockingRules) => self.browser_body().h.max(272),
             Some(PanelKind::HistoryOptions) => 390,
             Some(PanelKind::HistoryClear) => 300,
+            Some(PanelKind::HstsClear) => 112,
             Some(PanelKind::HistorySearch) => 102,
             Some(PanelKind::EditBookmark { .. }) => 280,
             Some(PanelKind::EditFolder { .. }) => 180,
@@ -2016,6 +2082,8 @@ impl App {
             Action::HistorySearch => self.show_history_search(),
             Action::ApplySearch => self.apply_history_search(),
             Action::HistoryClear => self.show_history_clear(),
+            Action::HstsClear => self.show_hsts_clear(),
+            Action::ConfirmHstsClear => self.confirm_hsts_clear(),
             Action::ApplyHistory => self.apply_history_options(),
             Action::ConfirmClear => self.confirm_history_clear(),
             Action::HistoryRow(id) => {
@@ -2500,6 +2568,7 @@ impl App {
             PanelKind::HistoryOptions => "History settings",
             PanelKind::HistorySearch => "Search history",
             PanelKind::HistoryClear => "Clear history",
+            PanelKind::HstsClear => "Clear learned HTTPS rules",
             PanelKind::EditBookmark { index: None } => "Add bookmark",
             PanelKind::EditBookmark { .. } => "Edit bookmark",
         };
@@ -2515,6 +2584,7 @@ impl App {
                 Icon::Settings
             }
             PanelKind::History | PanelKind::HistoryClear => Icon::History,
+            PanelKind::HstsClear => Icon::Key,
             PanelKind::HistorySearch => Icon::Search,
             PanelKind::EditBookmark { .. } => Icon::Bookmark,
         };
@@ -2768,6 +2838,17 @@ impl App {
                     1,
                     palette.muted,
                 );
+            }
+            PanelKind::HstsClear => {
+                canvas.text(body.x, body.y + 5 - panel.scroll,
+                    "Remove learned HTTPS-only rules for this profile or session.",
+                    1, palette.foreground);
+                canvas.text(body.x, body.y + 28 - panel.scroll,
+                    "History, bookmarks and downloads are unchanged.",
+                    1, palette.muted);
+                canvas.text(body.x, body.y + 50 - panel.scroll,
+                    "Future secure visits can learn these rules again.",
+                    1, palette.muted);
             }
             PanelKind::HistoryClear => {
                 canvas.text(
@@ -3147,7 +3228,7 @@ fn panel_button(
     );
     let destructive = matches!(
         control.action,
-        Action::Delete | Action::ConfirmClear | Action::ConfirmDeleteFolder
+        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmDeleteFolder
     );
     let (background, foreground) = if !control.enabled {
         (palette.background, palette.muted)
