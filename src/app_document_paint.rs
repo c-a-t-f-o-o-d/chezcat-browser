@@ -7,6 +7,8 @@ use std::sync::Arc;
 static PAINT_OFFSCREEN_BACKGROUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
 static PAINT_OFFSCREEN_HORIZONTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PAINT_OFFSCREEN_HORIZONTAL_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
     pub(super) document: &'a Document,
@@ -31,6 +33,17 @@ pub(super) struct DocumentPainter<'a> {
 }
 
 impl DocumentPainter<'_> {
+    #[inline]
+    fn fallback_text_horizontally_visible(&self, run: &layout::TextRun) -> bool {
+        #[cfg(test)]
+        if PAINT_OFFSCREEN_HORIZONTAL_TEXT.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        // Shaped glyphs can overhang their logical run bounds. The fallback
+        // pixel font starts at run.x and extends only to the right.
+        run.shaped.is_some() || run.x < self.width
+    }
+
     #[inline]
     fn horizontal_paint_visible(&self, x: i32, width: i32) -> bool {
         #[cfg(test)]
@@ -211,6 +224,9 @@ impl DocumentPainter<'_> {
                     let y = run.y + top - self.scroll;
                     let h = run.height();
                     if y + h <= top || y >= bottom {
+                        continue;
+                    }
+                    if !self.fallback_text_horizontally_visible(run) {
                         continue;
                     }
                     let color = (self.text_color)(run);
@@ -454,5 +470,63 @@ mod horizontal_paint_bench_tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(dir.join("tile.ppm"));
         let _ = std::fs::remove_dir(dir);
+    }
+}
+
+#[cfg(test)]
+mod horizontal_text_bench_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "repeatable wide text App paint measurement"]
+    fn wide_page_horizontal_text_paint_measurement() {
+        let path = std::env::temp_dir().join(format!("chezcat-wide-text-{}.html", std::process::id()));
+        let mut html = String::from("<!doctype html><style>body{margin:0}.row{display:flex;width:60000px}.card{flex:0 0 120px;height:36px}</style><p>Visible heading</p><div style=height:6000px></div><div class=row>");
+        for i in 0..400 {
+            html.push_str(&format!("<div class=card>Readable item {i}</div>"));
+        }
+        html.push_str("</div><div style=height:1000px></div>");
+        std::fs::write(&path, html).unwrap();
+        let mut app = App::new();
+        app.resize(320, 240);
+        app.open(&path);
+        app.wait_for_load();
+        let _ = std::fs::remove_file(&path);
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        let offscreen_runs = app.page.runs.iter().filter(|run| run.x >= 320).count();
+        let offscreen_fallback_runs = app.page.runs.iter().filter(|run| run.shaped.is_none() && run.x >= 320).count();
+        assert!(offscreen_runs >= 300, "fixture must contain horizontally offscreen text: {offscreen_runs}");
+        assert!(offscreen_fallback_runs >= 300, "fixture must exercise fallback text culling: {offscreen_fallback_runs}");
+        app.scroll_by(6_000);
+        assert!(app.scroll >= 5_000);
+        let mut checksums = Vec::new();
+        for batch in 0..6 {
+            let modes = if batch % 2 == 0 {
+                [("baseline", true), ("culled", false)]
+            } else {
+                [("culled", false), ("baseline", true)]
+            };
+            for (mode, old_path) in modes {
+                PAINT_OFFSCREEN_HORIZONTAL_TEXT.store(old_path, Ordering::Relaxed);
+                let _ = app.paint_document();
+                let start = Instant::now();
+                let mut checksum = 0u64;
+                for _ in 0..30 {
+                    let canvas = app.paint_document().canvas;
+                    checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                        sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                    });
+                    std::hint::black_box(checksum);
+                }
+                checksums.push(checksum);
+                eprintln!("wide text paint mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
+            }
+        }
+        PAINT_OFFSCREEN_HORIZONTAL_TEXT.store(false, Ordering::Relaxed);
+        assert!(checksums.iter().all(|value| *value == checksums[0]));
+        eprintln!("wide text paint checksum={} runs={} offscreen_runs={} offscreen_fallback_runs={}",
+            checksums[0], app.page.runs.len(), offscreen_runs, offscreen_fallback_runs);
     }
 }
