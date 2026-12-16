@@ -36,6 +36,7 @@ pub(super) struct TagCollection {
 }
 
 enum Filter {
+    NativeOptions,
     Children(u32),
     Tag(DomString,bool),
     Namespace(ExpandedNameFilter),
@@ -131,7 +132,7 @@ fn tag_matches(node:&Node,name:&DomString,html:bool)->Result<bool,String>{let No
 impl Filter {
     fn owned_bytes(&self) -> usize {
         match self {
-            Self::Children(_) => 0,
+            Self::Children(_) | Self::NativeOptions => 0,
             Self::Tag(name,_) => name.capacity(),
             Self::Namespace(filter) => filter.owned_bytes(),
             Self::Classes(names) => names.capacity()*size_of::<Vec<u16>>()+names.iter().map(|name| name.capacity()*size_of::<u16>()).sum::<usize>(),
@@ -243,6 +244,7 @@ impl Bridge<'_> {
                 Filter::Namespace(query) => query.comparison_bytes(record)?,
                 Filter::Classes(names) => attrs.len().saturating_add(
                     doc.dom_attr(node, "class").map_or(0, DomString::logical_bytes).saturating_mul(names.len())),
+                Filter::NativeOptions => return Err("Child select options requires its lifecycle hooks.".into()),
                 Filter::Children(_) => return Err("Child collections use the direct children view.".into()),
             };
             self.state.work(work.saturating_add(1))?;
@@ -251,7 +253,7 @@ impl Bridge<'_> {
                 Filter::Tag(name, html) => tag_matches(&doc.nodes[node], name, *html)?,
                 Filter::Namespace(query) => query.matches_node(&doc.nodes[node])?,
                 Filter::Classes(names) => class_filter_matches(doc.dom_attr(node, "class"), names, doc.mode == crate::html::DocumentMode::Quirks),
-                Filter::Children(_) => unreachable!(),
+                Filter::Children(_) | Filter::NativeOptions => unreachable!(),
             };
             if matches { result.push(self.frame_child_node_handle(owner, node)?); }
         }
@@ -260,6 +262,7 @@ impl Bridge<'_> {
 
     fn tag_collection_handles(&mut self,handle:u32)->Result<Vec<u32>,String>{
         let index=collection_handle_index(handle).ok_or("Invalid HTMLCollection handle.")?;let root=self.state.dom.collections.get(index).ok_or("Missing live collection.")?.root;let owner=root;
+        if matches!(self.state.dom.collections[index].filter,Filter::NativeOptions){return self.native_select_option_handles(root);}
         if let Some((window, node)) = self.frame_contains_node(root) {
             return self.frame_collection_handles(window, node, index);
         }
@@ -405,7 +408,7 @@ impl Bridge<'_> {
         for position in 0..candidates.len() {
             let node=candidates[position];self.state.work(1)?;
             match &self.state.dom.collections[index].filter {
-                Filter::Children(_)=>unreachable!(),
+                Filter::Children(_) | Filter::NativeOptions=>unreachable!(),
                 Filter::Namespace(query) => {
                     self.state.work(query.comparison_bytes(&self.doc.nodes[node])?.saturating_add(1))?;
                 }
@@ -420,7 +423,7 @@ impl Bridge<'_> {
                 }
             }
             let matches=match &self.state.dom.collections[index].filter {
-                Filter::Children(_)=>unreachable!(),
+                Filter::Children(_) | Filter::NativeOptions=>unreachable!(),
                 Filter::Tag(name,html)=>tag_matches(&self.doc.nodes[node],name,*html)?,
                 Filter::Namespace(query) => query.matches_node(&self.doc.nodes[node])?,
                 Filter::Classes(names)=>{
@@ -653,6 +656,15 @@ impl Bridge<'_> {
     }
     pub(super) fn create_map_areas_collection(&mut self,owner:u32)->Result<Value,String>{self.create_html_descendant_collection(owner,"area")}
     pub(super) fn create_datalist_options_collection(&mut self,owner:u32)->Result<Value,String>{self.create_html_descendant_collection(owner,"option")}
+    pub(super) fn collection_interface_name(&self,object:u32)->&'static str{
+        if collection_handle_index(object).and_then(|i|self.state.dom.collections.get(i)).is_some_and(|r|matches!(r.filter,Filter::NativeOptions)){"HTMLOptionsCollection"}else{"HTMLCollection"}
+    }
+    pub(super) fn create_select_options_collection(&mut self,owner:u32)->Result<Value,String>{
+        self.state.work(self.state.dom.collections.len().saturating_add(1))?;script_text_content::deadline(self.state)?;
+        if let Some(index)=self.state.dom.collections.iter().position(|record|record.root==owner&&matches!(record.filter,Filter::NativeOptions)){return Ok(Value::Host(COLLECTION_BASE+index as u32));}
+        self.state.copies(size_of::<TagCollection>())?;
+        self.store_live_collection(owner,Filter::NativeOptions)
+    }
     fn create_html_descendant_collection(&mut self,owner:u32,local:&str)->Result<Value,String>{
         const URI:&str="http://www.w3.org/1999/xhtml";
         // The existing live namespace filter already follows actual root identity.

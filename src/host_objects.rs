@@ -702,6 +702,8 @@ impl Runtime {
             if name == "HTMLParamElement" {self.define_host_attribute(prototype,window,"name","\0HTMLParamElement.get.name",Some("\0HTMLParamElement.set.name"))?;}
             if name=="HTMLParamElement"{for &(property,_,get,set) in super::param_metadata_interface::MEMBERS{self.define_host_attribute(prototype,window,property,get,Some(set))?;}}
             if name == "HTMLMapElement" {self.define_host_attribute(prototype,window,"areas","\0HTMLMapElement.get.areas",None)?;}
+            if name == "HTMLSelectElement" {self.define_host_attribute(prototype,window,"options","\0HTMLSelectElement.get.options",None)?;}
+            if name == "HTMLOptionElement" {self.define_host_attribute(prototype,window,"selected","\0HTMLOptionElement.get.selected",Some("\0HTMLOptionElement.set.selected"))?;}
             if name == "HTMLDataListElement" {self.define_host_attribute(prototype,window,"options","\0HTMLDataListElement.get.options",None)?;}
             if name == "HTMLModElement" {self.define_host_attribute(prototype,window,"dateTime","\0HTMLModElement.get.dateTime",Some("\0HTMLModElement.set.dateTime"))?;}
             if name == "HTMLDataElement" {self.define_host_attribute(prototype,window,"value","\0HTMLDataElement.get.value",Some("\0HTMLDataElement.set.value"))?;}
@@ -1206,6 +1208,19 @@ impl Runtime {
         self.put_binding(self.global_environment,"HTMLCollection".into(),Some(constructor),super::Declaration::Var,false)?;
         self.global_attributes.insert("HTMLCollection".into(),(false,true,true));
         self.native_constructor_prototypes.insert((window,"HTMLCollection"),prototype);
+        let parent_function=allocation.id;
+        let allocation=self.allocate_host_function_with_length(window,"HTMLOptionsCollection",0).map_err(Fault::new)?;
+        self.objects[self.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent_function));
+        if let Some(Function::Host{constructible,illegal_interface_constructor,..})=self.functions.get_mut(allocation.id){*constructible=true;*illegal_interface_constructor=true;}
+        let constructor=Value::Function(allocation.id);
+        let options=self.new_object(None)?;
+        self.objects[options].prototype=Some(Ordinary::Object(prototype));
+        self.store_property(options,"constructor".into(),constructor.clone(),Some((false,true,true)))?;
+        self.store_property(self.function_properties[allocation.id],"prototype".into(),Value::Object(options),Some((false,false,false)))?;
+        self.store_symbol_property(options,self.symbol_to_string_tag.unwrap(),Value::String("HTMLOptionsCollection".into()),Some((false,false,true)))?;
+        self.put_binding(self.global_environment,"HTMLOptionsCollection".into(),Some(constructor),super::Declaration::Var,false)?;
+        self.global_attributes.insert("HTMLOptionsCollection".into(),(false,true,true));
+        self.native_constructor_prototypes.insert((window,"HTMLOptionsCollection"),options);
         Ok(())
     }
 

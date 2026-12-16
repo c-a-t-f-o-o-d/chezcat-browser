@@ -4269,6 +4269,7 @@ impl Bridge<'_> {
         if self.option_index_member(object,property){return true;}
         if self.textarea_text_length_member(object,property){return true;}
         if self.map_areas_member(object,property){return true;}
+        if self.select_options_member(object,property){return true;}
         if self.datalist_options_member(object,property){return true;}
         if self.time_datetime_member(object,property){return true;}
         if self.area_alt_member(object,property){return true;}
@@ -4356,6 +4357,7 @@ impl Bridge<'_> {
         if self.textarea_read_only_member(object,property){return true;}
         if self.input_read_only_member(object,property){return true;}
         if self.select_required_member(object,property){return true;}
+        if self.option_selected_member(object,property){return true;}
         if self.option_default_selected_member(object,property){return true;}
         if self.optgroup_disabled_member(object,property){return true;}
         if self.details_open_member(object,property){return true;}
@@ -4862,7 +4864,7 @@ impl Host for Bridge<'_> {
         }
         if let Some(window)=self.computed_style_owner(object) {return Some(crate::javascript::NativeAncestry {window,constructor:None});}
         if self.named_map_receiver(object){return Some(crate::javascript::NativeAncestry{window:WINDOW,constructor:Some((WINDOW,"NamedNodeMap"))});}
-        if let Some(window)=self.collection_owner_window(object){return Some(crate::javascript::NativeAncestry{window,constructor:Some((window,"HTMLCollection"))});}
+        if let Some(window)=self.collection_owner_window(object){return Some(crate::javascript::NativeAncestry{window,constructor:Some((window,self.collection_interface_name(object)))});}
         if let Some(window) = self.node_list_owner(object) { return Some(crate::javascript::NativeAncestry { window, constructor:Some((window,"NodeList")) }); }
         if let Some(window)=self.event_owner(object) {
             // Subclass immediate prototypes stay opaque; this is their genuine
@@ -5067,6 +5069,7 @@ impl Host for Bridge<'_> {
         if self.option_index_member(object,property){return false;}
         if self.textarea_text_length_member(object,property){return false;}
         if self.map_areas_member(object,property){return false;}
+        if self.select_options_member(object,property){return false;}
         if self.datalist_options_member(object,property){return false;}
         if self.time_datetime_member(object,property){return false;}
         if self.area_alt_member(object,property){return false;}
@@ -5154,6 +5157,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return false;}
         if self.input_read_only_member(object,property){return false;}
         if self.select_required_member(object,property){return false;}
+        if self.option_selected_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
         if self.details_open_member(object,property){return false;}
@@ -5321,6 +5325,7 @@ impl Host for Bridge<'_> {
         if self.option_index_member(object,property){return true;}
         if self.textarea_text_length_member(object,property){return true;}
         if self.map_areas_member(object,property){return true;}
+        if self.select_options_member(object,property){return true;}
         if self.datalist_options_member(object,property){return true;}
         if self.time_datetime_member(object,property){return false;}
         if self.area_alt_member(object,property){return false;}
@@ -5408,6 +5413,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return false;}
         if self.input_read_only_member(object,property){return false;}
         if self.select_required_member(object,property){return false;}
+        if self.option_selected_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
         if self.details_open_member(object,property){return false;}
@@ -5557,6 +5563,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return false;}
         if self.input_read_only_member(object,property){return false;}
         if self.select_required_member(object,property){return false;}
+        if self.option_selected_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
         if self.details_open_member(object,property){return false;}
@@ -5716,6 +5723,7 @@ impl Host for Bridge<'_> {
         if method==script_textarea_read_only::SET&&self.textarea_read_only_receiver(object){return Some("readOnly");}
         if method==script_input_read_only::SET&&self.input_read_only_receiver(object){return Some("readOnly");}
         if method==script_select_required::SET&&self.select_required_receiver(object){return Some("required");}
+        if method==script_select_controlled_options::SET&&self.option_selected_receiver(object){return Some("selected");}
         if method==script_option_default_selected::SET&&self.option_default_selected_receiver(object){return Some("defaultSelected");}
         if method==script_optgroup_disabled::SET&&self.optgroup_disabled_receiver(object){return Some("disabled");}
         if method==script_details_open::SET&&self.details_open_receiver(object){return Some("open");}
@@ -5927,6 +5935,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return false;}
         if self.input_read_only_member(object,property){return false;}
         if self.select_required_member(object,property){return false;}
+        if self.option_selected_member(object,property){return false;}
         if self.option_default_selected_member(object,property){return false;}
         if self.optgroup_disabled_member(object,property){return false;}
         if self.details_open_member(object,property){return false;}
@@ -6234,6 +6243,7 @@ impl Host for Bridge<'_> {
         if method==script_option_index::GET&&self.event_target_interface(object){return Some(object);}
         if method==script_textarea_text_length::GET&&self.event_target_interface(object){return Some(object);}
         if method==script_map_areas::GET&&self.event_target_interface(object){return Some(object);}
+        if method==script_select_controlled_options::OPTIONS&&self.event_target_interface(object){return Some(object);}
         if method==script_datalist_options::GET&&self.event_target_interface(object){return Some(object);}
         if script_time_datetime::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_area_alt::operation(method)&&self.event_target_interface(object){return Some(object);}
@@ -6322,6 +6332,7 @@ impl Host for Bridge<'_> {
         if script_textarea_read_only::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_input_read_only::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_select_required::operation(method)&&self.event_target_interface(object){return Some(object);}
+        if script_select_controlled_options::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_option_default_selected::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_optgroup_disabled::operation(method)&&self.event_target_interface(object){return Some(object);}
         if script_details_open::operation(method)&&self.event_target_interface(object){return Some(object);}
@@ -6737,6 +6748,7 @@ impl Host for Bridge<'_> {
         if method==script_option_index::GET{return self.validate_option_index(object);}
         if method==script_textarea_text_length::GET{return self.validate_textarea_text_length(object);}
         if method==script_map_areas::GET{return self.validate_map_areas(object);}
+        if method==script_select_controlled_options::OPTIONS{return self.validate_select_options(object);}
         if method==script_datalist_options::GET{return self.validate_datalist_options(object);}
         if script_time_datetime::operation(method){return self.validate_time_datetime(object);}
         if script_area_alt::operation(method){return self.validate_area_alt(object);}
@@ -6825,6 +6837,7 @@ impl Host for Bridge<'_> {
         if script_textarea_read_only::operation(method){return self.validate_textarea_read_only(object);}
         if script_input_read_only::operation(method){return self.validate_input_read_only(object);}
         if script_select_required::operation(method){return self.validate_select_required(object);}
+        if script_select_controlled_options::operation(method){return self.validate_option_selected(object);}
         if script_option_default_selected::operation(method){return self.validate_option_default_selected(object);}
         if script_optgroup_disabled::operation(method){return self.validate_optgroup_disabled(object);}
         if script_details_open::operation(method){return self.validate_details_reflection(object);}
@@ -6886,7 +6899,7 @@ impl Host for Bridge<'_> {
         if script_canvas::accessor(method).is_some() {return self.validate_canvas_accessor(object);}
         if let Some(offset) = Offset::getter(method) {return self.validate_html_offset(object, offset);}
         if script_scroll_offsets::accessor(method).is_some() {return self.validate_scroll_element(object);}
-        if matches!(method,"DOMStringMap"|"ValidityState"|"NodeList"|"HTMLCollection"|"NamedNodeMap"|"DOMTokenList"|"CanvasRenderingContext2D") && self.event_target_interface(object) {return Err(("TypeError","Illegal constructor for this native interface.".into()));}
+        if matches!(method,"DOMStringMap"|"ValidityState"|"NodeList"|"HTMLCollection"|"HTMLOptionsCollection"|"NamedNodeMap"|"DOMTokenList"|"CanvasRenderingContext2D") && self.event_target_interface(object) {return Err(("TypeError","Illegal constructor for this native interface.".into()));}
         if matches!(method,"\0HTMLCollection.get.length"|"\0HTMLCollection.item"|"\0HTMLCollection.namedItem")&&!self.collection_receiver(object){return Err(("TypeError","HTMLCollection operation requires a genuine native collection.".into()));}
         if matches!(method,"\0HTMLCollection.item"|"\0HTMLCollection.namedItem")&&args.is_empty(){return Err(("TypeError","HTMLCollection method requires one argument.".into()));}
         if script_named_map::operation(method).is_some()&&!self.named_map_receiver(object){return Err(("TypeError","NamedNodeMap operation requires a genuine map.".into()));}
@@ -7218,6 +7231,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return self.validate_textarea_read_only(object);}
         if self.input_read_only_member(object,property){return self.validate_input_read_only(object);}
         if self.select_required_member(object,property){return self.validate_select_required(object);}
+        if self.option_selected_member(object,property){return self.validate_option_selected(object);}
         if self.option_default_selected_member(object,property){return self.validate_option_default_selected(object);}
         if self.optgroup_disabled_member(object,property){return self.validate_optgroup_disabled(object);}
         if self.details_open_member(object,property){return self.validate_details_reflection(object);}
@@ -7501,6 +7515,7 @@ impl Host for Bridge<'_> {
         if method==script_option_index::GET{return self.event_target_interface(object)&&self.option_disabled_receiver(receiver);}
         if method==script_textarea_text_length::GET{return self.event_target_interface(object)&&self.textarea_text_length_receiver(receiver);}
         if method==script_map_areas::GET{return self.event_target_interface(object)&&self.map_name_receiver(receiver);}
+        if method==script_select_controlled_options::OPTIONS{return self.event_target_interface(object)&&self.select_options_receiver(receiver);}
         if method==script_datalist_options::GET{return self.event_target_interface(object)&&self.datalist_options_receiver(receiver);}
         if script_time_datetime::operation(method){return self.event_target_interface(object)&&self.time_datetime_receiver(receiver);}
         if script_area_alt::operation(method){return self.event_target_interface(object)&&self.area_alt_receiver(receiver);}
@@ -7589,6 +7604,7 @@ impl Host for Bridge<'_> {
         if script_textarea_read_only::operation(method){return self.event_target_interface(object)&&self.textarea_read_only_receiver(receiver);}
         if script_input_read_only::operation(method){return self.event_target_interface(object)&&self.input_read_only_receiver(receiver);}
         if script_select_required::operation(method){return self.event_target_interface(object)&&self.select_required_receiver(receiver);}
+        if script_select_controlled_options::operation(method){return self.event_target_interface(object)&&self.option_selected_receiver(receiver);}
         if script_option_default_selected::operation(method){return self.event_target_interface(object)&&self.option_default_selected_receiver(receiver);}
         if script_optgroup_disabled::operation(method){return self.event_target_interface(object)&&self.optgroup_disabled_receiver(receiver);}
         if script_details_open::operation(method){return self.event_target_interface(object)&&self.details_open_receiver(receiver);}
@@ -8784,6 +8800,7 @@ impl Host for Bridge<'_> {
         if self.option_index_member(object,property){return self.option_index_get(object);}
         if self.textarea_text_length_member(object,property){return self.textarea_text_length_get(object);}
         if self.map_areas_member(object,property){return self.map_areas_get(object);}
+        if self.select_options_member(object,property){return self.select_options_get(object);}
         if self.datalist_options_member(object,property){return self.datalist_options_get(object);}
         if self.time_datetime_member(object,property){return self.time_datetime_get(object);}
         if self.area_alt_member(object,property){return self.area_alt_get(object);}
@@ -8877,6 +8894,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return self.textarea_read_only_get(object);}
         if self.input_read_only_member(object,property){return self.input_read_only_get(object);}
         if self.select_required_member(object,property){return self.select_required_get(object);}
+        if self.option_selected_member(object,property){return self.option_selected_get(object);}
         if self.option_default_selected_member(object,property){return self.option_default_selected_get(object);}
         if self.optgroup_disabled_member(object,property){return self.optgroup_disabled_get(object);}
         if self.details_open_member(object,property){return self.details_open_get(object);}
@@ -9437,6 +9455,7 @@ impl Host for Bridge<'_> {
         if self.textarea_read_only_member(object,property){return self.textarea_read_only_set(object,&value);}
         if self.input_read_only_member(object,property){return self.input_read_only_set(object,&value);}
         if self.select_required_member(object,property){return self.select_required_set(object,&value);}
+        if self.option_selected_member(object,property){return self.option_selected_set(object,&value);}
         if self.option_default_selected_member(object,property){return self.option_default_selected_set(object,&value);}
         if self.optgroup_disabled_member(object,property){return self.optgroup_disabled_set(object,&value);}
         if self.details_open_member(object,property){return self.details_open_set(object,&value);}
@@ -10002,6 +10021,7 @@ impl Host for Bridge<'_> {
         if method==script_textarea_read_only::SET{return Err("Textarea readOnly setters require the native conversion transaction.".into());}
         if method==script_input_read_only::SET{return Err("Input readOnly setters require the native conversion transaction.".into());}
         if method==script_select_required::SET{return Err("Select required setters require the native conversion transaction.".into());}
+        if method==script_select_controlled_options::SET{return Err("Option selected setters require the native conversion transaction.".into());}
         if method==script_option_default_selected::SET{return Err("Option defaultSelected setters require the native conversion transaction.".into());}
         if method==script_optgroup_disabled::SET{return Err("OptGroup disabled setters require the native conversion transaction.".into());}
         if method==script_details_open::SET{return Err("Details open setters require the native conversion transaction.".into());}
@@ -10079,6 +10099,7 @@ impl Host for Bridge<'_> {
         if method==script_textarea_read_only::GET{return self.textarea_read_only_get(object);}
         if method==script_input_read_only::GET{return self.input_read_only_get(object);}
         if method==script_select_required::GET{return self.select_required_get(object);}
+        if method==script_select_controlled_options::GET{return self.option_selected_get(object);}
         if method==script_option_default_selected::GET{return self.option_default_selected_get(object);}
         if method==script_optgroup_disabled::GET{return self.optgroup_disabled_get(object);}
         if method==script_details_open::GET{return self.details_open_get(object);}
@@ -10105,6 +10126,7 @@ impl Host for Bridge<'_> {
         if method==script_option_index::GET{return self.option_index_get(object);}
         if method==script_textarea_text_length::GET{return self.textarea_text_length_get(object);}
         if method==script_map_areas::GET{return self.map_areas_get(object);}
+        if method==script_select_controlled_options::OPTIONS{return self.select_options_get(object);}
         if method==script_datalist_options::GET{return self.datalist_options_get(object);}
         if script_fieldset::operation(method){return self.fieldset_get(object,method);}
         if script_control_form::interface(method).is_some(){return self.control_form_get(object,method);}
@@ -13961,6 +13983,11 @@ mod datalist_options_tests;
 
 #[path="script_datalist_options.rs"]
 mod script_datalist_options;
+#[path="script_select_controlled_options.rs"]
+mod script_select_controlled_options;
+#[cfg(test)]
+#[path="script_select_controlled_options_tests.rs"]
+mod select_controlled_options_tests;
 
 #[cfg(test)]
 #[path="script_datalist_detached_copy_tests.rs"]
