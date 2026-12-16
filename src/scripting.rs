@@ -8342,6 +8342,9 @@ impl Host for Bridge<'_> {
         if method == crate::javascript::canvas_readback::METHOD {
             return Some((4, &["colorSpace", "pixelFormat"]));
         }
+        if method == "scrollIntoView" && self.class_list_element_receiver(object) {
+            return Some((0, &["behavior", "block", "inline", "container"]));
+        }
         if method==crate::javascript::range_interface::STATIC && self.event_target_interface(object) {return Some((0,&["endContainer","endOffset","startContainer","startOffset"]));}
         if method == DOCUMENT_IMPORT_NODE { return Some((1, &["customElementRegistry", "selfOnly"])); }
         if method==script_node_root::ROOT_METHOD && self.root_node_receiver(object) {return Some((0,&["composed"]));}
@@ -8392,6 +8395,8 @@ impl Host for Bridge<'_> {
     }
 
     fn dictionary_member_conversion(&self,object:u32,method:&str,member:&str)->Option<bool>{
+        if method == "scrollIntoView" && self.class_list_element_receiver(object)
+            && matches!(member, "behavior" | "block" | "inline" | "container") { return Some(true); }
         if method==crate::javascript::range_interface::STATIC {return matches!(member,"endOffset"|"startOffset").then_some(false);}
         if method == crate::javascript::canvas_readback::METHOD { return Some(true); }
         if CanvasOperation::parse(method) == Some(CanvasOperation::GetContext) {
@@ -8411,6 +8416,18 @@ impl Host for Bridge<'_> {
             || matches!(method,"MouseEvent"|"WheelEvent")&&matches!(member,"button"|"buttons"|"clientX"|"clientY"|"screenX"|"screenY"))).then_some(false)
     }
     fn validate_dictionary_member(&self,object:u32,method:&str,member:&str,value:&Value)->Result<(),(&'static str,String)>{
+        if method == "scrollIntoView" && self.class_list_element_receiver(object) && !matches!(value, Value::Undefined) {
+            let Value::String(text) = value else {
+                return Err(("TypeError", "scrollIntoView option must be a valid enum string.".into()));
+            };
+            let valid = match member {
+                "behavior" => matches!(text.as_str(), "auto" | "instant" | "smooth"),
+                "block" | "inline" => matches!(text.as_str(), "start" | "center" | "end" | "nearest"),
+                "container" => matches!(text.as_str(), "all" | "nearest"),
+                _ => false,
+            };
+            if !valid { return Err(("TypeError", format!("Invalid scrollIntoView {member} option."))); }
+        }
         if method=="addEventListener"&&member=="signal"&&!matches!(value,Value::Undefined) {
             if !matches!(value,Value::Host(signal) if self.abort_signal_owner(*signal).is_some()) {return Err(("TypeError","Listener signal requires a genuine AbortSignal.".into()));}
         }
@@ -8459,6 +8476,9 @@ impl Host for Bridge<'_> {
         args: &[Value],
         fields: Option<&[(&str, Value)]>,
     ) -> Result<Value, String> {
+        if method == "scrollIntoView" && self.class_list_element_receiver(object) {
+            return self.element_scroll_into_view_options(object, args, fields);
+        }
         if let Some(operation) = CanvasOperation::parse(method) {
             return self.canvas_context_call(object, operation, args, fields);
         }
