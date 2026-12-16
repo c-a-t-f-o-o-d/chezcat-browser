@@ -3153,6 +3153,7 @@ impl Page {
             return "JavaScript did not run for this document (disabled or blocked by document policy).\n".into();
         }
         let mut text = format!("ChezCat JavaScript subset\n{} script(s), {} active listener(s), {} error(s).\n{} pending timer(s), {} timer callback(s) executed.\nClassic scripts run after parsing. Events come from supported controls/forms and completed dynamic scripts/stylesheets.\nFunction timers use the document queue. Bounded eval follows the document CSP.\nLocation inspection reflects the displayed document; same-origin assign/replace/reload and href/search/hash writes queue navigation.\nSession cookies are memory-only with host-only/Domain scope and bundled public-suffix boundaries; document.cookie excludes HttpOnly entries.\nDynamic external classic scripts use CSP, MIME, request-blocking and bounded source checks. Cross-origin scripts require HTTPS at both ends. Marked scripts use CORS and the selected credential mode. Unmarked scripts omit credentials after origin exit. Unmarked HTTP(S) dynamic LINK stylesheets use guarded cross-origin loading; marked stylesheets use explicit CORS response checks. Checked innerHTML replaces ordinary HTML fragments with inert injected scripts and real image queues; unsupported parser recovery and native form/resource changes reject before replacement. Main-window HTTP(S) Fetch supports selected buffered uploads, readable response bodies and bounded redirects with explicit referrer suppression. Cross-origin requests use CORS. Credentialed CORS responses require explicit server authorization. Cookies follow the session policy. XMLHttpRequest has an original asynchronous main-document HTTP(S) adapter with CORS preflight, text, ArrayBuffer, JSON and inert HTML document responses, buffered completion and native progress.\n\n", self.state.executed, self.state.listeners.len(), self.state.errors, self.state.timers.len(), self.state.timer_callbacks);
+        text.push_str("Setting iframe.src stores a URL without loading a child document or generating messages.\n");
         let attribution = self.runtime.string_work_failure_report();
         let reachability = self.runtime.persistent_allocation_report();
         let promises = self.runtime.promise_state_report();
@@ -4413,7 +4414,7 @@ impl Bridge<'_> {
             || self.input_accessor_member(object, property)
             || self.textarea_value_member(object, property)
             || self.textarea_selection_member(object, property)
-            || self.iframe_sandbox_member(object, property)
+            || self.iframe_attribute_member(object, property)
             || self.canvas_member(object, property)
             || property == "getContext" && self.canvas_receiver(object)
             || self.text_prototype_property(object, property)
@@ -4653,6 +4654,7 @@ impl Host for Bridge<'_> {
     }
 
     fn observed_attribute_setter(&self, target: u32, property: &str) -> Option<&'static str> {
+        if property == "src" && self.iframe_element_receiver(target) { return Some("src"); }
         if property=="id"&&self.canonical_selector_receiver(target){return Some("id");}
         if property=="className"&&self.canonical_selector_receiver(target){return Some("class");}
         if self.html_label_for_member(target,property){return Some("for");}
@@ -5610,7 +5612,7 @@ impl Host for Bridge<'_> {
         if self.mutation_observation_target(object)==Some(true)&&matches!(property,"data"|"nodeValue"){return true;}
         if matches!(self.inert_node_type(object),Some(3|4|7|8)) && matches!(property,"data"|"nodeValue"|"textContent"){return true;}
 
-        if self.iframe_sandbox_member(object,property) {return true;}
+        if self.iframe_attribute_member(object, property) { return true; }
         if self.textarea_value_member(object,property) {return true;}
         if property == "innerHTML" && self.template_receiver(object) { return true; }
         if object == DOCUMENT && property == "textContent" {return true;}
@@ -5778,7 +5780,9 @@ impl Host for Bridge<'_> {
         if let Some((name, true)) = script_canvas::accessor(method) {
             return self.canvas_receiver(object).then_some(name);
         }
-        if script_iframe_sandbox::accessor(method)==Some(true) {return self.iframe_sandbox_receiver(object).then_some("sandbox");}
+        if let Some((name, true)) = script_blank_frames::accessor(method) {
+            return self.iframe_element_receiver(object).then_some(name);
+        }
         if let Some((property,true))=script_textarea_interface::accessor(method) {return self.textarea_value_receiver(object).then_some(property);}
         if let Some((name, true)) = script_input_accessors::accessor(method) {
             return self.input_receiver(object).then_some(name);
@@ -5854,6 +5858,7 @@ impl Host for Bridge<'_> {
                 ||self.event_target_interface(object)&&method=="ProcessingInstruction")
     }
     fn preserves_dom_string_setter(&self,object:u32,property:&str)->bool{
+        if property == "src" && self.iframe_element_receiver(object) { return true; }
         // Preserve DOMString units through conversion; the actual setter keeps
         // context, owner and native lifecycle admission after author code.
         if object == HISTORY && property == "scrollRestoration" { return true; }
@@ -6202,7 +6207,7 @@ impl Host for Bridge<'_> {
         if placeholder::operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0XHR."){return Some(object);}
 
-        if script_iframe_sandbox::accessor(method).is_some() && self.event_target_interface(object) {return Some(object);}
+        if script_blank_frames::accessor(method).is_some() && self.event_target_interface(object) {return Some(object);}
         if script_textarea_interface::accessor(method).is_some() && self.event_target_interface(object) {return Some(object);}
         if crate::javascript::control_custom_validity_interface(method).is_some()&&self.event_target_interface(object){return Some(object);}
         if crate::javascript::control_validation_operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
@@ -6906,7 +6911,7 @@ impl Host for Bridge<'_> {
                 else { Err(("TypeError", "Canvas operation requires its genuine native receiver.".into())) };
         }
         if object==WINDOW && method=="getComputedStyle" || script_computed_style::index(object).is_some() {return self.validate_computed_call(object,method,args);}
-        if script_iframe_sandbox::accessor(method).is_some() {return self.validate_iframe_sandbox(object);}
+        if script_blank_frames::accessor(method).is_some() {return self.validate_iframe_accessor(object);}
         if script_textarea_interface::accessor(method).is_some() {return self.validate_textarea_value(object);}
         if script_input_accessors::accessor(method).is_some() {return self.validate_input_accessor(object);}
         if script_canvas::accessor(method).is_some() {return self.validate_canvas_accessor(object);}
@@ -7466,7 +7471,7 @@ impl Host for Bridge<'_> {
             return !upload||name.is_some_and(|name|self.xhr_handler_event(receiver,name).is_some());
         }
 
-        if script_iframe_sandbox::accessor(method).is_some() && self.event_target_interface(object) {return self.iframe_sandbox_receiver(receiver)||self.inert_interface(receiver)==Some("HTMLIFrameElement");}
+        if script_blank_frames::accessor(method).is_some() && self.event_target_interface(object) {return self.iframe_element_receiver(receiver)||self.inert_interface(receiver)==Some("HTMLIFrameElement");}
         if script_textarea_interface::accessor(method).is_some() && self.event_target_interface(object) {return self.textarea_value_receiver(receiver) || self.inert_interface(receiver)==Some("HTMLTextAreaElement");}
         if matches!(method,crate::javascript::HTML_FORM_RESET|crate::javascript::HTML_FORM_CHECK|crate::javascript::HTML_FORM_REPORT|crate::javascript::HTML_FORM_REQUEST){return self.form_length_receiver(receiver);}
         if let Some(class)=crate::javascript::control_custom_validity_interface(method){return self.event_target_interface(object)&&self.control_eligibility_class(receiver)==Some(class);}
@@ -9646,7 +9651,13 @@ impl Host for Bridge<'_> {
             return Ok(());
         }
         let node = self.node(object)?;
-        if self.iframe_sandbox_member(object,property){return self.iframe_sandbox_set(object,value);}
+        if self.iframe_attribute_member(object, property) {
+            return match property {
+                "src" => self.iframe_src_set(object, &value),
+                "sandbox" => self.iframe_sandbox_set(object, value),
+                _ => unreachable!(),
+            };
+        }
         if property == "classList" {
             if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) { return Err("Class token list requires known namespace provenance.".into()); }
             if self.html_class_element(node){return self.html_class_set(node,&value);}
@@ -10190,7 +10201,13 @@ impl Host for Bridge<'_> {
         if let Some((name, false)) = script_canvas::accessor(method) {
             return self.canvas_dimension_get(object, name);
         }
-        if script_iframe_sandbox::accessor(method)==Some(false) {return self.iframe_sandbox_get(object);}
+        if let Some((name, false)) = script_blank_frames::accessor(method) {
+            return match name {
+                "src" => self.iframe_src_get(object),
+                "sandbox" => self.iframe_sandbox_get(object),
+                _ => unreachable!(),
+            };
+        }
         if let Some((property,false))=script_textarea_interface::accessor(method) {return self.get(object,property);}
         if let Some((name, false)) = script_input_accessors::accessor(method) {
             self.validate_input_accessor(object).map_err(|(_, reason)| reason)?;
@@ -14005,6 +14022,9 @@ mod script_form_author_properties;
 #[cfg(test)]
 #[path="script_form_author_properties_tests.rs"]
 mod form_author_properties_tests;
+#[cfg(test)]
+#[path="script_form_tree_tests.rs"]
+mod form_tree_tests;
 #[path="script_select_controlled_options.rs"]
 mod script_select_controlled_options;
 #[cfg(test)]
