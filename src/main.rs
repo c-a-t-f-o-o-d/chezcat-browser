@@ -435,7 +435,7 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     if zoom.is_some_and(|value| !(50..=300).contains(&value)) {
         return Err("--zoom must be between 50 and 300 percent".into());
     }
-    let trust = if let Some(path) = trust_file {
+    let mut trust = if let Some(path) = trust_file {
         trust::Store::from_file(&path)?
     } else {
         let default_path = std::env::current_exe()
@@ -489,6 +489,12 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     } else {
         None
     };
+    if let Some(path) = &profile_path {
+        let security_path = path.with_file_name("transport-security.txt");
+        let security = http::hsts::Store::open(security_path)
+            .unwrap_or_else(http::hsts::Store::unavailable);
+        trust = trust.with_hsts_store(std::sync::Arc::new(security));
+    }
     if let Some(path) = profile_path {
         let history_path = path.with_file_name("history.txt");
         let store = profile::Store::open(path.clone())

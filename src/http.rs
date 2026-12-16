@@ -37,6 +37,9 @@ mod field_capacity_tests;
 mod connection;
 use connection::connect;
 
+#[path = "http_hsts.rs"]
+pub(crate) mod hsts;
+
 #[path = "http_media_cors.rs"]
 mod media_cors;
 pub(crate) use media_cors::{CorsSettingsMode as StylesheetMode, CorsSettingsMode, Credentials as MediaCredentials};
@@ -360,7 +363,10 @@ fn fetch_in_pool(
         return Err(if matches!(initial,Request::Script {..}) {"Script request body exceeds the HTTP body policy."}else{"HTTP form request body exceeds 128 KiB."}.into());
     }
     let overall_deadline = pool.new_overall_deadline()?;
-    let mut current = url.clone();
+    let mut current = match &pool.hsts {
+        Some(store) => store.transport_url(url, SystemTime::now(), Instant::now())?,
+        None => url.clone(),
+    };
     let mut outgoing = match initial {
         Request::Script { request, origin, origin_header } => Request::Script {
             request: request.try_copy()?,
@@ -410,6 +416,9 @@ fn fetch_in_pool(
     let result = (|| {
         for redirects in 0..=MAX_REDIRECTS {
             check(cancel, Deadline { hard: overall_deadline, script: pool.script_timeout })?;
+            if let Some(store) = &pool.hsts {
+                current = store.transport_url(&current, SystemTime::now(), Instant::now())?;
+            }
             // Renew only for the next admitted redirect hop. Pool checkout and
             // the existing stale-GET retry share this same clipped deadline.
             let hard = Instant::now()
@@ -604,6 +613,7 @@ fn fetch_in_pool(
                     observe(script_request::ResponseUpdate::Headers(response));
                 }
             };
+            let hsts_clear_generation = pool.hsts.as_ref().map(|store| store.clear_generation());
             let (message, protocol) = pool.exchange(
                 &current,
                 &outgoing,
@@ -622,6 +632,12 @@ fn fetch_in_pool(
                 redirect,
                 body_sent.take(),
             )?;
+            if let (Some(store), Some(generation)) = (&pool.hsts, hsts_clear_generation) {
+                if store.observe_at_generation(&current, &message.headers,
+                    SystemTime::now(), Instant::now(), generation).is_err() {
+                    events.push("Transport-security state could not be saved; later insecure requests will be blocked until recovery.".into());
+                }
+            }
             events.push(
                 if message.redirect_body_skipped {
                     format!(
@@ -665,6 +681,10 @@ fn fetch_in_pool(
                         return Err("HTTP redirect limit reached (5).".into());
                     }
                     let (next, next_fragment) = current.resolve(location)?;
+                    let next = match &pool.hsts {
+                        Some(store) => store.transport_url(&next, SystemTime::now(), Instant::now())?,
+                        None => next,
+                    };
                     let was_post = outgoing.is_post();
                     outgoing.redirect(message.status, &current, &next)?;
                     if let Some(referrer) = &mut referrer {
@@ -952,6 +972,7 @@ pub struct Pool<'a> {
     available: Condvar,
     resource_filter: Option<&'a ResourceFilter<'a>>,
     network: network_trace::Trace,
+    hsts: Option<Arc<hsts::Store>>,
     cookies: Option<Arc<crate::cookies::Session>>,
     cookie_origin: Option<HttpUrl>,
     cookie_context: Option<bool>,
@@ -998,6 +1019,7 @@ impl<'a> Pool<'a> {
             available: Condvar::new(),
             resource_filter: None,
             network: network_trace::Trace::default(),
+            hsts: Some(trust.hsts_store()),
             cookies: None,
             cookie_origin: None,
             cookie_context: None,
@@ -1040,6 +1062,11 @@ impl<'a> Pool<'a> {
     ) -> Self {
         self.cookies = Some(cookies);
         self.cookie_origin = origin;
+        self
+    }
+
+    pub(crate) fn with_hsts_store(mut self, store: Arc<hsts::Store>) -> Self {
+        self.hsts = Some(store);
         self
     }
 
