@@ -589,6 +589,7 @@ impl Bridge<'_> {
         let node = node_index(object).filter(|&node| node < self.doc.nodes.len())?;
         match property {
             "getBoundingClientRect" if self.class_list_element_receiver(object) => Some("getBoundingClientRect"),
+            "scrollIntoView" if self.class_list_element_receiver(object) => Some("scrollIntoView"),
             "getAttributeNode" if self.attr_element_receiver(object) => Some("getAttributeNode"),
             "hasAttributes" if self.attr_element_receiver(object) => Some("hasAttributes"),
             "getAttributeNodeNS" if self.attr_element_receiver(object) => Some("getAttributeNodeNS"),
@@ -2020,6 +2021,9 @@ impl Bridge<'_> {
         if matches!(method, "appendChild" | "insertBefore" | "removeChild") {
             let node = self.dom_node(object)?;
             return self.mutate_dom_tree(node, method, args).map(Some);
+        }
+        if method == "scrollIntoView" {
+            return self.element_scroll_into_view(object, args).map(Some);
         }
         if method == "focus" {
             let node = self.node(object)?;

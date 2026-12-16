@@ -81,4 +81,35 @@ impl Bridge<'_> {
             )
             .map(Value::Number)
     }
+
+    pub(super) fn element_scroll_into_view(
+        &mut self,
+        object: u32,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        self.validate_scroll_element(object)
+            .map_err(|(_, reason)| reason)?;
+        let align_to_top = match args.first() {
+            None | Some(Value::Undefined | Value::Null) => true,
+            Some(Value::Object(_) | Value::Host(_) | Value::Function(_)) =>
+                return Err("ScrollIntoViewOptions are not yet supported.".into()),
+            Some(value) => value.truthy(),
+        };
+        let node = self.dom_node(object)?;
+        self.state.rebuild(self.doc)?;
+        if !self.state.dom.connected.get(node).copied().unwrap_or(false) {
+            self.state.work(1)?;
+            return Ok(Value::Undefined);
+        }
+        let root = self.state.tree.document_element
+            .ok_or("scrollIntoView requires a document element.")?;
+        let geometry = self.state.geometry.as_mut()
+            .ok_or("scrollIntoView requires the document renderer.")?;
+        geometry.scroll_into_view(
+            self.doc, self.forms, node, root, &self.state.tree.parents,
+            align_to_top, &mut self.state.host_work, &mut self.state.copy_work,
+        )?;
+        Ok(Value::Undefined)
+    }
+
 }
