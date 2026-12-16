@@ -15,6 +15,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use work_attribution::Kind as WorkKind;
 
+#[path = "script_module_runtime.rs"]
+mod script_module_runtime;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceGoal {
+    Script,
+    Module,
+}
+
 #[path = "number_significant.rs"]
 mod number_significant;
 #[cfg(test)]
@@ -2620,9 +2629,17 @@ mod legacy_string_escape_tests;
 #[path = "strict_identifier_context_tests.rs"]
 mod strict_identifier_context_tests;
 
+#[cfg(test)]
 fn tokenize_interruptible(
     source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
     interrupt: Option<&ExecutionInterrupt>,
+) -> Result<(Vec<Token>, usize), Fault> {
+    tokenize_goal(source, regexp_budget, capacity, deadline, interrupt, SourceGoal::Script)
+}
+
+fn tokenize_goal(
+    source: &str, regexp_budget: &mut usize, capacity: limits::Capacities, deadline: Option<Instant>,
+    interrupt: Option<&ExecutionInterrupt>, source_goal: SourceGoal,
 ) -> Result<(Vec<Token>, usize), Fault> {
     let source_limit = capacity.source_bytes.min(Token::MAX_SOURCE_BYTES);
     if source.len() > source_limit {
@@ -2656,8 +2673,8 @@ fn tokenize_interruptible(
         // with only whitespace/comments since then. Hashbang requires byte zero.
         if source[at..].starts_with("//")
             || at == 0 && source.starts_with("#!")
-            || source[at..].starts_with("<!--")
-            || (tokens.is_empty() || newline) && source[at..].starts_with("-->")
+            || source_goal == SourceGoal::Script && (source[at..].starts_with("<!--")
+                || (tokens.is_empty() || newline) && source[at..].starts_with("-->"))
         {
             while at < source.len() {
                 if at >= next_deadline_check {
@@ -3452,8 +3469,18 @@ impl Parser {
         heap: limits::HeapLimits, compilation_deadline: Option<Instant>, compilation_interrupt: Option<ExecutionInterrupt>,
         new_target_allowed: bool,
         super_property_allowed: bool, super_call_allowed: bool) -> Result<Program, Fault> {
-        let (mut tokens, token_storage_bytes) = tokenize_interruptible(
-            source, regexp_budget, capacity, compilation_deadline, compilation_interrupt.as_ref(),
+        Self::parse_goal(source, regexp_budget, strict, active_depth, capacity, heap,
+            compilation_deadline, compilation_interrupt, new_target_allowed, super_property_allowed,
+            super_call_allowed, SourceGoal::Script)
+    }
+
+    fn parse_goal(source: &str, regexp_budget: &mut usize,
+        strict: bool, active_depth: usize, capacity: limits::Capacities,
+        heap: limits::HeapLimits, compilation_deadline: Option<Instant>, compilation_interrupt: Option<ExecutionInterrupt>,
+        new_target_allowed: bool, super_property_allowed: bool, super_call_allowed: bool,
+        goal: SourceGoal) -> Result<Program, Fault> {
+        let (mut tokens, token_storage_bytes) = tokenize_goal(
+            source, regexp_budget, capacity, compilation_deadline, compilation_interrupt.as_ref(), goal,
         )?;
         // Index braces and parentheses once. Deferred bodies and arrow lookahead
         // reuse these links instead of rescanning nested token ranges.
@@ -3518,7 +3545,7 @@ impl Parser {
         parser.parse_deferred_bodies(active_depth)?;
         parser.check_compilation_progress()?;
         parser.check_finished_compilation_storage()?;
-        validate_program(&parser.program)?;
+        validate_program(&parser.program, goal)?;
         check_interrupt(parser.compilation_interrupt.as_ref())?;
         check_compilation_deadline(compilation_deadline)?;
         Ok(parser.program)
@@ -4923,7 +4950,7 @@ fn collect_var_names_with_work(
     Ok(names)
 }
 
-fn validate_program(program: &Program) -> Result<(), Fault> {
+fn validate_program(program: &Program, goal: SourceGoal) -> Result<(), Fault> {
     fn scope(
         program: &Program,
         body: &[StmtId],
@@ -4976,7 +5003,9 @@ fn validate_program(program: &Program) -> Result<(), Fault> {
         }
         Ok(())
     }
-    scope(program, &program.body, &[], true)?;
+    // A module's top-level functions are lexical declarations. Check duplicate
+    // functions and conflicts with hoisted var names before any evaluation.
+    scope(program, &program.body, &[], goal == SourceGoal::Script)?;
     for template in &program.templates {
         let names = template.parameter_names(program);
         scope(program, &template.body, &names, true)?;
@@ -6042,8 +6071,15 @@ impl Runtime {
     pub(crate) fn execute_owned_classic(
         &mut self, source: &str, visibility: ClassicErrorVisibility, filename: Option<&str>, host: &mut dyn Host,
     ) -> Result<Value, String> {
+        self.execute_owned_source(source, SourceGoal::Script, visibility, filename, host)
+    }
+
+    fn execute_owned_source(
+        &mut self, source: &str, goal: SourceGoal, visibility: ClassicErrorVisibility,
+        filename: Option<&str>, host: &mut dyn Host,
+    ) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
-        let result = self.execute_classic_body(source, visibility, filename, host);
+        let result = self.execute_source_body(source, goal, visibility, filename, host);
         self.record_entry_result(false, &result);
         let result = match result {
             Err(error) if visibility != ClassicErrorVisibility::DiagnosticOnly && error.exception.is_some() => {
@@ -6070,8 +6106,9 @@ impl Runtime {
         self.active_classic_source.replace(active)
     }
 
-    fn execute_classic_body(
-        &mut self, source: &str, visibility: ClassicErrorVisibility, filename: Option<&str>, host: &mut dyn Host,
+    fn execute_source_body(
+        &mut self, source: &str, goal: SourceGoal, visibility: ClassicErrorVisibility,
+        filename: Option<&str>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let previous_strict = self.strict;
         let previous_invocation = self.invocation;
@@ -6090,10 +6127,13 @@ impl Runtime {
                 None => None,
             };
             let program = self.register_program_invocation(
-                source, None, false, false, false, false, report_url,
+                source, None, false, false, false, false, report_url, goal,
             )?;
             program.classic_visibility.set(visibility);
             self.strict = program.strict;
+            if goal == SourceGoal::Module {
+                return self.evaluate_module(&program, host);
+            }
             self.prepare(&program, &program.body, self.global_environment, true, host)?;
             let this = self.global_this()?;
             match self.statements(&program, &program.body, self.global_environment, &this, host)? {
@@ -6119,7 +6159,7 @@ impl Runtime {
             self.call_depth += 1;
             self.transient_roots.owned_call_depth += 1;
             let result = self.with_intrinsic_realm(None, |runtime| {
-                runtime.execute_classic_body(&script.source, ClassicErrorVisibility::Report, None, host)
+                runtime.execute_source_body(&script.source, SourceGoal::Script, ClassicErrorVisibility::Report, None, host)
             });
             self.transient_roots.owned_call_depth -= 1;
             self.call_depth -= 1;
@@ -6776,7 +6816,7 @@ impl Runtime {
                 self.register_program_invocation(source, None, direct.is_some() && self.strict,
                     direct.is_some() && self.invocation.is_some(),
                     direct.is_some() && super_property_allowed,
-                    direct.is_some() && super_call_allowed, None)?;
+                    direct.is_some() && super_call_allowed, None, SourceGoal::Script)?;
             self.strict = program.strict;
             let outer = direct.map_or(self.global_environment, |(environment, _)| environment);
             let this = if let Some((_, this)) = direct {
@@ -6880,7 +6920,7 @@ impl Runtime {
             }
             let wrapped = format!("(function({}) {{\n{source}\n}})", parameters.join(", "));
             let program = self.register_program_invocation(
-                &wrapped, Some(parameters), false, false, false, false, None,
+                &wrapped, Some(parameters), false, false, false, false, None, SourceGoal::Script,
             )?;
             let StmtKind::Expr(expression) = program.stmts[program.body[0]].kind else {
                 unreachable!()
@@ -6957,14 +6997,16 @@ impl Runtime {
         strict: bool,
     ) -> Result<Rc<Program>, Fault> {
         self.register_program_invocation(
-            source, handler.then_some(&["event"]), strict, false, false, false, None,
+            source, handler.then_some(&["event"]), strict, false, false, false, None, SourceGoal::Script,
         )
     }
 
     fn register_program_invocation(
         &mut self, source: &str, handler_parameters: Option<&[&str]>, strict: bool, new_target_allowed: bool,
         super_property_allowed: bool, super_call_allowed: bool, classic_report_url: Option<Rc<String>>,
+        goal: SourceGoal,
     ) -> Result<Rc<Program>, Fault> {
+        let strict = strict || goal == SourceGoal::Module;
         check_interrupt(self.execution_interrupt.as_ref())?;
         self.step()?;
         self.prepare_program_capacity(source.len(), 0, true)?;
@@ -6980,10 +7022,10 @@ impl Runtime {
                 .checked_sub(classic_report_url_bytes(url))
                 .ok_or_else(|| compilation_storage_limit(self.limits.capacity))?;
         }
-        let mut program = Parser::parse_invocation_context(source, &mut self.regexp_work,
+        let mut program = Parser::parse_goal(source, &mut self.regexp_work,
             strict, self.eval_depth, capacity, self.limits.heap, Some(self.job_deadline),
             self.execution_interrupt.clone(), new_target_allowed,
-            super_property_allowed, super_call_allowed).map_err(|mut fault| {
+            super_property_allowed, super_call_allowed, goal).map_err(|mut fault| {
             if self.eval_depth != 0 && (fault.message.contains("Parser nesting limit")
                 || fault.message.contains("Native stack headroom exhausted during parser entry")) {
                 fault.message.push_str(&format!(" Active native entries={}; calls={}; heap expression frames={}.",
@@ -10942,18 +10984,16 @@ impl Runtime {
             Reference::Binding(env, name) => self.write_binding(env, &name, value, false, host),
             Reference::Global(name) => self.set_global(name, value, host),
             Reference::SuperProperty { base, receiver, name } => self.write_super_property(base, receiver, name, value, host),
-            Reference::Missing(name) if self.is_operation_global(&name) => {
-                if self.strict {
-                    Err(Fault::exception("ReferenceError", format!("{name} is not defined.")))
-                } else {
-                    // Only a host-selected replaceable operation may be recreated
-                    // this way. The general implicit-global policy is unchanged.
-                    self.set_global(name, value, host)
-                }
-            }
             Reference::Missing(name) => {
                 if self.strict {
                     Err(Fault::exception("ReferenceError", format!("{name} is not defined.")))
+                } else if self.is_operation_global(&name)
+                    || (self.browser_global.is_some() && self.active_realm.is_none())
+                {
+                    // Non-strict PutValue on the main Window creates an ordinary,
+                    // deletable property through the normal descriptor and quota
+                    // checks. Never redirect a child realm's misses to its parent.
+                    self.set_global(name, value, host)
                 } else {
                     Err(Fault::new(format!(
                         "{name} is not defined; implicit globals are not supported."

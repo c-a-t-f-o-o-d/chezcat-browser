@@ -7,6 +7,10 @@ use super::*;
 #[path = "http_dual_stack_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "http_public_address_tests.rs"]
+mod public_address_tests;
+
 const MAX_RESOLVER_SCAN: usize = 256;
 const MAX_CONNECT_CANDIDATES: usize = 8;
 
@@ -33,9 +37,47 @@ impl Candidates {
     }
 }
 
+// Conservative global unicast subset for automatic cross-origin navigation.
+// Exclude special-use blocks in full, including protocol and transition
+// prefixes. See the IANA IPv4 and IPv6 Special-Purpose Address Registries.
+fn public_address(address: &SocketAddr) -> bool {
+    match address {
+        SocketAddr::V4(socket) => !matches!(
+            socket.ip().octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        SocketAddr::V6(socket) => {
+            // Require unscoped 2000::/3. This also excludes IPv4-mapped,
+            // well-known NAT64, link-local, site-local and unique-local IPs.
+            let [first, second, ..] = socket.ip().segments();
+            socket.scope_id() == 0 && (0x2000..=0x3fff).contains(&first)
+                && !matches!((first, second),
+                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002, _) | (0x3fff, 0..=0x0fff))
+        }
+    }
+}
+
+#[cfg(test)]
 fn select_addresses(
+    addresses: impl Iterator<Item = SocketAddr>,
+    guard: impl FnMut() -> Result<(), String>,
+) -> Result<Candidates, String> {
+    select_addresses_with_policy(addresses, guard, false)
+}
+
+fn select_addresses_with_policy(
     mut addresses: impl Iterator<Item = SocketAddr>,
     mut guard: impl FnMut() -> Result<(), String>,
+    public_only: bool,
 ) -> Result<Candidates, String> {
     let mut ipv4 = Vec::new();
     let mut ipv6 = Vec::new();
@@ -55,7 +97,6 @@ fn select_addresses(
         };
         result.scanned += 1;
         let v6 = address.is_ipv6();
-        preferred_v6.get_or_insert(v6);
         let family = if v6 {
             result.observed_v6 += 1;
             &mut ipv6
@@ -63,6 +104,10 @@ fn select_addresses(
             result.observed_v4 += 1;
             &mut ipv4
         };
+        // Charge every answer against the scan limit, even rejected ones.
+        // TCP retries use only these exact socket addresses, without a second lookup.
+        if public_only && !public_address(&address) { continue; }
+        preferred_v6.get_or_insert(v6);
         if !family.contains(&address) {
             if family.len() < MAX_CONNECT_CANDIDATES {
                 family.push(address);
@@ -209,7 +254,7 @@ fn connect_candidates<'a, C: Connector>(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn connect_using<'a, I, R, C>(
     url: &HttpUrl,
     cancel: &AtomicBool,
@@ -224,6 +269,25 @@ where
     R: FnOnce(&str, u16) -> io::Result<I>,
     C: Connector,
 {
+    connect_using_policy(url, cancel, deadline, events, trace, resolve, connector, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn connect_using_policy<'a, I, R, C>(
+    url: &HttpUrl,
+    cancel: &AtomicBool,
+    deadline: impl Into<Deadline<'a>>,
+    events: &mut Vec<String>,
+    trace: &network_trace::Ticket,
+    resolve: R,
+    connector: &mut C,
+    public_only: bool,
+) -> Result<C::Stream, String>
+where
+    I: Iterator<Item = SocketAddr>,
+    R: FnOnce(&str, u16) -> io::Result<I>,
+    C: Connector,
+{
     let deadline = deadline.into();
     check_at(cancel, deadline, connector.now())?;
     let started = connector.now();
@@ -232,12 +296,12 @@ where
     // Synchronous OS resolution can still block. No detached resolver threads
     // are created. Recheck cancellation/deadline before enumerating or connecting.
     let candidates = match literal {
-        Ok(ip) => select_addresses(std::iter::once(SocketAddr::new(ip, url.port)), || check_at(cancel, deadline, connector.now())),
+        Ok(ip) => select_addresses_with_policy(std::iter::once(SocketAddr::new(ip, url.port)), || check_at(cancel, deadline, connector.now()), public_only),
         Err(_) => {
             let resolved = resolve(url.host.as_str(), url.port);
             check_at(cancel, deadline, connector.now()).and_then(|_| {
                 resolved.map_err(|error| format!("DNS lookup failed: {}", error_fields(&error)))
-                    .and_then(|addresses| select_addresses(addresses, || check_at(cancel, deadline, connector.now())))
+                    .and_then(|addresses| select_addresses_with_policy(addresses, || check_at(cancel, deadline, connector.now()), public_only))
             })
         }
     };
@@ -258,6 +322,9 @@ where
         flag(plan.map(|plan| plan.family_limited)), flag(plan.map(|plan| plan.attempt_limited))));
     trace.end_phase();
     let candidates = candidates?;
+    if public_only && candidates.addresses.is_empty() {
+        return Err("Automatic cross-origin navigation requires a public network address.".into());
+    }
     trace.phase(PhaseKind::Connect);
     let result = connect_candidates(&candidates, cancel, deadline, events, connector);
     trace.end_phase();
@@ -270,9 +337,10 @@ pub(super) fn connect(
     deadline: Deadline<'_>,
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
+    public_only: bool,
 ) -> Result<TcpStream, String> {
     // Only transport addresses vary. The caller retains the original URL and
     // hostname for TLS/SNI/certificates, Host, origins, cookies and redirects.
-    connect_using(url, cancel, deadline, events, trace,
-        |host, port| (host, port).to_socket_addrs(), &mut NativeConnector)
+    connect_using_policy(url, cancel, deadline, events, trace,
+        |host, port| (host, port).to_socket_addrs(), &mut NativeConnector, public_only)
 }

@@ -47,7 +47,7 @@ impl Bridge<'_> {
             || matches!(name,
                 "location" | "cookie" | "URL" | "documentURI" | "contentType" | "title"
                 | "body" | "head" | "documentElement" | "currentScript" | "activeElement" | "readyState" | "referrer"
-                | "compatMode" | "prerendering" | "images" | "defaultView" | "hidden" | "visibilityState" | "onvisibilitychange"
+                | "compatMode" | "prerendering" | "images" | "fonts" | "defaultView" | "hidden" | "visibilityState" | "onvisibilitychange"
                 | "localName" | "prefix" | "namespaceURI")
     }
 }

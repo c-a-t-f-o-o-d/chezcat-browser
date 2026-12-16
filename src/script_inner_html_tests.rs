@@ -699,3 +699,30 @@ verify(document.createElement('div'));verify(document.getElementById('root'));
 "#);
     assert_eq!(outcome.errors, 0, "{}", page.report());
 }
+
+#[test]
+fn cell_inner_html_replaces_children_but_keeps_table_structure_out_of_scope() {
+    let markup = "<table><tbody><tr><th id=label>old</th><td id=value>pending</td></tr></tbody></table>";
+    let (_, _, page, outcome) = run(markup, r#"
+        var label = document.getElementById('label'), value = document.getElementById('value');
+        var row = value.parentNode, old = value.firstChild, executed = false;
+        label.innerHTML = '<em>Count</em>';
+        value.innerHTML = '<span class="status">3 &amp; 4</span><script>executed=true;</script>';
+        if (row.children.length !== 2 || value.parentNode !== row || label.parentNode !== row ||
+            label.firstChild.nodeName !== 'EM' || value.firstChild.textContent !== '3 & 4' ||
+            old.parentNode !== null || executed) throw 'cell replacement';
+    "#);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    for context in ["td", "th"] {
+        for source in ["</td><td>escape", "</th>", "<tr><td>new", "<tbody>", "<table></table>"] {
+            assert!(crate::html::parse_fragment(source, context, true).is_err(), "{context} {source}");
+        }
+    }
+    let (doc, _, page, outcome) = run(markup, r#"
+        document.getElementById('value').innerHTML = '<span>changed</span></td><td>escape';
+    "#);
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    let value = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("value")).unwrap();
+    assert_eq!(doc.nodes[value].children.len(), 1);
+    assert!(matches!(&doc.nodes[doc.nodes[value].children[0]].kind, NodeKind::Text(t) if t == "pending"));
+}

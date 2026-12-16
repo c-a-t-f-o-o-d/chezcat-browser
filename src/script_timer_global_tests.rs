@@ -755,7 +755,7 @@ var count=0, id=setInterval(function(){
 }
 
 #[test]
-fn timer_wrappers_cannot_bypass_scheduler_limits_or_enable_string_timers() {
+fn timer_wrappers_share_scheduler_limits_and_run_strings_in_the_global_scope() {
     let (_,_,page,start)=page_with_policy(&[r#"
 var original=setTimeout;
 setTimeout=function(){return original.apply(window,arguments);};
@@ -764,15 +764,139 @@ for(var n=0;n<65;n++)setTimeout(function(){},60000);
     assert_eq!(start.errors,1,"{}",page.report());
     assert!(page.report().contains("Timer limit reached (64"));
     assert_eq!(page.state.timers.len(),64);
-    let (doc,_,page,start)=self::page(&[r#"
+    let (mut doc,mut forms,mut page,start)=self::page(&[r#"
 var original=setTimeout;
 window.setTimeout=function(){return original.apply(window,arguments);};
-try{setTimeout('document.title="bad";',0);}catch(e){document.title='caught';}finally{document.title='finally';}
+var calls=0;
+function complete(){document.title='global';queueMicrotask(function(){document.title+=' job';});}
+(function(){
+    var complete=function(){throw 'captured lexical scope';};
+    setTimeout('complete()', {valueOf:function(){calls++;return 1000;}}, 17);
+})();
+if(calls!==1)throw 'delay conversion';
 "#]);
-    assert_eq!(start.errors,1,"{}",page.report());
-    assert!(page.report().contains("string/eval timers are not supported"));
+    assert_eq!(start.errors,0,"{}",page.report());
     assert_eq!(doc.title,"waiting");
+    assert!(page.state.timers[0].arguments.is_empty());
+    let due = page.state.timers.deadline().unwrap();
+    assert!(page.poll_timer_at(&mut doc,&mut forms,due - Duration::from_millis(1)).is_none());
+    assert_eq!(page.poll_timer_at(&mut doc,&mut forms,due).unwrap().errors,0,"{}",page.report());
+    assert_eq!(doc.title, "global job");
+    assert_eq!(page.state.timer_bytes, 0);
     assert!(page.state.timers.is_empty());
+}
+
+#[test]
+fn string_timers_obey_eval_policy_at_registration_and_dispatch() {
+    let (mut doc, mut forms, mut page, _) = page(&[]);
+    let mut policy = crate::csp::PolicySet::default();
+    policy.add_header("script-src 'self'");
+    let scripts = [Script {
+        node: 0,
+        label: "timer policy".into(),
+        source: r#"
+            var refused = 0;
+            for (var schedule of [setTimeout, setInterval]) {
+                try { schedule("document.title='wrong'", 0); }
+                catch (e) { if (e.name !== 'EvalError') throw e; refused++; }
+            }
+            if (refused !== 2) throw 'CSP was ignored';
+            setTimeout(function(){document.title='function';},0);
+        "#.into(),
+    }];
+    let start = page.start_with_policy(&mut doc, &mut forms, &scripts, &policy);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    assert_eq!(page.state.timers.len(), 1);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "function");
+
+    let mut allowed = crate::csp::PolicySet::default();
+    allowed.add_header("script-src 'self' 'unsafe-eval'");
+    page.start_with_policy(&mut doc, &mut forms, &[], &allowed);
+    execute(&mut page, &mut doc, &mut forms,
+        r#"setInterval("document.title+=' tick'",0);"#).unwrap();
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "function tick");
+    page.state.dynamic.policy.add_header("default-src 'none'");
+    let due = page.state.timers.deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 1);
+    assert_eq!(doc.title, "function tick");
+    assert!(page.state.timers.is_empty());
+    assert_eq!(page.state.timer_bytes, 0);
+}
+
+#[test]
+fn string_timer_payload_survives_rearm_and_refunds_on_cancel_or_failure() {
+    let mut limits = crate::javascript::limits::BROWSER;
+    limits.steps = 50_000;
+    let (mut doc, mut forms, mut page, start) = page_with_policy(&[r#"
+        clearInterval(setTimeout("throw 'cancelled';", 0));
+        var count=0, id=setInterval('if(++count===2)clearTimeout(id);', 1);
+    "#], limits);
+    assert_eq!(start.errors, 0, "{}", page.report());
+    let payload = page.state.timer_bytes;
+    assert!(payload >= "if(++count===2)clearTimeout(id);".len());
+    let due = page.state.timers.deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 0, "{}", page.report());
+    assert_eq!(page.state.timer_bytes, payload);
+    let due = page.state.timers.deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 0, "{}", page.report());
+    assert_eq!(page.state.timer_bytes, 0);
+    assert!(page.state.timers.is_empty());
+    execute(&mut page, &mut doc, &mut forms,
+        "setInterval('while(true){}',0);setTimeout('document.title=count;',0);").unwrap();
+    let due = page.state.timers.deadline().unwrap();
+    assert_eq!(page.poll_timer_at(&mut doc, &mut forms, due).unwrap().errors, 1);
+    assert_eq!(page.state.timers.len(), 1);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "2");
+    assert!(page.state.timers.is_empty());
+    assert_eq!(page.state.timer_bytes, 0);
+}
+
+#[test]
+fn string_timers_reject_foreign_callers_stale_documents_and_unpaired_source() {
+    let (mut doc, mut forms, mut page, _) = page(&[]);
+    page.set_location(&crate::navigation::address(
+        "https://example.test/timers", &crate::navigation::Location::home(),
+    ).unwrap());
+    page.set_history_context(HistoryData::Null, true, 1);
+    execute(&mut page, &mut doc, &mut forms, r#"
+        var frame=document.createElement('iframe');frame.hidden=true;
+        document.body.appendChild(frame);
+        var child=frame.contentWindow.Function('schedule','schedule("document.title=1", 0);');
+        var blocked=0;
+        try { child(setTimeout); } catch(e) { if (e.name==='SecurityError') blocked++; }
+        try { setTimeout('\ud800', 0); } catch(e) { if (e.name==='TypeError') blocked++; }
+        if (blocked!==2) throw 'timer source validation';
+        setInterval("document.title='stale'", 0);
+    "#).unwrap();
+    assert_eq!(page.state.timers.len(), 1);
+    page.state.history.document += 1;
+    let due = page.state.timers.deadline().unwrap();
+    let outcome = page.poll_timer_at(&mut doc, &mut forms, due).unwrap();
+    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert_eq!(doc.title, "waiting");
+    assert!(page.state.timers.is_empty());
+    assert_eq!(page.state.timer_bytes, 0);
+}
+
+#[test]
+fn string_timer_source_storage_and_copy_refusals_are_atomic() {
+    let (mut doc, mut forms, mut page, _) = page(&[]);
+    execute(&mut page, &mut doc, &mut forms, "setTimeout(function(){document.title='kept';},0);").unwrap();
+    let before = (page.state.retained, page.state.next_timer, page.state.timer_bytes);
+    let limit = page.state.retained_limit;
+    let args = [Value::String("document.title='wrong'".into())];
+    page.state.retained_limit = page.state.retained + args[0].bytes() - 1;
+    assert!(page.state.set_timeout(&args).unwrap_err().contains("retained timer payload"));
+    page.state.retained_limit = limit;
+    page.state.copy_work = args[0].bytes() - 1;
+    assert!(page.state.set_timeout(&args).unwrap_err().contains("string work limit"));
+    assert_eq!((page.state.retained, page.state.next_timer, page.state.timer_bytes), before);
+    assert_eq!(page.state.timers.len(), 1);
+    poll(&mut page, &mut doc, &mut forms);
+    assert_eq!(doc.title, "kept");
 }
 
 #[test]

@@ -184,10 +184,10 @@ impl Page {
         requests
     }
 
-    pub(super) fn run_classic_script(
+    pub(super) fn run_script(
         &mut self, doc: &mut Document, forms: &mut Forms, script: &Script,
         dynamic_node: Option<usize>,
-    ) {
+    ) -> bool {
         self.state.executed=self.state.executed.saturating_add(1);
         let previous;
         let result = {
@@ -197,8 +197,13 @@ impl Page {
                 && bridge.dom_accessible(node)
                 && matches!(bridge.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg)
                 && tag(bridge.doc, node) == "script";
-            previous = std::mem::replace(&mut bridge.state.current_script, is_script_element.then_some(node));
-            if is_script_element {
+            let module = script.label.module;
+            previous = std::mem::replace(&mut bridge.state.current_script, (is_script_element && !module).then_some(node));
+            if module {
+                // Never fall back to classic evaluation, even if an earlier
+                // script removed the element or rewrote its type attribute.
+                self.runtime.execute_owned_module(&script.source, script.label.error_filename(), &mut bridge)
+            } else if is_script_element {
                 self.runtime.execute_owned_classic(
                     &script.source, script.label.error_visibility(), script.label.error_filename(), &mut bridge,
                 )
@@ -210,10 +215,12 @@ impl Page {
             let kind = if dynamic_node.is_some() { "dynamic script" } else { "script" };
             self.state.error(&format!("{} ({kind} node {})", script.label.as_str(), script.node), &error);
         }
-        // The classic-script checkpoint is part of execution. Restore the
+        let completed = !self.runtime.invocation_failed_fatally();
+        // The microtask checkpoint is part of execution. Restore the
         // prior slot before later script jobs and resource/lifecycle events.
         self.microtask_checkpoint(doc, forms);
         self.state.current_script = previous;
+        completed
     }
 
     pub fn set_resource_base(&mut self, base: &crate::navigation::Location) {
@@ -340,7 +347,7 @@ impl Page {
                     "error"
                 } else {
                     self.state.dynamic.source_bytes=self.state.dynamic.source_bytes.saturating_add(script.source.len());
-                    self.run_classic_script(doc, forms, &script, Some(request.node));
+                    self.run_script(doc, forms, &script, Some(request.node));
                     "load"
                 }
             }
@@ -568,7 +575,7 @@ impl Bridge<'_> {
                 return Err("Parser classic script request was refused by document network policy.".to_owned());
             }
             if kind == ScriptKind::Module {
-                return Err("JavaScript modules are not implemented.".to_owned());
+                return Err("Dynamic JavaScript modules are not implemented.".to_owned());
             }
             let reference = source.as_deref().ok_or(
                 "Inline classic execution is unavailable in this native operation.",
