@@ -465,3 +465,38 @@ fn scroll_into_view_options_actual_app_aligns_end() {
     assert_eq!(bottom, app.content_bottom());
     assert_eq!(screen_pixel(&app.draw(), rect.x + 5, bottom - 5), 0x228844);
 }
+
+#[test]
+fn scroll_into_view_options_actual_app_alignment_matrix() {
+    let fixture = Fixture::new();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let viewport_height = app.content_bottom() - app.content_top();
+    for (block, expected) in [
+        ("start", rect.y),
+        ("end", rect.y + rect.height - viewport_height),
+        ("center", rect.y + rect.height / 2 - viewport_height / 2),
+    ] {
+        let script = format!(
+            "action.onclick=function(){{document.getElementById('bottom-marker').scrollIntoView({{block:'{block}'}});document.title='{block}';}};"
+        );
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms, &script);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        click_control(&mut app, "action");
+        assert_eq!(app.document.title, block);
+        assert_eq!(app.scroll, expected, "{block} root alignment");
+        let screen_y = app.content_top() + rect.y - app.scroll;
+        assert!(screen_y < app.content_bottom() && screen_y + rect.height > app.content_top());
+        assert_eq!(screen_pixel(&app.draw(), rect.x + 5, screen_y + 5), 0x228844);
+    }
+    let centered_scroll = app.scroll;
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'nearest'});document.title='nearest';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "nearest");
+    assert_eq!(app.scroll, centered_scroll, "nearest keeps an already visible marker");
+}
