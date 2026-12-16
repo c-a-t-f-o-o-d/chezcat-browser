@@ -16,7 +16,7 @@ website or username, select a record, and choose the action you need.
 | :--- | :--- |
 | Add password | Enter a website, username and password, then select Save. Closing or canceling the editor saves nothing. |
 | Show password | Verify the current Windows account password in the system dialog. The selected password is visible for up to 30 seconds. Hide, window/tab changes and navigation hide it sooner. |
-| Copy password | Complete a new system verification. ChezCat places the password on the clipboard with Windows history/cloud exclusion markers. |
+| Copy password | Complete a new system verification. ChezCat places the password on the clipboard with Windows history/cloud exclusion markers and attempts to clear it after 30 seconds if the clipboard is unchanged. Closing that window attempts an earlier clear. |
 | Edit | Complete system verification, then change the website, username or password. Leaving the password field blank keeps its existing value. Save commits the change. |
 | Delete | Confirm removal of the selected local record. This does not delete the website account. |
 | Fill on this page | Complete system verification. ChezCat fills an eligible form for the exact saved site and leaves submission to you. |
@@ -123,7 +123,11 @@ Windows clipboard exclusion formats prevent inclusion in the Windows history
 and cloud clipboard according to the documented API. The current clipboard is
 still readable by software with clipboard access, and third-party clipboard
 managers may not honor those markers. Copying is always an explicit action
-following system verification.
+following system verification. The 30-second timer runs in the browser UI; a
+busy clipboard or a stopped browser can delay or prevent clearing. ChezCat checks
+the clipboard owner and change sequence before clearing, so it leaves later
+clipboard contents alone. This is not protection from other applications that
+read or retain the password before it is cleared.
 
 ### Platform references
 
