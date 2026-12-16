@@ -1,4 +1,4 @@
-//! Original strict PutValue controls, paired with the existing fatal sloppy
+//! Original strict PutValue controls, paired with the standalone runtime’s fatal sloppy
 //! implicit-global boundary. No native capability is created by these cases.
 use super::*;
 
@@ -93,4 +93,45 @@ fn strict_missing_assignment_bound_window_keeps_backing_and_native_write_guards(
     assert!(!runtime.objects[backing].properties.contains_key("lockedNative"));
     runtime.begin_job();
     assert_eq!(runtime.execute("lockedNative;", &mut host).unwrap().to_number(), 19.0);
+}
+
+#[test]
+fn browser_loop_targets_use_window_properties_only_when_assigned() {
+    let mut runtime = Runtime::for_test();
+    runtime.bind_browser_global(7).unwrap();
+    let mut host = Probe::default();
+    let result = runtime.execute(r#"
+        for (emptyKey in {}) throw 'unexpected key';
+        for (emptyItem of []) throw 'unexpected item';
+        var seen = '';
+        (function(){ result = {value: 42}; })();
+        if (this.result.value !== 42 || !delete this.result || typeof result !== 'undefined') throw 'assignment';
+        { let key = 1; for (key of [5]) {} if (key !== 5) throw 'shadow'; }
+        if (typeof key !== 'undefined') throw 'shadow leak';
+        for (key in {a:1, b:2}) {
+            seen += key;
+            if (key === 'a' && !delete this.key) throw 'nonconfigurable';
+        }
+        function collect() { for (entry of [3, 4]) seen += entry; }
+        collect();
+        if (typeof emptyItem !== 'undefined' || typeof emptyKey !== 'undefined' ||
+            seen !== 'ab34' || this.key !== 'b' || this.entry !== 4) throw 'wrong property';
+        if (!delete this.key || typeof key !== 'undefined') throw 'wrong deletion';
+        true;
+    "#, &mut host).unwrap();
+    assert_eq!(result.to_text(), "true");
+    assert_eq!((host.writes, host.calls), (0, 0));
+    assert!(!runtime.environment(0).bindings.contains_key("entry"));
+    runtime.begin_job();
+    runtime.execute(r#"
+        'use strict';
+        var caught = 0;
+        try { for (missingKey in {k:1}) {} } catch(e) { if(e instanceof ReferenceError) caught++; }
+        try { for (missingValue of [1]) {} } catch(e) { if(e instanceof ReferenceError) caught++; }
+        if (caught !== 2 || typeof missingKey !== 'undefined' || typeof missingValue !== 'undefined') throw 'strict';
+    "#, &mut host).unwrap();
+    runtime.begin_job();
+    let err = runtime.execute("for (lockedNative of [1]) {}", &mut host).unwrap_err();
+    assert!(err.contains("Native write remains refused"), "{err}");
+    assert_eq!(host.writes, 1);
 }

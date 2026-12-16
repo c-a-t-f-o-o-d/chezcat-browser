@@ -2474,6 +2474,17 @@ fn font_weight(value: &str, parent: u16) -> Option<u16> {
 }
 
 type FontShorthand = (String, Option<String>, Vec<String>, u16, bool);
+
+/// Use the same byte bound and finite shorthand grammar as a CSS declaration.
+pub(crate) fn font_check_query(value: &str) -> Option<(Vec<String>, u16, bool)> {
+    if value.len() > 2048 {
+        return None;
+    }
+    let (size, _, families, weight, italic) = font_shorthand(value, 400)?;
+    font_size_value(&size, INITIAL_FONT_SIZE, INITIAL_FONT_SIZE)?;
+    Some((families, weight, italic))
+}
+
 fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
     let bytes = value.as_bytes();
     let mut position = 0;
@@ -3572,7 +3583,19 @@ pub(crate) fn inline_background_image_value(source: &str) -> bool {
         || background_image_url(value).is_some()
 }
 
+// These initial values can be expressed faithfully without synthesizing
+// missing layout or paint effects for non-default text formatting.
+pub(crate) fn text_reset_keyword(name: &str) -> Option<&'static str> {
+    match name {
+        "letter-spacing" | "word-spacing" | "word-break" => Some("normal"),
+        "line-break" => Some("auto"),
+        "text-transform" | "text-shadow" => Some("none"),
+        _ => None,
+    }
+}
+
 fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
+    if let Some(initial) = text_reset_keyword(name) { return lower == initial; }
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),

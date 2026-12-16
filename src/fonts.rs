@@ -91,6 +91,52 @@ impl Face {
 #[derive(Clone, Debug, Default)]
 pub struct Book {
     faces: Vec<Arc<Face>>,
+    pub(crate) page_fonts: PageFonts,
+}
+
+/// The document's bounded @font-face plan, including unused and failed faces.
+/// No font bytes, source URLs or system font list are exposed to script.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PageFonts(Arc<Vec<PageFace>>);
+
+#[derive(Clone, Debug)]
+struct PageFace {
+    family: String,
+    weight: u16,
+    italic: bool,
+    ranges: Vec<(u32, u32)>,
+    loaded: bool,
+}
+
+impl PageFonts {
+    pub(crate) fn check(
+        &self, families: &[String], weight: u16, italic: bool, text: &str,
+        mut work: impl FnMut(usize) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        // A missing family has no page face to wait for. Only the chosen
+        // style/weight group and its unicode-range overlap matter, not glyphs.
+        if text.is_empty() {
+            return Ok(true);
+        }
+        for name in families {
+            work(self.0.len().saturating_mul(2))?;
+            let named = self.0.iter().filter(|face| face.family.eq_ignore_ascii_case(name));
+            let rank = |face: &PageFace| (face.italic != italic, weight_rank(weight, face.weight));
+            let Some(best) = named.clone().map(rank).min() else { continue };
+            for face in named.filter(|face| !face.loaded && rank(face) == best) {
+                if face.ranges.is_empty() {
+                    return Ok(false);
+                }
+                for ch in text.chars() {
+                    work(face.ranges.len())?;
+                    if face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(ch as u32))) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl Book {
@@ -109,6 +155,16 @@ impl Book {
         let remaining = 96usize.saturating_sub(self.faces.len());
         self.faces
             .extend(other.faces.iter().take(remaining).cloned());
+        self.page_fonts = other.page_fonts.clone();
+    }
+
+    pub(crate) fn record_page_face(&mut self, face: crate::css::FontFace, loaded: bool) {
+        if face.error.is_none() {
+            Arc::make_mut(&mut self.page_fonts.0).push(PageFace {
+                family: face.family, weight: face.weight, italic: face.italic,
+                ranges: face.ranges, loaded,
+            });
+        }
     }
 
     pub fn len(&self) -> usize {

@@ -39,7 +39,7 @@ fn iframe_src_load_listener_can_register_messages_and_schedule_navigation() {
             document.getElementById('second').src = 'https://two.test/probe';
             document.getElementById('third').src = 'https://three.test/check';
             window.addEventListener('message', function () { replies++; }, false);
-            setTimeout(function () { window.location = '/summary?n=' + replies; }, 3000);
+            setTimeout(function () { window.location = 'https://next.test/summary?n=' + replies; }, 3000);
         };
         "#,
     );
@@ -62,7 +62,7 @@ fn iframe_src_load_listener_can_register_messages_and_schedule_navigation() {
     assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(
         page.take_navigation().unwrap().target.display(),
-        "https://parent.test/summary?n=0"
+        "https://next.test/summary?n=0"
     );
 }
 
