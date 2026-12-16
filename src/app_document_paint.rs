@@ -11,6 +11,8 @@ static PAINT_OFFSCREEN_HORIZONTAL: std::sync::atomic::AtomicBool = std::sync::at
 static PAINT_OFFSCREEN_HORIZONTAL_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
 static PAINT_OFFSCREEN_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
     pub(super) document: &'a Document,
@@ -66,7 +68,12 @@ impl DocumentPainter<'_> {
             PaintItem::Text(index) => {
                 let run = &self.page.runs[index];
                 let y = run.y + dy;
-                y + run.height() > self.top && y < self.bottom
+                let vertical = y + run.height() > self.top && y < self.bottom;
+                #[cfg(test)]
+                if PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
+                    return vertical;
+                }
+                vertical && self.fallback_text_horizontally_visible(run)
             }
         }
     }
@@ -339,6 +346,38 @@ impl DocumentPainter<'_> {
 }
 
 #[cfg(test)]
+fn measure_horizontal_text_clip_setup(app: &App, expected_checksum: u64) {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    let mut checksums = Vec::new();
+    for batch in 0..6 {
+        let modes = if batch % 2 == 0 {
+            [("clip-baseline", true), ("clip-culled", false)]
+        } else {
+            [("clip-culled", false), ("clip-baseline", true)]
+        };
+        for (mode, old_path) in modes {
+            PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.store(old_path, Ordering::Relaxed);
+            let _ = app.paint_document();
+            let start = Instant::now();
+            let mut checksum = 0u64;
+            for _ in 0..30 {
+                let canvas = app.paint_document().canvas;
+                checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                    sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                });
+                std::hint::black_box(checksum);
+            }
+            checksums.push(checksum);
+            eprintln!("wide text paint mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
+        }
+    }
+    PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.store(false, Ordering::Relaxed);
+    assert!(checksums.iter().all(|value| *value == expected_checksum));
+}
+
+#[cfg(test)]
 mod offscreen_bench_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -577,6 +616,7 @@ mod horizontal_text_bench_tests {
         }
         PAINT_OFFSCREEN_HORIZONTAL_TEXT.store(false, Ordering::Relaxed);
         assert!(checksums.iter().all(|value| *value == checksums[0]));
+        measure_horizontal_text_clip_setup(&app, checksums[0]);
         eprintln!("wide text paint checksum={} runs={} offscreen_runs={} offscreen_fallback_runs={}",
             checksums[0], app.page.runs.len(), offscreen_runs, offscreen_fallback_runs);
     }
