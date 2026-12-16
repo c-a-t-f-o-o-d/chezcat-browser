@@ -117,6 +117,48 @@ impl Geometry {
     }
 }
 
+
+impl Geometry {
+    /// Align one measured document element in the root vertical viewport.
+    /// Nested scrolling remains unavailable until scroll-container geometry exists.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scroll_into_view(
+        &mut self,
+        doc: &Document,
+        forms: &Forms,
+        node: usize,
+        root: usize,
+        parents: &[Option<usize>],
+        align_to_top: bool,
+        host_work: &mut usize,
+        copy_work: &mut usize,
+    ) -> Result<(), String> {
+        let [_, y, _, height] = self.bounding_rect(doc, forms, node, host_work, copy_work)?;
+        let measured = if self.visual_rects.is_empty() {
+            self.rects.get(node).copied().flatten().map(|rect| rect.fixed)
+        } else {
+            self.visual_rects.get(node).copied().flatten().map(|rect| rect.fixed)
+        };
+        let Some(fixed) = measured else { return Ok(()); };
+        if fixed { return Ok(()); }
+        let mut ancestor = parents.get(node).copied().flatten();
+        while let Some(parent) = ancestor {
+            if parent != 0 && parent != root && matches!(doc.nodes[parent].kind, crate::html::NodeKind::Element { .. }) {
+                if doc.nodes[parent].namespace != crate::html::Namespace::Html {
+                    return Err("Ancestor scrolling in a foreign namespace is not measured.".into());
+                }
+                self.scroll_offset(doc, forms, parent, false, Axis::X, None, host_work, copy_work)?;
+                self.scroll_offset(doc, forms, parent, false, Axis::Y, None, host_work, copy_work)?;
+            }
+            ancestor = parents.get(parent).copied().flatten();
+        }
+        let viewport_height = f64::from(self.height) / f64::from(self.zoom);
+        let target = self.css_scroll_y() + if align_to_top { y } else { y + height - viewport_height };
+        self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
