@@ -333,6 +333,28 @@ impl Bridge<'_> {
         compact.append(&mut nodes);Ok(compact)
     }
 
+    // The live document index keeps only the first connected owner in tree
+    // order. Use it only for a single literal ID in a case-sensitive query.
+    // ASCII excludes aliases from projected unpaired UTF-16 units. The CSS
+    // parser and matcher still validate the selector and actual attribute.
+    fn first_document_candidates(&mut self, source: &str, available: usize) -> Result<Vec<usize>, String> {
+        if self.doc.mode != crate::html::DocumentMode::Quirks {
+            if let Some(id) = source.strip_prefix('#').filter(|id| {
+                !id.is_empty() && id.len() <= self.state.limits.host.string_bytes
+            }) {
+                self.state.work(id.len())?;
+                if id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+                    let mut candidates = Vec::new();
+                    if let Some(node) = self.state.document_id(self.doc, id)? {
+                        self.query_push(&mut candidates, node, available)?;
+                    }
+                    return Ok(candidates);
+                }
+            }
+        }
+        self.query_candidates_with_storage(0, available)
+    }
+
     pub(super) fn selector_query(
         &mut self,
         object: u32,
@@ -350,6 +372,7 @@ impl Bridge<'_> {
         let record=if method=="querySelectorAll"&&self.state.node_lists.len()==self.state.node_lists.capacity(){size_of::<NodeList>()}else{0};
         let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(record).ok_or("DOM retained NodeList record allowance exhausted.")?;
         let candidates = match method {
+            "querySelector" if object == DOCUMENT => self.first_document_candidates(source, available)?,
             "matches" => {let mut candidates=Vec::new();self.query_push(&mut candidates,root,available)?;candidates},
             "closest" => {
                 let mut candidates = Vec::new();

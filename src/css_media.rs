@@ -209,7 +209,19 @@ fn feature(text: &str, environment: Option<MediaEnvironment>) -> Option<bool> {
     // The renderer preserves author colors. It has no forced-palette mode.
     if trim(text).eq_ignore_ascii_case("forced-colors") { return Some(false); }
     let Some((name, value)) = text.split_once(':') else {
-        return viewport_range(text, environment?);
+        let env = environment?;
+        let feature = trim(text);
+        if feature.eq_ignore_ascii_case("width") { return Some(env.width != 0.0); }
+        if feature.eq_ignore_ascii_case("height") { return Some(env.height != 0.0); }
+        if feature.eq_ignore_ascii_case("orientation") { return Some(true); }
+        if feature.eq_ignore_ascii_case("hover") {
+            return match env.hover {
+                Hover::Hover => Some(true),
+                Hover::None => Some(false),
+                Hover::Unknown => None,
+            };
+        }
+        return viewport_range(text, env);
     };
     let name = trim(name);
     let value = trim(value);
@@ -222,6 +234,13 @@ fn feature(text: &str, environment: Option<MediaEnvironment>) -> Option<bool> {
     if name.eq_ignore_ascii_case("forced-colors") {
         if value.eq_ignore_ascii_case("none") { return Some(true); }
         if value.eq_ignore_ascii_case("active") { return Some(false); }
+        return None;
+    }
+    if name.eq_ignore_ascii_case("orientation") {
+        let env = environment?;
+        // Orientation depends on the CSS viewport, including a square as portrait.
+        if value.eq_ignore_ascii_case("portrait") { return Some(env.height >= env.width); }
+        if value.eq_ignore_ascii_case("landscape") { return Some(env.width > env.height); }
         return None;
     }
     if name.eq_ignore_ascii_case("hover") {
