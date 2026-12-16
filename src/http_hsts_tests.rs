@@ -1,0 +1,247 @@
+use super::*;
+use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn fields(value: &str) -> Vec<(String, String)> {
+    vec![("Strict-Transport-Security".into(), value.into())]
+}
+
+#[test]
+fn accepts_ordered_and_quoted_directives_without_trusting_unknown_text() {
+    assert_eq!(
+        parse_field("includeSubDomains; Max-Age=\"1\\2\"; extension=\"a;b\""),
+        Some(Directive { max_age: "12".into(), include_subdomains: true })
+    );
+    assert_eq!(
+        parse_field("max-age=0"),
+        Some(Directive { max_age: "0".into(), include_subdomains: false })
+    );
+    assert_eq!(
+        parse_field("MAX-AGE=18446744073709551615; unknown=token"),
+        Some(Directive { max_age: u64::MAX.to_string(), include_subdomains: false })
+    );
+    assert_eq!(parse_field("max-age=000184467440737095516160000"),
+        Some(Directive { max_age: "184467440737095516160000".into(), include_subdomains: false }));
+}
+
+#[test]
+fn rejects_ambiguous_or_malformed_fields_as_a_whole() {
+    for field in [
+        "",
+        "includeSubDomains",
+        "max-age=-1",
+        "max-age=1; max-AGE=2",
+        "max-age=1; includeSubDomains=value",
+        "max-age=1; extension=\"unterminated",
+        "max-age=1; extension=\"bad\rvalue\"",
+        "max-age=\"1 2\"",
+        "max-age=1; ; extension=ok",
+        "max-age=1; extension=two words",
+    ] {
+        assert_eq!(parse_field(field), None, "{field:?}");
+    }
+}
+
+#[test]
+fn host_matching_uses_labels_and_excludes_ip_literals() {
+    assert_eq!(domain("EXAMPLE.test."), Some("example.test".into()));
+    assert_eq!(domain("127.0.0.1"), None);
+    assert_eq!(domain("::1"), None);
+    assert_eq!(domain("example.test.."), None);
+    assert!(governs("example.test", false, "example.test"));
+    assert!(!governs("example.test", false, "a.example.test"));
+    assert!(governs("example.test", true, "a.example.test"));
+    assert!(!governs("example.test", true, "badexample.test"));
+    assert!(!governs("example.test", true, "example.test.evil"));
+}
+
+#[test]
+fn upgrades_transport_scheme_and_port_without_changing_request_target() {
+    let plain = crate::url::parse("http://example.test/path?q=1").unwrap().0;
+    let upgraded = upgrade(&plain);
+    assert_eq!(upgraded.display(), "https://example.test/path?q=1");
+    let custom = crate::url::parse("http://example.test:8080/path").unwrap().0;
+    assert_eq!(upgrade(&custom).display(), "https://example.test:8080/path");
+    let secure = crate::url::parse("https://example.test:8443/path").unwrap().0;
+    assert_eq!(upgrade(&secure), secure);
+}
+
+#[test]
+fn first_authenticated_field_controls_host_only_and_ancestor_lifetimes() {
+    let store = Store::memory();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let steady = Instant::now();
+    let parent = crate::url::parse("https://example.test/").unwrap().0;
+    let child = crate::url::parse("https://child.example.test/").unwrap().0;
+    let plain_child = crate::url::parse("http://child.example.test/path").unwrap().0;
+    assert!(!store.observe(&plain_child, &fields("max-age=10"), wall, steady).unwrap());
+    assert_eq!(store.transport_url(&plain_child, wall, steady).unwrap(), plain_child);
+    store.observe(&parent, &fields("max-age=10; includeSubDomains"), wall, steady).unwrap();
+    store.observe(&child, &fields("max-age=4"), wall, steady).unwrap();
+    assert!(store.transport_url(&plain_child, wall, steady).unwrap().secure);
+    store.observe(&child, &fields("max-age=0"), wall, steady).unwrap();
+    assert!(store.transport_url(&plain_child, wall, steady).unwrap().secure);
+    let duplicate = vec![
+        ("Strict-Transport-Security".into(), "max-age=0".into()),
+        ("Strict-Transport-Security".into(), "max-age=100".into()),
+    ];
+    store.observe(&parent, &duplicate, wall, steady).unwrap();
+    assert_eq!(store.transport_url(&plain_child, wall, steady).unwrap(), plain_child);
+}
+
+#[test]
+fn steady_elapsed_and_forward_wall_clock_expire_without_backward_extension() {
+    let store = Store::memory();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let steady = Instant::now();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=10"), wall, steady).unwrap();
+    assert!(store.transport_url(&plain, wall - Duration::from_secs(20), steady + Duration::from_secs(9)).unwrap().secure);
+    assert_eq!(store.transport_url(&plain, wall, steady + Duration::from_secs(10)).unwrap(), plain);
+    store.observe(&secure, &fields("max-age=10"), wall, steady).unwrap();
+    assert_eq!(store.transport_url(&plain, wall + Duration::from_secs(10), steady).unwrap(), plain);
+}
+
+#[test]
+fn huge_finite_lifetime_keeps_decimal_precision_and_expires_at_boundary() {
+    assert_eq!(decimal_add_u64("999999999999999999999999999999", 2),
+        "1000000000000000000000000000001");
+    assert_eq!(decimal_sub_u64("1000000000000000000000000000001", 2),
+        Some("999999999999999999999999999999".into()));
+    let store = Store::memory();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let steady = Instant::now();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    let age = "999999999999999999999999999999";
+    store.observe(&secure, &fields(&format!("max-age={age}")), wall, steady).unwrap();
+    assert!(store.transport_url(&plain, wall + Duration::from_secs(1), steady + Duration::from_secs(1)).unwrap().secure);
+    assert_eq!(decimal_sub_u64(age, 1), Some("999999999999999999999999999998".into()));
+}
+
+struct Fixture(std::path::PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!("chezcat-hsts-{}-{}",
+            std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn file(&self) -> PathBuf { self.0.join("transport-security.txt") }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn durable_store_distinguishes_absence_from_unknown_or_corrupt_state() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let store = Store::open(file.clone()).unwrap();
+    assert!(!file.exists());
+    let wall = SystemTime::now();
+    let steady = Instant::now();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://a.example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600; includeSubDomains"), wall, steady).unwrap();
+    let committed = fs::read(&file).unwrap();
+    assert!(committed.starts_with(b"ChezCat HSTS 1\n"));
+    assert!(Store::open(file.clone()).unwrap().transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
+    let unknown_prefix = b"ChezCat HSTS 999\ngeneration\t1\nclear_epoch\t0\n";
+    fs::write(&file, format!("{}sha256\t{}\n",
+        std::str::from_utf8(unknown_prefix).unwrap(),
+        hex(&crate::crypto_hash::sha256(unknown_prefix)))).unwrap();
+    assert!(Store::open(file.clone()).err().unwrap().contains("version"));
+    let unavailable = Store::unavailable("unknown version".into());
+    assert!(unavailable.transport_url(&plain, wall, steady).is_err());
+    fs::write(&file, committed.clone()).unwrap();
+    let mut corrupt = committed;
+    let at = corrupt.windows(12).position(|part| part == b"example.test").unwrap();
+    corrupt[at] = b'X';
+    fs::write(&file, corrupt).unwrap();
+    assert!(Store::open(file).err().unwrap().contains("integrity"));
+}
+
+#[test]
+fn durable_store_rejects_duplicate_host_even_when_first_record_expired() {
+    let steady = Instant::now();
+    let wall = Duration::from_secs(1_000_000);
+    let mut entries = BTreeMap::new();
+    entries.insert("example.test".into(), Entry {
+        deadline_seconds: "1000100".into(), deadline_nanos: 0,
+        remaining: Lifetime { seconds: "100".into(), nanos: 0 },
+        epoch: steady, include_subdomains: false,
+    });
+    let encoded = encode_store(&entries, 1, 0, wall, steady).unwrap();
+    let text = std::str::from_utf8(&encoded).unwrap();
+    let record = text.lines().find(|line| line.starts_with("record\t")).unwrap();
+    let prefix = text.split("sha256\t").next().unwrap();
+    let duplicated = format!("{prefix}{record}\n");
+    let bytes = format!("{duplicated}sha256\t{}\n",
+        hex(&crate::crypto_hash::sha256(duplicated.as_bytes())));
+    assert!(decode_store(bytes.as_bytes(), wall + Duration::from_secs(100), steady).is_err());
+}
+
+#[test]
+fn failed_durable_mutation_preserves_bytes_and_blocks_uncertain_http() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let store = Store::open(file.clone()).unwrap();
+    let wall = SystemTime::now();
+    let steady = Instant::now();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600"), wall, steady).unwrap();
+    let before = fs::read(&file).unwrap();
+    let lock_path = sibling(&file, ".lock");
+    fs::write(&lock_path, b"other writer").unwrap();
+    assert!(store.observe(&secure, &fields("max-age=7200"), SystemTime::now(), Instant::now()).is_err());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert!(store.transport_url(&plain, SystemTime::now(), Instant::now()).is_err());
+    assert_eq!(fs::read(&lock_path).unwrap(), b"other writer");
+}
+
+#[test]
+fn persisted_remaining_bound_never_restarts_at_original_max_age() {
+    let wall = Duration::from_secs(1_000_000);
+    let steady = Instant::now();
+    let mut entries = BTreeMap::new();
+    entries.insert("example.test".into(), Entry {
+        deadline_seconds: "1000100".into(), deadline_nanos: 0,
+        remaining: Lifetime { seconds: "20".into(), nanos: 0 },
+        epoch: steady, include_subdomains: false,
+    });
+    let bytes = encode_store(&entries, 7, 3, wall, steady).unwrap();
+    let (_, clear_epoch, recovered) = decode_store(&bytes, wall + Duration::from_secs(10), steady).unwrap();
+    assert_eq!(clear_epoch, 3);
+    let entry = recovered.get("example.test").unwrap();
+    assert_eq!(entry.remaining.seconds, "20");
+    let (_, _, recovered) = decode_store(&bytes, wall + Duration::from_secs(95), steady).unwrap();
+    assert_eq!(recovered.get("example.test").unwrap().remaining.seconds, "5");
+    let (_, _, recovered) = decode_store(&bytes, wall + Duration::from_secs(100), steady).unwrap();
+    assert!(recovered.is_empty());
+}
+
+#[test]
+fn clear_generation_rejects_old_inflight_response_and_survives_restart() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let store = Store::open(file.clone()).unwrap();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    let old = store.clear_generation();
+    let wall = SystemTime::now();
+    let steady = Instant::now();
+    store.observe_at_generation(&secure, &fields("max-age=3600"), wall, steady, old).unwrap();
+    assert!(store.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
+    store.clear_all(SystemTime::now(), Instant::now()).unwrap();
+    assert_eq!(store.clear_generation(), old + 1);
+    assert!(!store.observe_at_generation(&secure, &fields("max-age=3600"),
+        SystemTime::now(), Instant::now(), old).unwrap());
+    assert_eq!(store.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap(), plain);
+    let reopened = Store::open(file).unwrap();
+    assert_eq!(reopened.clear_generation(), old + 1);
+    assert_eq!(reopened.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap(), plain);
+}

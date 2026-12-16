@@ -18,6 +18,53 @@ fn request_head(stream: &mut TcpStream) -> String {
 }
 
 #[test]
+fn hsts_policy_upgrades_direct_and_redirect_targets_before_plain_http_bytes() {
+    fn rejecting_tls_peer() -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut header = [0u8; 5];
+            stream.read_exact(&mut header).unwrap();
+            assert_eq!(header[0], 22, "the first bytes must be a TLS handshake, not HTTP");
+            let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            assert!(length <= 16_384);
+            let mut hello = vec![0; length];
+            stream.read_exact(&mut hello).unwrap();
+            stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap();
+        });
+        (port, peer)
+    }
+
+    let (direct_port, direct_peer) = rejecting_tls_peer();
+    let (redirect_port, redirect_peer) = rejecting_tls_peer();
+    let store = Arc::new(hsts::Store::memory());
+    let secure = crate::url::parse("https://localhost/").unwrap().0;
+    store.observe(&secure,
+        &[("Strict-Transport-Security".into(), "max-age=3600".into())],
+        SystemTime::now(), Instant::now()).unwrap();
+    let trust = trust::Store::from_file(&std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tools/https-demo/demo-roots.pem")).unwrap().with_hsts_store(store);
+    let cancel = AtomicBool::new(false);
+    let direct = crate::url::parse(&format!("http://localhost:{direct_port}/direct")).unwrap().0;
+    assert!(fetch(&direct, 1024, None, &cancel, &trust, FetchMode::Normal).is_err());
+    direct_peer.join().unwrap();
+
+    let source = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source_port = source.local_addr().unwrap().port();
+    let source_peer = std::thread::spawn(move || {
+        let (mut stream, _) = source.accept().unwrap();
+        assert!(request_head(&mut stream).starts_with("GET /start "));
+        stream.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{redirect_port}/after\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+    });
+    let start = crate::url::parse(&format!("http://127.0.0.1:{source_port}/start")).unwrap().0;
+    assert!(fetch(&start, 1024, None, &cancel, &trust, FetchMode::Normal).is_err());
+    source_peer.join().unwrap();
+    redirect_peer.join().unwrap();
+}
+
+#[test]
 fn navigation_timing_uses_final_redirect_request_first_byte_and_last_byte_before_decode() {
     let listener=TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();let trace=Trace::default();let observed=trace.clone();
     let peer=std::thread::spawn(move|| {
