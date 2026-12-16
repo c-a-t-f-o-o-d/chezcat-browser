@@ -14005,6 +14005,9 @@ mod script_form_author_properties;
 #[cfg(test)]
 #[path="script_form_author_properties_tests.rs"]
 mod form_author_properties_tests;
+#[cfg(test)]
+#[path="script_form_tree_tests.rs"]
+mod form_tree_tests;
 #[path="script_select_controlled_options.rs"]
 mod script_select_controlled_options;
 #[cfg(test)]

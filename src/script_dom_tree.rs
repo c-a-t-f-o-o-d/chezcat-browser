@@ -1276,7 +1276,6 @@ impl Bridge<'_> {
                     "html"
                         | "head"
                         | "body"
-                        | "form"
                         | "fieldset"
                         | "legend"
                         | "title"
@@ -1285,6 +1284,10 @@ impl Bridge<'_> {
                         | "base"
                         | "video" | "audio" | "source"
                 )
+                // Native form ownership is staged by the existing subtree
+                // transaction. Foreign hosts and explicit external form-ID
+                // associations retain their separate guards below.
+                || name == "form" && self.doc.nodes[node].namespace != crate::html::Namespace::Html
                 || name=="template"&&!self.movable_template_host(node)
                 || name == "meta" && !allow_referrer
                 || name == "style" && !(direct_style && self.created_html_style(node))
