@@ -343,9 +343,15 @@ mod offscreen_background_bench_tests {
         app.scroll_by(6_000);
         assert!(app.scroll >= 5_000);
         let mut checksums = Vec::new();
-        for (mode, old_path) in [("baseline", true), ("culled", false)] {
-            PAINT_OFFSCREEN_BACKGROUNDS.store(old_path, Ordering::Relaxed);
-            for batch in 0..4 {
+        for batch in 0..6 {
+            let modes = if batch % 2 == 0 {
+                [("baseline", true), ("culled", false)]
+            } else {
+                [("culled", false), ("baseline", true)]
+            };
+            for (mode, old_path) in modes {
+                PAINT_OFFSCREEN_BACKGROUNDS.store(old_path, Ordering::Relaxed);
+                let _ = app.paint_document();
                 let start = Instant::now();
                 let mut checksum = 0u64;
                 for _ in 0..30 {
