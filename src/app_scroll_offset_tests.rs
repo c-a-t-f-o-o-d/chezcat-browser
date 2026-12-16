@@ -449,3 +449,86 @@ fn scroll_into_view_actual_app_reveals_distant_element() {
     assert_eq!(result.errors, 0, "{}", page.report());
     assert_eq!(app.scroll, end_scroll, "detached element has no scroll box");
 }
+
+#[test]
+fn scroll_into_view_options_actual_app_aligns_end() {
+    let fixture = Fixture::new();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'end'});document.title='Options end';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Options end");
+    let rect = app.page.border_rects[id(&app, "bottom-marker")].unwrap();
+    let bottom = app.content_top() + rect.y + rect.height - app.scroll;
+    assert_eq!(bottom, app.content_bottom());
+    assert_eq!(screen_pixel(&app.draw(), rect.x + 5, bottom - 5), 0x228844);
+}
+
+#[test]
+fn scroll_into_view_options_actual_app_alignment_matrix() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap();
+    assert!(html.contains("body{height:1000px}"));
+    std::fs::write(&fixture.0, html.replace("body{height:1000px}", "body{height:1600px}")).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let viewport_height = app.content_bottom() - app.content_top();
+    for (block, expected) in [
+        ("start", rect.y),
+        ("end", rect.y + rect.height - viewport_height),
+        ("center", rect.y + rect.height / 2 - viewport_height / 2),
+    ] {
+        let script = format!(
+            "action.onclick=function(){{document.getElementById('bottom-marker').scrollIntoView({{block:'{block}'}});document.title='{block}';}};"
+        );
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms, &script);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        click_control(&mut app, "action");
+        assert_eq!(app.document.title, block);
+        assert_eq!(app.scroll, expected, "{block} root alignment");
+        let screen_y = app.content_top() + rect.y - app.scroll;
+        assert!(screen_y < app.content_bottom() && screen_y + rect.height > app.content_top());
+        assert_eq!(screen_pixel(&app.draw(), rect.x + 5, screen_y + 5), 0x228844);
+    }
+    let centered_scroll = app.scroll;
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'nearest'});document.title='nearest';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "nearest");
+    assert_eq!(app.scroll, centered_scroll, "nearest keeps an already visible marker");
+
+    // The VM must Get declared dictionary members once, in order, before
+    // the scroll and convert an object-valued block through its string hint.
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms, r#"
+var seen='',coercions=0;
+action.onclick=function(){
+ document.getElementById('bottom-marker').scrollIntoView({
+  get behavior(){seen+='b';return 'auto';},
+  get block(){seen+='l';return {toString:function(){coercions++;return 'end';}};},
+  get inline(){seen+='i';return 'nearest';},
+  get container(){seen+='c';return 'all';},
+  get unrelated(){throw 'unrelated option must not be read';}
+ });
+ document.title=seen+coercions;
+};
+"#);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "blic1");
+    let end_scroll = app.scroll;
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms, r#"
+var target=document.getElementById('bottom-marker'),caught=false;
+try{target.scrollIntoView({block:'bogus'});}catch(error){caught=error.name==='TypeError';}
+if(!caught)throw 'invalid block must throw TypeError';
+"#);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, end_scroll, "invalid option cannot change scroll");
+}
