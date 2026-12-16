@@ -1,5 +1,6 @@
 use super::*;
 use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn fields(value: &str) -> Vec<(String, String)> {
     vec![("Strict-Transport-Security".into(), value.into())]
@@ -117,4 +118,130 @@ fn huge_finite_lifetime_keeps_decimal_precision_and_expires_at_boundary() {
     store.observe(&secure, &fields(&format!("max-age={age}")), wall, steady).unwrap();
     assert!(store.transport_url(&plain, wall + Duration::from_secs(1), steady + Duration::from_secs(1)).unwrap().secure);
     assert_eq!(decimal_sub_u64(age, 1), Some("999999999999999999999999999998".into()));
+}
+
+struct Fixture(std::path::PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!("chezcat-hsts-{}-{}",
+            std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn file(&self) -> PathBuf { self.0.join("transport-security.txt") }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn durable_store_distinguishes_absence_from_unknown_or_corrupt_state() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let store = Store::open(file.clone()).unwrap();
+    assert!(!file.exists());
+    let wall = SystemTime::now();
+    let steady = Instant::now();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://a.example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600; includeSubDomains"), wall, steady).unwrap();
+    let committed = fs::read(&file).unwrap();
+    assert!(committed.starts_with(b"ChezCat HSTS 1\n"));
+    assert!(Store::open(file.clone()).unwrap().transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
+    let unknown_prefix = b"ChezCat HSTS 999\ngeneration\t1\nclear_epoch\t0\n";
+    fs::write(&file, format!("{}sha256\t{}\n",
+        std::str::from_utf8(unknown_prefix).unwrap(),
+        hex(&crate::crypto_hash::sha256(unknown_prefix)))).unwrap();
+    assert!(Store::open(file.clone()).err().unwrap().contains("version"));
+    let unavailable = Store::unavailable("unknown version".into());
+    assert!(unavailable.transport_url(&plain, wall, steady).is_err());
+    fs::write(&file, committed.clone()).unwrap();
+    let mut corrupt = committed;
+    let at = corrupt.windows(12).position(|part| part == b"example.test").unwrap();
+    corrupt[at] = b'X';
+    fs::write(&file, corrupt).unwrap();
+    assert!(Store::open(file).err().unwrap().contains("integrity"));
+}
+
+#[test]
+fn durable_store_rejects_duplicate_host_even_when_first_record_expired() {
+    let steady = Instant::now();
+    let wall = Duration::from_secs(1_000_000);
+    let mut entries = BTreeMap::new();
+    entries.insert("example.test".into(), Entry {
+        deadline_seconds: "1000100".into(), deadline_nanos: 0,
+        remaining: Lifetime { seconds: "100".into(), nanos: 0 },
+        epoch: steady, include_subdomains: false,
+    });
+    let encoded = encode_store(&entries, 1, 0, wall, steady).unwrap();
+    let text = std::str::from_utf8(&encoded).unwrap();
+    let record = text.lines().find(|line| line.starts_with("record\t")).unwrap();
+    let prefix = text.split("sha256\t").next().unwrap();
+    let duplicated = format!("{prefix}{record}\n");
+    let bytes = format!("{duplicated}sha256\t{}\n",
+        hex(&crate::crypto_hash::sha256(duplicated.as_bytes())));
+    assert!(decode_store(bytes.as_bytes(), wall + Duration::from_secs(100), steady).is_err());
+}
+
+#[test]
+fn failed_durable_mutation_preserves_bytes_and_blocks_uncertain_http() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let store = Store::open(file.clone()).unwrap();
+    let wall = SystemTime::now();
+    let steady = Instant::now();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600"), wall, steady).unwrap();
+    let before = fs::read(&file).unwrap();
+    let lock_path = sibling(&file, ".lock");
+    fs::write(&lock_path, b"other writer").unwrap();
+    assert!(store.observe(&secure, &fields("max-age=7200"), SystemTime::now(), Instant::now()).is_err());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert!(store.transport_url(&plain, SystemTime::now(), Instant::now()).is_err());
+    assert_eq!(fs::read(&lock_path).unwrap(), b"other writer");
+}
+
+#[test]
+fn persisted_remaining_bound_never_restarts_at_original_max_age() {
+    let wall = Duration::from_secs(1_000_000);
+    let steady = Instant::now();
+    let mut entries = BTreeMap::new();
+    entries.insert("example.test".into(), Entry {
+        deadline_seconds: "1000100".into(), deadline_nanos: 0,
+        remaining: Lifetime { seconds: "20".into(), nanos: 0 },
+        epoch: steady, include_subdomains: false,
+    });
+    let bytes = encode_store(&entries, 7, 3, wall, steady).unwrap();
+    let (_, clear_epoch, recovered) = decode_store(&bytes, wall + Duration::from_secs(10), steady).unwrap();
+    assert_eq!(clear_epoch, 3);
+    let entry = recovered.get("example.test").unwrap();
+    assert_eq!(entry.remaining.seconds, "20");
+    let (_, _, recovered) = decode_store(&bytes, wall + Duration::from_secs(95), steady).unwrap();
+    assert_eq!(recovered.get("example.test").unwrap().remaining.seconds, "5");
+    let (_, _, recovered) = decode_store(&bytes, wall + Duration::from_secs(100), steady).unwrap();
+    assert!(recovered.is_empty());
+}
+
+#[test]
+fn clear_generation_rejects_old_inflight_response_and_survives_restart() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let store = Store::open(file.clone()).unwrap();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    let old = store.clear_generation();
+    let wall = SystemTime::now();
+    let steady = Instant::now();
+    store.observe_at_generation(&secure, &fields("max-age=3600"), wall, steady, old).unwrap();
+    assert!(store.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
+    store.clear_all(SystemTime::now(), Instant::now()).unwrap();
+    assert_eq!(store.clear_generation(), old + 1);
+    assert!(!store.observe_at_generation(&secure, &fields("max-age=3600"),
+        SystemTime::now(), Instant::now(), old).unwrap());
+    assert_eq!(store.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap(), plain);
+    let reopened = Store::open(file).unwrap();
+    assert_eq!(reopened.clear_generation(), old + 1);
+    assert_eq!(reopened.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap(), plain);
 }

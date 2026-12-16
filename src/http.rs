@@ -613,6 +613,7 @@ fn fetch_in_pool(
                     observe(script_request::ResponseUpdate::Headers(response));
                 }
             };
+            let hsts_clear_generation = pool.hsts.as_ref().map(|store| store.clear_generation());
             let (message, protocol) = pool.exchange(
                 &current,
                 &outgoing,
@@ -631,8 +632,11 @@ fn fetch_in_pool(
                 redirect,
                 body_sent.take(),
             )?;
-            if let Some(store) = &pool.hsts {
-                store.observe(&current, &message.headers, SystemTime::now(), Instant::now())?;
+            if let (Some(store), Some(generation)) = (&pool.hsts, hsts_clear_generation) {
+                if store.observe_at_generation(&current, &message.headers,
+                    SystemTime::now(), Instant::now(), generation).is_err() {
+                    events.push("Transport-security state could not be saved; later insecure requests will be blocked until recovery.".into());
+                }
             }
             events.push(
                 if message.redirect_body_skipped {
@@ -1014,7 +1018,7 @@ impl<'a> Pool<'a> {
             available: Condvar::new(),
             resource_filter: None,
             network: network_trace::Trace::default(),
-            hsts: None,
+            hsts: Some(trust.hsts_store()),
             cookies: None,
             cookie_origin: None,
             cookie_context: None,

@@ -2,13 +2,21 @@
 //! This module never accepts policy from page markup or an insecure response.
 use crate::url::HttpUrl;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+#[cfg(not(windows))]
+use std::fs::File;
+use std::io::{Read, Write};
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const MAX_POLICIES: usize = 4096;
+const MAX_STORE_BYTES: usize = 2 * 1024 * 1024;
+const STORE_HEADER: &str = "ChezCat HSTS 1";
 
 // A field is bounded by the HTTP parser, but its finite decimal max-age can
 // exceed every native integer. Keep exact seconds instead of capping to u64.
@@ -115,11 +123,79 @@ fn wall_time(wall: SystemTime) -> Result<Duration, String> {
 /// ephemeral private session. Policy is never keyed by scheme, port or page.
 pub(crate) struct Store {
     entries: Mutex<BTreeMap<String, Entry>>,
+    durable: Option<Mutex<Durable>>,
+    failure: Mutex<Option<String>>,
+    clear_epoch: AtomicU64,
+}
+
+struct Durable {
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+    generation: u64,
 }
 
 impl Store {
     pub(crate) fn memory() -> Self {
-        Self { entries: Mutex::new(BTreeMap::new()) }
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+            durable: None,
+            failure: Mutex::new(None),
+            clear_epoch: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err("The HSTS store path must name an absolute file.".into());
+        }
+        let original = read_snapshot(&path)?;
+        let (generation, clear_epoch, entries) = match &original {
+            Some(bytes) => decode_store(bytes, wall_time(SystemTime::now())?, Instant::now())?,
+            None => (0, 0, BTreeMap::new()),
+        };
+        let store = Self {
+            entries: Mutex::new(entries),
+            durable: Some(Mutex::new(Durable { path, original, generation })),
+            failure: Mutex::new(None),
+            clear_epoch: AtomicU64::new(clear_epoch),
+        };
+        // This commits the reduced wall-clock upper bound before HTTP is
+        // admitted. An interrupted or denied checkpoint refuses insecure use.
+        if store.durable.as_ref().is_some_and(|durable| durable.lock().is_ok_and(|d| d.original.is_some())) {
+            let entries = store.entries.lock().map_err(|_| "The HSTS policy lock is unavailable.")?;
+            store.persist(&entries, wall_time(SystemTime::now())?, Instant::now())?;
+        }
+        Ok(store)
+    }
+
+    /// An unreadable, corrupt or future-version store is not an empty store.
+    /// Secure requests may continue; uncertain HTTP transport is refused.
+    pub(crate) fn unavailable(reason: String) -> Self {
+        Self { failure: Mutex::new(Some(reason)), ..Self::memory() }
+    }
+
+    fn ensure_usable(&self) -> Result<(), String> {
+        if self.failure.lock().map_err(|_| "The HSTS failure state is unavailable.")?.is_some() {
+            return Err("The transport-security store cannot be evaluated; insecure transport is blocked.".into());
+        }
+        if let Some(durable) = &self.durable {
+            let durable = durable.lock().map_err(|_| "The HSTS store lock is unavailable.")?;
+            if read_snapshot(&durable.path)? != durable.original {
+                return Err("The transport-security store changed outside this browser; insecure transport is blocked until it is reopened.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn persist(&self, entries: &BTreeMap<String, Entry>, wall: Duration, steady: Instant) -> Result<(), String> {
+        let Some(durable) = &self.durable else { return Ok(()); };
+        let mut durable = durable.lock().map_err(|_| "The HSTS store lock is unavailable.")?;
+        let result = commit_store(&mut durable, entries,
+            self.clear_epoch.load(AtomicOrdering::Acquire), wall, steady);
+        if let Err(error) = &result {
+            *self.failure.lock().map_err(|_| "The HSTS failure state is unavailable.")? = Some(error.clone());
+        }
+        result
     }
 
     /// Observe only after the HTTP exchange has authenticated TLS without an
@@ -127,21 +203,36 @@ impl Store {
     pub(crate) fn observe(
         &self, url: &HttpUrl, fields: &[(String, String)], wall: SystemTime, steady: Instant,
     ) -> Result<bool, String> {
+        self.observe_at_generation(url, fields, wall, steady, self.clear_generation())
+    }
+
+    pub(crate) fn clear_generation(&self) -> u64 {
+        self.clear_epoch.load(AtomicOrdering::Acquire)
+    }
+
+    pub(crate) fn observe_at_generation(
+        &self, url: &HttpUrl, fields: &[(String, String)], wall: SystemTime,
+        steady: Instant, expected_clear_generation: u64,
+    ) -> Result<bool, String> {
         if !url.secure { return Ok(false); }
         let Some(host) = domain(&url.host) else { return Ok(false); };
         let Some((_, value)) = fields.iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("strict-transport-security"))
         else { return Ok(false); };
         let Some(directive) = parse_field(value) else { return Ok(false); };
+        self.ensure_usable()?;
         let now = wall_time(wall)?;
         let mut entries = self.entries.lock().map_err(|_| "The HSTS policy lock is unavailable.")?;
+        if self.clear_generation() != expected_clear_generation { return Ok(false); }
         let mut expired = Vec::new();
         for (key, entry) in entries.iter() {
             if entry.remaining(now, steady)?.is_zero() { expired.push(key.clone()); }
         }
         for key in expired { entries.remove(&key); }
         if directive.max_age == "0" {
-            return Ok(entries.remove(&host).is_some());
+            let changed = entries.remove(&host).is_some();
+            if changed { self.persist(&entries, now, steady)?; }
+            return Ok(changed);
         }
         if !entries.contains_key(&host) && entries.len() >= MAX_POLICIES {
             return Err("The HSTS policy capacity is exhausted.".into());
@@ -153,7 +244,20 @@ impl Store {
             epoch: steady,
             include_subdomains: directive.include_subdomains,
         });
+        self.persist(&entries, now, steady)?;
         Ok(true)
+    }
+
+    /// Browser-owned clearing is generation ordered. A response that started
+    /// before this action cannot restore a policy after acknowledged clear.
+    pub(crate) fn clear_all(&self, wall: SystemTime, steady: Instant) -> Result<(), String> {
+        self.ensure_usable()?;
+        let mut entries = self.entries.lock().map_err(|_| "The HSTS policy lock is unavailable.")?;
+        let next = self.clear_generation().checked_add(1)
+            .ok_or("The HSTS clear generation is exhausted.")?;
+        entries.clear();
+        self.clear_epoch.store(next, AtomicOrdering::Release);
+        self.persist(&entries, wall_time(wall)?, steady)
     }
 
     /// Rewrite the actual transport URI before request guards, DNS and TLS.
@@ -163,6 +267,7 @@ impl Store {
         &self, url: &HttpUrl, wall: SystemTime, steady: Instant,
     ) -> Result<HttpUrl, String> {
         if url.secure { return Ok(url.clone()); }
+        self.ensure_usable()?;
         let Some(host) = domain(&url.host) else { return Ok(url.clone()); };
         let now = wall_time(wall)?;
         let mut entries = self.entries.lock().map_err(|_| "The HSTS policy lock is unavailable.")?;
@@ -176,7 +281,9 @@ impl Store {
                 matches = true;
             }
         }
+        let changed = !expired.is_empty();
         for host in expired { entries.remove(&host); }
+        if changed { self.persist(&entries, now, steady)?; }
         Ok(if matches { upgrade(url) } else { url.clone() })
     }
 }
@@ -334,6 +441,208 @@ pub(super) fn upgrade(url: &HttpUrl) -> HttpUrl {
         }
     }
     next
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().expect("validated HSTS file name").to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot inspect the transport-security store: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("The transport-security store must be an ordinary file.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("A reparse-point transport-security store is not accepted.".into());
+        }
+    }
+    if metadata.len() > MAX_STORE_BYTES as u64 {
+        return Err("The transport-security store exceeds 2 MiB.".into());
+    }
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).custom_flags(0x0020_0000).open(path)
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path);
+    let file = file.map_err(|error| format!("Cannot open the transport-security store: {error}"))?;
+    let opened = file.metadata().map_err(|error| format!("Cannot inspect the opened transport-security store: {error}"))?;
+    if !opened.is_file() {
+        return Err("The opened transport-security store is not an ordinary file.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if opened.file_attributes() & 0x400 != 0 {
+            return Err("The opened transport-security store is a reparse point.".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_BYTES as u64 + 1).read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read the transport-security store: {error}"))?;
+    if bytes.len() > MAX_STORE_BYTES {
+        return Err("The transport-security store exceeds 2 MiB.".into());
+    }
+    Ok(Some(bytes))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push(DIGITS[(byte >> 4) as usize] as char);
+        text.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    text
+}
+
+fn decimal(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+        && (value.len() == 1 || !value.starts_with('0'))
+}
+
+fn decode_store(bytes: &[u8], wall: Duration, steady: Instant) -> Result<(u64, u64, BTreeMap<String, Entry>), String> {
+    if bytes.len() > MAX_STORE_BYTES || !bytes.ends_with(b"\n") {
+        return Err("The transport-security store is incomplete or oversized.".into());
+    }
+    let checksum_start = bytes[..bytes.len() - 1].iter().rposition(|byte| *byte == b'\n')
+        .map(|index| index + 1).ok_or("The transport-security store has no checksum line.")?;
+    let checksum = std::str::from_utf8(&bytes[checksum_start..bytes.len() - 1])
+        .map_err(|_| "The transport-security store checksum is invalid.")?
+        .strip_prefix("sha256\t").ok_or("The transport-security store has no checksum.")?;
+    if checksum != hex(&crate::crypto_hash::sha256(&bytes[..checksum_start])) {
+        return Err("The transport-security store integrity check failed.".into());
+    }
+    let text = std::str::from_utf8(&bytes[..checksum_start])
+        .map_err(|_| "The transport-security store is not UTF-8.")?;
+    let mut lines = text.lines();
+    if lines.next() != Some(STORE_HEADER) {
+        return Err("The transport-security store version is not supported.".into());
+    }
+    let generation = lines.next().and_then(|line| line.strip_prefix("generation\t"))
+        .filter(|value| decimal(value))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value != 0)
+        .ok_or("The transport-security generation is invalid.")?;
+    let clear_epoch = lines.next().and_then(|line| line.strip_prefix("clear_epoch\t"))
+        .filter(|value| decimal(value))
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or("The transport-security clear generation is invalid.")?;
+    let mut entries = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for line in lines {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let ["record", host, deadline_seconds, deadline_nanos, remaining_seconds, remaining_nanos, include] = fields.as_slice() else {
+            return Err("The transport-security store contains an invalid record.".into());
+        };
+        if !seen.insert(*host) || seen.len() > MAX_POLICIES
+            || domain(host).as_deref() != Some(*host)
+            || !decimal(deadline_seconds) || !decimal(remaining_seconds)
+            || !decimal(deadline_nanos) || !decimal(remaining_nanos) {
+            return Err("The transport-security store contains an invalid key or lifetime.".into());
+        }
+        let deadline_nanos = deadline_nanos.parse::<u32>().map_err(|_| "Invalid HSTS deadline fraction.")?;
+        let remaining_nanos = remaining_nanos.parse::<u32>().map_err(|_| "Invalid HSTS remaining fraction.")?;
+        if deadline_nanos >= NANOS_PER_SECOND || remaining_nanos >= NANOS_PER_SECOND {
+            return Err("The transport-security store contains an out-of-range fraction.".into());
+        }
+        let include_subdomains = match *include {
+            "0" => false,
+            "1" => true,
+            _ => return Err("The transport-security store contains an invalid subdomain flag.".into()),
+        };
+        let entry = Entry {
+            deadline_seconds: (*deadline_seconds).into(),
+            deadline_nanos,
+            remaining: Lifetime { seconds: (*remaining_seconds).into(), nanos: remaining_nanos },
+            epoch: steady,
+            include_subdomains,
+        };
+        let remaining = entry.remaining(wall, steady)?;
+        if !remaining.is_zero() {
+            entries.insert((*host).into(), Entry { remaining, ..entry });
+        }
+    }
+    Ok((generation, clear_epoch, entries))
+}
+
+fn encode_store(entries: &BTreeMap<String, Entry>, generation: u64, clear_epoch: u64,
+    wall: Duration, steady: Instant) -> Result<Vec<u8>, String> {
+    let mut text = format!("{STORE_HEADER}\ngeneration\t{generation}\nclear_epoch\t{clear_epoch}\n");
+    for (host, entry) in entries {
+        let remaining = entry.remaining(wall, steady)?;
+        if remaining.is_zero() { continue; }
+        use std::fmt::Write as _;
+        writeln!(text, "record\t{host}\t{}\t{}\t{}\t{}\t{}",
+            entry.deadline_seconds, entry.deadline_nanos, remaining.seconds, remaining.nanos,
+            u8::from(entry.include_subdomains))
+            .map_err(|_| "Cannot encode transport-security state.")?;
+        if text.len() > MAX_STORE_BYTES - 72 {
+            return Err("The transport-security store exceeds 2 MiB.".into());
+        }
+    }
+    let checksum = hex(&crate::crypto_hash::sha256(text.as_bytes()));
+    text.push_str(&format!("sha256\t{checksum}\n"));
+    Ok(text.into_bytes())
+}
+
+struct OwnedPath { path: PathBuf, installed: bool }
+impl Drop for OwnedPath {
+    fn drop(&mut self) {
+        if !self.installed { let _ = fs::remove_file(&self.path); }
+    }
+}
+
+fn commit_store(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_epoch: u64,
+    wall: Duration, steady: Instant) -> Result<(), String> {
+    let generation = durable.generation.checked_add(1)
+        .ok_or("The transport-security generation is exhausted.")?;
+    let encoded = encode_store(entries, generation, clear_epoch, wall, steady)?;
+    let parent = durable.path.parent().ok_or("The transport-security store has no parent folder.")?;
+    fs::create_dir_all(parent).map_err(|error| format!("Cannot create the transport-security folder: {error}"))?;
+    let lock_path = sibling(&durable.path, ".lock");
+    let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path)
+        .map_err(|error| format!("Cannot lock the transport-security store: {error}"))?;
+    let _lock = OwnedPath { path: lock_path, installed: false };
+    if read_snapshot(&durable.path)? != durable.original {
+        return Err("The transport-security store changed before this update.".into());
+    }
+    let mut random = [0u8; 8];
+    crate::random::fill(&mut random)?;
+    let temporary_path = sibling(&durable.path, &format!(".tmp-{}-{:016x}", std::process::id(), u64::from_le_bytes(random)));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let mut output = options.open(&temporary_path)
+        .map_err(|error| format!("Cannot create the staged transport-security store: {error}"))?;
+    let mut temporary = OwnedPath { path: temporary_path, installed: false };
+    output.write_all(&encoded).and_then(|()| output.sync_all())
+        .map_err(|error| format!("Cannot finish saving transport-security state: {error}"))?;
+    drop(output);
+    if read_snapshot(&durable.path)? != durable.original {
+        return Err("The transport-security store changed during this update.".into());
+    }
+    fs::rename(&temporary.path, &durable.path)
+        .map_err(|error| format!("Cannot replace the transport-security store: {error}"))?;
+    temporary.installed = true;
+    if read_snapshot(&durable.path)? != Some(encoded.clone()) {
+        return Err("The transport-security store readback differs from its committed generation.".into());
+    }
+    durable.original = Some(encoded);
+    durable.generation = generation;
+    drop(lock);
+    Ok(())
 }
 
 #[cfg(test)]

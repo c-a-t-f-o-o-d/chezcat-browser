@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::{crypto_hash, x509};
 
@@ -9,6 +10,7 @@ pub struct Store {
     certificates: Vec<Vec<u8>>,
     description: String,
     failure: Option<String>,
+    hsts: Arc<crate::http::hsts::Store>,
 }
 
 impl Store {
@@ -17,6 +19,7 @@ impl Store {
             certificates: Vec::new(),
             description: "No usable trust file".into(),
             failure: Some(message),
+            hsts: Arc::new(crate::http::hsts::Store::memory()),
         }
     }
 
@@ -56,7 +59,19 @@ impl Store {
             ),
             certificates,
             failure: None,
+            hsts: Arc::new(crate::http::hsts::Store::memory()),
         })
+    }
+
+    /// The browser owner selects one separate transport-security container
+    /// before sharing this immutable network trust context with workers.
+    pub(crate) fn with_hsts_store(mut self, store: Arc<crate::http::hsts::Store>) -> Self {
+        self.hsts = store;
+        self
+    }
+
+    pub(crate) fn hsts_store(&self) -> Arc<crate::http::hsts::Store> {
+        self.hsts.clone()
     }
 
     pub fn roots(&self) -> Result<&[Vec<u8>], String> {
