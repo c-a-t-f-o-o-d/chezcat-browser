@@ -3,6 +3,8 @@
 use super::*;
 use crate::paint::ClipRect;
 use std::sync::Arc;
+#[cfg(test)]
+static PAINT_OFFSCREEN_BACKGROUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) struct DocumentPainter<'a> {
     pub(super) document: &'a Document,
@@ -118,9 +120,14 @@ impl DocumentPainter<'_> {
                     }
                 }
                 PaintItem::Background { node, x, y, width, height, border, presentation, .. } => {
-                    if self.view == View::Page {
+                    let y = y + top - self.scroll;
+                    let visible = x < self.width && x.saturating_add(width) > 0
+                        && y < bottom && y.saturating_add(height) > top;
+                    #[cfg(test)]
+                    let visible = visible || PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed);
+                    if self.view == View::Page && visible {
                         if let Some(bitmap) = self.backgrounds.get(&node) {
-                            let rect = crate::paint::ClipRect::new(x, y + top - self.scroll, width, height);
+                            let rect = crate::paint::ClipRect::new(x, y, width, height);
                             let origin = crate::paint::ClipRect::new(rect.left.saturating_add(border[3]),
                                 rect.top.saturating_add(border[0]), width.saturating_sub(border[1]).saturating_sub(border[3]),
                                 height.saturating_sub(border[0]).saturating_sub(border[2]));
@@ -304,5 +311,59 @@ mod offscreen_bench_tests {
         }
         assert!(checksums.iter().all(|value| *value == checksums[0]));
         eprintln!("paint checksum={} runs={}", checksums[0], app.page.runs.len());
+    }
+}
+
+#[cfg(test)]
+mod offscreen_background_bench_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "repeatable long-page background paint measurement"]
+    fn long_page_background_paint_measurement() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "chezcat-long-background-{}-{}",
+            std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("tile.ppm"), b"P6\n2 2\n255\n\x10\x70\xc0\x10\x70\xc0\x10\x70\xc0\x10\x70\xc0").unwrap();
+        let path = dir.join("page.html");
+        let mut html = String::from("<!doctype html><style>body{margin:0}.tile{height:24px;background-image:url(tile.ppm)}</style>");
+        for _ in 0..500 { html.push_str("<div class=tile></div>"); }
+        std::fs::write(&path, html).unwrap();
+        let mut app = App::new();
+        app.resize(320, 240);
+        app.open(&path);
+        app.wait_for_load();
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        assert!(app.backgrounds.len() >= 400, "fixture needs decoded CSS backgrounds: {}", app.backgrounds.len());
+        app.scroll_by(6_000);
+        assert!(app.scroll >= 5_000);
+        let mut checksums = Vec::new();
+        for (mode, old_path) in [("baseline", true), ("culled", false)] {
+            PAINT_OFFSCREEN_BACKGROUNDS.store(old_path, Ordering::Relaxed);
+            for batch in 0..4 {
+                let start = Instant::now();
+                let mut checksum = 0u64;
+                for _ in 0..30 {
+                    let canvas = app.paint_document().canvas;
+                    checksum = canvas.pixels.iter().fold(0u64, |sum, pixel| {
+                        sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*pixel))
+                    });
+                    std::hint::black_box(checksum);
+                }
+                checksums.push(checksum);
+                eprintln!("background paint mode={mode} batch={batch} ns_per_paint={}", start.elapsed().as_nanos() / 30);
+            }
+        }
+        PAINT_OFFSCREEN_BACKGROUNDS.store(false, Ordering::Relaxed);
+        assert!(checksums.iter().all(|value| *value == checksums[0]));
+        eprintln!("background paint checksum={} items={}", checksums[0], app.page.items.len());
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(dir.join("tile.ppm"));
+        let _ = std::fs::remove_dir(dir);
     }
 }
