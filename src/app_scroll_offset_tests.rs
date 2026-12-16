@@ -449,3 +449,19 @@ fn scroll_into_view_actual_app_reveals_distant_element() {
     assert_eq!(result.errors, 0, "{}", page.report());
     assert_eq!(app.scroll, end_scroll, "detached element has no scroll box");
 }
+
+#[test]
+fn scroll_into_view_options_actual_app_aligns_end() {
+    let fixture = Fixture::new();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'end'});document.title='Options end';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Options end");
+    let rect = app.page.border_rects[id(&app, "bottom-marker")].unwrap();
+    let bottom = app.content_top() + rect.y + rect.height - app.scroll;
+    assert_eq!(bottom, app.content_bottom());
+    assert_eq!(screen_pixel(&app.draw(), rect.x + 5, bottom - 5), 0x228844);
+}

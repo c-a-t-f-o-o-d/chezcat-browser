@@ -1,7 +1,7 @@
 //! CSSOM View scroll offsets on genuine Elements of the owning document.
 //! https://drafts.csswg.org/cssom-view/#dom-element-scrollleft
 use super::*;
-use crate::script_geometry::Axis;
+use crate::script_geometry::{Axis, ScrollIntoViewBlock};
 
 pub(super) fn axis(name: &str) -> Option<Axis> {
     match name {
@@ -107,7 +107,8 @@ impl Bridge<'_> {
             .ok_or("scrollIntoView requires the document renderer.")?;
         geometry.scroll_into_view(
             self.doc, self.forms, node, root, &self.state.tree.parents,
-            align_to_top, &mut self.state.host_work, &mut self.state.copy_work,
+            if align_to_top { ScrollIntoViewBlock::Start } else { ScrollIntoViewBlock::End },
+            &mut self.state.host_work, &mut self.state.copy_work,
         )?;
         Ok(Value::Undefined)
     }

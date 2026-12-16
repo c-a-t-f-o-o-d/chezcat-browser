@@ -118,6 +118,14 @@ impl Geometry {
 }
 
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollIntoViewBlock {
+    Start,
+    Center,
+    End,
+    Nearest,
+}
+
 impl Geometry {
     /// Align one measured document element in the root vertical viewport.
     /// Nested scrolling remains unavailable until scroll-container geometry exists.
@@ -129,7 +137,7 @@ impl Geometry {
         node: usize,
         root: usize,
         parents: &[Option<usize>],
-        align_to_top: bool,
+        block: ScrollIntoViewBlock,
         host_work: &mut usize,
         copy_work: &mut usize,
     ) -> Result<(), String> {
@@ -153,7 +161,28 @@ impl Geometry {
             ancestor = parents.get(parent).copied().flatten();
         }
         let viewport_height = f64::from(self.height) / f64::from(self.zoom);
-        let target = self.css_scroll_y() + if align_to_top { y } else { y + height - viewport_height };
+        let start = y;
+        let end = y + height - viewport_height;
+        let offset = match block {
+            ScrollIntoViewBlock::Start => start,
+            ScrollIntoViewBlock::Center => (start + end) / 2.0,
+            ScrollIntoViewBlock::End => end,
+            ScrollIntoViewBlock::Nearest => {
+                let bottom = y + height;
+                if (y >= 0.0 && bottom <= viewport_height)
+                    || (y < 0.0 && bottom > viewport_height)
+                {
+                    0.0
+                } else if y < 0.0 {
+                    if height <= viewport_height { start } else { end }
+                } else if height <= viewport_height {
+                    end
+                } else {
+                    start
+                }
+            }
+        };
+        let target = self.css_scroll_y() + offset;
         self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
         Ok(())
     }
@@ -407,4 +436,34 @@ mod tests {
         }
         assert_eq!((geometry.scroll, geometry.pending_scroll), (25, Some(25)));
     }
+
+    #[test]
+    fn scroll_into_view_geometry_block_modes() {
+        let (doc, forms, mut geometry) = fixture(
+            "<div style='height:1200px'></div><div id=target style='position:absolute;top:900px;height:40px;width:40px'></div>",
+            1.0,
+        );
+        let root = node(&doc, "root");
+        let target = node(&doc, "target");
+        let mut parents = vec![None; doc.nodes.len()];
+        for (parent, item) in doc.nodes.iter().enumerate() {
+            for &child in &item.children { parents[child] = Some(parent); }
+        }
+        for (block, expected) in [
+            (ScrollIntoViewBlock::Start, 900),
+            (ScrollIntoViewBlock::End, 860),
+            (ScrollIntoViewBlock::Center, 880),
+            (ScrollIntoViewBlock::Nearest, 860),
+        ] {
+            geometry.scroll_offset(&doc, &forms, root, true, Axis::Y, Some(0.0),
+                &mut 64_000_000, &mut 64_000_000).unwrap();
+            geometry.scroll_into_view(&doc, &forms, target, root, &parents, block,
+                &mut 64_000_000, &mut 64_000_000).unwrap();
+            assert_eq!(geometry.scroll, expected, "{block:?}");
+        }
+        geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+            ScrollIntoViewBlock::Nearest, &mut 64_000_000, &mut 64_000_000).unwrap();
+        assert_eq!(geometry.scroll, 860, "nearest preserves a fully visible element");
+    }
+
 }
