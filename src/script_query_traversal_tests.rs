@@ -56,3 +56,58 @@ fn browser_sparse_and_empty_selector_snapshots_release_unneeded_candidate_backin
     }
     assert_eq!((sparse,empty),(100,100));
 }
+
+#[test]
+fn document_id_selector_limits_single_result_work_and_scratch() {
+    let mut markup = String::from("<!doctype html><html><body>");
+    for index in 0..6000 {
+        markup.push_str(&format!("<p id='row-{index}'></p>"));
+    }
+    markup.push_str("</body></html>");
+    let (mut doc, mut forms, mut page) = page(&markup);
+    let tail = page.state.document_id(&doc, "row-5999").unwrap().unwrap();
+    let before = page.state.retained;
+    page.begin_job();
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    // All three probes together have less work than a single walk and
+    // only one candidate slot, even for a hit at the end of the document.
+    bridge.state.host_work = 1024;
+    bridge.state.retained_limit = before + size_of::<usize>();
+    assert!(matches!(bridge.selector_query(DOCUMENT, "querySelector", "#row-5999").unwrap(),
+        Value::Host(handle) if handle == node_handle(tail)));
+    for selector in ["#row-6000", "#Row-5999"] {
+        assert!(matches!(bridge.selector_query(DOCUMENT, "querySelector", selector).unwrap(), Value::Null));
+    }
+    assert!(bridge.selector_query(DOCUMENT, "querySelector", "#123").is_err());
+    bridge.state.retained_limit = before;
+    assert!(bridge.selector_query(DOCUMENT, "querySelector", "#row-5999").unwrap_err().contains("DOM retained"));
+    assert_eq!(bridge.state.retained, before);
+    assert!(bridge.state.node_lists.is_empty());
+    // Quirks-mode matching must still traverse candidates, even on an index miss.
+    bridge.doc.mode = crate::html::DocumentMode::Quirks;
+    bridge.state.retained_limit = before + size_of::<usize>();
+    bridge.state.host_work = 100_000;
+    assert!(bridge.selector_query(DOCUMENT, "querySelector", "#Row-5999").unwrap_err().contains("DOM retained"));
+}
+
+#[test]
+fn document_id_selector_tracks_first_owner_without_narrowing_other_queries() {
+    let (mut doc, mut forms, mut page) = page(
+        "<!doctype html><html><body><div id=shared></div><section id=scope><p id=shared class=hit></p></section></body></html>",
+    );
+    execute(&mut page, &mut doc, &mut forms, r#"
+        var first = document.querySelector('div'), scope = document.getElementById('scope');
+        var second = scope.querySelector('#shared'), both = document.querySelectorAll('#shared');
+        if (second !== document.querySelector('p') || document.querySelector('#shared') !== first ||
+            both.length !== 2 || both[0] !== first || both[1] !== second ||
+            document.querySelector('#shared.hit') !== second) throw 'scope or duplicate';
+        document.body.appendChild(first);
+        if (document.querySelector('#shared') !== second) throw 'move';
+        document.body.removeChild(scope);
+        if (document.querySelector('#shared') !== first || scope.querySelector('#shared') !== second)
+            throw 'detached';
+        first.id = 'other';
+        if (document.querySelector('#shared') !== null || document.querySelector('#other') !== first ||
+            both[0] !== first || both[1] !== second) throw 'rename or snapshot';
+    "#);
+}

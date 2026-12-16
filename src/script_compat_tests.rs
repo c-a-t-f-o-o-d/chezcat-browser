@@ -4996,3 +4996,85 @@ document.title='text-traversal-ok';
     assert_eq!(result.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "text-traversal-ok");
 }
+
+#[test]
+fn link_rel_list_detects_capabilities_without_starting_a_load() {
+    let (mut doc, mut forms, mut page, _) = page(
+        "<!doctype html><link id=sheet rel='stylesheet next stylesheet'><body><div id=box></div>",
+        &[],
+    );
+    let out = page.console_eval(&mut doc, &mut forms, r#"
+        var link = document.createElement('link'), list = link.relList;
+        if (!list || !list.supports || list.supports('modulepreload')) throw 'fallback';
+        if (list !== link.relList || !(list instanceof DOMTokenList) ||
+            list.length !== 0 || !list.supports('StyleSheet') || list.supports('preload') ||
+            list.supports(' stylesheet') || list.supports('')) throw 'supported tokens';
+        var sheet = document.getElementById('sheet'), tokens = sheet.relList;
+        if (tokens.length !== 2 || tokens[0] !== 'stylesheet' || tokens.item(1) !== 'next' ||
+            tokens.contains('StyleSheet') || tokens === list) throw 'tokens';
+        var descriptor = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, 'relList');
+        if (!descriptor.enumerable || !descriptor.configurable ||
+            descriptor.get.call(sheet) !== tokens) throw 'descriptor';
+        var caught = false;
+        try { descriptor.get.call(document.getElementById('box')); }
+        catch (e) { caught = e instanceof TypeError; }
+        if (!caught) throw 'receiver';
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'link');
+        if ('relList' in svg) throw 'wrong namespace';
+    "#);
+    assert_eq!(out.errors, 0, "{}", page.report());
+    assert!(page.take_dynamic_stylesheets().is_empty());
+}
+
+#[test]
+fn link_rel_list_preserves_live_attributes_and_stylesheet_lifecycle() {
+    let (mut doc, mut forms, mut page, _) = page(
+        "<!doctype html><html><head><link id=sheet href='/theme.css'></head><body></body></html>", &[],
+    );
+    page.set_resource_base(&crate::navigation::address(
+        "https://base.test/page", &crate::navigation::Location::home()).unwrap());
+    let out = page.console_eval(&mut doc, &mut forms, r#"
+        var sheet = document.getElementById('sheet'), tokens = sheet.relList;
+        sheet.relList = 'next next';
+        if (sheet.getAttribute('rel') !== 'next next' || tokens !== sheet.relList ||
+            tokens.length !== 1 || tokens[0] !== 'next') throw 'forwarding';
+        sheet.setAttribute('rel', 'prev');
+        if (tokens.value !== 'prev' || !tokens.replace('prev','next')) throw 'reflection';
+        var observer = new MutationObserver(function(){});
+        observer.observe(sheet, {attributes:true, attributeOldValue:true});
+        tokens.add('stylesheet');
+        var records = observer.takeRecords();
+        if (records.length !== 1 || records[0].oldValue !== 'next' ||
+            sheet.rel !== 'next stylesheet') throw 'active mutation';
+    "#);
+    assert_eq!(out.errors, 0, "{}", page.report());
+    let requests = page.take_dynamic_stylesheets();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].target.display(), "https://base.test/theme.css");
+    assert!(page.owns_dynamic_stylesheet(&requests[0]));
+    let out = page.console_eval(&mut doc, &mut forms, r#"
+        tokens.remove('stylesheet');
+        if (sheet.rel !== 'next' || tokens.contains('stylesheet')) throw 'deactivation';
+    "#);
+    assert_eq!(out.errors, 0, "{}", page.report());
+    assert!(requests[0].cancel.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!page.owns_dynamic_stylesheet(&requests[0]));
+    assert!(page.take_dynamic_stylesheets().is_empty());
+}
+
+#[test]
+fn link_rel_list_inert_uses_its_own_attribute_and_no_main_load() {
+    let (mut doc, mut forms, mut page, _) = page("<!doctype html><body></body>", &[]);
+    let out = page.console_eval(&mut doc, &mut forms, r#"
+        var owner = new Document(), sheet = owner.createElementNS('http://www.w3.org/1999/xhtml','link');
+        var list = sheet.relList;
+        sheet.relList = 'prev';
+        list.add('stylesheet');
+        if (list !== sheet.relList || !list.supports('STYLESHEET') || list.supports('preload') ||
+            sheet.getAttribute('rel') !== 'prev stylesheet') throw 'inert list';
+        list.remove('prev');
+        if (list.value !== 'stylesheet') throw 'inert removal';
+    "#);
+    assert_eq!(out.errors, 0, "{}", page.report());
+    assert!(page.take_dynamic_stylesheets().is_empty());
+}
