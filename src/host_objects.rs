@@ -1473,7 +1473,7 @@ impl Runtime {
         host.get_with_caller(caller,handle,name).map_err(Fault::new)
     }
     pub(super) fn host_lookup_tail(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Option<Ordinary>,Fault> {
-        if !host.ordinary_lookup_tail_property(handle,name) || host.owns_property(handle,name) { return Ok(None); }
+        if !host.ordinary_lookup_tail_property(handle,name) || host.owns_property_checked(handle,name).map_err(Fault::new)? { return Ok(None); }
         self.host_inherited_read_tail(handle, name, host)
     }
     pub(super) fn host_inherited_read_tail(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Option<Ordinary>,Fault> {
@@ -1593,7 +1593,7 @@ impl Runtime {
         if name=="location" {
             if let Some(slot)=self.document_location_slot(handle,host)? {return Ok(Some(slot));}
         }
-        let native=host.owns_property(handle,name);
+        let native=host.owns_property_checked(handle,name).map_err(Fault::new)?;
         self.ensure_native_expando(handle,host,!native)?;
         Ok((!native)
             .then(|| self.host_objects.get(&handle).copied())
