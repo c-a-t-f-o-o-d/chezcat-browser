@@ -1800,6 +1800,18 @@ impl Runtime {
             }
             return Err(Fault::exception(kind,message));
         }
+        // This native transaction owns its task allocation before publishing
+        // selection. Avoid a generic mutation ticket that could fail afterward.
+        host.native_operation_caller(self.native_access_caller
+            .unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+        if let Some(result) = host.set_control_selection_endpoint(handle,name,&value) {
+            return match result {
+                Ok(()) => Ok(()),
+                Err((None,message)) => Err(Fault::new(message)),
+                Err((Some("TypeError"),message)) => Err(Fault::exception("TypeError",message)),
+                Err((Some(kind),message)) => Err(Fault::thrown(self.native_dom_exception(kind,&message)?)),
+            };
+        }
         let ticket=self.prepare_host_microtask(host,handle,name,std::slice::from_ref(&value),true)?;
         let reflected = host.observed_attribute_setter(handle, name);
         let observation = self.prepare_setter_observation(handle,name,&value,reflected,host);

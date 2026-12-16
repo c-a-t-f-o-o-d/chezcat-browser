@@ -1632,6 +1632,10 @@ pub trait Host {
     fn set_control_selection_range(&mut self, _object: u32, _method: &str, _args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
         Err((Some("NotSupportedError"), "Native control selection ranges are unavailable.".into()))
     }
+    /// An admitted endpoint setter commits selection and its select task together.
+    /// None leaves unrelated properties on their normal host mutation path.
+    fn set_control_selection_endpoint(&mut self, _object: u32, _property: &str, _value: &Value)
+        -> Option<Result<(), (Option<&'static str>, String)>> { None }
     fn number_setter(&self, _object: u32, _property: &str) -> bool {
         false
     }

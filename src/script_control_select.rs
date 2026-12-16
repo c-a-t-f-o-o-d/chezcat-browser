@@ -105,7 +105,7 @@ impl Bridge<'_> {
         let offset = unsigned_long(value)?;
         let node = self.node(object).map_err(|text| (None, text))?;
         let (start, end, backward) = if let Some(control) = self.forms.controls.get(&node) {
-            self.state.work(control.value.chars.len()).map_err(|text| (None, text))?;
+            self.state.work(control.value.chars.len().saturating_mul(2)).map_err(|text| (None, text))?;
             let range = control.value.range();
             let start: usize = control.value.chars[..range.start].iter().map(|ch|ch.len_utf16()).sum();
             let end: usize = control.value.chars[..range.end].iter().map(|ch|ch.len_utf16()).sum();

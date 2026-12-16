@@ -1,4 +1,40 @@
 #[test]
+fn control_endpoint_canonical_numeric_hooks_descriptors_overrides_and_applicability() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+for(var row of [[HTMLInputElement,x,a],[HTMLTextAreaElement,a,x]]){
+ var C=row[0],target=row[1],wrong=row[2],sd=Object.getOwnPropertyDescriptor(C.prototype,'selectionStart'),ed=Object.getOwnPropertyDescriptor(C.prototype,'selectionEnd'),calls=0;
+ if(sd.set.length!==1||sd.set.name!=='set selectionStart'||!sd.enumerable||!sd.configurable||Object.getOwnPropertyDescriptor(target,'selectionStart')!==undefined)throw 'endpoint descriptors';
+ target.setSelectionRange(0,4);var numeric={valueOf:function(){calls++;return 1.9;},toString:function(){throw 'wrong hint';}};sd.set.call(target,numeric);ed.set.call(target,3.9);if(calls!==1||target.selectionStart!==1||target.selectionEnd!==3)throw 'numeric endpoints';
+ sd.set.call(target,4);if(target.selectionStart!==4||target.selectionEnd!==4)throw 'start expands';ed.set.call(target,2);if(target.selectionStart!==2||target.selectionEnd!==2)throw 'end collapses';
+ sd.set.call(target,-1);if(target.selectionStart!==4||target.selectionEnd!==4)throw 'unsigned wrap';ed.set.call(target,4294967297);if(target.selectionStart!==1||target.selectionEnd!==1)throw 'modulo endpoint';sd.set.call(target,null);ed.set.call(target,undefined);if(target.selectionStart!==0||target.selectionEnd!==0)throw 'null undefined';
+ for(var bad of [{},document,wrong,Object.create(C.prototype)]){try{sd.set.call(bad,numeric);throw 'brand allowed';}catch(e){if(!(e instanceof TypeError))throw e;}}if(calls!==1)throw 'brand ran hooks';
+ for(var badValue of [Symbol('offset'),1n]){try{ed.set.call(target,badValue);throw 'invalid number allowed';}catch(e){if(!(e instanceof TypeError))throw e;}}if(target.selectionEnd!==0)throw 'conversion mutated';
+ Object.defineProperty(target,'selectionStart',{value:99,writable:true,configurable:true});sd.set.call(target,1);ed.set.call(target,3);if(target.selectionStart!==99||sd.get.call(target)!==1)throw 'saved setter shadow';delete target.selectionStart;
+ Object.defineProperty(C.prototype,'selectionEnd',{get:function(){return 88;},set:function(value){this.setAttribute('data-probe',value);},configurable:true});target.selectionEnd=2;if(target.getAttribute('data-probe')!=='2'||ed.get.call(target)!==3)throw 'author setter';ed.set.call(target,2);Object.defineProperty(C.prototype,'selectionEnd',ed);if(target.selectionEnd!==2)throw 'restored setter';
+ sd.set.call(target,{valueOf:function(){target.value='AB';return 1;}});ed.set.call(target,99);if(target.value!=='AB'||target.selectionStart!==1||target.selectionEnd!==2)throw 'current reentrant state';
+}
+for(var name of ['hidden','box','email']){var target=document.getElementById(name);if(target.selectionStart!==null)throw 'nullable getter';try{target.selectionStart=1;throw 'inapplicable write';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}}
+"#);
+}
+#[test]
+fn control_endpoint_queued_events_direction_detached_and_atomic_refusal() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+x.setSelectionRange(0,4);a.setSelectionRange(0,4);"#);drain(&mut d,&mut f,&mut p);
+ run(&mut d,&mut f,&mut p,r#"
+seen=[];var order=[];x.onselect=function(){order.push('select');};x.selectionStart=1;x.selectionEnd=3;x.selectionEnd=3;order.push('sync');Promise.resolve().then(function(){order.push('microtask');});if(order.join(',')!=='sync')throw 'synchronous select';
+"#);assert_eq!(p.state.control_selects.0.len(),2);drain(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,r#"
+if(order.join(',')!=='sync,microtask,select,select'||seen.join(',')!=='x,x')throw 'endpoint task ordering';a.remove();a.selectionStart=1;a.selectionEnd=3;if(a.isConnected||a.selectionStart!==1||a.selectionEnd!==3)throw 'detached state';
+x.value='A\uD83D\uDE00B';x.setSelectionRange(1,3,'backward');try{x.selectionEnd=2;throw 'split allowed';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(x.selectionStart!==1||x.selectionEnd!==3)throw 'split mutated';
+"#);let n=id(&d,"x");assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),(2,1));
+ run(&mut d,&mut f,&mut p,"x.selectionEnd=4;");assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),(3,1));
+}
+#[test]
+fn control_endpoint_saved_child_setter_origin_refusal_and_recovery() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var childStart=Object.getOwnPropertyDescriptor(frame.contentWindow.HTMLInputElement.prototype,'selectionStart').set;childStart.call(x,1);x.selectionEnd=3;");let n=id(&d,"x");let before=(f.controls[&n].value.anchor,f.controls[&n].value.cursor);
+ p.set_location(&crate::navigation::address("https://foreign-control-select.test/",&crate::navigation::Location::home()).unwrap());p.begin_job();let err=p.runtime.execute("childStart.call(x,{valueOf:function(){throw 'origin converted';}});",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(err.contains("origin")||err.contains("Security"),"{err}");assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),before);
+ p.set_location(&crate::navigation::address("https://control-select.test/start",&crate::navigation::Location::home()).unwrap());run(&mut d,&mut f,&mut p,"childStart.call(x,2);if(x.selectionStart!==2||x.selectionEnd!==3)throw 'origin recovery';");
+}
+#[test]
 fn control_endpoint_native_bounds_expand_collapse_and_utf16_refusal() {
  let(mut d,mut f,mut p)=fixture();
  for name in ["x","a"] {
