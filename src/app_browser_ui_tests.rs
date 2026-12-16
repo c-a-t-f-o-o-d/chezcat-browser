@@ -278,9 +278,7 @@ fn settings_apply_controls_scripts_images_zoom_home_and_persists() {
     key(&mut app, 0x09);
     assert!(focus(&app) == Action::BlockingOptions);
     key(&mut app, 0x09);
-    assert_eq!(focus(&app), Action::HstsClear);
-    key(&mut app, 0x09);
-    assert_eq!(focus(&app), Action::CookieClear);
+    assert_eq!(focus(&app), Action::PrivacyOptions);
     key(&mut app, 0x09);
     assert_eq!(focus(&app), Action::ThemeCatalog);
     for _ in 0..app.browser_focus_order().len() {
@@ -1273,19 +1271,102 @@ fn settings_clear_session_cookies_is_confirmed_shared_and_preserves_profile_stat
     let history_before = first.browsing_history.data().clone();
 
     first.show_settings();
+    click_visible(&mut first, Action::PrivacyOptions);
     click_visible(&mut first, Action::CookieClear);
     assert!(matches!(first.browser_panel.as_ref().unwrap().kind, PanelKind::CookieClear));
     click(&mut first, Action::Cancel);
     assert!(second.cookies.request_header(&origin, true, false).contains("session=private"));
     click_visible(&mut first, Action::CookieClear);
     click(&mut first, Action::ConfirmCookieClear);
-    assert!(matches!(first.browser_panel.as_ref().unwrap().kind, PanelKind::Settings));
+    assert!(matches!(first.browser_panel.as_ref().unwrap().kind, PanelKind::Privacy));
     assert_eq!(second.cookies.request_header(&origin, true, false), "");
     assert!(first.status.contains("1 session cookies across all open tabs"));
     assert_eq!(first.profile.data(), &profile_before);
     assert_eq!(first.browsing_history.data(), &history_before);
     first.cookies.set_document(&origin, "new=value; Secure; Path=/").unwrap();
     assert_eq!(second.cookies.document(&origin), "new=value");
+}
+
+#[test]
+fn privacy_panel_clear_named_browsing_state_confirms_and_preserves_other_data() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("combined-hsts.txt");
+    let hsts = Arc::new(crate::http::hsts::Store::open(path.clone()).unwrap());
+    let secure = crate::url::parse("https://account.example.test/").unwrap().0;
+    let plain = crate::url::parse("http://account.example.test/").unwrap().0;
+    hsts.observe(&secure, &[("Strict-Transport-Security".into(), "max-age=3600".into())],
+        std::time::SystemTime::now(), Instant::now()).unwrap();
+    let mut app = App::new();
+    app.use_trust_store(Arc::new(crate::trust::Store::unconfigured().with_hsts_store(hsts.clone())));
+    app.attach_profile(Store::open(fixture.profile()).unwrap());
+    app.open(&fixture.file("page.html", "<title>Private page</title>"));
+    assert!(!app.failed, "{}", app.status);
+    app.configure_browsing_history(&app.browsing_history.policy_token(),
+        crate::history::Policy { enabled: true, retention_days: None, clear_on_exit: false },
+        crate::history::now()).unwrap();
+    app.browsing_history_changed();
+    app.browsing_history.record(crate::history::now(), "Kept visit", "https://keep.example/").unwrap();
+    app.cookies.set_http(&secure, "session=private; HttpOnly; Secure; Path=/").unwrap();
+    let profile_before = app.profile.data().clone();
+    app.show_settings();
+    let controls = app.browser_controls();
+    let privacy = controls.iter().find(|c| c.action == Action::PrivacyOptions).unwrap();
+    let theme = controls.iter().find(|c| c.action == Action::ThemeCatalog).unwrap();
+    assert!(privacy.rect.y + privacy.rect.h <= theme.rect.y);
+    click_visible(&mut app, Action::PrivacyOptions);
+    click_visible(&mut app, Action::BrowsingClear);
+    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::BrowsingClear));
+    click(&mut app, Action::Cancel);
+    assert!(hsts.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap().secure);
+    assert!(!app.browsing_history.data().entries.is_empty());
+    assert!(!app.cookies.request_header(&secure, true, false).is_empty());
+    click_visible(&mut app, Action::BrowsingClear);
+    click(&mut app, Action::ConfirmBrowsingClear);
+    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::Privacy));
+    assert!(app.browsing_history.data().entries.is_empty());
+    assert_eq!(app.cookies.request_header(&secure, true, false), "");
+    assert_eq!(hsts.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap(), plain);
+    assert_eq!(app.profile.data(), &profile_before);
+    assert!(app.status.contains("Bookmarks, passwords and downloads are unchanged"));
+    assert_eq!(crate::http::hsts::Store::open(path).unwrap()
+        .transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap(), plain);
+}
+
+#[test]
+fn privacy_panel_reports_partial_failure_without_claiming_atomic_clear() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("combined-failure-hsts.txt");
+    let hsts = Arc::new(crate::http::hsts::Store::open(path.clone()).unwrap());
+    let secure = crate::url::parse("https://account.example.test/").unwrap().0;
+    let plain = crate::url::parse("http://account.example.test/").unwrap().0;
+    hsts.observe(&secure, &[("Strict-Transport-Security".into(), "max-age=3600".into())],
+        std::time::SystemTime::now(), Instant::now()).unwrap();
+    let mut app = App::new();
+    app.use_trust_store(Arc::new(crate::trust::Store::unconfigured().with_hsts_store(hsts.clone())));
+    app.attach_profile(Store::open(fixture.profile()).unwrap());
+    app.open(&fixture.file("page.html", "<title>Private page</title>"));
+    app.configure_browsing_history(&app.browsing_history.policy_token(),
+        crate::history::Policy { enabled: true, retention_days: None, clear_on_exit: false },
+        crate::history::now()).unwrap();
+    app.browsing_history_changed();
+    assert!(app.browsing_history.record(crate::history::now(), "Kept visit", "https://keep.example/").unwrap().is_some());
+    assert!(!app.browsing_history.data().entries.is_empty());
+    app.cookies.set_http(&secure, "session=private; HttpOnly; Secure; Path=/").unwrap();
+    let lock = path.with_file_name("combined-failure-hsts.txt.lock");
+    std::fs::write(&lock, b"other writer").unwrap();
+    app.show_settings();
+    click_visible(&mut app, Action::PrivacyOptions);
+    click_visible(&mut app, Action::BrowsingClear);
+    click(&mut app, Action::ConfirmBrowsingClear);
+    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::BrowsingClear));
+    assert!(app.status.starts_with("Partially cleared browsing state"));
+    assert!(app.status.contains("failed: HTTPS rules:"));
+    assert_eq!(app.browser_panel.as_ref().unwrap().error, app.status);
+    assert!(app.browsing_history.data().entries.is_empty());
+    assert_eq!(app.cookies.request_header(&secure, true, false), "");
+    std::fs::remove_file(lock).unwrap();
+    assert!(crate::http::hsts::Store::open(path).unwrap()
+        .transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap().secure);
 }
 
 #[test]
@@ -1316,13 +1397,14 @@ fn settings_clear_learned_https_rules_is_profile_scoped_and_preserves_history() 
     let history_before = app.browsing_history.data().clone();
 
     app.show_settings();
+    click_visible(&mut app, Action::PrivacyOptions);
     click_visible(&mut app, Action::HstsClear);
     assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::HstsClear));
     click(&mut app, Action::Cancel);
     assert!(first.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).unwrap().secure);
     click_visible(&mut app, Action::HstsClear);
     click(&mut app, Action::ConfirmHstsClear);
-    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::Settings));
+    assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::Privacy));
     assert!(app.status.contains("History and bookmarks are unchanged"));
     assert_eq!(app.profile.data(), &profile_before);
     assert_eq!(app.browsing_history.data(), &history_before);
@@ -1354,6 +1436,7 @@ fn settings_clear_learned_https_rules_reports_durable_failure_without_success() 
     std::fs::write(&lock_path, b"other writer").unwrap();
 
     app.show_settings();
+    click_visible(&mut app, Action::PrivacyOptions);
     click_visible(&mut app, Action::HstsClear);
     click(&mut app, Action::ConfirmHstsClear);
     let panel = app.browser_panel.as_ref().unwrap();
