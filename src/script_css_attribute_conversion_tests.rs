@@ -28,7 +28,17 @@ var length=s.length;s['font-size']=null;if(s.fontSize!==''||s.length!==length-1|
 before=t.getAttribute('style');s.fontSize=null;if(t.getAttribute('style')!==before||observer.takeRecords().length)throw 'absent null no-op';
 "#);}
 #[test]
-fn css_attribute_conversion_unknown_boundary_real_refusal_and_recovery(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style,hits=0,before=t.getAttribute('style'),value={toString:function(){hits++;return 'none';}};");assert_eq!(p.console_eval(&mut d,&mut f,"s.scrollSnapType=value;").errors,1);run(&mut d,&mut f,&mut p,"if(hits!==0||t.getAttribute('style')!==before||'scrollSnapType' in s)throw 'unknown boundary changed';");
+fn css_attribute_conversion_unknown_boundary_real_refusal_and_recovery() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+        var t=document.getElementById('target'),s=t.style,hits=0,before=t.getAttribute('style');
+        var value={toString:function(){hits++;return 'none';}};
+        if ('scrollSnapType' in s) throw 'unexpected native support';
+        s.scrollSnapType=value;
+        if(hits!==0||t.getAttribute('style')!==before||s.scrollSnapType!==value||
+           s.getPropertyValue('scroll-snap-type')!=='')throw 'unknown name entered CSS conversion';
+        if(!delete s.scrollSnapType||'scrollSnapType' in s)throw 'ordinary property was retained';
+    "#);
 let limit=p.state.limits.host.string_bytes;p.state.limits.host.string_bytes=8;assert_eq!(p.console_eval(&mut d,&mut f,"hits=0;s.fontSize={toString:function(){hits++;return '123456789px';}};").errors,1);p.state.limits.host.string_bytes=limit;run(&mut d,&mut f,&mut p,"if(hits!==1||t.getAttribute('style')!==before)throw 'string bound changed style';");
 let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
 for copies in [false,true]{p.begin_job();let commits=p.state.dom_commits;if copies{p.state.copy_work=0}else{p.state.host_work=0};let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.set_style(n,"font-size","22px","").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);}

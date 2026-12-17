@@ -8,25 +8,25 @@ fn page(spare:usize)->(Document,Forms,Page){
     doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::new();
     assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);(doc,forms,page)
 }
-fn stores(state:&State)->[usize;5]{[state.dom.created.storage_bytes(),state.detached_nodes.storage_bytes(),state.detached_images.storage_bytes(),state.dom.fragment_scripts.storage_bytes(),state.dom.force_async.storage_bytes()]}
+fn stores(state:&State)->[usize;6]{[state.dom.created.storage_bytes(),state.detached_nodes.storage_bytes(),state.detached_images.storage_bytes(),state.dom.fragment_scripts.storage_bytes(),state.dom.force_async.storage_bytes(),state.dom.retriable_parser_scripts.storage_bytes()]}
 #[test]
-fn node_identity_joint_exact_five_bitmap_growth_preserves_old_flags_and_publishes_once(){
+fn node_identity_joint_exact_six_bitmap_growth_preserves_old_flags_and_publishes_once(){
     let(mut doc,mut forms,mut page)=page(8);
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
     let Value::Host(held)=bridge.create_dom_node(NodeKind::DocumentFragment).unwrap()else{panic!("real Fragment")};
-    assert_eq!(bridge.doc.nodes.len(),256);assert_eq!(stores(bridge.state),[4*size_of::<u64>();5]);
-    let before=bridge.state.retained;let core=bridge.doc.nodes.capacity();let needed=5*size_of::<u64>();
+    assert_eq!(bridge.doc.nodes.len(),256);assert_eq!(stores(bridge.state),[4*size_of::<u64>();6]);
+    let before=bridge.state.retained;let core=bridge.doc.nodes.capacity();let needed=6*size_of::<u64>();
     bridge.state.retained_limit=before+needed-1;
     assert!(bridge.create_dom_node(NodeKind::DocumentFragment).is_err());
-    assert_eq!(stores(bridge.state),[4*size_of::<u64>();5]);assert_eq!(bridge.doc.nodes.len(),256);assert_eq!(bridge.doc.nodes.capacity(),core);
+    assert_eq!(stores(bridge.state),[4*size_of::<u64>();6]);assert_eq!(bridge.doc.nodes.len(),256);assert_eq!(bridge.doc.nodes.capacity(),core);
     assert_eq!(bridge.state.retained,before);assert!(bridge.state.dom.created.contains(&255));assert!(bridge.state.detached_nodes.contains(&255));
     bridge.state.retained_limit+=1;bridge.state.copy_work=0;
-    assert!(bridge.create_dom_node(NodeKind::DocumentFragment).is_err());assert_eq!(stores(bridge.state),[4*size_of::<u64>();5]);
-    bridge.state.copy_work=size_of::<Node>()+2+size_of::<Option<usize>>()+size_of::<usize>()+5*5*size_of::<u64>();
+    assert!(bridge.create_dom_node(NodeKind::DocumentFragment).is_err());assert_eq!(stores(bridge.state),[4*size_of::<u64>();6]);
+    bridge.state.copy_work=size_of::<Node>()+2+size_of::<Option<usize>>()+size_of::<usize>()+6*5*size_of::<u64>();
     let Value::Host(created)=bridge.create_dom_node(NodeKind::DocumentFragment).unwrap()else{panic!("real Fragment")};
     assert_eq!(created,node_handle(256));assert_eq!(held,node_handle(255));assert_eq!(bridge.state.copy_work,0);
-    assert_eq!(stores(bridge.state),[5*size_of::<u64>();5]);assert_eq!(bridge.state.retained,before+needed);
-    for node in [255,256]{assert!(bridge.state.dom.created.contains(&node));assert!(bridge.state.detached_nodes.contains(&node));assert!(!bridge.state.detached_images.contains(&node));assert!(!bridge.state.dom.fragment_scripts.contains(&node));assert!(!bridge.state.dom.force_async.contains(&node));}
+    assert_eq!(stores(bridge.state),[5*size_of::<u64>();6]);assert_eq!(bridge.state.retained,before+needed);
+    for node in [255,256]{assert!(bridge.state.dom.created.contains(&node));assert!(bridge.state.detached_nodes.contains(&node));assert!(!bridge.state.detached_images.contains(&node));assert!(!bridge.state.dom.fragment_scripts.contains(&node));assert!(!bridge.state.dom.force_async.contains(&node));assert!(!bridge.state.dom.retriable_parser_scripts.contains(&node));}
 }
 #[test]
 fn node_identity_loaded_detach_reuses_paid_domain_at_full_retained_allowance(){
