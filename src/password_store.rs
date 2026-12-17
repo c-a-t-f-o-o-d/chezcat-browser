@@ -238,6 +238,11 @@ impl Store {
     }
 
     fn commit_with(&mut self, next_id: u64, entries: Vec<Entry>, after_parent_creation: impl FnOnce()) -> Result<(), String> {
+        self.commit_with_lock(next_id, entries, after_parent_creation, WriterLock::acquire)
+    }
+
+    fn commit_with_lock(&mut self, next_id: u64, entries: Vec<Entry>, after_parent_creation: impl FnOnce(),
+        acquire_lock: impl FnOnce(&Path) -> Result<WriterLock, String>) -> Result<(), String> {
         let plaintext = encode_entries(next_id, &entries)?;
         #[cfg(test)]
         if self.path.is_none() {
@@ -270,11 +275,17 @@ impl Store {
         after_parent_creation();
         #[cfg(windows)]
         self.check_selected_parent(path)?;
-        let _lock = WriterLock::acquire(path)?;
+        let _lock = acquire_lock(path)?;
+        #[cfg(windows)]
+        ensure_vault_writer_parent(_lock.file.as_ref().unwrap(),
+            self.selected_parent.as_deref().ok_or("The selected password-vault folder is unavailable.")?)?;
         self.check_original(path)?;
         #[cfg(windows)]
         self.check_selected_parent(path)?;
         let mut staged = Temporary::create(path)?;
+        #[cfg(windows)]
+        ensure_vault_writer_parent(staged.file.as_ref().unwrap(),
+            self.selected_parent.as_deref().ok_or("The selected password-vault folder is unavailable.")?)?;
         let file = staged.file.as_mut().ok_or("The staged vault is unavailable.")?;
         file.write_all(&encoded).and_then(|()| file.sync_all())
             .map_err(|error| format!("Cannot finish saving the encrypted vault: {error}"))?;
@@ -284,7 +295,12 @@ impl Store {
         staged.file.take();
         self.check_original(path)?;
         #[cfg(windows)]
-        self.check_selected_parent(path)?;
+        {
+            self.check_selected_parent(path)?;
+            let selected_parent = self.selected_parent.as_deref().ok_or("The selected password-vault folder is unavailable.")?;
+            ensure_vault_writer_parent(_lock.file.as_ref().unwrap(), selected_parent)?;
+            ensure_vault_writer_parent(staged.file.as_ref().unwrap(), selected_parent)?;
+        }
         fs::rename(&staged.path, path)
             .map_err(|error| format!("Cannot replace the encrypted vault: {error}"))?;
         staged.installed = true;
@@ -589,6 +605,22 @@ fn read_snapshot_with(path: &Path, after_check: impl FnOnce()) -> Result<Option<
 
 #[cfg(windows)]
 fn ensure_vault_identity(file: &File, expected: &Path) -> Result<(), String> {
+    if opened_vault_path(file)? != expected {
+        return Err("The opened password vault path changed before loading.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_vault_writer_parent(file: &File, selected_parent: &Path) -> Result<(), String> {
+    if opened_vault_path(file)?.parent() != Some(selected_parent) {
+        return Err("The opened password-vault writer parent changed before saving.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn opened_vault_path(file: &File) -> Result<PathBuf, String> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
@@ -610,11 +642,7 @@ fn ensure_vault_identity(file: &File, expected: &Path) -> Result<(), String> {
             return Err(format!("Cannot resolve the opened password vault: {}", std::io::Error::last_os_error()));
         }
         if length < path.len() {
-            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
-            if actual != expected {
-                return Err("The opened password vault path changed before loading.".into());
-            }
-            return Ok(());
+            return Ok(PathBuf::from(OsString::from_wide(&path[..length])));
         }
         if length > 32768 {
             return Err("The opened password vault path is too long.".into());
