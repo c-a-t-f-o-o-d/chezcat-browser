@@ -58,6 +58,11 @@ impl Geometry {
                     if let Some(value) = request {
                         let pixels = (value * f64::from(self.zoom)).round()
                             .clamp(0.0, f64::from(self.viewport_max_scroll_x)) as i32;
+                        if self.smooth_root_active {
+                            self.smooth_root_target.get_or_insert((self.scroll_x, self.scroll)).0 = pixels;
+                            return Ok(self.css_scroll_x());
+                        }
+                        self.smooth_root_target = None;
                         if pixels != self.scroll_x {
                             self.scroll_x = pixels;
                             self.pending_scroll_x = Some(pixels);
@@ -71,6 +76,11 @@ impl Geometry {
                             .round()
                             .clamp(0.0, f64::from(self.viewport_max_scroll.max(0)))
                             as i32;
+                        if self.smooth_root_active {
+                            self.smooth_root_target.get_or_insert((self.scroll_x, self.scroll)).1 = pixels;
+                            return Ok(self.css_scroll_y());
+                        }
+                        self.smooth_root_target = None;
                         if pixels != self.scroll {
                             self.scroll = pixels;
                             self.pending_scroll = Some(pixels);
@@ -160,6 +170,22 @@ pub(crate) enum ScrollIntoViewBlock {
 }
 
 impl Geometry {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn smooth_scroll_into_view(
+        &mut self, doc: &Document, forms: &Forms, node: usize, root: usize,
+        parents: &[Option<usize>], block: ScrollIntoViewBlock,
+        inline: ScrollIntoViewBlock, nearest_container: bool,
+        host_work: &mut usize, copy_work: &mut usize,
+    ) -> Result<(), String> {
+        self.smooth_root_active = true;
+        self.smooth_root_target = None;
+        let result = self.scroll_into_view(doc, forms, node, root, parents, block, inline,
+            nearest_container, host_work, copy_work);
+        self.smooth_root_active = false;
+        if result.is_err() { self.smooth_root_target = None; }
+        result
+    }
+
     /// Align a measured element through its nested scroll containers, then
     /// the root. Horizontal nested movement uses the measured forward range.
     #[allow(clippy::too_many_arguments)]
@@ -264,6 +290,9 @@ impl Geometry {
                     let move_x = horizontal && scroll_width > client.width;
                     let move_y = vertical && scroll_height > client.height;
                     if move_x || move_y {
+                        if self.smooth_root_active {
+                            return Err("Smooth nested scrollIntoView requires measured animation support.".into());
+                        }
                         if client.width <= 0 || client.height <= 0 {
                             return Err("Nested scrollIntoView requires positive client dimensions.".into());
                         }

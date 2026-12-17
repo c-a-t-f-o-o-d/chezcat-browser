@@ -239,6 +239,7 @@ impl App {
     pub fn next_page_timer(&self) -> Option<Instant> {
         self.next_script_timer()
             .into_iter()
+            .chain(self.smooth_root_scroll.map(|scroll| scroll.next_tick))
             .chain(self.next_image_frame())
             .chain(self.next_media_timer())
             .chain(self.next_audio_timer())
@@ -254,7 +255,32 @@ impl App {
         let images = self.poll_image_frames_at(Instant::now());
         let media=self.poll_media_timer_at(Instant::now());
         let audio=self.poll_audio_timer_at(Instant::now());
-        self.apply_script_scroll() || pause_changed || scripts || images || media || audio
+        let pending_scroll = self.apply_script_scroll();
+        let smooth_scroll = self.poll_smooth_root_scroll(Instant::now());
+        pending_scroll || smooth_scroll || pause_changed || scripts || images || media || audio
+    }
+
+    fn poll_smooth_root_scroll(&mut self, now: Instant) -> bool {
+        let Some(mut scroll) = self.smooth_root_scroll else { return false; };
+        if now < scroll.next_tick { return false; }
+        self.smooth_root_scroll = None;
+        let elapsed = now.saturating_duration_since(scroll.started).as_millis().min(300) as i64;
+        // Cubic ease-out reaches the exact measured target in a bounded 300 ms.
+        let remaining = 300 - elapsed;
+        let fraction = 300_i64.pow(3) - remaining.pow(3);
+        let denominator = 300_i64.pow(3);
+        let step = |from: i32, to: i32| {
+            (i64::from(from) + i64::from(to - from) * fraction / denominator) as i32
+        };
+        self.set_scroll_x(step(scroll.from_x, scroll.to_x));
+        self.set_scroll(step(scroll.from_y, scroll.to_y));
+        if elapsed == 300 {
+            self.smooth_root_scroll = None;
+        } else {
+            scroll.next_tick = now + std::time::Duration::from_millis(16);
+            self.smooth_root_scroll = Some(scroll);
+        }
+        true
     }
 }
 

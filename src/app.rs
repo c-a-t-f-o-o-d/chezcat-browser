@@ -149,6 +149,16 @@ enum View {
     Source,
     Resources,
 }
+
+#[derive(Clone, Copy)]
+struct SmoothRootScroll {
+    from_x: i32,
+    from_y: i32,
+    to_x: i32,
+    to_y: i32,
+    started: std::time::Instant,
+    next_tick: std::time::Instant,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct TextPoint {
     run: usize,
@@ -277,6 +287,7 @@ pub struct App {
     pub height: i32,
     pub scroll: i32,
     pub scroll_x: i32,
+    smooth_root_scroll: Option<SmoothRootScroll>,
     pub source: Option<PathBuf>,
     pub status: String,
     validation_status:Option<(u64,String)>,
@@ -430,6 +441,7 @@ impl App {
             height: 760,
             scroll: 0,
             scroll_x: 0,
+            smooth_root_scroll: None,
             source: None,
             status: String::new(),
             validation_status:None,
@@ -1931,6 +1943,7 @@ impl App {
         self.close_bookmark_popup();
         self.view = View::Page;
         self.alternate = None;
+        self.smooth_root_scroll = None;
         self.set_scroll(0);
         self.wheel_remainder = 0;
         self.wheel_remainder_x = 0;
@@ -2193,6 +2206,7 @@ impl App {
         self.sync_editors();
     }
     pub fn set_zoom(&mut self, zoom: f32) {
+        self.smooth_root_scroll = None;
         if !zoom.is_finite() {
             return;
         }
@@ -2228,6 +2242,7 @@ impl App {
         let nested_x = page.take_nested_scroll_x_requests();
         let root = page.take_viewport_scroll_request();
         let root_x = page.take_viewport_scroll_x_request();
+        let smooth_root = page.take_smooth_root_scroll_target();
         let mut changed = false;
         if self.alternate.is_none() {
             for (node, target) in nested {
@@ -2247,6 +2262,7 @@ impl App {
             self.hover = None;
         }
         if let Some(target) = root {
+            self.smooth_root_scroll = None;
             if self.view == View::Page {
                 self.set_scroll(target);
             } else {
@@ -2257,12 +2273,25 @@ impl App {
             changed = true;
         }
         if let Some(target) = root_x {
+            self.smooth_root_scroll = None;
             self.set_scroll_x(target);
             changed = true;
+        }
+        if let Some((x, y)) = smooth_root {
+            if self.view == View::Page && self.alternate.is_none()
+                && !self.native_page_active() && (x != self.scroll_x || y != self.scroll) {
+                let now = std::time::Instant::now();
+                self.smooth_root_scroll = Some(SmoothRootScroll {
+                    from_x: self.scroll_x, from_y: self.scroll, to_x: x, to_y: y,
+                    started: now, next_tick: now + std::time::Duration::from_millis(16),
+                });
+                changed = true;
+            }
         }
         changed
     }
     fn set_scroll_x(&mut self, scroll: i32) {
+        self.smooth_root_scroll = None;
         if self.view != View::Page {
             self.scroll_x = scroll.max(0);
             if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(self.scroll_x); }
@@ -2284,6 +2313,7 @@ impl App {
         if moved && self.native_page_active() { self.request_visual_update(); }
     }
     fn set_scroll(&mut self, scroll: i32) {
+        self.smooth_root_scroll = None;
         let scroll = scroll.clamp(0, self.max_scroll());
         let moved=scroll!=self.scroll;
         if moved {
@@ -2301,6 +2331,7 @@ impl App {
         if moved && self.native_page_active() { self.request_native_scroll(); }
     }
     fn scroll_for_user(&mut self, position: i32) {
+        self.smooth_root_scroll = None;
         self.user_changed_loading_position();
         self.set_scroll(position);
     }
@@ -2324,6 +2355,7 @@ impl App {
             return;
         }
         self.user_changed_loading_position();
+        self.smooth_root_scroll = None;
         if ctrl {
             self.set_zoom(self.zoom + delta as f32 / 1200.0);
             return;
