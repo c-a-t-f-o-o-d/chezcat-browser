@@ -1649,6 +1649,23 @@ impl Bridge<'_> {
         Ok(Some(length - suffix))
     }
 
+    fn prepare_caption_child_edit(&mut self, owner: usize, parent: usize, child: usize,
+        reference: Option<usize>, remove: bool, descendants: &[usize]) -> Result<Option<CaptionReplacement>, String> {
+        let current = &self.doc.nodes[parent].children;
+        let count = current.len().checked_add(1).ok_or("BUTTON child count overflow.")?;
+        self.state.work(count)?;
+        self.state.copies(count.checked_mul(size_of::<usize>()).ok_or("BUTTON child copy overflow.")?)?;
+        let mut children = Vec::new();
+        children.try_reserve_exact(count).map_err(|_| "BUTTON child reservation failed.")?;
+        for &node in current {
+            if node == child { continue; }
+            if reference == Some(node) { children.push(child); }
+            children.push(node);
+        }
+        if !remove && reference.is_none() { children.push(child); }
+        self.prepare_caption_replacement(Some(owner), (parent, &children), None, descendants, &[])
+    }
+
     fn mutate_dom_tree(
         &mut self,
         parent: usize,
@@ -1691,8 +1708,10 @@ impl Bridge<'_> {
         }
         let mut ancestor = Some(parent);
         let mut parent_depth = 0usize;
+        let mut caption_owner = None;
         while let Some(index) = ancestor {
             self.state.work(1)?;
+            if caption_owner.is_none() && self.native_button(index) { caption_owner = Some(index); }
             if index == child && method != "removeChild" {
                 return Err("HierarchyRequestError: Insertion would create a DOM cycle.".into());
             }
@@ -1719,13 +1738,20 @@ impl Bridge<'_> {
             && self.state.tree.parents[parent].is_none() && self.state.detached_nodes.contains(&parent)
             && self.doc.nodes[parent].children.is_empty() && old_parent.is_none() && self.is_native_leaf_text(child)
             && self.inert_node_type(node_handle(parent)).is_none();
-        if !first_select_edge && !fresh_option_text { self.script_text_child_mutation_ancestors(parent, child)?; }
+        let caption_owner = caption_owner.filter(|_| !first_select_edge && !fresh_option_text);
+        if caption_owner.is_some() {
+            self.checked_replacement_ancestors(parent, self.is_native_leaf_text(child), None, caption_owner)?;
+        } else if !first_select_edge && !fresh_option_text {
+            self.script_text_child_mutation_ancestors(parent, child)?;
+        }
         // Moving Text from an eligible script can run the original source
         // at the removal hook, before inserting at the destination.
         if let Some(source) = old_parent.filter(|_| method != "removeChild" && !first_select_edge) {
             // The native capability checked both source and destination for
             // admitted OPTION/category moves. Other sources retain this guard.
-            self.text_child_mutation_ancestors(source, child)?;
+            if source != parent || caption_owner.is_none() {
+                self.text_child_mutation_ancestors(source, child)?;
+            }
         }
         let (descendants, depth, referrer_policy) = if first_select_edge {
             // The prepared capability admits OPTION leaves or one OPTGROUP
@@ -1759,6 +1785,10 @@ impl Bridge<'_> {
                 .saturating_add(old_parent.map_or(0, |node| self.doc.nodes[node].children.len()))
                 .saturating_add(descendants.len()),
         )?;
+        let caption = if let Some(owner) = caption_owner {
+            self.prepare_caption_child_edit(owner, parent, child, reference, method == "removeChild", &descendants)?
+        } else { None };
+        let caption_growth = caption.as_ref().map_or(0, |plan| plan.growth);
         let was_connected = self.state.dom.connected[child];
         let connected = method != "removeChild" && self.state.dom.connected[parent];
         let sheets=self.prepare_style_transfers(&descendants,&[],connected)?;
@@ -1768,7 +1798,8 @@ impl Bridge<'_> {
             None => self.prepare_select_form_change(None, &[(child, if method == "removeChild" { None } else { Some(parent) })])? };
         let (child_growth, child_bytes) = if method=="removeChild" || old_parent==Some(parent) { (None, 0) } else {
             let available = self.state.retained_limit.saturating_sub(self.state.retained)
-                .checked_sub(form_plan.retained_bytes).ok_or("DOM child/native storage allowance exhausted.")?;
+                .checked_sub(form_plan.retained_bytes).and_then(|bytes| bytes.checked_sub(caption_growth))
+                .ok_or("DOM child/native storage allowance exhausted.")?;
             retained_storage::grow(&self.doc.nodes[parent].children, 1, available)?
         };
         let copied = old_parent.map_or(0, |node| self.doc.nodes[node].children.len())
@@ -1776,7 +1807,8 @@ impl Bridge<'_> {
             .and_then(|slots|slots.checked_add(if child_growth.is_some(){self.doc.nodes[parent].children.len()}else{0}))
             .and_then(|slots|slots.checked_mul(size_of::<usize>()))
             .and_then(|bytes|bytes.checked_add(form_plan.retained_bytes)).ok_or("DOM child/native copy work overflow.")?;
-        let bytes = child_bytes.checked_add(form_plan.retained_bytes).ok_or("DOM child/native storage overflow.")?;
+        let bytes = child_bytes.checked_add(form_plan.retained_bytes)
+            .and_then(|bytes| bytes.checked_add(caption_growth)).ok_or("DOM child/native storage overflow.")?;
         self.state.prepare_range_changes(2,descendants.len())?;
         let source_position = if self.state.ranges.is_empty() {None} else {
             self.state.work(old_parent.map_or(0,|source|self.doc.nodes[source].children.len()))?;
@@ -1841,6 +1873,7 @@ impl Bridge<'_> {
             }
         }
         form_plan.commit(self.forms);
+        if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_inline_sheet_batch(sheets);
         self.commit_blank_frames(&descendants, frames);
         self.commit_image_connections(image_plans);
