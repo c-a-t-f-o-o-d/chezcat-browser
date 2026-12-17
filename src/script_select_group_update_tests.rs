@@ -17,7 +17,7 @@ fn group_update_add_reorder_remove_retains_native_identity_and_live_views(){
 #[test]
 fn group_update_dirty_defaults_empty_selection_and_reset_survive_moves(){
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);
- run(&mut d,&mut f,&mut p,"a.selected=true;g.appendChild(a);if(s.value!=='a'||s.selectedIndex!==1||selected[0]!==a||!b.defaultSelected||b.selected)throw 'dirty move';s.selectedIndex=-1;g.insertBefore(a,b);if(s.selectedIndex!==-1||selected.length||a.selected||b.selected)throw 'empty move';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==1)throw 'reset';c.defaultSelected=true;g.insertBefore(c,a);if(s.value!=='c'||selected[0]!==c||s.selectedIndex!==0)throw 'new authored selected';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b)throw 'last authored default';");
+ run(&mut d,&mut f,&mut p,"a.selected=true;g.appendChild(a);if(s.value!=='a'||s.selectedIndex!==1||selected[0]!==a||!b.defaultSelected||b.selected)throw 'dirty move';s.selectedIndex=-1;g.insertBefore(a,b);if(s.selectedIndex!==-1||selected.length||a.selected||b.selected)throw 'empty move';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==1)throw 'reset';c.defaultSelected=true;g.insertBefore(c,a);if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==2||!c.defaultSelected)throw 'existing later selection';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b)throw 'last authored default';");
 }
 
 #[test]
@@ -49,10 +49,10 @@ fn group_update_cross_parent_foreign_resource_complex_and_model_guards_are_atomi
  for (markup,setup,operation)in [
   (SELECT.to_string(),"","h.appendChild(b);"),
   (SELECT.to_string(),"","s.appendChild(b);"),
-  (SELECT.to_string(),"","g.appendChild(document.createElement('optgroup'));"),
-  (SELECT.to_string(),"","g.appendChild(document.createElementNS('urn:foreign','option'));"),
-  (SELECT.to_string(),"c.appendChild(document.createElement('span'));","g.appendChild(c);"),
-  (SELECT.to_string(),"","g.appendChild(document.createElement('script'));"),
+  (SELECT.to_string(),"var x=document.createElement('optgroup');","g.appendChild(x);"),
+  (SELECT.to_string(),"var x=document.createElementNS('urn:foreign','option');","g.appendChild(x);"),
+  (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"","g.appendChild(c);"),
+  (SELECT.to_string(),"var x=document.createElement('script');","g.appendChild(x);"),
   (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"","g.appendChild(c);"),
   (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"","g.appendChild(c);")
  ]{
