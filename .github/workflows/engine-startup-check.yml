@@ -1,0 +1,105 @@
+name: Headless script startup
+on:
+  push:
+    branches: ['checks/engine-startup-1583']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '5d5a3e8ea4e538cb895b7c873671abb8033d469e'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '5d5a3e8ea4e538cb895b7c873671abb8033d469e'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: compile
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+      - name: Check thread attribute ABI and script startup
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          cd "$RUNNER_TEMP"
+          printf '#include <pthread.h>\n_Static_assert(sizeof(pthread_attr_t) == 56 && _Alignof(pthread_attr_t) == 8 && sizeof(pthread_t) == 8, "Unexpected thread attribute ABI");\n' | cc -c -x c -o attrs.o -
+          python3 - "$exe" before <<'PY'
+          import pathlib, subprocess, sys, re, time
+          p = pathlib.Path
+          checks = {
+              "short": "(function step(n){return n===0?1:step(n-1);})(8)",
+              "deep": "(function step(n){return n===0?1:step(n-1);})(40)",
+              "small": 'new RegExp("'+'(a)'*16+'").test("'+'a'*16+'")',
+              "captures": 'new RegExp("'+'(a)'*17+'").test("'+'a'*17+'")',
+              "timing": "typeof performance.timing.navigationStart",
+              "optional": "typeof performance.timing.extraMember",
+              "mark": 'performance.mark("boot",{startTime:1.5,detail:{label:"ok"}}).detail.label',
+              "year": "new Date(0).getUTCFullYear()",
+              "offset": "new Date(0).getTimezoneOffset()",
+          }
+          src = "<!doctype html><title>Startup tests</title><body>"
+          for key, expression in checks.items():
+              src += '<p id="'+key+'">pending</p><script>document.getElementById("'+key+'").textContent="'+key+'-"+('+expression+');</script>'
+          src += '<div id="tree">' + '<div><span></span><span></span></div>'*200 + '</div>'
+          src += '''<p id="sum">pending</p><script>
+          var walker=document.createTreeWalker(document.getElementById("tree"),1);
+          var total=0;while(walker.nextNode())total++;
+          document.getElementById("sum").textContent="walk-"+total;
+          </script></body>'''
+          import http.server, threading
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type","text/html; charset=utf-8")
+                  self.send_header("Content-Length",str(len(src.encode())))
+                  self.end_headers()
+                  self.wfile.write(src.encode())
+          srv = http.server.HTTPServer(("127.0.0.1",0), Handler)
+          threading.Thread(target=srv.serve_forever,daemon=True).start()
+          p('actions.tsv').write_text("snapshot\tready\n")
+          start = time.monotonic()
+          subprocess.run([sys.argv[1], "http://127.0.0.1:%s/"%srv.server_port, "--javascript", "--no-profile", "--dev-input-script", "actions.tsv", "--dev-input-output", "probe"], check=True, timeout=120)
+          print('startup seconds', round(time.monotonic()-start,3))
+          layout = p("probe/final.layout.txt").read_text()
+          activity = p("probe/final.activity.txt").read_text()
+          print('startup layout',layout[:960])
+          for line in activity.splitlines():
+              if 'JavaScript error' in line or 'error(s)' in line or 'limit reached' in line:
+                  print('startup activity',line[:220])
+          if sys.argv[2] == "after":
+              for want in ['short-1','deep-1','small-true','captures-true','timing-number','optional-undefined','year-1970','offset-0','mark-ok','walk-600']:
+                  assert want in layout, want
+          PY
+      - name: Native script and DOM regression tests
+        if: always() && steps.compile.outcome == 'success'
+        run: >-
+          cargo test --locked --offline --jobs 1 --
+          --test-threads=1 regexp_to_string_tests:: regexp_test_protocol_tests::
