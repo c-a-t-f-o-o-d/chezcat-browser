@@ -1420,11 +1420,13 @@ impl Page {
             "cancelAnimationFrame",
             "getComputedStyle",
             "matchMedia",
+            "scrollTo",
+            "scrollBy",
             "addEventListener",
             "removeEventListener",
             "dispatchEvent",
         ] {
-            if matches!(name, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame" | "getComputedStyle" | "matchMedia") {
+            if matches!(name, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame" | "getComputedStyle" | "matchMedia" | "scrollTo" | "scrollBy") {
                 runtime
                     .define_global_operation(
                         name,
@@ -6363,6 +6365,7 @@ impl Host for Bridge<'_> {
         if script_inline_style::handle(object) && method == "item" { return Some(1); }
         if let Some(operation) = CanvasOperation::parse(method) { return Some(operation.arity()); }
         if object==WINDOW && method=="getComputedStyle" {return Some(1);}
+        if object==WINDOW && matches!(method, "scrollTo" | "scrollBy") {return Some(1);}
         if self.computed_style_receiver(object) || (STYLE_BASE..DATASET_BASE).contains(&object) {
             return match method { "getPropertyValue" | "getPropertyPriority" | "removeProperty" => Some(1), "setProperty" => Some(2), _ => None };
         }
@@ -6423,7 +6426,7 @@ impl Host for Bridge<'_> {
         if matches!(method,crate::javascript::HTML_FORM_SUBMIT|crate::javascript::HTML_FORM_RESET|crate::javascript::HTML_FORM_CHECK|crate::javascript::HTML_FORM_REPORT|crate::javascript::HTML_FORM_REQUEST) && self.event_target_interface(object) {return Some(object);}
         if self.event_target_interface(object) && crate::javascript::range_interface::operation(method) { return Some(object); }
         if self.event_target_interface(object)&&script_named_map::operation(method).is_some(){return Some(object);}
-        if object==WINDOW && matches!(method,"matchMedia"|MEDIA_QUERY_MATCHES|MEDIA_QUERY_MEDIA) {return Some(WINDOW);}
+        if object==WINDOW && matches!(method,"matchMedia"|MEDIA_QUERY_MATCHES|MEDIA_QUERY_MEDIA|"scrollTo"|"scrollBy") {return Some(WINDOW);}
         if crate::javascript::message_channel_interface::operation(method)
             && (object == WINDOW || self.frame_context(object).is_some())
         {
@@ -8093,6 +8096,11 @@ impl Host for Bridge<'_> {
             Value::Host(handle) if self.frame_context(*handle).is_some()=>Err(("NotSupportedError","Computed style for a child Window has no renderer binding.".into())),
             _=>Err(("TypeError","getComputedStyle requires a Window receiver.".into())),
         });}
+        if object==WINDOW && matches!(method, "scrollTo" | "scrollBy") {return Some(match receiver {
+            Value::Null|Value::Undefined|Value::Host(WINDOW)=>Ok(WINDOW),
+            Value::Host(handle) if self.frame_context(*handle).is_some()=>Err(("NotSupportedError","Child Window scrolling has no renderer binding.".into())),
+            _=>Err(("TypeError","Scroll method requires a Window receiver.".into())),
+        });}
         if object != WINDOW || !matches!(method, "requestAnimationFrame" | "cancelAnimationFrame") { return None; }
         Some(match receiver {
             Value::Null | Value::Undefined | Value::Host(WINDOW) => Ok(WINDOW),
@@ -8482,7 +8490,7 @@ impl Host for Bridge<'_> {
         if method == "scrollIntoView" && self.class_list_element_receiver(object) {
             return Some((0, &["behavior", "block", "inline", "container"]));
         }
-        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) {
+        if matches!(method, "scrollTo" | "scrollBy") && (object == WINDOW || self.class_list_element_receiver(object)) {
             return Some((0, &["behavior", "left", "top"]));
         }
         if method==crate::javascript::range_interface::STATIC && self.event_target_interface(object) {return Some((0,&["endContainer","endOffset","startContainer","startOffset"]));}
@@ -8538,7 +8546,7 @@ impl Host for Bridge<'_> {
         if object == PERFORMANCE && method == "mark" && member == "startTime" { return Some(false); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object)
             && matches!(member, "behavior" | "block" | "inline" | "container") { return Some(true); }
-        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) {
+        if matches!(method, "scrollTo" | "scrollBy") && (object == WINDOW || self.class_list_element_receiver(object)) {
             return match member { "behavior" => Some(true), "left" | "top" => Some(false), _ => None };
         }
         if method==crate::javascript::range_interface::STATIC {return matches!(member,"endOffset"|"startOffset").then_some(false);}
@@ -8565,7 +8573,7 @@ impl Host for Bridge<'_> {
         {
             return Err(("TypeError", "Mark startTime requires a finite double.".into()));
         }
-        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object)
+        if matches!(method, "scrollTo" | "scrollBy") && (object == WINDOW || self.class_list_element_receiver(object))
             && member == "behavior" && !matches!(value, Value::Undefined) {
             if matches!(value, Value::String(text) if text == "smooth") {
                 return Err(("NotSupportedError", "Smooth scroll method behavior is not supported.".into()));
@@ -8642,6 +8650,9 @@ impl Host for Bridge<'_> {
         }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) {
             return self.element_scroll_into_view_options(object, args, fields);
+        }
+        if object == WINDOW && matches!(method, "scrollTo" | "scrollBy") {
+            return self.window_scroll_method(method, args, fields);
         }
         if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) {
             return self.element_scroll_method(object, method, args, fields);
