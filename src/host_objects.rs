@@ -1764,6 +1764,16 @@ impl Runtime {
     {
         self.validate_native_access(handle,host)?;
         self.reject_foreign_window(&Value::Host(handle),host)?;
+        // Canonical endpoint attributes already have genuine interface setters.
+        // Route those through the typed selection entry, sharing its atomic task
+        // admission without changing the general Host setter or Bridge dispatch.
+        let endpoint = [
+            ("selectionStart", "\0HTMLInputElement.set.selectionStart"),
+            ("selectionEnd", "\0HTMLInputElement.set.selectionEnd"),
+            ("selectionStart", "\0HTMLTextAreaElement.set.selectionStart"),
+            ("selectionEnd", "\0HTMLTextAreaElement.set.selectionEnd"),
+        ].into_iter().find_map(|(property,method)|
+            (name == property && host.native_setter_property(handle,method) == Some(property)).then_some(method));
         let value = if host.nullable_string_setter(handle,name) && matches!(value,Value::Null|Value::Undefined) {
             Value::Null
         } else if host.nullable_scalar_setter(handle, name) {
@@ -1785,7 +1795,7 @@ impl Runtime {
             self.work(primitive.bytes())?;
             self.checked_value(if host.preserves_dom_string_setter(handle,name)&&primitive.is_string(){primitive}
                 else{Value::String(primitive.script_text()?)})?
-        } else if host.number_setter(handle, name) {
+        } else if endpoint.is_some() || host.number_setter(handle, name) {
             let primitive = self.primitive_with_hint(value, false, host)?;
             self.work(primitive.bytes())?;
             Value::Number(primitive.script_number()?)
@@ -1799,6 +1809,18 @@ impl Runtime {
                 return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));
             }
             return Err(Fault::exception(kind,message));
+        }
+        // This native transaction owns its task allocation before publishing
+        // selection. Avoid a generic mutation ticket that could fail afterward.
+        host.native_operation_caller(self.native_access_caller
+            .unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+        if let Some(method) = endpoint {
+            return match host.set_control_selection_range(handle,method,std::slice::from_ref(&value)) {
+                Ok(_) => Ok(()),
+                Err((None,message)) => Err(Fault::new(message)),
+                Err((Some("TypeError"),message)) => Err(Fault::exception("TypeError",message)),
+                Err((Some(kind),message)) => Err(Fault::thrown(self.native_dom_exception(kind,&message)?)),
+            };
         }
         let ticket=self.prepare_host_microtask(host,handle,name,std::slice::from_ref(&value),true)?;
         let reflected = host.observed_attribute_setter(handle, name);
