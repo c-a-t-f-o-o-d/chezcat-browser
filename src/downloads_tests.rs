@@ -598,6 +598,49 @@ fn staging_file_rejects_second_writer_during_save() {
     assert_eq!(*attempted.lock().unwrap(), Some(false));
 }
 
+#[cfg(windows)]
+#[test]
+fn selected_folder_cannot_be_replaced_after_worker_launch() {
+    let temp = Temp::new();
+    let folder = temp.folder();
+    let moved = temp.0.join("moved-selected-folder");
+    let callback_moved = moved.clone();
+    let attempted = Arc::new(std::sync::Mutex::new(None::<bool>));
+    let observed = attempted.clone();
+    let callback_folder = folder.clone();
+    let wake: Wake = Arc::new(move || {
+        let mut state = observed.lock().unwrap();
+        if state.is_some() {
+            return;
+        }
+        let renamed = fs::rename(&callback_folder, &callback_moved).is_ok();
+        if renamed {
+            fs::create_dir(&callback_folder).unwrap();
+        }
+        *state = Some(renamed);
+    });
+    let mut manager = Manager::default();
+    manager
+        .start_received(
+            response(b"browser bytes", "attachment; filename=saved.bin"),
+            &folder,
+            trust(),
+            wake,
+        )
+        .unwrap();
+    complete(&mut manager);
+    let renamed = attempted.lock().unwrap().expect("the callback ran");
+    if renamed {
+        assert!(matches!(manager.entries()[0].status, Status::Failed(_)));
+        assert!(!folder.join("saved.bin").exists());
+        assert!(!moved.join("saved.bin").exists());
+        assert!(fs::read_dir(&folder).unwrap().next().is_none());
+    } else {
+        assert_eq!(manager.entries()[0].status, Status::Complete);
+        assert_eq!(fs::read(folder.join("saved.bin")).unwrap(), b"browser bytes");
+    }
+}
+
 #[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {
