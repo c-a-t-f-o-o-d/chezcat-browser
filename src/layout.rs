@@ -791,18 +791,25 @@ impl ViewportLayout {
                 }
             }
         }
-        self.hits.clear();
+        // A wheel step changes geometry, not hit identity or order. Reuse the
+        // retained vectors instead of cloning every region and allocating a new
+        // chunk vector for each step. The raw bounds still restore clipped hits.
+        if self.hits.len() != self.raw_hits.len() {
+            self.hits = self.raw_hits.clone();
+        }
         for (index, source) in self.raw_hits.iter_mut().enumerate() {
             if !self.fixed_hits[index] { source.x = source.x.saturating_add(delta); }
-            let mut hit = source.clone();
+            let hit = &mut self.hits[index];
+            hit.x = source.x; hit.y = source.y;
+            hit.width = source.width; hit.height = source.height;
             if let Some(clip) = self.hit_clips[index] {
                 let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
                 hit.x = area.left; hit.y = area.top;
                 hit.width = area.right - area.left; hit.height = area.bottom - area.top;
             }
-            self.hits.push(hit);
         }
-        self.hit_chunks = self.hits.chunks(HIT_CHUNK_SIZE)
+        self.hit_chunks.clear();
+        self.hit_chunks.extend(self.hits.chunks(HIT_CHUNK_SIZE)
             .zip(self.fixed_hits.chunks(HIT_CHUNK_SIZE))
             .map(|(hits, fixed)| HitChunk {
                 left: hits.iter().map(|hit| hit.x).min().unwrap_or(0),
@@ -810,7 +817,7 @@ impl ViewportLayout {
                 right: hits.iter().map(|hit| hit.x.saturating_add(hit.width)).max().unwrap_or(0),
                 bottom: hits.iter().map(|hit| hit.y.saturating_add(hit.height)).max().unwrap_or(0),
                 has_fixed: fixed.iter().any(|&value| value),
-            }).collect();
+            }));
     }
 
     /// Move one measured scrollport's descendants on its selected axis in the
