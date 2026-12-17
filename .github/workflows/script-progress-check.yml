@@ -24,12 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: 'a0fbef75d852251a3411e811a97cde40eab5db94'
+          ref: 'e73320670cabe170d641c74626fc93ff0cc5e33a'
           persist-credentials: false
       - name: Verify source and exact license
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 'a0fbef75d852251a3411e811a97cde40eab5db94'
+          test "$(git rev-parse HEAD)" = 'e73320670cabe170d641c74626fc93ff0cc5e33a'
           echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
           export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
           echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
@@ -250,12 +250,12 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: 'a0fbef75d852251a3411e811a97cde40eab5db94'
+          ref: 'e73320670cabe170d641c74626fc93ff0cc5e33a'
           persist-credentials: false
       - name: Verify source and exact license
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 'a0fbef75d852251a3411e811a97cde40eab5db94'
+          test "$(git rev-parse HEAD)" = 'e73320670cabe170d641c74626fc93ff0cc5e33a'
           echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
           export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
           echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
