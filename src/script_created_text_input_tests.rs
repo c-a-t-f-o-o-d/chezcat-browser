@@ -560,3 +560,183 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
         assert_eq!(bridge.state.tree.parents[node], Some(host));
     }
 }
+
+#[test]
+fn detached_file_input_type_and_filename_stay_separate_from_form_editors() {
+    let (mut doc, mut forms, mut page) = fixture();
+    let before = controls(&forms);
+    run(&mut doc, &mut forms, &mut page, r#"
+var probe=document.createElement('input'), conversions=0;
+var watch=new MutationObserver(function(){});
+watch.observe(probe,{attributes:true,attributeOldValue:true});
+probe.type={toString:function(){conversions++;return 'FiLe';}};
+var records=watch.takeRecords();
+if(conversions!==1||records.length!==1||records[0].attributeName!=='type'||
+   probe.type!=='file'||probe.getAttribute('type')!=='FiLe'||probe.form!==null)throw 'file transition';
+probe.setAttribute('accept','image/*');
+probe.multiple=true;
+probe.name='upload';
+probe.setAttribute('value','initial');
+if(!probe.multiple||probe.name!=='upload'||probe.defaultValue!=='initial'||probe.value!=='')throw 'file metadata';
+probe.defaultValue='new';
+probe.value=null;
+probe.value='';
+watch.takeRecords();
+var rejected=false;
+try{probe.value='not-selected';}catch(e){rejected=e.name==='InvalidStateError';}
+if(!rejected||probe.value!==''||probe.defaultValue!=='new'||watch.takeRecords().length)throw 'filename write';
+if(probe.checked||probe.indeterminate)throw 'file check state';
+if(probe.selectionStart!==null||probe.selectionEnd!==null)throw 'file selection';
+var other=document.createElement('input');
+other.setAttributeNS(null,'type','FILE');
+if(other.type!=='file'||other.value!=='')throw 'attribute transition';
+other.setAttribute('type','file');
+other.removeAttribute('type');
+if(other.type!=='text'||other.hasAttribute('type'))throw 'back to text';
+"#);
+    assert_eq!(controls(&forms), before);
+    run(&mut doc, &mut forms, &mut page, r#"
+probe.type='search';
+if(probe.selectionStart!==0||probe.selectionEnd!==0)throw 'new selection';
+if(probe.type!=='search'||probe.value!=='new'||probe.defaultValue!=='new')throw 'restore default';
+if(probe.selectionStart!==0||probe.selectionEnd!==0)throw 'selection changed on read';
+for(var rename of [true,false]){
+    var restored=document.createElement('input');
+    restored.type='file';
+    restored.defaultValue='abc';
+    restored.type='text';
+    if(rename)restored.name='updated';
+    document.getElementById('host').appendChild(restored);
+    if(restored.selectionStart!==0||restored.selectionEnd!==0||restored.value!=='abc')
+        throw 'initial selection after connection';
+}
+"#);
+}
+
+#[test]
+fn detached_file_input_cancel_handler_uses_normal_event_dispatch() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var file=document.createElement('input'), log='';
+file.type='file';
+if(!('oncancel' in file)||file.oncancel!==null)throw 'missing cancel slot';
+file.oncancel=function(){log+='old';};
+file.addEventListener('cancel',function(){log+='b';});
+function replacement(e){
+    if(this!==file||e.target!==file||e.type!=='cancel'||e.isTrusted)throw 'cancel event';
+    log+='a';
+}
+file.oncancel=replacement;
+if(file.oncancel!==replacement||log!=='')throw 'cancel registration';
+file.dispatchEvent(new Event('cancel'));
+if(log!=='ab')throw 'cancel order';
+file.oncancel=null;
+file.dispatchEvent(new Event('cancel'));
+if(log!=='abb'||file.oncancel!==null||file.value!=='')throw 'cancel removal';
+file.oncancel=replacement;
+file.oncancel=false;
+if(file.oncancel!==null)throw 'cancel primitive';
+"#);
+}
+
+#[test]
+fn created_file_input_connection_tracks_ownership_without_selection_or_upload() {
+    let (mut doc, mut forms, mut page) = fixture();
+    let before = forms.controls.len();
+    run(&mut doc, &mut forms, &mut page, r#"
+var upload=document.createElement('input'), fired=0;
+upload.type='file';
+upload.id='upload';
+upload.name='attachment';
+upload.defaultValue='not-selected';
+upload.oncancel=function(){fired++;};
+document.getElementById('host').appendChild(upload);
+if(!upload.isConnected||upload.form!==document.getElementById('f')||upload.value!==''||
+   upload.defaultValue!=='not-selected'||fired)throw 'file connection';
+var refused=false;
+try{upload.value='blocked';}catch(e){refused=e.name==='InvalidStateError';}
+if(!refused||upload.value!==''||fired)throw 'file write';
+"#);
+    let node = id(&doc, "upload");
+    assert_eq!(forms.controls.len(), before + 1);
+    let c = &forms.controls[&node];
+    assert_eq!(c.kind, Kind::Unsupported);
+    assert!(!c.focusable());
+    assert!(c.value.chars.is_empty());
+    let base = current();
+    assert!(forms.submit_request(&doc, id(&doc, "f"), None, &base, &base).is_err());
+    run(&mut doc, &mut forms, &mut page, r#"
+document.getElementById('destination').appendChild(upload);
+if(upload.form!==document.getElementById('g')||upload.value!==''||fired)throw 'file move';
+upload.remove();
+if(upload.isConnected||upload.form!==null||upload.value!==''||fired)throw 'file removal';
+"#);
+    assert_eq!(forms.controls.len(), before + 1);
+    assert_eq!(forms.controls[&node].owner, None);
+    assert_eq!(query(&doc, &forms, "f").as_deref(), Some("neighbor=original"));
+}
+
+#[test]
+fn created_text_input_interaction_handlers_dispatch_in_registration_order() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var host=document.getElementById('host'), field=document.createElement('input'), log='';
+host.appendChild(field);
+if(!('onmousedown' in host)||host.onmousedown!==null||field.onpointerdown!==null||
+   field.ontouchstart!==null||field.ondrop!==null||field.onwheel!==null)throw 'interaction slots';
+host.onmousedown=function(){log+='old';};
+host.addEventListener('mousedown',function(){log+='b';});
+function replacement(e){
+    if(this!==host||e.target!==field||e.currentTarget!==host||e.isTrusted)throw 'mouse target';
+    log+='a';
+}
+host.onmousedown=replacement;
+field.onpointerdown=function(){log+='p';};
+field.ontouchstart=function(){log+='t';};
+if(log!==''||host.onmousedown!==replacement)throw 'interaction registration';
+field.dispatchEvent(new Event('mousedown',{bubbles:true}));
+field.dispatchEvent(new Event('pointerdown'));
+field.dispatchEvent(new Event('touchstart'));
+if(log!=='abpt')throw 'interaction order';
+host.onmousedown=false;
+field.onpointerdown=null;
+field.dispatchEvent(new Event('mousedown',{bubbles:true}));
+field.dispatchEvent(new Event('pointerdown'));
+if(log!=='abptb'||host.onmousedown!==null||field.onpointerdown!==null)throw 'interaction removal';
+"#);
+}
+
+#[test]
+fn created_text_input_editing_hints_mutate_attributes_without_editing_text() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var search=document.createElement('input'), changes=0;
+search.type='search';
+search.name='q';
+search.defaultValue='MiXeD';
+search.addEventListener('input',function(){changes++;});
+var watch=new MutationObserver(function(){});
+watch.observe(search,{attributes:true,attributeOldValue:true});
+search.setAttribute('autoCorrect','off');
+search.setAttribute('autocapitalize','none');
+search.setAttribute('spellcheck','false');
+search.setAttribute('inputmode','search');
+search.setAttribute('enterkeyhint','search');
+search.setAttribute('writingsuggestions','false');
+var records=watch.takeRecords();
+if(records.length!==6||records[0].attributeName!=='autocorrect'||records[0].oldValue!==null)
+    throw 'editing hint mutations';
+document.getElementById('host').appendChild(search);
+if(search.getAttribute('autocorrect')!=='off'||search.getAttribute('autocapitalize')!=='none'||
+   search.getAttribute('spellcheck')!=='false'||search.getAttribute('inputmode')!=='search'||
+   search.getAttribute('enterkeyhint')!=='search'||search.getAttribute('writingsuggestions')!=='false')
+    throw 'editing hint attributes';
+search.setAttribute('autocorrect','on');
+search.removeAttribute('autocorrect');
+records=watch.takeRecords();
+if(records.length!==2||records[0].oldValue!=='off'||records[1].oldValue!=='on'||
+   search.hasAttribute('autocorrect')||changes||search.value!=='MiXeD'||search.defaultValue!=='MiXeD')
+    throw 'editing hint effects';
+"#);
+    assert_eq!(query(&doc, &forms, "f").as_deref(), Some("neighbor=original&q=MiXeD"));
+}

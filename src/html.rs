@@ -987,7 +987,8 @@ fn parse_internal_with_svg(
             if tag.name == "textarea" && (tag.closing || tag.self_closing || !tag.clean_syntax) {
                 return Err("HTML fragment TEXTAREA requires an ordinary start tag and a matching end tag.".into());
             }
-            if matches!(tag.name.as_str(), "html" | "head" | "body" | "frameset" | "frame" | "caption" | "colgroup" | "col" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" | "math" | "picture" | "image" | "xmp" | "noembed" | "noframes" | "plaintext" | "listing")
+            if matches!(tag.name.as_str(), "html" | "head" | "body" | "frameset" | "frame" | "caption" | "colgroup" | "col" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" | "math" | "image" | "xmp" | "noembed" | "noframes" | "plaintext" | "listing")
+                || tag.name == "picture" && (context != Some("template") || svg.root.is_some())
                 || tag.name == "template" && (!template_svg || svg.root.is_some())
                 || tag.name == "svg" && !(starts_template_svg || inside_template_svg) {
                 return Err(format!("HTML fragment structural, table/select or foreign-content recovery is not implemented (tag {:.32}, closing {}, context {:.32}).",tag.name,tag.closing,context.unwrap_or("#document")));
