@@ -111,10 +111,11 @@ impl App {
         let Some(frame) = self.native_page_frame() else {
             return;
         };
-        let (matches, index, scroll, document_scroll) = (frame.find_matches.clone(), frame.find_index, frame.scroll, frame.alternate_document_scroll);
+        let (matches, index, scroll, scroll_x, document_scroll) = (frame.find_matches.clone(), frame.find_index, frame.scroll, frame.scroll_x, frame.alternate_document_scroll);
         self.matches = matches;
         self.match_index = index;
         self.scroll = scroll;
+        self.scroll_x = scroll_x;
         if let Some(document_scroll) = document_scroll { self.page_scroll = document_scroll; }
         self.native_page.find_reveal = false;
     }

@@ -53,8 +53,11 @@ pub struct Geometry {
     visual_unavailable: Vec<bool>,
     transform_translations: Vec<Option<[f64; 2]>>,
     scroll: i32,
+    scroll_x: i32,
     viewport_max_scroll: i32,
+    viewport_max_scroll_x: i32,
     pending_scroll: Option<i32>,
+    pending_scroll_x: Option<i32>,
     nested_scrolls: HashMap<usize, i32>,
     nested_scrolls_x: HashMap<usize, i32>,
     pending_nested_scrolls_x: Vec<(usize, i32)>,
@@ -100,8 +103,11 @@ impl Geometry {
             visual_unavailable: Vec::new(),
             transform_translations: Vec::new(),
             scroll: 0,
+            scroll_x: 0,
             viewport_max_scroll: 0,
+            viewport_max_scroll_x: 0,
             pending_scroll: None,
+            pending_scroll_x: None,
             nested_scrolls: HashMap::new(),
             nested_scrolls_x: HashMap::new(),
             pending_nested_scrolls_x: Vec::new(),
@@ -126,8 +132,10 @@ impl Geometry {
     pub fn with_limits(mut self,limits:Limits)->Self{self.limits=limits;self.remaining=limits.layouts_per_job;self}
 
     pub fn set_scroll(&mut self, scroll: i32) { self.scroll = scroll.max(0); }
+    pub fn set_scroll_x(&mut self, scroll: i32) { self.scroll_x = scroll.max(0); }
 
     pub(crate) fn take_scroll_request(&mut self) -> Option<i32> { self.pending_scroll.take() }
+    pub(crate) fn take_scroll_x_request(&mut self) -> Option<i32> { self.pending_scroll_x.take() }
 
     pub(crate) fn take_nested_scroll_requests(&mut self) -> Vec<(usize, i32)> {
         std::mem::take(&mut self.pending_nested_scrolls)
@@ -170,9 +178,18 @@ impl Geometry {
         }
     }
 
+    fn update_scroll_range_x(&mut self) {
+        self.viewport_max_scroll_x = self.viewport_scroll_width.saturating_sub(self.width).max(0);
+        if self.scroll_x > self.viewport_max_scroll_x {
+            self.scroll_x = self.viewport_max_scroll_x;
+            self.pending_scroll_x = Some(self.scroll_x);
+        }
+    }
+
     pub(crate) fn device_scroll_y(&self)->i32 {self.scroll}
 
     pub fn css_scroll_y(&self) -> f64 { f64::from(self.scroll)/f64::from(self.zoom) }
+    pub fn css_scroll_x(&self) -> f64 { f64::from(self.scroll_x)/f64::from(self.zoom) }
 
     pub fn image_dimensions(&self, node: usize) -> Option<(usize, usize)> {
         self.images.get(&node).copied()
@@ -241,12 +258,18 @@ impl Geometry {
         self.viewport_scroll_height=layout.viewport_scroll_height;
         self.viewport_scroll_width=layout.viewport_scroll_width;
         self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
+        self.update_scroll_range_x();
         self.scene_items = layout.items.len();
         self.offset_unavailable = layout.offset_unavailable.clone();
         self.incomplete_grid_nodes.clone_from(&layout.incomplete_grid_nodes);
         self.offset_parents.clone_from(&layout.offset_parents);
         self.rects = layout.border_rects.clone();
         self.visual_rects.clone_from(&layout.visual_border_rects);
+        // App's retained scene is already translated for paint and pointer hits.
+        // Geometry keeps document-space boxes and applies the viewport offset once.
+        for rect in self.visual_rects.iter_mut().flatten() {
+            if !rect.fixed { rect.x += f64::from(layout.root_scroll_x()); }
+        }
         self.visual_unavailable.clone_from(&layout.visual_unavailable);
         self.transform_translations.clone_from(&layout.transform_translations);
     }
@@ -299,6 +322,7 @@ impl Geometry {
             self.viewport_scroll_height=layout.viewport_scroll_height;
             self.viewport_scroll_width=layout.viewport_scroll_width;
             self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
+            self.update_scroll_range_x();
             self.scene_items = layout.items.len();
             self.offset_unavailable = layout.offset_unavailable;
             self.incomplete_grid_nodes = layout.incomplete_grid_nodes;
@@ -414,13 +438,15 @@ impl Geometry {
             if let Some(rect) = self.visual_rects.get(node).copied().flatten() {
                 let zoom = f64::from(self.zoom);
                 let y = if rect.fixed { rect.y } else { rect.y - f64::from(self.scroll) };
-                return Ok([rect.x / zoom, y / zoom, rect.width / zoom, rect.height / zoom]);
+                let x = if rect.fixed { rect.x } else { rect.x - f64::from(self.scroll_x) };
+                return Ok([x / zoom, y / zoom, rect.width / zoom, rect.height / zoom]);
             }
             return Ok([0.0; 4]);
         } else if let Some(rect) = self.rects.get(node).copied().flatten() {
             let zoom = f64::from(self.zoom);
             let y = if rect.fixed { f64::from(rect.y) } else { f64::from(rect.y) - f64::from(self.scroll) };
-            return Ok([f64::from(rect.x) / zoom, y / zoom, f64::from(rect.width) / zoom, f64::from(rect.height) / zoom]);
+            let x = if rect.fixed { f64::from(rect.x) } else { f64::from(rect.x) - f64::from(self.scroll_x) };
+            return Ok([x / zoom, y / zoom, f64::from(rect.width) / zoom, f64::from(rect.height) / zoom]);
         }
         if self.offset_unavailable.get(node).copied().unwrap_or(true) {
             return Err(format!("Bounding rectangle requires unmeasured inline, replaced, table-row or unsupported layout fragments. Receiver node={node}."));

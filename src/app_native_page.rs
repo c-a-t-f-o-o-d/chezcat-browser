@@ -569,6 +569,7 @@ impl App {
                     (moved && self.native_page.revision != projected_revision).then_some(view.ticket.origin);
                 if self.native_page.stopped {
                     self.scroll = self.native_page.frame.as_ref().unwrap().1.scroll;
+                    self.scroll_x = self.native_page.frame.as_ref().unwrap().1.scroll_x;
                 } else {
                     self.accept_native_backgrounds(view.ticket);
                 }

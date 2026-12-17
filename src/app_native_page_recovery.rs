@@ -28,7 +28,8 @@ impl App {
 
     pub(crate) fn native_input_frame(&self) -> Option<&NativePageFrame> {
         if let Some(frame) = self.native_page_frame() {
-            return (frame.revision == self.native_page.revision && frame.scroll == self.scroll).then_some(frame);
+            return (frame.revision == self.native_page.revision && frame.scroll == self.scroll
+                && frame.scroll_x == self.scroll_x).then_some(frame);
         }
         let owner = self.native_page_origin()?;
         let (ticket, frame) = self.native_page.frame.as_ref()?;
@@ -37,6 +38,7 @@ impl App {
             && owner.document == self.script_epoch && frame.document_epoch == self.script_epoch
             && self.native_page.display_area == Some((self.view, self.content_top(), self.content_bottom()))
             && frame.revision == self.native_page.revision && frame.scroll == self.scroll
+            && frame.scroll_x == self.scroll_x
             && frame.canvas.width == self.width as usize && frame.canvas.height == self.height as usize)
             .then_some(frame)
     }

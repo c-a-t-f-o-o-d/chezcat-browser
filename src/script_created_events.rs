@@ -1754,7 +1754,9 @@ impl Bridge<'_> {
                         // CSSOM View: page = client + the realm Window's current
                         // scroll; undispatched offset coordinates alias page.
                         // https://drafts.csswg.org/cssom-view/#dom-mouseevent-pagex
-                        "pageX" | "offsetX" => Value::Number(0.0+mouse.client_x),
+                        "pageX" | "offsetX" => Value::Number(mouse.client_x+if event.owner==WINDOW {
+                            self.state.geometry.as_ref().map_or(0.0,|geometry|geometry.css_scroll_x())
+                        } else {0.0}),
                         "pageY" | "offsetY" => Value::Number(mouse.client_y+if event.owner==WINDOW {
                             self.state.geometry.as_ref().map_or(0.0,|geometry|geometry.css_scroll_y())
                         } else {0.0}),
