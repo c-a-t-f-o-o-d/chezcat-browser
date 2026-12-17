@@ -93,7 +93,45 @@ impl Bridge<'_> {
         Ok(Value::Undefined)
     }
 
+    // Attribute writes share the same admitted native range/event commit.
+    // Runtime numeric conversion must finish before this host entry is called.
+    pub(super) fn control_endpoint(&mut self, object: u32, property: &str, value: &Value) -> Result<Value, (Option<&'static str>, String)> {
+        let method = match self.control_select_class(object) {
+            Some("HTMLInputElement") => INPUT_RANGE,
+            Some("HTMLTextAreaElement") => AREA_RANGE,
+            _ => return Err((Some("TypeError"), "Selection endpoints require a genuine form control.".into())),
+        };
+        self.validate_control_select(object, method).map_err(|(kind, text)| (Some(kind), text))?;
+        let offset = unsigned_long(value)?;
+        let node = self.node(object).map_err(|text| (None, text))?;
+        let (start, end, backward) = if let Some(control) = self.forms.controls.get(&node) {
+            self.state.work(control.value.chars.len().saturating_mul(2)).map_err(|text| (None, text))?;
+            let range = control.value.range();
+            let start: usize = control.value.chars[..range.start].iter().map(|ch|ch.len_utf16()).sum();
+            let end: usize = control.value.chars[..range.end].iter().map(|ch|ch.len_utf16()).sum();
+            (start, end, control.value.anchor > control.value.cursor)
+        } else { (0, 0, false) };
+        let (start, end) = match property {
+            "selectionStart" => (offset, end.max(offset)),
+            "selectionEnd" => (start, offset),
+            _ => return Err((None, "Unknown selection endpoint.".into())),
+        };
+        self.control_range(object, method, &[Value::Number(start as f64), Value::Number(end as f64),
+            Value::String(if backward { "backward" } else { "forward" }.into())])
+    }
+
     pub(super) fn control_range(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        let endpoint = match method {
+            "\0HTMLInputElement.set.selectionStart" => Some((INPUT_RANGE,"selectionStart")),
+            "\0HTMLInputElement.set.selectionEnd" => Some((INPUT_RANGE,"selectionEnd")),
+            "\0HTMLTextAreaElement.set.selectionStart" => Some((AREA_RANGE,"selectionStart")),
+            "\0HTMLTextAreaElement.set.selectionEnd" => Some((AREA_RANGE,"selectionEnd")),
+            _ => None,
+        };
+        if let Some((range,property)) = endpoint {
+            self.validate_control_select(object,range).map_err(|(kind,text)|(Some(kind),text))?;
+            return self.control_endpoint(object,property,args.first().ok_or_else(||(None,"Selection endpoint requires a converted value.".into()))?);
+        }
         self.validate_control_select(object, method).map_err(|(kind, text)| (Some(kind), text))?;
         self.state.work(1).map_err(|text| (None, text))?;
         script_text_content::deadline(self.state).map_err(|text| (None, text))?;

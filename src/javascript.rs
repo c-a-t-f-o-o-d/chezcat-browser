@@ -1627,7 +1627,8 @@ pub trait Host {
         Ok(())
     }
 
-    /// Converted text-control range operation. None denotes a fatal resource
+    /// Converted text-control selection operation (range method or endpoint setter).
+    /// None denotes a fatal resource
     /// failure; a named exception preserves the browser's native exception kind.
     fn set_control_selection_range(&mut self, _object: u32, _method: &str, _args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
         Err((Some("NotSupportedError"), "Native control selection ranges are unavailable.".into()))
