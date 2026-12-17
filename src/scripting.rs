@@ -6380,6 +6380,7 @@ impl Host for Bridge<'_> {
         if object == HISTORY { return script_history::history_method_length(method); }
         if method == "getBoundingClientRect" && self.class_list_element_receiver(object) { return Some(0); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) { return Some(0); }
+        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) { return Some(1); }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => Some(1), "getNamedItemNS" | "removeNamedItemNS" => Some(2), _ => None }; }
         if self.attribute_names_receiver(object) && method == "setAttributeNS" { return Some(3); }
         if self.event_receiver(object) && method=="initEvent"
@@ -8013,7 +8014,7 @@ impl Host for Bridge<'_> {
         }
         if object==DOCUMENT && matches!(method,"createAttribute"|"createAttributeNS"|"createElementNS") {return receiver==DOCUMENT;}
         if object == HISTORY { return receiver == HISTORY && script_history::history_method_length(method).is_some(); }
-        if matches!(method, "getBoundingClientRect" | "scrollIntoView") { return self.class_list_element_receiver(object) && self.class_list_element_receiver(receiver); }
+        if matches!(method, "getBoundingClientRect" | "scrollIntoView" | "scrollTo" | "scrollBy") { return self.class_list_element_receiver(object) && self.class_list_element_receiver(receiver); }
         if script_named_map::element(object).is_some() { return self.named_map_receiver(object) && self.named_map_receiver(receiver); }
         if method=="normalize" {return !self.is_frame_handle(object) && !self.is_frame_handle(receiver)
             && self.namespace_receiver(object) && self.namespace_receiver(receiver);}
@@ -8481,6 +8482,9 @@ impl Host for Bridge<'_> {
         if method == "scrollIntoView" && self.class_list_element_receiver(object) {
             return Some((0, &["behavior", "block", "inline", "container"]));
         }
+        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) {
+            return Some((0, &["behavior", "left", "top"]));
+        }
         if method==crate::javascript::range_interface::STATIC && self.event_target_interface(object) {return Some((0,&["endContainer","endOffset","startContainer","startOffset"]));}
         if method == DOCUMENT_IMPORT_NODE { return Some((1, &["customElementRegistry", "selfOnly"])); }
         if method==script_node_root::ROOT_METHOD && self.root_node_receiver(object) {return Some((0,&["composed"]));}
@@ -8534,6 +8538,9 @@ impl Host for Bridge<'_> {
         if object == PERFORMANCE && method == "mark" && member == "startTime" { return Some(false); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object)
             && matches!(member, "behavior" | "block" | "inline" | "container") { return Some(true); }
+        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) {
+            return match member { "behavior" => Some(true), "left" | "top" => Some(false), _ => None };
+        }
         if method==crate::javascript::range_interface::STATIC {return matches!(member,"endOffset"|"startOffset").then_some(false);}
         if method == crate::javascript::canvas_readback::METHOD { return Some(true); }
         if CanvasOperation::parse(method) == Some(CanvasOperation::GetContext) {
@@ -8557,6 +8564,15 @@ impl Host for Bridge<'_> {
             && !matches!(value, Value::Undefined) && !matches!(value, Value::Number(n) if n.is_finite())
         {
             return Err(("TypeError", "Mark startTime requires a finite double.".into()));
+        }
+        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object)
+            && member == "behavior" && !matches!(value, Value::Undefined) {
+            if matches!(value, Value::String(text) if text == "smooth") {
+                return Err(("NotSupportedError", "Smooth scroll method behavior is not supported.".into()));
+            }
+            if !matches!(value, Value::String(text) if matches!(text.as_str(), "auto" | "instant")) {
+                return Err(("TypeError", "Invalid scroll method behavior option.".into()));
+            }
         }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) && !matches!(value, Value::Undefined) {
             let Value::String(text) = value else {
@@ -8626,6 +8642,9 @@ impl Host for Bridge<'_> {
         }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) {
             return self.element_scroll_into_view_options(object, args, fields);
+        }
+        if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) {
+            return self.element_scroll_method(object, method, args, fields);
         }
         if let Some(operation) = CanvasOperation::parse(method) {
             return self.canvas_context_call(object, operation, args, fields);
