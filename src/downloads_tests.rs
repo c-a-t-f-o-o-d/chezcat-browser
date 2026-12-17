@@ -558,6 +558,46 @@ fn post_check_staging_name_replacement_must_not_publish_foreign_bytes() {
     assert!(!moved.exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn staging_file_rejects_second_writer_during_save() {
+    let temp = Temp::new();
+    let folder = prepare_folder(&temp.folder()).unwrap();
+    let attempted = Arc::new(std::sync::Mutex::new(None::<bool>));
+    let observed = attempted.clone();
+    let callback_folder = folder.clone();
+    let wake: Wake = Arc::new(move || {
+        let staging = fs::read_dir(&callback_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().ends_with(".part"))
+            .unwrap();
+        let opened = match OpenOptions::new().write(true).open(&staging) {
+            Ok(mut other) => {
+                other.write_all(&vec![b'F'; 256 * 1024]).unwrap();
+                other.sync_all().unwrap();
+                true
+            }
+            Err(_) => false,
+        };
+        *observed.lock().unwrap() = Some(opened);
+    });
+    let (send, _receive) = mpsc::sync_channel(4);
+    let saved = save_reader(
+        vec![b'O'; 256 * 1024].as_slice(),
+        &folder,
+        "saved.bin",
+        &AtomicBool::new(false),
+        &send,
+        &wake,
+    )
+    .unwrap();
+    let bytes = fs::read(saved.path).unwrap();
+    assert_eq!(bytes.len(), 256 * 1024);
+    assert!(bytes.iter().all(|byte| *byte == b'O'));
+    assert_eq!(*attempted.lock().unwrap(), Some(false));
+}
+
 #[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {
