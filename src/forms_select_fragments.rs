@@ -360,7 +360,7 @@ mod select_option_construction_capacity_tests {
     use super::*;
     #[test]
     fn select_option_construction_accounts_real_owned_capacities() {
-        let value = "ðŸ˜€".repeat(2046) + "ab";
+        let value = "😀".repeat(2046) + "ab";
         let doc = crate::html::parse(&format!("<select id=s></select><option id=o value='{value}'>Label</option>"));
         let select = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("s")).unwrap();
         let option = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("o")).unwrap();

@@ -64,7 +64,10 @@ fn grouped_option_connected_group_edits_nested_groups_foreign_and_multiple_remai
  let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(document.createElementNS('urn:foreign','option'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(snapshot(&f),native);
  // Detached passive topology may be constructed without native admission.
  // The checked SELECT edge, not that earlier author effect, must refuse it.
- for setup in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElement('span'));","g.appendChild(a);s.setAttribute('multiple','');","g.appendChild(a);s.setAttribute('size','3');"]{let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);run(&mut d,&mut f,&mut p,setup);let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{setup}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+ for setup in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElement('span'));"]{let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);run(&mut d,&mut f,&mut p,setup);let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{setup}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+ // Unsupported select models come from markup; their attribute writers have
+ // separate guards and must not masquerade as insertion-test setup.
+ for markup in ["<select id=s multiple></select>","<select id=s size=3></select>"]{let(mut d,mut f,mut p)=fixture(markup);run(&mut d,&mut f,&mut p,&CREATED.replace("document.createElement('select')","document.getElementById('s')"));run(&mut d,&mut f,&mut p,"g.appendChild(a);");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{markup}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
 }
 
 #[test]
