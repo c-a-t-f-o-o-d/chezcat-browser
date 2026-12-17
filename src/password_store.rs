@@ -29,6 +29,16 @@ fn erase(bytes: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
+/// Clear the entire owned allocation, including spare slots that may contain
+/// bytes from an earlier, longer secret. Other copies remain outside this scope.
+pub(crate) fn erase_vec(bytes: &mut Vec<u8>) {
+    erase(bytes.as_mut_slice());
+    for slot in bytes.spare_capacity_mut() {
+        unsafe { std::ptr::write_volatile(slot.as_mut_ptr(), 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 struct SecretBytes(Vec<u8>);
 
 impl SecretBytes {
@@ -44,7 +54,7 @@ impl SecretBytes {
 
 impl Drop for SecretBytes {
     fn drop(&mut self) {
-        erase(&mut self.0);
+        erase_vec(&mut self.0);
     }
 }
 
@@ -682,6 +692,23 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         self.file.take();
         if !self.installed { let _ = fs::remove_file(&self.path); }
+    }
+}
+
+#[cfg(test)]
+mod secret_allocation_tests {
+    use super::*;
+
+    #[test]
+    fn erase_clears_owned_spare_capacity() {
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(b"visible");
+        for slot in bytes.spare_capacity_mut() {
+            slot.write(0x5a);
+        }
+        erase_vec(&mut bytes);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        assert!(bytes.spare_capacity_mut().iter().all(|slot| unsafe { *slot.assume_init_ref() == 0 }));
     }
 }
 
