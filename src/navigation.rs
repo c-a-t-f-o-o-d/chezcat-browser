@@ -377,13 +377,31 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
 
 /// Shared regular-file/path checks for bounded and cancellable readers.
 pub(crate) fn open_local_file(path: &Path) -> Result<File, String> {
-    let path = canonical_file(path)?;
-    let file = File::open(&path).map_err(|error| format!("Cannot open file: {error}"))?;
-    if !file
-        .metadata()
-        .map_err(|error| format!("Cannot inspect file: {error}"))?
-        .is_file()
-    {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Preserve the local path checks, then open the original final entry
+        // itself. It may have become a symlink since document resolution.
+        canonical_file(path)?;
+        std::fs::OpenOptions::new().read(true)
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(path)
+    };
+    #[cfg(not(windows))]
+    let file = {
+        let path = canonical_file(path)?;
+        File::open(&path)
+    };
+    let file = file.map_err(|error| format!("Cannot open file: {error}"))?;
+    let metadata = file.metadata().map_err(|error| format!("Cannot inspect file: {error}"))?;
+    #[cfg(windows)]
+    if {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    } {
+        return Err("Choose a regular local file.".to_owned());
+    }
+    if !metadata.is_file() {
         return Err("Choose a regular local file.".to_owned());
     }
     Ok(file)
@@ -999,6 +1017,27 @@ mod tests {
             assert!(stored_address(invalid).is_err(), "{invalid}");
         }
         assert!(stored_address(&format!("about:home#{}", "é".repeat(6000))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolved_local_document_cannot_read_replaced_final_symlink() {
+        use std::os::windows::fs::symlink_file;
+        let folder = Folder::new();
+        let start = explicit(&folder.file("site/index.html", b"index")).unwrap();
+        let inside = folder.file("site/content.html", b"inside");
+        let outside = folder.file("private.html", b"private");
+        let selected = resolve("content.html", &start).unwrap();
+        let selected_path = selected.path.as_ref().unwrap();
+        assert_eq!(read_limited(selected_path, 64).unwrap(), b"inside");
+        fs::remove_file(&inside).unwrap();
+        if let Err(error) = symlink_file(&outside, &inside) {
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314) { return; }
+            panic!("Cannot create local-document symlink fixture: {error}");
+        }
+        assert!(read_limited(selected_path, 64).is_err(),
+            "a resolved in-root document path read a later out-of-root symlink");
     }
 
     #[cfg(unix)]
