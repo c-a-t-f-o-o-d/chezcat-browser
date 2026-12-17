@@ -1566,6 +1566,11 @@ pub trait Host {
     /// Only genuine, bounded indexed native collections may enter the lazy
     /// Array iterator path. The returned owner must also match native access.
     fn indexed_iteration_owner(&self, _object: u32) -> Option<u32> { None }
+    /// Additional enumerable interface members outside an indexed wrapper's
+    /// ordinary prototype store. Own-key inspection never requests these.
+    fn indexed_interface_keys(&mut self, _object: u32) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     fn argument_conversions(&self, _object: u32, _method: &str, _args: &[Value]) -> &'static [(usize, bool)] {
         &[]
     }
@@ -3759,6 +3764,9 @@ impl Parser {
         }
         #[cfg(not(windows))]
         {
+            if let Some(result) = native_call_stack::measured_stack("parser entry") {
+                return result.map_err(|fault| fault.at(&self.program.source, self.at()));
+            }
             if self.depth > MAX_PARSE_DEPTH {
                 return Err(self.unsupported(format!("Parser nesting limit reached on an unmeasured native stack ({MAX_PARSE_DEPTH}).")));
             }
@@ -14045,7 +14053,7 @@ strictFailure;
         }).unwrap().join().unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64")))]
     #[test]
     fn browser_native_parser_accepts_finite_recursive_syntax_during_eval() {
         std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
@@ -14062,7 +14070,7 @@ strictFailure;
         }).unwrap().join().unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64")))]
     #[test]
     fn browser_native_parser_stops_at_measured_headroom_on_a_one_mib_stack() {
         std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
