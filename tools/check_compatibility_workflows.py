@@ -169,7 +169,10 @@ def script_failures(activity):
 
 
 def read_stage(folder, label):
-    matches = list(folder.glob('*-' + label + '.activity.txt'))
+    # Input-script snapshots have a numeric action index followed by the whole
+    # label. A suffix glob can mistake radio-reset for reset, or reject both.
+    stage_name = re.compile(r'[0-9]+-' + re.escape(label) + r'\.activity\.txt')
+    matches = [path for path in folder.glob('*.activity.txt') if stage_name.fullmatch(path.name)]
     if len(matches) != 1:
         return {'present': False, 'label': label, 'first_root': None}
     path = matches[0]
