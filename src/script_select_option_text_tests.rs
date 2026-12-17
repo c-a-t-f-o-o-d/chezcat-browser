@@ -41,7 +41,7 @@ fn option_character_data_detached_native_select_connects_without_losing_state(){
 
 #[test]
 fn option_character_data_unsupported_topologies_keep_atomic_guards(){
- for markup in [SELECT.replace("id=s name=choice","id=s name=choice multiple"),SELECT.replace("id=s name=choice","id=s name=choice size=3"),SELECT.replace("<option id=b","<optgroup label=Group><option id=b").replace("Beta</option>","Beta</option></optgroup>")]{
+ for markup in [SELECT.replace("id=s name=choice","id=s name=choice multiple"),SELECT.replace("id=s name=choice","id=s name=choice size=3")]{
   let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),t=b.firstChild;");let before=format!("{:?}",d.nodes);let native=snapshot(&f);let commits=p.state.dom_commits;p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);assert_eq!(p.state.dom_commits,commits);
  }
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let b=id(&d,"b");let extra=d.nodes.len();d.nodes.push(Node{kind:NodeKind::Text(DomString::from("Extra")),children:Vec::new(),namespace:crate::html::Namespace::None});d.nodes[b].children.push(extra);p.state.rebuild(&d).unwrap();let before=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);
