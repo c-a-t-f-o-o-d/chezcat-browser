@@ -674,6 +674,65 @@ fn finish_published(mut partial: Partial, path: PathBuf, bytes: u64) -> Saved {
     Saved { path, bytes }
 }
 
+#[cfg(windows)]
+fn file_identity(file: &File) -> Result<(u32, u64), String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileInformation {
+        attributes: u32,
+        creation_time: [u32; 2],
+        access_time: [u32; 2],
+        write_time: [u32; 2],
+        volume_serial: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: *mut c_void, information: *mut FileInformation) -> i32;
+    }
+    let mut information = FileInformation::default();
+    let done = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
+    if done == 0 {
+        return Err(format!("Cannot identify the partial download: {}", std::io::Error::last_os_error()));
+    }
+    Ok((
+        information.volume_serial,
+        ((information.index_high as u64) << 32) | information.index_low as u64,
+    ))
+}
+
+#[cfg(windows)]
+fn check_partial_identity(partial: &Partial, expected_bytes: u64) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let owned = partial
+        .file
+        .as_ref()
+        .ok_or("The partial download handle was closed before publication.")?;
+    let mut options = OpenOptions::new();
+    // FILE_READ_ATTRIBUTES | FILE_FLAG_OPEN_REPARSE_POINT: inspect the entry
+    // itself without requiring permission to read its content.
+    options.access_mode(0x80).custom_flags(0x0020_0000);
+    let named = options
+        .open(&partial.path)
+        .map_err(|e| format!("Cannot open the named partial download: {e}"))?;
+    let metadata = named
+        .metadata()
+        .map_err(|e| format!("Cannot inspect the named partial download: {e}"))?;
+    if is_link(&metadata) || !metadata.is_file() || metadata.len() != expected_bytes {
+        return Err("The partial download changed before it could be published.".into());
+    }
+    if file_identity(owned)? != file_identity(&named)? {
+        return Err("The partial download no longer names the opened file.".into());
+    }
+    Ok(())
+}
+
 fn save_reader(
     mut reader: impl Read,
     folder: &Path,
@@ -761,6 +820,8 @@ fn save_reader(
     for index in 0..MAX_COLLISIONS {
         check_cancel(cancel)?;
         let path = folder.join(collision_name(&name, index));
+        #[cfg(windows)]
+        check_partial_identity(&partial, count)?;
         // Publication never opts into overwriting an existing path, including
         // symlinks. The usual std::fs::rename would replace existing files.
         match publish_no_replace(&partial.path, &path) {
