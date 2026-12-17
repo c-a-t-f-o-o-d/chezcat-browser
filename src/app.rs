@@ -2242,8 +2242,10 @@ impl App {
         let nested_x = page.take_nested_scroll_x_requests();
         let root = page.take_viewport_scroll_request();
         let root_x = page.take_viewport_scroll_x_request();
+        let instant_root = page.take_instant_root_scroll();
         let smooth_root = page.take_smooth_root_scroll_target();
         let mut changed = false;
+        if instant_root && self.smooth_root_scroll.take().is_some() { changed = true; }
         if self.alternate.is_none() {
             for (node, target) in nested {
                 if self.page.set_nested_scroll(&self.document, node, target).unwrap_or(false) {
@@ -2291,8 +2293,8 @@ impl App {
         changed
     }
     fn set_scroll_x(&mut self, scroll: i32) {
-        self.smooth_root_scroll = None;
         if self.view != View::Page {
+            if scroll != self.scroll_x { self.smooth_root_scroll = None; }
             self.scroll_x = scroll.max(0);
             if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(self.scroll_x); }
             return;
@@ -2302,6 +2304,7 @@ impl App {
         let scroll = scroll.clamp(0, maximum);
         let moved = scroll != self.scroll_x;
         if moved {
+            self.smooth_root_scroll = None;
             self.anchor_geometry_scope = std::rc::Rc::new(());
             self.select_popup = None;
             self.hover = None;
@@ -2313,10 +2316,10 @@ impl App {
         if moved && self.native_page_active() { self.request_visual_update(); }
     }
     fn set_scroll(&mut self, scroll: i32) {
-        self.smooth_root_scroll = None;
         let scroll = scroll.clamp(0, self.max_scroll());
         let moved=scroll!=self.scroll;
         if moved {
+            self.smooth_root_scroll = None;
             self.anchor_geometry_scope = std::rc::Rc::new(());
             self.select_popup = None;
             self.hover = None;

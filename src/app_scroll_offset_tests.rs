@@ -1356,6 +1356,8 @@ fn smooth_scroll_into_view_actual_app_trusted_navigation_progresses() {
     assert_eq!(app.document.title, "Smooth_started");
     assert_eq!(app.scroll, 0);
     assert!(app.next_page_timer().is_some());
+    app.reflow();
+    assert!(app.next_page_timer().is_some(), "Unrelated reflow must preserve smooth navigation");
     std::thread::sleep(std::time::Duration::from_millis(40));
     assert!(app.poll_page_timer());
     assert!(app.scroll > 0 && app.scroll < 900, "intermediate root position: {}", app.scroll);
@@ -1389,6 +1391,23 @@ fn smooth_scroll_into_view_actual_app_trusted_navigation_progresses() {
     std::thread::sleep(std::time::Duration::from_millis(320));
     assert!(!app.poll_page_timer());
     assert_eq!(app.scroll, stopped);
+    for stop in ["root.scrollTop=root.scrollTop;", "window.scrollTo({top:window.scrollY,behavior:'instant'});"] {
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms,
+            "window.scrollTo({top:0,behavior:'instant'});");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(app.apply_script_scroll());
+        click_control(&mut app, "action");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(app.poll_page_timer());
+        let stopped = app.scroll;
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms, stop);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(app.apply_script_scroll(), "Explicit instant write must stop the animation");
+        assert_eq!(app.scroll, stopped);
+        assert!(app.next_page_timer().is_none());
+    }
 }
 
 #[test]
