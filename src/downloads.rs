@@ -755,6 +755,7 @@ fn save_reader(
     {
         use std::os::windows::fs::OpenOptionsExt;
         options.access_mode(0x4001_0000); // GENERIC_WRITE | DELETE
+        options.share_mode(0x5); // FILE_SHARE_READ | FILE_SHARE_DELETE
     }
     #[cfg(unix)]
     {
