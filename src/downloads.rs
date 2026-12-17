@@ -613,7 +613,6 @@ fn save_response(
 struct Partial {
     path: PathBuf,
     file: Option<File>,
-    #[cfg(windows)]
     published: bool,
 }
 impl Drop for Partial {
@@ -622,15 +621,13 @@ impl Drop for Partial {
         drop(self.file.take());
         // A successful Windows rename consumed the staging pathname. Removing
         // it here could delete another file created after publication.
-        #[cfg(windows)]
-        if self.published { return; }
+        if cfg!(windows) && self.published { return; }
         let _ = fs::remove_file(&self.path);
     }
 }
 
 fn finish_published(mut partial: Partial, path: PathBuf, bytes: u64) -> Saved {
-    #[cfg(windows)]
-    { partial.published = true; }
+    partial.published = true;
     drop(partial);
     Saved { path, bytes }
 }
@@ -667,7 +664,6 @@ fn save_reader(
     let mut partial = Partial {
         path: partial_path,
         file: Some(file),
-        #[cfg(windows)]
         published: false,
     };
     let mut buffer = [0u8; 64 * 1024];
