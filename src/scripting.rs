@@ -1609,8 +1609,16 @@ impl Page {
     /// One user action may cause click, input/change and submit/reset. App calls
     /// this once for that entire action, never once per listener or dispatch.
     pub fn begin_job(&mut self) {
+        self.begin_page_job(false);
+    }
+
+    fn begin_page_job(&mut self, external_source: bool) {
         self.refresh_media_official_position();
-        self.runtime.begin_job();
+        if external_source && self.state.ready != "complete" {
+            self.runtime.begin_job_with_load_origin(Some(self.state.clock_origin));
+        } else {
+            self.runtime.begin_job();
+        }
         let deadline = self.runtime.execution_deadline();
         self.state.execution_deadline = Some(deadline);
         self.state.host_work = self.state.limits.host_work;
@@ -3273,7 +3281,7 @@ impl Page {
         text.push_str(&format!("Animation frames: {} pending callback(s), {} executed. Whole-millisecond monotonic timestamps; 16 ms minimum frame interval.\n", self.state.animation_frames.len(), self.state.animation_callbacks));
         text.push_str(&format!("Accepted script navigation requests: {}.\n", self.state.navigation_requests));
         if let Some(t)=self.state.navigation_timing {text.push_str(&t.report());}
-text.push_str(&format!("Classic scripts have independent execution jobs ({} steps / {} seconds / {} MiB string-copy work). Aggregate startup: {} steps / {} seconds / {} MiB string-copy work. Native-stack and allocation guards are separate.\nFresh detached image requests declined: {}. Ordinary connected HTML img source changes use cancelable real resource requests; current/pending/broken state and completion events follow actual decoding. Detached never-connected Image nodes only reflect attributes; no request or load event was fabricated. Scripted responsive source-set changes remain unsupported.\nBeacon requests declined: {}. sendBeacon returns false; no data was queued or transmitted.\n", self.state.limits.steps, self.state.limits.job_seconds, self.state.limits.copy_bytes / (1024 * 1024), self.state.limits.startup_steps, self.state.limits.startup_seconds, self.state.limits.startup_copy / (1024 * 1024), self.state.declined_images, self.state.declined_beacons));
+text.push_str(&format!("Classic scripts have independent execution jobs ({} steps / {} seconds / {} MiB string-copy work). Aggregate startup: {} steps / {} seconds / {} MiB string-copy work. External scripts blocking load may use the remaining startup window. Native-stack and allocation guards are separate.\nFresh detached image requests declined: {}. Ordinary connected HTML img source changes use cancelable real resource requests; current/pending/broken state and completion events follow actual decoding. Detached never-connected Image nodes only reflect attributes; no request or load event was fabricated. Scripted responsive source-set changes remain unsupported.\nBeacon requests declined: {}. sendBeacon returns false; no data was queued or transmitted.\n", self.state.limits.steps, self.state.limits.job_seconds, self.state.limits.copy_bytes / (1024 * 1024), self.state.limits.startup_steps, self.state.limits.startup_seconds, self.state.limits.startup_copy / (1024 * 1024), self.state.declined_images, self.state.declined_beacons));
         text.push_str(&format!(
             "Native work allowance: {} units per job, {} units during startup.\n",
             self.state.limits.host_work,
@@ -11369,6 +11377,38 @@ mod background_style_tests;
 mod tests {
     use super::*;
     use crate::html;
+
+    #[test]
+    fn startup_external_script_uses_one_window_and_keeps_later_jobs_bounded() {
+        let mut page = Page::new();
+        page.state.ready = "interactive";
+        let limits = page.state.limits;
+        let origin = Instant::now() - Duration::from_secs(5);
+        page.state.clock_origin = origin;
+        let deadline = origin + Duration::from_secs(limits.startup_seconds);
+        for _ in 0..2 {
+            page.begin_page_job(true);
+            assert_eq!(page.runtime.execution_deadline(), deadline);
+            assert_eq!(page.state.execution_deadline, Some(deadline));
+            assert!(deadline > Instant::now() + Duration::from_secs(limits.job_seconds));
+        }
+        let ordinary = |page: &mut Page, external| {
+            let span = Duration::from_secs(page.state.limits.job_seconds);
+            let before = Instant::now();
+            page.begin_page_job(external);
+            let end = page.runtime.execution_deadline();
+            assert!(end >= before + span && end <= Instant::now() + span);
+            assert_eq!(page.state.execution_deadline, Some(end));
+        };
+        ordinary(&mut page, false);
+        page.state.ready = "complete";
+        ordinary(&mut page, true);
+        page.state.ready = "interactive";
+        page.state.clock_origin = Instant::now() - Duration::from_secs(limits.startup_seconds);
+        ordinary(&mut page, true);
+        ordinary(&mut Page::with_limits(crate::javascript::limits::REGRESSION), true);
+        ordinary(&mut Page::with_limits(crate::javascript::limits::CAPACITY_REGRESSION), true);
+    }
 
     #[test]
     fn tree_walker_reads_live_links_across_detach_and_reinsertion() {

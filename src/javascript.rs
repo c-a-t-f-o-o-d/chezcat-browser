@@ -5545,6 +5545,7 @@ pub struct Runtime {
     steps: usize,
     limits: limits::Limits,
     job_deadline: Instant,
+    using_load_deadline: bool,
     execution_interrupt: Option<ExecutionInterrupt>,
     job_allowance: (usize, usize, usize),
     copy_bytes: usize,
@@ -5732,6 +5733,7 @@ impl Runtime {
             limits,
             steps: limits.steps,
             job_deadline: Instant::now() + Duration::from_secs(limits.job_seconds),
+            using_load_deadline: false,
             execution_interrupt: None,
             job_allowance: (limits.steps, limits.copy_bytes, limits.regexp_work),
             copy_bytes: limits.copy_bytes,
@@ -6018,10 +6020,22 @@ impl Runtime {
     }
 
     pub fn begin_job(&mut self) {
+        self.begin_job_with_load_origin(None);
+    }
+
+    // A load-blocking external script may use the remaining navigation
+    // startup window. Never restart that window at network completion.
+    pub(crate) fn begin_job_with_load_origin(&mut self, origin: Option<Instant>) {
         self.job_failed_fatally = false;
         self.work_attribution.begin_job(self.limits.copy_bytes);
         self.steps = self.limits.steps;
-        self.job_deadline = Instant::now() + Duration::from_secs(self.limits.job_seconds);
+        let now = Instant::now();
+        let ordinary = now + Duration::from_secs(self.limits.job_seconds);
+        self.job_deadline = origin
+            .filter(|start| *start <= now && self.limits == limits::BROWSER)
+            .and_then(|start| start.checked_add(Duration::from_secs(self.limits.startup_seconds)))
+            .map_or(ordinary, |end| end.max(ordinary));
+        self.using_load_deadline = self.job_deadline > ordinary;
         self.copy_bytes = self.limits.copy_bytes;
         self.regexp_work = self.limits.regexp_work;
         self.job_allowance = (self.limits.steps, self.limits.copy_bytes, self.limits.regexp_work);
@@ -7138,6 +7152,9 @@ impl Runtime {
         check_interrupt(self.execution_interrupt.as_ref())?;
         if Instant::now() >= self.job_deadline {
             self.steps = 0;
+            if self.using_load_deadline {
+                return Err(Fault::new("Execution time limit reached (document startup window)."));
+            }
             return Err(Fault::new(format!(
                 "Execution time limit reached ({} second{} per job).",
                 self.limits.job_seconds, if self.limits.job_seconds == 1 { "" } else { "s" },
@@ -16583,6 +16600,24 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
         );
         assert_eq!(runtime.eval_depth, 0);
         assert_eq!(runtime.call_depth, 0);
+    }
+
+    #[test]
+    fn startup_external_script_preserves_clock_and_stop() {
+        let mut runtime = Runtime::new();
+        runtime.begin_job_with_load_origin(Some(Instant::now()));
+        assert!(runtime.using_load_deadline);
+        runtime.job_deadline = Instant::now() - Duration::from_millis(1);
+        assert!(runtime.check_execution_time().unwrap_err().message.contains("startup window"));
+        assert_eq!(runtime.steps, 0);
+        runtime.begin_job();
+        assert!(!runtime.using_load_deadline);
+        runtime.check_execution_time().unwrap();
+        let stop = ExecutionInterrupt::new();
+        runtime.set_execution_interrupt(stop.clone());
+        stop.cancel();
+        runtime.begin_job_with_load_origin(Some(Instant::now()));
+        assert_eq!(runtime.check_execution_time().unwrap_err().message, "Script execution cancelled.");
     }
 
     #[test]
