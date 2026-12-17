@@ -423,3 +423,29 @@ document.title='visible-width-widget-ready';
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
     assert_eq!(app.document.title, "visible-width-widget-ready");
 }
+
+#[test]
+fn measured_root_scroll_width_tracks_actual_app_horizontal_extent() {
+    let fixture = Fixture::new();
+    let app = fixture.open(r#"<!doctype html><html><head><style>
+body { margin: 0 }
+#marker { position: absolute; left: 1200px; top: 5px; width: 40px; height: 15px; background: red }
+#clip { position: relative; width: 100px; height: 20px; overflow: hidden }
+#hidden { position: absolute; left: 2000px; width: 40px; height: 10px }
+#fixed { position: fixed; left: 1500px; top: 20px; width: 30px; height: 10px }
+</style></head><body><div id=marker></div><div id=clip><div id=hidden></div></div><div id=fixed></div><script>
+var root=document.documentElement, marker=document.getElementById('marker');
+if(root.clientWidth>=1200||root.scrollWidth!==1240)throw 'measured horizontal viewport overflow';
+marker.style.left='100px';
+if(root.scrollWidth!==root.clientWidth)throw 'live viewport shrink';
+marker.style.left='1200px';
+if(root.scrollWidth!==1240)throw 'live viewport grow';
+document.title='root-width-measured';
+</script></body></html>"#);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "root-width-measured");
+    let guarded = fixture.open("<!doctype html><html style='overflow:hidden'><body><script>document.documentElement.scrollWidth;document.title='unmeasured';</script></body></html>");
+    assert_eq!(guarded.scripting.as_ref().unwrap().error_count(), 1, "{}", report(&guarded));
+    assert!(report(&guarded).contains("unsupported viewport overflow propagation"));
+    assert_ne!(guarded.document.title, "unmeasured");
+}
