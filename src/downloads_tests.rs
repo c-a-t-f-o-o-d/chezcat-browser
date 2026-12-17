@@ -425,9 +425,14 @@ fn successful_publication_must_not_remove_reused_staging_name() {
     fs::create_dir(&folder).unwrap();
     let staging = folder.join(".chezcat-published-test.part");
     let saved = folder.join("saved.bin");
-    fs::write(&staging, b"download bytes").unwrap();
-    let partial = Partial { path: staging.clone(), file: None, published: false };
-    publish_no_replace(&staging, &saved).unwrap();
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).access_mode(0x4001_0000);
+    let mut file = options.open(&staging).unwrap();
+    file.write_all(b"download bytes").unwrap();
+    file.sync_all().unwrap();
+    let partial = Partial { path: staging.clone(), file: Some(file), published: false };
+    publish_no_replace(&partial, &saved).unwrap();
     fs::write(&staging, b"different file").unwrap();
     let published = finish_published(partial, saved.clone(), 14);
     assert_eq!(published.path, saved);
@@ -517,6 +522,40 @@ fn substituted_staging_name_must_not_publish_foreign_bytes() {
     assert_eq!(fs::read(staging).unwrap(), vec![b'F'; 256 * 1024]);
     assert!(!moved.exists(), "owned partial was not cleaned up");
     assert!(!folder.join("result.bin").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn post_check_staging_name_replacement_must_not_publish_foreign_bytes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = Temp::new();
+    let folder = prepare_folder(&temp.folder()).unwrap();
+    let staging = folder.join(".chezcat-post-check.part");
+    let moved = folder.join("moved-owned-part");
+    let saved = folder.join("saved.bin");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).access_mode(0x4001_0000);
+    let mut file = options.open(&staging).unwrap();
+    file.write_all(b"owned bytes").unwrap();
+    file.sync_all().unwrap();
+    let mut partial = Partial {
+        path: staging.clone(),
+        file: Some(file),
+        published: false,
+    };
+    check_partial_identity(&partial, 11).unwrap();
+    fs::rename(&staging, &moved).unwrap();
+    fs::write(&staging, b"alien bytes").unwrap();
+    let published = publish_no_replace(&partial, &saved);
+    if published.is_ok() {
+        partial.published = true;
+        assert_eq!(fs::read(&saved).unwrap(), b"owned bytes");
+    } else {
+        assert!(!saved.exists());
+    }
+    assert_eq!(fs::read(&staging).unwrap(), b"alien bytes");
+    drop(partial);
+    assert!(!moved.exists());
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Physical vertical scrolling areas, measured before paint clipping. The
+//! Physical scrolling areas, measured before paint clipping. The
 //! receiver's overflow is retained; only propagation to ancestors is clipped.
 use super::*;
 
@@ -10,6 +10,8 @@ impl Engine<'_> {
             .iter()
             .map(|b| b.map(|b| b.height))
             .collect();
+        let mut widths: Vec<Option<i32>> = self.layout.client_boxes.iter()
+            .map(|b| b.map(|b| b.width)).collect();
         let mut viewport = 0;
         for (node, record) in self.boxes.iter().enumerate() {
             let Some(b) = record else {
@@ -56,6 +58,7 @@ impl Engine<'_> {
                 true,
                 fixed_boxes.get(node).copied().unwrap_or(false),
                 &mut heights,
+                &mut widths,
                 &mut viewport,
             );
         }
@@ -74,7 +77,7 @@ impl Engine<'_> {
                     .saturating_add(margin[0].max(0))
                     .saturating_add(margin[2].max(0)),
             );
-            self.scroll_contribution(node, area, false, rect.fixed, &mut heights, &mut viewport);
+            self.scroll_contribution(node, area, false, rect.fixed, &mut heights, &mut widths, &mut viewport);
         }
         for (index, atom) in self.atoms.iter().enumerate() {
             if let AtomKind::Text(run) = atom.kind {
@@ -85,18 +88,26 @@ impl Engine<'_> {
                         false,
                         self.layout.fixed_hits.get(index).copied().unwrap_or(false),
                         &mut heights,
+                        &mut widths,
                         &mut viewport,
                     );
                 }
             }
         }
         self.layout.scroll_heights = heights;
+        self.layout.scroll_widths = widths;
         for (node, style) in self.styles.iter().enumerate() {
             if style.display.flex_container()
                 && style.flex_direction == FlexDirection::ColumnReverse
                 && self.layout.client_boxes[node].is_some()
             {
                 self.layout.scroll_heights[node] = None;
+            }
+            if style.display.flex_container()
+                && style.flex_direction == FlexDirection::RowReverse
+                && self.layout.client_boxes[node].is_some()
+            {
+                self.layout.scroll_widths[node] = None;
             }
         }
         self.layout.viewport_scroll_height = viewport;
@@ -132,6 +143,7 @@ impl Engine<'_> {
         own: bool,
         fixed: bool,
         heights: &mut [Option<i32>],
+        widths: &mut [Option<i32>],
         viewport: &mut i32,
     ) {
         let mut current = if own {
@@ -155,6 +167,9 @@ impl Engine<'_> {
                     if area.right >= left && area.bottom >= top {
                         if let Some(height) = &mut heights[parent] {
                             *height = (*height).max(area.bottom.saturating_sub(top));
+                        }
+                        if let Some(width) = &mut widths[parent] {
+                            *width = (*width).max(area.right.saturating_sub(left));
                         }
                     }
                     let padding = ClipRect::new(left, top, client.width, client.height);
