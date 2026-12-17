@@ -307,6 +307,8 @@ const IMAGE_FACTORY: u32 = 10;
 const HISTORY: u32 = 11;
 const PERFORMANCE_TIMING:u32=12;
 const DOCUMENT_FONTS: u32 = 13;
+// Handles 14 and 15 are reserved for performance objects.
+const SCREEN: u32 = 16;
 // Disjoint from nodes, events, class lists, Attrs, standalone targets and maps.
 // The range is representational; policy and actual use bound allocation.
 const NODE_LIST_BASE: u32 = 0x8300_0000;
@@ -5132,7 +5134,7 @@ impl Host for Bridge<'_> {
             else {(WINDOW,"Node")})
         } else if object==DOCUMENT {Some((WINDOW,"Document"))}
         else if self.attr_receiver(object) {Some((WINDOW,"Node"))} else {None};
-        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY)
+        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN)
             || script_performance::handle(object)
             || self.attr_receiver(object) || self.event_receiver(object) || self.class_list_receiver(object) || self.named_map_receiver(object)
             || node_list_index(object).is_some_and(|index|index<self.state.node_lists.len())
@@ -5509,7 +5511,7 @@ impl Host for Bridge<'_> {
         if let Some(window)=self.collection_owner_window(object){return Some(window);}
         if let Some(window) = self.node_list_owner(object) { return Some(window); }
         if self.namespace_receiver(object) {return Some(WINDOW);}
-        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|DOCUMENT_FONTS|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
+        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|DOCUMENT_FONTS|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
     }
     fn bounding_rect_snapshot(&mut self, object: u32) -> Option<Result<[f64; 4], String>> {
         if !self.class_list_element_receiver(object) { return None; }
@@ -5551,6 +5553,8 @@ impl Host for Bridge<'_> {
     }
 
     fn readonly_property(&self, object: u32, property: &str) -> bool {
+        if object == WINDOW && property == "screen"
+            || object == SCREEN && matches!(property, "width" | "height") { return true; }
         if object == DOCUMENT && property == "fonts" { return true; }
         if self.control_labels_member(object,property){return true;}
         if self.html_label_form_member(object,property){return true;}
@@ -8177,8 +8181,8 @@ impl Host for Bridge<'_> {
     }
 
     fn own_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
-        // Timing attributes are inherited, never enumerable own data.
-        if object == PERFORMANCE_TIMING || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
+        // Screen and timing attributes are inherited.
+        if matches!(object, PERFORMANCE_TIMING | SCREEN) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
@@ -8214,6 +8218,10 @@ impl Host for Bridge<'_> {
             self.state.work(keys.len())?;
             return Ok(keys.iter().copied().map(str::to_owned).collect());
         }
+        if object == SCREEN {
+            self.state.work(2)?;
+            return Ok(vec!["width".into(), "height".into()]);
+        }
         if object == PERFORMANCE_TIMING {
             // Snapshot only the measured subset. No synthetic zero times.
             let names = ["navigationStart", "requestStart", "responseStart", "responseEnd"];
@@ -8230,7 +8238,7 @@ impl Host for Bridge<'_> {
     }
 
     fn enumeration_member(&mut self, object: u32, name: &str) -> Result<bool, String> {
-        if object == PERFORMANCE_TIMING || script_performance::handle(object) { return self.has(object, name); }
+        if matches!(object, PERFORMANCE_TIMING | SCREEN) || script_performance::handle(object) { return self.has(object, name); }
         if script_inline_style::handle(object) {
             // Supported inline CSS properties, IDL members and live own indices
             // are enumerable. Presence validates the receiver and current list.
@@ -8240,6 +8248,7 @@ impl Host for Bridge<'_> {
     }
 
     fn own_data(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
+        if object == SCREEN { self.state.work(1)?; return Ok(None); }
         if matches!(property, "parentRule" | "cssText") && script_computed_style::index(object).is_some() {
             self.computed_style_get(object, property)?;
             return Ok(None);
@@ -8315,6 +8324,7 @@ impl Host for Bridge<'_> {
         Ok(attrs.iter().any(|a|a.name.html_is(&attribute)).then_some((node_handle(node),attribute)))
     }
     fn delete(&mut self, object: u32, property: &str) -> Result<bool, String> {
+        if object == SCREEN { self.state.work(1)?; return Ok(true); }
         if self.form_request_member(object,property){self.state.work(1)?;return Ok(true);}
         if self.control_select_member(object,property)||self.control_custom_validity_member(object,property)||self.control_validation_member(object,property)||self.form_validation_member(object,property){self.state.work(1)?;return Ok(true);}
         if property=="reset" && self.form_length_receiver(object) && !self.form_named_control(object,property) {self.state.work(1)?;return Ok(true);}
@@ -8813,7 +8823,7 @@ impl Host for Bridge<'_> {
                 | "performance"
                 | "Image"
                 | "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset"
-                | "innerWidth" | "innerHeight"
+                | "innerWidth" | "innerHeight" | "screen"
         ) || property == "onmessage" || handler_event(property).is_some()
     }
 
@@ -8824,7 +8834,7 @@ impl Host for Bridge<'_> {
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("scrollX", false), ("scrollY", false), ("pageXOffset", false), ("pageYOffset", false),
-                ("innerWidth", false), ("innerHeight", false),
+                ("innerWidth", false), ("innerHeight", false), ("screen", false),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("oncancel", true), ("onsubmit", true), ("onformdata", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
@@ -8904,6 +8914,7 @@ impl Host for Bridge<'_> {
             return Ok(self.state.performance_keys(object).contains(&property));
         }
         if object==PERFORMANCE_TIMING {return Ok(self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()));}
+        if object == SCREEN { return Ok(matches!(property, "width" | "height")); }
         if object == DOCUMENT_FONTS { return Ok(property == "check"); }
         if object == HISTORY {
             return match property {
@@ -9020,7 +9031,7 @@ impl Host for Bridge<'_> {
                     | "performance"
                     | "Image"
                     | "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset"
-                    | "innerWidth" | "innerHeight"
+                    | "innerWidth" | "innerHeight" | "screen"
             ));
         }
         if object == DOCUMENT {
@@ -9406,6 +9417,16 @@ impl Host for Bridge<'_> {
         if script_performance::handle(object) {
             return self.state.performance_field(object, property);
         }
+        if object == SCREEN {
+            self.state.work(1)?;
+            let Some(geometry) = &self.state.geometry else { return Ok(Value::Undefined); };
+            let (width, height) = geometry.viewport_css_size();
+            return Ok(match property {
+                "width" => Value::Number(width),
+                "height" => Value::Number(height),
+                _ => Value::Undefined,
+            });
+        }
         if object == DOCUMENT_FONTS { return Ok(Value::Undefined); }
         if object == PERFORMANCE_TIMING {
             return Ok(self.state.navigation_timing.and_then(|t| t.value(property))
@@ -9523,6 +9544,7 @@ impl Host for Bridge<'_> {
                 "document" => Ok(Value::Host(DOCUMENT)),
                 "console" => Ok(Value::Host(CONSOLE)),
                 "performance" => Ok(Value::Host(PERFORMANCE)),
+                "screen" => Ok(Value::Host(SCREEN)),
                 "navigator" | "clientInformation" => Ok(Value::Host(NAVIGATOR)),
                 "location" => self.location_handle(),
                 "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset" | "innerWidth" | "innerHeight" => self.window_viewport_property(property),
@@ -9993,6 +10015,9 @@ impl Host for Bridge<'_> {
             let attribute=dataset_attribute(property)?;
             self.state.copies(attribute.len())?;
             return self.public_dom_attribute(node,crate::html::AttributeName::unqualified(attribute),Some(value),script_attr::InputPreparation::Pending);
+        }
+        if object == SCREEN || object == WINDOW && property == "screen" {
+            return Err("Screen information is read-only.".into());
         }
         if matches!(object, PERFORMANCE | PERFORMANCE_TIMING) || script_performance::handle(object) {
             return Err("Performance is read-only in this subset.".into());
@@ -12249,6 +12274,31 @@ document.onkeyup=function(e){if(e.key!=='A' || e.type!=='keyup')throw Error('rel
             1
         );
         assert_ne!(doc.title, "denied");
+    }
+
+    #[test]
+    fn resource_startup_screen_follows_the_window_in_css_pixels() {
+        let (mut doc, mut forms, mut page, startup) = setup("<html><body></body></html>", &[]);
+        assert_eq!(startup.errors, 0);
+        page.set_geometry(crate::script_geometry::Geometry::new(
+            640, 360, 1.0, &HashMap::new(), HashMap::new(), &crate::fonts::Book::empty(),
+        ));
+        let first = page.console_eval(&mut doc, &mut forms, r#"
+var view = window, display = view.screen;
+if (Math.max(view.screen.width, view.screen.height) !== 640 || display.height !== 360)
+    throw 'screen size';
+if (screen !== display || screen === performance.navigation || !('width' in display))
+    throw 'screen identity';
+if (Object.keys(display).length || Object.hasOwn(display, 'height')) throw 'own keys';
+if (display.width !== innerWidth || display.height !== innerHeight) throw 'viewport';
+"#);
+        assert_eq!(first.errors, 0, "{}", page.report());
+        page.update_geometry(800, 480, 1.25, HashMap::new());
+        let resized = page.console_eval(&mut doc, &mut forms, r#"
+if (screen !== display || display.width !== 640 || display.height !== 384)
+    throw 'stale dimensions';
+"#);
+        assert_eq!(resized.errors, 0, "{}", page.report());
     }
 
     #[test]

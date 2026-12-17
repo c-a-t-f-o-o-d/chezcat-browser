@@ -1066,6 +1066,11 @@ impl Bridge<'_> {
         if let Some(value) = self.stylesheet_get(node, property)? {
             return Ok(Some(value));
         }
+        // Legacy script loaders inspect readyState from a load listener.
+        // This interface has no such property. Keep Document.readyState separate.
+        if property == "readyState" && html_script_element(self.doc, node) {
+            return Ok(Some(Value::Undefined));
+        }
         if tag(self.doc, node) == "script" && property == "nonce" {
             let nonce = self.doc.attr(node, "nonce").unwrap_or("").to_owned();
             return self.string(&nonce).map(Some);
