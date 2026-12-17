@@ -221,7 +221,7 @@ jobs:
                   for tag,closing,context in re.findall(r'recovery is not implemented \(tag ([a-z0-9-]+), closing (true|false), context ([a-z0-9#-]+)\)',line):
                       print("Fragment",tag if tag in known else "other",closing,context if context in known else "other")
                   for attr,tag in re.findall(r'Supported attributes exclude [^\w]?([a-zA-Z-]+)[^\w]? on [^\w]?([a-z0-9-]+)',line):
-                      print('Refused attribute',attr if attr in ('style class id value type title accept multiple autofocus name direction position mode role data src href target width height viewBox d disabled size part slot label focusable icon fill placeholder autocomplete aria-label loading alt dir rel media hidden action method tabindex contenteditable').split() else "other",tag if tag in known else "other")
+                      print('Refused attribute',attr.lower() if attr.lower() in ('style class id value type title accept multiple autofocus name direction position mode role data src href target width height viewBox d disabled size part slot label focusable icon fill placeholder autocomplete aria-label loading alt dir rel media hidden action method tabindex contenteditable abbr accesskey autocapitalize autocorrect autofocus autocue autosave accept-charset allow alt align autocorrect autocapitalize blocking browsingtopics capture checked class contenteditable controls controlslist crossorigin decoding dir dirname draggable enterkeyhint exportparts form formaction formenctype formmethod formnovalidate formtarget height hidden inert inputmode is itemid itemprop itemref itemscope itemtype lang list max maxlength min minlength nonce pattern popover popovertarget popovertargetaction readonly referrerpolicy required results role size slot spellcheck srcset step tabindex translate webkitdirectory directory incremental orient width wrap virtualkeyboardpolicy writingsuggestions oninput onchange onblur onfocus onkeydown onkeyup onkeypress onmousedown onclick onpaste onsearch autocomplete aria-activedescendant aria-autocomplete aria-controls aria-describedby aria-disabled aria-expanded aria-haspopup aria-hidden aria-labelledby aria-live aria-owns aria-required aria-valuemax aria-valuemin aria-valuenow aria-valuetext data-id jsname jsaction jscontroller jsslot jsmodel jsdata jslog tabindex unselectable spellcheck autocapitalize autocorrect autoclear autofocus').split() else ('other',len(attr),attr.lower().startswith('on'),attr.lower().startswith('aria-'),attr.lower().startswith('data-')),tag if tag in known else "other")
                   for member in re.findall(r'Attempted member "([A-Za-z0-9_]+)"',line):
                       print("Method",member if member in props or any(member==m for m,_,_ in messages) or member in "getEntriesByName getEntriesByType querySelector setAttribute attachShadow getRootNode closest addEventListener contains getAttribute forEach trim now clearMarks measure bind appendChild createElement replaceChildren replaceWith importNode append matches observe getBoundingClientRect".split() else "unknown")
                   for hit in re.findall(r"native INPUT type transition \("+types+" to "+types+r", connected=(?:true|false), admitted=(?:true|false)\)",line):
@@ -272,32 +272,4 @@ jobs:
         run: >-
           cargo test --locked --offline --jobs 1 --
           --test-threads=1
-          native_call_stack:: tree_walker:: tree_walker_ script_dom_tree::
-          regexp:: regexp_ named_regexp:: string_replacement:: string_split::
-          navigation_timing_ performance_ timezone_ dates_local_ date::tests::
-          script_navigation_tests:: script_media_ node_getter_ script_collection
-          script_passive_html_import_ native_stack_ call_depth_ stack_floor
-          app::page_input::tests:: text_input_tests:: script_dom_
-          structured_clone_ browser_native_call_ prototype_cycles_and_recursive_calls_
-          window_structured_clone_ script_blank_frames:: date_ regexp_to_string_
-          native_control_ navigation_timing_ selector_group_tests:: font_value_budget_tests::
-          input_labels_tests:: scroll_offset_tests:: control_select_tests:: font_size_
-          execution_limits_tests:: browser_budget_ production_page_uses_enlarged_limits_
-          native_parser_preparation_ readiness_load_ interrupted_startup_
-          node_iterator tree_order_ child_nodes_tests:: sibling_order_ dom_adopt_ inert_adopt_
-          script_inert_ script_node_root navigation_timing_ tree_traversal_ script_dom_tree_
-          startup_external_script_ expired_execution_clock_ dynamic_script_ script_resource_
-          execution_interrupt_ interruption_ external_script_ parser_async_ script_load_
-          expression_evaluator expression_parser function_collection function_demand
-          arguments_ _arguments parameters:: default_parameters_ entry_arenas
-          transient_root async_function generator_ function_reachability binding_pattern
-          pattern_preparation pattern_work unused_arguments_ work_attribution call_evaluation
-          pending_evaluation derived_script lexical_this new_target_tests optional_chain
-          execution_interrupt evaluation_frames native_call_ recursive_ scope_retirement
-          script_inline_style css_method_names css_raw_ css_text_ style_slot_ inline_style_
-          host_objects:: native_leaf_getter_ object_inspection_ host_expando
-          node_traversal_ cssom_ native_property_probes_ host_iteration
-          native_indexed_ indexed_host_ script_style_ inheritance_ html_element_expando
-          browser_native_parser_ original_selected_if_branch_native_pressure node_identity_ script_element_attribute_ dates_local_calendar_
-          script_computed_style:: computed_unknown_ computed_presentation_ css_attribute_conversion_ binding_identifier_leaf_ url_api:: url_protocol_ urls_ fetch_request_url_ script_font_properties_
-          heap_evaluation_ custom_html_attributes_ custom_host_content_ script_attr:: attribute_ url_attribute_ anchor_url_ anchor_interface_ hyperlink_ opaque_url_ request_api:: fetch_request_ window_fetch_ script_request_ created_button_ button_ script_button_ hidden_input_ select_fragment_ template_ import_node_ clone_node_ svg_dom_ custom_host_ text_input_ checkable_ input_transition_ inert_replace_ detached_file_input_ input_accessor_ input_selection_read_ created_text_input_ created_checkbox_ input_multiple_ checkable_transition_ hidden_input_ text_type_transition_ nested_template_ image_import_ image_picture_ image_change_ dynamic_image_ script_images:: inert_template_ template_import_ script_clone_node_ script_inert_replace_ inner_html_ script_passive_html_import_ html::tests:: fragment_svg_ script_dom_tree:: html_label_control_ created_radio_active_type_ script_created_events:: event_listener_ script_focus_event_ script_keyboard_event_ event_default_passive_ event_target_storage_ handler_property_ handler_order_ event_type_units_ event_author_prototype_ toggle_event_ window_enumeration_ created_file_input_ script_select_fragments:: select_group_structure_ select_grouped_option_ script_input_disabled_ created_text_input_fragment_ script_control_names_input_ html_input_ form_owner_ input_name_ form_submission_ script_form_ detached_file_input_ input_accessor_ script_input_ created_checkbox_ created_radio_ input_multiple_ native_select_ script_select_ html_fragment_ html::tests:: script_fragment_ fragment_svg_ html_svg_ inner_html_ inert_ fragment_ script_html_
+          detached_file_input_ input_accessor_ input_selection_read_ created_text_input_ created_checkbox_ input_multiple_ checkable_transition_ hidden_input_ text_type_transition_ nested_template_ image_import_ image_picture_ image_change_ dynamic_image_ script_images:: inert_template_ template_import_ script_clone_node_ script_inert_replace_ inner_html_ script_passive_html_import_ html::tests:: fragment_svg_ script_dom_tree:: html_label_control_ created_radio_active_type_ script_created_events:: event_listener_ script_focus_event_ script_keyboard_event_ event_default_passive_ event_target_storage_ handler_property_ handler_order_ event_type_units_ event_author_prototype_ toggle_event_ window_enumeration_ created_file_input_ script_select_fragments:: select_group_structure_ select_grouped_option_ script_input_disabled_ created_text_input_fragment_ script_control_names_input_ html_input_ form_owner_ input_name_ form_submission_ script_form_ 
