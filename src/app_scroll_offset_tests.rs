@@ -686,3 +686,102 @@ fn nested_panel_wheel_without_script_survives_resize() {
     assert_eq!(app.page.nested_scrolls().get(&panel), Some(&24));
     assert_eq!(screen_pixel(&app.draw(), 430, top + 241), 0xcc3300);
 }
+
+#[test]
+fn nested_panel_scroll_into_view_actual_app_chains_to_root_when_needed() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
+        .replace("<a id=subject href=#destination></a>",
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(app.scroll, 0);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 212), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'nearest'});document.title='Panel_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Panel_revealed");
+    assert_eq!(app.scroll, 34, "Root also moves when the revealed link extends below its viewport");
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&104));
+    assert_eq!(app.page.link_node_at(430, 368), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 368 - app.scroll), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollTop!==104||document.getElementById('subject').getBoundingClientRect().y-box.getBoundingClientRect().y!==156)throw 'nested reveal geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn nested_panel_scroll_into_view_nearest_keeps_visible_root_still() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:100px;width:200px")
+        .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
+        .replace("<a id=subject href=#destination></a>",
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 112), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'nearest'});document.title='Panel_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Panel_revealed");
+    assert_eq!(app.scroll, 0);
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&104));
+    assert_eq!(app.page.link_node_at(430, 268), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 268), 0xcc3300);
+    let (action, hit) = app.primary_anchor_down(430, top + 268, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Revealed panel link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 430, top + 268, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput {
+        screen_x: 430.0, screen_y: f64::from(top + 268),
+        ..AnchorMouseInput::default()
+    };
+    assert!(matches!(
+        app.activate_anchor(hit, 430, top + 268, false, input).unwrap(),
+        AnchorDefault::Cancelled
+    ));
+    assert_eq!(app.document.title, "Trusted_link");
+}
+
+#[test]
+fn nested_panel_scroll_into_view_refuses_unmeasured_horizontal_alignment() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:220px;top:260px;width:80px")
+        .replace("<a id=subject href=#destination></a>",
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'nearest'});};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let button = id(&app, "action");
+    let rect = app.page.controls.iter().find(|rect| rect.node == button).unwrap();
+    let (x, y) = (rect.x + rect.width / 2,
+        app.content_top() + rect.y + rect.height / 2 - app.scroll);
+    assert!(matches!(app.pointer_down(x, y, false), PlatformAction::None));
+    assert!(matches!(app.pointer_up(x, y), PlatformAction::None));
+    assert!(app.scripting.as_ref().unwrap().report().contains(
+        "Horizontal nested scrollIntoView alignment is not implemented"));
+    assert_eq!(app.scroll, 0);
+    assert_eq!(app.page.nested_scrolls().get(&panel), None);
+}
