@@ -6,6 +6,8 @@ pub(super) fn accessor(operation: &str) -> Option<(&'static str, bool)> {
     match operation {
         "\0HTMLInputElement.get.value" => Some(("value", false)),
         "\0HTMLInputElement.set.value" => Some(("value", true)),
+        "\0HTMLInputElement.get.selectionDirection" => Some(("selectionDirection", false)),
+        "\0HTMLInputElement.set.selectionDirection" => Some(("selectionDirection", true)),
         "\0HTMLInputElement.get.selectionStart" => Some(("selectionStart", false)),
         "\0HTMLInputElement.set.selectionStart" => Some(("selectionStart", true)),
         "\0HTMLInputElement.get.selectionEnd" => Some(("selectionEnd", false)),
@@ -46,7 +48,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn input_accessor_member(&self, object: u32, name: &str) -> bool {
-        matches!(name, "value" | "checked" | "defaultChecked" | "indeterminate" | "selectionStart" | "selectionEnd") && self.input_receiver(object)
+        matches!(name, "value" | "checked" | "defaultChecked" | "indeterminate" | "selectionStart" | "selectionEnd" | "selectionDirection") && self.input_receiver(object)
     }
 
     pub(super) fn validate_input_accessor(
