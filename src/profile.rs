@@ -291,8 +291,10 @@ impl Store {
             .write_all(&encoded)
             .and_then(|()| output.sync_all())
             .map_err(|error| format!("Cannot finish saving the profile: {error}"))?;
-        // Close before rename, including on Windows. The previous file is
-        // untouched if writing, synchronization, or replacement fails.
+        // Keep the DELETE-capable Windows stage handle until the rename
+        // outcome is known, so failure cleanup can remove only that file.
+        // Other hosts close the writer before the atomic replacement.
+        #[cfg(not(windows))]
         temporary.file.take();
         self.check_original(path)?;
         fs::rename(&temporary.path, path)
@@ -808,6 +810,7 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+#[cfg(not(windows))]
 fn create_private_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -820,7 +823,7 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
 }
 
 #[cfg(windows)]
-fn create_owned_lock_file(path: &Path) -> std::io::Result<File> {
+fn create_owned_sidecar_file(path: &Path) -> std::io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
     options
@@ -832,7 +835,7 @@ fn create_owned_lock_file(path: &Path) -> std::io::Result<File> {
 }
 
 #[cfg(windows)]
-fn remove_owned_lock_file(file: &File) -> std::io::Result<()> {
+fn remove_owned_sidecar_file(file: &File) -> std::io::Result<()> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     #[link(name = "kernel32")]
@@ -869,7 +872,7 @@ impl WriterLock {
     fn acquire(profile: &Path) -> Result<Self, String> {
         let path = sibling(profile, ".lock");
         #[cfg(windows)]
-        let file = create_owned_lock_file(&path);
+        let file = create_owned_sidecar_file(&path);
         #[cfg(not(windows))]
         let file = create_private_file(&path);
         let file = file.map_err(|error| {
@@ -895,7 +898,7 @@ impl Drop for WriterLock {
         if let Some(file) = self.file.take() {
             // Never remove a later occupant of the lock pathname. The opened
             // writer-owned file may have moved while the save was in progress.
-            let _ = remove_owned_lock_file(&file);
+            let _ = remove_owned_sidecar_file(&file);
         }
         #[cfg(not(windows))]
         {
@@ -920,8 +923,11 @@ impl Temporary {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let path = sibling(profile, &suffix);
-        let file = create_private_file(&path)
-            .map_err(|error| format!("Cannot create the staged profile file: {error}"))?;
+        #[cfg(windows)]
+        let file = create_owned_sidecar_file(&path);
+        #[cfg(not(windows))]
+        let file = create_private_file(&path);
+        let file = file.map_err(|error| format!("Cannot create the staged profile file: {error}"))?;
         Ok(Self {
             path,
             file: Some(file),
@@ -932,9 +938,20 @@ impl Temporary {
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        self.file.take();
-        if !self.installed {
-            let _ = fs::remove_file(&self.path);
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            if !self.installed {
+                // The stage may have moved, with an unrelated file now at its
+                // former pathname. Delete only our still-open file.
+                let _ = remove_owned_sidecar_file(&file);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            if !self.installed {
+                let _ = fs::remove_file(&self.path);
+            }
         }
     }
 }
@@ -1243,6 +1260,23 @@ mod tests {
         drop(lock);
         assert_eq!(fs::read(sibling(&file, ".lock")).unwrap(), b"foreign lock");
         assert!(!moved.exists(), "the writer-owned lock was not removed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaced_profile_stage_is_not_deleted_by_failure_cleanup() {
+        let fixture = Fixture::new();
+        let profile = fixture.file();
+        let mut temporary = Temporary::create(&profile).unwrap();
+        temporary.file.as_mut().unwrap().write_all(b"owned stage").unwrap();
+        // The candidate retains this writer through its final rename.
+        let stage = temporary.path.clone();
+        let moved = fixture.0.join("moved-owned-stage");
+        fs::rename(&stage, &moved).unwrap();
+        fs::write(&stage, b"foreign stage").unwrap();
+        drop(temporary);
+        assert_eq!(fs::read(&stage).unwrap(), b"foreign stage");
+        assert!(!moved.exists(), "the writer-owned stage was not removed");
     }
 
     #[test]
