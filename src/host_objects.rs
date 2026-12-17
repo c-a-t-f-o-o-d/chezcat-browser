@@ -874,6 +874,7 @@ impl Runtime {
             if name == "HTMLTextAreaElement" {
                 self.define_host_attribute(prototype,window,"value",super::TEXTAREA_VALUE_GET,Some(super::TEXTAREA_VALUE_SET))?;
                 for (key,get,set) in [
+                    ("selectionDirection","\0HTMLTextAreaElement.get.selectionDirection","\0HTMLTextAreaElement.set.selectionDirection"),
                     ("selectionStart","\0HTMLTextAreaElement.get.selectionStart","\0HTMLTextAreaElement.set.selectionStart"),
                     ("selectionEnd","\0HTMLTextAreaElement.get.selectionEnd","\0HTMLTextAreaElement.set.selectionEnd"),
                 ] { self.define_host_attribute(prototype,window,key,get,Some(set))?; }
@@ -889,6 +890,7 @@ impl Runtime {
             if name == "HTMLInputElement" {
                 for (key, getter, setter) in [
                     ("value", "\0HTMLInputElement.get.value", "\0HTMLInputElement.set.value"),
+                    ("selectionDirection", "\0HTMLInputElement.get.selectionDirection", "\0HTMLInputElement.set.selectionDirection"),
                     ("selectionStart", "\0HTMLInputElement.get.selectionStart", "\0HTMLInputElement.set.selectionStart"),
                     ("selectionEnd", "\0HTMLInputElement.get.selectionEnd", "\0HTMLInputElement.set.selectionEnd"),
                     ("checked", "\0HTMLInputElement.get.checked", "\0HTMLInputElement.set.checked"),
@@ -1774,7 +1776,13 @@ impl Runtime {
             ("selectionEnd", "\0HTMLTextAreaElement.set.selectionEnd"),
         ].into_iter().find_map(|(property,method)|
             (name == property && host.native_setter_property(handle,method) == Some(property)).then_some(method));
-        let value = if host.nullable_string_setter(handle,name) && matches!(value,Value::Null|Value::Undefined) {
+        let direction = ["\0HTMLInputElement.set.selectionDirection", "\0HTMLTextAreaElement.set.selectionDirection"]
+            .into_iter().find(|method| name == "selectionDirection" && host.native_setter_property(handle,method) == Some(name));
+        let value = if direction.is_some() {
+            let primitive = self.primitive_with_hint(value, true, host)?;
+            self.work(primitive.bytes())?;
+            self.checked_value(if primitive.is_string() { primitive } else { Value::String(primitive.script_text()?) })?
+        } else if host.nullable_string_setter(handle,name) && matches!(value,Value::Null|Value::Undefined) {
             Value::Null
         } else if host.nullable_scalar_setter(handle, name) {
             match value {
@@ -1814,7 +1822,7 @@ impl Runtime {
         // selection. Avoid a generic mutation ticket that could fail afterward.
         host.native_operation_caller(self.native_access_caller
             .unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
-        if let Some(method) = endpoint {
+        if let Some(method) = endpoint.or(direction) {
             return match host.set_control_selection_range(handle,method,std::slice::from_ref(&value)) {
                 Ok(_) => Ok(()),
                 Err((None,message)) => Err(Fault::new(message)),

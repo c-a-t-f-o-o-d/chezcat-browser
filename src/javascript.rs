@@ -11645,6 +11645,20 @@ impl Runtime {
                 _ => args,
             }
         };
+        if matches!(method, "\0HTMLInputElement.get.selectionDirection" | "\0HTMLTextAreaElement.get.selectionDirection") {
+            host.native_operation_caller(self.native_access_caller
+                .unwrap_or_else(|| self.browser_global.map(|(window,_)|window)));
+            if let Err((kind,message)) = host.validate_call(object,method,&[]) {
+                return Err(if kind == "TypeError" { Fault::exception(kind,message) }
+                    else { Fault::thrown(self.native_dom_exception(kind,&message)?) });
+            }
+            return match host.set_control_selection_range(object,method,&[]) {
+                Ok(value) => self.checked_value(value),
+                Err((None,message)) => Err(Fault::new(message)),
+                Err((Some("TypeError"),message)) => Err(Fault::exception("TypeError",message)),
+                Err((Some(kind),message)) => Err(Fault::thrown(self.native_dom_exception(kind,&message)?)),
+            };
+        }
         if let Some(property)=host.native_setter_property(object,method) {
             // Web IDL attribute setters receive undefined when no argument is
             // supplied. Brand/origin validation preceded any value conversion.

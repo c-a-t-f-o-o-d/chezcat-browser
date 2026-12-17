@@ -1,4 +1,51 @@
 #[test]
+fn control_direction_canonical_descriptors_string_hooks_and_windows_conventions() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+for(var row of [[HTMLInputElement,x,a],[HTMLTextAreaElement,a,x]]){
+ var C=row[0],target=row[1],wrong=row[2],D=Object.getOwnPropertyDescriptor(C.prototype,'selectionDirection'),calls=0;
+ if(!D.enumerable||!D.configurable||D.get.length!==0||D.set.length!==1||D.get.name!=='get selectionDirection'||D.set.name!=='set selectionDirection'||Object.getOwnPropertyDescriptor(target,'selectionDirection')!==undefined)throw 'direction descriptor';
+ if(target.selectionDirection!=='forward')throw 'Windows initial';target.setSelectionRange(1,3,'backward');if(D.get.call(target)!=='backward')throw 'native backward';
+ D.get.call(target,{toString:function(){throw 'getter converted argument';}});
+ D.set.call(target,{toString:function(){calls++;return 'forward';},valueOf:function(){throw 'wrong string hint';}});if(calls!==1||target.selectionDirection!=='forward'||target.selectionStart!==1||target.selectionEnd!==3)throw 'native forward extent';
+ for(var v of ['none','BACKWARD','unknown',null,undefined,1n,'\uD800']){target.selectionDirection='backward';D.set.call(target,v);if(target.selectionDirection!=='forward')throw 'Windows none normalization';}
+ try{D.set.call(target,Symbol('direction'));throw 'symbol allowed';}catch(e){if(!(e instanceof TypeError))throw e;}if(target.selectionDirection!=='forward')throw 'conversion mutated';
+ for(var bad of [null,{},document,wrong,Object.create(C.prototype)]){try{D.set.call(bad,{toString:function(){calls++;return 'backward';}});throw 'brand allowed';}catch(e){if(!(e instanceof TypeError))throw e;}try{D.get.call(bad);throw 'getter brand';}catch(e){if(!(e instanceof TypeError))throw e;}}if(calls!==1)throw 'brand converted';
+ Object.defineProperty(target,'selectionDirection',{value:'own',writable:true,configurable:true});D.set.call(target,'backward');if(target.selectionDirection!=='own'||D.get.call(target)!=='backward')throw 'saved setter own shadow';delete target.selectionDirection;
+ Object.defineProperty(C.prototype,'selectionDirection',{get:function(){return 'author';},set:function(v){this.setAttribute('data-direction',v);},configurable:true});target.selectionDirection='custom';if(target.getAttribute('data-direction')!=='custom'||D.get.call(target)!=='backward')throw 'author override';Object.defineProperty(C.prototype,'selectionDirection',D);
+ D.set.call(target,{toString:function(){target.value='AB';target.setSelectionRange(0,2);return 'backward';}});if(target.value!=='AB'||target.selectionStart!==0||target.selectionEnd!==2||target.selectionDirection!=='backward')throw 'live converted extent';
+}
+for(var id of ['hidden','box','email']){var target=document.getElementById(id);if(target.selectionDirection!==null)throw 'inapplicable getter';try{target.selectionDirection='backward';throw 'inapplicable write';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}}
+"#);
+}
+#[test]
+fn control_direction_queued_events_detached_and_collapsed_refusal() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"x.setSelectionRange(1,3,'backward');a.setSelectionRange(1,3,'backward');");drain(&mut d,&mut f,&mut p);
+ run(&mut d,&mut f,&mut p,r#"
+seen=[];var order=[];x.addEventListener('select',function(){order.push('select');});x.selectionDirection='forward';x.selectionDirection='backward';x.selectionDirection='backward';order.push('sync');Promise.resolve().then(function(){order.push('microtask');});if(order.join(',')!=='sync')throw 'synchronous direction event';
+"#);assert_eq!(p.state.control_selects.0.len(),2);drain(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,r#"
+if(order.join(',')!=='sync,microtask,select,select'||seen.join(',')!=='x,x')throw 'direction event order';a.remove();a.selectionDirection='forward';if(a.isConnected||a.selectionStart!==1||a.selectionEnd!==3||a.selectionDirection!=='forward')throw 'detached direction';
+x.value='A\uD83D\uDE00B';x.setSelectionRange(1,3,'backward');x.selectionDirection='forward';if(x.selectionStart!==1||x.selectionEnd!==3||x.selectionDirection!=='forward')throw 'UTF16 extent';x.setSelectionRange(1,1);try{x.selectionDirection='backward';throw 'collapsed backward allowed';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(x.selectionStart!==1||x.selectionEnd!==1||x.selectionDirection!=='forward')throw 'collapsed changed';
+"#);
+}
+#[test]
+fn control_direction_saved_child_accessors_origin_refusal_and_recovery() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var childDirection=Object.getOwnPropertyDescriptor(frame.contentWindow.HTMLInputElement.prototype,'selectionDirection');x.setSelectionRange(1,3,'backward');if(childDirection.get.call(x)!=='backward')throw 'child direction getter';childDirection.set.call(x,'forward');");let n=id(&d,"x");let before=(f.controls[&n].value.anchor,f.controls[&n].value.cursor);
+ p.set_location(&crate::navigation::address("https://foreign-control-select.test/",&crate::navigation::Location::home()).unwrap());
+ for code in ["childDirection.get.call(x);","childDirection.set.call(x,{toString:function(){throw 'origin converted';}});"] {
+  p.begin_job();let e=p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(e.contains("origin")||e.contains("Security"),"{e}");assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),before);
+ }
+ p.set_location(&crate::navigation::address("https://control-select.test/start",&crate::navigation::Location::home()).unwrap());run(&mut d,&mut f,&mut p,"childDirection.set.call(x,'backward');if(childDirection.get.call(x)!=='backward')throw 'direction origin recovery';");
+}
+#[test]
+fn control_direction_native_resource_refusal_is_atomic_and_fresh_job_recovers() {
+ for name in ["x","a"] {for mode in 0..4 {
+  let(mut d,mut f,mut p)=fixture();let n=id(&d,name);let object=node_handle(n);f.controls.get_mut(&n).unwrap().value.anchor=1;f.controls.get_mut(&n).unwrap().value.cursor=3;let method=if name=="x"{"\0HTMLInputElement.set.selectionDirection"}else{"\0HTMLTextAreaElement.set.selectionDirection"};let before=(f.controls[&n].value.text(),f.controls[&n].dirty_value,f.controls[&n].value.anchor,f.controls[&n].value.cursor);let limit=p.state.retained_limit;
+  p.begin_job();match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};
+  assert!(Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_direction(object,method,&[Value::String("backward".into())]).is_err());assert_eq!((f.controls[&n].value.text(),f.controls[&n].dirty_value,f.controls[&n].value.anchor,f.controls[&n].value.cursor),before);assert_eq!(p.state.control_selects.bytes(),0);
+  p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_direction(object,method,&[Value::String("backward".into())]).unwrap();assert_eq!((f.controls[&n].value.anchor,f.controls[&n].value.cursor),(3,1));
+ }}
+}
+#[test]
 fn control_endpoint_canonical_numeric_hooks_descriptors_overrides_and_applicability() {
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 for(var row of [[HTMLInputElement,x,a],[HTMLTextAreaElement,a,x]]){

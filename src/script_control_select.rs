@@ -120,7 +120,54 @@ impl Bridge<'_> {
             Value::String(if backward { "backward" } else { "forward" }.into())])
     }
 
+    // Windows selection direction denotes the active caret end. The existing
+    // scalar editor represents forward/backward nonempty ranges directly;
+    // Windows maps none (and invalid strings) to forward, not separate state.
+    fn control_direction(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        let (range, setter) = match method {
+            "\0HTMLInputElement.get.selectionDirection" => (INPUT_RANGE,false),
+            "\0HTMLInputElement.set.selectionDirection" => (INPUT_RANGE,true),
+            "\0HTMLTextAreaElement.get.selectionDirection" => (AREA_RANGE,false),
+            "\0HTMLTextAreaElement.set.selectionDirection" => (AREA_RANGE,true),
+            _ => return Err((None,"Unknown native selection direction operation.".into())),
+        };
+        self.validate_control_select(object,range).map_err(|(kind,text)|(Some(kind),text))?;
+        self.state.work(1).map_err(|text|(None,text))?;
+        script_text_content::deadline(self.state).map_err(|text|(None,text))?;
+        let node=self.node(object).map_err(|text|(None,text))?;
+        if range==INPUT_RANGE && (forms::input_kind(self.doc.attr(node,"type").unwrap_or(""))!=Kind::Text
+            || self.doc.attr(node,"type").is_some_and(|v|v.eq_ignore_ascii_case("email"))) {
+            return if setter { Err((Some("InvalidStateError"),"This input state has no text selection direction.".into())) } else { Ok(Value::Null) };
+        }
+        let control=self.forms.controls.get(&node);
+        if !setter {
+            let backward=if let Some(control)=control { control.value.anchor>control.value.cursor }
+                else if range==INPUT_RANGE && self.fresh_text_input(node) { false }
+                else { return Err((Some("NotSupportedError"),"Control direction requires an admitted native editor.".into())); };
+            let direction=if backward {"backward"} else {"forward"};
+            self.state.copies(direction.len()).map_err(|text|(None,text))?;
+            return Ok(Value::String(direction.into()));
+        }
+        let backward=match args.first() {
+            Some(Value::String(value))=>value=="backward",
+            Some(Value::StringUnits(value))=>value.iter().copied().eq("backward".encode_utf16()),
+            _=>return Err((None,"Native direction setter requires a converted DOMString.".into())),
+        };
+        let (start,end)=if let Some(control)=control {
+            self.state.work(control.value.chars.len().saturating_mul(2)).map_err(|text|(None,text))?;
+            let range=control.value.range();
+            (control.value.chars[..range.start].iter().map(|ch|ch.len_utf16()).sum::<usize>(),
+             control.value.chars[..range.end].iter().map(|ch|ch.len_utf16()).sum::<usize>())
+        } else { (0,0) };
+        self.control_range(object,range,&[Value::Number(start as f64),Value::Number(end as f64),
+            Value::String(if backward {"backward"} else {"forward"}.into())])
+    }
+
     pub(super) fn control_range(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        if matches!(method,"\0HTMLInputElement.get.selectionDirection"|"\0HTMLInputElement.set.selectionDirection"
+            |"\0HTMLTextAreaElement.get.selectionDirection"|"\0HTMLTextAreaElement.set.selectionDirection") {
+            return self.control_direction(object,method,args);
+        }
         let endpoint = match method {
             "\0HTMLInputElement.set.selectionStart" => Some((INPUT_RANGE,"selectionStart")),
             "\0HTMLInputElement.set.selectionEnd" => Some((INPUT_RANGE,"selectionEnd")),
