@@ -362,13 +362,26 @@ if(button.replaceChild(label,outer)!==outer||outer.parentNode!==null||!label.isC
    button.textContent!=='Search'||replacement.isConnected)throw 'direct caption replacement';
 var resource=document.createElement('img');resource.src='/unrequested.png';
 var input=document.createElement('input');
-var move=document.createElement('span');document.getElementById('destination').appendChild(move);
+var move=document.createElement('span');move.textContent='Moved';
+var donor=document.createDocumentFragment();donor.appendChild(move);
+if(button.replaceChild(move,label)!==label||donor.firstChild!==null||move.parentNode!==button||
+   button.textContent!=='Moved')throw 'caption from fragment';
+var second=document.createElement('span');second.textContent='Same button';
+// Build both children before admitting this second native button.
+var siblingButton=document.createElement('button'),first=document.createTextNode('First ');
+siblingButton.id='sibling';siblingButton.appendChild(first);siblingButton.appendChild(second);
+document.getElementById('host').appendChild(siblingButton);
+if(siblingButton.replaceChild(second,first)!==first||siblingButton.childNodes.length!==1||
+   siblingButton.firstChild!==second||siblingButton.textContent!=='Same button')throw 'same caption owner';
+var guarded=document.createElement('span');guarded.textContent='Guarded';
+var other=document.createElement('button');other.appendChild(guarded);document.getElementById('destination').appendChild(other);
 "#);
     let before=controls(&forms);
     let links=doc.nodes[node].children.clone();
-    assert_eq!(forms.controls[&node].caption,"Search");
-    for source in ["button.replaceChild(resource,label);","button.replaceChild(input,label);",
-        "button.replaceChild(move,label);"] {
+    assert_eq!(forms.controls[&node].caption,"Moved");
+    assert_eq!(forms.controls[&id(&doc,"sibling")].caption,"Same button");
+    for source in ["button.replaceChild(resource,move);","button.replaceChild(input,move);",
+        "button.replaceChild(guarded,move);"] {
         assert_eq!(page.console_eval(&mut doc,&mut forms,source).errors,1,"{source}: {}",page.report());
         assert_eq!(controls(&forms),before);
         assert_eq!(doc.nodes[node].children,links);

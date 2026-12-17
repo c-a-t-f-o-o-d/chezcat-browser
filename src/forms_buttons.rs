@@ -141,8 +141,11 @@ fn projected_caption(doc: &Document, root: usize, replacement: Option<(usize,usi
             }
         }
         for &child in doc.nodes[node].children.iter().rev() {
-            let child = replacement.filter(|&(parent,old,_)| parent == node && old == child)
-                .map_or(child,|(_,_,incoming)| incoming);
+            let child = match replacement {
+                Some((parent,old,incoming)) if node == parent && child == old => incoming,
+                Some((_,_,incoming)) if child == incoming => continue,
+                _ => child,
+            };
             if child >= doc.nodes.len() || seen[child] || queued >= MAX_SELECT_WALK {
                 return Err("BUTTON caption topology or walk limit reached; no control was admitted.".into());
             }

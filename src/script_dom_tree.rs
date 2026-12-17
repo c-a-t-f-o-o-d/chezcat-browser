@@ -1389,10 +1389,10 @@ impl Bridge<'_> {
         if self.fragment_receiver(incoming) {return self.splice_document_fragment(parent,"replaceChild",args);}
         let old = self.dom_node(outgoing)?;
         let source_parent = self.state.tree.parents[child];
-        // Only a detached passive replacement can update a native BUTTON caption.
-        // Cross-parent moves retain the existing native-control boundary.
+        // Project passive caption replacements before changing either tree.
+        // A different native control in the source ancestry remains guarded.
         let mut caption_owner = None;
-        if source_parent.is_none() && !self.state.dom.connected[child] && child != old {
+        if child != old {
             let mut ancestor = Some(parent);
             while let Some(index) = ancestor {
                 self.state.work(1)?;
@@ -1408,7 +1408,13 @@ impl Bridge<'_> {
         } else {
             self.text_child_mutation_ancestors(parent, child)?;
         }
-        if let Some(source) = source_parent { self.text_child_mutation_ancestors(source, child)?; }
+        if let Some(source) = source_parent {
+            if caption_owner.is_some() {
+                self.checked_replacement_ancestors(source,self.is_native_leaf_text(child),None,caption_owner)?;
+            } else {
+                self.text_child_mutation_ancestors(source, child)?;
+            }
+        }
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
         let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
