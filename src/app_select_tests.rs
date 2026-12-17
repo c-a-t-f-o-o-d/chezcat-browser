@@ -246,9 +246,9 @@ impl Site {
                             path.clone(),
                             String::from_utf8(body).unwrap(),
                         ));
-                        let body = if path == "/dynamic" || path == "/formatted" {
-                            let choices=if path=="/formatted" {"\n  <option value=a>Alpha</option>\n  <option value=b>Beta</option>\n"} else {"<option value=a>Alpha</option><option value=b>Beta</option>"};
-                            let reference=if path=="/formatted" {"s.childNodes[2]"} else {"s.options[1]"};
+                        let body = if path == "/dynamic" || path == "/formatted" || path == "/anchored" {
+                            let choices=if path=="/anchored" {"\n  <option value=a>Alpha</option><!--anchor-->\n  <option value=b>Beta</option>\n"} else if path=="/formatted" {"\n  <option value=a>Alpha</option>\n  <option value=b>Beta</option>\n"} else {"<option value=a>Alpha</option><option value=b>Beta</option>"};
+                            let reference=if path=="/formatted" || path=="/anchored" {"s.childNodes[2]"} else {"s.options[1]"};
                             format!(r#"<!doctype html><title>Dynamic select form</title><form method={method} action='/result?old=1'><input type=hidden name=token value=fixture><select id=s name=choice>{choices}</select><button id=update name=update type=button>Update</button><button id=send name=action value=send>Send</button></form><p id=events></p><script>var s=document.getElementById('s'),log=document.getElementById('events');s.addEventListener('input',function(){{log.textContent=log.textContent+'I';}});s.addEventListener('change',function(){{log.textContent=log.textContent+'C';}});document.getElementById('update').addEventListener('click',function(){{var c=document.createElement('option');c.value='fresh café + &';c.appendChild(document.createTextNode('Gamma'));s.insertBefore(c,{reference});s.removeChild(s.options[0]);if(s.value!=='fresh café + &'||s.options.length!==2)throw 'dynamic state';}});</script>"#)
                         } else if path == "/form" {
                             format!("<title>Select form</title><form method={method} action='/result?old=1'><input type=hidden name=token value=fixture><select id=s name=choice><option value=a>Alpha<option value='café + &amp;'>Beta</select><button id=send name=action value=send>Send</button></form>")
@@ -340,7 +340,7 @@ fn select_fixture_waits_for_fragmented_requests_and_ignores_cancelled_connection
 
 #[test]
 fn dynamic_options_actual_popup_selection_and_get_post_submission(){
- for method in ["get","post"] {for route in ["dynamic","formatted"] {
+ for method in ["get","post"] {for route in ["dynamic","formatted","anchored"] {
   let site=Site::new(method);let mut app=App::new();app.set_javascript_enabled(true);app.open_address(&format!("{}/{route}",site.base));app.wait_for_load();assert!(!app.failed,"{}",app.status);
   let update=id(&app,"update");let r=app.page.controls.iter().find(|r|r.node==update).unwrap();let(x,y)=(r.x+8,r.y+app.content_top()-app.scroll+r.height/2);click(&mut app,x,y);
   let s=id(&app,"s");assert_eq!(app.forms.controls[&s].caption,"Gamma");assert_eq!(app.forms.controls[&s].value.text(),"fresh café + &");assert_eq!(events(&app),"");

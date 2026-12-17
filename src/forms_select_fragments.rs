@@ -179,7 +179,7 @@ impl Forms {
             || !inserting&&!removing || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option") {return Err("SELECT change requires one direct OPTION insertion or removal.".into());}
         for &option in before.iter().chain(children) {
             let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
-            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)) {continue;}
+            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
             if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
                 || node.children.iter().any(|&n|doc.nodes.get(n).is_none_or(|n|n.namespace!=crate::html::Namespace::None||!n.children.is_empty()||!matches!(n.kind,NodeKind::Text(_)))) {
                 return Err("SELECT change accepts direct OPTION text only.".into());
@@ -395,6 +395,22 @@ mod formatted_options_capacity_tests {
  fn formatted_options_count_native_choices_instead_of_text_children(){
   for count in [MAX_SELECT_OPTIONS-1,MAX_SELECT_OPTIONS]{
    let doc=crate::html::parse(&format!("<select id=s>\n{}</select><option id=new value=new>New</option>","<option value=x>X</option>\n".repeat(count)));
+   let s=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("s")).unwrap();let new=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("new")).unwrap();let forms=Forms::new(&doc);assert!(!forms.limited);assert!(doc.nodes[s].children.len()>MAX_SELECT_OPTIONS);
+   let mut children=doc.nodes[s].children.clone();children.insert(0,new);let plan=forms.prepare_select_option_change(&doc,s,new,&children);
+   if count<MAX_SELECT_OPTIONS{let plan=plan.unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),MAX_SELECT_OPTIONS);}else{assert!(plan.is_err());}
+   assert_eq!(forms.controls[&s].select.as_ref().unwrap().options.len(),count);
+  }
+ }
+}
+
+
+#[cfg(test)]
+mod comment_anchored_options_capacity_tests {
+ use super::*;
+ #[test]
+ fn comment_anchors_do_not_consume_native_option_capacity(){
+  for count in [MAX_SELECT_OPTIONS-1,MAX_SELECT_OPTIONS]{
+   let doc=crate::html::parse(&format!("<select id=s>\n{}</select><option id=new value=new>New</option>","<option value=x>X</option><!--anchor-->".repeat(count)));
    let s=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("s")).unwrap();let new=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("new")).unwrap();let forms=Forms::new(&doc);assert!(!forms.limited);assert!(doc.nodes[s].children.len()>MAX_SELECT_OPTIONS);
    let mut children=doc.nodes[s].children.clone();children.insert(0,new);let plan=forms.prepare_select_option_change(&doc,s,new,&children);
    if count<MAX_SELECT_OPTIONS{let plan=plan.unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),MAX_SELECT_OPTIONS);}else{assert!(plan.is_err());}
