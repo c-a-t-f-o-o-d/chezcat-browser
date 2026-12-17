@@ -12,6 +12,55 @@ pub const LICENSE_SHA256: &str = "34003a38eeb1db77472c307e23b5a5540c7625c50d9f0e
 const MAX_RECEIPT: u64 = 2048;
 static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(1);
 
+// Keep the receipt stage guard visible to its local regression fixtures.
+struct Pending { path: PathBuf, file: Option<File>, installed: bool }
+impl Drop for Pending {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            if !self.installed {
+                // Cleanup targets the stage opened by this writer, not a later
+                // occupant of its old pathname.
+                let _ = remove_owned_receipt_stage(&file);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_owned_receipt_stage(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new().write(true).create_new(true)
+        .access_mode(0x4001_0000) // GENERIC_WRITE | DELETE
+        .share_mode(0x5) // FILE_SHARE_READ | FILE_SHARE_DELETE
+        .open(path)
+}
+
+#[cfg(windows)]
+fn remove_owned_receipt_stage(file: &File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void, class: i32, information: *const c_void, length: u32,
+        ) -> i32;
+    }
+    let delete_file: i32 = 1; // FILE_DISPOSITION_INFO.DeleteFile
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(), 4, // FileDispositionInfo
+            (&delete_file as *const i32).cast(), std::mem::size_of_val(&delete_file) as u32,
+        )
+    };
+    if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope { Personal, Organization }
 impl Scope {
@@ -193,15 +242,22 @@ pub fn accept(directory: &Path, digest: &str, scope: Scope) -> Result<(), String
     }
     let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
     let temporary = directory.join(format!(".receipt-{}-{sequence}.tmp", std::process::id()));
-    struct Pending(PathBuf); impl Drop for Pending { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
-
-    let mut options = OpenOptions::new(); options.write(true).create_new(true);
-    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-    let mut file = options.open(&temporary).map_err(|_| "Cannot stage local license receipt.")?;
-    let pending = Pending(temporary);
+    #[cfg(windows)]
+    let file = create_owned_receipt_stage(&temporary);
+    #[cfg(not(windows))]
+    let file = {
+        let mut options = OpenOptions::new(); options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        options.open(&temporary)
+    };
+    let file = file.map_err(|_| "Cannot stage local license receipt.")?;
+    let mut pending = Pending { path: temporary, file: Some(file), installed: false };
+    let file = pending.file.as_mut().ok_or("The staged license receipt is unavailable.")?;
     file.write_all(bytes.as_bytes()).and_then(|()| file.sync_all()).map_err(|_| "Cannot finish local license receipt.")?;
-    drop(file);
-    fs::rename(&pending.0, &target).map_err(|_| "Cannot atomically replace local license receipt.")?;
+    #[cfg(not(windows))]
+    pending.file.take();
+    fs::rename(&pending.path, &target).map_err(|_| "Cannot atomically replace local license receipt.")?;
+    pending.installed = true;
     Ok(())
 }
 pub fn require(directory: &Path) -> Result<(), String> {
@@ -211,6 +267,52 @@ pub fn require(directory: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    struct StageFixture(PathBuf);
+    #[cfg(windows)]
+    impl StageFixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("chezcat-license-stage-{}-{}",
+                std::process::id(), NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    #[cfg(windows)]
+    impl Drop for StageFixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    #[cfg(windows)]
+    #[test]
+    fn license_successful_stage_cleanup_preserves_foreign_replacement() {
+        let fixture = StageFixture::new();
+        let stage = fixture.0.join(".receipt-test.tmp");
+        let target = fixture.0.join("receipt.json");
+        let file = create_owned_receipt_stage(&stage).unwrap();
+        let mut pending = Pending { path: stage.clone(), file: Some(file), installed: false };
+        pending.file.as_mut().unwrap().write_all(b"owned receipt").unwrap();
+        pending.file.as_ref().unwrap().sync_all().unwrap();
+        fs::rename(&stage, &target).unwrap();
+        pending.installed = true;
+        fs::write(&stage, b"unrelated stage").unwrap();
+        drop(pending);
+        assert_eq!(fs::read(&target).unwrap(), b"owned receipt");
+        assert_eq!(fs::read(&stage).unwrap(), b"unrelated stage",
+            "successful receipt cleanup removed another file");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn license_failed_stage_cleanup_preserves_foreign_replacement() {
+        let fixture = StageFixture::new();
+        let stage = fixture.0.join(".receipt-test.tmp");
+        let moved = fixture.0.join("moved-owned-stage");
+        let file = create_owned_receipt_stage(&stage).unwrap();
+        let pending = Pending { path: stage.clone(), file: Some(file), installed: false };
+        fs::rename(&stage, &moved).unwrap();
+        fs::write(&stage, b"unrelated stage").unwrap();
+        drop(pending);
+        assert!(!moved.exists(), "owned failed receipt stage survived cleanup");
+        assert_eq!(fs::read(&stage).unwrap(), b"unrelated stage",
+            "failed receipt cleanup removed another file");
+    }
     fn receipt(scope: &str) -> Vec<u8> { format!("{{\"schema_version\":1,\"license_version\":\"1.1\",\"license_sha256\":\"{LICENSE_SHA256}\",\"accepted_scope\":\"{scope}\",\"accepted_at_utc\":100}}\n").into_bytes() }
     #[test] fn license_acceptance_embedded_terms_match_approved_digest() { verify_terms().unwrap(); }
     #[test] fn license_acceptance_strict_receipt_rejects_stale_corrupt_duplicate_and_types() {
