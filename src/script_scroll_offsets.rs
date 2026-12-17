@@ -212,3 +212,17 @@ impl Bridge<'_> {
         Ok(Value::Undefined)
     }
 }
+
+impl Bridge<'_> {
+    pub(super) fn window_scroll_method(
+        &mut self,
+        method: &str,
+        args: &[Value],
+        fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        self.state.rebuild(self.doc)?;
+        let root = self.state.tree.document_element
+            .ok_or("Window scrolling requires a document element.")?;
+        self.element_scroll_method(node_handle(root), method, args, fields)
+    }
+}
