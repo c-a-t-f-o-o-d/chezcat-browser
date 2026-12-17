@@ -802,6 +802,56 @@ fn nested_horizontal_panel_scroll_into_view_reveals_trusted_link() {
 }
 
 #[test]
+fn horizontal_panel_explicit_inline_alignment_reveals_trusted_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:100px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:220px;top:60px;width:80px")
+        .replace("<a id=subject href=#destination></a>",
+            "<a id=subject href=#destination></a><div style='position:absolute;left:600px;top:0;width:10px;height:10px'></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 520, top + 160), 0x336699);
+    for (inline, offset, target_x) in [
+        ("start", 220, 400), ("center", 160, 460), ("end", 100, 520)
+    ] {
+        let script = format!(
+            "action.onclick=function(){{document.getElementById('subject').scrollIntoView({{block:'nearest',inline:'{inline}',container:'nearest'}});document.title='Aligned_{inline}';}};"
+        );
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms, &script);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        click_control(&mut app, "action");
+        assert_eq!(app.document.title, format!("Aligned_{inline}"));
+        assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&offset));
+        assert_eq!(app.page.nested_scrolls().get(&panel), None);
+        assert_eq!(app.scroll, 0);
+        assert_eq!(app.page.link_node_at(target_x + 10, 160), Some(subject));
+        assert_eq!(screen_pixel(&app.draw(), target_x + 10, top + 160), 0xcc3300);
+        let source = format!(
+            "if(box.scrollLeft!=={offset}||box.scrollTop!==0||root.scrollTop!==0||document.getElementById('subject').getBoundingClientRect().x!=={target_x})throw 'inline alignment geometry';"
+        );
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms, &source);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+    let (action, hit) = app.primary_anchor_down(530, top + 160, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Explicitly aligned link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 530, top + 160, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: 530.0, screen_y: f64::from(top + 160),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, 530, top + 160, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_link");
+}
+
+#[test]
 fn horizontal_only_panel_scroll_into_view_moves_x_without_y_or_root() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()

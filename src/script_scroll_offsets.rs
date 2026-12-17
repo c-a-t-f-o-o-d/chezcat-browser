@@ -96,7 +96,7 @@ impl Bridge<'_> {
             Some(value) if !value.truthy() => ScrollIntoViewBlock::End,
             Some(_) => ScrollIntoViewBlock::Start,
         };
-        self.scroll_element_into_view_block(object, block, false)
+        self.scroll_element_into_view_block(object, block, ScrollIntoViewBlock::Nearest, false)
     }
 
     pub(super) fn element_scroll_into_view_options(
@@ -115,9 +115,14 @@ impl Bridge<'_> {
         if !(matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
             return Err("Smooth or invalid scrollIntoView behavior is not supported.".into());
         }
-        if !(matches!(inline, Value::Undefined) || matches!(inline, Value::String(value) if value == "nearest")) {
-            return Err("Horizontal scrollIntoView alignment is not implemented.".into());
-        }
+        let inline = match inline {
+            Value::Undefined => ScrollIntoViewBlock::Nearest,
+            Value::String(value) if value == "start" => ScrollIntoViewBlock::Start,
+            Value::String(value) if value == "center" => ScrollIntoViewBlock::Center,
+            Value::String(value) if value == "end" => ScrollIntoViewBlock::End,
+            Value::String(value) if value == "nearest" => ScrollIntoViewBlock::Nearest,
+            _ => return Err("Invalid scrollIntoView inline option.".into()),
+        };
         if !(matches!(container, Value::Undefined) || matches!(container, Value::String(value) if value == "all" || value == "nearest")) {
             return Err("Invalid scrollIntoView container option.".into());
         }
@@ -130,13 +135,14 @@ impl Bridge<'_> {
             _ => return Err("Invalid scrollIntoView block option.".into()),
         };
         let nearest_container = matches!(container, Value::String(value) if value == "nearest");
-        self.scroll_element_into_view_block(object, block, nearest_container)
+        self.scroll_element_into_view_block(object, block, inline, nearest_container)
     }
 
     fn scroll_element_into_view_block(
         &mut self,
         object: u32,
         block: ScrollIntoViewBlock,
+        inline: ScrollIntoViewBlock,
         nearest_container: bool,
     ) -> Result<Value, String> {
         let node = self.dom_node(object)?;
@@ -151,7 +157,7 @@ impl Bridge<'_> {
             .ok_or("scrollIntoView requires the document renderer.")?;
         geometry.scroll_into_view(
             self.doc, self.forms, node, root, &self.state.tree.parents,
-            block, nearest_container,
+            block, inline, nearest_container,
             &mut self.state.host_work, &mut self.state.copy_work,
         )?;
         Ok(Value::Undefined)
