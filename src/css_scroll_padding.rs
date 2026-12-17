@@ -39,6 +39,16 @@ pub(super) fn apply(style: &mut Style, parent: &Style, name: &str, value: &str) 
 /// Pixel intercept and percentage contribution at a 100px scrollport.
 pub(super) fn computed(value: Length, font: f32, root_font: f32) -> Option<(f32, f32)> {
     if matches!(value, Length::Auto) { return Some((0.0, 0.0)); }
+    if let Length::Calc(calc) = value {
+        let c = calc.coefficients;
+        if c[4] != 0.0 || c[5] != 0.0 { return None; }
+        // CalculatedLength::resolve clamps nonnegative values. Keep the raw
+        // intercept until the actual scrollport dimension is available.
+        let pixels = c[0] as f64 + c[2] as f64 * font as f64
+            + c[3] as f64 * root_font as f64;
+        if !pixels.is_finite() || pixels.abs() > f32::MAX as f64 { return None; }
+        return Some((pixels as f32, c[1]));
+    }
     let start = value.resolve(0.0, font, root_font)?;
     let at_hundred = value.resolve(100.0, font, root_font)?;
     Some((start, at_hundred - start))
@@ -71,6 +81,12 @@ mod tests {
         assert_eq!(style.scroll_padding, [Length::Px(80.0),Length::Px(7.0),Length::Px(7.0),Length::Px(7.0)]);
         assert_eq!(computed_style("#parent{font-size:20px;scroll-padding-top:2em} #test{font-size:10px;scroll-padding-top:inherit}").scroll_padding[0], Length::Px(40.0));
         assert_eq!(computed_style("#test{scroll-padding:7px;scroll-padding-top:var(--missing)}").scroll_padding[0], Length::Auto);
+    }
+
+    #[test]
+    fn scroll_padding_mixed_sign_calc_keeps_percentage_until_scrollport_resolution() {
+        let value = computed_style("#test{scroll-padding-top:calc(10% - 20px)}").scroll_padding[0];
+        assert_eq!(computed(value, 16.0, 16.0), Some((-20.0, 10.0)));
     }
 
     #[test]

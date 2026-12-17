@@ -220,7 +220,7 @@ impl Geometry {
                 let reference = if index == 0 || index == 2 { height } else { width };
                 let value = f64::from(pixels) + f64::from(percentage) * reference / 100.0;
                 if !value.is_finite() { return Err("scrollIntoView requires finite scroll padding.".into()); }
-                resolved[index] = value.max(0.0);
+                resolved[index] = value.clamp(0.0, 100_000.0);
             }
             Ok(resolved)
         };
