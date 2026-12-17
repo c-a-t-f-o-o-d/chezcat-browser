@@ -69,6 +69,8 @@ pub(crate) use opacity::{serialize as serialize_opacity, specified as specified_
 mod box_spacing;
 #[path="css_scroll_margin.rs"]
 mod scroll_margin;
+#[path="css_scroll_padding.rs"]
+mod scroll_padding;
 #[path="css_image_placement.rs"]
 mod image_placement;
 #[cfg(test)]
@@ -575,6 +577,7 @@ pub struct Style {
     pub list_style: ListStyle,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
+    pub scroll_padding: [Length; 4],
     pub padding: [Length; 4],
     pub border_width: [Length; 4],
     pub border_color: [Option<u32>; 4],
@@ -651,6 +654,7 @@ impl Default for Style {
             list_style: ListStyle::Disc,
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
+            scroll_padding: [Length::Auto; 4],
             padding: [Length::Px(0.0); 4],
             border_width: [Length::Px(3.0); 4],
             border_color: [None; 4],
@@ -1676,7 +1680,7 @@ fn compute_cascade(
             svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);geometry}));
         }
         let viewport_length=|value|sizing_math::resolve_viewport(value,environment);
-        style.width=viewport_length(style.width);style.height=viewport_length(style.height);style.min_width=viewport_length(style.min_width);style.min_height=viewport_length(style.min_height);style.max_width=style.max_width.map(viewport_length);style.max_height=style.max_height.map(viewport_length);style.flex_basis=viewport_length(style.flex_basis);style.margin=style.margin.map(viewport_length);style.scroll_margin=style.scroll_margin.map(viewport_length);style.padding=style.padding.map(viewport_length);style.gap=style.gap.map(viewport_length);
+        style.width=viewport_length(style.width);style.height=viewport_length(style.height);style.min_width=viewport_length(style.min_width);style.min_height=viewport_length(style.min_height);style.max_width=style.max_width.map(viewport_length);style.max_height=style.max_height.map(viewport_length);style.flex_basis=viewport_length(style.flex_basis);style.margin=style.margin.map(viewport_length);style.scroll_margin=style.scroll_margin.map(viewport_length);style.scroll_padding=style.scroll_padding.map(viewport_length);style.padding=style.padding.map(viewport_length);style.gap=style.gap.map(viewport_length);
         style.inset=style.inset.map(viewport_length);
         let mut compute_tracks = |budget: &mut custom_properties::Budget| grid_tracks::computed(&mut style, environment, budget);
         if let Some(meter) = meter.as_deref_mut() {
@@ -1781,7 +1785,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(computed.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,tab_size:style.tab_size_known.then_some(style.tab_size),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size))}));
+        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,tab_size:style.tab_size_known.then_some(style.tab_size),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry), stylesheet_cache:prepared.cache })
 }
@@ -3375,6 +3379,7 @@ fn priority_components(name: &str) -> Option<&'static [&'static str]> {
         "border-width" => &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"],
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "scroll-margin" => &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"],
+        "scroll-padding" => &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
         "inset" => &["top", "right", "bottom", "left"],
         "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
@@ -3502,6 +3507,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 if !variable && !wide && parse_border(&value).is_none() { continue; }
                 border_reset.unwrap()
             }
+            "scroll-padding" => {
+                if !variable && !wide && !scroll_padding::valid(name, &value) { continue; }
+                &["scroll-padding-top","scroll-padding-right","scroll-padding-bottom","scroll-padding-left"]
+            }
             "scroll-margin" => {
                 if !variable && !wide && !scroll_margin::valid(name, &value) { continue; }
                 &["scroll-margin-top","scroll-margin-right","scroll-margin-bottom","scroll-margin-left"]
@@ -3563,6 +3572,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "max-width" | "max-height" if !variable && !wide && max_sizing_value(&value).is_none() => continue,
             "top" | "right" | "bottom" | "left" if !variable && !wide && inset_length(&value).is_none() => continue,
             s if scroll_margin::property(s) && !variable && !wide && !scroll_margin::valid(s, &value) => continue,
+            s if scroll_padding::property(s) && !variable && !wide && !scroll_padding::valid(s, &value) => continue,
             s if image_placement::property(s) && !variable && !wide && !image_placement::valid(s, &value) => continue,
             s if alignment && !variable && !wide && !flex_alignment_value(s, &value) => continue,
             s if font && !variable && !wide && !font_values::valid(s, &decl.value) => continue,
@@ -3613,6 +3623,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "background-clip"=>background_clip::valid(lower),
                 name if radius::property(name)=>radius::valid(name,lower),
                 name if scroll_margin::property(name)=>scroll_margin::valid(name,lower),
+                name if scroll_padding::property(name)=>scroll_padding::valid(name,lower),
                 "border"=>parse_border(lower).is_some(),
                 name if border_side_components(name).is_some()=>parse_border(lower).is_some(),
                 "border-style"=>border_style_values(lower).is_some(),
@@ -4246,6 +4257,10 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
 fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_element_parent: bool) {
     let source = if matches!(declaration.name.as_str(), "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(&declaration.value) } else { declaration.value.trim() };
     let value = source.to_ascii_lowercase();
+    if scroll_padding::property(&declaration.name) {
+        scroll_padding::apply(style, parent, &declaration.name, &value);
+        return;
+    }
     if scroll_margin::property(&declaration.name) {
         scroll_margin::apply(style, parent, &declaration.name, &value);
         return;
