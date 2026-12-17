@@ -2581,8 +2581,9 @@ impl App {
             let changed = self.page.reveal_control_in_nested_scrollports(&self.document, node);
             if !changed.is_empty() {
                 if let Some(scripting) = &mut self.scripting {
-                    for (panel, offset) in changed {
-                        scripting.sync_nested_scroll(&self.document, panel, offset);
+                    for (panel, offset, horizontal) in changed {
+                        if horizontal { scripting.sync_nested_scroll_x(&self.document, panel, offset); }
+                        else { scripting.sync_nested_scroll(&self.document, panel, offset); }
                     }
                 }
                 self.anchor_geometry_scope = std::rc::Rc::new(());
