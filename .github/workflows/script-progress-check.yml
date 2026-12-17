@@ -1,0 +1,308 @@
+name: Headless script startup
+on:
+  push:
+    branches: ['checks/script-progress-1591']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "3"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "32"
+      CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false"
+      CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "true"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '1f671d901db7604432b4e2d0bf2e975119385d60'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '1f671d901db7604432b4e2d0bf2e975119385d60'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: compile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/url_api.rs")
+          src = p.read_text()
+          before = 'fn parse_http_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {'
+          assert src.count(before)==1 and src.count('parse_http_url(')==3
+          src = src.replace('parse_http_url(&clean(input, true), base)','parse_http_url(&clean(input, true), base, "projection")').replace('parse_http_url(&normalized, base.filter(|b| !b.opaque()))','parse_http_url(&normalized, base.filter(|b| !b.opaque()), "value")')
+          src = src.replace(before,before.replace('base: Option<&Url>',"base: Option<&Url>, site: &str"))
+          failure = 'return Err(ParseError::Unsupported(\n                "URL values support only HTTP(S) schemes.",'
+          assert src.count(failure) == 1
+          src = src.replace(failure, 'let kind = match name.to_ascii_lowercase().as_str() { "about" => "about", "data" => "data", "blob" => "blob", "javascript" => "javascript", "mailto" => "mailto", "tel" => "tel", "sms" => "sms", "market" => "market", "intent" => "intent", "android-app" => "android-app", "youtube" => "youtube", "vnd.youtube" => "vnd.youtube", "ftp" => "ftp", "file" => "file", "ws" => "ws", "wss" => "wss", "chrome" => "chrome", "chrome-extension" => "chrome-extension", "moz-extension" => "moz-extension", "resource" => "resource", "app" => "app", "urn" => "urn", "web+test" => "web+test", "custom" => "custom", "foo" => "foo", "http" => "http", "https" => "https", _ => "other" }; eprintln!("CC_URL_CLASS {} {}", site, kind); ' + failure)
+          p.write_text(src)
+          PY
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+      - name: Check thread attribute ABI and script startup
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          cd "$RUNNER_TEMP"
+          printf '#include <pthread.h>\n_Static_assert(sizeof(pthread_attr_t) == 56 && _Alignof(pthread_attr_t) == 8 && sizeof(pthread_t) == 8, "Unexpected thread attribute ABI");\n' | cc -c -x c -o attrs.o -
+          python3 - "$exe" after <<'PY'
+          import pathlib, subprocess, sys, re, time
+          p = pathlib.Path
+          checks = {
+              "short": "(function step(n){return n===0?1:step(n-1);})(8)",
+              "deep": "(function step(n){return n===0?1:step(n-1);})(40)",
+              "small": 'new RegExp("'+'(a)'*16+'").test("'+'a'*16+'")',
+              "captures": 'new RegExp("'+'(a)'*17+'").test("'+'a'*17+'")',
+              "timing": "typeof performance.timing.navigationStart",
+              "optional": "typeof performance.timing.extraMember",
+              "mark": 'performance.mark("boot",{startTime:1.5,detail:{label:"ok"}}).detail.label',
+              "year": "new Date(0).getUTCFullYear()",
+              "offset": "new Date(0).getTimezoneOffset()",
+          }
+          src = "<!doctype html><title>Startup tests</title><body>"
+          for key, expression in checks.items():
+              src += '<p id="'+key+'">pending</p><script>document.getElementById("'+key+'").textContent="'+key+'-"+('+expression+');</script>'
+          src += '<div id="tree">' + '<div><span></span><span></span></div>'*200 + '</div>'
+          src += '''<p id="sum">pending</p><script>
+          var walker=document.createTreeWalker(document.getElementById("tree"),1);
+          var total=0;while(walker.nextNode())total++;
+          document.getElementById("sum").textContent="walk-"+total;
+          </script></body>'''
+          import http.server, threading
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type","text/html; charset=utf-8")
+                  self.send_header("Content-Length",str(len(src.encode())))
+                  self.end_headers()
+                  self.wfile.write(src.encode())
+          srv = http.server.HTTPServer(("127.0.0.1",0), Handler)
+          threading.Thread(target=srv.serve_forever,daemon=True).start()
+          p('actions.tsv').write_text("snapshot\tready\n")
+          start = time.monotonic()
+          subprocess.run([sys.argv[1], "http://127.0.0.1:%s/"%srv.server_port, "--javascript", "--no-profile", "--dev-input-script", "actions.tsv", "--dev-input-output", "probe"], check=True, timeout=120)
+          print('startup seconds', round(time.monotonic()-start,3))
+          layout = p("probe/final.layout.txt").read_text()
+          activity = p("probe/final.activity.txt").read_text()
+          print('startup layout',layout[:960])
+          for line in activity.splitlines():
+              if 'JavaScript error' in line or 'error(s)' in line or 'limit reached' in line:
+                  print('startup activity',line[:220])
+          if sys.argv[2] == "after":
+              for want in ['short-1','deep-1','small-true','captures-true','timing-number','optional-undefined','year-1970','offset-0','mark-ok','walk-600']:
+                  assert want in layout, want
+          PY
+      - name: Exercise interactive library startup and navigation on loopback
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          cd "$RUNNER_TEMP"
+          python3 - "$exe" <<'PY'
+          import http.server, pathlib, subprocess, sys, threading, time
+          seen = []
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  seen.append(self.path)
+                  if self.path == "/library":
+                      page = '''<!doctype html><title>Clips</title><h1>Video library</h1>
+                      <form action="/results" method="get"><input type="search" name="search_query" id="query" disabled><button type="submit">Find</button></form><p id="echo">Starting</p><script>
+                      var q=document.getElementById("query");
+                      function follow(n){if(n===0)return true;return follow(n-1);}
+                      var mark=performance.mark('ready',{detail:{offset:new Date(0).getTimezoneOffset()}, startTime:5});
+                      if (follow(40) && mark.detail.offset===0 && performance.timing.unknownKey===undefined &&
+                          new RegExp("(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)").test("aaaaaaaaaaaaaaaaa")){
+                          q.removeAttribute('disabled');
+                          q.oninput=function(){document.getElementById('echo').textContent='Typed '+this.value;};
+                      }
+                      </script>'''
+                  elif self.path == "/results?search_query=cloud+atlas":
+                      page = '<!doctype html><title>Results</title><h1>Search results</h1><a href="/watch?clip=7">Cloud atlas</a>'
+                  elif self.path == "/watch?clip=7":
+                      page = '<!doctype html><title>Watch</title><h1>Cloud atlas</h1><video controls></video>'
+                  else:
+                      self.send_error(404)
+                      return
+                  data = page.encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+          root = pathlib.Path("journey")
+          pathlib.Path("input.tsv").write_text("fill\tsearch_query\tcloud atlas\nsnapshot\ttyped\nkey\tEnter\nsnapshot\tresults\nlink-target\twatch?clip=7\nsnapshot\twatch\nback\nsnapshot\trestored\n")
+          with http.server.HTTPServer(("127.0.0.1",0), Handler) as srv:
+              threading.Thread(target=srv.serve_forever, daemon=True).start()
+              run = subprocess.run([sys.argv[1], "http://127.0.0.1:%d/library" % srv.server_port, "--no-profile", "--javascript", "--dev-input-script", "input.tsv", "--dev-input-output", "journey"], timeout=90)
+              srv.shutdown()
+          print("Loopback requests",seen)
+          print((root/"input.log").read_text()[:1200])
+          run.check_returncode()
+          assert seen[:3]==["/library","/results?search_query=cloud+atlas","/watch?clip=7"]
+          assert 'Typed' in (root/"02-typed.layout.txt").read_text()
+          assert 'value=Some("cloud atlas")' in (root/"02-typed.layout.txt").read_text()
+          for stage in ["04-results","08-restored"]:
+              assert "watch?clip=7" in (root/(stage+".layout.txt")).read_text()
+          assert "Cloud atlas" in (root/"06-watch.source.html").read_text()
+          print("Search input, GET, results link, watch document and Back passed")
+          PY
+      - name: Check optimized signed-out navigation once
+        if: success() && github.run_attempt == 1
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python3 - "$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat" "$PWD/trust/roots.pem" <<'PY'
+          import os, pathlib, re, subprocess, sys, tempfile, time
+          api = ["nextNode","previousNode","firstChild","lastChild","nextSibling","previousSibling","parentNode","parentElement","children","childNodes","TreeWalker","createTreeWalker","NodeIterator","appendChild","insertBefore","removeChild","cloneNode","getAttribute","hasAttribute","classList","setAttribute","createElement","createDocumentFragment","querySelector","querySelectorAll","getElementsByTagName","dispatchEvent","setTimeout","setInterval","requestAnimationFrame","now","Date","performance","mark","clearMarks","MutationObserver","observe","defineProperties","defineProperty","getOwnPropertyDescriptor","getOwnPropertyNames","getPrototypeOf","setPrototypeOf","prototype","indexOf","charAt","includes","slice","splice","substring","split","join","assign","replace","call","apply","bind","Symbol","Map","WeakMap","Set","Proxy","entries","URL","fetch","postMessage","requestIdleCallback","load","getItem","customElements","upgrade","instanceof","HTMLElement","nodeType","nodeName","textContent","documentElement","content","ShadowRoot","attachShadow","getRootNode","matchMedia","localStorage","addEventListener","removeEventListener","getComputedStyle","getBoundingClientRect","style","innerHTML","insertAdjacentHTML","template","queueMicrotask","Promise","then","RegExp","test","exec","Object","keys","Array","filter","push","shift","sort","forEach","isConnected","matches","closest","importNode","getElementById","getElementsByClassName","document","fragment","registerElement","MessageChannel","adoptedStyleSheets","window","location","resizeObserver","IntersectionObserver","event","target","value","constructor","concat","arrayBuffer","documentFragment","DocumentFragment","HTMLTemplateElement","NodeFilter","HTMLVideoElement","navigator","userAgent","sendBeacon","requestStorageAccess","devicePixelRatio","isArray","fromCodePoint","shadowRoot","HTMLScriptElement","script","TrustedTypes","Reflect","CSSStyleSheet","isPrototypeOf","contains","valueOf","toString","length","width","height","offsetWidth","offsetHeight","size","data","null","undefined"]
+          api += ["contain","container","cursor","content","containIntrinsicSize","contentVisibility","pointerEvents","cssFloat","float","zIndex","contentWindow","contentDocument","animation","transition","filter","willChange","outline","webkitTransform","webkitTransition","userSelect","overflow","border","outline","background","clip","top","font","backgroundColor","backgroundImage","objectFit","transform","transformOrigin","translate","touchAction","transitionDuration","backgroundSize","opacity","transitionProperty","textOverflow","overflowY","boxShadow","padding","whiteSpace","scrollBehavior","display","visibility","scrollSnapType","getPropertyValue","setProperty","cssText","cancelAnimationFrame","video","autoplay","requestVideoFrameCallback","createPolicy","preventDefault","getElementsByTagName","setPrototypeOf","load","getHours","getUTCDate","getFullYear","getTimezoneOffset","performance.now","performance.timeOrigin","Date.now","Date.prototype","Array.from","performance.timing","toFixed","Intl","toLocaleString","getRandomValues","isFinite","isNaN","getTime","random","Math","Promise","Date","local-time","requestAnimationFrame callback","scheduling","child Window","child native","Blank child","animation frame","not writable","iteration","not iterable","iterator","unavailable","host object","host-object","Image","insertRule","createObjectURL","Promise.resolve","innerText","style","textContent","RegExp","CustomEvent","URL","module","import","hasOwnProperty","Object.create","Object.defineProperty","Object.assign","Set","Map","MouseEvent","replaceChildren","postMessage","getContext","MutationObserver","clientWidth","offsetHeight","toDataURL","getBBox","resize","timeout","URLSearchParams","querySelector","innerHTML","append","cloneNode","forEach","NodeList","matches","remove","unknown"]
+          api += ["requestAnimationFrame","innerWidth","innerHeight","cancelIdleCallback","ownerDocument","children","documentElement","parseInt","charCodeAt","Blob","blob:","data:","about:","android-app:","javascript:","chrome-extension:","file:","ws:","wss:","ftp:","mailto:","youtube:","market:","tel:","intent:","new","URL","document.createElement","videoWidth","srcObject","src","getElementsByName","className","isEqualNode","localName","attributeChangedCallback","observe","attachInternals","customElements","MutationObserver","getOwnPropertyDescriptors","canvas","getContext","isConnected","documentElement","uppercase","lowercase","toLowerCase","toUpperCase","namespaceURI","classList","labels","hidden","Object.keys","keys","prototype","constructor","getElementsByClassName","disconnectedCallback","define","connectedCallback","dispatchEvent","hasAttribute","toggleAttribute","removeAttribute","removeAttributeNode","parentElement","cssText","querySelectorAll","insertBefore","replaceChild","textContent","origin","insertAdjacentElement","userAgentData","hasFeature","location","href","getMilliseconds","getMonth","getYear","isPrototypeOf","getDay","getDate","hostname","searchParams","new","Date","new","Map","new","Set","setPrototypeOf","createElementNS","defineProperties","Reflect.construct","document.body","toString","normalize","cloneNode","navigator.share","localStorage","sessionStorage","getPropertyValue","readyState","findIndex","getElementsByTagNameNS","viewport","isSecureContext","media","query","textarea","type","Search","clientHeight","clientWidth","offsetHeight","scrollWidth","scrollHeight","overflow","visibility","paddingLeft","paddingRight","marginLeft","marginRight","boxSizing","transform","fontSize","color","backgroundColor","isNaN","forEach","then","catch","finally","async","function","screen","matchMedia","onload","onerror","clearTimeout","setTimeout","Object.create","performance.timing","console.log","console.error","addEventListener","getAttributeNames","scrollTop","scrollIntoView","currentScript","document.head","setAttributeNS","toggle","replaceWith","matches","shadowRoot","focus","preventDefault","name","slot","findIndex","findLast","readOnly","getBoundingClientRect","search_query"]
+          diagnostics = []
+          for p in sorted(pathlib.Path("src").rglob("*.rs")):
+              for no, raw in enumerate(p.read_text(errors='replace').splitlines(),1):
+                  for lit in re.findall(r'"((?:[^"\\]|\\.)+)"',raw):
+                      if len(lit)<16 or len(lit)>360 or ' ' not in lit: continue
+                      parts=[v.strip().lower() for v in re.split(r'\{[^{}]*\}',lit) if len(v.strip())>=4]
+                      if sum(map(len,parts))>=14:
+                          diagnostics.append((p.name,no,parts))
+          def report(path):
+              read = lambda name: (path/name).read_text(errors='replace') if (path/name).is_file() else ''
+              log = read('input.log')
+              for step in ("00-initial","03-results","05-watch","08-return","failed","navigation-failed","final"):
+                  a = read(step+'.activity.txt')
+                  if not a: continue
+                  layout = read(step+'.layout.txt')
+                  if step != 'failed':
+                      source = read(step+'.source.html').lower()
+                      print('COUNTS',[(tag,source.count('<'+tag)) for tag in ('script','style','input','form','ytd-app','ytd-searchbox','yt-searchbox','ytd-masthead','ytd-rich-item-renderer','video','noscript','template')], 'query-field', 'search_query' in source)
+                  status = sorted(set(re.findall(r'\b(?:HTTP(?:/\d(?:\.\d)?)?|status)[:= ]+([1-5]\d\d)\b',a,re.I)))
+                  counts = re.findall(r'(\d+) script\(s\), (\d+) active listener\(s\), (\d+) error\(s\)',a)
+                  print("CHECK",step, "http",status[:10], "js",counts[:1], "text",layout.count('text='), "controls",layout.count("control="), "query", 'name=Some("search_query")' in layout, "watch links",layout.count("watch?v="), "expected", "jNQXAC9IVRw" in layout, "frame", (path/(step+".ppm")).exists())
+                  for line in [v for v in a.splitlines() if re.search('JavaScript error|limit reached|allowance reached|access denied|timed out|deadline|not implemented|not supported|native stack|unhandled rejection|failed to resolve|certificate error|handshake failed',v,re.I) and not v.startswith("Source:")][:12]:
+                      known = ['mark options','capture limit','native timezone conversion','unmeasured','SyntaxError','time allowance','unsupported syntax','not a constructor','is not callable','missing','does not support','requires','undefined','cannot access a property','not writable','reading','get ','set ','TypeError','exhausted','expected','not implemented','Function call','Accessor call','Evaluation nesting','nesting limit','native stack','execution time','deadline','timeout','time limit','work limit','step limit','byte limit','allocation','Uncaught','not a function','Cannot access','undefined','null','Syntax','TypeError','ReferenceError','not implemented','not supported','unsupported','Cannot read','forbidden','cannot set','not defined','regular-expression','timezone','PerformanceTiming','script size','allowance reached','style','invalid selector','invalid URL','unavailable','resolve','certificate','handshake','property','getter','owner','prototype','readonly','permission','stack overflow','out of memory','customElements','HTMLElement','querySelector','setAttribute','getAttribute','attachShadow','createElement','TreeWalker','Node','Document','Observer','MutationObserver','location','fetch','document','addEventListener','defineProperty','navigator','matchMedia','performance','Map','Promise','constructor','script','filter','navigator','Object','array','module','storage','crypto','CSS','classList','refused','dynamically','blocked','CSP','Content Security Policy','RegExp','Mutation','ShadowRoot','Performance','mark','measure','clearMarks','clearMeasures','getEntries','getEntriesByName','getEntriesByType','startTime','option','detail','import','WeakMap','bind','firstChild','nextSibling','parentElement','Text','innerHTML','trustedTypes','insertBefore','className','dispatchEvent','userAgent','DOM','appended','children','URL','serviceWorker','store','Range','buffer','HTML','Image','localStorage','indexedDB','WebComponents','Notification','template','JSON','token','string','callable','constructor','stack','code limit','too many','function','member','name','convert','read','write','state','Listener','setter','message','iframe','Window','failed','job','aggregate','dynamic','native work','resource','inline node','DOMContentLoaded','external','compiled','compilation','lexical','interrupted','declaration','already','declared','incompatible','code','class','read only','unknown','symbol','receiver','method','readyState','event','click','this','value','registration','cross-origin','frame','Object.prototype','getRootNode','attachShadow','dispatch','NodeFilter','cloneNode','stopPropagation','Shadow','documentFragment','ownerDocument','querySelectorAll','IDB','Observer','observer','XMLHttpRequest','getComputedStyle','template','HTMLTemplateElement','HTMLDivElement','setTimeout','MessageChannel','window','prototype','getElements','HTMLCollection','navigator','globalThis','Boolean','getOwnProperty','Cannot convert','is not a function','Function receiver','Proxy','Illegal invocation','not extensible','accessor','String/copy work','base','stylesheet','attribute','enumerable','setter','access','readonly','invalid','tag','WeakSet','URLSearchParams','qualified','parse','Cannot assign','constructor','retained','capacity','out of','input','parent','Mutation','setTimeout','unknown identifier','unresolved','traversal','appendChild','regular expression','module startup','listener','task','microtask','consumed','cache','trusted','custom element','match','method','name limit','function limit','expression limit','Network','ResizeObserver','IntersectionObserver','getElementsByTagName','createTreeWalker','target','CustomEvent','EventTarget','customElements.define','dispatchEvent','Promise.resolve','customElements.get','Could not','upgrade','property key','not an object','recursion','numeric','private','global','Timing','origin','pending','refused','textContent','selection','performance.now','descriptor','malformed','URL scheme','CSSStyleSheet','URL values','Content Security','Blob','import','resolve','level','allow','unsupported operation','job allowance','exhausted','work allowance','window property','getPrototypeOf','dynamic import','undeclared','NodeList','already defined','duplicate','fetch','root','unknown global','iteration','iterator','refused','worker','unsupported JavaScript','compiled function','stream','tagName','empty','data','getters','Navigator','network','frame','location','native receiver','unmeasured','regular-expression capture','incomplete','prototype','getElementById','start time','maximum','stack headroom','javascript error','at line','range','Element','maximum call stack','mutated','getter','typeof','error type','getBoundingClientRect','call limit','stage','native stack limit','initialization','exceeded','EvalError','BigInt','root','retained-value','rejected','missing','constructor argument','value of', 'window method','byte','budget']
+                      print("DIAG",step,re.findall(r'line (\d+), column (\d+)',line)[:1], [s for s in known if s.lower() in line.lower()][:20])
+                      msg=line.lower().split("javascript error")[-1]
+                      attr = re.search(r'Supported attributes exclude "([^"]+)" on ([^ ]+) in this native',line)
+                      if attr:
+                          tags = ["a","b","c","d","e","g","h","i","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","test","foo","bar","checked","active","loading","busy","loaded","spinner","selected","expanded","visible","focused","autofocus","disabled","inert","autocomplete","autocorrect","autocapitalize","translate","spellcheck","contenteditable","draggable","is","unselectable","unresolved","resolved","dark","light","theme","mode","icon","size","fit","selectedindex","icons","badge","text","path","iconset","selecteditem","inline","default","resize","wrap","vertical","horizontal","layout","flex","justified","center","relative","absolute","height","width","left","right","bottom","top","required","multiple","number","disable","tabindex","slot","part","exportparts","partname","itemscope","itemtype","itemprop","itemid","itemref","property","prefix","vocab","typeof","resource","about","rev","datatype","color","bgcolor","data","rel","content","dir","label","for","value","name","url","src","srcset","sizes","srcdoc","href","type","charset","media","crossorigin","sandbox","referrerpolicy","as","async","defer","nomodule","nonce","language","importance","fetchpriority","decoding","integrity","playsinline","loop","muted","allow","autoplay","controls","webkitallowfullscreen","allowfullscreen","preload","placeholder","target","action","method","origin","background","role","pattern","capture","poster","posterimage","controlslist","controlsList","fill","viewbox","download","title","border","align","position","readonly","maxlength","accept","open","empty","hidden","style","class","id","opt","paper","style-scope","button","direction","message","testattribute","link","show","min","max","results","persist","query","search","focusable","focus","tab","version","compact","animated","offset","guide","mini","paused","opened","collapsed","subscribed","formatted","compressed","wide","narrow","page","pageid","section","index","priority","channel","force","valid","invalid","orient","transparent","range","raised","touched","pressed","clickable","recent","count","titletooltip","row","column","scrollable","error","model","description","endpoint","timestamp","duration","cache","list","image","imageurl","tooltip","fallback","fallbacksrc","kind","source","showtext","inputmode","popover","popovertarget","enterkeyhint","accesskey","safe","area","manifest","ready","csp","flexible","flexy","desktop","mobile","system","modern","fullscreen","scroll","trimmed","youtube","html","preview","delay","lazy","enabled","darkmode","start","end","silent","strings","slide","remaining","landscape","portrait","upload","searchbox","state","hasitems","searchlink","flag","flagname","fixed","view","location","status","app","main","follow","displayed","control","head","body","meta","div","span","script","input","form","img","iframe","video","audio","template","svg","yt-icon","ytd-app","ytd-masthead","ytd-searchbox","yt-searchbox","ytd-page-manager","ytd-guide-renderer","ytd-browse","yt-img-shadow","iron-icon","iron-iconset-svg","dom-module","dom-if","dom-repeat","iron-media-query","paper-button","ytd-watch-flexy","yt-formatted-string","yt-attributed-string","yt-icon-button","canvas","base","noscript","textarea"]
+                          print("CHECK attribute classes",[v if v in tags else ("custom" if "-" in v else "other",len(v)) for v in attr.groups()])
+                      print('NAMES', sorted({k for k in api if len(k)>2 and re.search(r'(?<![A-Za-z0-9_])'+re.escape(k)+r'(?![A-Za-z0-9_])',line,re.I)})[:18])
+                      print('SITE',[(f,n) for f,n,parts in diagnostics if all(part in msg for part in parts)][:8],[k for k in api if k.lower() in msg][:22])
+                  if step != "failed":
+                      for code in [s for s in a.splitlines() if s.startswith("Source:")][:10]:
+                          print('SOURCE API',list(dict.fromkeys(s for s in api if s in code))[:24])
+                          if '[here]' in code:
+                              left,right=code.split('[here]',1)
+                              print('SITE_NEAR', [s for s in sorted(set(api),key=lambda a:-len(a)) if s in left[-25:]+right[:35]][:14])
+                      for tag in ['Script-entry collection: passes','Function-literal passes','recounting','reclaimed','environments','active registrations','candidate slots','exported function/object pins','inhibited','occupied/high-water','script lifetime','permanent API pins retained']:
+                          values = re.findall(re.escape(tag)+r'[:= ]+(\d{1,12})\b',a)
+                          if values: print('ENGINE',tag,values[-1])
+                      for tag in ['Script allocated','Script creations','environments retired','retained source','source-bytes','AST-nodes','Evaluator root snapshots','call-root scopes','Promise snapshot','pending','attempted','succeeded','failed','executed','inhibited','objects retired','peak IDs','native work','completion-root scopes','slots','Script entries','steps consumed']:
+                          values = re.findall(re.escape(tag) + r'[:= ]+(\d{1,12})\b',a)
+                          if values: print('ENGINE',tag,values[-1])
+                  if set(status)&{'401','403','429'} or any(k in layout.lower() for k in ["unusual traffic","verify you are human","access denied","captcha","before you continue","too many requests","rate limit","not a robot"]):
+                      print("ACCESS STOP")
+              print("CHECK input", "Typed control value:" in log, "all steps", "All requested input actions completed" in log, [key for key in ["No rendered control","control disappeared","No rendered link","without retry","access denial","navigation failed","did not focus","unobstructed","visible hit target","disappeared","failed to resolve","certificate","TLS","timed out","failed to connect","unavailable","denied","redirect","stack overflow"] if key.lower() in log.lower()])
+              if 'without retry' in log or "access denial" in log: print("ACCESS STOP")
+          with tempfile.TemporaryDirectory() as tmp:
+              root = pathlib.Path(tmp)
+              actions = root/"actions.tsv"
+              actions.write_text("fill\tsearch_query\tme at the zoo\nkey\tEnter\nsnapshot\tresults\nlink-target\twatch?v=jNQXAC9IVRw\nsnapshot\twatch\nmedia-surface\nback\nsnapshot\treturn\n")
+              env = {'HOME':tmp,'CHEZCAT_LICENSE_RECEIPT_DIR':os.environ['CHEZCAT_LICENSE_RECEIPT_DIR'],'RUST_MIN_STACK':'16777216'}
+              start = time.monotonic()
+              try:
+                  cmd = [sys.argv[1], "https://www.youtube.com/", "--trust-file",sys.argv[2],"--javascript","--no-profile","--wait-ms","1800","--width","1280","--height","800","--dev-input-script",str(actions),"--dev-input-output",str(root/"page")]
+                  result = subprocess.run(cmd,cwd=tmp,timeout=240,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                  print("CHECK URL classes", sorted({t for t in result.stderr.decode(errors="ignore").splitlines() if re.fullmatch(r"CC_URL_CLASS (value|projection) (about|data|blob|javascript|mailto|tel|sms|market|intent|android-app|youtube|vnd.youtube|ftp|file|ws|wss|chrome|chrome-extension|moz-extension|resource|app|urn|web+test|custom|foo|http|https|other)",t)}))
+                  print("CHECK exit",result.returncode, "seconds", round(time.monotonic()-start,2), "signals", [key for key in [b"denied",b"stack overflow",b"failed to resolve",b"TLS",b"certificate",b"timeout",b"connect",b"trust",b"HTTP",b"failed",b"unavailable",b"allowance",b"limit",b"DNS",b"without retry"] if key.lower() in result.stderr.lower()])
+              except subprocess.TimeoutExpired:
+                  print("CHECK timeout")
+              report(root/"page")
+          PY
+  regression:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '1f671d901db7604432b4e2d0bf2e975119385d60'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '1f671d901db7604432b4e2d0bf2e975119385d60'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Native script and DOM regression tests
+        run: >-
+          cargo test --locked --offline --jobs 1 --
+          --test-threads=1
+          native_call_stack:: tree_walker:: tree_walker_ script_dom_tree::
+          regexp:: regexp_ named_regexp:: string_replacement:: string_split::
+          navigation_timing_ performance_ timezone_ dates_local_ date::tests::
+          script_navigation_tests:: script_media_ node_getter_ script_collection
+          script_passive_html_import_ native_stack_ call_depth_ stack_floor
+          app::page_input::tests:: text_input_tests:: script_dom_
+          structured_clone_ browser_native_call_ prototype_cycles_and_recursive_calls_
+          window_structured_clone_ script_blank_frames:: date_ regexp_to_string_
+          native_control_ navigation_timing_ selector_group_tests:: font_value_budget_tests::
+          input_labels_tests:: scroll_offset_tests:: control_select_tests:: font_size_
+          execution_limits_tests:: browser_budget_ production_page_uses_enlarged_limits_
+          native_parser_preparation_ readiness_load_ interrupted_startup_
+          node_iterator tree_order_ child_nodes_tests:: sibling_order_ dom_adopt_ inert_adopt_
+          script_inert_ script_node_root navigation_timing_ tree_traversal_ script_dom_tree_
+          startup_external_script_ expired_execution_clock_ dynamic_script_ script_resource_
+          execution_interrupt_ interruption_ external_script_ parser_async_ script_load_
+          expression_evaluator expression_parser function_collection function_demand
+          arguments_ _arguments parameters:: default_parameters_ entry_arenas
+          transient_root async_function generator_ function_reachability binding_pattern
+          pattern_preparation pattern_work unused_arguments_ work_attribution call_evaluation
+          pending_evaluation derived_script lexical_this new_target_tests optional_chain
+          execution_interrupt evaluation_frames native_call_ recursive_ scope_retirement
+          script_inline_style css_method_names css_raw_ css_text_ style_slot_ inline_style_
+          host_objects:: native_leaf_getter_ object_inspection_ host_expando
+          node_traversal_ cssom_ native_property_probes_ host_iteration
+          native_indexed_ indexed_host_ script_style_ inheritance_ html_element_expando
+          browser_native_parser_ original_selected_if_branch_native_pressure node_identity_ script_element_attribute_ dates_local_calendar_
+          script_computed_style:: computed_unknown_ computed_presentation_ css_attribute_conversion_ binding_identifier_leaf_ url_api:: url_protocol_ urls_ fetch_request_url_ script_font_properties_
