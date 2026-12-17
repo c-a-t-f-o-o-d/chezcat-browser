@@ -177,6 +177,46 @@ fn hsts_snapshot_does_not_follow_replaced_ancestor_directory() {
 
 #[cfg(windows)]
 #[test]
+fn hsts_writer_does_not_follow_replaced_ancestor_directory() {
+    use std::cell::Cell;
+    use std::os::windows::fs::symlink_dir;
+    let fixture = Fixture::new();
+    let site = fixture.0.join("site");
+    let private = fixture.0.join("private");
+    let moved = fixture.0.join("moved-site");
+    fs::create_dir(&site).unwrap();
+    fs::create_dir(&private).unwrap();
+    let selected = site.join("transport-security.txt");
+    let alternate = private.join("transport-security.txt");
+    let store = Store::open(selected.clone()).unwrap();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    drop(store);
+    let original = read_snapshot(&selected).unwrap().unwrap();
+    fs::write(&alternate, &original).unwrap();
+    let wall = wall_time(SystemTime::now()).unwrap();
+    let steady = Instant::now();
+    let (generation, clear_epoch, entries) = decode_store(&original, wall, steady).unwrap();
+    let mut durable = Durable { path: selected.clone(), original: Some(original.clone()), generation };
+    let swapped = Cell::new(false);
+    let result = commit_store_after_check(&mut durable, &entries, clear_epoch, wall, steady, || {
+        fs::rename(&site, &moved).unwrap();
+        match symlink_dir(&private, &site) {
+            Ok(()) => swapped.set(true),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314) => {},
+            Err(error) => panic!("Cannot create HSTS writer ancestor symlink fixture: {error}"),
+        }
+    });
+    if !swapped.get() { return; }
+    assert!(matches!(result, Err(ref error) if error.contains("opened HSTS writer parent changed")),
+        "HSTS writer accepted a redirected parent directory: {result:?}");
+    assert_eq!(fs::read(moved.join("transport-security.txt")).unwrap(), original);
+    assert_eq!(fs::read(&alternate).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
 fn hsts_replaced_lock_is_not_deleted_by_writer_cleanup() {
     let fixture = Fixture::new();
     let path = sibling(&fixture.file(), ".lock");
