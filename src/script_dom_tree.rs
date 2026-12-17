@@ -1390,30 +1390,34 @@ impl Bridge<'_> {
         let old = self.dom_node(outgoing)?;
         let source_parent = self.state.tree.parents[child];
         // Project passive caption replacements before changing either tree.
-        // A different native control in the source ancestry remains guarded.
-        let mut caption_owner = None;
-        if child != old {
-            let mut ancestor = Some(parent);
+        // Moving between distinct native controls stays outside this path.
+        let mut caption_owner_at = |mut ancestor: Option<usize>| -> Result<Option<usize>, String> {
             while let Some(index) = ancestor {
                 self.state.work(1)?;
-                if self.native_button(index) {
-                    caption_owner = Some(index);
-                    break;
-                }
+                if self.native_button(index) { return Ok(Some(index)); }
                 ancestor = self.state.tree.parents[index];
             }
+            Ok(None)
+        };
+        let destination_caption = caption_owner_at(Some(parent))?;
+        let source_caption = caption_owner_at(source_parent)?;
+        if destination_caption.is_some() && source_caption.is_some() && destination_caption != source_caption {
+            return Err("Passive replacement between distinct native BUTTON controls is not implemented.".into());
         }
-        if caption_owner.is_some() {
-            self.checked_replacement_ancestors(parent,self.is_native_leaf_text(child),None,caption_owner)?;
+        let caption_owner = destination_caption.or(source_caption);
+        let destination_guard = if destination_caption.is_some() {
+            self.checked_replacement_ancestors(parent,self.is_native_leaf_text(child),None,destination_caption)
         } else {
-            self.text_child_mutation_ancestors(parent, child)?;
-        }
+            self.text_child_mutation_ancestors(parent, child)
+        };
+        destination_guard.map_err(|error| format!("{error} (replacement destination)"))?;
         if let Some(source) = source_parent {
-            if caption_owner.is_some() {
-                self.checked_replacement_ancestors(source,self.is_native_leaf_text(child),None,caption_owner)?;
+            let source_guard = if source_caption.is_some() {
+                self.checked_replacement_ancestors(source,self.is_native_leaf_text(child),None,source_caption)
             } else {
-                self.text_child_mutation_ancestors(source, child)?;
-            }
+                self.text_child_mutation_ancestors(source, child)
+            };
+            source_guard.map_err(|error| format!("{error} (replacement source)"))?;
         }
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
         let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;

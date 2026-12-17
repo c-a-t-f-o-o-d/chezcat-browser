@@ -373,6 +373,8 @@ siblingButton.id='sibling';siblingButton.appendChild(first);siblingButton.append
 document.getElementById('host').appendChild(siblingButton);
 if(siblingButton.replaceChild(second,first)!==first||siblingButton.childNodes.length!==1||
    siblingButton.firstChild!==second||siblingButton.textContent!=='Same button')throw 'same caption owner';
+if(siblingButton.replaceChild(second,second)!==second||siblingButton.firstChild!==second||
+   siblingButton.childNodes.length!==1)throw 'self caption replacement';
 var guarded=document.createElement('span');guarded.textContent='Guarded';
 var other=document.createElement('button');other.appendChild(guarded);document.getElementById('destination').appendChild(other);
 "#);
@@ -388,4 +390,13 @@ var other=document.createElement('button');other.appendChild(guarded);document.g
         assert!(page.take_image_changes().2.is_empty());
         assert!(page.take_dynamic_scripts().is_empty());
     }
+    run(&mut doc,&mut forms,&mut page,r#"
+var destination=document.getElementById('destination'), placeholder=document.createElement('span');
+destination.appendChild(placeholder);
+if(destination.replaceChild(move,placeholder)!==placeholder||move.parentNode!==destination||
+   button.textContent!==''||button.form!==document.getElementById('f')||button.value!=='selected')
+    throw 'source caption replacement';
+"#);
+    assert_eq!(forms.controls[&node].caption,"");
+    assert_eq!(query(&doc,&forms,"f",Some(node)).as_deref(),Some("neighbor=seed&submitter=selected"));
 }
