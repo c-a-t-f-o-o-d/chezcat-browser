@@ -2,8 +2,8 @@
 //!
 //! The viewport has a downward vertical offset and a fixed horizontal origin.
 //! Ordinary non-scrollable CSS axes and genuine no-box elements stay at zero.
-//! Nested scroll containers and native control internals have no measured
-//! offset implementation here and remain explicitly unavailable. In
+//! Measured forward-origin nested scroll containers retain offsets on both axes.
+//! Native control internals and unmeasured origins remain unavailable. In
 //! particular, an extent equal to the client size is not a completeness proof.
 //! https://drafts.csswg.org/cssom-view/#dom-element-scrolltop
 use super::*;
@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_offset_geometry_nested_scrollable_axes_and_native_internals_are_unavailable() {
+    fn scroll_offset_geometry_nested_axes_keep_native_internals_unavailable() {
         let (doc, forms, mut geometry) = fixture(
             "<div id=hidden style='overflow:hidden;width:40px;height:20px'><div style='width:200px;height:200px'></div></div><div id=fit style='overflow:auto;width:40px;height:20px'></div><div id=reverse style='overflow:auto;display:flex;flex-direction:column-reverse;height:20px'><div style='height:80px;flex:none'></div></div><input id=input value=editing><textarea id=textarea>Text</textarea><button id=button>Choose</button>", 1.0);
         assert_eq!(access(&mut geometry, &doc, &forms, "hidden", Axis::X, Some(3.0)).unwrap(), 3.0);

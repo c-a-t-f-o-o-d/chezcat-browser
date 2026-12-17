@@ -139,8 +139,8 @@ impl Geometry {
         std::mem::take(&mut self.pending_nested_scrolls_x)
     }
 
-    /// Native wheel movement already updated the retained App scene. Keep the
-    /// script-facing visual rectangle and offset in step without rebuilding it.
+    /// App movement already updated the retained scene. Keep the script-facing
+    /// visual rectangle and offset in step without rebuilding it.
     pub(crate) fn sync_nested_scroll(&mut self, doc: &Document, node: usize, offset: i32) {
         self.sync_nested_scroll_axis(doc, node, offset, false);
     }

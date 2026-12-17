@@ -731,7 +731,7 @@ impl ViewportLayout {
         }
     }
 
-    /// Move one measured vertical scrollport's descendants in the same
+    /// Move one measured scrollport's descendants on its selected axis in the
     /// retained scene used by paint, pointer hits and CSSOM visual geometry.
     /// The clip stays at the panel padding box; raw hit bounds are re-clipped
     /// after every move so previously hidden targets can become reachable.
