@@ -703,7 +703,7 @@ impl Runtime {
             if name == "HTMLParamElement" {self.define_host_attribute(prototype,window,"name","\0HTMLParamElement.get.name",Some("\0HTMLParamElement.set.name"))?;}
             if name=="HTMLParamElement"{for &(property,_,get,set) in super::param_metadata_interface::MEMBERS{self.define_host_attribute(prototype,window,property,get,Some(set))?;}}
             if name == "HTMLMapElement" {self.define_host_attribute(prototype,window,"areas","\0HTMLMapElement.get.areas",None)?;}
-            if name == "HTMLSelectElement" {self.define_host_attribute(prototype,window,"options","\0HTMLSelectElement.get.options",None)?;}
+            if name == "HTMLSelectElement" {self.define_host_attribute(prototype,window,"options","\0HTMLSelectElement.get.options",None)?;self.define_host_attribute(prototype,window,"selectedOptions","\0HTMLSelectElement.get.selectedOptions",None)?;}
             if name == "HTMLOptionElement" {self.define_host_attribute(prototype,window,"selected","\0HTMLOptionElement.get.selected",Some("\0HTMLOptionElement.set.selected"))?;}
             if name == "HTMLDataListElement" {self.define_host_attribute(prototype,window,"options","\0HTMLDataListElement.get.options",None)?;}
             if name == "HTMLModElement" {self.define_host_attribute(prototype,window,"dateTime","\0HTMLModElement.get.dateTime",Some("\0HTMLModElement.set.dateTime"))?;}
