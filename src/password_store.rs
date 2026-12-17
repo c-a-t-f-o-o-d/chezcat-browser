@@ -635,8 +635,20 @@ struct WriterLock {
 impl WriterLock {
     fn acquire(path: &Path) -> Result<Self, String> {
         let path = sibling(path, ".lock");
-        let file = create_private_file(&path)
-            .map_err(|error| format!("Cannot lock the password vault. Another window may be saving: {error}"))?;
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // The lock pathname belongs to this handle for its entire lifetime.
+            // Deny another opener and let Windows delete this exact file on close.
+            OpenOptions::new().write(true).create_new(true)
+                .access_mode(0x4000_0000 | 0x0001_0000) // GENERIC_WRITE | DELETE
+                .share_mode(0)
+                .custom_flags(0x0400_0000) // FILE_FLAG_DELETE_ON_CLOSE
+                .open(&path)
+        };
+        #[cfg(not(windows))]
+        let file = create_private_file(&path);
+        let file = file.map_err(|error| format!("Cannot lock the password vault. Another window may be saving: {error}"))?;
         Ok(Self { path, file: Some(file) })
     }
 }
@@ -644,6 +656,7 @@ impl WriterLock {
 impl Drop for WriterLock {
     fn drop(&mut self) {
         self.file.take();
+        #[cfg(not(windows))]
         let _ = fs::remove_file(&self.path);
     }
 }
