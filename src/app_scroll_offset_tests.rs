@@ -1341,6 +1341,76 @@ fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
 }
 
 #[test]
+fn smooth_scroll_into_view_actual_app_trusted_navigation_progresses() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(e){if(!e.isTrusted)throw 'trusted navigation required';document.getElementById('bottom-marker').scrollIntoView({behavior:'smooth',block:'start'});document.title='Smooth_started';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Smooth_started");
+    assert_eq!(app.scroll, 0);
+    assert!(app.next_page_timer().is_some());
+    app.reflow();
+    assert!(app.next_page_timer().is_some(), "Unrelated reflow must preserve smooth navigation");
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(app.poll_page_timer());
+    assert!(app.scroll > 0 && app.scroll < 900, "intermediate root position: {}", app.scroll);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(root.scrollTop<=0||root.scrollTop>=900)throw 'intermediate CSSOM offset';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll, 900);
+    assert!(app.next_page_timer().is_none());
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let (x, y) = (rect.x + 5, app.content_top() + rect.y - app.scroll + 5);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    assert!(app.anchor_hit(x, y, 0).is_some());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "window.scrollTo({top:0,behavior:'instant'});");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll());
+    assert_eq!(app.scroll, 0);
+    click_control(&mut app, "action");
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(app.poll_page_timer());
+    let before_wheel = app.scroll;
+    app.wheel(-120, false);
+    assert!(app.scroll > before_wheel);
+    assert!(app.next_page_timer().is_none());
+    let stopped = app.scroll;
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert!(!app.poll_page_timer());
+    assert_eq!(app.scroll, stopped);
+    for stop in ["root.scrollTop=root.scrollTop;", "window.scrollTo({top:window.scrollY,behavior:'instant'});"] {
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms,
+            "window.scrollTo({top:0,behavior:'instant'});");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(app.apply_script_scroll());
+        click_control(&mut app, "action");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(app.poll_page_timer());
+        let stopped = app.scroll;
+        let page = app.scripting.as_mut().unwrap();
+        let result = page.console_eval(&mut app.document, &mut app.forms, stop);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(app.apply_script_scroll(), "Explicit instant write must stop the animation");
+        assert_eq!(app.scroll, stopped);
+        assert!(app.next_page_timer().is_none());
+    }
+}
+
+#[test]
 fn window_viewport_readbacks_actual_app_scroll_progress_and_trusted_link() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()
