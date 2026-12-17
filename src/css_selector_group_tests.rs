@@ -531,6 +531,47 @@ fn selector_groups_retain_shared_nesting_capacity_without_forgiving_refusal() {
 }
 
 #[test]
+fn long_outer_lists_match_late_attributes_and_validate_every_member() {
+    let source = (0..24).map(|index| format!("html[data-opt-{index:02}='active']"))
+        .collect::<Vec<_>>().join(",");
+    assert_eq!(source.len(), 647);
+    assert!(valid_query_selector(&source));
+    let doc = crate::html::parse(&format!(
+        "<!doctype html><html id=root data-opt-23=active><head><style>{source}{{width:37px}}</style></head><body id=other></body></html>"
+    ));
+    let root = id(&doc, "root");
+    let other = id(&doc, "other");
+    let (parents, slots) = topology(&doc);
+    let (mut work, mut copies) = (usize::MAX, usize::MAX);
+    let found = query_with_topology(&doc, &source, vec![root, other], None,
+        &mut work, &parents, &slots, true, &mut copies).unwrap();
+    assert_eq!(found, vec![root]);
+    assert_eq!(compute(&doc, &HashMap::new())[root].width, Length::Px(37.0));
+    assert_eq!(query(&doc, &format!("body,html,{source}"), &[root, other]), vec![root, other]);
+    assert_refused(&format!(".safe,{source},:unknown"));
+    assert_refused(&format!(".safe,{source},"));
+}
+
+#[test]
+fn long_outer_lists_charge_syntax_and_keep_the_source_ceiling() {
+    let doc = document("", "<p id=a>Text</p>");
+    let target = id(&doc, "a");
+    let (parents, slots) = topology(&doc);
+    let source = ["p"; 17].join(",");
+    for (mut work, mut copies, reason) in [(0, usize::MAX, "work"), (usize::MAX, 0, "copy")] {
+        let error = query_with_topology(&doc, &source, vec![target], None,
+            &mut work, &parents, &slots, false, &mut copies).unwrap_err();
+        assert!(error.contains("syntax") && error.contains(reason), "{error}");
+    }
+    let short = ["[data-list='a,b']/*,*/"; 16].join(",");
+    assert_eq!(selector_groups::query_cost(&short), (0, 0));
+    let longest = "*,".repeat(MAX_SELECTOR_BYTES * 8 - 1) + "* ";
+    assert_eq!(longest.len(), MAX_SELECTOR_BYTES * 16);
+    assert!(valid_query_selector(&longest));
+    assert!(!valid_query_selector(&(longest + " ")));
+}
+
+#[test]
 fn selector_groups_count_every_attempted_member_against_list_capacity() {
     for function in FUNCTIONS {
         let mut members = vec![":unknown"; 15];

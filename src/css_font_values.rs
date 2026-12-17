@@ -19,12 +19,98 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     }
 }
 
-fn parser_storage(source: &str, budget: &mut Budget) -> Result<(), ()> {
+fn parser_storage(bytes: usize, budget: &mut Budget) -> Result<(), ()> {
     // The declaration parser bounds input to 2048 bytes. Reserve the same
     // conservative scan/token/String allowance as CssBudget::source, including
     // the expanded text: a short var() reference can produce a much larger font.
-    budget.work(source.len().max(1).div_ceil(64).saturating_mul(512))?;
-    budget.copy(source.len().saturating_mul(64))
+    budget.work(bytes.max(1).div_ceil(64).saturating_mul(512))?;
+    budget.copy(bytes.saturating_mul(64))
+}
+
+// Rule and declaration positions refer to immutable stylesheet declarations
+// for this cascade only. Weight parsing can depend on the current parent.
+type Key = (usize, usize, u16);
+
+#[derive(Clone)]
+enum Parsed {
+    Inherit,
+    Initial,
+    Family(Vec<String>),
+    Weight(u16),
+    Italic(bool),
+    Shorthand(FontShorthand),
+    Invalid,
+}
+
+fn family_bytes(families: &[String]) -> usize {
+    families.iter().fold(0usize, |bytes, family| {
+        bytes.saturating_add(family.len()).saturating_add(std::mem::size_of::<String>())
+    })
+}
+
+impl Parsed {
+    fn parse(name: &str, source: &str, parent_weight: u16) -> Self {
+        let source = source.trim();
+        let value = source.to_ascii_lowercase();
+        match value.as_str() {
+            "inherit" | "unset" => return Self::Inherit,
+            "initial" => return Self::Initial,
+            _ => {}
+        }
+        match name {
+            "font-family" => font_families(source).map(Self::Family),
+            "font-weight" => font_weight(&value, parent_weight).map(Self::Weight),
+            "font-style" => match value.as_str() {
+                "normal" => Some(Self::Italic(false)),
+                "italic" | "oblique" => Some(Self::Italic(true)),
+                _ => None,
+            },
+            "font" => font_shorthand(source, parent_weight).map(Self::Shorthand),
+            _ => None,
+        }.unwrap_or(Self::Invalid)
+    }
+
+    fn copy_bytes(&self) -> usize {
+        match self {
+            Self::Family(families) => family_bytes(families),
+            Self::Shorthand((size, line, families, ..)) => family_bytes(families)
+                .saturating_add(size.len()).saturating_add(line.as_ref().map_or(0, String::len)),
+            _ => 0,
+        }
+    }
+}
+
+// Fixed storage. A collision simply falls back to normal parsing. Neither
+// inline declarations nor substitutions can be reused by stylesheet position.
+#[derive(Default)]
+pub(super) struct LiteralCache([Option<(Key, Parsed)>; 32]);
+
+impl LiteralCache {
+    fn slot(&mut self, key: Key) -> &mut Option<(Key, Parsed)> {
+        let index = key.0.wrapping_mul(17).wrapping_add(key.1) % self.0.len();
+        &mut self.0[index]
+    }
+
+    fn read(&mut self, key: Key, budget: &mut Budget) -> Result<Option<Parsed>, ()> {
+        budget.work(1)?;
+        let Some((stored, value)) = self.slot(key).as_ref() else { return Ok(None); };
+        if *stored != key { return Ok(None); }
+        // Relative units and leading are still evaluated for this element.
+        if let Parsed::Shorthand((size, line, ..)) = value {
+            let bytes = size.len().saturating_add(line.as_ref().map_or(0, String::len));
+            parser_storage(bytes, budget)?;
+        }
+        budget.copy(value.copy_bytes())?;
+        Ok(Some(value.clone()))
+    }
+
+    fn remember(&mut self, key: Key, value: &Parsed, budget: &mut Budget) {
+        let bytes = value.copy_bytes();
+        let (work, copies) = budget.remaining();
+        if bytes <= work.min(copies) && budget.copy(bytes).is_ok() {
+            *self.slot(key) = Some((key, value.clone()));
+        }
+    }
 }
 
 fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
@@ -33,11 +119,8 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
     if whole || name == "font-family" {
         // Node-level inheritance does not cover this additional declaration
         // copy. Pay for every Vec entry and each owned family before cloning.
-        let bytes = parent.map_or(5 + std::mem::size_of::<String>(), |parent| {
-            parent.font_families.iter().fold(0usize, |bytes, family| {
-                bytes.saturating_add(family.len()).saturating_add(std::mem::size_of::<String>())
-            })
-        });
+        let bytes = parent.map_or(5 + std::mem::size_of::<String>(),
+            |parent| family_bytes(&parent.font_families));
         if budget.copy(bytes).is_err() {
             if whole { *known = false; }
             return Err(());
@@ -65,73 +148,90 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration,
     variables: &Variables, budget: &mut Budget, has_element_parent: bool,
-    known: &mut bool, parent_known: bool, root_known: bool) -> Result<bool, ()> {
+    known: &mut bool, parent_known: bool, root_known: bool, cache: &mut LiteralCache,
+    sheet_position: Option<(usize, usize)>) -> Result<bool, ()> {
     let name = declaration.name.as_str();
     let parent = has_element_parent.then_some(parent);
     let parent_known = parent.is_none() || parent_known;
-    if parser_storage(&declaration.value, budget).is_err() {
-        if name == "font" { *known = false; }
-        return Err(());
-    }
-    let variable = custom_properties::has_var(&declaration.value);
-    let substituted;
-    let source = if variable {
-        substituted = match variables.substitute(&declaration.value, budget) {
-            Ok(Some(value)) => value,
-            Ok(None) => return reset(style, parent, name, budget, known, parent_known, true),
+    let parent_weight = parent.map_or(400, |parent| parent.font_weight);
+    let key = sheet_position.map(|(rule, position)| (rule, position, parent_weight));
+    let cached = match key {
+        Some(key) => match cache.read(key, budget) {
+            Ok(value) => value,
             Err(()) => {
-                let (_, _, work_refused, copy_refused) = budget.usage();
-                if work_refused || copy_refused {
-                    if name == "font" { *known = false; }
-                    return Err(());
-                }
-                return reset(style, parent, name, budget, known, parent_known, false);
+                if name == "font" { *known = false; }
+                return Err(());
             }
-        };
-        if parser_storage(&substituted, budget).is_err() {
+        },
+        None => None,
+    };
+    let (parsed, variable) = if let Some(parsed) = cached {
+        (parsed, false)
+    } else {
+        if parser_storage(declaration.value.len(), budget).is_err() {
             if name == "font" { *known = false; }
             return Err(());
         }
-        substituted.as_str()
-    } else { declaration.value.as_str() };
-    let source = source.trim();
-    let value = source.to_ascii_lowercase();
-    if matches!(value.as_str(), "inherit" | "initial" | "unset") {
-        let source_parent = if value == "initial" { None } else { parent };
-        return reset(style, source_parent, name, budget, known, parent_known, true);
-    }
-    let parent_weight = parent.map_or(400, |parent| parent.font_weight);
-    let accepted = match name {
-        "font-family" => font_families(source).is_some_and(|families| {
+        let variable = custom_properties::has_var(&declaration.value);
+        let substituted;
+        let source = if variable {
+            substituted = match variables.substitute(&declaration.value, budget) {
+                Ok(Some(value)) => value,
+                Ok(None) => return reset(style, parent, name, budget, known, parent_known, true),
+                Err(()) => {
+                    let (_, _, work_refused, copy_refused) = budget.usage();
+                    if work_refused || copy_refused {
+                        if name == "font" { *known = false; }
+                        return Err(());
+                    }
+                    return reset(style, parent, name, budget, known, parent_known, false);
+                }
+            };
+            if parser_storage(substituted.len(), budget).is_err() {
+                if name == "font" { *known = false; }
+                return Err(());
+            }
+            substituted.as_str()
+        } else { declaration.value.as_str() };
+        let parsed = Parsed::parse(name, source, parent_weight);
+        if !variable {
+            if let Some(key) = key { cache.remember(key, &parsed, budget); }
+        }
+        (parsed, variable)
+    };
+    let accepted = match parsed {
+        Parsed::Initial => return reset(style, None, name, budget, known, parent_known, true),
+        Parsed::Inherit => return reset(style, parent, name, budget, known, parent_known, true),
+        Parsed::Family(families) => {
             style.font_families = families;
             true
-        }),
-        "font-weight" => font_weight(&value, parent_weight).is_some_and(|weight| {
+        }
+        Parsed::Weight(weight) => {
             style.font_weight = weight;
             style.bold = weight >= 600;
             true
-        }),
-        "font-style" => match value.as_str() {
-            "normal" => { style.italic = false; true },
-            "italic" | "oblique" => { style.italic = true; true },
-            _ => false,
-        },
-        "font" => font_shorthand(source, parent_weight).is_some_and(|(size, line, families, weight, italic)| {
-            let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
-            let Some(size_value) = font_size_value(&size, parent_size, style.root_font_size) else { return false; };
-            let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
-            let leading = line.as_deref().and_then(|line| line_height::literal(line, parent_line))
-                .unwrap_or(LineHeight::Normal);
-            style.font_size = size_value;
-            style.font_families = families;
-            style.font_weight = weight;
-            style.bold = weight >= 600;
+        }
+        Parsed::Italic(italic) => {
             style.italic = italic;
-            style.line_height = leading;
-            *known = font_size_available(&size, parent_known, root_known);
             true
-        }),
-        _ => false,
+        }
+        Parsed::Shorthand((size, line, families, weight, italic)) => {
+            let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
+            if let Some(size_value) = font_size_value(&size, parent_size, style.root_font_size) {
+                let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
+                let leading = line.as_deref().and_then(|line| line_height::literal(line, parent_line))
+                    .unwrap_or(LineHeight::Normal);
+                style.font_size = size_value;
+                style.font_families = families;
+                style.font_weight = weight;
+                style.bold = weight >= 600;
+                style.italic = italic;
+                style.line_height = leading;
+                *known = font_size_available(&size, parent_known, root_known);
+                true
+            } else { false }
+        }
+        Parsed::Invalid => false,
     };
     if !accepted && variable {
         reset(style, parent, name, budget, known, parent_known, true)

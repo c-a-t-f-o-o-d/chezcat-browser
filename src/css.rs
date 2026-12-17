@@ -1152,6 +1152,7 @@ fn compute_cascade(
         }
     }
     let mut variable_budget = custom_properties::Budget::default();
+    let mut font_cache = font_values::LiteralCache::default();
     // Paint has no independent count/scratch ceiling: supplied CSS job budgets,
     // checked allocation, and the existing image/cache allowances govern it.
     let mut paint_budget=custom_properties::Budget::with_remaining(usize::MAX,usize::MAX);
@@ -1557,7 +1558,8 @@ fn compute_cascade(
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     if font_property {
                         font_values::apply(&mut style, &parent, declaration, &variables[index], budget,
-                            has_element_parent, &mut font_known, parent_font_known, root_font_known)
+                            has_element_parent, &mut font_known, parent_font_known, root_font_known,
+                            &mut font_cache, (!priority.1).then_some((priority.3, priority.4)))
                     } else {
                         text_values::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
                     }
@@ -5768,7 +5770,7 @@ mod tests {
             parse_selector(&format!("[data-x='{}']", "a".repeat(MAX_SELECTOR_BYTES))).is_none()
         );
         assert!(parse_selector_list(&["input"; 16].join(","), false).is_some());
-        assert!(parse_selector_list(&["input"; 17].join(","), false).is_none());
+        assert!(parse_selector_list(&["input"; 17].join(","), false).is_some());
     }
 
     #[test]

@@ -926,6 +926,9 @@ fn preserved_word_preview(
 }
 
 struct Flow {
+    // Content-box height for percentage children. A natural height measured
+    // after laying out the children cannot serve as their percentage basis.
+    definite_height: Option<i32>,
     // Line completion belongs to this formatting flow, independently of inner atom serials.
     completed_lines: usize,
     first_empty_line: Option<(usize, i32)>, // Completed line identity and baseline.
@@ -957,6 +960,7 @@ impl Flow {
         let (minimum_ascent, minimum_descent) = minimum_metrics;
         let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
+            definite_height: None,
             completed_lines: 0,
             first_empty_line: None,
             last_empty_line: None,
@@ -3059,7 +3063,11 @@ impl<'a> Engine<'a> {
         // An earlier descendant flow must keep its first-baseline priority.
         let first_line_completion = self.line_completions;
         let vertical = border[0] + padding[0] + padding[2] + border[2];
-        let specified_height = self.dimension(style.height, None, style, vertical);
+        let reference = previous.definite_height;
+        let specified_height = self.dimension(style.height, reference, style, vertical)
+            .map(|height| self.constrained(height, style.min_height, style.max_height,
+                reference, style, vertical));
+        self.flow.definite_height = specified_height;
         let formatting = if style.skip_contents {
             None
         } else if style.display.flex_container() {
@@ -3094,7 +3102,7 @@ impl<'a> Engine<'a> {
             specified_height.unwrap_or(natural_height),
             style.min_height,
             style.max_height,
-            None,
+            reference,
             style,
             vertical,
         );
@@ -5282,16 +5290,16 @@ impl<'a> Engine<'a> {
         used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
         let vertical = padding[0] + padding[2] + border[0] + border[2];
         used.height = self
-            .dimension(style.height, None, style, vertical)
+            .dimension(style.height, previous.definite_height, style, vertical)
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.min_height = self
-            .dimension(style.min_height, None, style, vertical)
+            .dimension(style.min_height, previous.definite_height, style, vertical)
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.max_height = style
             .max_height
-            .and_then(|n| self.dimension(n, None, style, vertical))
+            .and_then(|n| self.dimension(n, previous.definite_height, style, vertical))
             .map(|n| Length::Px(n as f32 / self.zoom));
         self.block(index, &used, link, depth);
         let height = self.flow.y.max(0);
@@ -5911,17 +5919,12 @@ impl<'a> Engine<'a> {
             .dimension(style.width, Some(available), style, horizontal)
             .unwrap_or(default_width)
             .clamp(0, MAX_WIDTH);
-        if let Some(maximum) = style
-            .max_width
-            .and_then(|v| self.dimension(v, Some(available), style, horizontal))
-        {
-            width = width.min(maximum.max(0));
-        }
         // Intrinsic controls fit the column. An explicit CSS width may overflow it.
         if style.width == Length::Auto {
             width = width.min((available-horizontal).max(0));
         }
-        let width = width.saturating_add(horizontal).clamp(0,MAX_WIDTH);
+        let width = self.constrained(width, style.min_width, style.max_width,
+            Some(available), style, horizontal).saturating_add(horizontal).clamp(0, MAX_WIDTH);
         let default_height = if kind == Kind::TextArea {
             let rows=(crate::decimal_number::html_positive_with_fallback(self.doc.attr(node,"rows").unwrap_or(""),2) as i32).clamp(1,100);
             let line = self
@@ -5932,12 +5935,11 @@ impl<'a> Engine<'a> {
             self.font_spec(style)
                 .map_or((GLYPH_HEIGHT + 6) * scale, |font| font.height() + 10)
         };
-        let content_height = if button_padding && vertical != 0 {
-            self.dimension(style.height,None,style,vertical)
-        } else {self.length(style.height,0,style)};
-        let height = content_height
-            .unwrap_or(default_height)
-            .clamp(0, MAX_WIDTH).saturating_add(vertical).clamp(0,MAX_WIDTH);
+        let reference = self.flow.definite_height;
+        let content_height = self.dimension(style.height, reference, style, vertical)
+            .unwrap_or(default_height);
+        let height = self.constrained(content_height, style.min_height, style.max_height,
+            reference, style, vertical).saturating_add(vertical).clamp(0, MAX_WIDTH);
         if width == 0 || height == 0 {
             return;
         }

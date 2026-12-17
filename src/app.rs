@@ -1386,8 +1386,16 @@ impl App {
         self.finish_reserved_navigation(kind, loaded, images_pending, initial)
     }
 
-    fn finish_reserved_navigation(&mut self, mut kind: NavigationKind, loaded: Loaded, images_pending: bool,
+    fn finish_reserved_navigation(&mut self, mut kind: NavigationKind, mut loaded: Loaded, images_pending: bool,
         initial: Option<native_page::InitialPageWorker>) -> bool {
+        if let Some(timing) = loaded.document_timing.as_mut() {
+            use crate::network_trace::NavigationType;
+            timing.kind = match kind {
+                NavigationKind::Reload { .. } => NavigationType::Reload,
+                NavigationKind::History(..) => NavigationType::BackForward,
+                _ => NavigationType::Navigate,
+            };
+        }
         if self.native_page_active() { return self.stage_native_navigation(kind, loaded, images_pending); }
         self.apply_history_replacement();
         self.save_scroll();
@@ -3623,6 +3631,15 @@ impl App {
             {
                 self.selection = None;
                 if !self.page.controls.iter().any(|rect| rect.node == node) {
+                    // Only a painted label supplied this hit. Match release as
+                    // usual, without focusing a zero-sized submit button.
+                    self.drag = if self.forms.controls.get(&node)
+                        .is_some_and(|control| control.kind == Kind::Submit && !control.disabled)
+                    {
+                        Drag::Control { node }
+                    } else {
+                        Drag::None
+                    };
                     return PlatformAction::None;
                 }
                 if let Some(control) = self.forms.controls.get(&node) {

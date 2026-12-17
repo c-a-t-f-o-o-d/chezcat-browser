@@ -23,9 +23,28 @@ impl ParseState {
     }
 }
 
+// Functional lists retain their existing per-level cap. Top-level lists
+// share the inline slots and can spill within the whole-list byte allowance.
+const FUNCTION_MEMBERS: usize = 16;
+
+#[derive(Default)]
 struct Boundaries {
-    ends: [usize; 16],
+    ends: [usize; FUNCTION_MEMBERS],
     count: usize,
+    extra: Vec<usize>,
+}
+
+impl Boundaries {
+    fn push(&mut self, end: usize, state: &mut ParseState) -> Option<()> {
+        if let Some(slot) = self.ends.get_mut(self.count) {
+            *slot = end;
+        } else {
+            state.reserve(&mut self.extra, 1)?;
+            self.extra.push(end);
+        }
+        self.count += 1;
+        Some(())
+    }
 }
 
 // Escapes are consumed only to locate boundaries. The selector grammar still
@@ -55,8 +74,7 @@ fn escape(bytes: &[u8], position: &mut usize) {
 fn boundaries(source: &str, start: usize, function: bool, depth: usize,
     state: &mut ParseState) -> Option<Boundaries> {
     let bytes = source.as_bytes();
-    let mut ends = [0; 16];
-    let mut count = 0;
+    let mut bounds = Boundaries::default();
     // An accepted member has at most MAX_SELECTOR_BYTES effective bytes, so
     // its opening delimiters fit here without allocating for ordinary queries.
     let mut stack = [0; MAX_SELECTOR_BYTES];
@@ -92,8 +110,8 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
                 stack_len += 1;
             }
             b')' if stack_len == 0 && function => {
-                ends[count] = position;
-                return Some(Boundaries { ends, count: count + 1 });
+                bounds.push(position, state)?;
+                return Some(bounds);
             }
             b')' | b']' | b'}' => {
                 if stack_len == 0 || stack[stack_len - 1] != byte { return None; }
@@ -101,18 +119,17 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
                 if byte == b')' { parentheses -= 1; }
             }
             b',' if stack_len == 0 => {
-                // Count attempted members, including discarded and empty ones.
-                if !state.admit(count < ends.len() - 1) { return None; }
-                ends[count] = position;
-                count += 1;
+                // Count attempted arguments, including discarded and empty ones.
+                if function && !state.admit(bounds.count < FUNCTION_MEMBERS - 1) { return None; }
+                bounds.push(position, state)?;
             }
             _ => {}
         }
         position += 1;
     }
     if function || quote != 0 || stack_len != 0 { return None; }
-    ends[count] = position;
-    Some(Boundaries { ends, count: count + 1 })
+    bounds.push(position, state)?;
+    Some(bounds)
 }
 
 fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: bool,
@@ -122,7 +139,8 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
         state.refused = true;
         return None;
     }
-    for &end in &bounds.ends[..bounds.count] {
+    let inline = &bounds.ends[..bounds.count.min(bounds.ends.len())];
+    for &end in inline.iter().chain(&bounds.extra) {
         let mut member_start = start;
         super::skip_selector_space(source.as_bytes(), &mut member_start);
         let relation = if relative {
@@ -181,29 +199,38 @@ pub(super) fn relative_arguments(source: &str, position: &mut usize, depth: usiz
     arguments
 }
 
-/// Potential group syntax prepays the full AST and repeated boundary scans.
+/// Potential groups and long lists prepay the AST and repeated boundary scans.
 /// Each AST slot or owned leaf is anchored at a source token. Four slots per
 /// source byte conservatively cover Vec minimum capacities and growth; the
 /// scalar payload/table and structural scratch allowances are additional.
+fn group_cost(source: &str) -> (usize, usize) {
+    let slots = std::mem::size_of::<Selector>() + std::mem::size_of::<Compound>()
+        + std::mem::size_of::<Relation>() + std::mem::size_of::<Vec<Selector>>()
+        + std::mem::size_of::<String>() + std::mem::size_of::<AttributeSelector>()
+        + std::mem::size_of::<super::structural::Predicate>();
+    let scratch = 2 * (usize::MAX.ilog10() as usize + 2);
+    let storage = source.len().saturating_mul(slots * 4 + 1 + std::mem::size_of::<usize>() + scratch);
+    let work = source.len().saturating_mul(4 * (MAX_SELECTOR_NESTING + 1));
+    (work, storage)
+}
+
 pub(super) fn query_cost(source: &str) -> (usize, usize) {
     let bytes = source.as_bytes();
     let mut position = 0;
     let mut quote = 0;
+    let mut commas = 0;
     while let Some(&byte) = bytes.get(position) {
         if quote == 0 && selector_comments::skip(bytes, &mut position) { continue; }
+        if quote == 0 && byte == b',' {
+            commas += 1;
+            if commas == FUNCTION_MEMBERS { return group_cost(source); }
+        }
         if byte == b':' {
             let mut name = position + 1;
             selector_comments::skip(bytes, &mut name);
             if [b"is(".as_slice(), b"where(".as_slice(), b"has(".as_slice(), b"not(".as_slice()].iter().any(|wanted|
                 bytes.get(name..name + wanted.len()).is_some_and(|part| part.eq_ignore_ascii_case(wanted))) {
-                let slots = std::mem::size_of::<Selector>() + std::mem::size_of::<Compound>()
-                    + std::mem::size_of::<Relation>() + std::mem::size_of::<Vec<Selector>>()
-                    + std::mem::size_of::<String>() + std::mem::size_of::<AttributeSelector>()
-                    + std::mem::size_of::<super::structural::Predicate>();
-                let scratch = 2 * (usize::MAX.ilog10() as usize + 2);
-                let storage = source.len().saturating_mul(slots * 4 + 1 + std::mem::size_of::<usize>() + scratch);
-                let work = source.len().saturating_mul(4 * (MAX_SELECTOR_NESTING + 1));
-                return (work, storage);
+                return group_cost(source);
             }
         }
         if byte == b'\\' { escape(bytes, &mut position); continue; }
