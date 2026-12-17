@@ -48,7 +48,7 @@ impl Bridge<'_> {
         if fragment.is_none() {
             self.state.work(overrides.len())?;
             if overrides.iter().all(|&(node, _)| self.doc.nodes.get(node).is_some_and(|n| n.children.is_empty())
-                && !self.forms.controls.contains_key(&node) && !self.fresh_text_input(node) && !self.fresh_button(node)) {
+                && !self.forms.controls.contains_key(&node) && !self.fresh_text_input(node) && !self.detached_file_input(node) && !self.fresh_button(node)) {
                 return Ok(forms::SelectFormPlan::default());
             }
         }
@@ -59,7 +59,7 @@ impl Bridge<'_> {
         created_buttons.try_reserve(self.doc.nodes.len().min(forms::MAX_CONTROLS)).map_err(|_| "Created BUTTON plan reservation failed.")?;
         for node in 0..self.doc.nodes.len() {
             let button = self.fresh_button(node);
-            if !self.fresh_text_input(node) && !button { continue; }
+            if !self.fresh_text_input(node) && !self.detached_file_input(node) && !button { continue; }
             let mut ancestor = Some(node);
             for _ in 0..128 {
                 let Some(index) = ancestor else { break; };
@@ -75,7 +75,7 @@ impl Bridge<'_> {
         let mut affected = Vec::new();
         affected.try_reserve(self.forms.controls.len()).map_err(|_| "Select affected-control reservation failed.")?;
         for (&node, control) in &self.forms.controls {
-            if !matches!(control.kind,Kind::Select|Kind::Hidden|Kind::Text) && !self.native_button(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) { continue; }
+            if !matches!(control.kind,Kind::Select|Kind::Hidden|Kind::Text) && !self.native_button(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.created_file_input(node) { continue; }
             let mut ancestor = Some(node);
             for _ in 0..128 {
                 let Some(index) = ancestor else { break; };
@@ -97,7 +97,10 @@ impl Bridge<'_> {
             let mut copy = 0usize;
             for &node in &created_inputs {
                 let name = self.doc.attr(node,"name").map_or(0,str::len);
-                let initial = self.doc.attr(node,"value").map_or(0,str::len);
+                let initial = if self.detached_file_input(node) {
+                    // The unsupported-control caption contains the type, not the default value.
+                    "file unavailable".len()
+                } else { self.doc.attr(node,"value").map_or(0,str::len) };
                 self.state.work(name.saturating_add(initial))?;
                 copy = copy.saturating_add(name).saturating_add(initial.saturating_mul(6));
             }
@@ -115,7 +118,7 @@ impl Bridge<'_> {
             }}
         }
         let mut plan = self.forms.prepare_selects(fragment)?;
-        if !created_inputs.is_empty() { self.forms.add_created_text_inputs(self.doc,&created_inputs,&mut plan)?; }
+        if !created_inputs.is_empty() { self.forms.add_created_inputs(self.doc,&created_inputs,&mut plan)?; }
         if !created_buttons.is_empty() {
             self.state.work(self.forms.default_scan_work())?;
             for &node in &created_buttons {
@@ -148,9 +151,10 @@ impl Bridge<'_> {
             let button = view.tag(node) == "button" && matches!(kind,Some(Kind::Button|Kind::Submit|Kind::Reset));
             let checkbox = view.tag(node)=="input" && kind==Some(Kind::Checkbox);
             let radio = view.tag(node)=="input" && kind==Some(Kind::Radio);
+            let file = kind == Some(Kind::Unsupported) && self.created_file_input(node);
             let textarea = kind == Some(Kind::TextArea);
-            let input = matches!(kind, Some(Kind::Hidden | Kind::Text | Kind::TextArea)) || button || checkbox || radio;
-            if (kind == Some(Kind::Text) || textarea || button || checkbox || radio) && view.attr(node, "form").is_some() {
+            let input = matches!(kind, Some(Kind::Hidden | Kind::Text | Kind::TextArea)) || button || checkbox || radio || file;
+            if (kind == Some(Kind::Text) || file || textarea || button || checkbox || radio) && view.attr(node, "form").is_some() {
                 return Err("Moving this native control with explicit form association is not implemented; no tree was changed.".into());
             }
             let mut ancestor = Some(node);
@@ -177,7 +181,7 @@ impl Bridge<'_> {
                 }
                 let name = view.tag(index);
                 if index != node && (matches!(name, "head" | "script" | "style" | "template" | "iframe" | "object" | "datalist")
-                    || (button || textarea) && matches!(name,"select"|"option"|"optgroup"|"button")
+                    || (button || textarea || file) && matches!(name,"select"|"option"|"optgroup"|"button")
                     || name == "noscript" && self.doc.scripting_enabled) {
                     return Err("Native select connection in an inert context is not implemented.".into());
                 }

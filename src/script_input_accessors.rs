@@ -34,6 +34,8 @@ impl Bridge<'_> {
         if kind != Kind::Text || self.doc.attr(node,"type").is_some_and(|v|v.eq_ignore_ascii_case("email")) {
             return Ok(Value::Null);
         }
+        // Reading a newly selectable detached input must not create an editor.
+        if self.fresh_text_input(node) { return Ok(Value::Number(0.0)); }
         let control = self.forms.controls.get(&node)
             .filter(|control|control.kind == Kind::Text)
             .ok_or("Input selection reads require an existing native text editor.")?;

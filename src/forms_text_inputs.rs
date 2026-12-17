@@ -315,15 +315,30 @@ impl Forms {
         Ok(InputPlan::Admit { controls, retained_bytes })
     }
 
-    pub(crate) fn add_created_text_inputs(&self, doc: &Document, nodes: &[usize], plan: &mut SelectFormPlan) -> Result<(), String> {
+    pub(crate) fn add_created_inputs(&self, doc: &Document, nodes: &[usize], plan: &mut SelectFormPlan) -> Result<(), String> {
         if self.controls.len().saturating_add(plan.additions.len()).saturating_add(nodes.len()) > MAX_CONTROLS {
-            return Err("Native form control limit reached before text INPUT insertion.".into());
+            return Err("Native form control limit reached before created INPUT insertion.".into());
         }
         let mut bytes = self.text_payload(None)?;
         for control in plan.additions.values() { bytes = bytes.checked_add(control_payload(control)?).ok_or("Native form payload overflow.")?; }
         for &node in nodes {
-            if self.controls.contains_key(&node) || plan.additions.contains_key(&node) { return Err("Text INPUT native identity is already owned.".into()); }
-            let (control, retained) = text_control(doc, node, doc.attr(node, "name").unwrap_or(""), doc.attr(node, "value").unwrap_or(""), None)?;
+            if self.controls.contains_key(&node) || plan.additions.contains_key(&node) { return Err("Created INPUT native identity is already owned.".into()); }
+            let name = doc.attr(node, "name").unwrap_or("");
+            let (mut control, retained) = if doc.attr(node, "type").is_some_and(|s| s.eq_ignore_ascii_case("file")) {
+                if doc.nodes[node].namespace != crate::html::Namespace::Html || tag(doc, node) != "input"
+                    || !doc.nodes[node].children.is_empty() || doc.attr(node, "form").is_some() {
+                    return Err("File INPUT admission requires an empty HTML input without explicit form association.".into());
+                }
+                // The native unsupported kind is non-focusable and refuses
+                // submission of a named control. Never copy a filename from markup.
+                select_fragments::fragment_editor_control(doc, node, Kind::Unsupported, name, "")?
+            } else {
+                text_control(doc, node, name, doc.attr(node, "value").unwrap_or(""), None)?
+            };
+            // An untouched input starts with its caret at the beginning,
+            // regardless of whether a script read its value before insertion.
+            control.value.cursor = 0;
+            control.value.anchor = 0;
             bytes = bytes.checked_add(control_payload(&control)?).ok_or("Native form payload overflow.")?;
             if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB.".into()); }
             plan.retained_bytes = plan.retained_bytes.checked_add(retained).ok_or("Text INPUT retained payload overflow.")?;
