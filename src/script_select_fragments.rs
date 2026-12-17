@@ -312,7 +312,7 @@ impl Bridge<'_> {
                 || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || !(tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup") { return Ok(None); }
         } else if !moving && !created(child,"option") && !(!grouped && created(child,"optgroup")) { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
-        let mut payload=0usize;let mut option_count=0usize;let mut walked=0usize;
+        let mut payload=0usize;let mut option_count=0usize;let mut walked=0usize;let mut removed_options=0usize;
         for root in self.doc.nodes[select].children.iter().copied().chain((!grouped && !removing && !moving).then_some(child)) {
             self.state.work(1)?;walked+=1;let node=&self.doc.nodes[root];
             if root!=child && self.state.tree.parents.get(root)!=Some(&Some(select)) {return Ok(None);}
@@ -328,6 +328,7 @@ impl Bridge<'_> {
                 let node=&self.doc.nodes[option];
                 if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
                 option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
+                if removing && (root==child || grouped && option==child) {removed_options+=1;}
                 if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
                 if root==child && group && !removing && !moving && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
                 if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
@@ -337,7 +338,6 @@ impl Bridge<'_> {
                 }
             }
         }
-        let removed_options=if !removing{0}else if tag(self.doc,child)=="optgroup"{self.doc.nodes[child].children.iter().filter(|&&node|tag(self.doc,node)=="option").count()}else{1};
         if option_count.saturating_sub(removed_options)>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
         payload=payload.checked_add(self.doc.attr(select,"name").map_or(0,str::len)).ok_or("SELECT name scratch overflow.")?;
         self.state.work(self.forms.default_scan_work().saturating_add(option_count.saturating_mul(option_count)).saturating_add(children.len()).saturating_add(128))?;
