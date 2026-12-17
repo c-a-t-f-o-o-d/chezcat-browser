@@ -503,42 +503,48 @@ impl Bridge<'_> {
         self.state.copies(count.saturating_mul(4))?; // at most 4096 slots
         let mut keys: Vec<String> = (0..count).map(|index| index.to_string()).collect();
         if inherited {
-            let methods = [
-                "length",
-                "cssText",
-                "parentRule",
-                "item",
-                "getPropertyValue",
-                "getPropertyPriority",
-                "setProperty",
-                "removeProperty",
-            ];
-            let bytes = PROPERTIES.iter().map(|name| name.len() * 2).sum::<usize>()
-                + methods.iter().map(|name| name.len()).sum::<usize>();
-            self.state.work(bytes)?;
-            self.state.copies(bytes)?;
-            for &name in PROPERTIES {
-                keys.push(name.to_owned());
-                if name.contains('-') {
-                    let mut camel = String::with_capacity(name.len());
-                    let mut upper = false;
-                    for byte in name.bytes() {
-                        if byte == b'-' {
-                            upper = true;
-                            continue;
-                        }
-                        camel.push(if upper {
-                            byte.to_ascii_uppercase() as char
-                        } else {
-                            byte as char
-                        });
-                        upper = false;
-                    }
-                    keys.push(camel);
-                }
-            }
-            keys.extend(methods.into_iter().map(str::to_owned));
+            keys.extend(self.inline_interface_keys()?);
         }
+        Ok(keys)
+    }
+
+    pub(super) fn inline_interface_keys(&mut self) -> Result<Vec<String>, String> {
+        let mut keys = Vec::new();
+        let methods = [
+            "length",
+            "cssText",
+            "parentRule",
+            "item",
+            "getPropertyValue",
+            "getPropertyPriority",
+            "setProperty",
+            "removeProperty",
+        ];
+        let bytes = PROPERTIES.iter().map(|name| name.len() * 2).sum::<usize>()
+            + methods.iter().map(|name| name.len()).sum::<usize>();
+        self.state.work(bytes)?;
+        self.state.copies(bytes)?;
+        for &name in PROPERTIES {
+            keys.push(name.to_owned());
+            if name.contains('-') {
+                let mut camel = String::with_capacity(name.len());
+                let mut upper = false;
+                for byte in name.bytes() {
+                    if byte == b'-' {
+                        upper = true;
+                        continue;
+                    }
+                    camel.push(if upper {
+                        byte.to_ascii_uppercase() as char
+                    } else {
+                        byte as char
+                    });
+                    upper = false;
+                }
+                keys.push(camel);
+            }
+        }
+        keys.extend(methods.into_iter().map(str::to_owned));
         Ok(keys)
     }
 }
@@ -595,11 +601,27 @@ if(typeof native.position!=='string'||native.position!==''||
     throw 'supported declaration behavior';
 "#);
         assert_eq!(outcome.errors, 0, "{}", page.report());
-        let rejected = page.console_eval(&mut doc, &mut forms, "native.scrollSnapType='none';");
-        assert_eq!(rejected.errors, 1);
-        assert!(page.report().contains("CSS property \"scrollSnapType\" is not supported"));
-        let outcome = page.console_eval(&mut doc, &mut forms,
-            "if(tile.getAttribute('style')!==original||typeof native.scrollSnapType!=='undefined')throw 'unsupported write changed declaration';");
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var keysBefore=Object.keys(native).join(','), count=native.length;
+var marker={toString:function(){throw 'unexpected CSS conversion';}};
+native.scrollSnapType='none';
+native.originalUnusedName=marker;
+if(native.scrollSnapType!=='none'||native.originalUnusedName!==marker||
+   !Object.hasOwn(native,'originalUnusedName')||!('scrollSnapType' in native)||
+   document.getElementById('empty').style.scrollSnapType!==undefined)
+    throw 'inline style wrapper identity';
+if(tile.getAttribute('style')!==original||native.length!==count||
+   native.getPropertyValue('scroll-snap-type')!==''||native.removeProperty('scroll-snap-type')!=='')
+    throw 'ordinary property affected CSS';
+if(Object.keys(native).join(',')!==keysBefore+',scrollSnapType,originalUnusedName')
+    throw 'own indices and wrapper properties';
+var names=[];for(var key in native)names.push(key);
+if(names.indexOf('scrollSnapType')<0||names.indexOf('backgroundColor')<0||
+   names.indexOf('0')!==0)throw 'mixed enumeration';
+if(!delete native.scrollSnapType||'scrollSnapType' in native)throw 'ordinary delete';
+native.color='blue';
+if(native.color!=='blue'||native.originalUnusedName!==marker)throw 'native write';
+"#);
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
 
