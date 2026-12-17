@@ -9,10 +9,12 @@ const MAX_PATTERN: usize = 32 * 1024;
 const MAX_CODE: usize = 32 * 1024;
 const PATTERN_LIMIT: &str = "Regular-expression pattern limit reached (32 KiB).";
 const MAX_DEPTH: usize = 32;
-const MAX_GROUPS: usize = 16;
 const MAX_GROUP_NAME_BYTES: usize = 256;
 const MAX_MARKS: usize = 64;
 const MAX_STACK: usize = 1024;
+// Preserve the former worst-case offset storage (16 captures plus the
+// whole match per live state). Wide, flat matches need few checkpoints.
+const MAX_LIVE_OFFSETS: usize = 2 * 17 * (MAX_STACK + MAX_DEPTH + 1);
 
 #[path = "regexp_unicode_properties.rs"]
 mod unicode_properties;
@@ -585,13 +587,11 @@ impl Parser<'_> {
     }
     fn capture(&mut self, name: Option<String>) -> Result<usize, Error> {
         self.groups += 1;
-        if self.groups > MAX_GROUPS {
-            return Err(Error::Limit(
-                "Regular-expression capture limit reached (16).",
-            ));
-        }
+        // Each capture consumes at least two units of the bounded pattern.
         if let Some(name) = name {
+            spend(self.budget, self.names.len() * (name.len() + 1) + self.alternatives.len())?;
             for previous in self.names.iter().filter(|capture| capture.name == name) {
+                spend(self.budget, previous.alternatives.len() * self.alternatives.len())?;
                 let separate = previous.alternatives.iter().any(|(id, branch)| {
                     self.alternatives
                         .iter()
@@ -971,6 +971,7 @@ impl Compiler<'_> {
                         ))
                     }
                     Reference::Name(name) => {
+                        spend(self.budget, self.names.len() * (name.len() + 1))?;
                         let indices: Vec<_> = self
                             .names
                             .iter()
@@ -1155,6 +1156,16 @@ struct State {
     modifiers: u8,
     captures: Vec<Option<usize>>,
     marks: Vec<Option<usize>>,
+}
+
+impl State {
+    fn checkpoint(&self, live: usize, budget: &mut usize) -> Result<Self, Error> {
+        if live >= MAX_LIVE_OFFSETS / self.captures.len() {
+            return Err(Error::Limit("Regular-expression capture checkpoint storage exhausted."));
+        }
+        spend(budget, self.captures.len() + self.marks.len() + 1)?;
+        Ok(self.clone())
+    }
 }
 
 struct Choice {
@@ -1615,8 +1626,7 @@ impl Regex {
                                     "Regular-expression backtracking limit reached (1024).",
                                 ));
                             }
-                            spend(budget, state.captures.len() + state.marks.len() + 1)?;
-                            let mut alternative = state.clone();
+                            let mut alternative = state.checkpoint(outer_choices + alternatives.len() + depth + 1, budget)?;
                             alternative.pc += 1;
                             alternatives.push(Choice {
                                 state: alternative,
@@ -1640,8 +1650,7 @@ impl Regex {
                             "Regular-expression backtracking limit reached (1024).",
                         ));
                     }
-                    spend(budget, state.captures.len() + state.marks.len() + 1)?;
-                    let mut alternative = state.clone();
+                    let mut alternative = state.checkpoint(outer_choices + alternatives.len() + depth + 1, budget)?;
                     alternative.pc = *second;
                     alternatives.push(Choice {
                         state: alternative,
@@ -1656,8 +1665,7 @@ impl Regex {
                     positive,
                     backwards: direction,
                 } => {
-                    spend(budget, state.captures.len() + state.marks.len() + 1)?;
-                    let mut assertion = state.clone();
+                    let mut assertion = state.checkpoint(outer_choices + alternatives.len() + depth + 1, budget)?;
                     assertion.pc = *begin;
                     let result = self.run(
                         input,
@@ -1695,11 +1703,9 @@ impl Regex {
                 state.pc += 1;
             } else if let Some(mut previous) = alternatives.pop() {
                 if let Some((next, limit, backwards)) = previous.positions {
-                    spend(
-                        budget,
-                        previous.state.captures.len() + previous.state.marks.len() + 1,
-                    )?;
-                    state = previous.state.clone();
+                    // Discard the failed path before cloning the popped checkpoint.
+                    drop(state);
+                    state = previous.state.checkpoint(outer_choices + alternatives.len() + depth + 1, budget)?;
                     state.position = next;
                     if next != limit {
                         previous.positions = Some((
@@ -1867,11 +1873,10 @@ mod tests {
             Regex::compile(&format!("(?<{}>a)", "x".repeat(257)), "", &mut budget),
             Err(Error::Limit(_))
         ));
-        let too_many = (0..17).map(|i| format!("(?<g{i}>a)")).collect::<String>();
-        assert!(matches!(
-            Regex::compile(&too_many, "", &mut budget),
-            Err(Error::Limit(_))
-        ));
+        let many = (0..128).map(|i| format!("(?<g{i}>a)")).collect::<String>();
+        assert!(Regex::compile(&many, "", &mut 100_000).is_ok());
+        assert!(matches!(Regex::compile(&many, "", &mut 10_000),
+            Err(Error::Limit("Regular-expression work limit reached."))));
     }
 
     #[test]
@@ -2123,6 +2128,37 @@ mod tests {
         assert_eq!(budget, 0);
         let found = regex.find(&input, 0, false, &mut 100_000).unwrap().unwrap();
         assert_eq!((found.start(), found.end()), (0, 1001));
+    }
+
+    #[test]
+    fn wide_flat_captures_keep_numbered_references_and_budget_limits() {
+        for count in [17, 128, 512] {
+            let prefix = "(a)".repeat(count - 1);
+            let pattern = format!(r"^{prefix}(?<tail>b|bc)\{count}$");
+            let text = format!("{}bcbc", "a".repeat(count - 1));
+            let input: Vec<_> = text.encode_utf16().collect();
+            let mut budget = 500_000;
+            let regex = Regex::compile(&pattern, "u", &mut budget).unwrap();
+            let found = regex.find(&input, 0, false, &mut budget).unwrap().unwrap();
+            assert_eq!(found.captures.len(), count + 1);
+            assert_eq!(found.captures[count], Some((count - 1, count + 1)));
+            assert_eq!(found.named_captures, vec![("tail".into(), count)]);
+            assert!(regex.find(&input[..input.len() - 1], 0, true, &mut budget).unwrap().is_none());
+            let mut short = 2 * (count + 1);
+            assert!(matches!(regex.find(&input, 0, true, &mut short), Err(Error::Limit(_))));
+            assert_eq!(short, 0);
+        }
+    }
+
+    #[test]
+    fn wide_capture_checkpoints_reject_excess_storage_before_copying() {
+        let pattern = format!("{}{}", "()".repeat(512), "a?".repeat(64));
+        let mut budget = 500_000;
+        let regex = Regex::compile(&pattern, "", &mut budget).unwrap();
+        let input = vec![b'a' as u16; 64];
+        assert!(matches!(regex.find(&input, 0, true, &mut budget),
+            Err(Error::Limit("Regular-expression capture checkpoint storage exhausted."))));
+        assert!(regex.find(&[], 0, true, &mut budget).unwrap().is_some());
     }
 
     #[test]

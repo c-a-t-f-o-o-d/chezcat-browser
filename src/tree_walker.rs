@@ -69,6 +69,34 @@ mod filter_tests {
         assert_eq!(runtime.walkers.walkers.len(),before.2+1);
     }
     #[test]
+    fn tree_walker_sibling_skips_rejected_subtree_without_reading_children() {
+        struct Guard;
+        impl Host for Guard {
+            fn get(&mut self, id: u32, key: &str) -> Result<Value, String> {
+                match (id, key) {
+                    (2 | 3, "nextSibling" | "previousSibling") => Ok(Value::Host(id + 1)),
+                    _ => Err("Unexpected read inside pruned subtree.".into()),
+                }
+            }
+            fn set(&mut self,_:u32,_:&str,_:Value)->Result<(),String>{panic!("unexpected write")}
+            fn call(&mut self,_:u32,_:&str,_:&[Value])->Result<Value,String>{panic!("unexpected call")}
+            fn tree_walker_document(&self,id:u32)->bool { id == 0 }
+            fn tree_walker_node_type(&self,_:u32)->Option<u32> { Some(1) }
+        }
+        for forward in [true, false] {
+            let mut runtime = Runtime::for_capacity_test();
+            runtime.execute("var calls=0;function filter(){return ++calls===1?2:1;}0;", &mut NoHost).unwrap();
+            let filter = runtime.binding_value(runtime.global_environment, "filter").unwrap();
+            let walker = runtime.create_tree_walker(
+                &[Value::Host(1), Value::Number(1.0), filter], Value::Host(0), &mut Guard,
+            ).unwrap();
+            runtime.tree_walker_builtin(Op::SetCurrentNode, &[Value::Host(2)], walker.clone(), &mut Guard).unwrap();
+            let next = runtime.tree_walker_builtin(Op::Sibling(forward), &[], walker, &mut Guard).unwrap();
+            assert!(matches!(next, Value::Host(4)));
+        }
+    }
+
+    #[test]
     fn tree_walker_filter_denied_native_owner_precedes_callback_and_cursor_change(){
         struct Guard;
         impl Host for Guard {
@@ -410,8 +438,9 @@ impl Runtime {
                 node = peer;
                 let result = self.filter_tree_walker(id, node, host)?;
                 if result == 1 { return Ok(Some(node)); }
-                next = self.tree_walker_link(node, child, host)?;
-                if result == 2 || next.is_none() { next = self.tree_walker_link(node, sibling, host)?; }
+                // FILTER_REJECT prunes the subtree without reading child links.
+                next = if result == 2 { None } else { self.tree_walker_link(node, child, host)? };
+                if next.is_none() { next = self.tree_walker_link(node, sibling, host)?; }
             }
             let Some(parent) = self.tree_walker_link(node, "parentNode", host)? else { return Ok(None) };
             node = parent;

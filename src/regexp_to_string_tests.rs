@@ -49,7 +49,14 @@ if(count)throw 'late Get';
 obj={source:{toString:function(){throw marker;}},get flags(){count++;return '';}};
 try{f.call(obj);throw 'missing coercion throw';}catch(e){if(e!==marker)throw 'coercion identity';}
 if(count)throw 'late coercion Get';
-for(var name of ['exec','test']){var caught=false;try{RegExp.prototype[name].call({source:'a',flags:''},{toString:function(){count++;return 'a';}});}catch(e){caught=e.name==='TypeError';}if(!caught||count)throw 'exec test brand before conversion';}
+// exec checks its RegExp receiver first. The generic test method converts
+// the input before RegExpExec falls back to checking the receiver.
+var lookalike={source:'a',flags:''},input={toString:function(){count++;return 'a';}},caught=false;
+try{RegExp.prototype.exec.call(lookalike,input);}catch(e){caught=e.name==='TypeError';}
+if(!caught||count!==0)throw 'exec receiver before conversion';
+caught=false;
+try{RegExp.prototype.test.call(lookalike,input);}catch(e){caught=e.name==='TypeError';}
+if(!caught||count!==1)throw 'test conversion before fallback';
 var bad=false;try{f.call({source:Symbol('x'),flags:''});}catch(e){bad=e.name==='TypeError';}if(!bad)throw 'implicit Symbol';
 if(f.call({source:'recovered',flags:''})!=='/recovered/')throw 'recover';
 'ok';"#);

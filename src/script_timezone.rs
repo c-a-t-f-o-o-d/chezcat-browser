@@ -1,4 +1,4 @@
-//! Explicit browser-host timezone capability using Windows calendar rules.
+//! Browser host calendar rules on Windows, fixed UTC on the headless host.
 //! No OS settings are changed. UTC Date operations remain independent.
 //! https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/
 #[cfg(windows)]
@@ -310,7 +310,32 @@ mod native {
 pub(super) fn to_local(utc: f64) -> Result<f64, String> { native::to_local(utc) }
 #[cfg(windows)]
 pub(super) fn to_utc(local: f64) -> Result<f64, String> { native::to_utc(local) }
+// The headless host has no configured regional time zone. Use the same
+// fixed offset for local calendar construction and the reverse conversion.
 #[cfg(not(windows))]
-pub(super) fn to_local(_: f64) -> Result<f64, String> { Err("Native timezone conversion is unavailable on this platform.".into()) }
+pub(super) fn to_local(utc: f64) -> Result<f64, String> { Ok(utc) }
 #[cfg(not(windows))]
-pub(super) fn to_utc(_: f64) -> Result<f64, String> { Err("Native timezone conversion is unavailable on this platform.".into()) }
+pub(super) fn to_utc(local: f64) -> Result<f64, String> { Ok(local) }
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn timezone_headless_page_uses_utc_in_both_directions() {
+    use super::{Forms, Page, Script};
+    let mut doc = crate::html::parse("<title>pending</title>");
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::default();
+    let source = r#"
+        var d = new Date(0);
+        if (d.getTimezoneOffset() !== 0 || d.getHours() !== 0) throw 'epoch';
+        if (d.toTimeString() !== '00:00:00 GMT+0000') throw 'clock';
+        if (d.setSeconds(-1, 999) !== -1 || d.getHours() !== 23) throw 'rollover';
+        if (new Date(2024, 6, 1, 12).getTime() !== Date.UTC(2024, 6, 1, 12)) throw 'calendar';
+        if (!isNaN(new Date(NaN).getTimezoneOffset())) throw 'invalid';
+        document.title = 'ready';
+    "#;
+    let script = Script { node: 0, source: source.into(), label: "calendar".into() };
+    let result = page.start(&mut doc, &mut forms, &[script]);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(doc.title, "ready");
+}
