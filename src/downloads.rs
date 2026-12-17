@@ -194,6 +194,10 @@ impl Manager {
             return Err(format!("At most {MAX_ACTIVE} downloads can run at once. Cancel one or wait for it to finish."));
         }
         let folder = prepare_folder(folder)?;
+        #[cfg(windows)]
+        let folder_guard = Some(guard_folder(&folder)?);
+        #[cfg(not(windows))]
+        let folder_guard: Option<File> = None;
         let id = self
             .next_id
             .checked_add(1)
@@ -205,7 +209,15 @@ impl Manager {
         let thread = thread::Builder::new()
             .name(format!("chezcat-download-{id}"))
             .spawn(move || {
-                let result = perform(task, &destination, &stop, &trust, &send, &wake);
+                let result = perform(
+                    task,
+                    &destination,
+                    folder_guard.as_ref(),
+                    &stop,
+                    &trust,
+                    &send,
+                    &wake,
+                );
                 // A full progress mailbox cannot block cancellation or shutdown.
                 // Dropping Manager disconnects the receiver before joining workers.
                 let _ = send.send(Update::Done(result));
@@ -438,6 +450,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
 fn perform(
     task: Task,
     folder: &Path,
+    folder_guard: Option<&File>,
     cancel: &AtomicBool,
     trust: &trust::Store,
     send: &mpsc::SyncSender<Update>,
@@ -483,7 +496,7 @@ fn perform(
                 total: length,
             });
             wake();
-            save_reader(file, folder, &name, cancel, send, wake)
+            save_reader_guarded(file, folder, folder_guard, &name, cancel, send, wake)
         }
         Task::Request(location, suggested) => {
             let url = location
@@ -499,9 +512,19 @@ fn perform(
                 trust,
                 http::FetchMode::Normal,
             )?;
-            save_response(response, suggested.as_deref(), folder, cancel, send, wake)
+            save_response(
+                response,
+                suggested.as_deref(),
+                folder,
+                folder_guard,
+                cancel,
+                send,
+                wake,
+            )
         }
-        Task::Received(response) => save_response(response, None, folder, cancel, send, wake),
+        Task::Received(response) => {
+            save_response(response, None, folder, folder_guard, cancel, send, wake)
+        }
     }
 }
 
@@ -588,6 +611,7 @@ fn save_response(
     response: http::Response,
     suggested: Option<&str>,
     folder: &Path,
+    folder_guard: Option<&File>,
     cancel: &AtomicBool,
     send: &mpsc::SyncSender<Update>,
     wake: &Wake,
@@ -607,7 +631,7 @@ fn save_response(
         total: response.body.len() as u64,
     });
     wake();
-    save_reader(response.body.as_slice(), folder, &name, cancel, send, wake)
+    save_reader_guarded(response.body.as_slice(), folder, folder_guard, &name, cancel, send, wake)
 }
 
 struct Partial {
@@ -733,9 +757,22 @@ fn check_partial_identity(partial: &Partial, expected_bytes: u64) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
 fn save_reader(
+    reader: impl Read,
+    folder: &Path,
+    name: &str,
+    cancel: &AtomicBool,
+    send: &mpsc::SyncSender<Update>,
+    wake: &Wake,
+) -> Result<Saved, String> {
+    save_reader_guarded(reader, folder, None, name, cancel, send, wake)
+}
+
+fn save_reader_guarded(
     mut reader: impl Read,
     folder: &Path,
+    folder_guard: Option<&File>,
     name: &str,
     cancel: &AtomicBool,
     send: &mpsc::SyncSender<Update>,
@@ -773,6 +810,12 @@ fn save_reader(
         file: Some(file),
         published: false,
     };
+    #[cfg(windows)]
+    if let Some(selected) = folder_guard {
+        check_folder_identity(folder, selected)?;
+    }
+    #[cfg(not(windows))]
+    let _ = folder_guard;
     let mut buffer = [0u8; 64 * 1024];
     let mut count = 0u64;
     let mut reported = 0u64;
@@ -812,6 +855,10 @@ fn save_reader(
     drop(partial.file.take());
     check_cancel(cancel)?;
     check_folder(folder, false)?;
+    #[cfg(windows)]
+    if let Some(selected) = folder_guard {
+        check_folder_identity(folder, selected)?;
+    }
     let metadata = fs::symlink_metadata(&partial.path)
         .map_err(|e| format!("The partial download disappeared: {e}"))?;
     if is_link(&metadata) || !metadata.is_file() || metadata.len() != count {
@@ -951,6 +998,41 @@ pub fn validate_folder(path: &Path) -> Result<(), String> {
 pub fn prepare_folder(path: &Path) -> Result<PathBuf, String> {
     check_folder(path, true)?;
     fs::canonicalize(path).map_err(|e| format!("Cannot resolve the download folder: {e}"))
+}
+
+#[cfg(windows)]
+fn guard_folder(folder: &Path) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    // Keep an identity for the directory selected at launch. An open
+    // directory handle alone does not prevent its pathname from being moved.
+    options
+        .read(true)
+        .access_mode(0x80) // FILE_READ_ATTRIBUTES
+        .share_mode(0x7) // FILE_SHARE_READ | WRITE | DELETE
+        .custom_flags(0x0220_0000); // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    let guard = options
+        .open(folder)
+        .map_err(|e| format!("Cannot guard the selected download folder: {e}"))?;
+    let metadata = guard
+        .metadata()
+        .map_err(|e| format!("Cannot inspect the selected download folder: {e}"))?;
+    if is_link(&metadata) || !metadata.is_dir() {
+        return Err("The selected download folder is not a real directory.".into());
+    }
+    // Reject a reparse point or non-directory on the current pathname.
+    check_folder(folder, false)?;
+    Ok(guard)
+}
+
+#[cfg(windows)]
+fn check_folder_identity(folder: &Path, selected: &File) -> Result<(), String> {
+    let named = guard_folder(folder)?;
+    if file_identity(selected)? != file_identity(&named)? {
+        return Err("The selected download folder changed before saving.".into());
+    }
+    Ok(())
 }
 
 fn check_folder(path: &Path, create: bool) -> Result<(), String> {
