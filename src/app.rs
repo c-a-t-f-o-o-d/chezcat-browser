@@ -193,6 +193,7 @@ enum Drag {
         offset: i32,
     },
     Field,
+    Label { node: usize, control: usize, epoch: u64 },
     Control {
         node: usize,
     },
@@ -3680,6 +3681,11 @@ impl App {
                 .control_at(x, y - self.content_top() + self.scroll)
             {
                 self.selection = None;
+                if let Some(hit) = self.page.element_node_at(x, y - self.content_top() + self.scroll)
+                    .filter(|&hit| page_input::label_source(&self.document, hit, node).is_some()) {
+                    self.drag = Drag::Label { node: hit, control: node, epoch: self.script_epoch };
+                    return PlatformAction::None;
+                }
                 if !self.page.controls.iter().any(|rect| rect.node == node) {
                     // Only a painted label supplied this hit. Match release as
                     // usual, without focusing a zero-sized submit button.
@@ -3883,7 +3889,7 @@ impl App {
                 self.editor().move_to(pos, true);
                 self.sync_editors();
             }
-            Drag::None | Drag::Control { .. } | Drag::SelectOption { .. } => {}
+            Drag::None | Drag::Label { .. } | Drag::Control { .. } | Drag::SelectOption { .. } => {}
         }
         changed || !matches!(self.drag, Drag::None)
     }
@@ -3944,6 +3950,33 @@ impl App {
                         == Some(node)
                 {
                     self.activate_control(node);
+                }
+            }
+            return PlatformAction::None;
+        }
+        if let Drag::Label { node, control, epoch } = drag {
+            let page_y = y - self.content_top() + self.scroll;
+            if self.view == View::Page && y >= self.content_top() && y < self.content_bottom()
+                && self.script_epoch == epoch && self.page.control_at(x, page_y) == Some(control)
+                && self.page.element_node_at(x, page_y) == Some(node) {
+                if let Some(label) = page_input::label_source(&self.document, node, control) {
+                    self.script_begin_job();
+                    let prevented = self.script_event(node, "click", true);
+                    if !prevented && self.script_epoch == epoch
+                        && !self.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
+                        && page_input::label_source(&self.document, node, control) == Some(label)
+                        && self.forms.controls.get(&control).is_some_and(|c| c.focusable()) {
+                        let previous = if let Focus::Control(n) = self.focus { Some(n) } else { None };
+                        if self.page.controls.iter().any(|r| r.node == control) {
+                            self.focus_control_with_scroll(control, false);
+                            self.script_focus_transition(previous, Some(control));
+                        }
+                        if self.script_epoch == epoch
+                            && !self.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
+                            && page_input::label_source(&self.document, node, control) == Some(label) {
+                            self.activate_control(control);
+                        }
+                    }
                 }
             }
             return PlatformAction::None;

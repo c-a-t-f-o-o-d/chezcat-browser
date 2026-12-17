@@ -289,6 +289,7 @@ pub(crate) enum PageInput {
 pub(crate) enum Target {
     Background,
     Control(usize),
+    Label { node: usize, control: usize },
     Content(usize),
     Link(usize),
 }
@@ -335,6 +336,7 @@ pub(crate) struct InputState {
     anchor: Option<(u8, String, Option<String>)>,
     summary_space: Option<usize>,
     summary_press: Option<(usize, Option<u64>)>,
+    label_focus: bool,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
 }
 
@@ -357,6 +359,44 @@ fn merge(out: &mut Outcome, next: Outcome) {
     out.prevented |= next.prevented;
     out.layout_changed |= next.layout_changed;
     out.errors = out.errors.saturating_add(next.errors);
+}
+
+// Resolve only a connected physical hit under its actual associated label.
+// Layout aliases identify the control, but never authorize skipping source click.
+pub(super) fn label_source(document: &crate::html::Document, hit: usize, control: usize) -> Option<usize> {
+    use crate::html::{Namespace, NodeKind};
+    if hit == control || hit >= document.nodes.len() { return None; }
+    let mut parents = vec![None; document.nodes.len()];
+    let mut seen = vec![false; document.nodes.len()];
+    let mut stack = vec![0usize];
+    while let Some(node) = stack.pop() {
+        let Some(visited) = seen.get_mut(node) else { return None; };
+        if *visited { continue; }
+        *visited = true;
+        for &child in &document.nodes[node].children {
+            if child >= parents.len() { return None; }
+            if !seen[child] { parents[child] = Some(node); stack.push(child); }
+        }
+    }
+    if !seen[hit] { return None; }
+    let labels = crate::forms::label_targets(document);
+    let mut node = hit;
+    for _ in 0..document.nodes.len() {
+        let entry = &document.nodes[node];
+        if let NodeKind::Element { tag, .. } = &entry.kind {
+            if entry.namespace == Namespace::Html {
+                if tag == "label" { return (labels.get(&node) == Some(&control)).then_some(node); }
+                // Interactive descendants own their own activation defaults.
+                if matches!(tag.as_str(), "button" | "input" | "select" | "textarea" | "summary")
+                    || tag == "a" && document.attr(node, "href").is_some()
+                    || matches!(tag.as_str(), "audio" | "video") && document.attr(node, "controls").is_some() {
+                    return None;
+                }
+            }
+        }
+        node = parents[node]?;
+    }
+    None
 }
 
 fn event(doc: &mut PageDocument, node: usize, name: &str, cancelable: bool) -> Outcome {
@@ -931,6 +971,7 @@ impl InputState {
                 self.press = None;
                 self.anchor = None;
                 self.summary_press = None;
+                self.label_focus = false;
                 if !current(doc, generation) {
                     return result;
                 }
@@ -983,6 +1024,13 @@ impl InputState {
                         }
                         Some(node)
                     }
+                    Target::Label { node, control } => {
+                        if button == 0 && label_source(&doc.document, node, control).is_some() {
+                            self.press = Some((ticket, target));
+                            self.label_focus = rect.is_some_and(|r| r.node == control);
+                        }
+                        return result;
+                    }
                     Target::Content(node) => doc.document.disclosure_activation_target(node, || Ok(()))
                         .ok().flatten().map(|(summary, _)| summary),
                     Target::Link(_) | Target::Background => None,
@@ -1010,12 +1058,33 @@ impl InputState {
                 disclosure_mouse,
             } => {
                 let summary_press = self.summary_press.take();
+                let label_focus = std::mem::take(&mut self.label_focus);
                 if self.press.take() != Some((press, target)) || !current(doc, generation) {
                     return result;
                 }
                 match target {
                     Target::Control(node) => {
                         result.outcome = activate(doc, node, form.as_deref(), image_point, &mut result.effect);
+                    }
+                    Target::Label { node, control } => {
+                        let Some(label) = label_source(&doc.document, node, control) else { return result; };
+                        if let Some(page) = &mut doc.scripting { page.begin_job(); page.notify_user_activation(); }
+                        merge(&mut result.outcome, event(doc, node, "click", true));
+                        if result.outcome.prevented
+                            || doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
+                            || label_source(&doc.document, node, control) != Some(label)
+                            || !doc.forms.controls.get(&control).is_some_and(|c| c.focusable()) {
+                            return result;
+                        }
+                        let previous = doc.document.native_focus.get();
+                        if label_focus {
+                        if let Some(page) = &mut doc.scripting {
+                            merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(control)));
+                        } else { doc.document.native_focus.set(Some(control)); }
+                        }
+                        if doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
+                            || label_source(&doc.document, node, control) != Some(label) { return result; }
+                        merge(&mut result.outcome, activate(doc, control, form.as_deref(), None, &mut result.effect));
                     }
                     Target::Content(node) => {
                         let Some((summary, press_generation)) = summary_press else { return result; };
@@ -1373,7 +1442,10 @@ impl App {
         let target = frame
             .viewport
             .control_at(x, page_y)
-            .map(Target::Control)
+            .map(|control| match frame.viewport.element_node_at(x, page_y) {
+                Some(node) if node != control => Target::Label { node, control },
+                _ => Target::Control(control),
+            })
             .or_else(|| frame.viewport.link_node_at(x, page_y).map(Target::Link))
             .or_else(|| {
                 if frame.viewport.rendered_summaries.is_empty() { return None; }
@@ -1411,7 +1483,7 @@ impl App {
             return true;
         };
         let rect = match target {
-            Target::Control(node) => self
+            Target::Control(node) | Target::Label { control: node, .. } => self
                 .native_input_frame()
                 .and_then(|frame| {
                     frame
@@ -1438,7 +1510,7 @@ impl App {
         };
         if let Some(ticket) = self.enqueue_input(origin, press) {
             self.native_input.press = Some((ticket, x, y, target, revision, 0));
-            if matches!(target, Target::Control(_)) {
+            if matches!(target, Target::Control(_) | Target::Label { .. }) {
                 self.selection = None;
             } else {
                 if let Some(point) = self.point_at(x, y) {
@@ -1522,7 +1594,7 @@ impl App {
                 input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
                 Some(NativeMouseEvent { input, detail: 1 })
             } else { None };
-            let form = if matches!(target, Target::Control(_)) {
+            let form = if matches!(target, Target::Control(_) | Target::Label { .. }) {
                 self.native_form_context()
             } else {
                 None
@@ -2502,4 +2574,58 @@ mod formless_default_tests {
  fn formless_button_native_page_cancelled_disabled_defaults_do_not_create_effects(){
   for(disabled,cancel)in[(false,true),(true,false)]{let markup=if disabled{"<button id=go disabled>Go</button>"}else{"<button id=go>Go</button>"};let(mut doc,node)=fixture(markup,disabled,cancel);let before=doc.document.title.clone();let mut effect=None;let out=activate(&mut doc,node,None,None,&mut effect);assert!(effect.is_none());assert_eq!(out.errors,0);assert_eq!(out.prevented,cancel);assert_eq!(doc.document.title,if disabled{before}else{"Page click 1".into()});assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
  }
+}
+
+
+#[cfg(test)]
+mod label_activation_tests {
+    use super::*;
+    fn find(doc: &PageDocument, id: &str) -> usize {
+        (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n,"id")==Some(id)).unwrap()
+    }
+    #[test]
+    fn native_label_click_cancels_before_control_default_and_revalidates_relationship() {
+        let document=crate::html::parse_loaded_document_with_scripting(
+            "<!doctype html><label id=l for=c>Toggle</label><input id=c type=checkbox><input id=other type=checkbox>",true,&||Ok(())).unwrap();
+        let mut doc=PageDocument::new(document);
+        let (label,control)=(find(&doc,"l"),find(&doc,"c"));
+        let script=crate::loader::Script{node:0,label:"Original native label".into(),source:r#"
+            var calls='',round=0,l=document.getElementById('l'),c=document.getElementById('c');
+            l.onclick=function(e){if(!e.isTrusted||e.target!==l)throw 'source target';calls+='L';if(round++===0)e.preventDefault();};
+            c.onclick=function(e){if(!e.isTrusted||e.target!==c)throw 'control target';calls+='C';};
+            c.oninput=function(){calls+='I';};c.onchange=function(){calls+='H';};
+        "#.into()};
+        assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(),&[script],&crate::csp::PolicySet::default()).errors,0);
+        let origin=super::tests::owner();let mut state=InputState::default();
+        let target=Target::Label{node:label,control};
+        for sequence in [1,3] {
+            let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();
+            let id=InputId{origin,sequence};
+            state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0});
+            let result=state.execute(&mut doc,InputId{origin,sequence:sequence+1},PageInput::Release{generation,press:id,target,form:None,image_point:None,disclosure_mouse:None});
+            assert_eq!(result.outcome.errors,0,"{}",doc.scripting.as_ref().unwrap().report());
+            assert_eq!(result.outcome.prevented,sequence==1);
+            assert_eq!(doc.forms.controls[&control].checked,sequence==3);
+            assert_eq!(doc.forms.controls[&control].dirty_checked,sequence==3);
+            assert_ne!(doc.document.native_focus.get(),Some(control),"No painted box supplied");
+        }
+        let result=doc.scripting.as_mut().unwrap().console_eval(&mut doc.document,&mut doc.forms,
+            "if(calls!=='LLCIH')throw 'exact source/default order';l.onclick=function(){l.htmlFor='other';};");
+        assert_eq!(result.errors,0);
+        let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();let id=InputId{origin,sequence:5};
+        state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0});
+        let result=state.execute(&mut doc,InputId{origin,sequence:6},PageInput::Release{generation,press:id,target,form:None,image_point:None,disclosure_mouse:None});
+        assert_eq!(result.outcome.errors,0);
+        assert!(doc.forms.controls[&control].checked,"Changed association must not forward old control");
+        assert!(!doc.forms.controls[&find(&doc,"other")].checked,"Changed association must not retarget gesture");
+    }
+    #[test]
+    fn label_source_rejects_interactive_descendants_detachment_and_foreign_labels() {
+        let document=crate::html::parse("<label id=l for=c><span id=s>Text</span><a id=a href=#x>Link</a><button id=b>Button</button></label><input id=c><svg><label id=foreign for=c>Foreign</label></svg>");
+        let mut doc=PageDocument::new(document);let control=find(&doc,"c");let label=find(&doc,"l");let span=find(&doc,"s");
+        assert_eq!(label_source(&doc.document,span,control),Some(label));
+        for id in ["a","b","foreign","c"] { assert_eq!(label_source(&doc.document,find(&doc,id),control),None); }
+        doc.document.nodes[label].children.retain(|&n|n!=span);
+        assert_eq!(label_source(&doc.document,span,control),None);
+    }
 }
