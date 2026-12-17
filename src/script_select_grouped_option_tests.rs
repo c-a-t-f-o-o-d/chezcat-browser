@@ -61,5 +61,14 @@ fn grouped_option_value_bound_and_native_group_mismatch_preserve_atomic_guards()
 #[test]
 fn grouped_option_connected_group_edits_nested_groups_foreign_and_multiple_remain_guarded(){
  for code in ["g.appendChild(document.createElement('option'));","s.appendChild(b);","s.removeChild(g);"]{let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(snapshot(&f),native);}
- for code in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElementNS('urn:foreign','option'));","g.appendChild(document.createElement('input'));","s.multiple=true;g.appendChild(a);s.appendChild(g);"]{let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(snapshot(&f),native);}
+ let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(document.createElementNS('urn:foreign','option'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(snapshot(&f),native);
+ // Detached passive topology may be constructed without native admission.
+ // The checked SELECT edge, not that earlier author effect, must refuse it.
+ for setup in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElement('span'));","g.appendChild(a);s.setAttribute('multiple','');","g.appendChild(a);s.setAttribute('size','3');"]{let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);run(&mut d,&mut f,&mut p,setup);let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{setup}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+}
+
+#[test]
+fn grouped_option_disabled_category_and_direct_siblings_keep_native_metadata(){
+ let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);run(&mut d,&mut f,&mut p,"g.setAttribute('disabled','');g.appendChild(a);g.appendChild(b);s.appendChild(g);var c=document.createElement('option');c.textContent='Available';s.appendChild(c);var list=s.options;if(list.length!==3||list[0]!==a||list[2]!==c||s.value!=='Available'||s.selectedIndex!==2)throw 'disabled category fallback';c.selected=true;a.firstChild.data='Changed disabled';if(a.value!=='a'||s.value!=='Available'||list[0]!==a)throw 'disabled group text';");
+ let control=f.controls.values().find(|c|c.select.is_some()).unwrap();let state=control.select.as_ref().unwrap();assert!(state.options[0].disabled&&state.options[1].disabled);assert!(!state.options[2].disabled);assert_eq!(state.options[0].group,state.options[1].group);assert!(state.options[0].group.is_some());assert_eq!(state.options[2].group,None);assert_eq!(state.options[0].label,"Changed disabled");assert_eq!(control.caption,"Available");
 }
