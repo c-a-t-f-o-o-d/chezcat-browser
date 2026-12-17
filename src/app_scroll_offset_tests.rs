@@ -1319,7 +1319,7 @@ fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
         "if(root.scrollTop!==700)throw 'Window scroll readback';");
     assert_eq!(result.errors, 0, "{}", page.report());
     let result = page.console_eval(&mut app.document, &mut app.forms,
-        "window.scrollBy({top:-20,behavior:'instant'});if(root.scrollTop!==680)throw 'Window relative options';window.scrollBy(0,20);if(root.scrollTop!==700)throw 'Window relative numbers';window.scrollTo(0,700);if(root.scrollTop!==700)throw 'Window absolute numbers';var blocked=false;try{window.scrollTo({top:0,behavior:'smooth'});}catch(e){blocked=e.name==='NotSupportedError';}if(!blocked||root.scrollTop!==700)throw 'Window smooth guard';");
+        "window.scrollBy({top:-20,behavior:'instant'});if(root.scrollTop!==680)throw 'Window relative options';window.scrollBy(0,20);if(root.scrollTop!==700)throw 'Window relative numbers';window.scrollTo(0,700);if(root.scrollTop!==700)throw 'Window absolute numbers';var blocked=false;try{window.scrollTo({top:0,behavior:'bogus'});}catch(e){blocked=true;}if(!blocked||root.scrollTop!==700)throw 'Window invalid behavior guard';");
     assert_eq!(result.errors, 0, "{}", page.report());
     let result = page.console_eval(&mut app.document, &mut app.forms,
         "window.scrollTo({left:5,top:700});");
@@ -1338,6 +1338,106 @@ fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
     assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_window_link");
+}
+
+#[test]
+fn smooth_window_horizontal_scroll_keeps_app_paint_and_hit_aligned() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1000px;width:1600px}")
+        .replace("left:420px;top:900px", "left:900px;top:200px")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(e){if(!e.isTrusted)throw 'trusted navigation required';window.scrollTo({left:600,behavior:'smooth'});document.title='Window_horizontal_started';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Window_horizontal_started");
+    assert_eq!(app.scroll_x, 0);
+    assert!(app.next_page_timer().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(app.poll_page_timer());
+    assert!(app.scroll_x > 0 && app.scroll_x < 600);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll_x, 600);
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let (x, y) = (rect.x - app.scroll_x + 5, app.content_top() + rect.y + 5);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    assert!(app.anchor_hit(x, y, 0).is_some());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(window.scrollX!==600||root.scrollLeft!==600)throw 'horizontal final CSSOM offset';window.scrollBy({left:-200,behavior:'smooth'});");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll());
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll_x, 400);
+}
+
+#[test]
+fn smooth_window_scroll_actual_app_navigation_and_interruption() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(e){if(!e.isTrusted)throw 'trusted navigation required';window.scrollTo({top:700,behavior:'smooth'});document.title='Window_smooth_started';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Window_smooth_started");
+    assert_eq!(app.scroll, 0);
+    assert!(app.next_page_timer().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(app.poll_page_timer());
+    assert!(app.scroll > 0 && app.scroll < 700);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll, 700);
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let (x, y) = (rect.x + 5, app.content_top() + rect.y - app.scroll + 5);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    assert!(app.anchor_hit(x, y, 0).is_some());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "window.scrollBy({top:-300,behavior:'smooth'});if(window.scrollY!==700)throw 'relative movement must be pending';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll());
+    assert_eq!(app.scroll, 700);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(app.poll_page_timer());
+    assert!(app.scroll > 400 && app.scroll < 700);
+    app.wheel(-120, false);
+    assert!(app.next_page_timer().is_none());
+    let stopped = app.scroll;
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert!(!app.poll_page_timer());
+    assert_eq!(app.scroll, stopped);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "window.scrollTo({top:700,behavior:'instant'});");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "window.scrollBy({top:-300,behavior:'smooth'});");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll());
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll, 400);
+    assert!(app.next_page_timer().is_none());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(window.scrollY!==400||root.scrollTop!==400)throw 'relative final CSSOM offset';");
+    assert_eq!(result.errors, 0, "{}", page.report());
 }
 
 #[test]

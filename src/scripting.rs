@@ -8627,10 +8627,10 @@ impl Host for Bridge<'_> {
         }
         if matches!(method, "scrollTo" | "scrollBy") && (object == WINDOW || self.class_list_element_receiver(object))
             && member == "behavior" && !matches!(value, Value::Undefined) {
-            if matches!(value, Value::String(text) if text == "smooth") {
-                return Err(("NotSupportedError", "Smooth scroll method behavior is not supported.".into()));
+            if object != WINDOW && matches!(value, Value::String(text) if text == "smooth") {
+                return Err(("NotSupportedError", "Smooth Element scroll method behavior is not supported.".into()));
             }
-            if !matches!(value, Value::String(text) if matches!(text.as_str(), "auto" | "instant")) {
+            if !matches!(value, Value::String(text) if matches!(text.as_str(), "auto" | "instant" | "smooth")) {
                 return Err(("TypeError", "Invalid scroll method behavior option.".into()));
             }
         }
