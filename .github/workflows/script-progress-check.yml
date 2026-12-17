@@ -15,6 +15,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false"
+      CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "false"
       RUST_MIN_STACK: "16777216"
       RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
@@ -76,6 +79,8 @@ jobs:
               print("Lengths",len(act),len(layout),len(source),"layout lines",len(layout.splitlines()))
               for marker in ['control=','search_query','Search','Sign in','Try searching','Explore','Home','YouTube','ytd-masthead','ytd-app','guide-button','Kind::Text','Input','Button']:
                   print('marker',marker,layout.count(marker),source.count(marker))
+              print('Counts',re.findall(r'\d+ script\(s\), \d+ active listener\(s\), \d+ error\(s\)',act))
+              print('locations',re.findall(r'JavaScript error at line [0-9,: ]+',act)[:8])
               print('Script lines',len(act.split('JavaScript\n')[-1].splitlines()))
               messages=[]
               for src in p('src').rglob('*.rs'):
@@ -93,7 +98,7 @@ jobs:
                       print('Counter',hit)
               faults=[l for l in act.splitlines() if re.search(r'(?i)(javascript error|exception|unsupported|not supported|refused|limit reached|time limit|failed to execute|unhandled|uncaught|could not execute|no .* changed|script error|script failure|not implemented|^Status:|timeout|timed out|failed:|error:|limit exceeded|exhausted|interrupted|exceeded|unable to|deadline|attribute|typeerror|rangeerror|referenceerror)',l)]
               print('Diagnostic lines',len(faults))
-              for line in faults[:14]:
+              for line in faults[:50]:
                   hits=sorted(set((len(m),m,f,i) for m,f,i in messages if m in line),reverse=True)
-                  print('Categories',[(f,i,m[:100]) for n,m,f,i in hits[:5]])
+                  print('Categories',[(f,i,m[:84]) for n,m,f,i in hits[:3]])
           PY
