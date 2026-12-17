@@ -740,3 +740,35 @@ if(records.length!==2||records[0].oldValue!=='off'||records[1].oldValue!=='on'||
 "#);
     assert_eq!(query(&doc, &forms, "f").as_deref(), Some("neighbor=original&q=MiXeD"));
 }
+
+#[test]
+fn created_text_input_clipboard_handlers_receive_only_dispatched_events() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var field=document.createElement('input'), log='';
+if(!('onpaste' in field)||field.onpaste!==null||field.oncopy!==null||field.oncut!==null||
+   field.onbeforeinput!==null||field.onkeypress!==null)throw 'editing slots';
+function observe(e){
+    if(this!==field||e.target!==field||e.isTrusted)throw 'editing target';
+    log+=e.type;
+    e.preventDefault();
+}
+field.oncopy=observe;
+field.oncut=observe;
+field.onpaste=observe;
+field.onbeforeinput=observe;
+field.onkeypress=observe;
+field.oninput=function(){log+='unexpected';};
+if(log!==''||field.onpaste!==observe)throw 'detached registration';
+if(field.dispatchEvent(new Event('paste',{cancelable:true}))||log!=='paste'||field.value!=='')
+    throw 'detached paste';
+field.value='unchanged';
+document.getElementById('host').appendChild(field);
+for(var kind of ['copy','cut','paste','beforeinput','keypress']){
+    if(field.dispatchEvent(new Event(kind,{cancelable:true})))throw 'editing cancellation';
+}
+field.onpaste=null;
+if(!field.dispatchEvent(new Event('paste',{cancelable:true})))throw 'editing removal';
+if(log!=='pastecopycutpastebeforeinputkeypress'||field.value!=='unchanged')throw 'editing effects';
+"#);
+}
