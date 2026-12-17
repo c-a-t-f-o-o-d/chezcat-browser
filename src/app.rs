@@ -2554,6 +2554,17 @@ impl App {
         self.pending_surrogate = None;
         self.menu = false;
         if scroll_into_view && !self.page.control_is_fixed(node) {
+            let changed = self.page.reveal_control_in_nested_scrollports(&self.document, node);
+            if !changed.is_empty() {
+                if let Some(scripting) = &mut self.scripting {
+                    for (panel, offset) in changed {
+                        scripting.sync_nested_scroll(&self.document, panel, offset);
+                    }
+                }
+                self.anchor_geometry_scope = std::rc::Rc::new(());
+                self.hover = None;
+                self.refresh_native_hover();
+            }
             if let Some(rect) = self.page.controls.iter().find(|r| r.node == node) {
                 let (top, height) = (rect.y, rect.height);
                 if top < self.scroll {
