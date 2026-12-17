@@ -739,9 +739,9 @@ impl ViewportLayout {
     pub(crate) fn nested_scrolls_x(&self) -> &HashMap<usize, i32> { &self.nested_scrolls_x }
 
     /// Use the painted hit and its DOM ancestors so an overlay cannot steal a
-    /// wheel tick for a panel behind it. Only measured forward vertical ranges
+    /// wheel tick for a panel behind it. Only measured forward ranges
     /// with an actual client box can consume movement.
-    pub(crate) fn nested_scrollports_at(&self, doc: &Document, x: i32, y: i32) -> Vec<usize> {
+    pub(crate) fn nested_scrollports_at(&self, doc: &Document, x: i32, y: i32, horizontal: bool) -> Vec<usize> {
         let Some(mut node) = self.element_node_at(x, y) else { return Vec::new(); };
         let mut panels = Vec::new();
         for _ in 0..MAX_DEPTH {
@@ -754,12 +754,14 @@ impl ViewportLayout {
                         | "iframe" | "object" | "embed" | "option" | "optgroup"))
                 && !self.visual_unavailable.get(node).copied().unwrap_or(false)
                 && self.computed_properties.read_overflow(node).ok().flatten()
-                    .is_some_and(|overflow| overflow.y.scrollable())
+                    .is_some_and(|overflow| (if horizontal { overflow.x } else { overflow.y }).scrollable())
             {
                 let measured = self.client_boxes.get(node).copied().flatten()
-                    .zip(self.scroll_heights.get(node).copied().flatten());
-                if let Some((client, height)) = measured {
-                    if height > client.height && client.width > 0 && client.height > 0 {
+                    .zip((if horizontal { &self.scroll_widths } else { &self.scroll_heights })
+                        .get(node).copied().flatten());
+                if let Some((client, extent)) = measured {
+                    if extent > (if horizontal { client.width } else { client.height })
+                        && client.width > 0 && client.height > 0 {
                         let visual = self.visual_border_rects.get(node).copied().flatten();
                         let raw = self.border_rects.get(node).copied().flatten();
                         let rect = visual.map(|rect| (rect.x, rect.y, rect.fixed))

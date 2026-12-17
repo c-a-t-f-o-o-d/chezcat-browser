@@ -376,6 +376,7 @@ pub struct App {
     alternate: Option<Document>,
     page_scroll: i32,
     wheel_remainder: i32,
+    wheel_remainder_x: i32,
     pending_surrogate: Option<u16>,
     worker: Option<loader::Worker>,
     trust: std::sync::Arc<crate::trust::Store>,
@@ -531,6 +532,7 @@ impl App {
             alternate: None,
             page_scroll: 0,
             wheel_remainder: 0,
+            wheel_remainder_x: 0,
             pending_surrogate: None,
             worker: None,
             viewport_reflow: viewport_reflow::Scheduler::default(),
@@ -1928,6 +1930,7 @@ impl App {
         self.alternate = None;
         self.set_scroll(0);
         self.wheel_remainder = 0;
+        self.wheel_remainder_x = 0;
         self.pending_surrogate = None;
         self.selection = None;
         self.drag = Drag::None;
@@ -2274,10 +2277,10 @@ impl App {
         self.scroll_for_user(self.scroll.saturating_add(delta));
     }
     pub fn wheel(&mut self, delta: i32, ctrl: bool) {
-        self.wheel_with_target(delta, ctrl, None);
+        self.wheel_with_target(delta, ctrl, None, false);
     }
 
-    pub(crate) fn wheel_with_target(&mut self, delta: i32, ctrl: bool, target: Option<(i32, i32)>) {
+    pub(crate) fn wheel_with_target(&mut self, delta: i32, ctrl: bool, target: Option<(i32, i32)>, horizontal: bool) {
         if self.downloads_wheel(delta) || self.bookmark_bar_wheel(delta) {
             return;
         }
@@ -2307,11 +2310,10 @@ impl App {
             if self.native_page_active() { self.request_native_presentation(); }
             return;
         }
-        self.wheel_remainder = self
-            .wheel_remainder
-            .saturating_add(delta.saturating_mul(72));
-        let pixels = self.wheel_remainder / 120;
-        self.wheel_remainder %= 120;
+        let remainder = if horizontal { &mut self.wheel_remainder_x } else { &mut self.wheel_remainder };
+        *remainder = remainder.saturating_add(delta.saturating_mul(72));
+        let pixels = *remainder / 120;
+        *remainder %= 120;
         let movement = -pixels;
         let mut remaining = movement;
         let mut nested_changed = false;
@@ -2320,18 +2322,26 @@ impl App {
                 && x >= 0 && x < self.width - 12
                 && y >= self.content_top() && y < self.content_bottom()) {
             let page_y = y - self.content_top() + self.scroll;
-            for panel in self.page.nested_scrollports_at(&self.document, x, page_y) {
+            for panel in self.page.nested_scrollports_at(&self.document, x, page_y, horizontal) {
                 if remaining == 0 { break; }
-                let previous = self.page.nested_scrolls().get(&panel).copied().unwrap_or(0);
-                let maximum = self.page.scroll_heights[panel].unwrap_or(0)
-                    .saturating_sub(self.page.client_boxes[panel].map_or(0, |client| client.height))
-                    .max(0);
+                let previous = (if horizontal { self.page.nested_scrolls_x() } else { self.page.nested_scrolls() })
+                    .get(&panel).copied().unwrap_or(0);
+                let maximum = (if horizontal { &self.page.scroll_widths } else { &self.page.scroll_heights })
+                    [panel].unwrap_or(0)
+                    .saturating_sub(self.page.client_boxes[panel].map_or(0,
+                        |client| if horizontal { client.width } else { client.height })).max(0);
                 let next = previous.saturating_add(remaining).clamp(0, maximum);
-                if next != previous
-                    && self.page.set_nested_scroll(&self.document, panel, next).unwrap_or(false) {
-                    let actual = self.page.nested_scrolls().get(&panel).copied().unwrap_or(0);
+                let changed = if horizontal {
+                    self.page.set_nested_scroll_x(&self.document, panel, next)
+                } else {
+                    self.page.set_nested_scroll(&self.document, panel, next)
+                }.unwrap_or(false);
+                if next != previous && changed {
+                    let actual = (if horizontal { self.page.nested_scrolls_x() } else { self.page.nested_scrolls() })
+                        .get(&panel).copied().unwrap_or(0);
                     if let Some(scripting) = &mut self.scripting {
-                        scripting.sync_nested_scroll(&self.document, panel, actual);
+                        if horizontal { scripting.sync_nested_scroll_x(&self.document, panel, actual); }
+                        else { scripting.sync_nested_scroll(&self.document, panel, actual); }
                     }
                     remaining = remaining.saturating_sub(actual.saturating_sub(previous));
                     nested_changed = true;
@@ -2343,7 +2353,7 @@ impl App {
             self.hover = None;
             self.refresh_native_hover();
         }
-        if remaining != 0 || !nested_changed { self.scroll_by(remaining); }
+        if !horizontal && (remaining != 0 || !nested_changed) { self.scroll_by(remaining); }
     }
     pub fn title(&self) -> String {
         let title = if self.document.title.is_empty() {
