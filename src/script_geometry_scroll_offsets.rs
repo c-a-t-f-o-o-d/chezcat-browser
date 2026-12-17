@@ -155,9 +155,8 @@ pub(crate) enum ScrollIntoViewBlock {
 }
 
 impl Geometry {
-    /// Align a measured element through its vertical scroll containers, then
-    /// the root. A target outside a panel's horizontal client span requires
-    /// horizontal scrolling and remains explicitly unsupported.
+    /// Align a measured element through its nested scroll containers, then
+    /// the root. Horizontal nested movement uses the measured forward range.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn scroll_into_view(
         &mut self,
@@ -216,18 +215,27 @@ impl Geometry {
                 if doc.nodes[parent].namespace != crate::html::Namespace::Html {
                     return Err("Ancestor scrolling in a foreign namespace is not measured.".into());
                 }
-                let vertical = self.computed_properties.as_ref()
+                let overflow = self.computed_properties.as_ref()
                     .ok_or("scrollIntoView requires current computed style.")?
                     .read_overflow(parent)
-                    .map_err(|_| "scrollIntoView requires a complete computed overflow value.".to_owned())?
-                    .is_some_and(|overflow| overflow.y.scrollable());
-                if vertical {
+                    .map_err(|_| "scrollIntoView requires a complete computed overflow value.".to_owned())?;
+                let horizontal = overflow.is_some_and(|value| value.x.scrollable());
+                let vertical = overflow.is_some_and(|value| value.y.scrollable());
+                if horizontal || vertical {
                     let client = self.boxes.as_ref()
                         .and_then(|boxes| boxes.get(parent)).copied().flatten()
                         .ok_or("Nested scrollIntoView requires a measured client box.")?;
-                    let scroll_height = self.scroll_heights.get(parent).copied().flatten()
-                        .ok_or("Nested scrollIntoView requires measured forward vertical range.")?;
-                    if scroll_height > client.height {
+                    let scroll_width = if horizontal {
+                        self.scroll_widths.get(parent).copied().flatten()
+                            .ok_or("Nested scrollIntoView requires measured forward horizontal range.")?
+                    } else { client.width };
+                    let scroll_height = if vertical {
+                        self.scroll_heights.get(parent).copied().flatten()
+                            .ok_or("Nested scrollIntoView requires measured forward vertical range.")?
+                    } else { client.height };
+                    let move_x = horizontal && scroll_width > client.width;
+                    let move_y = vertical && scroll_height > client.height;
+                    if move_x || move_y {
                         if client.width <= 0 || client.height <= 0 {
                             return Err("Nested scrollIntoView requires positive client dimensions.".into());
                         }
@@ -239,24 +247,48 @@ impl Geometry {
                         let left = panel_x + f64::from(client.left) / zoom;
                         let top = panel_y + f64::from(client.top) / zoom;
                         let right = left + f64::from(client.width) / zoom;
+                        let target_left = target_x - left;
+                        let target_right = target_left + target_width;
+                        let viewport_width = f64::from(client.width) / zoom;
                         if target_x < left - 0.000001
                             || target_x + target_width > right + 0.000001
                         {
-                            return Err("Horizontal nested scrollIntoView alignment is not implemented.".into());
+                            if !move_x {
+                                return Err("Horizontal nested scrollIntoView alignment is not measured.".into());
+                            }
+                            let delta = if (target_left < 0.0 && target_right > 0.0)
+                                || (target_left >= 0.0 && target_right <= viewport_width) {
+                                0.0
+                            } else if target_left < 0.0 {
+                                if target_width <= viewport_width { target_left }
+                                else { target_right - viewport_width }
+                            } else if target_width <= viewport_width {
+                                target_right - viewport_width
+                            } else { target_left };
+                            let current = self.scroll_offset(doc, forms, parent, false, Axis::X,
+                                None, host_work, copy_work)?;
+                            self.scroll_offset(doc, forms, parent, false, Axis::X,
+                                Some(current + delta), host_work, copy_work)?;
                         }
-                        let delta = alignment(target_y - top, target_height,
-                            f64::from(client.height) / zoom);
-                        let current = self.scroll_offset(doc, forms, parent, false, Axis::Y,
-                            None, host_work, copy_work)?;
-                        self.scroll_offset(doc, forms, parent, false, Axis::Y,
-                            Some(current + delta), host_work, copy_work)?;
+                        if move_y {
+                            let delta = alignment(target_y - top, target_height,
+                                f64::from(client.height) / zoom);
+                            let current = self.scroll_offset(doc, forms, parent, false, Axis::Y,
+                                None, host_work, copy_work)?;
+                            self.scroll_offset(doc, forms, parent, false, Axis::Y,
+                                Some(current + delta), host_work, copy_work)?;
+                        }
                         if nearest_container { return Ok(()); }
                     }
                 }
             }
             ancestor = parents.get(parent).copied().flatten();
         }
-        let [_, y, _, height] = self.bounding_rect(doc, forms, node, host_work, copy_work)?;
+        let [x, y, width, height] = self.bounding_rect(doc, forms, node, host_work, copy_work)?;
+        let viewport_width = f64::from(self.width) / f64::from(self.zoom);
+        if x < -0.000001 || x + width > viewport_width + 0.000001 {
+            return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
+        }
         let viewport_height = f64::from(self.height) / f64::from(self.zoom);
         let target = self.css_scroll_y() + alignment(y, height, viewport_height);
         self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
@@ -547,6 +579,40 @@ mod tests {
             );
         }
         assert_eq!((geometry.scroll, geometry.pending_scroll), (25, Some(25)));
+    }
+
+    #[test]
+    fn scroll_into_view_rejects_unmeasured_reverse_horizontal_origin() {
+        let (doc, forms, mut geometry) = fixture(
+            "<div id=panel style='display:flex;flex-direction:row-reverse;overflow:auto;width:40px;height:20px'><div id=target style='width:200px;height:20px;flex:none'></div></div>",
+            1.0,
+        );
+        let root = node(&doc, "root");
+        let target = node(&doc, "target");
+        let mut parents = vec![None; doc.nodes.len()];
+        for (parent, item) in doc.nodes.iter().enumerate() {
+            for &child in &item.children { parents[child] = Some(parent); }
+        }
+        assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+            ScrollIntoViewBlock::Nearest, true, &mut 64_000_000, &mut 64_000_000).is_err());
+        assert!(geometry.nested_scrolls_x().is_empty());
+    }
+
+    #[test]
+    fn scroll_into_view_does_not_claim_unimplemented_root_horizontal_motion() {
+        let (doc, forms, mut geometry) = fixture(
+            "<div id=target style='position:absolute;left:500px;top:20px;width:40px;height:20px'></div>",
+            1.0,
+        );
+        let root = node(&doc, "root");
+        let target = node(&doc, "target");
+        let mut parents = vec![None; doc.nodes.len()];
+        for (parent, item) in doc.nodes.iter().enumerate() {
+            for &child in &item.children { parents[child] = Some(parent); }
+        }
+        assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+            ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).is_err());
+        assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
     }
 
     #[test]
