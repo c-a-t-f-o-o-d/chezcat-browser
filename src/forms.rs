@@ -2874,3 +2874,41 @@ mod textarea_wrap;
 
 /// INPUT maxlength is an authored editing bound; absence imposes no length cap.
 pub(crate) fn input_max_length(value:Option<&str>)->usize{value.and_then(crate::decimal_number::html_long).filter(|n|*n>=0).map_or(usize::MAX,|n|n as usize)}
+
+// Resolve only a connected physical hit under its actual associated label.
+// Layout aliases identify the control, but never authorize skipping source click.
+pub(crate) fn label_activation_source(document: &crate::html::Document, hit: usize, control: usize) -> Option<usize> {
+    use crate::html::{Namespace, NodeKind};
+    if hit == control || hit >= document.nodes.len() { return None; }
+    let mut parents = vec![None; document.nodes.len()];
+    let mut seen = vec![false; document.nodes.len()];
+    let mut stack = vec![0usize];
+    while let Some(node) = stack.pop() {
+        let Some(visited) = seen.get_mut(node) else { return None; };
+        if *visited { continue; }
+        *visited = true;
+        for &child in &document.nodes[node].children {
+            if child >= parents.len() { return None; }
+            if !seen[child] { parents[child] = Some(node); stack.push(child); }
+        }
+    }
+    if !seen[hit] { return None; }
+    let labels = crate::forms::label_targets(document);
+    let mut node = hit;
+    for _ in 0..document.nodes.len() {
+        let entry = &document.nodes[node];
+        if let NodeKind::Element { tag, .. } = &entry.kind {
+            if entry.namespace == Namespace::Html {
+                if tag == "label" { return (labels.get(&node) == Some(&control)).then_some(node); }
+                // Interactive descendants own their own activation defaults.
+                if matches!(tag.as_str(), "button" | "input" | "select" | "textarea" | "summary")
+                    || tag == "a" && document.attr(node, "href").is_some()
+                    || matches!(tag.as_str(), "audio" | "video") && document.attr(node, "controls").is_some() {
+                    return None;
+                }
+            }
+        }
+        node = parents[node]?;
+    }
+    None
+}

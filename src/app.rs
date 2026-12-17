@@ -3961,7 +3961,10 @@ impl App {
                 && self.page.element_node_at(x, page_y) == Some(node) {
                 if let Some(label) = page_input::label_source(&self.document, node, control) {
                     self.script_begin_job();
-                    let prevented = self.script_event(node, "click", true);
+                    let outcome = self.scripting.as_mut().map_or_else(crate::scripting::Outcome::default, |page|
+                        page.dispatch_label_click(&mut self.document, &mut self.forms, node, control));
+                    let prevented = outcome.prevented;
+                    self.apply_native_event_outcome(outcome);
                     if !prevented && self.script_epoch == epoch
                         && !self.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                         && page_input::label_source(&self.document, node, control) == Some(label)

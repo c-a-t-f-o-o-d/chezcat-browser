@@ -361,42 +361,8 @@ fn merge(out: &mut Outcome, next: Outcome) {
     out.errors = out.errors.saturating_add(next.errors);
 }
 
-// Resolve only a connected physical hit under its actual associated label.
-// Layout aliases identify the control, but never authorize skipping source click.
 pub(super) fn label_source(document: &crate::html::Document, hit: usize, control: usize) -> Option<usize> {
-    use crate::html::{Namespace, NodeKind};
-    if hit == control || hit >= document.nodes.len() { return None; }
-    let mut parents = vec![None; document.nodes.len()];
-    let mut seen = vec![false; document.nodes.len()];
-    let mut stack = vec![0usize];
-    while let Some(node) = stack.pop() {
-        let Some(visited) = seen.get_mut(node) else { return None; };
-        if *visited { continue; }
-        *visited = true;
-        for &child in &document.nodes[node].children {
-            if child >= parents.len() { return None; }
-            if !seen[child] { parents[child] = Some(node); stack.push(child); }
-        }
-    }
-    if !seen[hit] { return None; }
-    let labels = crate::forms::label_targets(document);
-    let mut node = hit;
-    for _ in 0..document.nodes.len() {
-        let entry = &document.nodes[node];
-        if let NodeKind::Element { tag, .. } = &entry.kind {
-            if entry.namespace == Namespace::Html {
-                if tag == "label" { return (labels.get(&node) == Some(&control)).then_some(node); }
-                // Interactive descendants own their own activation defaults.
-                if matches!(tag.as_str(), "button" | "input" | "select" | "textarea" | "summary")
-                    || tag == "a" && document.attr(node, "href").is_some()
-                    || matches!(tag.as_str(), "audio" | "video") && document.attr(node, "controls").is_some() {
-                    return None;
-                }
-            }
-        }
-        node = parents[node]?;
-    }
-    None
+    crate::forms::label_activation_source(document, hit, control)
 }
 
 fn event(doc: &mut PageDocument, node: usize, name: &str, cancelable: bool) -> Outcome {
@@ -1070,7 +1036,8 @@ impl InputState {
                     Target::Label { node, control } => {
                         let Some(label) = label_source(&doc.document, node, control) else { return result; };
                         if let Some(page) = &mut doc.scripting { page.begin_job(); page.notify_user_activation(); }
-                        merge(&mut result.outcome, event(doc, node, "click", true));
+                        merge(&mut result.outcome, doc.scripting.as_mut().map_or_else(Outcome::default, |page|
+                            page.dispatch_label_click(&mut doc.document, &mut doc.forms, node, control)));
                         if result.outcome.prevented
                             || doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                             || label_source(&doc.document, node, control) != Some(label)
@@ -1079,9 +1046,9 @@ impl InputState {
                         }
                         let previous = doc.document.native_focus.get();
                         if label_focus {
-                        if let Some(page) = &mut doc.scripting {
-                            merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(control)));
-                        } else { doc.document.native_focus.set(Some(control)); }
+                            if let Some(page) = &mut doc.scripting {
+                                merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(control)));
+                            } else { doc.document.native_focus.set(Some(control)); }
                         }
                         if doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                             || label_source(&doc.document, node, control) != Some(label) { return result; }
