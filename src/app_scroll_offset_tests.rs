@@ -875,3 +875,89 @@ fn nearest_scroll_into_view_container_stops_at_inner_panel() {
     assert_eq!(app.scroll, 0);
     assert_eq!(screen_pixel(&app.draw(), 430, top + 232), 0xcc3300);
 }
+
+#[test]
+fn keyboard_focus_reveals_clipped_panel_control_actual_app() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<a id=subject href=#destination></a>",
+            "<input id=panel_input style='position:absolute;left:20px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;height:20px'></div><a id=subject href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let target = id(&app, "panel_input");
+    assert_eq!(app.page.nested_scrolls().get(&panel), None);
+    for _ in 0..5 {
+        if matches!(app.focus, Focus::Control(node) if node == target) { break; }
+        app.tab_focus(false);
+    }
+    assert!(matches!(app.focus, Focus::Control(node) if node == target));
+    assert_eq!(app.scroll, 0, "Root was already able to show the panel");
+    assert!(app.page.nested_scrolls().get(&panel).copied().unwrap_or(0) > 0,
+        "Tab focus must reveal the clipped control through its overflow panel");
+    let rect = app.page.controls.iter().find(|rect| rect.node == target).unwrap();
+    let (x, page_y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert_eq!(app.page.control_at(x, page_y), Some(target));
+    let y = app.content_top() + page_y - app.scroll;
+    assert!(y >= app.content_top() && y < app.content_bottom());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollTop<=0||document.activeElement.id!=='panel_input')throw 'focused panel geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn keyboard_focus_chains_panel_and_root_actual_app() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:260px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<a id=subject href=#destination></a>",
+            "<input id=panel_input style='position:absolute;left:20px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;height:20px'></div><a id=subject href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let target = id(&app, "panel_input");
+    for _ in 0..5 {
+        if matches!(app.focus, Focus::Control(node) if node == target) { break; }
+        app.tab_focus(false);
+    }
+    assert!(matches!(app.focus, Focus::Control(node) if node == target));
+    let offset = app.page.nested_scrolls().get(&panel).copied().unwrap_or(0);
+    assert!(offset > 0 && app.scroll > 0, "Panel and root must both reveal the focused input");
+    let rect = app.page.controls.iter().find(|rect| rect.node == target).unwrap();
+    let (x, page_y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert_eq!(app.page.control_at(x, page_y), Some(target));
+    let y = app.content_top() + page_y - app.scroll;
+    assert!(y >= app.content_top() && y < app.content_bottom());
+    let source = format!(
+        "if(box.scrollTop!=={offset}||document.documentElement.scrollTop!=={}||document.activeElement.id!=='panel_input')throw 'keyboard panel/root readback';",
+        app.scroll);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms, &source);
+    assert_eq!(result.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn keyboard_focus_does_not_partially_scroll_two_panels_actual_app() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<div id=box><a id=subject href=#destination></a></div>",
+            "<div id=box><div id=inner style='position:relative;left:10px;top:260px;width:140px;height:100px;overflow:auto;background:#88aa44'><input id=panel_input style='position:absolute;left:10px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;height:20px'></div></div><div style='position:absolute;top:800px;height:20px'></div><a id=subject href=#destination></a></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let outer = id(&app, "box");
+    let inner = id(&app, "inner");
+    let target = id(&app, "panel_input");
+    for _ in 0..5 {
+        if matches!(app.focus, Focus::Control(node) if node == target) { break; }
+        app.tab_focus(false);
+    }
+    assert!(matches!(app.focus, Focus::Control(node) if node == target));
+    assert_eq!(app.page.nested_scrolls().get(&inner), None);
+    assert_eq!(app.page.nested_scrolls().get(&outer), None);
+}
