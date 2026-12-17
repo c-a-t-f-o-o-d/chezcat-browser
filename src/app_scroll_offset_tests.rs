@@ -785,3 +785,93 @@ fn nested_panel_scroll_into_view_refuses_unmeasured_horizontal_alignment() {
     assert_eq!(app.scroll, 0);
     assert_eq!(app.page.nested_scrolls().get(&panel), None);
 }
+
+#[test]
+fn nearest_scroll_into_view_container_keeps_root_still_for_panel_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
+        .replace("<a id=subject href=#destination></a>",
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(app.scroll, 0);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 212), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'start',container:'nearest'});document.title='Nearest_panel';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Nearest_panel");
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&260));
+    assert_eq!(app.scroll, 0, "Nearest panel must not move the root");
+    assert_eq!(app.page.link_node_at(430, 212), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 212), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollTop!==260||root.scrollTop!==0||document.getElementById('subject').getBoundingClientRect().y-box.getBoundingClientRect().y!==0)throw 'nearest container geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let (action, hit) = app.primary_anchor_down(430, top + 212, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Nearest-revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 430, top + 212, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput {
+        screen_x: 430.0, screen_y: f64::from(top + 212),
+        ..AnchorMouseInput::default()
+    };
+    assert!(matches!(
+        app.activate_anchor(hit, 430, top + 212, false, input).unwrap(),
+        AnchorDefault::Cancelled
+    ));
+    assert_eq!(app.document.title, "Trusted_link");
+}
+
+#[test]
+fn nearest_scroll_into_view_container_falls_back_to_root() {
+    let fixture = Fixture::new();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let viewport_height = app.viewport_height();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'end',container:'nearest'});document.title='Nearest_root';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Nearest_root");
+    assert_eq!(app.scroll, rect.y + rect.height - viewport_height);
+    assert_eq!(screen_pixel(&app.draw(), rect.x + 5,
+        app.content_top() + rect.y + 5 - app.scroll), 0x228844);
+}
+
+#[test]
+fn nearest_scroll_into_view_container_stops_at_inner_panel() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
+        .replace("<div id=box><a id=subject href=#destination></a></div>",
+            "<div id=box><div id=inner style='position:relative;left:10px;top:20px;width:140px;height:100px;overflow:auto;background:#88aa44'><a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div></div><div style='position:absolute;top:800px;height:20px'></div></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let inner = id(&app, "inner");
+    let outer = id(&app, "box");
+    let top = app.content_top();
+    assert!(app.page.scroll_heights[inner].unwrap() > 260);
+    assert!(app.page.scroll_heights[outer].unwrap() > 180);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'start',container:'nearest'});document.title='Nearest_inner';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Nearest_inner");
+    assert_eq!(app.page.nested_scrolls().get(&inner), Some(&260));
+    assert_eq!(app.page.nested_scrolls().get(&outer), None);
+    assert_eq!(app.scroll, 0);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 232), 0xcc3300);
+}

@@ -161,6 +161,7 @@ impl Geometry {
         root: usize,
         parents: &[Option<usize>],
         block: ScrollIntoViewBlock,
+        nearest_container: bool,
         host_work: &mut usize,
         copy_work: &mut usize,
     ) -> Result<(), String> {
@@ -243,6 +244,7 @@ impl Geometry {
                             None, host_work, copy_work)?;
                         self.scroll_offset(doc, forms, parent, false, Axis::Y,
                             Some(current + delta), host_work, copy_work)?;
+                        if nearest_container { return Ok(()); }
                     }
                 }
             }
@@ -546,12 +548,12 @@ mod tests {
         ] {
             geometry.scroll_offset(&doc, &forms, root, true, Axis::Y, Some(0.0),
                 &mut 64_000_000, &mut 64_000_000).unwrap();
-            geometry.scroll_into_view(&doc, &forms, target, root, &parents, block,
+            geometry.scroll_into_view(&doc, &forms, target, root, &parents, block, false,
                 &mut 64_000_000, &mut 64_000_000).unwrap();
             assert_eq!(geometry.scroll, expected, "{block:?}");
         }
         geometry.scroll_into_view(&doc, &forms, target, root, &parents,
-            ScrollIntoViewBlock::Nearest, &mut 64_000_000, &mut 64_000_000).unwrap();
+            ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).unwrap();
         assert_eq!(geometry.scroll, 860, "nearest preserves a fully visible element");
     }
 
