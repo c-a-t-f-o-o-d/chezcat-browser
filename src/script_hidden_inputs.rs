@@ -3,6 +3,12 @@
 //! https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden)
 use super::*;
 
+fn type_keyword(raw: &str) -> Option<&'static str> {
+    ["hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week",
+     "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit",
+     "image", "reset", "button"].into_iter().find(|value| raw.eq_ignore_ascii_case(value))
+}
+
 impl Bridge<'_> {
     pub(super) fn input_receiver(&self, object: u32) -> bool {
         self.attr_element_receiver(object) && node_index(object).is_some_and(|node|
@@ -24,9 +30,7 @@ impl Bridge<'_> {
         let node = self.node(object)?;
         let text = if property == "type" {
             let raw = self.doc.attr(node,"type").unwrap_or("text");
-            let value = ["hidden","text","search","tel","url","email","password","date","month","week","time","datetime-local","number","range","color","checkbox","radio","file","submit","image","reset","button"]
-                .into_iter().find(|value|raw.eq_ignore_ascii_case(value)).unwrap_or("text");
-            value.to_owned()
+            type_keyword(raw).unwrap_or("text").to_owned()
         } else { self.doc.attr(node,if property=="name" {"name"} else {"value"}).unwrap_or("").to_owned() };
         self.string(&text).map(Some)
     }
@@ -51,7 +55,11 @@ impl Bridge<'_> {
         if key == "type" && (self.default_mode_text_transition(node,value.as_deref()) || self.hidden_checkable_transition(node,value.as_deref())) { return Ok(false); }
         if key == "type" {
             if !value.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("hidden")) {
-                return Err("Supported attributes exclude this native INPUT type transition; no input was changed.".into());
+                let from = type_keyword(self.doc.attr(node, "type").unwrap_or("text")).unwrap_or("text");
+                let to = value.as_deref().map_or("missing", |v| type_keyword(v).unwrap_or("other"));
+                let connected = self.state.dom.connected.get(node).copied().unwrap_or(false);
+                let admitted = self.forms.controls.contains_key(&node);
+                return Err(format!("Supported attributes exclude this native INPUT type transition ({from} to {to}, connected={connected}, admitted={admitted}); no input was changed."));
             }
             if self.forms.controls.get(&node).is_none()
                 && (!self.state.dom.created.contains(&node) || self.state.dom.connected[node]) {

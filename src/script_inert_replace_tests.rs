@@ -218,6 +218,9 @@ fn inert_replace_loaded_promotion_failure_restores_main_slot_and_inert_owner_the
     bridge
         .attribute(index, "data-preserved", Some("loaded".into()))
         .unwrap();
+    // A passive DIV is a supported caption wrapper. A focusable child
+    // must still fail before the inert fragment changes ownership.
+    bridge.attribute(index, "tabindex", Some("0".into())).unwrap();
     bridge
         .append_template_child(fragment, &[Value::Host(child)])
         .unwrap();
@@ -241,6 +244,7 @@ fn inert_replace_loaded_promotion_failure_restores_main_slot_and_inert_owner_the
     assert!(failure.to_ascii_lowercase().contains("button"), "{failure}");
     assert_eq!(tag(bridge.doc, index), "div");
     assert_eq!(bridge.doc.attr(index, "data-preserved"), Some("loaded"));
+    assert_eq!(bridge.doc.attr(index, "tabindex"), Some("0"));
     assert!(bridge.doc.nodes[button].children.is_empty());
     assert_eq!(bridge.inert_children(fragment).unwrap(), [child]);
     assert_eq!(
@@ -255,6 +259,7 @@ fn inert_replace_loaded_promotion_failure_restores_main_slot_and_inert_owner_the
     assert_eq!(bridge.state.tree.parents[index], Some(body));
     assert!(bridge.inert_children(fragment).unwrap().is_empty());
     assert_eq!(bridge.doc.attr(index, "data-preserved"), Some("loaded"));
+    assert_eq!(bridge.doc.attr(index, "tabindex"), Some("0"));
     assert!(!bridge.inert_adopted_node(child));
 }
 

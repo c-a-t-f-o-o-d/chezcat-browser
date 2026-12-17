@@ -552,7 +552,7 @@ impl Runtime {
                 .map_err(Fault::new)?;
             self.headers_hold(init.storage()?, |runtime| runtime.request_fields_copy(id))?
         } else {
-            let url = self.fetch_request_url(raw.as_deref().unwrap(), &base, None)?;
+            let url = self.request_value_url(raw.as_deref().unwrap(), &base)?;
             Fields::new(url)
         };
         let original = source.map(|id| self.objects[id].request.as_ref().unwrap());
@@ -803,6 +803,11 @@ impl Runtime {
             owner, mut fields, source, inherited_body, inherited_headers, replacement_body,
             body_input, header_input, signal_source, guard, init_present, ..
         } = self.prepare_request_parts(args, None, host)?;
+        // Reject both URL inputs and prebuilt Requests before staging a
+        // body, consuming a source stream or contacting the network host.
+        if fields.url.starts_with("data:") {
+            return Err(type_error("Fetching data URLs is unavailable."));
+        }
         let method = ScriptMethod::from_fetch(std::mem::take(&mut fields.method));
         if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
             || fields.cache != "default"
