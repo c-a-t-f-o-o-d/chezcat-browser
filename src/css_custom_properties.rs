@@ -341,7 +341,7 @@ pub(super) fn border_property(name:&str)->bool {
         "border-top-color"|"border-right-color"|"border-bottom-color"|"border-left-color")
 }
 fn box_property(name:&str)->bool {
-    layout_property(name) || box_spacing::property(name) || scroll_margin::property(name) || border_property(name) || inset_property(name) || image_placement::property(name)
+    layout_property(name) || box_spacing::property(name) || scroll_margin::property(name) || scroll_padding::property(name) || border_property(name) || inset_property(name) || image_placement::property(name)
         || matches!(name,"background-color"|"background"|"color"|"font-size")
 }
 fn border_value(value:&str)->bool {
@@ -350,6 +350,7 @@ fn border_value(value:&str)->bool {
 fn valid_box(name:&str,value:&str)->bool {
     if image_placement::property(name) {return image_placement::valid(name,value);}
     if scroll_margin::property(name) {return scroll_margin::valid(name,value);}
+    if scroll_padding::property(name) {return scroll_padding::valid(name,value);}
     if flex_alignment_property(name) {return flex_alignment_value(name,value);}
     if inset_property(name) {
         return if name=="inset" {inset_values(value).is_some()} else {inset_length(value).is_some()};
@@ -418,6 +419,7 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
         if name=="inset" || name==side {style.inset[index]=length(source.inset[index]);}
         if name=="margin" || name==format!("margin-{side}") {style.margin[index]=length(source.margin[index]);}
         if name=="scroll-margin" || name==format!("scroll-margin-{side}") {style.scroll_margin[index]=length(source.scroll_margin[index]);}
+        if name=="scroll-padding" || name==format!("scroll-padding-{side}") {style.scroll_padding[index]=length(source.scroll_padding[index]);}
         if name=="padding" || name==format!("padding-{side}") {style.padding[index]=length(source.padding[index]);}
         let entire=name=="border" || name==format!("border-{side}");
         if entire || name=="border-width" || name==format!("border-{side}-width") {
