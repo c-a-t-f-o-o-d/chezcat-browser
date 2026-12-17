@@ -2061,6 +2061,7 @@ impl App {
         let prepared = initial
             .filter(|_| svg_complete && self.inline_svg_sources.is_empty() && self.images.is_empty())
             .and_then(|ready| ready.take_for(self.width - 12, self.viewport_height(), self.zoom, &self.base_fonts, &self.document));
+        let retained_nested_scrolls = self.page.nested_scrolls().clone();
         self.page = if let Some(doc) = &self.alternate {
             layout::build_viewport_with_fonts(
                 doc,
@@ -2096,6 +2097,9 @@ impl App {
             )
         };
         if self.alternate.is_none() {
+            for (node, offset) in retained_nested_scrolls {
+                let _ = self.page.set_nested_scroll(&self.document, node, offset);
+            }
             if let Some(scripting) = &self.scripting {
                 for (node, offset) in scripting.nested_scrolls() {
                     let _ = self.page.set_nested_scroll(&self.document, node, offset);
@@ -2248,6 +2252,10 @@ impl App {
         self.scroll_for_user(self.scroll.saturating_add(delta));
     }
     pub fn wheel(&mut self, delta: i32, ctrl: bool) {
+        self.wheel_with_target(delta, ctrl, None);
+    }
+
+    pub(crate) fn wheel_with_target(&mut self, delta: i32, ctrl: bool, target: Option<(i32, i32)>) {
         if self.downloads_wheel(delta) || self.bookmark_bar_wheel(delta) {
             return;
         }
@@ -2282,7 +2290,38 @@ impl App {
             .saturating_add(delta.saturating_mul(72));
         let pixels = self.wheel_remainder / 120;
         self.wheel_remainder %= 120;
-        self.scroll_by(-pixels);
+        let movement = -pixels;
+        let mut remaining = movement;
+        let mut nested_changed = false;
+        if let Some((x, y)) = target.filter(|&(x, y)|
+            self.view == View::Page && self.alternate.is_none() && !self.native_page_active()
+                && x >= 0 && x < self.width - 12
+                && y >= self.content_top() && y < self.content_bottom()) {
+            let page_y = y - self.content_top() + self.scroll;
+            for panel in self.page.nested_scrollports_at(&self.document, x, page_y) {
+                if remaining == 0 { break; }
+                let previous = self.page.nested_scrolls().get(&panel).copied().unwrap_or(0);
+                let maximum = self.page.scroll_heights[panel].unwrap_or(0)
+                    .saturating_sub(self.page.client_boxes[panel].map_or(0, |client| client.height))
+                    .max(0);
+                let next = previous.saturating_add(remaining).clamp(0, maximum);
+                if next != previous
+                    && self.page.set_nested_scroll(&self.document, panel, next).unwrap_or(false) {
+                    let actual = self.page.nested_scrolls().get(&panel).copied().unwrap_or(0);
+                    if let Some(scripting) = &mut self.scripting {
+                        scripting.sync_nested_scroll(&self.document, panel, actual);
+                    }
+                    remaining = remaining.saturating_sub(actual.saturating_sub(previous));
+                    nested_changed = true;
+                }
+            }
+        }
+        if nested_changed {
+            self.anchor_geometry_scope = std::rc::Rc::new(());
+            self.hover = None;
+            self.refresh_native_hover();
+        }
+        if remaining != 0 || !nested_changed { self.scroll_by(remaining); }
     }
     pub fn title(&self) -> String {
         let title = if self.document.title.is_empty() {

@@ -564,6 +564,7 @@ pub struct ViewportLayout {
     fixed: FixedGeometry,
     scroll: i32,
     nested_scrolls: HashMap<usize, i32>,
+    scroll_parents: Vec<Option<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -731,6 +732,51 @@ impl ViewportLayout {
     /// The clip stays at the panel padding box; raw hit bounds are re-clipped
     /// after every move so previously hidden targets can become reachable.
     pub(crate) fn nested_scrolls(&self) -> &HashMap<usize, i32> { &self.nested_scrolls }
+
+    /// Use the painted hit and its DOM ancestors so an overlay cannot steal a
+    /// wheel tick for a panel behind it. Only measured forward vertical ranges
+    /// with an actual client box can consume movement.
+    pub(crate) fn nested_scrollports_at(&self, doc: &Document, x: i32, y: i32) -> Vec<usize> {
+        let Some(mut node) = self.element_node_at(x, y) else { return Vec::new(); };
+        let mut panels = Vec::new();
+        for _ in 0..MAX_DEPTH {
+            if node >= doc.nodes.len() { break; }
+            if doc.nodes[node].namespace == crate::html::Namespace::Html
+                && Some(node) != self.root_hit_node
+                && crate::forms::kind(doc, node).is_none()
+                && !matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. }
+                    if matches!(tag.as_str(), "img" | "video" | "audio" | "canvas"
+                        | "iframe" | "object" | "embed" | "option" | "optgroup"))
+                && !self.visual_unavailable.get(node).copied().unwrap_or(false)
+                && self.computed_properties.read_overflow(node).ok().flatten()
+                    .is_some_and(|overflow| overflow.y.scrollable())
+            {
+                let measured = self.client_boxes.get(node).copied().flatten()
+                    .zip(self.scroll_heights.get(node).copied().flatten());
+                if let Some((client, height)) = measured {
+                    if height > client.height && client.width > 0 && client.height > 0 {
+                        let visual = self.visual_border_rects.get(node).copied().flatten();
+                        let raw = self.border_rects.get(node).copied().flatten();
+                        let rect = visual.map(|rect| (rect.x, rect.y, rect.fixed))
+                            .or_else(|| raw.map(|rect| (f64::from(rect.x), f64::from(rect.y), rect.fixed)));
+                        if let Some((left, top, false)) = rect {
+                            let px = f64::from(x);
+                            let py = f64::from(y);
+                            let left = left + f64::from(client.left);
+                            let top = top + f64::from(client.top);
+                            if px >= left && px < left + f64::from(client.width)
+                                && py >= top && py < top + f64::from(client.height) {
+                                panels.push(node);
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(parent) = self.scroll_parents.get(node).copied().flatten() else { break; };
+            node = parent;
+        }
+        panels
+    }
 
     pub(crate) fn set_nested_scroll(
         &mut self, doc: &Document, node: usize, offset: i32,
@@ -1344,6 +1390,7 @@ fn format_viewport(
         fixed: FixedGeometry::default(),
         scroll: 0,
         nested_scrolls: HashMap::new(),
+        scroll_parents: Vec::new(),
     };
     #[cfg(test)]
     if let Some(interrupt)=interrupt {
@@ -1617,6 +1664,9 @@ fn format_viewport(
         anchors: indices(&engine.layout.fixed_anchors),
         hits: indices(&engine.layout.fixed_hits),
     };
+    if !engine.layout.raw_hits.is_empty() {
+        engine.layout.scroll_parents = std::mem::take(&mut engine.parents);
+    }
     Ok(Layout { viewport: engine.layout, stylesheet_cache })
 }
 
