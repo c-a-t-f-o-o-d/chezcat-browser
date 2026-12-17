@@ -137,6 +137,46 @@ impl Drop for Fixture {
 
 #[cfg(windows)]
 #[test]
+fn hsts_snapshot_does_not_follow_replaced_ancestor_directory() {
+    use std::cell::Cell;
+    use std::os::windows::fs::symlink_dir;
+    let fixture = Fixture::new();
+    let site = fixture.0.join("site");
+    let private = fixture.0.join("private");
+    fs::create_dir(&site).unwrap();
+    fs::create_dir(&private).unwrap();
+    let selected = site.join("transport-security.txt");
+    let alternate = private.join("transport-security.txt");
+    let store = Store::open(selected.clone()).unwrap();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    let selected_bytes = read_snapshot(&selected).unwrap().unwrap();
+    let alternate_bytes = encode_store(
+        &BTreeMap::new(), 1, 0, wall_time(SystemTime::now()).unwrap(), Instant::now()
+    ).unwrap();
+    let (_, _, empty) = decode_store(&alternate_bytes,
+        wall_time(SystemTime::now()).unwrap(), Instant::now()).unwrap();
+    assert!(empty.is_empty());
+    assert_ne!(selected_bytes, alternate_bytes);
+    fs::write(&alternate, &alternate_bytes).unwrap();
+    let swapped = Cell::new(false);
+    let loaded = read_snapshot_after_check(&selected, || {
+        fs::remove_file(&selected).unwrap();
+        fs::remove_dir(&site).unwrap();
+        match symlink_dir(&private, &site) {
+            Ok(()) => swapped.set(true),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314) => {},
+            Err(error) => panic!("Cannot create HSTS ancestor symlink fixture: {error}"),
+        }
+    });
+    if !swapped.get() { return; }
+    assert!(matches!(loaded, Err(ref error) if error.contains("opened transport-security store path changed")),
+        "HSTS reader accepted an alternate empty transport policy after ancestor replacement: {loaded:?}");
+}
+
+#[cfg(windows)]
+#[test]
 fn hsts_replaced_lock_is_not_deleted_by_writer_cleanup() {
     let fixture = Fixture::new();
     let path = sibling(&fixture.file(), ".lock");

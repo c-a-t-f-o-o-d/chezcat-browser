@@ -448,6 +448,10 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 }
 
 fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_snapshot_after_check(path, || {})
+}
+
+fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<Option<Vec<u8>>, String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -467,6 +471,10 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("The transport-security store exceeds 2 MiB.".into());
     }
     #[cfg(windows)]
+    let selected_path = fs::canonicalize(path)
+        .map_err(|error| format!("Cannot resolve selected transport-security store: {error}"))?;
+    after_check();
+    #[cfg(windows)]
     let file = {
         use std::os::windows::fs::OpenOptionsExt;
         OpenOptions::new().read(true).custom_flags(0x0020_0000).open(path)
@@ -485,6 +493,8 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
             return Err("The opened transport-security store is a reparse point.".into());
         }
     }
+    #[cfg(windows)]
+    ensure_hsts_identity(&file, &selected_path)?;
     let mut bytes = Vec::new();
     file.take(MAX_STORE_BYTES as u64 + 1).read_to_end(&mut bytes)
         .map_err(|error| format!("Cannot read the transport-security store: {error}"))?;
@@ -492,6 +502,46 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("The transport-security store exceeds 2 MiB.".into());
     }
     Ok(Some(bytes))
+}
+
+#[cfg(windows)]
+fn ensure_hsts_identity(file: &File, selected: &Path) -> Result<(), String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS matches fs::canonicalize.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        if length == 0 {
+            return Err(format!(
+                "Cannot resolve opened transport-security store: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if length < path.len() {
+            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
+            if actual != selected {
+                return Err("The opened transport-security store path changed before loading.".into());
+            }
+            return Ok(());
+        }
+        if length > 32768 {
+            return Err("The opened transport-security store path is too long.".into());
+        }
+        path.resize(length + 1, 0);
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
