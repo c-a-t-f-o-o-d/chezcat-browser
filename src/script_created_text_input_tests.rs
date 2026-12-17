@@ -560,3 +560,42 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
         assert_eq!(bridge.state.tree.parents[node], Some(host));
     }
 }
+
+#[test]
+fn detached_file_input_type_and_filename_stay_separate_from_form_editors() {
+    let (mut doc, mut forms, mut page) = fixture();
+    let before = controls(&forms);
+    run(&mut doc, &mut forms, &mut page, r#"
+var probe=document.createElement('input'), conversions=0;
+var watch=new MutationObserver(function(){});
+watch.observe(probe,{attributes:true,attributeOldValue:true});
+probe.type={toString:function(){conversions++;return 'FiLe';}};
+var records=watch.takeRecords();
+if(conversions!==1||records.length!==1||records[0].attributeName!=='type'||
+   probe.type!=='file'||probe.getAttribute('type')!=='FiLe'||probe.form!==null)throw 'file transition';
+probe.setAttribute('accept','image/*');
+probe.multiple=true;
+probe.name='upload';
+probe.setAttribute('value','initial');
+if(!probe.multiple||probe.name!=='upload'||probe.defaultValue!=='initial'||probe.value!=='')throw 'file metadata';
+probe.defaultValue='new';
+probe.value=null;
+probe.value='';
+watch.takeRecords();
+var rejected=false;
+try{probe.value='not-selected';}catch(e){rejected=e.name==='InvalidStateError';}
+if(!rejected||probe.value!==''||probe.defaultValue!=='new'||watch.takeRecords().length)throw 'filename write';
+if(probe.selectionStart!==null||probe.selectionEnd!==null)throw 'file selection';
+var other=document.createElement('input');
+other.setAttributeNS(null,'type','FILE');
+if(other.type!=='file'||other.value!=='')throw 'attribute transition';
+other.setAttribute('type','file');
+other.removeAttribute('type');
+if(other.type!=='text'||other.hasAttribute('type'))throw 'back to text';
+"#);
+    assert_eq!(controls(&forms), before);
+    run(&mut doc, &mut forms, &mut page, r#"
+probe.type='search';
+if(probe.type!=='search'||probe.value!=='new'||probe.defaultValue!=='new')throw 'restore default';
+"#);
+}

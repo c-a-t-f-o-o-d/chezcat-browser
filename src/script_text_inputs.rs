@@ -23,7 +23,8 @@ impl Bridge<'_> {
     pub(super) fn text_input_default_property(&self, object: u32, property: &str) -> bool {
         matches!(property, "name" | "defaultValue" | "value") && self.input_receiver(object)
             && node_index(object).is_some_and(|node| self.native_text_input(node) || self.fresh_text_input(node)
-                || self.owned_native_checkbox(node) || self.owned_native_radio(node))
+                || self.owned_native_checkbox(node) || self.owned_native_radio(node)
+                || property == "defaultValue" && self.detached_file_input(node))
     }
 
     pub(super) fn fresh_text_input(&self, node: usize) -> bool {
@@ -32,9 +33,31 @@ impl Bridge<'_> {
             && !self.state.dom.connected.get(node).copied().unwrap_or(true)
     }
 
+    // A newly created file input has no selected files or native editor.
+    // Keep the content attribute separate from its always-empty filename.
+    pub(super) fn detached_file_input(&self, node: usize) -> bool {
+        self.doc.nodes.get(node).is_some_and(|entry| entry.namespace == crate::html::Namespace::Html)
+            && tag(self.doc, node) == "input"
+            && self.doc.attr(node, "type").is_some_and(|s| s.eq_ignore_ascii_case("file"))
+            && self.state.dom.created.contains(&node)
+            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
+            && !self.forms.controls.contains_key(&node)
+            && self.inert_node_document(node_handle(node)).is_none()
+    }
+
+    fn detached_file_type_change(&self, node: usize, raw: &str) -> bool {
+        let file = raw.eq_ignore_ascii_case("file");
+        (file && self.fresh_text_input(node)
+            || (file || forms::input_kind(raw) == Kind::Text) && self.detached_file_input(node))
+            && self.state.tree.parents.get(node) == Some(&None)
+            && self.doc.nodes[node].children.is_empty()
+            && self.doc.attr(node, "form").is_none()
+            && self.inert_node_document(node_handle(node)).is_none()
+    }
+
     pub(super) fn unadmitted_parentless_input_form(&self, object: u32) -> bool {
         self.input_receiver(object) && node_index(object).is_some_and(|node|
-            self.fresh_text_input(node)
+            (self.fresh_text_input(node) || self.detached_file_input(node))
                 && self.state.tree.parents.get(node) == Some(&None)
                 && self.doc.attr(node,"form").is_none())
     }
@@ -170,6 +193,7 @@ impl Bridge<'_> {
     pub(super) fn accepts_input_type(&self, node: usize, name: &crate::html::AttributeName, value: Option<&str>) -> bool {
         if !name.html_is("type") { return false; }
         let raw = value.unwrap_or("");
+        if self.detached_file_type_change(node, raw) { return true; }
         if self.checkable_hidden_transition(node,value) || self.text_checkable_transition(node,value) || self.default_mode_text_transition(node,value) || self.checkable_kind_transition(node,value) || self.hidden_checkable_transition(node,value) { return true; }
         if (self.native_text_input(node) || self.fresh_text_input(node)) && forms::input_kind(raw) == Kind::Text { return true; }
         if raw.eq_ignore_ascii_case("checkbox") {
@@ -206,6 +230,18 @@ impl Bridge<'_> {
             // The hidden path owns the remaining finite type policy. Pass the
             // already-converted DOMString, rather than revisiting its setter.
             return self.hidden_input_attribute(node,&name,&converted);
+        }
+        if matches!(property, "value" | "defaultValue") && self.input_receiver(object) {
+            let node = self.node(object)?;
+            if self.detached_file_input(node) {
+                if property == "defaultValue" {
+                    let text = self.text(value)?;
+                    self.attribute(node, "value", Some(text))?;
+                } else if !matches!(value, Value::Null) && !self.text(value)?.is_empty() {
+                    return Err("A file input value can only be cleared.".into());
+                }
+                return Ok(true);
+            }
         }
         if !self.text_input_default_property(object,property) { return Ok(false); }
         let node = self.node(object)?;
@@ -244,6 +280,14 @@ impl Bridge<'_> {
                 // Observing its default must not admit a text editor or make
                 // its otherwise supported initial type selection unavailable.
                 return Ok(Some(Value::Bool(property == "checked" && self.doc.attr(node,"checked").is_some())));
+            }
+        }
+        if matches!(property, "value" | "defaultValue") && self.input_receiver(object) {
+            let node = self.node(object)?;
+            if self.detached_file_input(node) {
+                return if property == "value" { Ok(Some(Value::String(String::new()))) }
+                    else { Ok(Some(self.element_optional_attribute_string_get(object, "value")?
+                        .unwrap_or_else(|| Value::String(String::new())))) };
             }
         }
         if self.text_input_default_property(object,property) {
@@ -294,6 +338,9 @@ impl Bridge<'_> {
 
     pub(super) fn prepare_input_attribute(&mut self, node: usize, name: &crate::html::AttributeName,
         value: Option<&str>) -> Result<Option<forms::InputPlan>, String> {
+        if name.html_is("type") && self.detached_file_type_change(node, value.unwrap_or("")) {
+            return Ok(None);
+        }
         if name.html_is("type") && self.checkable_hidden_transition(node,value) {
             let attribute = self.doc.dom_attr(node,"value").map(|v|v.scalar()).transpose()?;
             let bytes = attribute.map_or(0,str::len);
