@@ -565,6 +565,7 @@ pub struct ViewportLayout {
     scroll: i32,
     nested_scrolls: HashMap<usize, i32>,
     scroll_parents: Vec<Option<usize>>,
+    clip_parents: Vec<Option<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -786,24 +787,6 @@ impl ViewportLayout {
         if node >= doc.nodes.len() || self.control_is_fixed(node) {
             return Vec::new();
         }
-        // Moving two nested panels needs their moving clip intersections to be
-        // rebuilt. Leave that path unchanged until retained clipping supports it.
-        let mut measured_panels = 0;
-        let mut ancestor = self.scroll_parents.get(node).copied().flatten();
-        for _ in 0..MAX_DEPTH {
-            let Some(panel) = ancestor else { break; };
-            if panel >= doc.nodes.len() || Some(panel) == self.root_hit_node { break; }
-            ancestor = self.scroll_parents.get(panel).copied().flatten();
-            if self.computed_properties.read_overflow(panel).ok().flatten()
-                .is_some_and(|overflow| overflow.y.scrollable())
-                && self.client_boxes.get(panel).copied().flatten()
-                    .zip(self.scroll_heights.get(panel).copied().flatten())
-                    .is_some_and(|(client, height)| height > client.height)
-            {
-                measured_panels += 1;
-                if measured_panels > 1 { return Vec::new(); }
-            }
-        }
         let mut changed = Vec::new();
         let mut ancestor = self.scroll_parents.get(node).copied().flatten();
         for _ in 0..MAX_DEPTH {
@@ -849,6 +832,32 @@ impl ViewportLayout {
             }
         }
         changed
+    }
+
+    /// Rebuild an affected descendant's clip from its retained CSS clipping
+    /// ancestry after a nested panel changes position.
+    fn moved_ancestor_clip(&self, node: usize) -> Option<ClipRect> {
+        let mut current = node;
+        let mut clip: Option<ClipRect> = None;
+        for _ in 0..MAX_DEPTH {
+            let Some(parent) = self.clip_parents.get(current).copied().flatten() else { break; };
+            let measured = self.client_boxes.get(parent).copied().flatten()
+                .zip(self.visual_border_rects.get(parent).copied().flatten());
+            if let Some((client, rect)) = measured {
+                if let Some(overflow) = self.computed_properties.read_overflow(parent).ok().flatten() {
+                    let bounds = ClipRect::new(
+                        (rect.x.round() as i32).saturating_add(client.left),
+                        (rect.y.round() as i32).saturating_add(client.top),
+                        client.width, client.height,
+                    );
+                    if let Some(bounds) = overflow_clip(bounds, overflow) {
+                        clip = Some(clip.map_or(bounds, |old| old.intersect(bounds)));
+                    }
+                }
+            }
+            current = parent;
+        }
+        clip
     }
 
     pub(crate) fn set_nested_scroll(
@@ -924,6 +933,41 @@ impl ViewportLayout {
             if descendants[index] {
                 if let Some(rect) = rect.as_mut() {
                     if !rect.fixed { rect.y += f64::from(delta); }
+                }
+            }
+        }
+        // Most panels have no moving descendant clip. Keep that common path
+        // linear and refresh clips only when a nested clipping box moved.
+        let moving_clip = descendants.iter().enumerate().any(|(index, &child)|
+            child && self.client_boxes.get(index).copied().flatten().is_some()
+                && self.computed_properties.read_overflow(index).ok().flatten()
+                    .is_some_and(|overflow| overflow.clips_x() || overflow.clips_y()));
+        if moving_clip {
+            let mut clips = vec![None; doc.nodes.len()];
+            for (index, &child) in descendants.iter().enumerate() {
+                if child { clips[index] = self.moved_ancestor_clip(index); }
+            }
+            for (index, item) in self.items.iter().enumerate() {
+                if self.fixed_items[index] { continue; }
+                let owner = match item {
+                    PaintItem::Rect { node, .. } | PaintItem::RoundedRect { node, .. }
+                    | PaintItem::Background { node, .. } | PaintItem::Image { node, .. }
+                    | PaintItem::HitBox { node, .. } => *node,
+                    PaintItem::Text(run) => self.runs[*run].node,
+                    PaintItem::Control(control) => self.controls[*control].node,
+                };
+                if descendants.get(owner).copied().unwrap_or(false) {
+                    self.item_clips[index] = clips[owner];
+                }
+            }
+            for (index, run) in self.runs.iter().enumerate() {
+                if !self.fixed_runs[index] && descendants.get(run.node).copied().unwrap_or(false) {
+                    self.run_clips[index] = clips[run.node];
+                }
+            }
+            for (index, hit) in self.raw_hits.iter().enumerate() {
+                if !self.fixed_hits[index] && descendants.get(hit.node).copied().unwrap_or(false) {
+                    self.hit_clips[index] = clips[hit.node];
                 }
             }
         }
@@ -1468,6 +1512,7 @@ fn format_viewport(
         scroll: 0,
         nested_scrolls: HashMap::new(),
         scroll_parents: Vec::new(),
+        clip_parents: Vec::new(),
     };
     #[cfg(test)]
     if let Some(interrupt)=interrupt {
@@ -1720,6 +1765,8 @@ fn format_viewport(
             meter.copies(engine.layout.items.len().saturating_mul(
                 std::mem::size_of::<HitRegion>() + std::mem::size_of::<Option<ClipRect>>()
             ))?;
+            meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<Option<usize>>()))?;
+            meter.work(doc.nodes.len())?;
         }
     }
     engine.build_hits();
@@ -1742,6 +1789,8 @@ fn format_viewport(
         hits: indices(&engine.layout.fixed_hits),
     };
     if !engine.layout.raw_hits.is_empty() {
+        engine.layout.clip_parents = (0..doc.nodes.len())
+            .map(|node| engine.clip_parent(node)).collect();
         engine.layout.scroll_parents = std::mem::take(&mut engine.parents);
     }
     Ok(Layout { viewport: engine.layout, stylesheet_cache })
