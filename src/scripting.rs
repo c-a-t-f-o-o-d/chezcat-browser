@@ -1609,8 +1609,16 @@ impl Page {
     /// One user action may cause click, input/change and submit/reset. App calls
     /// this once for that entire action, never once per listener or dispatch.
     pub fn begin_job(&mut self) {
+        self.begin_page_job(false);
+    }
+
+    fn begin_page_job(&mut self, external_source: bool) {
         self.refresh_media_official_position();
-        self.runtime.begin_job();
+        if external_source && self.state.ready != "complete" {
+            self.runtime.begin_job_with_load_origin(Some(self.state.clock_origin));
+        } else {
+            self.runtime.begin_job();
+        }
         let deadline = self.runtime.execution_deadline();
         self.state.execution_deadline = Some(deadline);
         self.state.host_work = self.state.limits.host_work;
@@ -3273,7 +3281,7 @@ impl Page {
         text.push_str(&format!("Animation frames: {} pending callback(s), {} executed. Whole-millisecond monotonic timestamps; 16 ms minimum frame interval.\n", self.state.animation_frames.len(), self.state.animation_callbacks));
         text.push_str(&format!("Accepted script navigation requests: {}.\n", self.state.navigation_requests));
         if let Some(t)=self.state.navigation_timing {text.push_str(&t.report());}
-text.push_str(&format!("Classic scripts have independent execution jobs ({} steps / {} seconds / {} MiB string-copy work). Aggregate startup: {} steps / {} seconds / {} MiB string-copy work. Native-stack and allocation guards are separate.\nFresh detached image requests declined: {}. Ordinary connected HTML img source changes use cancelable real resource requests; current/pending/broken state and completion events follow actual decoding. Detached never-connected Image nodes only reflect attributes; no request or load event was fabricated. Scripted responsive source-set changes remain unsupported.\nBeacon requests declined: {}. sendBeacon returns false; no data was queued or transmitted.\n", self.state.limits.steps, self.state.limits.job_seconds, self.state.limits.copy_bytes / (1024 * 1024), self.state.limits.startup_steps, self.state.limits.startup_seconds, self.state.limits.startup_copy / (1024 * 1024), self.state.declined_images, self.state.declined_beacons));
+text.push_str(&format!("Classic scripts have independent execution jobs ({} steps / {} seconds / {} MiB string-copy work). Aggregate startup: {} steps / {} seconds / {} MiB string-copy work. External scripts blocking load may use the remaining startup window. Native-stack and allocation guards are separate.\nFresh detached image requests declined: {}. Ordinary connected HTML img source changes use cancelable real resource requests; current/pending/broken state and completion events follow actual decoding. Detached never-connected Image nodes only reflect attributes; no request or load event was fabricated. Scripted responsive source-set changes remain unsupported.\nBeacon requests declined: {}. sendBeacon returns false; no data was queued or transmitted.\n", self.state.limits.steps, self.state.limits.job_seconds, self.state.limits.copy_bytes / (1024 * 1024), self.state.limits.startup_steps, self.state.limits.startup_seconds, self.state.limits.startup_copy / (1024 * 1024), self.state.declined_images, self.state.declined_beacons));
         text.push_str(&format!(
             "Native work allowance: {} units per job, {} units during startup.\n",
             self.state.limits.host_work,
@@ -8372,6 +8380,9 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Option<(usize, &'static [&'static str])> {
+        if object == PERFORMANCE && method == "mark" {
+            return Some((1, &["detail", "startTime"]));
+        }
         if CanvasOperation::parse(method) == Some(CanvasOperation::GetContext) {
             return self.canvas_context_dictionary(object, args);
         }
@@ -8431,6 +8442,7 @@ impl Host for Bridge<'_> {
     }
 
     fn dictionary_member_conversion(&self,object:u32,method:&str,member:&str)->Option<bool>{
+        if object == PERFORMANCE && method == "mark" && member == "startTime" { return Some(false); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object)
             && matches!(member, "behavior" | "block" | "inline" | "container") { return Some(true); }
         if method==crate::javascript::range_interface::STATIC {return matches!(member,"endOffset"|"startOffset").then_some(false);}
@@ -8452,6 +8464,11 @@ impl Host for Bridge<'_> {
             || matches!(method,"MouseEvent"|"WheelEvent")&&matches!(member,"button"|"buttons"|"clientX"|"clientY"|"screenX"|"screenY"))).then_some(false)
     }
     fn validate_dictionary_member(&self,object:u32,method:&str,member:&str,value:&Value)->Result<(),(&'static str,String)>{
+        if object == PERFORMANCE && method == "mark" && member == "startTime"
+            && !matches!(value, Value::Undefined) && !matches!(value, Value::Number(n) if n.is_finite())
+        {
+            return Err(("TypeError", "Mark startTime requires a finite double.".into()));
+        }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) && !matches!(value, Value::Undefined) {
             let Value::String(text) = value else {
                 return Err(("TypeError", "scrollIntoView option must be a valid enum string.".into()));
@@ -8501,6 +8518,9 @@ impl Host for Bridge<'_> {
         Ok(())
     }
     fn validate_dictionary_call(&mut self,object:u32,method:&str,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<(),(&'static str,String)>{
+        if object == PERFORMANCE && method == "mark" {
+            return script_performance::validate_mark(args, fields);
+        }
         if method == "PromiseRejectionEvent" && self.event_target_interface(object) && fields.is_none() {
             return promise_rejection_object(None).map(|_| ());
         }
@@ -8512,6 +8532,9 @@ impl Host for Bridge<'_> {
         args: &[Value],
         fields: Option<&[(&str, Value)]>,
     ) -> Result<Value, String> {
+        if object == PERFORMANCE && method == "mark" {
+            return self.state.record_mark(args, fields);
+        }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) {
             return self.element_scroll_into_view_options(object, args, fields);
         }
@@ -8978,6 +9001,16 @@ impl Host for Bridge<'_> {
     }
 
     fn get(&mut self, object: u32, property: &str) -> Result<Value, String> {
+        // Walkers read several links per node. Route main-tree links straight
+        // to the usual checked DOM getter, including its live topology checks.
+        // Adopted nodes keep their inert document's dispatch.
+        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling" | "parentNode")
+            && node_index(object).is_some() && self.inert_interface(object).is_none()
+        {
+            self.state.work(1)?;
+            return self.dom_get(object, property)?
+                .ok_or_else(|| "Unavailable DOM node relationship.".into());
+        }
         if matches!(property,"id"|"className"|"classList"|"baseURI"|"dataset") && self.form_named_control(object,property) {return self.named_form_property(node_index(object).unwrap(),property);}
         if property=="baseURI" && self.text_content_receiver(object) {return self.node_base_uri_get(object);}
         if self.aria_reflection_member(object,property){return self.aria_reflection_get(object,property);}
@@ -9195,7 +9228,10 @@ impl Host for Bridge<'_> {
             return self.state.performance_field(object, property);
         }
         if object == DOCUMENT_FONTS { return Ok(Value::Undefined); }
-        if object==PERFORMANCE_TIMING {return self.state.navigation_timing.and_then(|t|t.value(property)).map(|n|Value::Number(n as f64)).ok_or_else(||format!("Unmeasured or unsupported PerformanceTiming member {property:?}."));}
+        if object == PERFORMANCE_TIMING {
+            return Ok(self.state.navigation_timing.and_then(|t| t.value(property))
+                .map_or(Value::Undefined, |n| Value::Number(n as f64)));
+        }
         if object == NAVIGATOR {
             return Ok(match property {
                 "userAgent" => Value::String(crate::http::USER_AGENT.into()),
@@ -10599,7 +10635,10 @@ impl Host for Bridge<'_> {
         if object == PERFORMANCE {
             return match method {
                 "now" => Ok(Value::Number(self.state.clock_ms(Instant::now()))),
-                "mark" => self.state.record_mark(args),
+                "mark" => {
+                    script_performance::validate_mark(args, None).map_err(|(_, message)| message)?;
+                    self.state.record_mark(args, None)
+                }
                 _ => Err(format!("Performance method {method:?} is not implemented.")),
             };
         }
@@ -11338,6 +11377,58 @@ mod background_style_tests;
 mod tests {
     use super::*;
     use crate::html;
+
+    #[test]
+    fn startup_external_script_uses_one_window_and_keeps_later_jobs_bounded() {
+        let mut page = Page::new();
+        page.state.ready = "interactive";
+        let limits = page.state.limits;
+        let origin = Instant::now() - Duration::from_secs(5);
+        page.state.clock_origin = origin;
+        let deadline = origin + Duration::from_secs(limits.startup_seconds);
+        for _ in 0..2 {
+            page.begin_page_job(true);
+            assert_eq!(page.runtime.execution_deadline(), deadline);
+            assert_eq!(page.state.execution_deadline, Some(deadline));
+            assert!(deadline > Instant::now() + Duration::from_secs(limits.job_seconds));
+        }
+        let ordinary = |page: &mut Page, external| {
+            let span = Duration::from_secs(page.state.limits.job_seconds);
+            let before = Instant::now();
+            page.begin_page_job(external);
+            let end = page.runtime.execution_deadline();
+            assert!(end >= before + span && end <= Instant::now() + span);
+            assert_eq!(page.state.execution_deadline, Some(end));
+        };
+        ordinary(&mut page, false);
+        page.state.ready = "complete";
+        ordinary(&mut page, true);
+        page.state.ready = "interactive";
+        page.state.clock_origin = Instant::now() - Duration::from_secs(limits.startup_seconds);
+        ordinary(&mut page, true);
+        ordinary(&mut Page::with_limits(crate::javascript::limits::REGRESSION), true);
+        ordinary(&mut Page::with_limits(crate::javascript::limits::CAPACITY_REGRESSION), true);
+    }
+
+    #[test]
+    fn tree_walker_reads_live_links_across_detach_and_reinsertion() {
+        let (_, _, page, outcome) = setup(
+            "<div id=box><i></i><b></b><u></u></div>",
+            &[r#"
+                var box = document.getElementById('box');
+                var first = box.firstChild, last = box.lastChild, middle = first.nextSibling;
+                var walker = document.createTreeWalker(box, 1);
+                if (walker.firstChild() !== first || walker.nextSibling() !== middle) throw 'initial';
+                box.removeChild(middle);
+                if (walker.parentNode() !== null || middle.nextSibling !== null ||
+                    middle.previousSibling !== null || first.nextSibling !== last) throw 'detached';
+                box.appendChild(middle);
+                if (walker.previousSibling() !== last || walker.parentNode() !== box ||
+                    walker.lastChild() !== middle || middle.parentNode !== box) throw 'reinserted';
+            "#],
+        );
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
 
     #[test]
     fn readiness_load_refuses_incomplete_startup_on_a_fresh_turn() {
