@@ -941,7 +941,7 @@ fn keyboard_focus_chains_panel_and_root_actual_app() {
 }
 
 #[test]
-fn keyboard_focus_does_not_partially_scroll_two_panels_actual_app() {
+fn keyboard_focus_reveals_two_panels_actual_app() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()
         .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
@@ -958,6 +958,17 @@ fn keyboard_focus_does_not_partially_scroll_two_panels_actual_app() {
         app.tab_focus(false);
     }
     assert!(matches!(app.focus, Focus::Control(node) if node == target));
-    assert_eq!(app.page.nested_scrolls().get(&inner), None);
-    assert_eq!(app.page.nested_scrolls().get(&outer), None);
+    let inner_offset = app.page.nested_scrolls().get(&inner).copied().unwrap_or(0);
+    let outer_offset = app.page.nested_scrolls().get(&outer).copied().unwrap_or(0);
+    assert!(inner_offset > 0 && outer_offset > 0,
+        "Tab focus must reveal through both panels: inner={inner_offset}, outer={outer_offset}");
+    let rect = app.page.controls.iter().find(|rect| rect.node == target).unwrap();
+    let (x, page_y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert_eq!(app.page.control_at(x, page_y), Some(target), "Revealed input must be pointer reachable");
+    assert_eq!(screen_pixel(&app.draw(), 415, app.content_top() + 140), 0x88aa44);
+    let source = format!(
+        "if(document.getElementById('inner').scrollTop!=={inner_offset}||box.scrollTop!=={outer_offset}||document.activeElement.id!=='panel_input')throw 'nested focus readback';");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms, &source);
+    assert_eq!(result.errors, 0, "{}", page.report());
 }
