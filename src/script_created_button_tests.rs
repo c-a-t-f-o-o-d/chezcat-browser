@@ -159,11 +159,11 @@ fn created_button_context_and_native_interior_refusals_preserve_both_models() {
     let (mut doc,mut forms,mut page) = fixture();
     run(&mut doc,&mut forms,&mut page,"var button=document.createElement('button');button.id='created';button.name='q';button.type='button';button.appendChild(document.createTextNode('Stable caption'));document.getElementById('host').appendChild(button);");
     let node=id(&doc,"created");let host=id(&doc,"host");let foreign=id(&doc,"foreign");let inert=id(&doc,"inert");
-    for source in ["document.getElementById('foreign').appendChild(button);","document.getElementById('inert').appendChild(button);","button.innerHTML='<span>replacement</span>';","button.appendChild(document.createTextNode('extra'));","button.firstChild.data='replacement';"] {
+    for source in ["document.getElementById('foreign').appendChild(button);","document.getElementById('inert').appendChild(button);","button.innerHTML='<span>replacement</span>';","button.appendChild(document.createElement('input'));","button.firstChild.data='replacement';"] {
         let original=controls(&forms);let children=[node,host,foreign,inert].map(|node|doc.nodes[node].children.clone());let retained=page.state.retained;
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}\n{}",page.report());
         assert_eq!(controls(&forms),original);assert_eq!([node,host,foreign,inert].map(|node|doc.nodes[node].children.clone()),children);
-        // A failed append may have created its argument Text node first.
+        // A failed append may have created its argument node first.
         assert!(page.state.retained>=retained);
         assert_eq!(forms.controls[&node].caption,"Stable caption");
     }
@@ -459,4 +459,74 @@ target.replaceChild(longLabel,short);
         assert_eq!(forms.controls[&node].caption, "A much longer caption than the original button");
         assert_eq!(forms.controls[&node].caption.capacity(), capacity);
     }
+}
+
+#[test]
+fn created_button_passive_child_edits_refresh_caption_and_preserve_submission() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var button=document.createElement('button');button.id='created';button.name='choice';
+button.type='submit';button.value='send';
+var wrapper=document.createElement('span');button.appendChild(wrapper);
+document.getElementById('host').appendChild(button);
+var label=document.createElement('span');label.textContent='Results';
+if(wrapper.appendChild(label)!==label || !label.isConnected)throw 'nested append';
+var prefix=document.createTextNode('Show ');
+if(wrapper.insertBefore(prefix,label)!==prefix || wrapper.firstChild!==prefix)
+    throw 'nested insertion';
+var suffix=document.createTextNode(' now');
+if(button.appendChild(suffix)!==suffix || button.textContent!=='Show Results now')
+    throw 'native append';
+"#);
+    let node = id(&doc, "created");
+    assert_eq!(forms.controls[&node].caption, "Show Results now");
+    run(&mut doc, &mut forms, &mut page, r#"
+if(wrapper.appendChild(prefix)!==prefix || wrapper.lastChild!==prefix ||
+   wrapper.insertBefore(prefix,label)!==prefix || wrapper.firstChild!==prefix)
+    throw 'same parent move';
+if(button.removeChild(suffix)!==suffix || suffix.isConnected || suffix.parentNode!==null ||
+   wrapper.removeChild(prefix)!==prefix || prefix.isConnected ||
+   button.form!==document.getElementById('f') || button.value!=='send')throw 'removal';
+var resource=document.createElement('img'), other=document.createElement('button');
+var inside=document.createTextNode('Other');other.appendChild(inside);
+document.getElementById('host').appendChild(other);
+"#);
+    assert_eq!(forms.controls[&node].caption, "Results");
+    let before = controls(&forms);
+    for source in ["wrapper.appendChild(resource);", "wrapper.insertBefore(other,label);",
+        "wrapper.appendChild(inside);"] {
+        assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 1, "{source}");
+        assert_eq!(controls(&forms), before);
+        assert!(page.take_image_changes().2.is_empty());
+    }
+    run(&mut doc, &mut forms, &mut page, r#"
+if(wrapper.firstChild!==label || wrapper.lastChild!==label || inside.parentNode!==other ||
+   resource.parentNode!==null)throw 'guarded tree';
+"#);
+    assert_eq!(query(&doc, &forms, "f", Some(node)).as_deref(), Some("neighbor=seed&choice=send"));
+}
+
+#[test]
+fn created_button_remove_slot_preserves_native_state_and_allows_reinsertion() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var host=document.getElementById('host'), button=document.createElement('button');
+button.id='with-slot';button.name='action';button.value='go';
+var slot=document.createElement('slot'), label=document.createTextNode('Search');
+slot.appendChild(label);button.appendChild(slot);host.appendChild(button);
+"#);
+    let node = id(&doc, "with-slot");
+    assert_eq!(forms.controls[&node].caption, "Search");
+    run(&mut doc, &mut forms, &mut page, r#"
+if(button.removeChild(slot)!==slot || button.firstChild!==null ||
+   slot.parentNode!==null || slot.isConnected || label.isConnected ||
+   slot.firstChild!==label || button.value!=='go')throw 'slot removal';
+"#);
+    assert_eq!(forms.controls[&node].caption, "");
+    assert_eq!(query(&doc, &forms, "f", Some(node)).as_deref(), Some("neighbor=seed&action=go"));
+    run(&mut doc, &mut forms, &mut page, r#"
+if(button.insertBefore(slot,null)!==slot || !label.isConnected ||
+   slot.parentNode!==button || button.form!==document.getElementById('f'))throw 'slot reinsertion';
+"#);
+    assert_eq!(forms.controls[&node].caption, "Search");
 }
