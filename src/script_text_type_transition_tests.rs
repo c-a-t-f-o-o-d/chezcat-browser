@@ -42,8 +42,14 @@ fn native_text_type_transition_email_url_sanitizes_and_preserves_native_identity
  }
 }
 #[test]
-fn native_text_type_transition_other_value_modes_remain_refused_without_change(){
- for kind in ["hidden","checkbox","radio","file","number","submit","button","reset","image","date","color"]{
+fn native_text_type_transition_admits_checkables_and_refuses_unsupported_modes_atomically(){
+ for (name,kind) in [("checkbox",Kind::Checkbox),("radio",Kind::Radio)] {
+  let (mut d,mut f,mut p)=fixture();
+  let x=node(&d,"x");
+  run(&mut d,&mut f,&mut p,&format!("var x=document.getElementById('x');x.type='{name}';if(x.type!=='{name}'||x.value!=='Seed'||x.checked)throw 'checkable transition';"));
+  assert_eq!(f.controls[&x].kind,kind);
+ }
+ for kind in ["hidden","file","number","submit","button","reset","image","date","color"]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.getElementById('x');");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits);p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{kind}");assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits),before,"{kind}");run(&mut d,&mut f,&mut p,&format!("if(x.type!=='text'||x.value!=='Seed')throw 'unchanged refused mode {kind}';x.type='password';if(x.type!=='password')throw 'fresh admitted transition after {kind}';"));
  }
 }

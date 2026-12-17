@@ -19,7 +19,7 @@ pub(super) fn ordinary_clone_element(name:&str)->bool{
 
 // AREA, LEGEND, PARAM, DATALIST and OPTGROUP have no private control payload.
 // Connection and adoption retain their separate lifecycle admission.
-fn cloneable_html_element(name:&str)->bool{matches!(name,"area"|"legend"|"param"|"datalist"|"optgroup")||ordinary_clone_element(name)}
+fn cloneable_html_element(name:&str)->bool{matches!(name,"picture"|"area"|"legend"|"param"|"datalist"|"optgroup")||ordinary_clone_element(name)}
 
 pub(super) fn copy_text(text:&str)->Result<String,String>{
     let mut copied=String::new();copied.try_reserve_exact(text.len()).map_err(|_|"Cannot reserve copied DOM text.")?;
@@ -140,7 +140,7 @@ impl Bridge<'_> {
             .min(((STYLE_BASE - NODE_BASE) as usize).saturating_sub(base));
         if remaining == 0 { return Err("DOM appended-node limit reached during import.".into()); }
         let mut pending = vec![(*source, None, 1usize)];
-        let mut staged = Vec::new();
+        let mut staged: Vec<DetachedCopy> = Vec::new();
         let mut bytes = 0usize;
         let mut templates=Vec::new();
         while let Some(&(handle, parent, depth)) = pending.get(staged.len()) {
@@ -167,7 +167,14 @@ impl Bridge<'_> {
                         if attrs.iter().any(|attr|!script_attr::materializable_value(attr,node.namespace,tag)){return Err("Native import of unpaired attribute values requires its DOMString consumer integration.".into());}
                         let svg=node.namespace==crate::html::Namespace::Svg;
                         if svg{if !crate::html::svg_dom_transfer(node){return Err("SVG import requires supported passive shapes/attributes and local references.".into());}for attr in attrs{if attr.name.html_is("style"){validate_style(&attr.value,self.state.limits.host.string_bytes)?;}}}
-                        if !svg&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
+                        // Copy a source only as inert data under its picture.
+                        // Connecting a source still requires resource admission.
+                        let picture_source = tag == "source" && count == 0 && parent.is_some_and(|id: usize| {
+                            let parent = &staged[id - base].node;
+                            parent.namespace == crate::html::Namespace::Html
+                                && matches!(&parent.kind, NodeKind::Element { tag, .. } if tag == "picture")
+                        });
+                        if !svg&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
                             return Err("Import supports ordinary HTML containers and inert data nodes.".into());
                         }
                         if tag=="img"&&(count!=0||attrs.iter().any(|attr|attr.name.html_is("srcset"))){return Err("Image import requires a plain childless image without srcset selection.".into());}

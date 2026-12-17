@@ -118,3 +118,25 @@ fn nested_template_retained_refusal_preserves_existing_indexes_and_recovers() {
     assert_eq!(page.state.retained, before);
     run(&mut doc,&mut forms,&mut page,"if(t.innerHTML!==old||t.content!==c||c.firstChild!==n||n.content!==f)throw 'unchanged';t.innerHTML='<template><i>Recovered</i></template>';if(t.content.firstChild.content.textContent!=='Recovered')throw 'recovery';");
 }
+
+#[test]
+fn nested_template_picture_preserves_inert_source_and_fallback_without_fetching() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var host=document.createElement('template');
+host.innerHTML='<picture><source media="(min-width: 600px)" srcset="/large.png 2x"><img src="/small.png" alt="sample"></picture>';
+var pic=host.content.firstChild, src=pic.firstChild, fallback=pic.lastChild;
+if(pic.localName!=='picture'||pic.childNodes.length!==2||src.localName!=='source'||
+   src.getAttribute('srcset')!=='/large.png 2x'||fallback.localName!=='img'||
+   fallback.getAttribute('src')!=='/small.png'||pic.isConnected)throw 'picture tree';
+var copy=document.importNode(host.content,true).firstChild;
+if(copy===pic||copy.ownerDocument!==document||copy.isConnected||
+   copy.firstChild.getAttribute('srcset')!=='/large.png 2x'||
+   copy.lastChild.getAttribute('src')!=='/small.png')throw 'picture copy';
+"#);
+    assert!(!page.has_host_tasks());
+    assert!(page.take_image_changes().2.is_empty());
+    let result = page.console_eval(&mut doc, &mut forms, "document.importNode(src,true);");
+    assert_eq!(result.errors, 1);
+    assert!(page.take_image_changes().2.is_empty());
+}
