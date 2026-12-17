@@ -102,6 +102,18 @@ pub(crate) fn button_caption_work(doc: &Document, node: usize) -> Result<(usize,
 }
 
 fn checked_caption(doc: &Document, root: usize) -> Result<String, String> {
+    projected_caption(doc, root, None, None)
+}
+
+/// Walk the same child lists the mutation will publish, including any
+/// second parent that loses a child during a move.
+pub(crate) fn projected_button_caption(doc: &Document, root: usize,
+    destination: (usize, &[usize]), source: Option<(usize, &[usize])>) -> Result<String, String> {
+    projected_caption(doc, root, Some(destination), source)
+}
+
+fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[usize])>,
+    source: Option<(usize, &[usize])>) -> Result<String, String> {
     button_shape(doc,root)?;
     let bound = doc.nodes.len().min(MAX_SELECT_WALK);
     let mut stack = Vec::new();
@@ -131,7 +143,10 @@ fn checked_caption(doc: &Document, root: usize) -> Result<String, String> {
                 }
             }
         }
-        for &child in doc.nodes[node].children.iter().rev() {
+        let children = destination.filter(|(index, _)| *index == node)
+            .or_else(|| source.filter(|(index, _)| *index == node))
+            .map_or(doc.nodes[node].children.as_slice(), |(_, children)| children);
+        for &child in children.iter().rev() {
             if child >= doc.nodes.len() || seen[child] || queued >= MAX_SELECT_WALK {
                 return Err("BUTTON caption topology or walk limit reached; no control was admitted.".into());
             }
