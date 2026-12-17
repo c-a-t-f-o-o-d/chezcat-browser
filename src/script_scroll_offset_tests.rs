@@ -160,14 +160,11 @@ if (root.scrollTop !== 240 || root.scrollLeft !== 0 || body.scrollTop !== 0 || b
         "if (root.scrollTop !== 36 || outer.scrollTop !== 0 || outer.getBoundingClientRect().y !== -26) throw 'live viewport state';",
     );
 
-    // The measured forward vertical range works while horizontal scrolling
-    // and unrelated root and positioned-ancestor offsets remain unchanged.
+    // The measured panel begins at zero on both axes. Root and positioned
+    // ancestor offsets remain independent.
     let commits = page.state.dom_commits;
-    page.clear_console();
-    let source = "document.getElementById('scroller').scrollLeft;";
-    let outcome = page.console_eval(&mut doc, &mut forms, source);
-    assert_eq!(outcome.errors, 1, "{source}\n{}", page.report());
-    assert!(page.report().to_ascii_lowercase().contains("scroll"));
+    run(&mut doc, &mut forms, &mut page,
+        "if(document.getElementById('scroller').scrollLeft!==0)throw 'initial measured horizontal panel offset';");
     assert_eq!(page.state.dom_commits, commits);
     kept(&doc, &forms, &mut page);
     run(

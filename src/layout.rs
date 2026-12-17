@@ -566,6 +566,7 @@ pub struct ViewportLayout {
     fixed: FixedGeometry,
     scroll: i32,
     nested_scrolls: HashMap<usize, i32>,
+    nested_scrolls_x: HashMap<usize, i32>,
     scroll_parents: Vec<Option<usize>>,
     clip_parents: Vec<Option<usize>>,
 }
@@ -730,11 +731,12 @@ impl ViewportLayout {
         }
     }
 
-    /// Move one measured vertical scrollport's descendants in the same
+    /// Move one measured scrollport's descendants on its selected axis in the
     /// retained scene used by paint, pointer hits and CSSOM visual geometry.
     /// The clip stays at the panel padding box; raw hit bounds are re-clipped
     /// after every move so previously hidden targets can become reachable.
     pub(crate) fn nested_scrolls(&self) -> &HashMap<usize, i32> { &self.nested_scrolls }
+    pub(crate) fn nested_scrolls_x(&self) -> &HashMap<usize, i32> { &self.nested_scrolls_x }
 
     /// Use the painted hit and its DOM ancestors so an overlay cannot steal a
     /// wheel tick for a panel behind it. Only measured forward vertical ranges
@@ -854,6 +856,18 @@ impl ViewportLayout {
     pub(crate) fn set_nested_scroll(
         &mut self, doc: &Document, node: usize, offset: i32,
     ) -> Result<bool, String> {
+        self.set_nested_scroll_axis(doc, node, offset, false)
+    }
+
+    pub(crate) fn set_nested_scroll_x(
+        &mut self, doc: &Document, node: usize, offset: i32,
+    ) -> Result<bool, String> {
+        self.set_nested_scroll_axis(doc, node, offset, true)
+    }
+
+    fn set_nested_scroll_axis(
+        &mut self, doc: &Document, node: usize, offset: i32, horizontal: bool,
+    ) -> Result<bool, String> {
         if node >= doc.nodes.len() || self.border_rects.len() != doc.nodes.len() {
             return Err("Nested scroll target no longer belongs to this layout.".into());
         }
@@ -861,13 +875,16 @@ impl ViewportLayout {
             .map_err(|_| "Nested scroll requires complete overflow style.")? else {
             return Ok(false);
         };
-        if !overflow.y.scrollable() { return Ok(false); }
+        if !(if horizontal { overflow.x } else { overflow.y }).scrollable() { return Ok(false); }
         let client = self.client_boxes.get(node).copied().flatten()
             .ok_or("Nested scroll requires a measured client box.")?;
-        let height = self.scroll_heights.get(node).copied().flatten()
+        let extent = (if horizontal { &self.scroll_widths } else { &self.scroll_heights })
+            .get(node).copied().flatten()
             .ok_or("Nested scroll requires measured forward-origin geometry.")?;
-        let offset = offset.clamp(0, height.saturating_sub(client.height).max(0));
-        let previous = self.nested_scrolls.get(&node).copied().unwrap_or(0);
+        let size = if horizontal { client.width } else { client.height };
+        let offset = offset.clamp(0, extent.saturating_sub(size).max(0));
+        let previous = (if horizontal { &self.nested_scrolls_x } else { &self.nested_scrolls })
+            .get(&node).copied().unwrap_or(0);
         let delta = previous.saturating_sub(offset);
         if delta == 0 { return Ok(false); }
         let mut descendants = vec![false; doc.nodes.len()];
@@ -879,12 +896,12 @@ impl ViewportLayout {
         }
         for (index, run) in self.runs.iter_mut().enumerate() {
             if !self.fixed_runs[index] && descendants.get(run.node).copied().unwrap_or(false) {
-                run.y = run.y.saturating_add(delta);
+                if horizontal { run.x = run.x.saturating_add(delta); } else { run.y = run.y.saturating_add(delta); }
             }
         }
         for (index, control) in self.controls.iter_mut().enumerate() {
             if !self.fixed_controls[index] && descendants.get(control.node).copied().unwrap_or(false) {
-                control.y = control.y.saturating_add(delta);
+                if horizontal { control.x = control.x.saturating_add(delta); } else { control.y = control.y.saturating_add(delta); }
             }
         }
         for (index, item) in self.items.iter_mut().enumerate() {
@@ -897,16 +914,21 @@ impl ViewportLayout {
             };
             if !descendants.get(owner).copied().unwrap_or(false) { continue; }
             match item {
-                PaintItem::Rect { y, .. } | PaintItem::RoundedRect { y, .. }
-                | PaintItem::Background { y, .. } | PaintItem::Image { y, .. }
-                | PaintItem::HitBox { y, .. } => *y = y.saturating_add(delta),
+                PaintItem::Rect { x, y, .. } | PaintItem::RoundedRect { x, y, .. }
+                | PaintItem::Background { x, y, .. } | PaintItem::Image { x, y, .. }
+                | PaintItem::HitBox { x, y, .. } => {
+                    if horizontal { *x = x.saturating_add(delta); }
+                    else { *y = y.saturating_add(delta); }
+                },
                 PaintItem::Text(_) | PaintItem::Control(_) => {}
             }
         }
-        for (index, (_, y)) in self.anchors.iter_mut().enumerate() {
-            if !self.fixed_anchors[index]
-                && descendants.get(self.anchor_nodes[index]).copied().unwrap_or(false) {
-                *y = y.saturating_add(delta);
+        if !horizontal {
+            for (index, (_, y)) in self.anchors.iter_mut().enumerate() {
+                if !self.fixed_anchors[index]
+                    && descendants.get(self.anchor_nodes[index]).copied().unwrap_or(false) {
+                    *y = y.saturating_add(delta);
+                }
             }
         }
         if self.visual_border_rects.is_empty() {
@@ -923,7 +945,7 @@ impl ViewportLayout {
         for (index, rect) in self.visual_border_rects.iter_mut().enumerate() {
             if descendants[index] {
                 if let Some(rect) = rect.as_mut() {
-                    if !rect.fixed { rect.y += f64::from(delta); }
+                    if !rect.fixed { if horizontal { rect.x += f64::from(delta); } else { rect.y += f64::from(delta); } }
                 }
             }
         }
@@ -996,12 +1018,12 @@ impl ViewportLayout {
             }
         }
         if self.raw_hits.len() != self.hits.len() || self.hit_clips.len() != self.hits.len() {
-            return Err("Nested scrolling requires retained unclipped hit geometry.".into());
+            return Err(format!("Nested scrolling requires retained unclipped hit geometry (raw {}, hits {}, clips {}).", self.raw_hits.len(), self.hits.len(), self.hit_clips.len()));
         }
         self.hits.clear();
         for (index, source) in self.raw_hits.iter_mut().enumerate() {
             if !self.fixed_hits[index] && descendants.get(source.node).copied().unwrap_or(false) {
-                source.y = source.y.saturating_add(delta);
+                if horizontal { source.x = source.x.saturating_add(delta); } else { source.y = source.y.saturating_add(delta); }
             }
             let mut hit = source.clone();
             if let Some(clip) = self.hit_clips[index] {
@@ -1022,8 +1044,9 @@ impl ViewportLayout {
                 has_fixed: fixed.iter().any(|&value| value),
             }).collect();
         self.build_paint_chunks();
-        if offset == 0 { self.nested_scrolls.remove(&node); }
-        else { self.nested_scrolls.insert(node, offset); }
+        let offsets = if horizontal { &mut self.nested_scrolls_x } else { &mut self.nested_scrolls };
+        if offset == 0 { offsets.remove(&node); }
+        else { offsets.insert(node, offset); }
         Ok(true)
     }
 
@@ -1537,6 +1560,7 @@ fn format_viewport(
         fixed: FixedGeometry::default(),
         scroll: 0,
         nested_scrolls: HashMap::new(),
+        nested_scrolls_x: HashMap::new(),
         scroll_parents: Vec::new(),
         clip_parents: Vec::new(),
     };
@@ -2546,10 +2570,15 @@ impl<'a> Engine<'a> {
 
     fn retain_nested_hits(&self) -> bool {
         self.styles.iter().enumerate().any(|(node, style)| {
-            style.overflow.y.scrollable()
-                && self.layout.client_boxes.get(node).copied().flatten()
-                    .zip(self.layout.scroll_heights.get(node).copied().flatten())
-                    .is_some_and(|(client, height)| height > client.height)
+            self.layout.client_boxes.get(node).copied().flatten()
+                .is_some_and(|client| {
+                    (style.overflow.y.scrollable()
+                        && self.layout.scroll_heights.get(node).copied().flatten()
+                            .is_some_and(|height| height > client.height))
+                    || (style.overflow.x.scrollable()
+                        && self.layout.scroll_widths.get(node).copied().flatten()
+                            .is_some_and(|width| width > client.width))
+                })
         })
     }
 
