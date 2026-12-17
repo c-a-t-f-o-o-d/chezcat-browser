@@ -80,6 +80,8 @@ impl Entry {
 /// error. Open errors belong to the UI and must remain visible until resolved.
 pub struct Store {
     path: Option<PathBuf>,
+    #[cfg(windows)]
+    selected_parent: Option<PathBuf>,
     original: Option<Vec<u8>>,
     wrapped_key: Vec<u8>,
     key: Option<SecretKey>,
@@ -92,6 +94,8 @@ impl Store {
     /// one directory do not silently share credentials. Reads create nothing.
     pub fn open(profile_path: &Path) -> Result<Self, String> {
         let path = vault_path(profile_path)?;
+        #[cfg(windows)]
+        let selected_parent = Some(selected_vault_parent(path.parent().ok_or("The password vault has no parent folder.")?)?);
         let original = read_snapshot(&path)?;
         let (key, wrapped_key, next_id, entries) = match &original {
             Some(bytes) => {
@@ -100,7 +104,12 @@ impl Store {
             }
             None => (None, Vec::new(), 1, Vec::new()),
         };
-        Ok(Self { path: Some(path), original, wrapped_key, key, next_id, entries })
+        Ok(Self {
+            path: Some(path),
+            #[cfg(windows)]
+            selected_parent,
+            original, wrapped_key, key, next_id, entries,
+        })
     }
 
     /// An explicit test fixture, never a fallback for unavailable protection.
@@ -108,6 +117,8 @@ impl Store {
     pub fn memory() -> Self {
         Self {
             path: None,
+            #[cfg(windows)]
+            selected_parent: None,
             original: None,
             wrapped_key: Vec::new(),
             key: None,
@@ -213,6 +224,10 @@ impl Store {
     }
 
     fn commit(&mut self, next_id: u64, entries: Vec<Entry>) -> Result<(), String> {
+        self.commit_with(next_id, entries, || ())
+    }
+
+    fn commit_with(&mut self, next_id: u64, entries: Vec<Entry>, after_parent_creation: impl FnOnce()) -> Result<(), String> {
         let plaintext = encode_entries(next_id, &entries)?;
         #[cfg(test)]
         if self.path.is_none() {
@@ -240,14 +255,23 @@ impl Store {
             directories.mode(0o700);
         }
         directories.create(parent).map_err(|error| format!("Cannot create the password-vault folder: {error}"))?;
+        #[cfg(windows)]
+        self.check_selected_parent(path)?;
+        after_parent_creation();
+        #[cfg(windows)]
+        self.check_selected_parent(path)?;
         let _lock = WriterLock::acquire(path)?;
         self.check_original(path)?;
+        #[cfg(windows)]
+        self.check_selected_parent(path)?;
         let mut staged = Temporary::create(path)?;
         let file = staged.file.as_mut().ok_or("The staged vault is unavailable.")?;
         file.write_all(&encoded).and_then(|()| file.sync_all())
             .map_err(|error| format!("Cannot finish saving the encrypted vault: {error}"))?;
         staged.file.take();
         self.check_original(path)?;
+        #[cfg(windows)]
+        self.check_selected_parent(path)?;
         fs::rename(&staged.path, path)
             .map_err(|error| format!("Cannot replace the encrypted vault: {error}"))?;
         staged.installed = true;
@@ -256,6 +280,24 @@ impl Store {
         if let Some(wrapped) = new_wrapped { self.wrapped_key = wrapped; }
         self.next_id = next_id;
         self.entries = entries;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn check_selected_parent(&self, path: &Path) -> Result<(), String> {
+        use std::os::windows::fs::MetadataExt;
+        let expected = self.selected_parent.as_ref().ok_or("The selected password-vault folder is unavailable.")?;
+        let parent = path.parent().ok_or("The password vault has no parent folder.")?;
+        let metadata = fs::symlink_metadata(parent)
+            .map_err(|error| format!("Cannot inspect the password-vault folder: {error}"))?;
+        if metadata.file_attributes() & 0x400 != 0 || !metadata.is_dir() {
+            return Err("The password-vault folder was redirected before saving.".into());
+        }
+        let actual = fs::canonicalize(parent)
+            .map_err(|error| format!("Cannot resolve the password-vault folder before saving: {error}"))?;
+        if &actual != expected {
+            return Err("The password-vault folder changed before saving.".into());
+        }
         Ok(())
     }
 
@@ -290,6 +332,25 @@ pub fn canonical_origin(site: &str) -> Result<String, String> {
         return Err("Save passwords for HTTPS sites, or HTTP on localhost only.".into());
     }
     Ok(format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header()))
+}
+
+#[cfg(windows)]
+fn selected_vault_parent(parent: &Path) -> Result<PathBuf, String> {
+    // Opening a fresh profile is side-effect free. Resolve the nearest existing
+    // ancestor, then retain the missing suffix as the selected destination.
+    for ancestor in parent.ancestors() {
+        match fs::canonicalize(ancestor) {
+            Ok(mut selected) => {
+                let suffix = parent.strip_prefix(ancestor)
+                    .map_err(|error| format!("Cannot locate the selected password-vault folder: {error}"))?;
+                selected.push(suffix);
+                return Ok(selected);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("Cannot resolve the selected password-vault folder: {error}")),
+        }
+    }
+    Err("Cannot resolve the selected password-vault folder.".into())
 }
 
 pub fn vault_path(profile_path: &Path) -> Result<PathBuf, String> {
