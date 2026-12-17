@@ -59,10 +59,11 @@ fn style_slot_notifications_refusal_preserves_style_data_and_pending_records() {
     let limit = p.state.retained_limit;
     p.state.retained_limit = p.state.retained;
     let generation = p.state.dom_commits;
-    let source = format!("node.style.fontFamily='{}';", "OriginalFamily".repeat(80));
-    let out = p.console_eval(&mut d, &mut f, &source);
+    // Use a valid family list so parsing reaches the retained-storage guard.
+    let source = "node.style.fontFamily='OriginalFamily, Arial, sans-serif';";
+    let out = p.console_eval(&mut d, &mut f, source);
     assert_eq!(out.errors, 1);
     assert_eq!(p.state.dom_commits, generation);
     p.state.retained_limit = limit;
-    run(&mut d,&mut f,&mut p,"if(node.getAttribute('style')!==before||obs.takeRecords().length)throw 'style refusal leaked data or record';node.style.color='#40a020';var records=obs.takeRecords();if(records.length!==1||records[0].oldValue!==before||records[0].target!==node)throw 'style observer recovery';");
+    run(&mut d,&mut f,&mut p,"if(node.getAttribute('style')!==before||obs.takeRecords().length)throw 'style refusal leaked data or record';node.style.fontFamily='OriginalFamily, Arial, sans-serif';if(!node.style.fontFamily)throw 'valid family';var records=obs.takeRecords();if(records.length!==1||records[0].oldValue!==before||records[0].target!==node)throw 'style observer recovery';");
 }

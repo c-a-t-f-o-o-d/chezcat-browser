@@ -1,7 +1,7 @@
 //! Original bounded, local URL and URLSearchParams values.
-//! This module implements the HTTP(S) part of the WHATWG URL API. It neither
-//! fetches resources nor changes the browser's stricter network URL parser.
-//! Non-HTTP(S) URL records and IDNA conversion remain explicit capability failures.
+//! URL values support HTTP(S) and opaque data: and about: paths. Settings,
+//! hyperlink projection and requests still require the HTTP(S) parser.
+//! No resource loading or IDNA conversion is performed here.
 //! Source: https://url.spec.whatwg.org/#api (algorithms, not engine source).
 
 use super::{Builtin, Declaration, Fault, Host, Ordinary, Runtime, StringKey, Value};
@@ -13,9 +13,24 @@ const MAX_PAIRS: usize = 1024;
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 type Pair = (String, String);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    Http,
+    Https,
+    Data,
+    About,
+}
+impl Scheme {
+    fn opaque(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("data") { Some(Self::Data) }
+        else if name.eq_ignore_ascii_case("about") { Some(Self::About) }
+        else { None }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Url {
-    secure: bool,
+    scheme: Scheme,
     username: String,
     password: String,
     hostname: String,
@@ -34,14 +49,18 @@ impl Url {
             + self.fragment.as_ref().map_or(0, String::len)
     }
     fn protocol(&self) -> &'static str {
-        if self.secure {
-            "https:"
-        } else {
-            "http:"
+        match self.scheme {
+            Scheme::Http => "http:",
+            Scheme::Https => "https:",
+            Scheme::Data => "data:",
+            Scheme::About => "about:",
         }
     }
+    fn opaque(&self) -> bool {
+        matches!(self.scheme, Scheme::Data | Scheme::About)
+    }
     fn default_port(&self) -> u16 {
-        if self.secure {
+        if self.scheme == Scheme::Https {
             443
         } else {
             80
@@ -54,11 +73,12 @@ impl Url {
         }
     }
     fn origin(&self) -> String {
+        if self.opaque() { return "null".into(); }
         format!("{}//{}", self.protocol(), self.host())
     }
     fn serialized_len(&self) -> usize {
         self.protocol().len()
-            + 2
+            + if self.opaque() { 0 } else { 2 }
             + self.hostname.len()
             + self.port.map_or(0, |p| p.to_string().len() + 1)
             + if self.username.is_empty() && self.password.is_empty() {
@@ -79,7 +99,7 @@ impl Url {
     fn href(&self) -> String {
         let mut text = String::with_capacity(self.serialized_len());
         text.push_str(self.protocol());
-        text.push_str("//");
+        if !self.opaque() { text.push_str("//"); }
         if !self.username.is_empty() || !self.password.is_empty() {
             text.push_str(&self.username);
             if !self.password.is_empty() {
@@ -229,6 +249,8 @@ enum Encode {
     User,
     Path,
     Query,
+    OpaqueQuery,
+    OpaquePath,
     Form,
 }
 
@@ -238,6 +260,9 @@ fn serialize_fragment(input: &str) -> Result<String, ParseError> {
 }
 
 fn encode_byte(b: u8, set: Encode) -> bool {
+    if matches!(set, Encode::OpaquePath) {
+        return !(0x20..=0x7e).contains(&b);
+    }
     if matches!(set, Encode::Form) {
         return !(b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_'));
     }
@@ -264,7 +289,8 @@ fn encode_byte(b: u8, set: Encode) -> bool {
                 | b']'
                 | b'|'
         ),
-        Encode::Form => unreachable!(),
+        Encode::OpaqueQuery => b == b'#',
+        Encode::OpaquePath | Encode::Form => unreachable!(),
     }
 }
 fn encode(input: &str, set: Encode, max: usize) -> Result<String, ParseError> {
@@ -609,27 +635,66 @@ fn parse_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
     if input.len() > MAX_URL_BYTES {
         return Err(ParseError::Limit("URL length limit reached (16 KiB)."));
     }
+    parse_http_url(&clean(input, true), base)
+}
+
+// Only the value API admits opaque paths. Keep request and hyperlink parsing
+// separate even when the argument originated from a URL object.
+fn parse_value_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
+    if input.len() > MAX_URL_BYTES {
+        return Err(ParseError::Limit("URL length limit reached (16 KiB)."));
+    }
     let normalized = clean(input, true);
-    let input = normalized.as_str();
+    if let Some((name, rest)) = scheme(&normalized) {
+        if let Some(kind) = Scheme::opaque(name) {
+            if rest.starts_with('/') {
+                return Err(ParseError::Unsupported("Hierarchical data: and about: URLs are not supported."));
+            }
+            let (head, query, fragment) = split_tail(rest);
+            let mut path = encode(head, Encode::OpaquePath, MAX_URL_BYTES)?;
+            if path.ends_with(' ') && (query.is_some() || fragment.is_some()) {
+                path.pop();
+                path.push_str("%20");
+            }
+            let value = Url {
+                scheme: kind, username: String::new(), password: String::new(),
+                hostname: String::new(), port: None, path,
+                query: query.map(|q| encode(q, Encode::OpaqueQuery, MAX_URL_BYTES)).transpose()?,
+                fragment: fragment.map(serialize_fragment).transpose()?,
+            };
+            value.check()?;
+            return Ok(value);
+        }
+    } else if let Some(base) = base.filter(|b| b.opaque()) {
+        let hash = normalized.strip_prefix('#').ok_or(ParseError::Invalid)?;
+        let mut value = base.clone();
+        value.fragment = Some(serialize_fragment(hash)?);
+        value.check()?;
+        return Ok(value);
+    }
+    parse_http_url(&normalized, base.filter(|b| !b.opaque()))
+}
+
+fn parse_http_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
     let specified = scheme(input);
-    let (secure, rest, absolute) = if let Some((name, rest)) = specified {
-        let secure = if name.eq_ignore_ascii_case("https") {
-            true
+    let (kind, rest, absolute) = if let Some((name, rest)) = specified {
+        let kind = if name.eq_ignore_ascii_case("https") {
+            Scheme::Https
         } else if name.eq_ignore_ascii_case("http") {
-            false
+            Scheme::Http
         } else {
             return Err(ParseError::Unsupported(
                 "URL values support only HTTP(S) schemes.",
             ));
         };
-        let absolute = base.is_none_or(|b| b.secure != secure)
+        let absolute = base.is_none_or(|b| b.scheme != kind)
             || rest.starts_with("//")
             || rest.starts_with("/\\")
             || rest.starts_with("\\/")
             || rest.starts_with("\\\\");
-        (secure, rest, absolute)
+        (kind, rest, absolute)
     } else {
-        (base.ok_or(ParseError::Invalid)?.secure, input, false)
+        (base.ok_or(ParseError::Invalid)?.scheme, input, false)
     };
     let (head, query, fragment) = split_tail(rest);
     let normalized_head = head.replace('\\', "/");
@@ -643,7 +708,7 @@ fn parse_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
             .map_or((None, authority), |(a, b)| (Some(a), b));
         let (host, porttext) = host_port(authority)?;
         let hostname = hostname(host)?;
-        let default = if secure { 443 } else { 80 };
+        let default = if kind == Scheme::Https { 443 } else { 80 };
         let port = porttext
             .map(|p| port(p, default, false))
             .transpose()?
@@ -658,7 +723,7 @@ fn parse_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
             (String::new(), String::new())
         };
         Url {
-            secure,
+            scheme: kind,
             username,
             password,
             hostname,
@@ -707,13 +772,27 @@ fn mutate_component(value: &mut Url, name: &str, text: &str) -> Result<bool, Par
     } else {
         clean(text, false)
     };
+    if value.opaque() {
+        match name {
+            "protocol" => {
+                let Some(scheme) = Scheme::opaque(text.split(':').next().unwrap_or("")) else {
+                    return Ok(false);
+                };
+                value.scheme = scheme;
+                return Ok(true);
+            }
+            "search" | "hash" => {}
+            _ => return Ok(false),
+        }
+    }
     match name {
         "username" => value.username = encode(&text, Encode::User, MAX_URL_BYTES)?,
         "password" => value.password = encode(&text, Encode::User, MAX_URL_BYTES)?,
         "pathname" => value.path = path(&text)?,
         "search" => {
             value.query = if text.is_empty() { None } else {
-                Some(encode(text.strip_prefix('?').unwrap_or(&text), Encode::Query, MAX_URL_BYTES)?)
+                let set = if value.opaque() { Encode::OpaqueQuery } else { Encode::Query };
+                Some(encode(text.strip_prefix('?').unwrap_or(&text), set, MAX_URL_BYTES)?)
             };
         }
         "hash" => {
@@ -724,9 +803,9 @@ fn mutate_component(value: &mut Url, name: &str, text: &str) -> Result<bool, Par
         "protocol" => {
             let name = text.split(':').next().unwrap_or("");
             if name.eq_ignore_ascii_case("http") {
-                value.secure = false;
+                value.scheme = Scheme::Http;
             } else if name.eq_ignore_ascii_case("https") {
-                value.secure = true;
+                value.scheme = Scheme::Https;
             } else if name.eq_ignore_ascii_case("file")
                 && (!value.username.is_empty() || !value.password.is_empty() || value.port.is_some())
             {
@@ -1223,13 +1302,13 @@ impl Runtime {
         };
         self.work((input.len() + base.as_ref().map_or(0, String::len)).saturating_mul(8))?;
         let base = match base {
-            Some(base) => match parse_url(&base, None) {
+            Some(base) => match parse_value_url(&base, None) {
                 Ok(base) => Some(base),
                 Err(error) => return Ok(Err(error)),
             },
             None => None,
         };
-        Ok(parse_url(&input, base.as_ref()))
+        Ok(parse_value_url(&input, base.as_ref()))
     }
     pub(super) fn url_construct(
         &mut self,
@@ -1476,7 +1555,7 @@ impl Runtime {
         self.work(text.len().saturating_mul(8) + self.url_record(id)?.0.bytes())?;
         let mut value = self.url_record(id)?.0.clone();
         if name == "href" {
-            value = parse_url(&text, None).map_err(ParseError::fault)?;
+            value = parse_value_url(&text, None).map_err(ParseError::fault)?;
             self.url_replace(id, value, true)?;
             return Ok(Value::Undefined);
         }

@@ -317,3 +317,41 @@ fn query_limits_remain_fatal_and_do_not_run_catch_blocks() {
         "false"
     );
 }
+
+#[test]
+fn opaque_url_values_preserve_paths_and_live_params_without_loading() {
+    succeeds(r#"
+var u=new URL("DaTa:text/plain,a b/../é ?q=a'b#jump here"),p=u.searchParams;
+if(u.href!=="data:text/plain,a b/../%C3%A9%20?q=a'b#jump%20here" ||
+   u.protocol!=='data:' || u.origin!=='null' || u.host!=='' || u.hostname!=='' ||
+   u.port!=='' || u.username!=='' || u.password!=='' || p.get('q')!=="a'b")throw 'opaque serialization';
+u.host='example.org';u.port='443';u.username='v';u.password='p';u.pathname='/else';u.protocol='https';
+if(u.pathname!=='text/plain,a b/../%C3%A9%20' || u.host!=='' || u.protocol!=='data:')throw 'path changed';
+u.href='about:blank?q=1';p.set('q','x y');u.hash='a b';
+if(p!==u.searchParams || u.href!=='about:blank?q=x+y#a%20b')throw 'live query';
+if(new URL('#b',u).href!=='about:blank?q=x+y#b'||URL.canParse('child',u)||
+   URL.parse('?q=2',u)!==null || URL.parse('https://example.org',u).href!=='https://example.org/')throw 'opaque base';
+if(!URL.canParse('data:text/plain,hello')||URL.parse('about:blank').origin!=='null')throw 'static';
+u.protocol='data';u.search="?x='";u.hash='';
+if(String(u)!=="data:blank?x='")throw 'non-special query';
+u.href='https://example.org/x?y=z';
+if(u.origin!=='https://example.org'||p.get('y')!=='z')throw 'restore';
+'ok';"#);
+}
+
+#[test]
+fn opaque_url_values_keep_projection_request_and_size_limits() {
+    let mut runtime = Runtime::for_test();
+    for raw in ["data:text/plain,hello", "about:blank"] {
+        assert!(parse_value_url(raw, None).is_ok());
+        assert!(project(raw, None, "href").is_err());
+        assert!(runtime.fetch_request_url(raw, "https://example.org/", None).is_err());
+    }
+    let path = "x".repeat(MAX_URL_BYTES - "data:".len());
+    let input = format!("data:{path}");
+    let base = parse_value_url(&input, None).unwrap_or_else(|_| panic!("exact URL length"));
+    assert_eq!(base.href(), input);
+    assert!(matches!(parse_value_url("#", Some(&base)), Err(ParseError::Limit(_))));
+    assert!(matches!(parse_value_url(&format!("data:{}", "é".repeat(3000)), None),
+        Err(ParseError::Limit(_))));
+}
