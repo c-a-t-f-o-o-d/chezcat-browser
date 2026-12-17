@@ -2268,7 +2268,8 @@ impl App {
             if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(self.scroll_x); }
             return;
         }
-        let maximum = self.page.viewport_scroll_width.saturating_sub(self.width - 12).max(0);
+        let maximum = self.input_viewport().map_or(0, |viewport|
+            viewport.viewport_scroll_width.saturating_sub(self.width - 12).max(0));
         let scroll = scroll.clamp(0, maximum);
         let moved = scroll != self.scroll_x;
         if moved {
@@ -2277,7 +2278,7 @@ impl App {
             self.hover = None;
         }
         self.scroll_x = scroll;
-        if self.view == View::Page { self.page.set_root_scroll_x(scroll, self.width - 12); }
+        if !self.native_page_active() { self.page.set_root_scroll_x(scroll, self.width - 12); }
         if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(scroll); }
         if moved { self.refresh_native_hover(); }
         if moved && self.native_page_active() { self.request_visual_update(); }
