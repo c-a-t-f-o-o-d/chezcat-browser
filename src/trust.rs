@@ -29,9 +29,27 @@ impl Store {
 
     pub fn from_file(path: &Path) -> Result<Self, String> {
         const MAX_FILE: u64 = 2 * 1024 * 1024;
-        let file = std::fs::File::open(path)
-            .map_err(|e| format!("Cannot open trust file {}: {e}", path.display()))?;
-        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Inspect the selected final entry itself. A linked pathname must
+            // not delegate HTTPS trust authority to a different PEM file.
+            std::fs::OpenOptions::new().read(true)
+                .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+                .open(path)
+        };
+        #[cfg(not(windows))]
+        let file = std::fs::File::open(path);
+        let file = file.map_err(|e| format!("Cannot open trust file {}: {e}", path.display()))?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        } {
+            return Err("The trust-file path must name a regular PEM file.".into());
+        }
+        if !metadata.is_file() {
             return Err("The trust-file path must name a regular PEM file.".into());
         }
         let mut bytes = Vec::new();
@@ -117,6 +135,26 @@ mod tests {
         }
     }
     impl Drop for OwnedFile { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+
+    #[cfg(windows)]
+    #[test]
+    fn custom_trust_rejects_final_file_symlink_but_accepts_regular_pem() {
+        use std::os::windows::fs::symlink_file;
+        let root = OwnedFile::new(include_bytes!("../tools/https-demo/ca.pem"));
+        let regular = Store::from_file(&root.0).unwrap();
+        assert_eq!(regular.roots().unwrap().len(), 1);
+        let link = root.0.with_extension("link.pem");
+        if let Err(error) = symlink_file(&root.0, &link) {
+            // Some Windows runners do not grant symlink creation. The tested
+            // production boundary still rejects links when they can exist.
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314) { return; }
+            panic!("Cannot create trust-file symlink fixture: {error}");
+        }
+        let _link = OwnedFile(link.clone());
+        assert!(Store::from_file(&link).is_err(),
+            "a final-path symlink must not delegate selected trust authority");
+    }
 
     #[test]
     fn custom_trust_accepts_more_than_128_raw_pem_roots_and_verifies_real_path() {
