@@ -1339,3 +1339,48 @@ fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_window_link");
 }
+
+#[test]
+fn window_viewport_readbacks_actual_app_scroll_progress_and_trusted_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let expected_height = app.viewport_height();
+    let expected_width = app.width - 12;
+    let source = format!(r#"
+var marker=document.getElementById('bottom-marker');
+marker.onclick=function(e){{if(!e.isTrusted)throw 'trusted viewport link required';e.preventDefault();document.title='Trusted_window_progress_link';}};
+action.onclick=function(){{
+ if(window.innerWidth!=={expected_width}||window.innerHeight!=={expected_height}||window.scrollY!==0||window.pageYOffset!==0||window.scrollX!==0||window.pageXOffset!==0||scrollY!==0||pageYOffset!==0||innerWidth!=={expected_width}||innerHeight!=={expected_height})throw 'initial Window viewport geometry';
+ window.scrollTo(0,700);
+ if(window.scrollY!==700||window.pageYOffset!==700||root.scrollTop!==700||scrollY!==700||pageYOffset!==700)throw 'live Window scroll progress';
+ document.title='Window_progress_revealed';
+}};
+"#);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms, &source);
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, 0);
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Window_progress_revealed");
+    assert_eq!(app.scroll, 700);
+    let rect = app.page.border_rects[marker].unwrap();
+    let x = rect.x + 5;
+    let y = app.content_top() + rect.y - app.scroll + 5;
+    assert!(y >= app.content_top() && y < app.content_bottom());
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    let (action, hit) = app.primary_anchor_down(x, y, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Window progress revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, x, y, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: f64::from(x), screen_y: f64::from(y),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_window_progress_link");
+}

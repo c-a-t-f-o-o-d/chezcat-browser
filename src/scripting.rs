@@ -8760,6 +8760,8 @@ impl Host for Bridge<'_> {
                 | "removeEventListener"
                 | "performance"
                 | "Image"
+                | "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset"
+                | "innerWidth" | "innerHeight"
         ) || property == "onmessage" || handler_event(property).is_some()
     }
 
@@ -8769,6 +8771,8 @@ impl Host for Bridge<'_> {
             return Ok(&[("window", true), ("self", true), ("globalThis", false),
                 ("document", true), ("console", true), ("navigator", true),
                 ("clientInformation", true), ("location", true), ("performance", true),
+                ("scrollX", false), ("scrollY", false), ("pageXOffset", false), ("pageYOffset", false),
+                ("innerWidth", false), ("innerHeight", false),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true), ("onformdata", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
@@ -8963,6 +8967,8 @@ impl Host for Bridge<'_> {
                     | "removeEventListener"
                     | "performance"
                     | "Image"
+                    | "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset"
+                    | "innerWidth" | "innerHeight"
             ));
         }
         if object == DOCUMENT {
@@ -9467,6 +9473,7 @@ impl Host for Bridge<'_> {
                 "performance" => Ok(Value::Host(PERFORMANCE)),
                 "navigator" | "clientInformation" => Ok(Value::Host(NAVIGATOR)),
                 "location" => self.location_handle(),
+                "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset" | "innerWidth" | "innerHeight" => self.window_viewport_property(property),
                 "addEventListener" | "removeEventListener" => Err("Reading native method values is not implemented yet; direct calls are supported.".into()),
                 _ => Ok(Value::Undefined),
             };
