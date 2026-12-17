@@ -57,7 +57,7 @@ impl App {
     }
 
     fn input_guard_action(&self, action: &str) -> Result<(), String> {
-        if matches!(action, "fill" | "click" | "snapshot-click" | "link" | "link-target" | "key" | "back" | "address" | "media-surface" | "media-probe") && self.input_access_blocked() {
+        if matches!(action, "fill" | "click" | "click-text" | "snapshot-click" | "link" | "link-target" | "key" | "back" | "address" | "media-surface" | "media-probe") && self.input_access_blocked() {
             return Err("Visible access denial/human verification or document rate limit; stopping without retry.".into());
         }
         Ok(())
@@ -161,6 +161,7 @@ impl App {
                         Ok(())
                     }
                     ["click", name] => self.input_click_control(name, false, &mut log),
+                    ["click-text", text] => self.input_click_text(text, &mut log),
                     ["key", "Enter"] => self.input_key("Enter", "Enter", 0x0d, false, false, None),
                     ["key", "Space"] => self.input_key(" ", "Space", 0x20, false, false, None),
                     ["back"] => self.input_key("ArrowLeft", "ArrowLeft", 0x25, false, true, None),
@@ -253,6 +254,28 @@ impl App {
         self.pointer_down(x, y, false);
         self.pointer_up(x, y);
         if require_focus && self.focus != Focus::Control(node) { return Err("Pointer click did not focus the control.".into()); }
+        Ok(())
+    }
+
+    // Literal rendered text only: no DOM mutation or synthetic event shortcut.
+    fn input_click_text(&mut self, text: &str, log: &mut impl Write) -> Result<(), String> {
+        if text.is_empty() || text.len() > 256 { return Err("Invalid bounded text target.".into()); }
+        let mut matches = self.page.runs.iter().enumerate().filter(|(_, run)| run.text == text);
+        let index = matches.next().ok_or("No exact rendered text target.")?.0;
+        if matches.next().is_some() { return Err("Ambiguous rendered text target.".into()); }
+        let page_y = self.page.runs[index].y;
+        self.scroll_by(page_y - self.scroll - self.viewport_height() / 3);
+        let run = self.page.runs.get(index).filter(|run| run.text == text)
+            .ok_or("Text disappeared while scrolling.")?;
+        let (x, page_y) = (run.x + (run.width() / 2).max(1), run.y + (run.height() / 2).max(1));
+        let y = page_y + self.content_top() - self.scroll;
+        if x < 0 || x >= self.width || y < self.content_top() || y >= self.content_bottom()
+            || self.page.element_node_at(x, page_y) != Some(run.node) {
+            return Err("Rendered text is not an unobstructed visible hit target.".into());
+        }
+        writeln!(log, "Pointer text={text:?} node={} x={x} y={y}", run.node).map_err(|e| e.to_string())?;
+        self.pointer_down(x, y, false);
+        self.pointer_up(x, y);
         Ok(())
     }
 
