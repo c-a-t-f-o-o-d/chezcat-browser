@@ -286,6 +286,17 @@ impl Store {
         recover: bool,
         action: impl FnOnce(&mut Data) -> Result<T, String>,
     ) -> Result<(T, bool, usize), String> {
+        self.transact_inner_after_parent(now, create, recover, || {}, action)
+    }
+
+    fn transact_inner_after_parent<T>(
+        &mut self,
+        now: u64,
+        create: bool,
+        recover: bool,
+        after_parent: impl FnOnce(),
+        action: impl FnOnce(&mut Data) -> Result<T, String>,
+    ) -> Result<(T, bool, usize), String> {
         let Some(path) = self.path.clone() else {
             let mut next = self.data.clone();
             let expired = prune(&mut next, now);
@@ -322,7 +333,13 @@ impl Store {
                 .create(parent)
                 .map_err(|error| format!("Cannot create the history folder: {error}"))?;
         }
+        #[cfg(windows)]
+        let selected_parent = fs::canonicalize(parent)
+            .map_err(|error| format!("Cannot resolve selected history folder: {error}"))?;
+        after_parent();
         let _lock = WriterLock::acquire(&path)?;
+        #[cfg(windows)]
+        ensure_history_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
         let original = read_snapshot(&path)?;
         let (latest, recovered) = match &original {
             Some(bytes) => match decode(bytes) {
@@ -348,6 +365,8 @@ impl Store {
             let encoded = encode(&next)?;
             check_snapshot(&path, &original)?;
             let mut temporary = Temporary::create(&path)?;
+            #[cfg(windows)]
+            ensure_history_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
             temporary
                 .file
                 .as_mut()
@@ -360,6 +379,11 @@ impl Store {
             #[cfg(not(windows))]
             temporary.file.take();
             check_snapshot(&path, &original)?;
+            #[cfg(windows)]
+            {
+                ensure_history_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
+                ensure_history_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
+            }
             fs::rename(&temporary.path, &path)
                 .map_err(|error| format!("Cannot replace the history file: {error}"))?;
             temporary.installed = true;
@@ -712,6 +736,22 @@ fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<
 
 #[cfg(windows)]
 fn ensure_history_identity(file: &File, selected: &Path) -> Result<(), String> {
+    if opened_history_path(file)? != selected {
+        return Err("The opened history path changed before loading.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_history_writer_parent(file: &File, selected_parent: &Path) -> Result<(), String> {
+    if opened_history_path(file)?.parent() != Some(selected_parent) {
+        return Err("The opened history writer parent changed before saving.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn opened_history_path(file: &File) -> Result<PathBuf, String> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
@@ -734,11 +774,7 @@ fn ensure_history_identity(file: &File, selected: &Path) -> Result<(), String> {
             return Err(format!("Cannot resolve opened history: {}", std::io::Error::last_os_error()));
         }
         if length < path.len() {
-            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
-            if actual != selected {
-                return Err("The opened history path changed before loading.".into());
-            }
-            return Ok(());
+            return Ok(PathBuf::from(OsString::from_wide(&path[..length])));
         }
         if length > 32768 {
             return Err("The opened history path is too long.".into());
@@ -1009,6 +1045,43 @@ mod tests {
         });
         if !swapped.get() { return; }
         assert!(loaded.is_err(), "history read synthetic private bytes after ancestor replacement");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn history_writer_does_not_follow_replaced_ancestor_directory() {
+        use std::cell::Cell;
+        use std::os::windows::fs::symlink_dir;
+        let fixture = Fixture::new();
+        let site = fixture.0.join("site");
+        let private = fixture.0.join("private");
+        let moved = fixture.0.join("moved-site");
+        fs::create_dir(&site).unwrap();
+        fs::create_dir(&private).unwrap();
+        let selected = site.join("history.txt");
+        let alternate = private.join("history.txt");
+        let mut store = Store::open(selected.clone()).unwrap();
+        store.configure(enabled(), 100).unwrap();
+        let original = fs::read(&selected).unwrap();
+        fs::write(&alternate, &original).unwrap();
+        let swapped = Cell::new(false);
+        let result = store.transact_inner_after_parent(101, false, false, || {
+            fs::rename(&site, &moved).unwrap();
+            match symlink_dir(&private, &site) {
+                Ok(()) => swapped.set(true),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) => {},
+                Err(error) => panic!("Cannot create history writer ancestor symlink fixture: {error}"),
+            }
+        }, |data| {
+            data.policy.retention_days = Some(7);
+            Ok(())
+        });
+        if !swapped.get() { return; }
+        assert!(matches!(result, Err(ref error) if error.contains("opened history writer parent changed")),
+            "history writer accepted a redirected parent directory: {result:?}");
+        assert_eq!(fs::read(moved.join("history.txt")).unwrap(), original);
+        assert_eq!(fs::read(&alternate).unwrap(), original);
     }
 
     #[cfg(windows)]
