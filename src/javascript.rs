@@ -11634,6 +11634,47 @@ impl Runtime {
             result?;
             return Ok(Value::Undefined);
         }
+        if matches!(method,"\0HTMLInputElement.setRangeText"|"\0HTMLTextAreaElement.setRangeText") {
+            host.native_operation_caller(self.native_access_caller
+                .unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+            if let Err((kind,message))=host.validate_call(object,method,&[]) {
+                return Err(if kind=="TypeError" {Fault::exception(kind,message)}
+                    else {Fault::thrown(self.native_dom_exception(kind,&message)?)});
+            }
+            if args.is_empty() || args.len()==2 {
+                return Err(Fault::exception("TypeError","setRangeText requires one or at least three arguments."));
+            }
+            let mut converted=[Value::Undefined,Value::Undefined,Value::Undefined,Value::String("preserve".into())];
+            let value=self.copy_value(&args[0])?;
+            let primitive=self.primitive_with_hint(value,true,host)?;self.work(primitive.bytes())?;
+            converted[0]=self.checked_value(if primitive.is_string(){primitive}else{Value::String(primitive.script_text()?)})?;
+            if args.len()>=3 {
+                for index in 1..=2 {
+                    let value=self.copy_value(&args[index])?;
+                    let primitive=self.primitive_with_hint(value,false,host)?;self.work(primitive.bytes())?;
+                    converted[index]=Value::Number(primitive.script_number()?);
+                }
+                if let Some(value)=args.get(3).filter(|v|!matches!(v,Value::Undefined)) {
+                    let value=self.copy_value(value)?;
+                    let primitive=self.primitive_with_hint(value,true,host)?;self.work(primitive.bytes())?;
+                    let text=self.checked_value(if primitive.is_string(){primitive}else{Value::String(primitive.script_text()?)})?;
+                    let mode=["select","start","end","preserve"].into_iter().find(|mode|match &text {
+                        Value::String(s)=>s.as_str()==*mode,
+                        Value::StringUnits(s)=>s.iter().copied().eq(mode.encode_utf16()),_=>false,
+                    }).ok_or_else(||Fault::exception("TypeError","Invalid SelectionMode for setRangeText."))?;
+                    converted[3]=Value::String(mode.into());
+                }
+            }
+            host.native_operation_caller(self.native_access_caller
+                .unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
+            self.validate_native_access(object,host)?;
+            let converted=if args.len()==1 {&converted[..1]}else{&converted[..]};
+            return match host.set_control_selection_range(object,method,converted) {
+                Ok(value)=>Ok(value),Err((None,message))=>Err(Fault::new(message)),
+                Err((Some("TypeError"),message))=>Err(Fault::exception("TypeError",message)),
+                Err((Some(kind),message))=>Err(Fault::thrown(self.native_dom_exception(kind,&message)?)),
+            };
+        }
         // Canonical attribute getters ignore arguments; setters use one value.
         let attribute_setter=html_reflection_interface::operation(method).map(|(_,setter)|setter)
             .or_else(||aria_reflection_interface::operation(method).map(|(_,_,setter)|setter));
