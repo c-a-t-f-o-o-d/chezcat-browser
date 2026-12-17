@@ -62,3 +62,38 @@ fn dynamic_options_unadmitted_moves_groups_and_existing_option_text_stay_atomic(
   let(mut d,mut f,mut p,_)=dynamic_options_fixture();let native=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(native_snapshot(&f),native);run(&mut d,&mut f,&mut p,"if(view.length!==2||s.value!=='a'||a.parentNode!==s||b.parentNode!==s)throw 'boundary mutation';");
  }
 }
+
+
+fn formatted_options_fixture()->(Document,Forms,Page,usize){
+ let mut d=crate::html::parse("<!doctype html><body><form id=form><input id=neighbor value=seed><select id=s name=choice required>\n  <option id=a value=a selected>Alpha</option>\n  <option id=b value=b>Beta</option>\n</select></form>");d.scripting_enabled=true;
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("s")).unwrap();assert_eq!(d.nodes[n].children.len(),5);let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+ run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),view=s.options,gap=s.childNodes[2],tail=s.lastChild,events=0;s.addEventListener('input',function(){events++;});s.addEventListener('change',function(){events++;});var c=document.createElement('option');c.value='c';c.appendChild(document.createTextNode('Gamma'));var z=document.createElement('option');z.value='z';z.textContent='Zeta';");(d,f,p,n)
+}
+#[test]
+fn formatted_options_insert_append_remove_preserve_text_and_native_state(){
+ let(mut d,mut f,mut p,n)=formatted_options_fixture();let texts=d.nodes[n].children.iter().copied().filter(|&x|matches!(d.nodes[x].kind,NodeKind::Text(_))).collect::<Vec<_>>();let owner=f.controls[&n].owner;
+ run(&mut d,&mut f,&mut p,"c.defaultSelected=true;s.insertBefore(c,gap);s.appendChild(z);if(s.childNodes.length!==7||s.childNodes[2]!==c||s.childNodes[3]!==gap||s.childNodes[5]!==tail||view.length!==4||view[1]!==c||view[3]!==z||s.value!=='c'||s.selectedIndex!==1||events)throw 'formatted insert';s.removeChild(c);if(s.value!=='a'||view.length!==3)throw 'fallback';s.removeChild(a);s.removeChild(z);if(view.length!==1||view[0]!==b||s.value!=='b'||s.childNodes.length!==4||gap.parentNode!==s||events)throw 'formatted remove';s.removeChild(b);if(view.length||s.childNodes.length!==3||s.selectedIndex!==-1||s.value!=='')throw 'text only';");
+ assert_eq!(d.nodes[n].children,texts);assert_eq!(f.controls[&n].owner,owner);assert!(f.controls[&n].required);assert_eq!(f.controls[&n].caption,"");assert!(f.controls[&n].select.as_ref().unwrap().options.is_empty());
+}
+#[test]
+fn formatted_options_dirty_selection_reset_and_physical_mutation_records(){
+ let(mut d,mut f,mut p,n)=formatted_options_fixture();
+ run(&mut d,&mut f,&mut p,"s.selectedIndex=1;c.defaultSelected=true;var watch=new MutationObserver(function(){});watch.observe(s,{childList:true});var range=document.createRange();range.selectNodeContents(s);s.insertBefore(c,gap);s.removeChild(a);var records=watch.takeRecords();if(s.value!=='b'||s.selectedIndex!==1||!b.selected||c.selected||records.length!==2||records[0].previousSibling!==a||records[0].nextSibling!==gap||records[0].addedNodes[0]!==c||records[1].removedNodes[0]!==a||records[1].nextSibling!==c||range.startOffset!==0||range.endOffset!==5||events)throw 'physical positions';");
+ let state=f.controls[&n].select.as_ref().unwrap();assert_eq!(state.options.iter().map(|o|o.dirty_selected).collect::<Vec<_>>(),vec![false,true]);assert_eq!(f.controls[&n].caption,"Beta");
+ run(&mut d,&mut f,&mut p,"document.getElementById('form').reset();if(s.value!=='c'||s.selectedIndex!==0||!c.selected||events)throw 'updated defaults';");assert_eq!(f.controls[&n].caption,"Gamma");
+}
+#[test]
+fn formatted_options_resource_refusal_keeps_text_and_recovers(){
+ for operation in ["s.insertBefore(c,gap);","s.appendChild(c);","s.removeChild(a);"]{for mode in 0..4{
+  let(mut d,mut f,mut p,n)=formatted_options_fixture();run(&mut d,&mut f,&mut p,"var watch=new MutationObserver(function(){});watch.observe(s,{childList:true});");p.state.rebuild(&d).unwrap();let dom=format!("{:?}",d.nodes);let native=native_snapshot(&f);let before=(p.state.retained,p.state.dom_commits);let limit=p.state.retained_limit;p.begin_job();
+  match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};
+  assert!(p.runtime.execute(operation,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{operation} {mode}");assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(native_snapshot(&f),native);assert_eq!((p.state.retained,p.state.dom_commits),before);
+  p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,&format!("if(watch.takeRecords().length||s.childNodes[2]!==gap||s.childNodes.length!==5||view.length!==2||s.value!=='a')throw 'refusal';{operation}if(watch.takeRecords().length!==1||events)throw 'funded recovery';"));assert!(f.controls[&n].select.is_some());
+ }}
+}
+#[test]
+fn formatted_options_text_mutation_moves_and_groups_remain_refused(){
+ for code in ["s.removeChild(gap);","s.appendChild(document.createTextNode('extra'));","s.appendChild(a);","s.insertBefore(b,gap);","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"]{
+  let(mut d,mut f,mut p,_)=formatted_options_fixture();let before=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(native_snapshot(&f),before);run(&mut d,&mut f,&mut p,"if(s.childNodes.length!==5||s.childNodes[2]!==gap||view.length!==2||s.value!=='a'||events)throw 'guard';");
+ }
+}
