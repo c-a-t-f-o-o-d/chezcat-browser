@@ -1575,6 +1575,10 @@ impl Page {
         self.state.geometry.as_mut()?.take_scroll_x_request()
     }
 
+    pub fn take_smooth_root_scroll_target(&mut self) -> Option<(i32, i32)> {
+        self.state.geometry.as_mut()?.take_smooth_root_target()
+    }
+
     pub fn take_nested_scroll_requests(&mut self) -> Vec<(usize, i32)> {
         self.state.geometry.as_mut().map_or_else(Vec::new,
             |geometry| geometry.take_nested_scroll_requests())
