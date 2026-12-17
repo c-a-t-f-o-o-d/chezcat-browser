@@ -2280,6 +2280,7 @@ impl App {
             changed = true;
         }
         if let Some((x, y)) = smooth_root {
+            self.smooth_root_scroll = None;
             if self.view == View::Page && self.alternate.is_none()
                 && !self.native_page_active() && (x != self.scroll_x || y != self.scroll) {
                 let now = std::time::Instant::now();
