@@ -1949,6 +1949,11 @@ impl Runtime {
     {
         self.validate_indexed_host_iteration(handle,None,host)?;
         let native=host.own_keys(handle).map_err(Fault::new)?;
+        // Live indexed wrappers can also expose enumerable interface names
+        // outside the ordinary store. Own-key queries must never include them.
+        let inherited_native = if inherited {
+            host.indexed_interface_keys(handle).map_err(Fault::new)?
+        } else { Vec::new() };
         let mut named=Vec::new();
         if !inherited&&!enumerable_only&&host.named_units_prototype_first(handle){
             let snapshot=host.named_own_keys(handle).map_err(Fault::new)?
@@ -1978,7 +1983,8 @@ impl Runtime {
         } else {Vec::new()};
         let mut seen=std::collections::BTreeSet::new();
         let mut keys=Vec::new();
-        for key in native.into_iter().map(StringKey::from).chain(named).chain(ordinary) {
+        for key in native.into_iter().map(StringKey::from).chain(named).chain(ordinary)
+            .chain(inherited_native.into_iter().map(StringKey::from)) {
             match &key {
                 StringKey::Scalar(name) => self.property_name(name)?,
                 StringKey::Units(units) => self.property_name_units(units)?,

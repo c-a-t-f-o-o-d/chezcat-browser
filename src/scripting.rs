@@ -4897,6 +4897,9 @@ impl Host for Bridge<'_> {
         ((DATASET_BASE..EVENT_BASE).contains(&object) && self.attr_element_receiver(node_handle((object-DATASET_BASE) as usize))).then_some(WINDOW)
     }
     fn expando_owner(&self,object:u32)->Option<u32> {
+        if script_inline_style::handle(object) {
+            return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize)).then_some(WINDOW);
+        }
         if self.inert_implementation(object)||self.inert_parser(object){return Some(WINDOW);}
         if self.validity_receiver(object){return Some(WINDOW);}
         if self.class_list_receiver(object){return Some(WINDOW);}
@@ -5161,6 +5164,29 @@ impl Host for Bridge<'_> {
     }
 
     fn owns_property(&self, object: u32, property: &str) -> bool {
+        if script_inline_style::handle(object) {
+            // CSSOM declaration names and indices are live. Other script keys
+            // use ordinary per-wrapper storage and never write the style attribute.
+            return matches!(property, "length" | "cssText" | "parentRule")
+                || collection_index(property).is_some()
+                || script_inline_style::method(property).is_some()
+                || supported_css_name(property).is_some();
+        }
+        // Route repeated node walks to ordinary prototype lookup without first
+        // testing unrelated element interfaces. Keep form names and inert nodes
+        // on their specialized paths, including adopted node handles.
+        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
+            | "parentNode" | "nodeType" | "nodeName" | "getAttribute")
+            && node_index(object).is_some() && self.inert_interface(object).is_none()
+            && !self.form_author_receiver(object)
+        {
+            let inherited = match property {
+                "nodeType" | "nodeName" => self.node_identity_receiver(object),
+                "getAttribute" => self.ordinary_attribute_method(object, property),
+                _ => self.node_traversal_receiver(object),
+            };
+            if inherited { return false; }
+        }
         if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
         if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
@@ -8022,7 +8048,17 @@ impl Host for Bridge<'_> {
         })
     }
 
+    fn indexed_interface_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
+        if script_inline_style::handle(object) {
+            self.inline_interface_keys()
+        } else {
+            Ok(Vec::new())
+        }
+    }
     fn indexed_iteration_owner(&self, object:u32)->Option<u32> {
+        if script_inline_style::handle(object) {
+            return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize)).then_some(WINDOW);
+        }
         self.collection_owner_window(object).or_else(|| self.node_list_owner(object)).or_else(||self.named_map_receiver(object).then_some(WINDOW)).or_else(||self.class_list_receiver(object).then_some(WINDOW))
     }
 

@@ -1566,6 +1566,11 @@ pub trait Host {
     /// Only genuine, bounded indexed native collections may enter the lazy
     /// Array iterator path. The returned owner must also match native access.
     fn indexed_iteration_owner(&self, _object: u32) -> Option<u32> { None }
+    /// Additional enumerable interface members outside an indexed wrapper's
+    /// ordinary prototype store. Own-key inspection never requests these.
+    fn indexed_interface_keys(&mut self, _object: u32) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     fn argument_conversions(&self, _object: u32, _method: &str, _args: &[Value]) -> &'static [(usize, bool)] {
         &[]
     }
