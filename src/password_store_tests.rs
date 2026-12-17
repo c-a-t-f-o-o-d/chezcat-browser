@@ -375,6 +375,35 @@ fn redirected_vault_ancestor_must_not_receive_a_new_save() {
     fs::remove_dir(&selected_outer).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn writer_lock_cleanup_must_not_delete_a_substituted_lock_file() {
+    let fixture = Fixture::new();
+    let lock = WriterLock::acquire(&fixture.path()).unwrap();
+    assert!(WriterLock::acquire(&fixture.path()).is_err(), "second writer acquired a held lock");
+    let original = fixture.root.join("moved-original-lock");
+    match fs::rename(&lock.path, &original) {
+        Ok(()) => {
+            fs::write(&lock.path, b"unrelated writer lock").unwrap();
+            let replacement = lock.path.clone();
+            drop(lock);
+            assert_eq!(fs::read(&replacement).unwrap(), b"unrelated writer lock",
+                "cleanup removed a different writer's lock");
+        }
+        Err(error) => {
+            assert!(matches!(error.raw_os_error(), Some(5 | 32)),
+                "unexpected lock rename error: {error}");
+            let path = lock.path.clone();
+            assert!(path.exists());
+            drop(lock);
+            assert!(!path.exists(), "owned lock survived handle close");
+            let again = WriterLock::acquire(&fixture.path()).unwrap();
+            drop(again);
+            assert!(!path.exists(), "reacquired lock survived handle close");
+        }
+    }
+}
+
 #[test]
 fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects() {
     let fixture = Fixture::new();
