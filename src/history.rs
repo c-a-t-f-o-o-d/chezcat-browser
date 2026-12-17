@@ -671,6 +671,9 @@ fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<
                 .into(),
         );
     }
+    #[cfg(windows)]
+    let selected_path = fs::canonicalize(path)
+        .map_err(|error| format!("Cannot resolve selected history: {error}"))?;
     after_check();
     #[cfg(windows)]
     let file = {
@@ -695,6 +698,8 @@ fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<
     if !opened.is_file() {
         return Err("The opened history is not a regular file.".into());
     }
+    #[cfg(windows)]
+    ensure_history_identity(&file, &selected_path)?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -703,6 +708,43 @@ fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<
         return Err("The history file exceeds 4 MiB.".into());
     }
     Ok(Some(bytes))
+}
+
+#[cfg(windows)]
+fn ensure_history_identity(file: &File, selected: &Path) -> Result<(), String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS matches fs::canonicalize.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        if length == 0 {
+            return Err(format!("Cannot resolve opened history: {}", std::io::Error::last_os_error()));
+        }
+        if length < path.len() {
+            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
+            if actual != selected {
+                return Err("The opened history path changed before loading.".into());
+            }
+            return Ok(());
+        }
+        if length > 32768 {
+            return Err("The opened history path is too long.".into());
+        }
+        path.resize(length + 1, 0);
+    }
 }
 
 fn check_snapshot(path: &Path, original: &Option<Vec<u8>>) -> Result<(), String> {
@@ -938,6 +980,35 @@ mod tests {
         });
         if !swapped.get() { return; }
         assert!(loaded.is_err(), "history read synthetic private bytes after final-path replacement");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn history_snapshot_does_not_follow_replaced_ancestor_directory() {
+        use std::cell::Cell;
+        use std::os::windows::fs::symlink_dir;
+        let fixture = Fixture::new();
+        let site = fixture.0.join("site");
+        let private = fixture.0.join("private");
+        fs::create_dir(&site).unwrap();
+        fs::create_dir(&private).unwrap();
+        let selected = site.join("history.txt");
+        fs::write(&selected, b"history").unwrap();
+        fs::write(private.join("history.txt"), b"synthetic private bytes").unwrap();
+        assert_eq!(read_snapshot(&selected).unwrap(), Some(b"history".to_vec()));
+        let swapped = Cell::new(false);
+        let loaded = read_snapshot_after_check(&selected, || {
+            fs::remove_file(&selected).unwrap();
+            fs::remove_dir(&site).unwrap();
+            match symlink_dir(&private, &site) {
+                Ok(()) => swapped.set(true),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) => {},
+                Err(error) => panic!("Cannot create history ancestor symlink fixture: {error}"),
+            }
+        });
+        if !swapped.get() { return; }
+        assert!(loaded.is_err(), "history read synthetic private bytes after ancestor replacement");
     }
 
     #[cfg(windows)]
