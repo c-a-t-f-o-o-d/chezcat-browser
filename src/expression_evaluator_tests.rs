@@ -419,3 +419,52 @@ fn heap_evaluation_finite_recursive_array_iterators_fit_one_mib() {
         }
     });
 }
+
+#[test]
+fn lazy_arguments_preserve_aliases_after_return_and_collection() {
+    let (mut runtime, mut host) = realm();
+    runtime.execute(r#"
+        function pair(x,x) {
+            x = 9;
+            return () => [arguments[0], arguments[1], x].join(':');
+        }
+        var first = pair(1), both = pair(1,2);
+        function capture(x) {
+            return () => { arguments[0] = 4; return x; };
+        }
+        var write = capture(1);
+    "#, &mut host).unwrap();
+    runtime.collect_environments();
+    let value = runtime.execute("first()+'|'+both()+'|'+write()", &mut host).unwrap();
+    assert_eq!(value.to_text(), "1::9|1:9:9|4");
+    clean(&runtime);
+}
+
+#[test]
+fn lazy_arguments_respect_shadowing_defaults_and_unmapped_parameters() {
+    let (mut runtime, mut host) = realm();
+    let value = runtime.execute(r#"
+        function named(arguments) { return arguments; }
+        function nested({value: arguments}) { return arguments; }
+        function body(x) { let arguments = x + 1; return arguments; }
+        function def(x = 1) { x = 7; return arguments[0]; }
+        function rest(x, ...tail) { x = 8; return arguments[0]; }
+        function strict(x) { 'use strict'; x = 9; return arguments[0]; }
+        [named(1), nested({value:2}), body(2), def(4), rest(5), strict(6)].join(':');
+    "#, &mut host).unwrap();
+    assert_eq!(value.to_text(), "1:2:3:4:5:6");
+    clean(&runtime);
+}
+
+#[test]
+fn nested_leaf_reads_keep_order_locations_and_charges() {
+    for source in [
+        "function add(x) { return this.y + (x ? x : 0); } add.call({y:3},2)",
+        "function T() { this.ok = (new.target === T); } new T().ok",
+        "var a=1; a += a + 3; a;",
+        "var x=0;\n1 + (x ? 1 : absentValue);",
+        "function read() { return 1 + blocked; let blocked; } read()",
+    ] {
+        assert_eq!(observation(source, false), observation(source, true), "{source}");
+    }
+}

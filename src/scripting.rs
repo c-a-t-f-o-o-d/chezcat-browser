@@ -4313,6 +4313,15 @@ impl Bridge<'_> {
     }
 }
 
+// These Node accessors have no arguments, conversions or setter behavior.
+// Keep them on the native getter path so receiver and document checks still run.
+fn node_walk_getter(method: &str) -> bool {
+    matches!(method,
+        "\0Node.get.firstChild" | "\0Node.get.lastChild" | "\0Node.get.nextSibling"
+        | "\0Node.get.previousSibling" | "\0Node.get.parentNode"
+        | "\0Node.get.nodeType" | "\0Node.get.nodeName")
+}
+
 fn node_traversal_property(operation: &str) -> Option<&'static str> {
     operation.strip_prefix("\0Node.get.")?;
     NODE_TRAVERSAL_GETTERS.iter()
@@ -4897,6 +4906,9 @@ impl Host for Bridge<'_> {
         ((DATASET_BASE..EVENT_BASE).contains(&object) && self.attr_element_receiver(node_handle((object-DATASET_BASE) as usize))).then_some(WINDOW)
     }
     fn expando_owner(&self,object:u32)->Option<u32> {
+        if script_inline_style::handle(object) {
+            return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize)).then_some(WINDOW);
+        }
         if self.inert_implementation(object)||self.inert_parser(object){return Some(WINDOW);}
         if self.validity_receiver(object){return Some(WINDOW);}
         if self.class_list_receiver(object){return Some(WINDOW);}
@@ -5161,6 +5173,29 @@ impl Host for Bridge<'_> {
     }
 
     fn owns_property(&self, object: u32, property: &str) -> bool {
+        if script_inline_style::handle(object) {
+            // CSSOM declaration names and indices are live. Other script keys
+            // use ordinary per-wrapper storage and never write the style attribute.
+            return matches!(property, "length" | "cssText" | "parentRule")
+                || collection_index(property).is_some()
+                || script_inline_style::method(property).is_some()
+                || supported_css_name(property).is_some();
+        }
+        // Route repeated node walks to ordinary prototype lookup without first
+        // testing unrelated element interfaces. Keep form names and inert nodes
+        // on their specialized paths, including adopted node handles.
+        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
+            | "parentNode" | "nodeType" | "nodeName" | "getAttribute" | "hasAttribute")
+            && node_index(object).is_some() && self.inert_interface(object).is_none()
+            && !self.form_author_receiver(object)
+        {
+            let inherited = match property {
+                "nodeType" | "nodeName" => self.node_identity_receiver(object),
+                "getAttribute" | "hasAttribute" => self.ordinary_attribute_method(object, property),
+                _ => self.node_traversal_receiver(object),
+            };
+            if inherited { return false; }
+        }
         if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
         if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
@@ -5757,6 +5792,7 @@ impl Host for Bridge<'_> {
         self.prepare_media_microtask(object,script_media::interface_operation(member).unwrap_or(member),args,setter)
     }
     fn native_setter_property(&self,object:u32,method:&str)->Option<&'static str>{
+        if node_walk_getter(method) { return None; }
         if method==script_element_id::SET&&self.canonical_selector_receiver(object){return Some("id");}
         if method==script_element_class_name::SET&&self.canonical_selector_receiver(object){return Some("className");}
         if method==script_label_html_for::SET&&self.html_label_receiver(object){return Some("htmlFor");}
@@ -6108,6 +6144,7 @@ impl Host for Bridge<'_> {
         self.control_range(object,method,args)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if node_walk_getter(method) { return &[]; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return &[(0, true)]; }
         if script_control_select::range_method(method) {return &[(0,false),(1,false),(2,true)];}
         if object == DOCUMENT_FONTS && method == "check" {
@@ -6323,6 +6360,11 @@ impl Host for Bridge<'_> {
     }
 
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
+        if self.event_target_interface(object) && (node_traversal_property(method).is_some() || parent_children::operation(method).is_some()
+            || matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName" | NODE_TEXT_CONTENT_GET | NODE_TEXT_CONTENT_SET))
+        {
+            return Some(object);
+        }
         if script_control_select::interface(method).is_some() && self.event_target_interface(object) { return Some(object); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(WINDOW); }
         if self.event_target_interface(object)&&matches!(method,"dispatchEvent"|"addEventListener"|"removeEventListener"){return Some(object);}
@@ -6539,11 +6581,6 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object) && matches!(method, HTML_SLOT_NAME_GET | HTML_SLOT_NAME_SET) {
             return Some(object);
         }
-        if self.event_target_interface(object) && (node_traversal_property(method).is_some() || parent_children::operation(method).is_some()
-            || matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName" | NODE_TEXT_CONTENT_GET | NODE_TEXT_CONTENT_SET))
-        {
-            return Some(object);
-        }
         if self.event_target_interface(object)&&(method.starts_with("\0CustomEvent.")||method=="initCustomEvent") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0KeyboardEvent.") {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0FocusEvent.") {return Some(object);}
@@ -6655,6 +6692,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if node_walk_getter(method) { return 0; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return 1; }
         if script_control_select::range_method(method) {return 2;}
         if object == DOCUMENT_FONTS && method == "check" { return 1; }
@@ -6777,6 +6815,12 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if node_walk_getter(method) && node_index(object).is_some_and(|node| self.dom_accessible(node))
+            && self.inert_interface(object).is_none()
+        {
+            self.validate_created_event_call(object, method, args)?;
+            return self.dom_validate_call(object, method, args);
+        }
         if script_control_select::interface(method).is_some() { return self.validate_control_select(object, method); }
         if object == DOCUMENT_FONTS && method == "check" {
             return script_font_set::validate(args);
@@ -7603,6 +7647,16 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if self.event_target_interface(object) && matches!(method,"\0Node.get.ownerDocument"|"\0Node.get.isConnected"|"\0Node.get.baseURI") {
+            return self.text_content_receiver(receiver);
+        }
+        if self.event_target_interface(object) && node_traversal_property(method).is_some() {
+            return self.node_traversal_receiver(receiver);
+        }
+        if self.event_target_interface(object) && matches!(method, NODE_TEXT_CONTENT_GET | NODE_TEXT_CONTENT_SET | NODE_VALUE_GET | NODE_VALUE_SET | NODE_HAS_CHILDREN) {
+            return self.text_content_receiver(receiver);
+        }
+        if self.event_target_interface(object) && matches!(method,"\0Node.get.nodeType"|"\0Node.get.nodeName") {return self.node_identity_receiver(receiver);}
         if let Some(class) = script_control_select::interface(method) { return self.event_target_interface(object) && self.control_select_class(receiver) == Some(class); }
         if script_class_list::operation(method).is_some(){return self.event_target_interface(object)&&self.class_list_receiver(receiver);}
         if script_attr::node_method(method){return self.event_target_interface(object)&&(self.attr_element_receiver(receiver)||self.inert_node_type(receiver)==Some(1));}
@@ -7912,16 +7966,6 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object) && (parent_children::operation(method).is_some()||parent_node_interface::operation(method)||method==parent_node_interface::MOVE) {
             return self.parent_node_receiver(receiver);
         }
-        if self.event_target_interface(object) && matches!(method,"\0Node.get.ownerDocument"|"\0Node.get.isConnected"|"\0Node.get.baseURI") {
-            return self.text_content_receiver(receiver);
-        }
-        if self.event_target_interface(object) && node_traversal_property(method).is_some() {
-            return self.node_traversal_receiver(receiver);
-        }
-        if self.event_target_interface(object) && matches!(method, NODE_TEXT_CONTENT_GET | NODE_TEXT_CONTENT_SET | NODE_VALUE_GET | NODE_VALUE_SET | NODE_HAS_CHILDREN) {
-            return self.text_content_receiver(receiver);
-        }
-        if self.event_target_interface(object) && matches!(method,"\0Node.get.nodeType"|"\0Node.get.nodeName") {return self.node_identity_receiver(receiver);}
         if self.event_target_interface(object)&&(method.starts_with("\0Event.")||matches!(method,"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")) {
             return self.event_receiver(receiver);
         }
@@ -8022,7 +8066,17 @@ impl Host for Bridge<'_> {
         })
     }
 
+    fn indexed_interface_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
+        if script_inline_style::handle(object) {
+            self.inline_interface_keys()
+        } else {
+            Ok(Vec::new())
+        }
+    }
     fn indexed_iteration_owner(&self, object:u32)->Option<u32> {
+        if script_inline_style::handle(object) {
+            return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize)).then_some(WINDOW);
+        }
         self.collection_owner_window(object).or_else(|| self.node_list_owner(object)).or_else(||self.named_map_receiver(object).then_some(WINDOW)).or_else(||self.class_list_receiver(object).then_some(WINDOW))
     }
 
@@ -9004,7 +9058,8 @@ impl Host for Bridge<'_> {
         // Walkers read several links per node. Route main-tree links straight
         // to the usual checked DOM getter, including its live topology checks.
         // Adopted nodes keep their inert document's dispatch.
-        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling" | "parentNode")
+        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling" | "parentNode"
+            | "nodeType" | "nodeName")
             && node_index(object).is_some() && self.inert_interface(object).is_none()
         {
             self.state.work(1)?;
@@ -10055,6 +10110,12 @@ impl Host for Bridge<'_> {
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        if matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName") {
+            return self.get(object, &method["\0Node.get.".len()..]);
+        }
+        if let Some(property) = node_traversal_property(method) {
+            return self.get_with_caller(self.state.navigation_incumbent, object, property);
+        }
         if script_control_select::interface(method).is_some() { return self.select_control(object, method); }
         if object == DOCUMENT_FONTS && method == "check" { return self.font_check(args); }
         if method==parent_node_interface::MOVE{return self.state_preserving_move(object,args);}
@@ -10168,9 +10229,6 @@ impl Host for Bridge<'_> {
         }
         if let Some(property)=parent_children::operation(method) {return self.parent_node_get(object,property);}
         if method=="\0Node.get.baseURI" {return self.node_base_uri_get(object);}
-        if let Some(property) = node_traversal_property(method) {
-            return self.get_with_caller(self.state.navigation_incumbent, object, property);
-        }
         if method == NODE_HAS_CHILDREN { return self.has_child_nodes(object); }
         if method==TITLE_TEXT_GET {return self.title_child_text(object,false).map(Self::dom_string_owned);}
         if let Some(svg)=dom_compat::dataset_accessor(method){return self.dataset_accessor_get(object,svg);}
@@ -12609,6 +12667,29 @@ if(p.style.getPropertyValue('font')!=='italic 700 20px/1.5 "Page Face", sans-ser
     }
 
     #[test]
+    fn node_traversal_walk_tracks_live_links_and_ordinary_attribute_shadowing() {
+        let (_, _, page, result) = setup(
+            "<body><div id=p><span data-label=''></span>tail</div></body>",
+            &[r#"
+var p=document.getElementById('p'), a=p.firstChild, b=p.lastChild;
+if(a.nodeType!==1 || a.nodeName!=='SPAN' || b.nodeType!==3 || b.nodeName!=='#text' ||
+   b.parentNode!==p || a.nextSibling!==b || b.previousSibling!==a)throw 'initial walk';
+var count=0,key={toString:function(){count++;return 'DATA-LABEL';}};
+if(a.getAttribute(key)!=='' || count!==1 || !a.hasAttribute('data-label') ||
+   a.getAttribute('missing')!==null)throw 'attribute conversion';
+var get=a.getAttribute;
+a.getAttribute=function(){return 'own';};
+if(a.getAttribute('missing')!=='own' || get.call(a,'missing')!==null)throw 'shadow';
+delete a.getAttribute;
+p.appendChild(a);
+if(p.firstChild!==b || b.nextSibling!==a || a.previousSibling!==b ||
+   a.nextSibling!==null || a.getAttribute('data-label')!=='')throw 'moved';
+"#],
+        );
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn native_property_probes_report_only_supported_capabilities() {
         let (doc, _, page, result) = setup(
             "<html><body><p id='p'>Text</p><input id='box' type='checkbox'><input id='name'><button id='button'>Go</button></body></html>",
@@ -12620,7 +12701,7 @@ var name=document.getElementById('name');
 var checks=[
  'ordinary' in window, !('lexical' in window), 'extra' in window,
  'setTimeout' in window, 'clearTimeout' in self, 'document' in globalThis,
- !('location' in window), !('fetch' in window), 'navigator' in window,
+ !('location' in window), 'fetch' in window, typeof window.fetch==='function', 'navigator' in window,
  'querySelector' in document, 'getElementById' in document, 'readyState' in document,
  'referrer' in document, document.referrer==='', 'cookie' in document, document.cookie==='',
  !('onload' in document), 'onload' in window, 'onclick' in p,
