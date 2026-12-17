@@ -96,7 +96,7 @@ impl Bridge<'_> {
             Some(value) if !value.truthy() => ScrollIntoViewBlock::End,
             Some(_) => ScrollIntoViewBlock::Start,
         };
-        self.scroll_element_into_view_block(object, block)
+        self.scroll_element_into_view_block(object, block, false)
     }
 
     pub(super) fn element_scroll_into_view_options(
@@ -129,13 +129,15 @@ impl Bridge<'_> {
             Value::String(value) if value == "nearest" => ScrollIntoViewBlock::Nearest,
             _ => return Err("Invalid scrollIntoView block option.".into()),
         };
-        self.scroll_element_into_view_block(object, block)
+        let nearest_container = matches!(container, Value::String(value) if value == "nearest");
+        self.scroll_element_into_view_block(object, block, nearest_container)
     }
 
     fn scroll_element_into_view_block(
         &mut self,
         object: u32,
         block: ScrollIntoViewBlock,
+        nearest_container: bool,
     ) -> Result<Value, String> {
         let node = self.dom_node(object)?;
         self.state.rebuild(self.doc)?;
@@ -149,7 +151,7 @@ impl Bridge<'_> {
             .ok_or("scrollIntoView requires the document renderer.")?;
         geometry.scroll_into_view(
             self.doc, self.forms, node, root, &self.state.tree.parents,
-            block,
+            block, nearest_container,
             &mut self.state.host_work, &mut self.state.copy_work,
         )?;
         Ok(Value::Undefined)
