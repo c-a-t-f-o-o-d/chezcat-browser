@@ -377,6 +377,42 @@ fn redirected_vault_ancestor_must_not_receive_a_new_save() {
 
 #[cfg(windows)]
 #[test]
+fn transient_parent_swap_cannot_split_vault_writer_lock() {
+    use std::cell::Cell;
+    use std::os::windows::fs::symlink_dir;
+    let fixture = Fixture::new();
+    let selected_dir = fixture.root.join("selected");
+    let other_dir = fixture.root.join("other");
+    let moved = fixture.root.join("selected-old");
+    fs::create_dir(&selected_dir).unwrap();
+    fs::create_dir(&other_dir).unwrap();
+    let profile = selected_dir.join("profile.txt");
+    let vault = vault_path(&profile).unwrap();
+    let other_lock = other_dir.join("profile.txt.passwords.vault.lock");
+    let mut store = Store {
+        path: Some(vault.clone()), original: None,
+        selected_parent: Some(fs::canonicalize(&selected_dir).unwrap()),
+        wrapped_key: TEST_WRAPPED.to_vec(), key: Some(SecretKey(TEST_KEY)),
+        next_id: 1, entries: Vec::new(),
+    };
+    let split = Cell::new(false);
+    let result = store.commit_with_lock(2, vec![entry(1, "https://example.com", "Ada", "secret")], || {}, |path| {
+        fs::rename(&selected_dir, &moved).unwrap();
+        symlink_dir(&other_dir, &selected_dir).unwrap();
+        let lock = WriterLock::acquire(path)?;
+        split.set(other_lock.exists());
+        fs::remove_dir(&selected_dir).unwrap();
+        fs::rename(&moved, &selected_dir).unwrap();
+        Ok(lock)
+    });
+    assert!(split.get(), "fixture did not acquire the alternate vault lock");
+    assert!(result.is_err(), "vault save used a lock in the alternate folder: {result:?}");
+    assert!(!vault.exists(), "vault was written without a selected-folder lock");
+    assert!(store.records().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
 fn writer_lock_cleanup_must_not_delete_a_substituted_lock_file() {
     let fixture = Fixture::new();
     let lock = WriterLock::acquire(&fixture.path()).unwrap();
