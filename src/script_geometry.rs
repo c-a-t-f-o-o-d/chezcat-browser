@@ -56,6 +56,8 @@ pub struct Geometry {
     viewport_max_scroll: i32,
     pending_scroll: Option<i32>,
     nested_scrolls: HashMap<usize, i32>,
+    nested_scrolls_x: HashMap<usize, i32>,
+    pending_nested_scrolls_x: Vec<(usize, i32)>,
     pending_nested_scrolls: Vec<(usize, i32)>,
     offset_unavailable: Vec<bool>,
     offset_parents: Vec<layout::OffsetParent>,
@@ -101,6 +103,8 @@ impl Geometry {
             viewport_max_scroll: 0,
             pending_scroll: None,
             nested_scrolls: HashMap::new(),
+            nested_scrolls_x: HashMap::new(),
+            pending_nested_scrolls_x: Vec::new(),
             pending_nested_scrolls: Vec::new(),
             offset_unavailable: Vec::new(),
             offset_parents: Vec::new(),
@@ -130,18 +134,32 @@ impl Geometry {
     }
 
     pub(crate) fn nested_scrolls(&self) -> &HashMap<usize, i32> { &self.nested_scrolls }
+    pub(crate) fn nested_scrolls_x(&self) -> &HashMap<usize, i32> { &self.nested_scrolls_x }
+    pub(crate) fn take_nested_scroll_x_requests(&mut self) -> Vec<(usize, i32)> {
+        std::mem::take(&mut self.pending_nested_scrolls_x)
+    }
 
     /// Native wheel movement already updated the retained App scene. Keep the
     /// script-facing visual rectangle and offset in step without rebuilding it.
     pub(crate) fn sync_nested_scroll(&mut self, doc: &Document, node: usize, offset: i32) {
+        self.sync_nested_scroll_axis(doc, node, offset, false);
+    }
+
+    pub(crate) fn sync_nested_scroll_x(&mut self, doc: &Document, node: usize, offset: i32) {
+        self.sync_nested_scroll_axis(doc, node, offset, true);
+    }
+
+    fn sync_nested_scroll_axis(&mut self, doc: &Document, node: usize, offset: i32, horizontal: bool) {
         if node >= doc.nodes.len() { return; }
-        let previous = self.nested_scrolls.get(&node).copied().unwrap_or(0);
+        let offsets = if horizontal { &self.nested_scrolls_x } else { &self.nested_scrolls };
+        let previous = offsets.get(&node).copied().unwrap_or(0);
         if previous == offset { return; }
         if self.boxes.is_some() {
-            self.shift_nested_rects(doc, node, previous.saturating_sub(offset));
+            self.shift_nested_rects(doc, node, previous.saturating_sub(offset), horizontal);
         }
-        if offset == 0 { self.nested_scrolls.remove(&node); }
-        else { self.nested_scrolls.insert(node, offset); }
+        let offsets = if horizontal { &mut self.nested_scrolls_x } else { &mut self.nested_scrolls };
+        if offset == 0 { offsets.remove(&node); }
+        else { offsets.insert(node, offset); }
     }
 
     fn update_scroll_range(&mut self, layout_height: i32) {
@@ -214,6 +232,7 @@ impl Geometry {
         self.update(width, height, zoom, images);
         self.update_scroll_range(layout.height);
         self.nested_scrolls = layout.nested_scrolls().clone();
+        self.nested_scrolls_x = layout.nested_scrolls_x().clone();
         self.boxes = Some(layout.client_boxes.clone());
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
@@ -264,7 +283,11 @@ impl Geometry {
             for (&node, &offset) in &self.nested_scrolls {
                 if node < doc.nodes.len() { let _ = layout.set_nested_scroll(doc, node, offset); }
             }
+            for (&node, &offset) in &self.nested_scrolls_x {
+                if node < doc.nodes.len() { let _ = layout.set_nested_scroll_x(doc, node, offset); }
+            }
             self.nested_scrolls = layout.nested_scrolls().clone();
+            self.nested_scrolls_x = layout.nested_scrolls_x().clone();
             let (layout, stylesheet_cache) = layout.into_parts();
             self.remaining -= 1;
             self.update_scroll_range(layout.height);
@@ -288,7 +311,7 @@ impl Geometry {
         Ok(())
     }
 
-    fn shift_nested_rects(&mut self, doc: &Document, node: usize, delta: i32) {
+    fn shift_nested_rects(&mut self, doc: &Document, node: usize, delta: i32, horizontal: bool) {
         if self.visual_rects.is_empty() {
             self.visual_rects = self.rects.iter().map(|raw| raw.map(|rect|
                 layout::VisualBorderRect {
@@ -310,7 +333,10 @@ impl Geometry {
         for (index, rect) in self.visual_rects.iter_mut().enumerate() {
             if descendants.get(index).copied().unwrap_or(false) {
                 if let Some(rect) = rect.as_mut() {
-                    if !rect.fixed { rect.y += f64::from(delta); }
+                    if !rect.fixed {
+                        if horizontal { rect.x += f64::from(delta); }
+                        else { rect.y += f64::from(delta); }
+                    }
                 }
             }
         }

@@ -1014,3 +1014,53 @@ fn repeated_nested_clip_scroll_actual_app_timing() {
     assert!(app.page.set_nested_scroll(&app.document, panel, 0).unwrap());
     assert_eq!(app.page.nested_scrolls().get(&panel), None);
 }
+
+#[test]
+fn nested_horizontal_panel_reveals_clickable_link_in_actual_app() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:260px;top:60px;width:80px");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "box.scrollLeft=120;if(box.scrollLeft!==120||box.scrollTop!==0||document.getElementById('subject').getBoundingClientRect().x!==540)throw 'horizontal panel readback';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.page.link_node_at(540, 260), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0xcc3300);
+    let (action, hit) = app.primary_anchor_down(540, top + 260, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Horizontally revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 540, top + 260, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: 540.0, screen_y: f64::from(top + 260),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, 540, top + 260, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_link");
+}
+
+#[test]
+fn nested_horizontal_scene_moves_paint_and_hit_together() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:260px;top:60px;width:80px");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0x336699);
+    assert!(app.page.set_nested_scroll_x(&app.document, panel, 120).unwrap());
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&120));
+    assert_eq!(app.page.link_node_at(540, 260), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0xcc3300);
+    assert!(app.page.set_nested_scroll_x(&app.document, panel, 0).unwrap());
+    assert_eq!(app.page.link_node_at(540, 260), None);
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0x336699);
+}
