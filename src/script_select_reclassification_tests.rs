@@ -76,7 +76,7 @@ fn allocation_removing_final_choice_and_receiving_first_choice_keep_both_control
 
 #[test]
 fn allocation_detached_created_native_owners_transfer_before_connection(){
- let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,"var s=document.createElement('select'),t=document.createElement('select'),a=document.createElement('option');a.value='a';a.text='Alpha';s.appendChild(a);var so=s.options,to=t.options;t.appendChild(a);if(s.value!==''||so.length||t.value!=='a'||to[0]!==a||a.isConnected||s.options!==so||t.options!==to)throw 'detached native allocation';document.getElementById('f').appendChild(t);if(!a.isConnected||a.form!==document.getElementById('f')||t.options!==to)throw 'connect received choice';");assert_eq!(f.controls.values().filter(|c|c.select.is_some()).count(),2);
+ let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,"var s=document.createElement('select'),t=document.createElement('select'),a=document.createElement('option');a.value='a';a.text='Alpha';s.appendChild(a);var initial=document.createElement('option');initial.value='x';initial.text='Xray';t.appendChild(initial);var so=s.options,to=t.options;t.appendChild(a);if(s.value!==''||so.length||t.value!=='a'||to.length!==2||to[1]!==a||a.isConnected||s.options!==so||t.options!==to)throw 'detached native allocation';document.getElementById('f').appendChild(t);if(!a.isConnected||a.form!==document.getElementById('f')||t.options!==to)throw 'connect received choice';");assert_eq!(f.controls.values().filter(|c|c.select.is_some()).count(),2);
 }
 
 #[test]
@@ -107,4 +107,11 @@ fn allocation_invalid_joint_projections_and_unsupported_source_keep_guards(){
 #[test]
 fn allocation_destination_capacity_uses_final_option_count_without_duplication(){
  for count in [forms::MAX_SELECT_OPTIONS-1,forms::MAX_SELECT_OPTIONS]{let markup=format!("<select id=s><option id=a value=a selected>Alpha</option></select><select id=t>{}</select>","<option value=x>X</option>".repeat(count));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let t=id(&d,"t");let a=id(&d,"a");let native=snapshot(&f);let tree=format!("{:?}",d.nodes);let plan=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.prepare_select_option_change(t,a,"appendChild",None);if count==forms::MAX_SELECT_OPTIONS{assert!(plan.is_err());}else{let plan=plan.unwrap().unwrap();assert_eq!(plan.additions.len(),2);assert!(plan.additions[&s].select.as_ref().unwrap().options.is_empty());assert_eq!(plan.additions[&t].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(plan.additions[&t].value.text(),"a");}assert_eq!(snapshot(&f),native);assert_eq!(format!("{:?}",d.nodes),tree);}
+}
+
+#[test]
+fn allocation_between_separate_forms_keeps_native_control_owners(){
+ let mut d=crate::html::parse("<!doctype html><body><form id=source><select id=s name=available><option id=a value=a selected>Alpha</option><option value=b>Beta</option></select></form><form id=destination><select id=t name=assigned><option id=x value=x selected>Xray</option></select></form>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+ run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),t=document.getElementById('t'),a=document.getElementById('a'),x=document.getElementById('x');t.insertBefore(a,x);if(a.form!==document.getElementById('destination')||s.form!==document.getElementById('source')||t.form!==document.getElementById('destination')||s.value!=='b'||t.value!=='a')throw 'new option form owner';");assert_eq!(f.controls[&id(&d,"s")].owner,Some(id(&d,"source")));assert_eq!(f.controls[&id(&d,"t")].owner,Some(id(&d,"destination")));
+ run(&mut d,&mut f,&mut p,"s.appendChild(a);if(a.form!==document.getElementById('source')||s.value!=='a'||t.value!=='x')throw 'return option form owner';");
 }
