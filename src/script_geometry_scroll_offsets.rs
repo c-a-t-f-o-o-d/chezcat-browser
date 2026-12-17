@@ -213,6 +213,17 @@ impl Geometry {
                 }
             }
         };
+        let padding = |sides: [Option<(f32, f32)>; 4], width: f64, height: f64| -> Result<[f64; 4], String> {
+            let mut resolved = [0.0; 4];
+            for (index, side) in sides.into_iter().enumerate() {
+                let (pixels, percentage) = side.ok_or("scrollIntoView requires resolved scroll padding.")?;
+                let reference = if index == 0 || index == 2 { height } else { width };
+                let value = f64::from(pixels) + f64::from(percentage) * reference / 100.0;
+                if !value.is_finite() { return Err("scrollIntoView requires finite scroll padding.".into()); }
+                resolved[index] = value.clamp(0.0, 100_000.0);
+            }
+            Ok(resolved)
+        };
         let mut ancestor = parents.get(node).copied().flatten();
         let mut depth = 0usize;
         while let Some(parent) = ancestor {
@@ -259,24 +270,37 @@ impl Geometry {
                         let left = panel_x + f64::from(client.left) / zoom;
                         let top = panel_y + f64::from(client.top) / zoom;
                         let right = left + f64::from(client.width) / zoom;
-                        let target_left = target_x - left - left_margin;
                         let viewport_width = f64::from(client.width) / zoom;
+                        let viewport_height = f64::from(client.height) / zoom;
+                        let panel_padding = self.computed_properties.as_ref()
+                            .ok_or("Nested scrollIntoView requires current computed style.")?
+                            .read_presentation(parent)
+                            .map_err(|_| "Nested scrollIntoView requires complete scroll padding.".to_owned())?
+                            .ok_or("Nested scrollIntoView requires eligible scroll padding.")?
+                            .scroll_padding;
+                        let [pad_top, pad_right, pad_bottom, pad_left] =
+                            padding(panel_padding, viewport_width, viewport_height)?;
+                        if (move_x && pad_left + pad_right >= viewport_width)
+                            || (move_y && pad_top + pad_bottom >= viewport_height) {
+                            return Err("Nested scrollIntoView requires a positive padded scrollport.".into());
+                        }
+                        let target_left = target_x - left - left_margin - pad_left;
                         if move_x {
-                            let delta = alignment(inline, target_left, target_width + left_margin + right_margin, viewport_width);
+                            let delta = alignment(inline, target_left, target_width + left_margin + right_margin, viewport_width - pad_left - pad_right);
                             if delta != 0.0 {
                                 let current = self.scroll_offset(doc, forms, parent, false, Axis::X,
                                     None, host_work, copy_work)?;
                                 self.scroll_offset(doc, forms, parent, false, Axis::X,
                                     Some(current + delta), host_work, copy_work)?;
                             }
-                        } else if target_x - left_margin < left - 0.000001
-                            || target_x + target_width + right_margin > right + 0.000001
+                        } else if target_x - left_margin < left + pad_left - 0.000001
+                            || target_x + target_width + right_margin > right - pad_right + 0.000001
                         {
                             return Err("Horizontal nested scrollIntoView alignment is not measured.".into());
                         }
                         if move_y {
-                            let delta = alignment(block, target_y - top - top_margin, target_height + top_margin + bottom_margin,
-                                f64::from(client.height) / zoom);
+                            let delta = alignment(block, target_y - top - top_margin - pad_top, target_height + top_margin + bottom_margin,
+                                viewport_height - pad_top - pad_bottom);
                             let current = self.scroll_offset(doc, forms, parent, false, Axis::Y,
                                 None, host_work, copy_work)?;
                             self.scroll_offset(doc, forms, parent, false, Axis::Y,
@@ -290,7 +314,19 @@ impl Geometry {
         }
         let [x, y, width, height] = self.bounding_rect(doc, forms, node, host_work, copy_work)?;
         let viewport_width = f64::from(self.width) / f64::from(self.zoom);
-        if x - left_margin < -0.000001 || x + width + right_margin > viewport_width + 0.000001 {
+        let viewport_height = f64::from(self.height) / f64::from(self.zoom);
+        let root_padding = self.computed_properties.as_ref()
+            .ok_or("Viewport scrollIntoView requires current computed style.")?
+            .read_presentation(root)
+            .map_err(|_| "Viewport scrollIntoView requires complete scroll padding.".to_owned())?
+            .ok_or("Viewport scrollIntoView requires eligible scroll padding.")?
+            .scroll_padding;
+        let [pad_top, pad_right, pad_bottom, pad_left] =
+            padding(root_padding, viewport_width, viewport_height)?;
+        if pad_top + pad_bottom >= viewport_height {
+            return Err("Viewport scrollIntoView requires a positive padded scrollport.".into());
+        }
+        if x - left_margin < pad_left - 0.000001 || x + width + right_margin > viewport_width - pad_right + 0.000001 {
             return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
         }
         if inline != ScrollIntoViewBlock::Nearest
@@ -298,8 +334,7 @@ impl Geometry {
         {
             return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
         }
-        let viewport_height = f64::from(self.height) / f64::from(self.zoom);
-        let target = self.css_scroll_y() + alignment(block, y - top_margin, height + top_margin + bottom_margin, viewport_height);
+        let target = self.css_scroll_y() + alignment(block, y - top_margin - pad_top, height + top_margin + bottom_margin, viewport_height - pad_top - pad_bottom);
         self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
         Ok(())
     }
