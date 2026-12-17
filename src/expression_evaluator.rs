@@ -395,14 +395,17 @@ impl Runtime {
     fn publish_heap_roots(&mut self, scratch: &Scratch<'_>, env: usize, this: &Value,
         target: Option<&Target>, reference: Option<&Reference>, completed: Option<&Completion>) -> Result<Marker, Fault> {
         let marker = self.transient_marker();
+        let reuse_context = self.has_context_roots(env, this);
         let mut failure = None;
         let mut add = |edge| {
             if failure.is_none() {
                 if let Err(error) = self.push_transient_root(edge) { failure = Some(error); }
             }
         };
-        add(Edge::Environment(env));
-        Edge::value(this, &mut add);
+        if !reuse_context {
+            add(Edge::Environment(env));
+            Edge::value(this, &mut add);
+        }
         for frame in &scratch.frames { frame.state.root_edges(&mut add); }
         for value in &scratch.arguments { Edge::value(value, &mut add); }
         if let Some(target) = target { target.root_edges(&mut add); }
@@ -658,12 +661,11 @@ impl Runtime {
                         let result = self.finish_heap_immediate(program, id, &scratch, env, this, completed.as_ref(), host);
                         done(result.map_err(located)?)
                     }
-                    Transition::Read(reference, end) => {
+                    // Forwarding a reference neither invokes user code nor enters the collector.
+                    Transition::Read(reference, ReadEnd::Reference) => Transition::Done(Completion::Reference(reference)),
+                    Transition::Read(reference, ReadEnd::Value) => {
                         let marker = self.publish_heap_roots(&scratch, env, this, None, Some(&reference), completed.as_ref()).map_err(located)?;
-                        let result = match end {
-                            ReadEnd::Value => self.read_reference(&reference, host).map(done),
-                            ReadEnd::Reference => Ok(Transition::Done(Completion::Reference(reference))),
-                        };
+                        let result = self.read_reference(&reference, host).map(done);
                         self.restore_transient_marker(marker);
                         result.map_err(located)?
                     }
