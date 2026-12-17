@@ -85,7 +85,9 @@ fn option_move_budget_refusals_do_not_publish_tree_native_state_or_observers() {
 #[test]
 fn option_move_at_native_capacity_neither_duplicates_choices_nor_admits_other_permutations() {
     let markup=format!("<select id=s>{}</select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));
-    let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let child=d.nodes[s].children[0];
+    let mut d=crate::html::parse(&format!("<!doctype html><body>{markup}</body>"));d.scripting_enabled=true;
+    let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+    let s=id(&d,"s");let child=d.nodes[s].children[0];
     let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
     let plan=bridge.prepare_select_option_change(s,child,"appendChild",None).unwrap().unwrap();
     assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);
