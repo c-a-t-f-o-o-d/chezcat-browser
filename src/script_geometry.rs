@@ -44,6 +44,7 @@ pub struct Geometry {
     scroll_heights:Vec<Option<i32>>,
     scroll_widths:Vec<Option<i32>>,
     viewport_scroll_height:i32,
+    viewport_scroll_width:i32,
     viewport_scroll_unavailable:bool,
     scene_items: usize,
     incomplete_grid_nodes: Vec<bool>,
@@ -88,6 +89,7 @@ impl Geometry {
             scroll_heights:Vec::new(),
             scroll_widths:Vec::new(),
             viewport_scroll_height:0,
+            viewport_scroll_width:0,
             viewport_scroll_unavailable:false,
             scene_items: 0,
             incomplete_grid_nodes: Vec::new(),
@@ -218,6 +220,7 @@ impl Geometry {
         self.scroll_heights=layout.scroll_heights.clone();
         self.scroll_widths=layout.scroll_widths.clone();
         self.viewport_scroll_height=layout.viewport_scroll_height;
+        self.viewport_scroll_width=layout.viewport_scroll_width;
         self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
         self.scene_items = layout.items.len();
         self.offset_unavailable = layout.offset_unavailable.clone();
@@ -271,6 +274,7 @@ impl Geometry {
             self.scroll_heights=layout.scroll_heights;
             self.scroll_widths=layout.scroll_widths;
             self.viewport_scroll_height=layout.viewport_scroll_height;
+            self.viewport_scroll_width=layout.viewport_scroll_width;
             self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
             self.scene_items = layout.items.len();
             self.offset_unavailable = layout.offset_unavailable;
@@ -426,9 +430,14 @@ impl Geometry {
     ) -> Result<f64, String> {
         self.ensure_layout(doc, forms, host_work, copy_work)?;
         if property=="scrollWidth" {
-            // Root viewport propagation remains separate. Use the layout's
-            // measured horizontal area for both scrollable and visible boxes.
-            if is_root { return Err("Root scroll width requires viewport overflow propagation.".into()); }
+            // Use measured viewport extent for the root and the layout's
+            // horizontal area for ordinary scrollable or visible boxes.
+            if is_root {
+                if self.viewport_scroll_unavailable {
+                    return Err("Root scroll width requires unsupported viewport overflow propagation.".into());
+                }
+                return Ok((f64::from(self.width.max(self.viewport_scroll_width)) / f64::from(self.zoom)).round());
+            }
             let overflow = self.computed_properties.as_ref()
                 .ok_or("Scroll width requires current computed style.")?
                 .read_overflow(node)
