@@ -58,21 +58,25 @@ jobs:
               (p(work)/'input.tsv').write_text("snapshot\tshell\n")
               before=time.monotonic()
               try:
-                  result=subprocess.run([sys.argv[1],"https://www.youtube.com/","--trust-file",str(trust),"--no-profile","--javascript","--wait-ms","3000","--dev-input-script","input.tsv","--dev-input-output","snap"],cwd=work,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=360)
+                  result=subprocess.run([sys.argv[1],"https://www.youtube.com/","--trust-file",str(trust),"--no-profile","--javascript","--wait-ms","3000","--dev-input-script","input.tsv","--dev-input-output","snap"],cwd=work,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=360)
               except subprocess.TimeoutExpired:
                   sys.exit('Visit timed out')
               print("Process",result.returncode,"seconds",round(time.monotonic()-before,2))
-              if result.returncode: sys.exit(1)
+              stage=next((s for s in ["final","navigation-failed","failed","01-shell","00-initial"] if (out/(s+".activity.txt")).exists()),None)
+              print("Stage",stage)
+              err=result.stderr.decode(errors="replace")
+              if not stage: sys.exit("No captured page")
               def read(key):
-                  return (out/('final.'+key)).read_text(errors='replace')
-              act=read("activity.txt")
+                  return (out/(stage+'.'+key)).read_text(errors='replace')
+              act=read("activity.txt")+'\n'+err
               layout=read("layout.txt")
               source=read("source.html")
               if re.search(r"(?i)(our systems have detected|unusual traffic|/sorry/index|verify you are human|confirm you.re not a bot|before you continue to youtube|too many requests|access denied|captcha challenge)",layout+' '+source[:12000]) or re.search(r"(?i)(?:HTTP(?:/[\d.]+)?|status(?: code)?)[ :=]+(?:401|403|429)\b|/sorry/index",act):
                   sys.exit("Access gate detected. Stop checks.")
               print("Lengths",len(act),len(layout),len(source),"layout lines",len(layout.splitlines()))
-              for marker in ['search_query','Search','Sign in','Try searching','Explore','Home','YouTube','ytd-masthead','ytd-app','guide-button','Kind::Text','Input','Button']:
+              for marker in ['control=','search_query','Search','Sign in','Try searching','Explore','Home','YouTube','ytd-masthead','ytd-app','guide-button','Kind::Text','Input','Button']:
                   print('marker',marker,layout.count(marker),source.count(marker))
+              print('Script lines',len(act.split('JavaScript\n')[-1].splitlines()))
               messages=[]
               for src in p('src').rglob('*.rs'):
                   if 'test' in src.name: continue
@@ -87,9 +91,9 @@ jobs:
                       print('Refused',hit)
                   for hit in re.findall(r"(?i)\d+ (?:error\(s\)|listeners?|script\(s\)|scripts?|listener\(s\)|nodes?|exceptions?|timeouts?|mutation\(s\))",line):
                       print('Counter',hit)
-              faults=[l for l in act.splitlines() if re.search(r'(?i)(javascript error|exception|unsupported|not supported|refused|limit reached|time limit|failed to execute|unhandled|uncaught|could not execute|no .* changed|script error|script failure|not implemented)',l)]
+              faults=[l for l in act.splitlines() if re.search(r'(?i)(javascript error|exception|unsupported|not supported|refused|limit reached|time limit|failed to execute|unhandled|uncaught|could not execute|no .* changed|script error|script failure|not implemented|^Status:|timeout|timed out|failed:|error:|limit exceeded|exhausted|interrupted|exceeded|unable to|deadline|attribute|typeerror|rangeerror|referenceerror)',l)]
               print('Diagnostic lines',len(faults))
               for line in faults[:14]:
                   hits=sorted(set((len(m),m,f,i) for m,f,i in messages if m in line),reverse=True)
                   print('Categories',[(f,i,m[:100]) for n,m,f,i in hits[:5]])
-              PY
+          PY
