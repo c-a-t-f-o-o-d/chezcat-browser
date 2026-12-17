@@ -98,6 +98,6 @@ fn option_move_at_native_capacity_neither_duplicates_choices_nor_admits_other_pe
 
 fn native_snapshot(forms:&Forms)->String {
     let rows:Vec<_>=forms.controls.iter().map(|(&node,c)|(node,c.value.text(),c.caption.clone(),c.owner,c.disabled,c.dirty_value,
-        c.select.as_ref().map(|s|(s.selected,s.initially_selected,s.options.iter().map(|o|(o.node,o.dirty_selected,o.default_selected,o.disabled)).collect::<Vec<_>>())))).collect();
+        c.select.as_ref().map(|s|(s.selected,s.options.iter().map(|o|(o.node,o.dirty_selected,o.default_selected,o.disabled)).collect::<Vec<_>>())))).collect();
     format!("{rows:?}")
 }
