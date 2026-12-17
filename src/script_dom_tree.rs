@@ -6,6 +6,24 @@
 use super::*;
 use crate::http::script_referrer::Policy;
 
+pub(super) struct CaptionReplacement {
+    owner: usize,
+    caption: String,
+    pub(super) growth: usize,
+}
+
+impl CaptionReplacement {
+    pub(super) fn commit(self, forms: &mut Forms) {
+        let current = &mut forms.controls.get_mut(&self.owner).expect("Prepared native BUTTON").caption;
+        if self.growth == 0 {
+            current.clear();
+            current.push_str(&self.caption);
+        } else {
+            *current = self.caption;
+        }
+    }
+}
+
 pub(super) fn element_node_name(doc: &Document, node: usize) -> String {
     let local = tag(doc, node);
     if doc.nodes[node].namespace == crate::html::Namespace::Svg {
@@ -1175,10 +1193,15 @@ impl Bridge<'_> {
     }
 
     fn checked_mutation_ancestors(&mut self, node: usize, passive_text: bool, retry_script: Option<usize>) -> Result<(), String> {
+        self.checked_replacement_ancestors(node,passive_text,retry_script,None)
+    }
+
+    pub(super) fn checked_replacement_ancestors(&mut self, node: usize, passive_text: bool,
+        retry_script: Option<usize>, caption_owner: Option<usize>) -> Result<(), String> {
         let mut current = Some(node);
         while let Some(index) = current {
             self.state.work(1)?;
-            if self.forms.controls.contains_key(&index)
+            if self.forms.controls.contains_key(&index) && caption_owner != Some(index)
                 || tag(self.doc, index) == "input"
                 || tag(self.doc, index) == "script"
                     && !self.dom_script(index) && retry_script != Some(index)
@@ -1376,6 +1399,34 @@ impl Bridge<'_> {
         Ok(())
     }
 
+    pub(super) fn caption_owner_at(&mut self, mut ancestor: Option<usize>) -> Result<Option<usize>, String> {
+        while let Some(index) = ancestor {
+            self.state.work(1)?;
+            if self.native_button(index) { return Ok(Some(index)); }
+            ancestor = self.state.tree.parents[index];
+        }
+        Ok(None)
+    }
+
+    pub(super) fn prepare_caption_replacement(&mut self, owner: Option<usize>,
+        destination: (usize, &[usize]), source: Option<(usize, &[usize])>,
+        incoming: &[usize], outgoing: &[usize]) -> Result<Option<CaptionReplacement>, String> {
+        let Some(owner) = owner else { return Ok(None); };
+        self.state.work(incoming.len().saturating_add(outgoing.len()))?;
+        if incoming.iter().chain(outgoing).any(|&node| !forms::button_caption_node(self.doc, node)) {
+            return Err("Native BUTTON replacement requires passive caption descendants.".into());
+        }
+        let (work, copies) = forms::button_caption_work(self.doc, owner)?;
+        self.state.work(work)?;
+        self.state.copies(copies)?;
+        let caption = forms::projected_button_caption(self.doc, owner, destination, source)?;
+        // Reuse retained capacity on shorter labels and charge a larger
+        // allocation only once, even when replacements alternate in size.
+        let capacity = self.forms.controls[&owner].caption.capacity();
+        let growth = if caption.len() > capacity { caption.capacity() - capacity } else { 0 };
+        Ok(Some(CaptionReplacement { owner, caption, growth }))
+    }
+
     fn replace_dom_child(&mut self, parent: usize, args: &[Value]) -> Result<Value, String> {
         // The named hierarchy/membership errors have already passed validate_call.
         let Value::Host(incoming) = args[0] else { unreachable!() };
@@ -1383,9 +1434,29 @@ impl Bridge<'_> {
         let child = self.dom_node(incoming)?;
         if self.fragment_receiver(incoming) {return self.splice_document_fragment(parent,"replaceChild",args);}
         let old = self.dom_node(outgoing)?;
-        self.text_child_mutation_ancestors(parent, child)?;
         let source_parent = self.state.tree.parents[child];
-        if let Some(source) = source_parent { self.text_child_mutation_ancestors(source, child)?; }
+        // Project passive caption replacements before changing either tree.
+        // Moving between distinct native controls stays outside this path.
+        let destination_caption = self.caption_owner_at(Some(parent))?;
+        let source_caption = self.caption_owner_at(source_parent)?;
+        if destination_caption.is_some() && source_caption.is_some() && destination_caption != source_caption {
+            return Err("Passive replacement between distinct native BUTTON controls is not implemented.".into());
+        }
+        let caption_owner = destination_caption.or(source_caption);
+        let destination_guard = if destination_caption.is_some() {
+            self.checked_replacement_ancestors(parent,self.is_native_leaf_text(child),None,destination_caption)
+        } else {
+            self.text_child_mutation_ancestors(parent, child)
+        };
+        destination_guard.map_err(|error| format!("{error} (replacement destination)"))?;
+        if let Some(source) = source_parent {
+            let source_guard = if source_caption.is_some() {
+                self.checked_replacement_ancestors(source,self.is_native_leaf_text(child),None,source_caption)
+            } else {
+                self.text_child_mutation_ancestors(source, child)
+            };
+            source_guard.map_err(|error| format!("{error} (replacement source)"))?;
+        }
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
         let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
@@ -1417,6 +1488,16 @@ impl Bridge<'_> {
             .ok_or("DOM replacement work size overflow.")?;
         self.state.work(work)?;
         if child==old {
+            if let Some(owner) = caption_owner {
+                self.state.work(incoming_nodes.len())?;
+                if incoming_nodes.iter().any(|&node| !forms::button_caption_node(self.doc, node)) {
+                    return Err("Native BUTTON replacement requires passive caption descendants.".into());
+                }
+                let (work, copies) = forms::button_caption_work(self.doc, owner)?;
+                self.state.work(work)?;
+                self.state.copies(copies)?;
+                forms::validate_button_caption(self.doc, owner)?;
+            }
             // Final links are identical, but DOM adoption removes and inserts
             // this Node. Preserve those live Range and native focus effects.
             let position=self.doc.nodes[parent].children.iter().position(|&node|node==child).ok_or("Self replacement child link is unavailable.")?;
@@ -1474,8 +1555,14 @@ impl Bridge<'_> {
         let images = self.prepare_image_connections(&incoming_nodes, connected)?;
 
         let form_plan = self.prepare_select_form_change(None, &[(old, None), (child, Some(parent))])?;
+        let source = source_parent.filter(|&node| node != parent)
+            .map(|node| (node, source_children.as_slice()));
+        let caption = self.prepare_caption_replacement(caption_owner, (parent, &children), source,
+            &incoming_nodes, &outgoing_nodes)?;
+        let caption_growth = caption.as_ref().map_or(0, |plan| plan.growth);
         let bytes = child_link_bytes(&children).checked_add(child_link_bytes(&source_children))
-            .and_then(|bytes|bytes.checked_add(form_plan.retained_bytes)).ok_or("DOM replacement child/native storage overflow.")?;
+            .and_then(|bytes|bytes.checked_add(form_plan.retained_bytes))
+            .and_then(|bytes|bytes.checked_add(caption_growth)).ok_or("DOM replacement child/native storage overflow.")?;
         self.state.prepare_range_changes(3,incoming_nodes.len().saturating_add(outgoing_nodes.len()))?;
         let (source_position,replacement_position) = if self.state.ranges.is_empty() {(None,0)} else {
             self.state.work(children.len().saturating_add(source_parent.map_or(0,|source|self.doc.nodes[source].children.len())))?;
@@ -1506,6 +1593,7 @@ impl Bridge<'_> {
             else { self.state.detached_nodes.insert(node); }
         }
         form_plan.commit(self.forms);
+        if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
         self.commit_details_insertions(details);
         self.state.dom_committed();

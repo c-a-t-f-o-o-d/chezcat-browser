@@ -57,8 +57,10 @@ impl Bridge<'_> {
             passive_text_roots = node.namespace == crate::html::Namespace::None
                 && matches!(node.kind, NodeKind::Text(_)) && node.children.is_empty();
         }
-        if passive_text_roots { self.passive_text_mutation_ancestors(parent)?; }
-        else { self.mutation_ancestors(parent)?; }
+        let caption_owner = if old.is_some() && fragment {
+            self.caption_owner_at(Some(parent))?
+        } else { None };
+        self.checked_replacement_ancestors(parent, passive_text_roots, None, caption_owner)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent)) {
             return Err("Fragment insertion requires a known HTML, SVG or fragment container; no tree was changed.".into());
         }
@@ -152,7 +154,11 @@ impl Bridge<'_> {
         let sheets=self.prepare_style_transfers(&incoming,&outgoing,connected)?;
         let form_plan=self.prepare_select_form_change(None,&overrides)?;
         let images=self.prepare_image_connections(&incoming,connected)?;
-        let bytes = child_link_bytes(&children).checked_add(form_plan.retained_bytes).ok_or("Fragment child/native storage overflow.")?;
+        let caption = self.prepare_caption_replacement(caption_owner, (parent, &children), None,
+            &incoming, &outgoing)?;
+        let growth = caption.as_ref().map_or(0, |plan| plan.growth);
+        let bytes = child_link_bytes(&children).checked_add(form_plan.retained_bytes)
+            .and_then(|bytes| bytes.checked_add(growth)).ok_or("Fragment child/native storage overflow.")?;
         self.state.prepare_range_changes(3,incoming.len().saturating_add(outgoing.len()))?;
         let old_links = child_link_bytes(&self.doc.nodes[parent].children);
         let closed = self.details_insertion_closures(parent, &roots, &incoming, &outgoing)?;
@@ -176,6 +182,7 @@ impl Bridge<'_> {
             if connected {self.state.detached_nodes.remove(&node);} else {self.state.detached_nodes.insert(node);}
         }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
+        if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
         if connected {
