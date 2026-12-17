@@ -51,6 +51,8 @@ struct SheetEntry {
     cancel: Arc<AtomicBool>,
 }
 
+pub(super) struct FragmentLinks(Vec<(SheetEntry, DynamicStylesheet)>);
+
 #[derive(Default)]
 pub(super) struct StylesheetState {
     pub pending: VecDeque<DynamicStylesheet>,
@@ -435,17 +437,12 @@ impl Bridge<'_> {
         Ok(true)
     }
 
-    pub(super) fn queue_dynamic_stylesheet(&mut self, node: usize) -> Result<(), String> {
-        if !self.dom_stylesheet(node) {
-            return Ok(());
-        }
-        self.state.rebuild(self.doc)?;
+    fn stylesheet_key(&mut self, node: usize, active: bool) -> Result<Option<SheetKey>, String> {
         let rel = self.doc.attr(node, "rel").unwrap_or("");
         let media = self.doc.attr(node, "media").unwrap_or("");
         let kind = self.doc.attr(node, "type").unwrap_or("").trim();
         let href = self.doc.attr(node, "href").unwrap_or("");
-        let enabled = self.state.dom.connected.get(node).copied().unwrap_or(false)
-            && self.state.tree.active.get(node).copied().unwrap_or(false)
+        let enabled = active
             && self.doc.attr(node, "disabled").is_none()
             && rel
                 .split_ascii_whitespace()
@@ -465,41 +462,24 @@ impl Bridge<'_> {
                 + self.doc.attr(node, "crossorigin").map_or(0, str::len);
             self.state.copies(bytes.saturating_mul(2))?;
         }
-        let key = enabled.then(|| SheetKey {
+        Ok(enabled.then(|| SheetKey {
             href: href.to_owned(),
             nonce: crate::csp::nonce(self.doc, node).map(str::to_owned),
             integrity: self.doc.attr(node, "integrity").map(str::to_owned),
             crossorigin: self.doc.attr(node, "crossorigin").map(str::to_owned),
-        });
-        let retained_source = self.state.stylesheets.sources.contains_key(&node);
-        let entry = self.state.stylesheets.entries.entry(node).or_default();
-        if entry.key == key && !(key.is_none() && retained_source) {
-            return Ok(());
+        }))
+    }
+
+    fn stylesheet_policy(&self) -> Arc<crate::csp::PolicySet> {
+        match &self.state.stylesheets.policy {
+            Some(policy) if policy.as_ref() == &self.state.dynamic.policy => policy.clone(),
+            _ => Arc::new(self.state.dynamic.policy.clone()),
         }
-        // Retire the exact old source before a worker can follow another hop.
-        // Token identity also keeps ownership exact if the counter saturates.
-        entry.cancel.store(true, Ordering::Release);
-        entry.cancel = Arc::new(AtomicBool::new(false));
-        entry.generation = entry.generation.saturating_add(1);
-        entry.key = key.clone();
-        let generation = entry.generation;
-        let cancel = entry.cancel.clone();
-        self.state.stylesheets.retire_source(node);
-        self.state.stylesheets.removed.insert(node);
-        if let Some(geometry) = &mut self.state.geometry {
-            geometry.set_stylesheet(node, None);
-        }
-        let before = self.state.stylesheets.pending.len();
-        self.state
-            .stylesheets
-            .pending
-            .retain(|request| request.node != node);
-        self.state.stylesheets.in_flight = self
-            .state
-            .stylesheets
-            .in_flight
-            .saturating_sub(before - self.state.stylesheets.pending.len());
-        let Some(key) = key else { return Ok(()) };
+    }
+
+    fn prepare_sheet_request(&self, node: usize, key: SheetKey, generation: u64,
+        cancel: Arc<AtomicBool>, policy: Arc<crate::csp::PolicySet>,
+    ) -> Result<DynamicStylesheet, String> {
         let origin = self
             .state
             .location
@@ -529,14 +509,6 @@ impl Bridge<'_> {
             Ok(target) => (target, None),
             Err(error) => (origin.clone(), Some(error)),
         };
-        let policy = match &self.state.stylesheets.policy {
-            Some(policy) if policy.as_ref() == &self.state.dynamic.policy => policy.clone(),
-            _ => {
-                let policy = Arc::new(self.state.dynamic.policy.clone());
-                self.state.stylesheets.policy = Some(policy.clone());
-                policy
-            }
-        };
         let integrity = key.integrity.filter(|value| {
             error.is_none() && crate::subresource_integrity::declaration(Some(value)).is_some()
         });
@@ -546,16 +518,12 @@ impl Bridge<'_> {
             .saturating_add(integrity.as_ref().map_or(0, String::capacity))
             .saturating_add(error.as_ref().map_or(0, String::capacity));
         let storage_limit = self.state.limits.host.retained_bytes;
-        let in_flight = self.state.stylesheets.in_flight.checked_add(1)
-            .ok_or("Dynamic stylesheet in-flight counter overflow.")?;
         let used = self.state.stylesheets.pending_storage.clone();
         used.try_update(Ordering::AcqRel, Ordering::Acquire,
             |used| used.checked_add(bytes).filter(|used| *used <= storage_limit))
             .map_err(|_| "Dynamic stylesheet pending-record storage exhausted.")?;
         let storage = PendingStorage { used, bytes };
-        self.state.stylesheets.pending.try_reserve(1)
-            .map_err(|_| "Cannot reserve dynamic stylesheet requests.")?;
-        self.state.stylesheets.pending.push_back(Arc::new(StylesheetRequest {
+        Ok(Arc::new(StylesheetRequest {
             limits: self.doc.stylesheet_limits,
             node,
             generation,
@@ -569,7 +537,91 @@ impl Bridge<'_> {
             error,
             storage_limit,
             _storage: storage,
-        }));
+        }))
+    }
+
+    // Stage only fresh LINK elements. No source, pending generation or
+    // cancellation token from an earlier connection may be replaced here.
+    pub(super) fn prepare_fragment_links(&mut self, nodes: &[usize]) -> Result<FragmentLinks, String> {
+        let mut plans = Vec::new();
+        if nodes.is_empty() { return Ok(FragmentLinks(plans)); }
+        plans.try_reserve_exact(nodes.len()).map_err(|_| "Cannot stage fragment stylesheets.")?;
+        self.state.stylesheets.entries.try_reserve(nodes.len())
+            .map_err(|_| "Cannot reserve fragment stylesheet entries.")?;
+        self.state.stylesheets.pending.try_reserve(nodes.len())
+            .map_err(|_| "Cannot reserve fragment stylesheet requests.")?;
+        self.state.stylesheets.in_flight.checked_add(nodes.len())
+            .ok_or("Dynamic stylesheet in-flight counter overflow.")?;
+        let policy = self.stylesheet_policy();
+        for &node in nodes {
+            self.state.work(self.state.stylesheets.pending.len().saturating_add(1))?;
+            if self.state.stylesheets.sources.contains_key(&node)
+                || !self.state.stylesheets.permits_bare_fragment_removal(node) {
+                return Err("Fragment stylesheet has an existing request or source.".into());
+            }
+            let Some(key) = self.stylesheet_key(node, true)? else { continue; };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone())?;
+            plans.push((SheetEntry { key: Some(key), generation: 1, cancel }, request));
+        }
+        Ok(FragmentLinks(plans))
+    }
+
+    pub(super) fn commit_fragment_links(&mut self, links: FragmentLinks) {
+        let sheets = &mut self.state.stylesheets;
+        for (entry, request) in links.0 {
+            sheets.entries.insert(request.node, entry);
+            sheets.policy = Some(request.policy.clone());
+            sheets.pending.push_back(request);
+            sheets.in_flight += 1;
+        }
+    }
+
+    pub(super) fn queue_dynamic_stylesheet(&mut self, node: usize) -> Result<(), String> {
+        if !self.dom_stylesheet(node) {
+            return Ok(());
+        }
+        self.state.rebuild(self.doc)?;
+        let active = self.state.dom.connected.get(node).copied().unwrap_or(false)
+            && self.state.tree.active.get(node).copied().unwrap_or(false);
+        let key = self.stylesheet_key(node, active)?;
+        let retained_source = self.state.stylesheets.sources.contains_key(&node);
+        let entry = self.state.stylesheets.entries.entry(node).or_default();
+        if entry.key == key && !(key.is_none() && retained_source) {
+            return Ok(());
+        }
+        // Retire the exact old source before a worker can follow another hop.
+        // Token identity also keeps ownership exact if the counter saturates.
+        entry.cancel.store(true, Ordering::Release);
+        entry.cancel = Arc::new(AtomicBool::new(false));
+        entry.generation = entry.generation.saturating_add(1);
+        entry.key = key.clone();
+        let generation = entry.generation;
+        let cancel = entry.cancel.clone();
+        self.state.stylesheets.retire_source(node);
+        self.state.stylesheets.removed.insert(node);
+        if let Some(geometry) = &mut self.state.geometry {
+            geometry.set_stylesheet(node, None);
+        }
+        let before = self.state.stylesheets.pending.len();
+        self.state
+            .stylesheets
+            .pending
+            .retain(|request| request.node != node);
+        self.state.stylesheets.in_flight = self
+            .state
+            .stylesheets
+            .in_flight
+            .saturating_sub(before - self.state.stylesheets.pending.len());
+        let Some(key) = key else { return Ok(()) };
+        let in_flight = self.state.stylesheets.in_flight.checked_add(1)
+            .ok_or("Dynamic stylesheet in-flight counter overflow.")?;
+        self.state.stylesheets.pending.try_reserve(1)
+            .map_err(|_| "Cannot reserve dynamic stylesheet requests.")?;
+        let policy = self.stylesheet_policy();
+        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone())?;
+        self.state.stylesheets.policy = Some(policy);
+        self.state.stylesheets.pending.push_back(request);
         self.state.stylesheets.in_flight = in_flight;
         Ok(())
     }
@@ -665,6 +717,45 @@ mod inline_connection_tests {
         assert_eq!(page.state.stylesheets.source_bytes, 256 * "a{color:red}".len());
         assert_eq!(page.state.retained, retained);
         assert_eq!(page.state.stylesheets.source_metadata_bytes(), metadata);
+    }
+
+    #[test]
+    fn stylesheet_fragment_refunds_staged_requests_if_the_second_exceeds_storage() {
+        let mut doc = crate::html::parse("<html><head></head><body></body></html>");
+        doc.scripting_enabled = true;
+        let mut page = Page::for_test();
+        let mut forms = Forms::new(&doc);
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        let setup = page.console_eval(&mut doc, &mut forms, r#"
+function addSheet(parent) {
+    var sheet = document.createElement('link');
+    sheet.rel = 'stylesheet';
+    sheet.href = 'https://styles.test/sheet.css';
+    parent.appendChild(sheet);
+}
+addSheet(document.head);
+var batch = document.createDocumentFragment();
+addSheet(batch);
+addSheet(batch);
+"#);
+        assert_eq!(setup.errors, 0, "{}", page.report());
+        let used = page.state.stylesheets.pending_storage.clone();
+        let one = used.load(Ordering::Acquire);
+        assert!(one > 0);
+        let before = page.state.dom_commits;
+        let limit = page.state.limits.host.retained_bytes;
+        page.state.limits.host.retained_bytes = 2 * one;
+        let insert = "document.head.appendChild(batch);";
+        assert_eq!(page.console_eval(&mut doc, &mut forms, insert).errors, 1);
+        assert!(page.report().contains("pending-record storage exhausted"));
+        assert_eq!(page.state.dom_commits, before);
+        assert_eq!(used.load(Ordering::Acquire), one);
+        assert_eq!(page.state.stylesheets.pending.len(), 1);
+        assert_eq!(page.state.stylesheets.in_flight, 1);
+        page.state.limits.host.retained_bytes = limit;
+        assert_eq!(page.console_eval(&mut doc, &mut forms, insert).errors, 0, "{}", page.report());
+        assert_eq!(page.take_dynamic_stylesheets().len(), 3);
+        assert_eq!(used.load(Ordering::Acquire), 0);
     }
 
     #[test]

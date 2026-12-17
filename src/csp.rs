@@ -4,15 +4,21 @@
 //! https://www.w3.org/TR/CSP3/
 //! This is not full CSP: script, linked-style, font, image, media and base-uri sources are implemented;
 //! other resource/navigation directives are diagnosed but not implemented.
-//! Both parser-loaded and inserted external classic scripts use the same bounded
-//! source checks. strict-dynamic never propagates trust in this subset;
-//! SRI-bearing external scripts remain unsupported.
+//! Classic script requests retain their insertion mode through redirects.
+//! A strict-dynamic source list distinguishes script-created external
+//! dependencies from parser requests. Inline checks are independent.
 
 use crate::crypto_hash;
 use crate::crypto_sha512;
 use crate::html::{Document, NodeKind};
 use crate::navigation::Location;
 use crate::url::{self, HttpUrl};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptInsertion {
+    Parser,
+    Created,
+}
 
 const MAX_POLICY_BYTES: usize = 64 * 1024;
 const MAX_POLICIES: usize = 16;
@@ -250,6 +256,16 @@ impl PolicySet {
         nonce: Option<&str>,
         target: &Location,
     ) -> Result<(), String> {
+        self.allows_script_request(node, nonce, target, ScriptInsertion::Parser)
+    }
+
+    pub(crate) fn allows_script_request(
+        &self,
+        node: usize,
+        nonce: Option<&str>,
+        target: &Location,
+        insertion: ScriptInsertion,
+    ) -> Result<(), String> {
         if self.restrict_cross_origin_resources
             && self
                 .origin
@@ -269,11 +285,14 @@ impl PolicySet {
                 if nonce_matches(list, nonce) {
                     continue;
                 }
-                if list.iter().any(|s| matches!(s, Source::StrictDynamic))
-                    || !list
-                        .iter()
-                        .any(|s| url_matches(s, self.origin.as_ref(), target))
-                {
+                // CSP3 script-src pre-request check. A match applies to this
+                // policy only. Never transfer a nonce to a different element.
+                let allowed = if list.iter().any(|s| matches!(s, Source::StrictDynamic)) {
+                    insertion == ScriptInsertion::Created
+                } else {
+                    list.iter().any(|s| url_matches(s, self.origin.as_ref(), target))
+                };
+                if !allowed {
                     return Err("Content Security Policy blocked an external script source.".into());
                 }
             }
@@ -1161,6 +1180,30 @@ mod tests {
         set.add_meta("font-src 'none'", 10);
         assert!(set.allows_font(9, &same).is_ok());
         assert!(set.allows_font(usize::MAX, &same).is_err());
+    }
+
+    #[test]
+    fn strict_dynamic_applies_only_to_created_external_scripts_and_intersects_policies() {
+        let same = location("https://example.test/app.js");
+        let other = location("https://static.test/app.js");
+        let directive = "script-src 'nonce-One' 'strict-dynamic' https:";
+        let mut p = policy(directive);
+        let created = |p: &PolicySet, url: &Location|
+            p.allows_script_request(usize::MAX, None, url, ScriptInsertion::Created);
+        assert!(created(&p, &other).is_ok());
+        assert!(p.allows_external(usize::MAX, None, &other).is_err());
+        assert!(p.allows_inline(usize::MAX, None, "1;").is_err());
+        assert!(p.allows_attribute("1;").is_err());
+        p.add_header("script-src 'self'");
+        assert!(created(&p, &same).is_ok());
+        assert!(created(&p, &other).is_err());
+        p.add_header("sandbox");
+        assert!(created(&p, &same).is_err());
+        let mut isolated = policy(directive);
+        isolated.add_embedder_header("require-corp");
+        assert!(created(&isolated, &other).is_err());
+        assert!(created(&policy("script-src 'nonce-One'"), &same).is_err());
+        assert!(created(&policy("script-src 'strict-dynamic'; script-src-elem 'none'"), &same).is_err());
     }
 
     #[test]
