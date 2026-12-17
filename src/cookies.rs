@@ -231,7 +231,6 @@ impl Session {
         }
         let previous = store.cookies.iter().position(|old| {
             old.partition == cookie.partition && old.domain == cookie.domain
-                && old.host_only == cookie.host_only
                 && old.path == cookie.path
                 && old.name == cookie.name
         });
@@ -1054,6 +1053,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(request(&session, &https), "auth=replaced");
+    }
+
+    #[test]
+    fn document_domain_cookie_cannot_shadow_host_only_http_only_identity() {
+        let session = Session::default();
+        let target = url("https://example.test/login");
+        session.set_at(&target, "auth=private; Secure; HttpOnly; Path=/login", true, NOW).unwrap();
+        assert!(session.set_at(&target,
+            "auth=shadow; Secure; Domain=example.test; Path=/login", false, NOW).is_err());
+        assert!(session.set_at(&target,
+            "auth=; Secure; Domain=example.test; Path=/login; Max-Age=0", false, NOW).is_err());
+        assert_eq!(request(&session, &target), "auth=private");
+        assert_eq!(session.get_at(&target, true, true, false, NOW), "");
+        let sibling = url("https://sub.example.test/login");
+        session.set_at(&target,
+            "auth=domain; Secure; HttpOnly; Domain=example.test; Path=/login", true, NOW).unwrap();
+        assert_eq!(request(&session, &target), "auth=domain");
+        assert_eq!(request(&session, &sibling), "auth=domain");
+        session.set_at(&target, "auth=host; Secure; HttpOnly; Path=/login", true, NOW).unwrap();
+        assert_eq!(request(&session, &target), "auth=host");
+        assert_eq!(request(&session, &sibling), "");
     }
 
     #[test]
