@@ -13,6 +13,7 @@ impl Engine<'_> {
         let mut widths: Vec<Option<i32>> = self.layout.client_boxes.iter()
             .map(|b| b.map(|b| b.width)).collect();
         let mut viewport = 0;
+        let mut viewport_width = 0;
         for (node, record) in self.boxes.iter().enumerate() {
             let Some(b) = record else {
                 continue;
@@ -60,6 +61,7 @@ impl Engine<'_> {
                 &mut heights,
                 &mut widths,
                 &mut viewport,
+                &mut viewport_width,
             );
         }
         for (node, rect) in self.layout.border_rects.iter().enumerate() {
@@ -77,7 +79,7 @@ impl Engine<'_> {
                     .saturating_add(margin[0].max(0))
                     .saturating_add(margin[2].max(0)),
             );
-            self.scroll_contribution(node, area, false, rect.fixed, &mut heights, &mut widths, &mut viewport);
+            self.scroll_contribution(node, area, false, rect.fixed, &mut heights, &mut widths, &mut viewport, &mut viewport_width);
         }
         for (index, atom) in self.atoms.iter().enumerate() {
             if let AtomKind::Text(run) = atom.kind {
@@ -90,6 +92,7 @@ impl Engine<'_> {
                         &mut heights,
                         &mut widths,
                         &mut viewport,
+                        &mut viewport_width,
                     );
                 }
             }
@@ -111,6 +114,7 @@ impl Engine<'_> {
             }
         }
         self.layout.viewport_scroll_height = viewport;
+        self.layout.viewport_scroll_width = viewport_width;
         // Viewport overflow propagation is a distinct renderer operation.
         // Decline that root measurement rather than aliasing a clipped extent.
         if let Some(root) = self.doc.nodes.first().and_then(|n| {
@@ -145,6 +149,7 @@ impl Engine<'_> {
         heights: &mut [Option<i32>],
         widths: &mut [Option<i32>],
         viewport: &mut i32,
+        viewport_width: &mut i32,
     ) {
         let mut current = if own {
             Some(node)
@@ -155,6 +160,7 @@ impl Engine<'_> {
             let Some(parent) = current else {
                 if !fixed && area.right >= 0 && area.bottom >= 0 {
                     *viewport = (*viewport).max(area.bottom);
+                    *viewport_width = (*viewport_width).max(area.right);
                 }
                 return;
             };
@@ -185,6 +191,7 @@ impl Engine<'_> {
         }
         if current.is_none() && !fixed && area.right >= 0 && area.bottom >= 0 {
             *viewport = (*viewport).max(area.bottom);
+            *viewport_width = (*viewport_width).max(area.right);
         }
     }
 }
