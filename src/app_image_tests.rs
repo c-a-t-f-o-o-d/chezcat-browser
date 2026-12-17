@@ -73,6 +73,10 @@ impl Site {
                             headers = format!("Location: http://localhost:{}/forbidden.ppm\r\n", address.port());
                             Vec::new()
                         }
+                        "/sheet-one.css" | "/sheet-two.css" => {
+                            mime = "text/css";
+                            b"body { color: green }".to_vec()
+                        }
                         "/strict-start" => {
                             headers = "Content-Security-Policy: script-src 'nonce-Seed' 'strict-dynamic' 'self'\r\n".into();
                             br#"<html><head><title>Pending</title></head><body>
@@ -413,6 +417,27 @@ fn connected_images_keep_detached_identity_and_cancel_on_stop_or_navigation() {
         assert_eq!(app.document.title, "Fresh document");
         assert!(app.images.is_empty() && app.pending_images.is_empty());
     }
+}
+
+#[test]
+fn resource_startup_connecting_fragment_fetches_stylesheets_and_delivers_load_events() {
+    let site = Site::new();
+    let mut app = open(&site, "/fresh");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, r#"
+var batch = document.createDocumentFragment(), loaded = 0;
+for (var name of ['one', 'two']) {
+    var link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/sheet-' + name + '.css';
+    link.onload = function () { if (++loaded === 2) document.title = 'Styled'; };
+    batch.appendChild(link);
+}
+"#);
+    assert!(!site.requested("/sheet-one.css") && !site.requested("/sheet-two.css"));
+    eval(&mut app, "document.head.appendChild(batch);");
+    wait(&mut app, |app| app.document.title == "Styled");
+    assert!(site.requested("/sheet-one.css") && site.requested("/sheet-two.css"));
 }
 
 #[test]

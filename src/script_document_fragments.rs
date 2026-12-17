@@ -86,6 +86,7 @@ impl Bridge<'_> {
         self.state.copies(self.doc.nodes.len().checked_mul(8*std::mem::size_of::<usize>()).ok_or("Fragment staging copy overflow.")?)?;
         seen.try_reserve(self.doc.nodes.len()).map_err(|_|"Fragment topology reservation failed.")?;
         let mut referrer_policy = None;
+        let mut links = Vec::new();
         for &root in &roots {
             if root>=self.doc.nodes.len() || fragment&&self.state.tree.parents[root]!=Some(donor) {return Err("Fragment donor child identity mismatch.".into());}
             let (nodes, depth, policy) = self.mutation_subtree_with_styles(root)?;
@@ -95,9 +96,24 @@ impl Bridge<'_> {
             for node in nodes {
                 if !seen.insert(node) {return Err("Fragment donor repeats a Node identity.".into());}
                 if node==parent {return Err("HierarchyRequestError: Fragment insertion would create a cycle.".into());}
+                if tag(self.doc,node) == "link" {
+                    // Only direct, detached stylesheet roots enter the batch.
+                    // Parsed links and previously connected resources retain
+                    // their separate ownership and retirement rules.
+                    if !fragment || all || node != root || !self.dom_stylesheet(node)
+                        || !self.state.dom.created.contains(&node) || self.state.dom.connected[node]
+                        || !self.state.dom.connected[parent] || !self.state.tree.active[parent]
+                        || self.doc.nodes[parent].namespace != crate::html::Namespace::Html
+                        || !self.doc.attr(node,"rel").is_some_and(|rel| rel.split_ascii_whitespace()
+                            .any(|word| word.eq_ignore_ascii_case("stylesheet"))) {
+                        return Err("Fragment link requires a fresh stylesheet and an active HTML destination.".into());
+                    }
+                    links.try_reserve(1).map_err(|_| "Cannot stage fragment link roots.")?;
+                    links.push(node);
+                }
                 if matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment)
                     || self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || matches!(tag(self.doc,node),"link"|"iframe")
+                    || tag(self.doc,node) == "iframe"
                     || tag(self.doc,node) == "script" && !self.post_connection_script(node) {
                     return Err("Fragment batch resource, nested-container or foreign insertion is not implemented; no tree was changed.".into());
                 }
@@ -151,6 +167,7 @@ impl Bridge<'_> {
         for &root in &roots{self.validate_svg_edge(node_handle(parent),node_handle(root))?;}
         let connected=self.state.dom.connected[parent];
         if incoming.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
+        let link_plans = self.prepare_fragment_links(&links)?;
         let sheets=self.prepare_style_transfers(&incoming,&outgoing,connected)?;
         let form_plan=self.prepare_select_form_change(None,&overrides)?;
         let images=self.prepare_image_connections(&incoming,connected)?;
@@ -182,6 +199,7 @@ impl Bridge<'_> {
             if connected {self.state.detached_nodes.remove(&node);} else {self.state.detached_nodes.insert(node);}
         }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
+        self.commit_fragment_links(link_plans);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
