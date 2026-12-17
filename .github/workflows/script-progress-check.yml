@@ -1,0 +1,226 @@
+name: Headless script startup
+on:
+  push:
+    branches: ['checks/script-progress-1591']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '6520dfdc9f1c674a865c46f0b0a4f5995f0ed795'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '6520dfdc9f1c674a865c46f0b0a4f5995f0ed795'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: compile
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+      - name: Check thread attribute ABI and script startup
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          cd "$RUNNER_TEMP"
+          printf '#include <pthread.h>\n_Static_assert(sizeof(pthread_attr_t) == 56 && _Alignof(pthread_attr_t) == 8 && sizeof(pthread_t) == 8, "Unexpected thread attribute ABI");\n' | cc -c -x c -o attrs.o -
+          python3 - "$exe" after <<'PY'
+          import pathlib, subprocess, sys, re, time
+          p = pathlib.Path
+          checks = {
+              "short": "(function step(n){return n===0?1:step(n-1);})(8)",
+              "deep": "(function step(n){return n===0?1:step(n-1);})(40)",
+              "small": 'new RegExp("'+'(a)'*16+'").test("'+'a'*16+'")',
+              "captures": 'new RegExp("'+'(a)'*17+'").test("'+'a'*17+'")',
+              "timing": "typeof performance.timing.navigationStart",
+              "optional": "typeof performance.timing.extraMember",
+              "mark": 'performance.mark("boot",{startTime:1.5,detail:{label:"ok"}}).detail.label',
+              "year": "new Date(0).getUTCFullYear()",
+              "placement": "(function(){var b=document.createElement('div');b.setAttribute('position','above');return b.getAttribute('position');})()",
+              "record": "(function(){var n=0,i=Object.defineProperty({},'duplex',{get:function(){n++;return 'half';}});var r=new Request('data:,local',i);return n+'-'+r.clone().url;})()",
+              "calendar": "new Date(0).getFullYear()",
+              "computed": "typeof getComputedStyle(document.body).unknownMember",
+              "opaque": "new URL('data:text/plain,ok').pathname",
+              "wrapper": "(function(){var s=document.body.style;s.extraKey='ok';return s.extraKey;})()",
+              "offset": "new Date(0).getTimezoneOffset()",
+          }
+          src = "<!doctype html><title>Startup tests</title><body>"
+          for key, expression in checks.items():
+              src += '<p id="'+key+'">pending</p><script>document.getElementById("'+key+'").textContent="'+key+'-"+('+expression+');</script>'
+          src += '<div id="tree">' + '<div><span></span><span></span></div>'*200 + '</div>'
+          src += '''<p id="sum">pending</p><script>
+          var walker=document.createTreeWalker(document.getElementById("tree"),1);
+          var total=0;while(walker.nextNode())total++;
+          document.getElementById("sum").textContent="walk-"+total;
+          </script></body>'''
+          import http.server, threading
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type","text/html; charset=utf-8")
+                  self.send_header("Content-Length",str(len(src.encode())))
+                  self.end_headers()
+                  self.wfile.write(src.encode())
+          srv = http.server.HTTPServer(("127.0.0.1",0), Handler)
+          threading.Thread(target=srv.serve_forever,daemon=True).start()
+          p('actions.tsv').write_text("snapshot\tready\n")
+          start = time.monotonic()
+          subprocess.run([sys.argv[1], "http://127.0.0.1:%s/"%srv.server_port, "--javascript", "--no-profile", "--dev-input-script", "actions.tsv", "--dev-input-output", "probe"], check=True, timeout=120)
+          print('startup seconds', round(time.monotonic()-start,3))
+          layout = p("probe/final.layout.txt").read_text()
+          activity = p("probe/final.activity.txt").read_text()
+          print('startup layout',layout[:960])
+          for line in activity.splitlines():
+              if 'JavaScript error' in line or 'error(s)' in line or 'limit reached' in line:
+                  print('startup activity',line[:220])
+          if sys.argv[2] == "after":
+              for want in ['short-1','deep-1','small-true','captures-true','timing-number','optional-undefined','year-1970','offset-0','mark-ok','walk-600','calendar-1970','computed-undefined','opaque-text/plain,ok','wrapper-ok','placement-above','record-1-data:,local']:
+                  assert want in layout, want
+          PY
+      - name: Exercise interactive library startup and navigation on loopback
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          cd "$RUNNER_TEMP"
+          python3 - "$exe" <<'PY'
+          import http.server, pathlib, subprocess, sys, threading, time
+          seen = []
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  seen.append(self.path)
+                  if self.path == "/library":
+                      page = '''<!doctype html><title>Clips</title><h1>Video library</h1>
+                      <form action="/results" method="get"><input type="search" name="search_query" id="query" disabled><button type="submit">Find</button></form><p id="echo">Starting</p><script>
+                      var q=document.getElementById("query");
+                      function follow(n){if(n===0)return true;return follow(n-1);}
+                      var mark=performance.mark('ready',{detail:{offset:new Date(0).getTimezoneOffset()}, startTime:5});
+                      if (follow(40) && mark.detail.offset===0 && performance.timing.unknownKey===undefined &&
+                          new RegExp("(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)").test("aaaaaaaaaaaaaaaaa")){
+                          q.removeAttribute('disabled');
+                          q.oninput=function(){document.getElementById('echo').textContent='Typed '+this.value;};
+                      }
+                      </script>'''
+                  elif self.path == "/results?search_query=cloud+atlas":
+                      page = '<!doctype html><title>Results</title><h1>Search results</h1><a href="/watch?clip=7">Cloud atlas</a>'
+                  elif self.path == "/watch?clip=7":
+                      page = '<!doctype html><title>Watch</title><h1>Cloud atlas</h1><video controls></video>'
+                  else:
+                      self.send_error(404)
+                      return
+                  data = page.encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+          root = pathlib.Path("journey")
+          pathlib.Path("input.tsv").write_text("fill\tsearch_query\tcloud atlas\nsnapshot\ttyped\nkey\tEnter\nsnapshot\tresults\nlink-target\twatch?clip=7\nsnapshot\twatch\nback\nsnapshot\trestored\n")
+          with http.server.HTTPServer(("127.0.0.1",0), Handler) as srv:
+              threading.Thread(target=srv.serve_forever, daemon=True).start()
+              run = subprocess.run([sys.argv[1], "http://127.0.0.1:%d/library" % srv.server_port, "--no-profile", "--javascript", "--dev-input-script", "input.tsv", "--dev-input-output", "journey"], timeout=90)
+              srv.shutdown()
+          print("Loopback requests",seen)
+          print((root/"input.log").read_text()[:1200])
+          run.check_returncode()
+          assert seen[:3]==["/library","/results?search_query=cloud+atlas","/watch?clip=7"]
+          assert 'Typed' in (root/"02-typed.layout.txt").read_text()
+          assert 'value=Some("cloud atlas")' in (root/"02-typed.layout.txt").read_text()
+          for stage in ["04-results","08-restored"]:
+              assert "watch?clip=7" in (root/(stage+".layout.txt")).read_text()
+          assert "Cloud atlas" in (root/"06-watch.source.html").read_text()
+          print("Search input, GET, results link, watch document and Back passed")
+          PY
+  regression:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '6520dfdc9f1c674a865c46f0b0a4f5995f0ed795'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '6520dfdc9f1c674a865c46f0b0a4f5995f0ed795'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Native script and DOM regression tests
+        run: >-
+          cargo test --locked --offline --jobs 1 --
+          --test-threads=1
+          native_call_stack:: tree_walker:: tree_walker_ script_dom_tree::
+          regexp:: regexp_ named_regexp:: string_replacement:: string_split::
+          navigation_timing_ performance_ timezone_ dates_local_ date::tests::
+          script_navigation_tests:: script_media_ node_getter_ script_collection
+          script_passive_html_import_ native_stack_ call_depth_ stack_floor
+          app::page_input::tests:: text_input_tests:: script_dom_
+          structured_clone_ browser_native_call_ prototype_cycles_and_recursive_calls_
+          window_structured_clone_ script_blank_frames:: date_ regexp_to_string_
+          native_control_ navigation_timing_ selector_group_tests:: font_value_budget_tests::
+          input_labels_tests:: scroll_offset_tests:: control_select_tests:: font_size_
+          execution_limits_tests:: browser_budget_ production_page_uses_enlarged_limits_
+          native_parser_preparation_ readiness_load_ interrupted_startup_
+          node_iterator tree_order_ child_nodes_tests:: sibling_order_ dom_adopt_ inert_adopt_
+          script_inert_ script_node_root navigation_timing_ tree_traversal_ script_dom_tree_
+          startup_external_script_ expired_execution_clock_ dynamic_script_ script_resource_
+          execution_interrupt_ interruption_ external_script_ parser_async_ script_load_
+          expression_evaluator expression_parser function_collection function_demand
+          arguments_ _arguments parameters:: default_parameters_ entry_arenas
+          transient_root async_function generator_ function_reachability binding_pattern
+          pattern_preparation pattern_work unused_arguments_ work_attribution call_evaluation
+          pending_evaluation derived_script lexical_this new_target_tests optional_chain
+          execution_interrupt evaluation_frames native_call_ recursive_ scope_retirement
+          script_inline_style css_method_names css_raw_ css_text_ style_slot_ inline_style_
+          host_objects:: native_leaf_getter_ object_inspection_ host_expando
+          node_traversal_ cssom_ native_property_probes_ host_iteration
+          native_indexed_ indexed_host_ script_style_ inheritance_ html_element_expando
+          browser_native_parser_ original_selected_if_branch_native_pressure node_identity_ script_element_attribute_ dates_local_calendar_
+          script_computed_style:: computed_unknown_ computed_presentation_ css_attribute_conversion_ binding_identifier_leaf_ url_api:: url_protocol_ urls_ fetch_request_url_ script_font_properties_
+          heap_evaluation_ custom_html_attributes_ custom_host_content_ script_attr:: attribute_ url_attribute_ anchor_url_ anchor_interface_ hyperlink_ opaque_url_ request_api:: fetch_request_ window_fetch_ script_request_ created_button_ button_ script_button_ hidden_input_ select_fragment_ template_ import_node_ clone_node_ svg_dom_ custom_host_ text_input_ checkable_ input_transition_
