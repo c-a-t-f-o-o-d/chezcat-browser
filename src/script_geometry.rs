@@ -42,6 +42,7 @@ pub struct Geometry {
     computed_properties: Option<crate::css::ComputedProperties>,
     stylesheet_cache: Option<crate::css::StylesheetCache>,
     scroll_heights:Vec<Option<i32>>,
+    scroll_widths:Vec<Option<i32>>,
     viewport_scroll_height:i32,
     viewport_scroll_unavailable:bool,
     scene_items: usize,
@@ -85,6 +86,7 @@ impl Geometry {
             computed_properties: None,
             stylesheet_cache: None,
             scroll_heights:Vec::new(),
+            scroll_widths:Vec::new(),
             viewport_scroll_height:0,
             viewport_scroll_unavailable:false,
             scene_items: 0,
@@ -214,6 +216,7 @@ impl Geometry {
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
         self.scroll_heights=layout.scroll_heights.clone();
+        self.scroll_widths=layout.scroll_widths.clone();
         self.viewport_scroll_height=layout.viewport_scroll_height;
         self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
         self.scene_items = layout.items.len();
@@ -266,6 +269,7 @@ impl Geometry {
             self.computed_properties = Some(layout.computed_properties);
             self.stylesheet_cache = stylesheet_cache;
             self.scroll_heights=layout.scroll_heights;
+            self.scroll_widths=layout.scroll_widths;
             self.viewport_scroll_height=layout.viewport_scroll_height;
             self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
             self.scene_items = layout.items.len();
@@ -421,6 +425,22 @@ impl Geometry {
         property: &str, host_work: &mut usize, copy_work: &mut usize,
     ) -> Result<f64, String> {
         self.ensure_layout(doc, forms, host_work, copy_work)?;
+        if property=="scrollWidth" {
+            // Root overflow propagation and non-scrolling boxes remain outside
+            // this measured panel slice. Never return a fabricated client alias.
+            if is_root { return Err("Root scroll width requires viewport overflow propagation.".into()); }
+            let overflow = self.computed_properties.as_ref()
+                .ok_or("Scroll width requires current computed style.")?
+                .read_overflow(node)
+                .map_err(|_| "Scroll width requires complete computed overflow style.")?
+                .ok_or("Scroll width requires a measured scroll container.")?;
+            if !overflow.x.scrollable() {
+                return Err("Scroll width requires a measured horizontal scroll container.".into());
+            }
+            let width = self.scroll_widths.get(node).copied().flatten()
+                .ok_or("Scroll width requires measured forward horizontal geometry.")?;
+            return Ok((f64::from(width) / f64::from(self.zoom)).round());
+        }
         if property=="scrollHeight" {
             if is_root &&self.viewport_scroll_unavailable{return Err("Root scroll height requires unsupported viewport overflow propagation.".into());}
             if self.scroll_heights.get(node).copied().flatten().is_none() && self.boxes.as_ref().and_then(|boxes|boxes.get(node)).is_some_and(Option::is_some) {return Err(format!("Scroll height requires unsupported scrolling-area origin geometry. Receiver node={node}."));}
