@@ -217,3 +217,16 @@ input,textarea{display:block;margin:0;padding:0}
         assert!(!page.controls.iter().any(|rect| rect.node == id(&doc, "zero")));
     }
 }
+
+#[test]
+fn percentage_editor_height_tracks_nested_definite_content_boxes_only() {
+    let markup = r#"<style>
+section{height:120px}div{height:50%}input{width:180px;height:50%}
+</style><body><section><div><input id=inside></div>
+<article><input id=indefinite><input id=natural style="height:auto"></article></section></body>"#;
+    for zoom in [1.0, 1.5] {
+        let (doc, page) = build_page(markup, 800, 600, zoom);
+        assert_eq!(control(&doc, &page, "inside").height, (30.0 * zoom) as i32);
+        assert_eq!(control(&doc, &page, "indefinite").height, control(&doc, &page, "natural").height);
+    }
+}

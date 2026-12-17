@@ -968,7 +968,7 @@ impl InputState {
                         let Some(rect) = rect.filter(|r| r.node == node) else {
                             // A visible label can target a submitter without a
                             // painted box. Keep release matching, without focus.
-                            if control.kind == Kind::Submit && label_only {
+                            if button == 0 && control.kind == Kind::Submit && label_only {
                                 self.press = Some((ticket, target));
                             }
                             return result;
@@ -1906,6 +1906,49 @@ mod tests {
         let result=doc.scripting.as_mut().unwrap().console_eval(&mut doc.document,&mut doc.forms,
             "if(events!=='click;click;input;change;')throw 'activation event order';");
         assert_eq!(result.errors,0,"{}",doc.scripting.as_ref().unwrap().report());
+    }
+
+    #[test]
+    fn native_submit_label_requires_a_matching_primary_release_without_moving_focus() {
+        let document = crate::html::parse_loaded_document_with_scripting(
+            "<!doctype html><label for=go>Go</label><input id=go type=submit style='width:0;height:0'>",
+            true, &|| Ok(())).unwrap();
+        let mut doc = PageDocument::new(document);
+        let node = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n, "id") == Some("go")).unwrap();
+        let script = crate::loader::Script {
+            node: 0, label: "Submit label".into(), source: r#"
+                var count=0;
+                document.getElementById('go').onclick=function(e){
+                    if(!e.isTrusted)throw 'untrusted click';
+                    document.title='Visit '+(++count);
+                };
+                document.title='Waiting';
+            "#.into(),
+        };
+        assert_eq!(doc.turn().start_before_load(
+            crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default(),
+        ).errors, 0);
+        let origin = owner();
+        let id = |sequence| InputId { origin, sequence };
+        let mut state = InputState::default();
+        for (sequence, button, target, expected) in [
+            (1, 0, Target::Background, "Waiting"),
+            (3, 1, Target::Control(node), "Waiting"),
+            (5, 0, Target::Control(node), "Visit 1"),
+        ] {
+            let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+            state.execute(&mut doc, id(sequence), PageInput::Press {
+                generation, target: Target::Control(node), rect: None,
+                x: 0, y: 0, shift: false, button,
+            });
+            assert_ne!(doc.document.native_focus.get(), Some(node));
+            let result = state.execute(&mut doc, id(sequence + 1), PageInput::Release {
+                generation, press: id(sequence), target, form: None, image_point: None,
+                disclosure_mouse: None,
+            });
+            assert_eq!(result.outcome.errors, 0);
+            assert_eq!(doc.document.title, expected);
+        }
     }
 
     #[test]
