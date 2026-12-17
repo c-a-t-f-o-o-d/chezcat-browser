@@ -191,7 +191,35 @@ impl Forms {
         self.prepare_select_projected_change(doc,select,destination,child,children,Some(source))
     }
 
+    /// Stage both native owners before the physical OPTION edge can commit.
+    pub(crate) fn prepare_select_option_transfer(&self, doc:&Document, destination:usize, destination_parent:usize, source:usize, source_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        let member=|owner:usize,parent:usize|parent==owner || doc.nodes.get(parent).is_some_and(|n|
+            n.namespace==crate::html::Namespace::Html && tag(doc,parent)=="optgroup" && doc.nodes[owner].children.iter().filter(|&&n|n==parent).count()==1);
+        if source==destination || [source,destination].iter().any(|&owner|
+            doc.nodes.get(owner).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,owner)!="select")
+            || !self.controls.get(&owner).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some()))
+            || !member(source,source_parent) || !member(destination,destination_parent)
+            || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option")
+            || doc.nodes[source_parent].children.iter().filter(|&&n|n==child).count()!=1
+            || doc.nodes[destination_parent].children.contains(&child) {
+            return Err("OPTION transfer requires two genuine native SELECT owners.".into());
+        }
+        let prior=self.controls[&source].select.as_ref().unwrap();
+        let (at,option)=prior.options.iter().enumerate().find(|(_,o)|o.node==child).ok_or("OPTION transfer has no source native identity.")?;
+        let mut remaining=Vec::new();remaining.try_reserve_exact(doc.nodes[source_parent].children.len()).map_err(|_|"Cannot reserve OPTION transfer source.")?;
+        remaining.extend(doc.nodes[source_parent].children.iter().copied().filter(|n|*n!=child));
+        // Check the joint final totals, not an intermediate duplicated option.
+        let mut source_plan=self.prepare_select_projected_change_inner(doc,source,source_parent,child,&remaining,None,None,None,true)?;
+        let mut plan=self.prepare_select_projected_change_inner(doc,destination,destination_parent,child,children,None,Some(&source_plan),Some((option,prior.selected==Some(at))),false)?;
+        plan.retained_bytes=plan.retained_bytes.checked_add(source_plan.retained_bytes).ok_or("Joint SELECT backing overflow.")?;
+        plan.additions.append(&mut source_plan.additions);Ok(plan)
+    }
+
     fn prepare_select_projected_change(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>)->Result<SelectFormPlan,String>{
+        self.prepare_select_projected_change_inner(doc,parent,mutation_parent,child,children,source_parent,None,None,false)
+    }
+
+    fn prepare_select_projected_change_inner(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>, projected_other:Option<&SelectFormPlan>, incoming:Option<(&SelectOption,bool)>, joint_source:bool)->Result<SelectFormPlan,String>{
         let grouped=mutation_parent!=parent;
         if self.limited || self.controls.contains_key(&child)
             || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
@@ -241,22 +269,26 @@ impl Forms {
         if old.is_some_and(|s|s.options.len()!=option_nodes().count()||s.options.iter().zip(option_nodes()).any(|(o,(n,group))|o.node!=n || o.group!=group)) {
             return Err("Existing SELECT option identities differ from the DOM.".into());
         }
-        let others=self.controls.iter().filter(|(n,_)|**n!=parent);
+        let others=self.controls.iter().filter(|(n,_)|**n!=parent).map(|(n,c)|(n,projected_other.and_then(|p|p.additions.get(n)).unwrap_or(c)));
         let count=roots.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{group_options(*node)}else{std::slice::from_ref(node)}).filter(|&&node|tag(doc,node)=="option").count();
         let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(count,|n,s|n.saturating_add(s.options.len()));
-        if options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
+        if !joint_source&&options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
         let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
         let(mut selected,limited,_)=select_state_for_projection(doc,roots,&projected_groups);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
         if let Some(old)=old {
-            let mut last=None;
+            let mut last=None;let mut incoming_selected=None;
             for (index,next) in selected.options.iter_mut().enumerate() {
                 if let Some((at,prior))=old.options.iter().enumerate().find(|(_,o)|o.node==next.node) {
                     next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
                     if old.selected==Some(at){last=Some(index);}
+                } else if let Some((prior,is_selected))=incoming.filter(|(o,_)|o.node==next.node) {
+                    next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
+                    if is_selected{incoming_selected=Some(index);}
                 } else if inserting&&next.default_selected {last=Some(index);}
             }
             // A move changes order, not selectedness, including an explicitly
             // empty selection. Insertion/removal retain their normalization.
+            let last=incoming_selected.or(last);
             selected.selected=if moving||source_parent.is_some(){last}else{last.or_else(||selected.options.iter().position(|o|!o.disabled))};
             selected.initially_selected=selected.options.iter().rposition(|o|o.default_selected);
         }
@@ -271,7 +303,7 @@ impl Forms {
             control.checked=old.checked;control.indeterminate=old.indeterminate;control.dirty_checked=old.dirty_checked;
             control.initially_checked=old.initially_checked;control.image_point=old.image_point;control.max_length=old.max_length;
         }
-        if bytes.checked_add(extra).is_none_or(|n|n>MAX_TOTAL_VALUE_BYTES){return Err("Prospective SELECT payload exceeds native limits.".into());}
+        if !joint_source&&bytes.checked_add(extra).is_none_or(|n|n>MAX_TOTAL_VALUE_BYTES){return Err("Prospective SELECT payload exceeds native limits.".into());}
         let mut plan=SelectFormPlan::default();plan.retained_bytes=backing.checked_add(retained).ok_or("SELECT retained backing overflow.")?;
         plan.additions.insert(parent,control);Ok(plan)
     }
