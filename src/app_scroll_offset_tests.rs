@@ -1473,6 +1473,24 @@ fn root_horizontal_scroll_into_view_reveals_and_activates_offscreen_link() {
 }
 
 #[test]
+fn root_horizontal_scroll_keeps_revealed_nested_wheel_target() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1000px;width:1600px}")
+        .replace("</body>", "<div id=panel style='position:absolute;left:900px;top:300px;width:100px;height:40px;overflow:auto'><a id=panel-link style='display:block;width:300px;height:30px' href=#destination>Panel link</a></div></body>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "panel");
+    let link = id(&app, "panel-link");
+    app.set_scroll_x(900);
+    assert_eq!(app.page.link_node_at(5, 305), Some(link));
+    app.wheel_with_target(-120, false, Some((5, app.content_top() + 305)), true);
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&72));
+    assert_eq!(app.scroll_x, 900, "nested wheel motion must not move the root");
+    assert_eq!(app.page.link_node_at(5, 305), Some(link));
+}
+
+#[test]
 fn scroll_padding_fixed_header_app_reveals_section_link_below_header() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()

@@ -769,10 +769,19 @@ impl ViewportLayout {
                 }
             }
         }
-        for (index, rect) in self.visual_border_rects.iter_mut().enumerate() {
-            if let Some(rect) = rect.as_mut() {
-                if !rect.fixed && index < self.border_rects.len() { rect.x += f64::from(delta); }
-            }
+        if self.visual_border_rects.is_empty() {
+            self.visual_border_rects = self.border_rects.iter().map(|raw| raw.map(|rect|
+                VisualBorderRect {
+                    x: f64::from(rect.x), y: f64::from(rect.y),
+                    width: f64::from(rect.width), height: f64::from(rect.height),
+                    fixed: rect.fixed,
+                }
+            )).collect();
+            self.visual_unavailable = self.border_rects.iter().enumerate()
+                .map(|(index, raw)| raw.is_none() && self.offset_unavailable[index]).collect();
+        }
+        for rect in self.visual_border_rects.iter_mut().flatten() {
+            if !rect.fixed { rect.x += f64::from(delta); }
         }
         for (index, clip) in self.hit_clips.iter_mut().enumerate() {
             if !self.fixed_hits[index] {
