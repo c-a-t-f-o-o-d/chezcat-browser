@@ -789,7 +789,7 @@ impl ViewportLayout {
     /// Return changed offsets so the App can keep script CSSOM state in sync.
     pub(crate) fn reveal_control_in_nested_scrollports(
         &mut self, doc: &Document, node: usize,
-    ) -> Vec<(usize, i32)> {
+    ) -> Vec<(usize, i32, bool)> {
         if node >= doc.nodes.len() || self.control_is_fixed(node) {
             return Vec::new();
         }
@@ -800,14 +800,11 @@ impl ViewportLayout {
             if panel >= doc.nodes.len() { break; }
             ancestor = self.scroll_parents.get(panel).copied().flatten();
             if Some(panel) == self.root_hit_node { break; }
-            if !self.computed_properties.read_overflow(panel).ok().flatten()
-                .is_some_and(|overflow| overflow.y.scrollable()) {
-                continue;
-            }
-            let Some((client, height)) = self.client_boxes.get(panel).copied().flatten()
-                .zip(self.scroll_heights.get(panel).copied().flatten()) else { continue; };
-            if client.width <= 0 || client.height <= 0 || height <= client.height { continue; }
-            let Some(control) = self.controls.iter().find(|control| control.node == node) else { break; };
+            let Some(overflow) = self.computed_properties.read_overflow(panel).ok().flatten()
+                else { continue; };
+            let Some(client) = self.client_boxes.get(panel).copied().flatten()
+                else { continue; };
+            if client.width <= 0 || client.height <= 0 { continue; }
             let panel_rect = self.visual_border_rects.get(panel).copied().flatten()
                 .or_else(|| self.border_rects.get(panel).copied().flatten().map(|rect|
                     VisualBorderRect {
@@ -817,24 +814,42 @@ impl ViewportLayout {
                     }));
             let Some(panel_rect) = panel_rect else { continue; };
             if panel_rect.fixed { continue; }
-            let left = panel_rect.x + f64::from(client.left);
-            let right = left + f64::from(client.width);
-            let control_left = f64::from(control.x);
-            if control_left < left || control_left + f64::from(control.width) > right { continue; }
-            let top = panel_rect.y + f64::from(client.top);
-            let bottom = top + f64::from(client.height);
-            let control_top = f64::from(control.y);
-            let control_bottom = control_top + f64::from(control.height);
-            let delta = if control_top < top {
-                control_top - top
-            } else if control_bottom > bottom {
-                control_bottom - bottom
-            } else { 0.0 };
-            if delta == 0.0 { continue; }
-            let previous = self.nested_scrolls.get(&panel).copied().unwrap_or(0);
-            let next = previous.saturating_add(delta.round() as i32);
-            if self.set_nested_scroll(doc, panel, next).unwrap_or(false) {
-                changed.push((panel, self.nested_scrolls.get(&panel).copied().unwrap_or(0)));
+
+            for horizontal in [true, false] {
+                let scrollable = (if horizontal { overflow.x } else { overflow.y }).scrollable();
+                if !scrollable { continue; }
+                let extent = (if horizontal { &self.scroll_widths } else { &self.scroll_heights })
+                    .get(panel).copied().flatten();
+                let size = if horizontal { client.width } else { client.height };
+                if !extent.is_some_and(|extent| extent > size) { continue; }
+                let Some(control) = self.controls.iter().find(|control| control.node == node)
+                    else { break; };
+                let (start, end, low, high) = if horizontal {
+                    let left = panel_rect.x + f64::from(client.left);
+                    (f64::from(control.x), f64::from(control.x + control.width),
+                        left, left + f64::from(client.width))
+                } else {
+                    let top = panel_rect.y + f64::from(client.top);
+                    (f64::from(control.y), f64::from(control.y + control.height),
+                        top, top + f64::from(client.height))
+                };
+                let delta = if start < low { start - low }
+                    else if end > high { end - high }
+                    else { 0.0 };
+                if delta == 0.0 { continue; }
+                let previous = (if horizontal { &self.nested_scrolls_x } else { &self.nested_scrolls })
+                    .get(&panel).copied().unwrap_or(0);
+                let next = previous.saturating_add(delta.round() as i32);
+                let moved = if horizontal {
+                    self.set_nested_scroll_x(doc, panel, next)
+                } else {
+                    self.set_nested_scroll(doc, panel, next)
+                }.unwrap_or(false);
+                if moved {
+                    let offset = (if horizontal { &self.nested_scrolls_x } else { &self.nested_scrolls })
+                        .get(&panel).copied().unwrap_or(0);
+                    changed.push((panel, offset, horizontal));
+                }
             }
         }
         changed
