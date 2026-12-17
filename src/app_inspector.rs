@@ -1136,7 +1136,7 @@ impl App {
         if !self.menu && self.inspector.mode == Mode::Docked && self.inspector_rect().has(x, y) {
             self.inspector_wheel(x, y, delta, ctrl, shift);
         } else {
-            self.wheel_with_target(delta, ctrl, (!shift).then_some((x, y)));
+            self.wheel_with_target(delta, ctrl, Some((x, y)), shift);
         }
     }
 
