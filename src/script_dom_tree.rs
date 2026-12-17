@@ -1639,13 +1639,16 @@ impl Bridge<'_> {
             self.text_child_mutation_ancestors(source, child)?;
         }
         let (descendants, depth, referrer_policy) = if first_select_edge {
-            // The staged capability admits only an original OPTION plus at
-            // most one leaf Text. Include that leaf in connection/range work.
+            // The prepared capability admits OPTION leaves or one OPTGROUP
+            // level. Every descendant participates in connection/range hooks.
+            let group=tag(self.doc,child)=="optgroup";
             let leaves=&self.doc.nodes[child].children;
-            self.state.work(1+leaves.len())?; self.state.copies((1+leaves.len())*size_of::<usize>())?;
-            let mut nodes=Vec::new();nodes.try_reserve_exact(1+leaves.len()).map_err(|_|"Cannot reserve OPTION descendants.")?;
+            let count=1+leaves.len()+if group{leaves.iter().map(|&n|self.doc.nodes[n].children.len()).sum::<usize>()}else{0};
+            self.state.work(count)?;self.state.copies(count*size_of::<usize>())?;
+            let mut nodes=Vec::new();nodes.try_reserve_exact(count).map_err(|_|"Cannot reserve SELECT descendants.")?;
             nodes.push(child);nodes.extend_from_slice(leaves);
-            (nodes, if leaves.is_empty(){1}else{2}, None)
+            if group{for &option in leaves{nodes.extend_from_slice(&self.doc.nodes[option].children);}}
+            (nodes, if group{3}else if leaves.is_empty(){1}else{2}, None)
         } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
