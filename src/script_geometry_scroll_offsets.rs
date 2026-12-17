@@ -173,6 +173,39 @@ pub(crate) enum ScrollIntoViewBlock {
 
 impl Geometry {
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn smooth_root_scroll_offsets(
+        &mut self, doc: &Document, forms: &Forms, root: usize,
+        left: Option<f64>, top: Option<f64>, relative: bool,
+        host_work: &mut usize, copy_work: &mut usize,
+    ) -> Result<(), String> {
+        if left.is_none() && top.is_none() { return Ok(()); }
+        let left = if let Some(left) = left {
+            let origin = if relative { self.scroll_offset(doc, forms, root, true, Axis::X,
+                None, host_work, copy_work)? } else { 0.0 };
+            Some(origin + left)
+        } else { None };
+        let top = if let Some(top) = top {
+            let origin = if relative { self.scroll_offset(doc, forms, root, true, Axis::Y,
+                None, host_work, copy_work)? } else { 0.0 };
+            Some(origin + top)
+        } else { None };
+        self.smooth_root_active = true;
+        self.smooth_root_target = None;
+        let result = (|| {
+            if let Some(left) = left {
+                self.scroll_offset(doc, forms, root, true, Axis::X, Some(left), host_work, copy_work)?;
+            }
+            if let Some(top) = top {
+                self.scroll_offset(doc, forms, root, true, Axis::Y, Some(top), host_work, copy_work)?;
+            }
+            Ok(())
+        })();
+        self.smooth_root_active = false;
+        if result.is_err() { self.smooth_root_target = None; }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn smooth_scroll_into_view(
         &mut self, doc: &Document, forms: &Forms, node: usize, root: usize,
         parents: &[Option<usize>], block: ScrollIntoViewBlock,
