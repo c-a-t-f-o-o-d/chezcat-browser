@@ -2,6 +2,16 @@
 //! https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentthreadstacklimits
 use super::{Fault, Runtime};
 
+// Parser, evaluator and call entry share the same native reservation, including
+// a parser invoked by direct eval while script calls are still on the stack.
+#[cfg(not(windows))]
+pub(super) fn measured_stack(operation: &str) -> Option<Result<(), Fault>> {
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
+    { linux::check(operation) }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64")))]
+    { let _ = operation; None }
+}
+
 impl Runtime {
     pub(super) fn check_native_evaluation_stack(&self) -> Result<(), Fault> {
         #[cfg(test)]
@@ -17,8 +27,7 @@ impl Runtime {
         }
         #[cfg(not(windows))]
         {
-            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
-            if let Some(result) = linux::check("evaluator entry") { return result; }
+            if let Some(result) = measured_stack("evaluator entry") { return result; }
             if self.eval_depth >= super::MAX_EVAL_DEPTH {
                 return Err(Fault::new(format!("Evaluation nesting limit reached on an unmeasured native stack ({}).", super::MAX_EVAL_DEPTH)));
             }
@@ -40,8 +49,7 @@ impl Runtime {
         }
         #[cfg(not(windows))]
         {
-            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
-            if let Some(result) = linux::check(operation) { return result; }
+            if let Some(result) = measured_stack(operation) { return result; }
             if self.call_depth >= super::MAX_CALL_DEPTH {
                 return Err(Fault::new(format!("{operation} limit reached on an unmeasured native stack ({}).", super::MAX_CALL_DEPTH)));
             }

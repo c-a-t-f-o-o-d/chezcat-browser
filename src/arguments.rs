@@ -13,7 +13,6 @@ pub(super) struct Pending {
     function: usize,
     unmapped: bool,
     values: Vec<Value>,
-    mapped: BTreeMap<String, String>,
 }
 
 impl Pending {
@@ -51,19 +50,29 @@ impl Runtime {
             return Ok(());
         }
         for p in &function.params {
-            if program
-                .pattern_names_with_work(p.pattern, |n| self.work_as(n, super::WorkKind::PatternPreparation))?
-                .iter()
-                .any(|name| name == "arguments")
-            {
+            let shadows = match &program.patterns[p.pattern].kind {
+                super::binding_patterns::Kind::Name(name) => {
+                    // Match the pattern walk's charges without allocating a list of one name.
+                    self.work_as(std::mem::size_of::<super::binding_patterns::Pattern>(),
+                        super::WorkKind::PatternPreparation)?;
+                    self.work_as(name.len(), super::WorkKind::PatternPreparation)?;
+                    name == "arguments"
+                }
+                _ => program
+                    .pattern_names_with_work(p.pattern, |n| self.work_as(n, super::WorkKind::PatternPreparation))?
+                    .iter()
+                    .any(|name| name == "arguments"),
+            };
+            if shadows {
                 return Ok(());
             }
         }
-        for &statement in function
-            .body
-            .iter()
-            .filter(|_| !function.has_parameter_expressions(program))
-        {
+        let body = if function.has_parameter_expressions(program) {
+            &[][..]
+        } else {
+            function.body.as_slice()
+        };
+        for &statement in body {
             self.step()?;
             if match &program.stmts[statement].kind {
                 StmtKind::Function(name, _) => name == "arguments",
@@ -87,20 +96,12 @@ impl Runtime {
             return Err(Fault::new(format!("Retained value limit reached ({} bytes).", self.limits.heap.retained_values)));
         }
         self.work_as(bytes, super::WorkKind::ArgumentCapture)?;
-        let mut mapped = BTreeMap::new();
-        if !function.strict && !function.non_simple(program) {
-            let mut seen = HashSet::new();
-            // Only the final occurrence of a duplicate parameter can map.
-            // A missing final argument also prevents an earlier duplicate
-            // from mapping, as required by CreateMappedArgumentsObject.
-            for (index, parameter) in function.params.iter().enumerate().rev() {
-                let name = program
-                    .pattern_name(parameter.pattern)
-                    .expect("simple parameter name");
+        let unmapped = function.strict || function.non_simple(program);
+        if !unmapped {
+            // Prepay mapping work at entry even if the object is never observed.
+            for parameter in function.params.iter().rev() {
+                let name = program.pattern_name(parameter.pattern).expect("simple parameter name");
                 self.work_as(name.len(), super::WorkKind::PatternPreparation)?;
-                if seen.insert(name) && index < values.len() {
-                    mapped.insert(index.to_string(), name.to_owned());
-                }
             }
         }
         self.put_binding(
@@ -116,9 +117,8 @@ impl Runtime {
         )?;
         self.environment_mut(environment).arguments = Some(Pending {
             function: callee,
-            unmapped: function.strict || function.non_simple(program),
+            unmapped,
             values: values.to_vec(),
-            mapped,
         });
         self.value_bytes += bytes;
         Ok(())
@@ -133,8 +133,26 @@ impl Runtime {
         // Transfer the retained values into ordinary properties, rather than
         // retaining the seed and the completed object at the same time.
         self.value_bytes -= pending.bytes();
-        let id = self.new_object(None)?;
         let length = pending.values.len();
+        let mut mapped = BTreeMap::new();
+        if !pending.unmapped && length != 0 {
+            // Pending retains a reachability edge to the original callee, so even
+            // a closure reading arguments after return uses the same formals.
+            let Some(super::Function::Script { program, template, .. }) =
+                self.functions.get(pending.function)
+            else {
+                return Err(Fault::new("Invalid pending arguments function."));
+            };
+            let mut seen = HashSet::new();
+            for (index, parameter) in program.templates[*template].params.iter().enumerate().rev() {
+                let name = program.pattern_name(parameter.pattern).expect("simple parameter name");
+                // A missing last occurrence still shadows all earlier duplicates.
+                if seen.insert(name) && index < length {
+                    mapped.insert(index.to_string(), name.to_owned());
+                }
+            }
+        }
+        let id = self.new_object(None)?;
         for (index, value) in pending.values.into_iter().enumerate() {
             self.set_property(id, index.to_string(), value)?;
         }
@@ -166,12 +184,12 @@ impl Runtime {
             self.arguments_iterator_method(),
             Some((false, true, true)),
         )?;
-        if !pending.mapped.is_empty() {
+        if !mapped.is_empty() {
             self.capture_environment(environment);
         }
         self.objects[id].arguments = Some(Data {
             environment,
-            mapped: pending.mapped,
+            mapped,
         });
         let kind = self.environment(environment).bindings["arguments"].kind;
         self.put_binding(

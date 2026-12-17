@@ -628,8 +628,11 @@ impl Bridge<'_> {
             self.state.work(1)?;
             return Ok(if name == "parentRule" { Value::Null } else { Value::String(String::new()) });
         }
-        let property = ComputedProperty::attribute(name)
-            .ok_or_else(|| format!("Computed declaration property {name:?} is not implemented."))?;
+        let Some(property) = ComputedProperty::attribute(name) else {
+            // Missing JS members differ from getPropertyValue's empty CSS string.
+            self.state.work(name.len().checked_add(1).ok_or("Computed name work overflow.")?)?;
+            return Ok(Value::Undefined);
+        };
         self.computed_value(node, property)
     }
 
