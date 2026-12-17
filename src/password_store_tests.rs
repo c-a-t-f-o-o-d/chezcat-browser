@@ -387,6 +387,20 @@ fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects
     assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0);
 }
 
+#[cfg(windows)]
+#[test]
+fn fresh_profile_parent_opens_without_creating_it_and_first_save_succeeds() {
+    let fixture = Fixture::new();
+    let parent = fixture.root.join("new").join("nested");
+    let profile = parent.join("profile.txt");
+    let mut store = Store::open(&profile).unwrap();
+    assert!(!parent.exists(), "opening the vault created the profile folder");
+    store.wrapped_key = TEST_WRAPPED.to_vec();
+    store.key = Some(SecretKey(TEST_KEY));
+    store.commit_with(2, vec![entry(1, "https://example.com", "Ada", "secret")], || ()).unwrap();
+    assert!(parent.join("profile.txt.passwords.vault").exists());
+}
+
 #[cfg(not(target_os = "windows"))]
 #[test]
 fn unavailable_os_protection_cannot_persist_or_change_a_new_store() {

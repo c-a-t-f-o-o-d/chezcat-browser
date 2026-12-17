@@ -95,8 +95,7 @@ impl Store {
     pub fn open(profile_path: &Path) -> Result<Self, String> {
         let path = vault_path(profile_path)?;
         #[cfg(windows)]
-        let selected_parent = Some(fs::canonicalize(path.parent().ok_or("The password vault has no parent folder.")?)
-            .map_err(|error| format!("Cannot resolve the selected password-vault folder: {error}"))?);
+        let selected_parent = Some(selected_vault_parent(path.parent().ok_or("The password vault has no parent folder.")?)?);
         let original = read_snapshot(&path)?;
         let (key, wrapped_key, next_id, entries) = match &original {
             Some(bytes) => {
@@ -333,6 +332,25 @@ pub fn canonical_origin(site: &str) -> Result<String, String> {
         return Err("Save passwords for HTTPS sites, or HTTP on localhost only.".into());
     }
     Ok(format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header()))
+}
+
+#[cfg(windows)]
+fn selected_vault_parent(parent: &Path) -> Result<PathBuf, String> {
+    // Opening a fresh profile is side-effect free. Resolve the nearest existing
+    // ancestor, then retain the missing suffix as the selected destination.
+    for ancestor in parent.ancestors() {
+        match fs::canonicalize(ancestor) {
+            Ok(mut selected) => {
+                let suffix = parent.strip_prefix(ancestor)
+                    .map_err(|error| format!("Cannot locate the selected password-vault folder: {error}"))?;
+                selected.push(suffix);
+                return Ok(selected);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("Cannot resolve the selected password-vault folder: {error}")),
+        }
+    }
+    Err("Cannot resolve the selected password-vault folder.".into())
 }
 
 pub fn vault_path(profile_path: &Path) -> Result<PathBuf, String> {
