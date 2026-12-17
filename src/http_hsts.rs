@@ -3,9 +3,7 @@
 use crate::url::HttpUrl;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-#[cfg(not(windows))]
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -596,10 +594,50 @@ fn encode_store(entries: &BTreeMap<String, Entry>, generation: u64, clear_epoch:
     Ok(text.into_bytes())
 }
 
-struct OwnedPath { path: PathBuf, installed: bool }
+#[cfg(windows)]
+fn create_owned_sidecar_file(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new().write(true).create_new(true)
+        .access_mode(0x4001_0000) // GENERIC_WRITE | DELETE
+        .share_mode(0x5) // FILE_SHARE_READ | FILE_SHARE_DELETE
+        .open(path)
+}
+
+#[cfg(windows)]
+fn remove_owned_sidecar_file(file: &File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void, class: i32, information: *const c_void, length: u32,
+        ) -> i32;
+    }
+    let delete_file: i32 = 1; // FILE_DISPOSITION_INFO.DeleteFile
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(), 4, // FileDispositionInfo
+            (&delete_file as *const i32).cast(), std::mem::size_of_val(&delete_file) as u32,
+        )
+    };
+    if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+struct OwnedPath { path: PathBuf, file: Option<File>, installed: bool }
 impl Drop for OwnedPath {
     fn drop(&mut self) {
-        if !self.installed { let _ = fs::remove_file(&self.path); }
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            if !self.installed {
+                // A later occupant of the old sidecar pathname is unrelated.
+                let _ = remove_owned_sidecar_file(&file);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            if !self.installed { let _ = fs::remove_file(&self.path); }
+        }
     }
 }
 
@@ -611,25 +649,37 @@ fn commit_store(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_
     let parent = durable.path.parent().ok_or("The transport-security store has no parent folder.")?;
     fs::create_dir_all(parent).map_err(|error| format!("Cannot create the transport-security folder: {error}"))?;
     let lock_path = sibling(&durable.path, ".lock");
-    let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path)
-        .map_err(|error| format!("Cannot lock the transport-security store: {error}"))?;
-    let _lock = OwnedPath { path: lock_path, installed: false };
+    #[cfg(windows)]
+    let lock = create_owned_sidecar_file(&lock_path);
+    #[cfg(not(windows))]
+    let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path);
+    let lock = lock.map_err(|error| format!("Cannot lock the transport-security store: {error}"))?;
+    let _lock = OwnedPath { path: lock_path, file: Some(lock), installed: false };
     if read_snapshot(&durable.path)? != durable.original {
         return Err("The transport-security store changed before this update.".into());
     }
     let mut random = [0u8; 8];
     crate::random::fill(&mut random)?;
     let temporary_path = sibling(&durable.path, &format!(".tmp-{}-{:016x}", std::process::id(), u64::from_le_bytes(random)));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-    let mut output = options.open(&temporary_path)
-        .map_err(|error| format!("Cannot create the staged transport-security store: {error}"))?;
-    let mut temporary = OwnedPath { path: temporary_path, installed: false };
+    #[cfg(windows)]
+    let output = create_owned_sidecar_file(&temporary_path);
+    #[cfg(not(windows))]
+    let output = {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        options.open(&temporary_path)
+    };
+    let output = output.map_err(|error| format!("Cannot create the staged transport-security store: {error}"))?;
+    let mut temporary = OwnedPath { path: temporary_path, file: Some(output), installed: false };
+    let output = temporary.file.as_mut().ok_or("The staged transport-security store is unavailable.")?;
     output.write_all(&encoded).and_then(|()| output.sync_all())
         .map_err(|error| format!("Cannot finish saving transport-security state: {error}"))?;
-    drop(output);
+    // On Windows the DELETE-capable handle stays open through rename so
+    // failed cleanup can remove only the stage opened by this writer.
+    #[cfg(not(windows))]
+    temporary.file.take();
     if read_snapshot(&durable.path)? != durable.original {
         return Err("The transport-security store changed during this update.".into());
     }
@@ -641,7 +691,6 @@ fn commit_store(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_
     }
     durable.original = Some(encoded);
     durable.generation = generation;
-    drop(lock);
     Ok(())
 }
 
