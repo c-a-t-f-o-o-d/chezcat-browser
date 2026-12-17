@@ -109,3 +109,64 @@ fn document_fragment_node_and_staging_allowances_refuse_without_partial_splice()
     assert!(bridge.splice_document_fragment(dest,"appendChild",&[Value::Host(node_handle(donor))]).is_err());
     assert_eq!(bridge.doc.nodes[donor].children,children);assert!(bridge.doc.nodes[dest].children.is_empty());
 }
+
+#[test]
+fn document_fragment_stylesheet_batch_preserves_order_policy_and_identity() {
+    let (mut doc, mut forms, mut page) = fixture(r#"
+var fragment=document.createDocumentFragment(), links=[];
+for (var i=0;i<4;i++) {
+    var link=document.createElement('link');
+    link.rel='stylesheet';
+    link.href='/sheet'+i+'.css';
+    fragment.appendChild(link);
+    links.push(link);
+}
+"#);
+    assert!(page.take_dynamic_stylesheets().is_empty());
+    let mut policy = crate::csp::PolicySet::default();
+    policy.add_header("style-src 'nonce-Allowed'");
+    page.state.dynamic.policy = policy;
+    eval(&mut doc, &mut forms, &mut page, r#"
+links[1].setAttribute('nonce','Allowed');
+links[2].disabled=true;
+document.getElementById('dest').appendChild(fragment);
+if (fragment.firstChild || !links[3].isConnected || links[0].nextSibling!==links[1])
+    throw 'stylesheet ownership';
+"#);
+    let requests = page.take_dynamic_stylesheets();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].error.as_deref().is_some_and(|s| s.contains("Content Security Policy")));
+    assert!(requests[1].error.is_none());
+    assert_eq!(requests[1].target.display(), "https://fragment.test/sheet1.css");
+    assert!(requests[2].error.is_some());
+    assert!(requests.iter().all(|request| page.owns_dynamic_stylesheet(request)));
+    eval(&mut doc, &mut forms, &mut page, "links[1].href='/changed.css';");
+    assert!(!page.owns_dynamic_stylesheet(&requests[1]));
+    assert!(page.owns_dynamic_stylesheet(&requests[0]));
+    assert_eq!(page.take_dynamic_stylesheets().len(), 1);
+}
+
+#[test]
+fn document_fragment_stylesheet_batch_rejects_without_publishing_a_prefix() {
+    let (mut doc, mut forms, mut page) = fixture(r#"
+var fragment=document.createDocumentFragment(), sheet=document.createElement('link');
+sheet.rel='stylesheet';sheet.href='/first.css';fragment.appendChild(sheet);
+var bad=document.createElement('link');bad.rel='alternate';fragment.appendChild(bad);
+var dest=document.getElementById('dest');
+"#);
+    let before = page.state.dom_commits;
+    let rejected = page.console_eval(&mut doc, &mut forms, "dest.appendChild(fragment);");
+    assert_eq!(rejected.errors, 1);
+    assert_eq!(page.state.dom_commits, before);
+    assert_eq!(page.state.stylesheets.in_flight, 0);
+    assert!(page.take_dynamic_stylesheets().is_empty());
+    eval(&mut doc, &mut forms, &mut page, r#"
+if (fragment.firstChild!==sheet || sheet.nextSibling!==bad || dest.firstChild)
+    throw 'partial publication';
+bad.rel='stylesheet';bad.href='/second.css';dest.insertBefore(fragment,null);
+"#);
+    let requests = page.take_dynamic_stylesheets();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].target.display(), "https://fragment.test/first.css");
+    assert_eq!(requests[1].target.display(), "https://fragment.test/second.css");
+}
