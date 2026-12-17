@@ -28,7 +28,15 @@ impl Store {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, String> {
+        Self::from_file_after_check(path, || {})
+    }
+
+    fn from_file_after_check(path: &Path, after_check: impl FnOnce()) -> Result<Self, String> {
         const MAX_FILE: u64 = 2 * 1024 * 1024;
+        #[cfg(windows)]
+        let selected_path = std::fs::canonicalize(path)
+            .map_err(|error| format!("Cannot resolve selected trust file: {error}"))?;
+        after_check();
         #[cfg(windows)]
         let file = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -52,6 +60,8 @@ impl Store {
         if !metadata.is_file() {
             return Err("The trust-file path must name a regular PEM file.".into());
         }
+        #[cfg(windows)]
+        ensure_trust_identity(&file, &selected_path)?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE + 1)
             .read_to_end(&mut bytes)
@@ -101,6 +111,43 @@ impl Store {
 
     pub fn description(&self) -> &str {
         &self.description
+    }
+}
+
+#[cfg(windows)]
+fn ensure_trust_identity(file: &std::fs::File, selected: &Path) -> Result<(), String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS matches fs::canonicalize.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        if length == 0 {
+            return Err(format!("Cannot resolve opened trust file: {}", std::io::Error::last_os_error()));
+        }
+        if length < path.len() {
+            let actual = std::path::PathBuf::from(OsString::from_wide(&path[..length]));
+            if actual != selected {
+                return Err("The opened trust path changed before loading roots.".into());
+            }
+            return Ok(());
+        }
+        if length > 32768 {
+            return Err("The opened trust path is too long.".into());
+        }
+        path.resize(length + 1, 0);
     }
 }
 
@@ -154,6 +201,48 @@ mod tests {
         let _link = OwnedFile(link.clone());
         assert!(Store::from_file(&link).is_err(),
             "a final-path symlink must not delegate selected trust authority");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn custom_trust_does_not_follow_replaced_ancestor_directory() {
+        use std::cell::Cell;
+        use std::os::windows::fs::symlink_dir;
+        let folder = std::env::temp_dir().join(format!(
+            "chezcat-trust-ancestor-{}-{}", std::process::id(),
+            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _fixture = Fixture(folder.clone());
+        let site = folder.join("site");
+        let private = folder.join("private");
+        std::fs::create_dir(&site).unwrap();
+        std::fs::create_dir(&private).unwrap();
+        let selected = site.join("roots.pem");
+        let alternate = private.join("roots.pem");
+        std::fs::write(&selected, include_bytes!("../tools/https-demo/ca.pem")).unwrap();
+        std::fs::write(&alternate, include_bytes!("../tools/https-demo/server-chain.pem")).unwrap();
+        let selected_roots = Store::from_file(&selected).unwrap().roots().unwrap().to_vec();
+        let alternate_roots = Store::from_file(&alternate).unwrap().roots().unwrap().to_vec();
+        assert_ne!(selected_roots, alternate_roots);
+        let swapped = Cell::new(false);
+        let loaded = Store::from_file_after_check(&selected, || {
+            std::fs::remove_file(&selected).unwrap();
+            std::fs::remove_dir(&site).unwrap();
+            match symlink_dir(&private, &site) {
+                Ok(()) => swapped.set(true),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) => {},
+                Err(error) => panic!("Cannot create trust ancestor symlink fixture: {error}"),
+            }
+        });
+        if !swapped.get() { return; }
+        assert!(matches!(loaded, Err(ref error) if error.contains("opened trust path changed")),
+            "trust loader accepted an alternate certificate set after ancestor replacement");
     }
 
     #[test]
