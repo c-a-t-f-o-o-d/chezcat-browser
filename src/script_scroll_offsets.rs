@@ -226,3 +226,24 @@ impl Bridge<'_> {
         self.element_scroll_method(node_handle(root), method, args, fields)
     }
 }
+
+impl Bridge<'_> {
+    pub(super) fn window_viewport_property(&mut self, property: &str) -> Result<Value, String> {
+        self.state.rebuild(self.doc)?;
+        let root = self.state.tree.document_element
+            .ok_or("Window viewport geometry requires a document element.")?;
+        let value = match property {
+            "scrollX" | "pageXOffset" => self.element_scroll_offset(node_handle(root), Axis::X, None)?,
+            "scrollY" | "pageYOffset" => self.element_scroll_offset(node_handle(root), Axis::Y, None)?,
+            "innerWidth" | "innerHeight" => {
+                let geometry = self.state.geometry.as_mut()
+                    .ok_or("Window viewport dimensions require the document renderer.")?;
+                let dimension = if property == "innerWidth" { "clientWidth" } else { "clientHeight" };
+                Value::Number(geometry.read(self.doc, self.forms, root, true, dimension,
+                    &mut self.state.host_work, &mut self.state.copy_work)?)
+            }
+            _ => return Err("Unknown Window viewport property.".into()),
+        };
+        Ok(value)
+    }
+}
