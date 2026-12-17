@@ -1473,6 +1473,46 @@ fn root_horizontal_scroll_into_view_reveals_and_activates_offscreen_link() {
 }
 
 #[test]
+#[ignore = "measured App performance probe; run explicitly with --ignored --nocapture"]
+fn root_horizontal_dense_wheel_probe() {
+    let fixture = Fixture::new();
+    let mut rows = String::new();
+    for index in 0..1200 {
+        rows.push_str(&format!("<a id=row{index} href=#destination style='display:block;position:absolute;left:900px;top:{}px;width:220px;height:18px;background:#228844'>row {index}</a>", 180 + index * 22));
+    }
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:28000px;width:1600px}")
+        .replace("</body>", &format!("{rows}</body>"));
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    assert!(app.document.nodes.len() > 1200, "hits={}", app.document.nodes.len());
+    app.set_scroll_x(900);
+    let marker = id(&app, "row1");
+    assert_eq!(app.page.link_node_at(5, 205), Some(marker));
+    assert_eq!(screen_pixel(&app.draw(), 5, app.content_top() + 205), 0x228844);
+    let mut samples = Vec::new();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        for step in 0..100 {
+            app.wheel_with_target(if step % 2 == 0 { -120 } else { 120 }, false, None, true);
+        }
+        samples.push(start.elapsed().as_micros());
+        assert_eq!(app.scroll_x, 900);
+        assert_eq!(app.page.link_node_at(5, 205), Some(marker));
+    }
+    let x = 5;
+    let y = app.content_top() + 205;
+    let (action, hit) = app.primary_anchor_down(x, y, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Dense-page revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, x, y, false, 0));
+    app.pointer_cancel();
+    assert_eq!(app.page.control_at(225, 25), Some(id(&app, "action")),
+        "fixed control stays in place through horizontal wheel steps");
+    println!("dense_root_horizontal_wheel_100_us={samples:?} nodes={}", app.document.nodes.len());
+}
+
+#[test]
 fn root_horizontal_scroll_keeps_revealed_nested_wheel_target() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()
