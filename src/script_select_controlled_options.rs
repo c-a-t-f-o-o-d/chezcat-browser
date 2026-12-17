@@ -3,11 +3,20 @@
 //! https://html.spec.whatwg.org/multipage/form-elements.html#dom-option-selected
 use super::*;
 pub(super) const OPTIONS:&str="\0HTMLSelectElement.get.options";
+pub(super) const SELECTED_OPTIONS:&str="\0HTMLSelectElement.get.selectedOptions";
+pub(super) fn options_operation(method:&str)->bool{matches!(method,OPTIONS|SELECTED_OPTIONS)}
 pub(super) const GET:&str="\0HTMLOptionElement.get.selected";
 pub(super) const SET:&str="\0HTMLOptionElement.set.selected";
 pub(super) fn operation(method:&str)->bool{matches!(method,GET|SET)}
 impl Bridge<'_>{
  pub(super) fn select_options_receiver(&self,object:u32)->bool{self.concrete_html_interface(object).or_else(||self.inert_interface(object))==Some("HTMLSelectElement")}
+ pub(super) fn select_selected_options_member(&self,object:u32,property:&str)->bool{property=="selectedOptions"&&self.select_options_receiver(object)}
+ pub(super) fn select_selected_options_get(&mut self,object:u32)->Result<Value,String>{self.native_select_option_count(object)?;self.create_select_selected_options_collection(object)}
+ pub(super) fn native_select_selected_option_handles(&mut self,object:u32)->Result<Vec<u32>,String>{
+  let mut handles=self.native_select_option_handles(object)?;let node=self.node(object)?;
+  let selected=self.forms.controls.get(&node).and_then(|c|c.select.as_ref()).and_then(|s|s.selected.and_then(|i|s.options.get(i))).map(|entry|node_handle(entry.node));
+  handles.retain(|handle|Some(*handle)==selected);script_text_content::deadline(self.state)?;Ok(handles)
+ }
  pub(super) fn select_options_member(&self,object:u32,property:&str)->bool{property=="options"&&self.select_options_receiver(object)}
  pub(super) fn validate_select_options(&self,object:u32)->Result<(),(&'static str,String)>{
   if !self.select_options_receiver(object){return Err(("TypeError","Select options requires a genuine HTML select element.".into()));}
