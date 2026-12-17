@@ -778,6 +778,79 @@ impl ViewportLayout {
         panels
     }
 
+    /// Reveal a focused control through measured vertical overflow ancestors.
+    /// Return changed offsets so the App can keep script CSSOM state in sync.
+    pub(crate) fn reveal_control_in_nested_scrollports(
+        &mut self, doc: &Document, node: usize,
+    ) -> Vec<(usize, i32)> {
+        if node >= doc.nodes.len() || self.control_is_fixed(node) {
+            return Vec::new();
+        }
+        // Moving two nested panels needs their moving clip intersections to be
+        // rebuilt. Leave that path unchanged until retained clipping supports it.
+        let mut measured_panels = 0;
+        let mut ancestor = self.scroll_parents.get(node).copied().flatten();
+        for _ in 0..MAX_DEPTH {
+            let Some(panel) = ancestor else { break; };
+            if panel >= doc.nodes.len() || Some(panel) == self.root_hit_node { break; }
+            ancestor = self.scroll_parents.get(panel).copied().flatten();
+            if self.computed_properties.read_overflow(panel).ok().flatten()
+                .is_some_and(|overflow| overflow.y.scrollable())
+                && self.client_boxes.get(panel).copied().flatten()
+                    .zip(self.scroll_heights.get(panel).copied().flatten())
+                    .is_some_and(|(client, height)| height > client.height)
+            {
+                measured_panels += 1;
+                if measured_panels > 1 { return Vec::new(); }
+            }
+        }
+        let mut changed = Vec::new();
+        let mut ancestor = self.scroll_parents.get(node).copied().flatten();
+        for _ in 0..MAX_DEPTH {
+            let Some(panel) = ancestor else { break; };
+            if panel >= doc.nodes.len() { break; }
+            ancestor = self.scroll_parents.get(panel).copied().flatten();
+            if Some(panel) == self.root_hit_node { break; }
+            if !self.computed_properties.read_overflow(panel).ok().flatten()
+                .is_some_and(|overflow| overflow.y.scrollable()) {
+                continue;
+            }
+            let Some((client, height)) = self.client_boxes.get(panel).copied().flatten()
+                .zip(self.scroll_heights.get(panel).copied().flatten()) else { continue; };
+            if client.width <= 0 || client.height <= 0 || height <= client.height { continue; }
+            let Some(control) = self.controls.iter().find(|control| control.node == node) else { break; };
+            let panel_rect = self.visual_border_rects.get(panel).copied().flatten()
+                .or_else(|| self.border_rects.get(panel).copied().flatten().map(|rect|
+                    VisualBorderRect {
+                        x: f64::from(rect.x), y: f64::from(rect.y),
+                        width: f64::from(rect.width), height: f64::from(rect.height),
+                        fixed: rect.fixed,
+                    }));
+            let Some(panel_rect) = panel_rect else { continue; };
+            if panel_rect.fixed { continue; }
+            let left = panel_rect.x + f64::from(client.left);
+            let right = left + f64::from(client.width);
+            let control_left = f64::from(control.x);
+            if control_left < left || control_left + f64::from(control.width) > right { continue; }
+            let top = panel_rect.y + f64::from(client.top);
+            let bottom = top + f64::from(client.height);
+            let control_top = f64::from(control.y);
+            let control_bottom = control_top + f64::from(control.height);
+            let delta = if control_top < top {
+                control_top - top
+            } else if control_bottom > bottom {
+                control_bottom - bottom
+            } else { 0.0 };
+            if delta == 0.0 { continue; }
+            let previous = self.nested_scrolls.get(&panel).copied().unwrap_or(0);
+            let next = previous.saturating_add(delta.round() as i32);
+            if self.set_nested_scroll(doc, panel, next).unwrap_or(false) {
+                changed.push((panel, self.nested_scrolls.get(&panel).copied().unwrap_or(0)));
+            }
+        }
+        changed
+    }
+
     pub(crate) fn set_nested_scroll(
         &mut self, doc: &Document, node: usize, offset: i32,
     ) -> Result<bool, String> {
