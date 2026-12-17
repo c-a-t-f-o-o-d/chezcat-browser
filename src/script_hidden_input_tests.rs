@@ -169,3 +169,17 @@ document.getElementById('out').textContent='hidden input ready';
     let form = (0..doc.nodes.len()).find(|&node| doc.attr(node,"id")==Some("f")).unwrap();
     assert_eq!(forms.submit_request(&doc, form, None, &current, &current).unwrap().location.url.unwrap().query.as_deref(), Some("D=&neighbor=keep"));
 }
+
+#[test]
+fn hidden_input_type_refusal_describes_state_without_disclosing_values() {
+    let (mut doc, mut forms, mut page, outcome) = run("");
+    assert_eq!(outcome.errors, 0);
+    let node = id(&doc, "parsed");
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    let message = bridge.public_attribute(node, crate::html::AttributeName::unqualified("type".into()),
+        Some("RaNgE".into())).unwrap_err();
+    assert!(message.contains("hidden to range, connected=true, admitted=true"), "{message}");
+    assert_eq!(bridge.doc.attr(node, "type"), Some("hidden"));
+    assert_eq!(bridge.forms.controls[&node].kind, Kind::Hidden);
+    assert!(!message.contains("RaNgE"));
+}

@@ -60,13 +60,28 @@ fn button_shape(doc: &Document, node: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Plain caption leaves only. A BUTTON itself is not an admissible descendant.
+/// Accept passive component wrappers and inline icons. Each descendant
+/// still passes this check individually during the bounded caption walk.
 pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
+    use crate::html::Namespace;
     doc.nodes.get(node).is_some_and(|entry| match &entry.kind {
-        NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => entry.namespace == crate::html::Namespace::None && entry.children.is_empty(),
-        NodeKind::Element { tag, .. } => entry.namespace == crate::html::Namespace::Html && matches!(tag.as_str(),
-            "span" | "b" | "i" | "em" | "strong" | "small" | "s" | "u" | "mark" | "sub" | "sup"
-            | "code" | "kbd" | "samp" | "var" | "abbr" | "cite" | "q" | "time" | "br" | "wbr"),
+        NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => entry.namespace == Namespace::None && entry.children.is_empty(),
+        NodeKind::Element { tag, attrs, .. } => {
+            if entry.namespace == Namespace::Html && matches!(tag.as_str(),
+                "span" | "b" | "i" | "em" | "strong" | "small" | "s" | "u" | "mark" | "sub" | "sup"
+                | "code" | "kbd" | "samp" | "var" | "abbr" | "cite" | "q" | "time" | "br" | "wbr") {
+                return true;
+            }
+            if attrs.iter().any(|a| a.name.html_is("tabindex") || a.name.html_is("contenteditable")
+                || a.name.html_is("is") || a.name.qualified.as_str().starts_with("on")) {
+                return false;
+            }
+            match entry.namespace {
+                Namespace::Html => matches!(tag.as_str(), "div" | "slot") || crate::html::valid_custom_element_name(tag),
+                Namespace::Svg => crate::html::svg_dom_transfer(entry),
+                _ => false,
+            }
+        }
         NodeKind::DocumentFragment | NodeKind::DocumentType(_) => false,
     })
 }
@@ -104,7 +119,7 @@ fn checked_caption(doc: &Document, root: usize) -> Result<String, String> {
     while let Some((node,depth)) = stack.pop() {
         if depth > 128 { return Err("BUTTON caption depth limit reached; no control was admitted.".into()); }
         if node != root && !button_caption_node(doc,node) {
-            return Err("BUTTON captions accept only plain HTML phrasing text; native, interactive, resource or foreign interiors are not implemented.".into());
+            return Err("BUTTON captions require passive text, wrappers or inline shapes; unsupported descendants cannot be admitted.".into());
         }
         if let NodeKind::Text(text) | NodeKind::Cdata(text) = &doc.nodes[node].kind {
             for ch in text.chars().take(256 - raw_chars) {
@@ -258,6 +273,20 @@ mod tests {
             assert_eq!(actual,expected,"{sample:?}");
             assert_eq!(Forms::new(&doc).controls[&node].caption,actual);
             assert!(actual.chars().count()<=256);
+        }
+    }
+
+    #[test]
+    fn created_button_component_captions_validate_every_descendant() {
+        let doc = crate::html::parse("<button id=b><div><menu-title>Open <slot>menu</slot></menu-title></div></button>");
+        assert_eq!(checked_caption(&doc, id(&doc, "b")).unwrap(), "Open menu");
+        for child in [
+            "<a href='/go'>go</a>", "<input>", "<img src='/image'>", "<audio></audio>",
+            "<div tabindex='0'>focus</div>", "<label-view contenteditable>edit</label-view>",
+            "<script>void 0</script>", "<iframe></iframe>",
+        ] {
+            let doc = crate::html::parse(&format!("<button id=b><icon-wrap>{child}</icon-wrap></button>"));
+            assert!(checked_caption(&doc, id(&doc, "b")).is_err(), "{child}");
         }
     }
 }

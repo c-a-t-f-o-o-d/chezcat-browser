@@ -68,7 +68,7 @@ impl Bridge<'_> {
             if self.fresh_button(node) {
                 self.state.work(nodes.len())?;
                 if nodes.iter().any(|&node| !forms::button_caption_node(self.doc,node)) {
-                    return Err("Created BUTTON captions accept plain HTML text content only; no tree was changed.".into());
+                    return Err("Created BUTTON captions require passive descendants; no tree was changed.".into());
                 }
                 return Ok(());
             }

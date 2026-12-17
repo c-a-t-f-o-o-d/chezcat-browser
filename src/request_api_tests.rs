@@ -468,3 +468,24 @@ fn fetch_request_refused_construction_preserves_the_input_body_and_signal() {
     runtime.begin_job();
     assert_eq!(runtime.execute("if(request.bodyUsed)throw 'early transfer';var recovered=new Request(request);if(!request.bodyUsed||recovered.bodyUsed)throw 'transfer retry';'ok';", &mut host).unwrap().to_text(), "ok");
 }
+
+#[test]
+fn fetch_request_data_url_is_metadata_only_even_after_clone() {
+    let (mut runtime, mut host) = start();
+    let value = runtime.execute(r#"
+var order='', init=Object.defineProperty({method:'POST',body:'payload'}, 'duplex',
+    {get:function(){order+='d';return 'half';}});
+var probe=new Request({toString:function(){order+='u';return ' Da\nta:text/plain,café?q=x#part ';}},init);
+var copy=probe.clone(), again=new Request(copy);
+if(order!=='ud'||probe.url!=='data:text/plain,caf%C3%A9?q=x#part'||again.url!==probe.url||
+   probe.method!=='POST'||probe.bodyUsed||again.bodyUsed)throw 'data URL state';
+again;
+"#, &mut host).unwrap();
+    for input in [value, Value::String("data:,local".into())] {
+        let Err(error) = runtime.prepare_native_fetch(&[input], &mut host) else {
+            panic!("data URL admitted for network dispatch");
+        };
+        assert!(error.message.contains("Fetching data URLs is unavailable"), "{}", error.message);
+    }
+    assert_eq!(runtime.execute("again.bodyUsed || again.body.locked;", &mut host).unwrap().to_text(), "false");
+}
