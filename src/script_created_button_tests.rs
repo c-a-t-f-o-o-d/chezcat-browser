@@ -337,3 +337,42 @@ if(item.form!==document.getElementById('f')||item.value!=='action'||source.isCon
     assert_eq!(forms.controls[&node].owner, Some(id(&doc, "f")));
     assert!(page.take_image_changes().2.is_empty());
 }
+
+#[test]
+fn created_button_passive_replace_child_updates_native_caption_and_preserves_owner() {
+    let (mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var button=document.createElement('button');button.id='created';button.name='submitter';
+button.type='submit';button.value='selected';
+var outer=document.createElement('span'),old=document.createTextNode('Old');
+outer.appendChild(old);button.appendChild(outer);
+document.getElementById('host').appendChild(button);
+var replacement=document.createElement('span');replacement.textContent='New caption';
+if(outer.replaceChild(replacement,old)!==old||old.parentNode!==null||old.isConnected||
+   replacement.parentNode!==outer||!replacement.isConnected||button.textContent!=='New caption'||
+   button.form!==document.getElementById('f')||button.value!=='selected')
+    throw 'native caption replacement';
+"#);
+    let node=id(&doc,"created");
+    assert_eq!(forms.controls[&node].caption,"New caption");
+    assert_eq!(query(&doc,&forms,"f",Some(node)).as_deref(),Some("neighbor=seed&submitter=selected"));
+    run(&mut doc,&mut forms,&mut page,r#"
+var label=document.createTextNode('Search');
+if(button.replaceChild(label,outer)!==outer||outer.parentNode!==null||!label.isConnected||
+   button.textContent!=='Search'||replacement.isConnected)throw 'direct caption replacement';
+var resource=document.createElement('img');resource.src='/unrequested.png';
+var input=document.createElement('input');
+var move=document.createElement('span');document.getElementById('destination').appendChild(move);
+"#);
+    let before=controls(&forms);
+    let links=doc.nodes[node].children.clone();
+    assert_eq!(forms.controls[&node].caption,"Search");
+    for source in ["button.replaceChild(resource,label);","button.replaceChild(input,label);",
+        "button.replaceChild(move,label);"] {
+        assert_eq!(page.console_eval(&mut doc,&mut forms,source).errors,1,"{source}: {}",page.report());
+        assert_eq!(controls(&forms),before);
+        assert_eq!(doc.nodes[node].children,links);
+        assert!(page.take_image_changes().2.is_empty());
+        assert!(page.take_dynamic_scripts().is_empty());
+    }
+}
