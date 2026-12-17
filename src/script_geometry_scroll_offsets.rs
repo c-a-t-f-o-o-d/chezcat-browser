@@ -179,6 +179,17 @@ impl Geometry {
         };
         let Some(fixed) = measured else { return Ok(()); };
         if fixed { return Ok(()); }
+        let margins = self.presentation_snapshot(doc, forms, host_work, copy_work)?
+            .read_presentation(node)
+            .map_err(|_| "scrollIntoView requires complete computed scroll margin.".to_owned())?
+            .ok_or("scrollIntoView requires eligible computed scroll margin.")?
+            .scroll_margin;
+        let [top_margin, right_margin, bottom_margin, left_margin] = margins
+            .map(|value| value.map(f64::from));
+        let (Some(top_margin), Some(right_margin), Some(bottom_margin), Some(left_margin)) =
+            (top_margin, right_margin, bottom_margin, left_margin) else {
+                return Err("scrollIntoView requires resolved scroll margin.".into());
+            };
         let alignment = |mode: ScrollIntoViewBlock, position: f64, size: f64, viewport: f64| {
             let start = position;
             let end = position + size - viewport;
@@ -248,23 +259,23 @@ impl Geometry {
                         let left = panel_x + f64::from(client.left) / zoom;
                         let top = panel_y + f64::from(client.top) / zoom;
                         let right = left + f64::from(client.width) / zoom;
-                        let target_left = target_x - left;
+                        let target_left = target_x - left - left_margin;
                         let viewport_width = f64::from(client.width) / zoom;
                         if move_x {
-                            let delta = alignment(inline, target_left, target_width, viewport_width);
+                            let delta = alignment(inline, target_left, target_width + left_margin + right_margin, viewport_width);
                             if delta != 0.0 {
                                 let current = self.scroll_offset(doc, forms, parent, false, Axis::X,
                                     None, host_work, copy_work)?;
                                 self.scroll_offset(doc, forms, parent, false, Axis::X,
                                     Some(current + delta), host_work, copy_work)?;
                             }
-                        } else if target_x < left - 0.000001
-                            || target_x + target_width > right + 0.000001
+                        } else if target_x - left_margin < left - 0.000001
+                            || target_x + target_width + right_margin > right + 0.000001
                         {
                             return Err("Horizontal nested scrollIntoView alignment is not measured.".into());
                         }
                         if move_y {
-                            let delta = alignment(block, target_y - top, target_height,
+                            let delta = alignment(block, target_y - top - top_margin, target_height + top_margin + bottom_margin,
                                 f64::from(client.height) / zoom);
                             let current = self.scroll_offset(doc, forms, parent, false, Axis::Y,
                                 None, host_work, copy_work)?;
@@ -279,7 +290,7 @@ impl Geometry {
         }
         let [x, y, width, height] = self.bounding_rect(doc, forms, node, host_work, copy_work)?;
         let viewport_width = f64::from(self.width) / f64::from(self.zoom);
-        if x < -0.000001 || x + width > viewport_width + 0.000001 {
+        if x - left_margin < -0.000001 || x + width + right_margin > viewport_width + 0.000001 {
             return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
         }
         if inline != ScrollIntoViewBlock::Nearest
@@ -288,7 +299,7 @@ impl Geometry {
             return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
         }
         let viewport_height = f64::from(self.height) / f64::from(self.zoom);
-        let target = self.css_scroll_y() + alignment(block, y, height, viewport_height);
+        let target = self.css_scroll_y() + alignment(block, y - top_margin, height + top_margin + bottom_margin, viewport_height);
         self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
         Ok(())
     }
