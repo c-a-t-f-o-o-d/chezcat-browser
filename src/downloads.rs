@@ -824,7 +824,7 @@ fn save_reader(
         check_partial_identity(&partial, count)?;
         // Publication never opts into overwriting an existing path, including
         // symlinks. The usual std::fs::rename would replace existing files.
-        match publish_no_replace(&partial.path, &path) {
+        match publish_no_replace(&partial, &path) {
             Ok(()) => return Ok(finish_published(partial, path, count)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("Cannot publish the download without overwriting another file: {error}. Choose another local download folder.")),
@@ -834,28 +834,60 @@ fn save_reader(
 }
 
 #[cfg(not(windows))]
-fn publish_no_replace(partial: &Path, final_path: &Path) -> std::io::Result<()> {
+fn publish_no_replace(partial: &Partial, final_path: &Path) -> std::io::Result<()> {
     // Hard-link insertion is atomic and fails for every existing directory
     // entry. The guard removes the staging link after successful publication.
-    fs::hard_link(partial, final_path)
+    fs::hard_link(&partial.path, final_path)
 }
 
 #[cfg(windows)]
-fn publish_no_replace(partial: &Path, final_path: &Path) -> std::io::Result<()> {
+fn publish_no_replace(partial: &Partial, final_path: &Path) -> std::io::Result<()> {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileRenameInfo {
+        replace_if_exists: u32,
+        root_directory: *mut c_void,
+        file_name_length: u32,
+        file_name: [u16; 1],
+    }
     #[link(name = "kernel32")]
     extern "system" {
-        fn MoveFileExW(source: *const u16, destination: *const u16, flags: u32) -> i32;
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            class: i32,
+            information: *const c_void,
+            length: u32,
+        ) -> i32;
     }
-    let source: Vec<u16> = partial.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination: Vec<u16> = final_path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    // Same-folder native rename also works on FAT/exFAT, which have no hard
-    // links. WRITE_THROUGH only: REPLACE_EXISTING and COPY_ALLOWED are absent.
-    let moved = unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 8) };
+    let file = partial.file.as_ref().ok_or_else(|| {
+        std::io::Error::other("The partial download handle was closed before publication.")
+    })?;
+    let destination: Vec<u16> = final_path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let name_bytes = (destination.len() - 1) * std::mem::size_of::<u16>();
+    let offset = std::mem::offset_of!(FileRenameInfo, file_name);
+    let buffer_bytes = offset + destination.len() * std::mem::size_of::<u16>();
+    // u64 storage supplies the pointer alignment required by FILE_RENAME_INFO.
+    let mut buffer = vec![0u64; buffer_bytes.div_ceil(std::mem::size_of::<u64>())];
+    let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
+    unsafe {
+        (*info).replace_if_exists = 0;
+        (*info).root_directory = std::ptr::null_mut();
+        (*info).file_name_length = name_bytes as u32;
+        std::ptr::copy_nonoverlapping(
+            destination.as_ptr(),
+            std::ptr::addr_of_mut!((*info).file_name).cast::<u16>(),
+            destination.len(),
+        );
+    }
+    // FileRenameInfo (3) names the already-open browser-owned file, even if
+    // its old pathname was replaced after the identity check. Never replace
+    // an existing destination, including a symlink.
+    let moved = unsafe {
+        SetFileInformationByHandle(file.as_raw_handle(), 3, info.cast(), buffer_bytes as u32)
+    };
     if moved != 0 {
         return Ok(());
     }
