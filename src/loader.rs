@@ -34,9 +34,20 @@ pub(crate) fn read_local_media(path: &std::path::Path, limit: usize, cancel: &At
     read_local_media_checked(path,limit,&||check_cancel(cancel))
 }
 pub(crate) fn read_local_media_checked(path: &std::path::Path, limit: usize, check: &dyn Fn()->Result<(),String>) -> Result<Vec<u8>, String> {
-    use std::io::Read;
     check()?;
-    let mut file = navigation::open_local_file(path)?;
+    read_local_media_open(navigation::open_local_file(path)?, limit, check)
+}
+
+fn read_local_media_location(location: &Location, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    let path = location.path.as_ref().ok_or("Media has no local file path.")?;
+    let root = location.root.as_ref().ok_or("Media has no content root.")?;
+    let check = || check_cancel(cancel);
+    check()?;
+    read_local_media_open(navigation::open_local_file_in_root(path, root)?, limit, &check)
+}
+
+fn read_local_media_open(mut file: std::fs::File, limit: usize, check: &dyn Fn()->Result<(),String>) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     if file.metadata().map_err(|error| error.to_string())?.len() > limit as u64 {
         return Err("Media input byte allowance exceeded.".into());
     }
@@ -1250,8 +1261,8 @@ fn load_request_progressively(
             plain = true;
             document_type = "text/plain".into();
         }
-        let bytes = if video||audio||muxed {read_local_media(path,if muxed{options.media_limits.input_bytes.min(options.audio_limits.input_bytes)}else if audio{options.audio_limits.input_bytes}else{options.media_limits.input_bytes},cancel)?} else {navigation::read_limited(
-            path,
+        let bytes = if video||audio||muxed {read_local_media_location(&location,if muxed{options.media_limits.input_bytes.min(options.audio_limits.input_bytes)}else if audio{options.audio_limits.input_bytes}else{options.media_limits.input_bytes},cancel)?} else {navigation::read_limited_location(
+            &location,
             if image_document {
                 image::MAX_INPUT_BYTES
             } else if plain {
@@ -1983,10 +1994,6 @@ fn load_critical_resources(
                 if loaded.location.url.is_some() {
                     return Err("A web document cannot load local files.".to_owned());
                 }
-                let path = resolved
-                    .path
-                    .as_ref()
-                    .ok_or("This resource has no local file path.")?;
                 let limit = if kind == "CSS" {
                     stylesheet_limits.sheet_bytes
                 } else {
@@ -1998,7 +2005,7 @@ fn load_critical_resources(
                     });
                 }
                 (
-                    navigation::read_limited(path, limit)?,
+                    navigation::read_limited_location(&resolved, limit)?,
                     String::new(),
                     resolved.clone(),
                     None,
@@ -2359,13 +2366,7 @@ fn load_fonts(
                                             "A web document cannot load local font files.".into()
                                         );
                                     }
-                                    navigation::read_limited(
-                                        resolved
-                                            .path
-                                            .as_ref()
-                                            .ok_or("Font source has no local file path.")?,
-                                        limit,
-                                    )?
+                                    navigation::read_limited_location(&resolved, limit)?
                                 };
                                 font_bytes += bytes.len();
                                 check_cancel(cancel)?;
@@ -2697,7 +2698,7 @@ fn load_images(
                     .as_ref()
                     .ok_or("This resource has no local file path.")?;
                 (
-                    navigation::read_limited(path, 32 * 1024 * 1024)?,
+                    navigation::read_limited_location(resolved.as_ref().ok_or("Missing image resource location.")?, 32 * 1024 * 1024)?,
                     path.display().to_string(),
                 )
             };

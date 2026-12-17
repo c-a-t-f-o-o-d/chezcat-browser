@@ -360,7 +360,17 @@ fn starts_web_url(input: &str) -> bool {
 
 /// Read only a regular local file, and never allocate based on its reported size.
 pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    let file = open_local_file(path)?;
+    read_limited_open(open_local_file(path)?, limit)
+}
+
+/// Read a resolved local resource under its selected document content root.
+pub fn read_limited_location(location: &Location, limit: usize) -> Result<Vec<u8>, String> {
+    let path = location.path.as_ref().ok_or("This resource has no local file path.")?;
+    let root = location.root.as_ref().ok_or("This resource has no content root.")?;
+    read_limited_open(open_local_file_in_root(path, root)?, limit)
+}
+
+fn read_limited_open(file: File, limit: usize) -> Result<Vec<u8>, String> {
     let maximum = u64::try_from(limit)
         .ok()
         .and_then(|value| value.checked_add(1))
@@ -405,6 +415,47 @@ pub(crate) fn open_local_file(path: &Path) -> Result<File, String> {
         return Err("Choose a regular local file.".to_owned());
     }
     Ok(file)
+}
+
+/// On Windows, bind the opened file rather than a later pathname lookup to the selected root.
+/// Other platforms still recheck the path after open; their handle binding remains separate work.
+pub(crate) fn open_local_file_in_root(path: &Path, root: &Path) -> Result<File, String> {
+    let file = open_local_file(path)?;
+    #[cfg(windows)]
+    let opened = opened_local_path(&file)?;
+    #[cfg(not(windows))]
+    let opened = fs::canonicalize(path).map_err(|error| format!("Cannot resolve opened file: {error}"))?;
+    let opened = normalize_canonical(opened)?;
+    validate_local_path(&opened)?;
+    if !opened.starts_with(root) {
+        return Err("That file is outside this document's content folder. Open it explicitly to use it.".to_owned());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn opened_local_path(file: &File) -> Result<PathBuf, String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(file: *mut c_void, path: *mut u16, length: u32, flags: u32) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0) } as usize;
+        if length == 0 {
+            return Err(format!("Cannot resolve opened file: {}", std::io::Error::last_os_error()));
+        }
+        if length < path.len() {
+            return Ok(PathBuf::from(OsString::from_wide(&path[..length])));
+        }
+        if length > 32768 {
+            return Err("The opened file path is too long.".into());
+        }
+        path.resize(length + 1, 0);
+    }
 }
 
 fn address_path(path: &Path, current: &Location) -> PathBuf {
@@ -1038,6 +1089,29 @@ mod tests {
         }
         assert!(read_limited(selected_path, 64).is_err(),
             "a resolved in-root document path read a later out-of-root symlink");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolved_local_document_cannot_read_replaced_ancestor_directory() {
+        use std::os::windows::fs::symlink_dir;
+        let folder = Folder::new();
+        let start = explicit(&folder.file("site/index.html", b"index")).unwrap();
+        let inside = folder.file("site/section/content.html", b"inside");
+        let outside = folder.file("private/content.html", b"private");
+        let selected = resolve("section/content.html", &start).unwrap();
+        assert_eq!(read_limited_location(&selected, 64).unwrap(), b"inside");
+        fs::remove_file(&inside).unwrap();
+        fs::remove_dir(inside.parent().unwrap()).unwrap();
+        if let Err(error) = symlink_dir(outside.parent().unwrap(), inside.parent().unwrap()) {
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314) { return; }
+            panic!("Cannot create ancestor-directory symlink fixture: {error}");
+        }
+        assert!(read_limited_location(&selected, 64).is_err(),
+            "a resolved in-root document read a later out-of-root directory symlink");
+        assert!(crate::loader::local(&selected).is_err(),
+            "the actual document loader read a later out-of-root directory symlink");
     }
 
     #[cfg(unix)]
