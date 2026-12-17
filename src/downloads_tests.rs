@@ -436,6 +436,53 @@ fn successful_publication_must_not_remove_reused_staging_name() {
     assert_eq!(fs::read(&staging).unwrap(), b"different file");
 }
 
+#[cfg(windows)]
+#[test]
+fn failed_cleanup_must_not_remove_reused_staging_name() {
+    let temp = Temp::new();
+    let folder = temp.folder();
+    fs::create_dir(&folder).unwrap();
+    let staging = folder.join(".chezcat-failed-test.part");
+    let moved = folder.join("moved-owned-part");
+    fs::write(&staging, b"owned partial").unwrap();
+    let partial = Partial {
+        path: staging.clone(),
+        file: None,
+        published: false,
+    };
+    // Without an owned handle, cleanup must not guess from the pathname.
+    fs::rename(&staging, &moved).unwrap();
+    fs::write(&staging, b"different file").unwrap();
+    drop(partial);
+    assert_eq!(fs::read(&staging).unwrap(), b"different file");
+    assert_eq!(fs::read(&moved).unwrap(), b"owned partial");
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_cleanup_removes_only_its_opened_partial_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = Temp::new();
+    let folder = temp.folder();
+    fs::create_dir(&folder).unwrap();
+    let staging = folder.join(".chezcat-owned-test.part");
+    let moved = folder.join("moved-owned-part");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).access_mode(0x4001_0000);
+    let mut file = options.open(&staging).unwrap();
+    file.write_all(b"owned partial").unwrap();
+    let partial = Partial {
+        path: staging.clone(),
+        file: Some(file),
+        published: false,
+    };
+    fs::rename(&staging, &moved).unwrap();
+    fs::write(&staging, b"different file").unwrap();
+    drop(partial);
+    assert_eq!(fs::read(&staging).unwrap(), b"different file");
+    assert!(!moved.exists());
+}
+
 #[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {
