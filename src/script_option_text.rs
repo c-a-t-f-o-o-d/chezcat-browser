@@ -20,7 +20,7 @@ impl Bridge<'_>{
   let text=self.dom_text(value)?;
   if self.inert_node_type(object)==Some(1){self.replace_inert_text_content(object,text)}else{let node=self.node(object)?;self.set_text_content(node,text)}
  }
- // Only one existing leaf Text in a direct native single-select OPTION may
+ // Only one existing leaf Text in a native single-select OPTION (direct or grouped) may
  // use the content plan below. Other topology/resource ancestors stay guarded.
  pub(super) fn option_character_data_owner(&mut self,node:usize)->Result<Option<usize>,String>{
   self.state.work(1)?;script_text_content::deadline(self.state)?;
@@ -29,16 +29,18 @@ impl Bridge<'_>{
   let Some(option)=self.state.tree.parents.get(node).copied().flatten()else{return Ok(None);};
   if self.doc.nodes[option].namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
    || self.doc.nodes[option].children.as_slice()!=[node]{return Ok(None);}
-  let Some(select)=self.state.tree.parents.get(option).copied().flatten()else{return Ok(None);};
+  let Some(parent)=self.state.tree.parents.get(option).copied().flatten()else{return Ok(None);};
+  let group=(self.doc.nodes[parent].namespace==crate::html::Namespace::Html && tag(self.doc,parent)=="optgroup").then_some(parent);
+  let select=if let Some(group)=group{let Some(select)=self.state.tree.parents.get(group).copied().flatten()else{return Ok(None);};select}else{parent};
   if self.doc.nodes[select].namespace!=crate::html::Namespace::Html || tag(self.doc,select)!="select"
    || self.doc.attr(select,"multiple").is_some() || self.doc.attr(select,"size").is_some_and(|v|v!="1")
    || self.forms.controls.get(&select).is_none_or(|c|c.kind!=Kind::Select||c.select.is_none()) {return Ok(None);}
   let mut owners=0usize;
   for (&owner,c)in &self.forms.controls{self.state.work(1)?;if let Some(state)=&c.select{self.state.work(state.options.len())?;
-   for entry in &state.options{if entry.node==option{if owner!=select{return Ok(None);}owners+=1;}}
+   for entry in &state.options{if entry.node==option{if owner!=select || entry.group!=group{return Ok(None);}owners+=1;}}
   }}
   if owners!=1{return Ok(None);}
-  // Bypass only this admitted OPTION/SELECT pair, never an outer control or
+  // Bypass only this admitted OPTION/(OPTGROUP)/SELECT path, never an outer control or
   // resource. Detached native selects use the same model and ownership checks.
   if let Some(parent)=self.state.tree.parents.get(select).copied().flatten(){self.passive_text_mutation_ancestors(parent)?;}
   script_text_content::deadline(self.state)?;Ok(Some(option))
@@ -80,3 +82,7 @@ impl Bridge<'_>{
 #[cfg(test)]
 #[path="script_select_option_text_tests.rs"]
 mod native_character_data_tests;
+
+#[cfg(test)]
+#[path="script_select_grouped_option_tests.rs"]
+mod grouped_option_tests;

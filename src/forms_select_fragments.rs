@@ -180,22 +180,28 @@ impl Forms {
             && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied().filter(|n|*n!=child));
         if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
             || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
-            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option") {return Err("SELECT change requires one direct OPTION insertion, removal or same-parent relocation.".into());}
-        for &option in before.iter().chain(children) {
-            let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
-            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
-            if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
-                || node.children.iter().any(|&n|doc.nodes.get(n).is_none_or(|n|n.namespace!=crate::html::Namespace::None||!n.children.is_empty()||!matches!(n.kind,NodeKind::Text(_)))) {
-                return Err("SELECT change accepts direct OPTION text only.".into());
+            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || inserting && tag(doc,child)=="optgroup" && !doc.nodes[child].children.is_empty())) {return Err("SELECT change requires an OPTION edge or original OPTGROUP insertion.".into());}
+        for &root in before.iter().chain(children) {
+            let item=doc.nodes.get(root).ok_or("Invalid SELECT child identity.")?;
+            if item.namespace==crate::html::Namespace::None && item.children.is_empty() && matches!(item.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
+            let group=item.namespace==crate::html::Namespace::Html && tag(doc,root)=="optgroup";
+            let options=if group{item.children.as_slice()}else{std::slice::from_ref(&root)};
+            for &option in options {
+                let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
+                if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
+                if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
+                    || node.children.iter().any(|&n|doc.nodes.get(n).is_none_or(|n|n.namespace!=crate::html::Namespace::None||!n.children.is_empty()||!matches!(n.kind,NodeKind::Text(_)))) {
+                    return Err("SELECT change accepts OPTION text and one OPTGROUP level only.".into());
+                }
             }
         }
         let old_control=self.controls.get(&parent);let old=old_control.and_then(|c|c.select.as_ref());
-        let option_nodes=||before.iter().copied().filter(|&node|tag(doc,node)=="option");
+        let option_nodes=||before.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{doc.nodes[*node].children.as_slice()}else{std::slice::from_ref(node)}).copied().filter(|&node|tag(doc,node)=="option");
         if old.is_some_and(|s|s.options.len()!=option_nodes().count()||s.options.iter().zip(option_nodes()).any(|(o,n)|o.node!=n)) {
             return Err("Existing SELECT option identities differ from the DOM.".into());
         }
         let others=self.controls.iter().filter(|(n,_)|**n!=parent);
-        let count=children.iter().filter(|&&node|tag(doc,node)=="option").count();
+        let count=children.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{doc.nodes[*node].children.as_slice()}else{std::slice::from_ref(node)}).filter(|&&node|tag(doc,node)=="option").count();
         let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(count,|n,s|n.saturating_add(s.options.len()));
         if options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
         let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
@@ -206,7 +212,7 @@ impl Forms {
                 if let Some((at,prior))=old.options.iter().enumerate().find(|(_,o)|o.node==next.node) {
                     next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
                     if old.selected==Some(at){last=Some(index);}
-                } else if inserting&&next.node==child&&next.default_selected {last=Some(index);}
+                } else if inserting&&next.default_selected {last=Some(index);}
             }
             // A move changes order, not selectedness, including an explicitly
             // empty selection. Insertion/removal retain their normalization.
@@ -354,7 +360,7 @@ mod select_option_construction_capacity_tests {
     use super::*;
     #[test]
     fn select_option_construction_accounts_real_owned_capacities() {
-        let value = "😀".repeat(2046) + "ab";
+        let value = "ðŸ˜€".repeat(2046) + "ab";
         let doc = crate::html::parse(&format!("<select id=s></select><option id=o value='{value}'>Label</option>"));
         let select = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("s")).unwrap();
         let option = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("o")).unwrap();
