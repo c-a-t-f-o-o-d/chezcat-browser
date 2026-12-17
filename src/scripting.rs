@@ -4031,7 +4031,7 @@ impl Bridge<'_> {
                     || self.message_port_owner(handle).is_some() || self.broadcast_owner(handle).is_some())
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
-            "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
+            "click" | "auxclick" | "input" | "change" | "cancel" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
             || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload"
@@ -4071,7 +4071,7 @@ impl Bridge<'_> {
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
-        let null_for_primitive = object == WINDOW && event == "error"
+        let null_for_primitive = event == "cancel" || object == WINDOW && event == "error"
             || self.file_reader_owner(object).is_some()
             || matches!(event, "message" | "messageerror") && self.frame_context(object).is_some();
         let value = if null_for_primitive
@@ -8785,7 +8785,7 @@ impl Host for Bridge<'_> {
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("scrollX", false), ("scrollY", false), ("pageXOffset", false), ("pageYOffset", false),
                 ("innerWidth", false), ("innerHeight", false),
-                ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true), ("onformdata", true),
+                ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("oncancel", true), ("onsubmit", true), ("onformdata", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
                 ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true), ("onmessageerror", true)]);
@@ -11125,7 +11125,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 
 fn handler_event(property: &str) -> Option<&str> {
     match property {
-        "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onformdata" | "onreset" | "oninvalid" | "onload" | "onkeydown"
+        "onclick" | "onauxclick" | "oninput" | "onchange" | "oncancel" | "onsubmit" | "onformdata" | "onreset" | "oninvalid" | "onload" | "onkeydown"
         | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
         | "onpopstate" | "onhashchange" | "ontoggle" | "onunhandledrejection" | "onrejectionhandled" => Some(&property[2..]),
         _ => None,

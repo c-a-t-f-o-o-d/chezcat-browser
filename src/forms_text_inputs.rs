@@ -323,7 +323,11 @@ impl Forms {
         for control in plan.additions.values() { bytes = bytes.checked_add(control_payload(control)?).ok_or("Native form payload overflow.")?; }
         for &node in nodes {
             if self.controls.contains_key(&node) || plan.additions.contains_key(&node) { return Err("Text INPUT native identity is already owned.".into()); }
-            let (control, retained) = text_control(doc, node, doc.attr(node, "name").unwrap_or(""), doc.attr(node, "value").unwrap_or(""), None)?;
+            let (mut control, retained) = text_control(doc, node, doc.attr(node, "name").unwrap_or(""), doc.attr(node, "value").unwrap_or(""), None)?;
+            // An untouched input starts with its caret at the beginning,
+            // regardless of whether a script read its value before insertion.
+            control.value.cursor = 0;
+            control.value.anchor = 0;
             bytes = bytes.checked_add(control_payload(&control)?).ok_or("Native form payload overflow.")?;
             if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB.".into()); }
             plan.retained_bytes = plan.retained_bytes.checked_add(retained).ok_or("Text INPUT retained payload overflow.")?;

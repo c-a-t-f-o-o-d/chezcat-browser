@@ -188,7 +188,7 @@ fn created_radio_active_type_refusals_preserve_control_group_and_attr_handles() 
     let before = snapshot(&doc,&forms,&page);
     for script in [
         "neighbor.type='range';", "box.type='range';", "r.setAttribute('type','file');",
-        "r.type='range';", "r.setAttributeNS(null,'type','hidden');", "typeAttr.value='range';",
+        "r.type='range';", "r.setAttributeNS(null,'type','file');", "typeAttr.value='range';",
         "r.setAttributeNode(unattached);",
         "slot.innerHTML='<input type=text><input type=radio>';",
     ] {
@@ -199,6 +199,9 @@ fn created_radio_active_type_refusals_preserve_control_group_and_attr_handles() 
         if(!r.checked||r.form!==formA||old.checked||peer.checked||!other.checked||!free.checked||
            r.getAttributeNode('type')!==typeAttr||typeAttr.value!=='radio'||unattached.ownerElement!==null)
            throw 'failed type operation changed radio or Attr';
+        r.setAttributeNS(null,'type','hidden');
+        if(r.type!=='hidden'||r.getAttributeNode('type')!==typeAttr||typeAttr.value!=='hidden'||r.form!==formA)
+            throw 'hidden transition lost Attr or owner';
     "#);
     neighbor_preserved(&doc,&forms);
 }

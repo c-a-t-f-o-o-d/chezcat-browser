@@ -600,5 +600,41 @@ probe.type='search';
 if(probe.selectionStart!==0||probe.selectionEnd!==0)throw 'new selection';
 if(probe.type!=='search'||probe.value!=='new'||probe.defaultValue!=='new')throw 'restore default';
 if(probe.selectionStart!==0||probe.selectionEnd!==0)throw 'selection changed on read';
+for(var rename of [true,false]){
+    var restored=document.createElement('input');
+    restored.type='file';
+    restored.defaultValue='abc';
+    restored.type='text';
+    if(rename)restored.name='updated';
+    document.getElementById('host').appendChild(restored);
+    if(restored.selectionStart!==0||restored.selectionEnd!==0||restored.value!=='abc')
+        throw 'initial selection after connection';
+}
+"#);
+}
+
+#[test]
+fn detached_file_input_cancel_handler_uses_normal_event_dispatch() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var file=document.createElement('input'), log='';
+file.type='file';
+if(!('oncancel' in file)||file.oncancel!==null)throw 'missing cancel slot';
+file.oncancel=function(){log+='old';};
+file.addEventListener('cancel',function(){log+='b';});
+function replacement(e){
+    if(this!==file||e.target!==file||e.type!=='cancel'||e.isTrusted)throw 'cancel event';
+    log+='a';
+}
+file.oncancel=replacement;
+if(file.oncancel!==replacement||log!=='')throw 'cancel registration';
+file.dispatchEvent(new Event('cancel'));
+if(log!=='ab')throw 'cancel order';
+file.oncancel=null;
+file.dispatchEvent(new Event('cancel'));
+if(log!=='abb'||file.oncancel!==null||file.value!=='')throw 'cancel removal';
+file.oncancel=replacement;
+file.oncancel=false;
+if(file.oncancel!==null)throw 'cancel primitive';
 "#);
 }

@@ -109,7 +109,7 @@ impl Bridge<'_> {
             if kind == Kind::Text {
                 control.text_state = forms::TextInputState::from_type(type_value, self.doc.attr(node,"multiple").is_some());
                 control.text_state.sanitize(&mut control.value);
-                if live.is_none() && attribute.is_none() {
+                if live.is_none() && !matches!(attribute, Some(("value", _))) {
                     control.value.cursor = 0;
                     control.value.anchor = 0;
                 }
