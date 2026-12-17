@@ -109,6 +109,10 @@ impl Bridge<'_> {
             if kind == Kind::Text {
                 control.text_state = forms::TextInputState::from_type(type_value, self.doc.attr(node,"multiple").is_some());
                 control.text_state.sanitize(&mut control.value);
+                if live.is_none() && attribute.is_none() {
+                    control.value.cursor = 0;
+                    control.value.anchor = 0;
+                }
             }
         }
         Ok(plan)
@@ -275,7 +279,7 @@ impl Bridge<'_> {
         }
         if matches!(property, "checked" | "indeterminate") && self.input_receiver(object) {
             let node = self.node(object)?;
-            if self.fresh_text_input(node) {
+            if self.fresh_text_input(node) || self.detached_file_input(node) {
                 // An untouched detached INPUT has no dirty state to retain.
                 // Observing its default must not admit a text editor or make
                 // its otherwise supported initial type selection unavailable.

@@ -585,6 +585,7 @@ watch.takeRecords();
 var rejected=false;
 try{probe.value='not-selected';}catch(e){rejected=e.name==='InvalidStateError';}
 if(!rejected||probe.value!==''||probe.defaultValue!=='new'||watch.takeRecords().length)throw 'filename write';
+if(probe.checked||probe.indeterminate)throw 'file check state';
 if(probe.selectionStart!==null||probe.selectionEnd!==null)throw 'file selection';
 var other=document.createElement('input');
 other.setAttributeNS(null,'type','FILE');
@@ -596,6 +597,8 @@ if(other.type!=='text'||other.hasAttribute('type'))throw 'back to text';
     assert_eq!(controls(&forms), before);
     run(&mut doc, &mut forms, &mut page, r#"
 probe.type='search';
+if(probe.selectionStart!==0||probe.selectionEnd!==0)throw 'new selection';
 if(probe.type!=='search'||probe.value!=='new'||probe.defaultValue!=='new')throw 'restore default';
+if(probe.selectionStart!==0||probe.selectionEnd!==0)throw 'selection changed on read';
 "#);
 }
