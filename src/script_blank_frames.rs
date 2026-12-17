@@ -1646,6 +1646,50 @@ document.title='event-target-realms-ok';
     }
 
     #[test]
+    fn performance_mark_options_clone_once_and_publish_only_valid_marks() {
+        let source = r#"
+var trace='', shared={count:3}, data={left:shared,right:shared};
+data.self=data;
+var options={
+ get detail(){trace+='d';return data;},
+ get startTime(){trace+='s';return {valueOf:function(){trace+='n';return 42.5;}};},
+ get unused(){throw 'irrelevant';}
+};
+var later=performance.mark('later',options);
+if(trace!=='dsn'||later.startTime!==42.5||later.duration!==0)throw 'conversion';
+shared.count=8;
+if(later.detail===data||later.detail.self!==later.detail||
+   later.detail.left!==later.detail.right||later.detail.left.count!==3)throw 'clone';
+var early=performance.mark('early',{startTime:0,detail:'ok'});
+var same=performance.mark('same',{startTime:0,detail:false});
+var values=performance.getEntriesByType('mark');
+if(values[0]!==early||values[1]!==same||values[2]!==later||
+   early.detail!=='ok'||same.detail!==false)throw 'order';
+var automatic=performance.mark('auto',{});
+if(automatic.detail!==null||automatic.startTime>performance.now())throw 'defaults';
+var errors=0;
+try{performance.mark('a',{startTime:-1});}catch(e){if(e.name==='TypeError')errors++;}
+try{performance.mark('b',{startTime:NaN});}catch(e){if(e.name==='TypeError')errors++;}
+try{performance.mark('c',{detail:function(){}});}catch(e){if(e.name==='DataCloneError')errors++;}
+try{performance.mark('responseEnd',{});}catch(e){if(e.name==='SyntaxError')errors++;}
+try{performance.mark('d',1);}catch(e){if(e.name==='TypeError')errors++;}
+try{performance.mark('responseEnd',{startTime:Infinity});}catch(e){if(e.name==='TypeError')errors++;}
+if(errors!==6||performance.getEntriesByType('mark').length!==4)throw 'failed mark leaked';
+var hit=0, inner, token={};
+var outer=performance.mark('outer',{startTime:7,detail:{
+ get nested(){hit++;inner=performance.mark('inner',{startTime:7});return 42;}
+}});
+var list=performance.getEntriesByType('mark');
+if(hit!==1||outer.detail.nested!==42||list.indexOf(inner)+1!==list.indexOf(outer))throw 'reentrant';
+try{performance.mark('abort',{detail:{get value(){throw token;}}});throw 'not thrown';}
+catch(e){if(e!==token)throw 'getter exception';}
+if(performance.getEntriesByType('mark').length!==list.length)throw 'partial clone';
+"#;
+        let (_, _, page, outcome) = start(source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn performance_marks_and_entry_lists_are_document_local_snapshots() {
         let source = r#"
 if(performance.navigation!==undefined||performance.getEntriesByType('navigation').length)throw 'no measurement';
@@ -1681,6 +1725,8 @@ if(legacyNav.type!==0||legacyNav!==performance.navigation||!Array.isArray(navLis
 legacyNav.type=1;navEntry.type='reload';
 if(performance.navigation.type!==0||navEntry.type!=='navigate')throw 'timing mutation';
 if(savedTiming!==performance.timing||!('responseStart' in savedTiming)||('redirectStart' in savedTiming)||stamp<=0||Math.floor(stamp)!==stamp||savedTiming.navigationStart>savedTiming.requestStart||savedTiming.requestStart>stamp||stamp>savedTiming.responseEnd)throw 'measured timing';
+if(typeof savedTiming.extraMember!=='undefined'||savedTiming.redirectStart!==undefined||
+    'extraMember' in savedTiming)throw 'unknown timing';
 var measured=[];
 for(var field in savedTiming) {
  if(typeof savedTiming[field]!=='number'||savedTiming[field]<=0)throw 'unmeasured';

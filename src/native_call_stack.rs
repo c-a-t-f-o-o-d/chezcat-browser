@@ -17,6 +17,8 @@ impl Runtime {
         }
         #[cfg(not(windows))]
         {
+            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
+            if let Some(result) = linux::check("evaluator entry") { return result; }
             if self.eval_depth >= super::MAX_EVAL_DEPTH {
                 return Err(Fault::new(format!("Evaluation nesting limit reached on an unmeasured native stack ({}).", super::MAX_EVAL_DEPTH)));
             }
@@ -38,6 +40,8 @@ impl Runtime {
         }
         #[cfg(not(windows))]
         {
+            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
+            if let Some(result) = linux::check(operation) { return result; }
             if self.call_depth >= super::MAX_CALL_DEPTH {
                 return Err(Fault::new(format!("{operation} limit reached on an unmeasured native stack ({}).", super::MAX_CALL_DEPTH)));
             }
@@ -79,7 +83,62 @@ fn current_stack() -> Option<(usize, usize)> {
     Some((position - low, headroom))
 }
 
-#[cfg(all(test, windows))]
+// glibc's x86-64 LP64 pthread_attr_t is 56 bytes with long alignment.
+// Query the actual calling thread once, including the initial process thread.
+// Other ABIs and threads without trustworthy bounds keep the depth fallback.
+// https://man7.org/linux/man-pages/man3/pthread_getattr_np.3.html
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
+mod linux {
+    use super::Fault;
+    use std::{ffi::c_void, mem::MaybeUninit};
+
+    #[repr(C)]
+    struct Attributes([u64; 7]);
+
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_getattr_np(thread: usize, attributes: *mut Attributes) -> i32;
+        fn pthread_attr_getstack(attributes: *const Attributes, base: *mut *mut c_void, size: *mut usize) -> i32;
+        fn pthread_attr_destroy(attributes: *mut Attributes) -> i32;
+    }
+
+    fn current_bounds() -> Option<(usize, usize)> {
+        let mut attributes = MaybeUninit::<Attributes>::uninit();
+        let mut base = std::ptr::null_mut();
+        let mut size = 0usize;
+        // SAFETY: The opaque output is sized/aligned for this ABI. Query only
+        // after successful initialization, then destroy it even on query failure.
+        unsafe {
+            if pthread_getattr_np(pthread_self(), attributes.as_mut_ptr()) != 0 { return None; }
+            let status = pthread_attr_getstack(attributes.as_ptr(), &mut base, &mut size);
+            pthread_attr_destroy(attributes.as_mut_ptr());
+            if status != 0 || base.is_null() || size == 0 { return None; }
+        }
+        let low = base as usize;
+        Some((low, low.checked_add(size)?))
+    }
+
+    thread_local! {
+        static BOUNDS: Option<(usize, usize)> = current_bounds();
+    }
+
+    #[inline(never)]
+    pub(super) fn check(operation: &str) -> Option<Result<(), Fault>> {
+        let (low, high) = BOUNDS.try_with(|bounds| *bounds).ok()??;
+        let marker = 0u8;
+        let position = std::ptr::addr_of!(marker) as usize;
+        if !(low..high).contains(&position) { return None; }
+        let available = position - low;
+        let headroom = (1024 * 1024).min((high - low) / 3);
+        Some(if available < headroom {
+            Err(Fault::new(format!(
+                "Native stack headroom exhausted during {operation}: {available} bytes available; {headroom} bytes reserved for guarded evaluator work and unwind (native stack limit)."
+            )))
+        } else { Ok(()) })
+    }
+}
+
+#[cfg(all(test, any(windows, all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))))]
 mod tests {
     use super::*;
     use super::super::{Host, Value};
@@ -93,6 +152,8 @@ mod tests {
 
     #[inline(never)]
     fn toward_floor(runtime: &Runtime, entered: usize) -> (usize, Fault) {
+        #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]
+        assert!(linux::check("test bounds").is_some(), "thread stack bounds unavailable");
         let mut frame = [0u8; 16 * 1024];
         std::hint::black_box(&mut frame);
         let result = match runtime.check_native_call_stack("test caller") {
