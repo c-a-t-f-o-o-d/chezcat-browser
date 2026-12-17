@@ -653,6 +653,10 @@ fn absolute_path(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_snapshot_after_check(path, || {})
+}
+
+fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<Option<Vec<u8>>, String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -667,12 +671,28 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
                 .into(),
         );
     }
-    let file = File::open(path).map_err(|error| format!("Cannot open history: {error}"))?;
-    if !file
-        .metadata()
-        .map_err(|error| format!("Cannot inspect opened history: {error}"))?
-        .is_file()
-    {
+    after_check();
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect the final entry we opened, even if it changed after the
+        // pathname metadata check. Never read through a replacement link.
+        OpenOptions::new().read(true)
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(path)
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path);
+    let file = file.map_err(|error| format!("Cannot open history: {error}"))?;
+    let opened = file.metadata().map_err(|error| format!("Cannot inspect opened history: {error}"))?;
+    #[cfg(windows)]
+    if {
+        use std::os::windows::fs::MetadataExt;
+        opened.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    } {
+        return Err("The opened history is not a regular file.".into());
+    }
+    if !opened.is_file() {
         return Err("The opened history is not a regular file.".into());
     }
     let mut bytes = Vec::new();
@@ -893,6 +913,31 @@ mod tests {
             .record(time, page, &format!("https://example.com/{page}"))
             .unwrap()
             .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn history_snapshot_does_not_read_replaced_final_symlink() {
+        use std::cell::Cell;
+        use std::os::windows::fs::symlink_file;
+        let fixture = Fixture::new();
+        let selected = fixture.file();
+        let private = fixture.0.join("private.txt");
+        fs::write(&selected, b"history").unwrap();
+        fs::write(&private, b"private").unwrap();
+        assert_eq!(read_snapshot(&selected).unwrap(), Some(b"history".to_vec()));
+        let swapped = Cell::new(false);
+        let loaded = read_snapshot_after_check(&selected, || {
+            fs::remove_file(&selected).unwrap();
+            match symlink_file(&private, &selected) {
+                Ok(()) => swapped.set(true),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) => {},
+                Err(error) => panic!("Cannot create history symlink fixture: {error}"),
+            }
+        });
+        if !swapped.get() { return; }
+        assert!(loaded.is_err(), "history read synthetic private bytes after final-path replacement");
     }
 
     #[cfg(windows)]
