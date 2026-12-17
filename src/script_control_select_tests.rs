@@ -1,4 +1,74 @@
 #[test]
+fn control_range_text_canonical_overloads_conversion_and_saved_author_overrides() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+for(var row of [[HTMLInputElement,x,a],[HTMLTextAreaElement,a,x]]){
+ var C=row[0],target=row[1],wrong=row[2],desc=Object.getOwnPropertyDescriptor(C.prototype,'setRangeText'),method=desc.value,calls=[];
+ if(method.name!=='setRangeText'||method.length!==1||!desc.writable||!desc.enumerable||!desc.configurable||Object.getOwnPropertyDescriptor(method,'prototype')!==undefined||Object.getOwnPropertyDescriptor(target,'setRangeText')!==undefined)throw 'replacement descriptor';
+ for(var bad of [null,{},document,wrong,Object.create(C.prototype)]){try{method.call(bad,{toString:function(){calls.push('bad');return 'X';}});throw 'replacement brand';}catch(e){if(!(e instanceof TypeError))throw e;}}if(calls.length)throw 'brand converted';
+ for(var args of [[],['X',1]]){try{method.apply(target,args);throw 'missing overload';}catch(e){if(!(e instanceof TypeError))throw e;}}
+ target.value='ABCD';if(method.call(target,{toString:function(){calls.push('text');return 'Z';}},{valueOf:function(){calls.push('start');return 1;}},{valueOf:function(){calls.push('end');return 3;}},{toString:function(){calls.push('mode');return 'select';}}, {toString:function(){throw 'extra converted';}})!==undefined)throw 'replacement return';
+ if(calls.join(',')!=='text,start,end,mode'||target.value!=='AZD'||target.selectionStart!==1||target.selectionEnd!==2)throw 'ordered replacement';
+ for(var mode of ['unknown','SELECT',null,'\uD800']){try{method.call(target,'X',0,1,mode);throw 'enum admitted';}catch(e){if(!(e instanceof TypeError))throw e;}}try{method.call(target,Symbol('text'));throw 'symbol admitted';}catch(e){if(!(e instanceof TypeError))throw e;}if(target.value!=='AZD')throw 'binding failure changed editor';
+ Object.defineProperty(target,'setRangeText',{value:function(){return 'own';},configurable:true});method.call(target,'Q',1,2,'end');if(target.setRangeText()!=='own'||target.value!=='AQD')throw 'saved own replacement';delete target.setRangeText;
+ Object.defineProperty(C.prototype,'setRangeText',{value:function(){return 'author';},configurable:true});method.call(target,'Z',1,2,'select');if(target.setRangeText()!=='author'||target.value!=='AZD')throw 'saved prototype replacement';Object.defineProperty(C.prototype,'setRangeText',desc);
+}
+"#);
+}
+#[test]
+fn control_range_text_modes_current_selection_preserve_and_utf16() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+for(var target of [x,a]){
+ for(var row of [['select',1,2],['start',1,1],['end',2,2],['preserve',1,2]]){target.value='ABCD';target.setSelectionRange(1,3,'backward');target.setRangeText('Z',1,3,row[0]);if(target.value!=='AZD'||target.selectionStart!==row[1]||target.selectionEnd!==row[2]||target.selectionDirection!=='forward')throw 'replacement mode';}
+ target.value='ABCD';target.setSelectionRange(1,3);target.setRangeText('Z');if(target.value!=='AZD'||target.selectionStart!==1||target.selectionEnd!==2)throw 'current selection';
+ target.value='abcdef';target.setSelectionRange(4,6);target.setRangeText('XYZ',0,1);if(target.value!=='XYZbcdef'||target.selectionStart!==6||target.selectionEnd!==8)throw 'preserve shift';
+ target.value='abcdef';target.setSelectionRange(2,4);target.setRangeText('Z',1,5,'preserve');if(target.value!=='aZf'||target.selectionStart!==1||target.selectionEnd!==2)throw 'preserve snap';
+ target.value='AB';target.setRangeText('Z',999,1000,undefined);if(target.value!=='ABZ')throw 'clamped append';
+ target.value='ABCD';target.setRangeText('Z',4294967297,3,'end');if(target.value!=='AZD'||target.selectionStart!==2)throw 'unsigned offsets';
+ target.value='A\uD83D\uDE00B';target.setRangeText('\u96EA',1,3,'select');if(target.value!=='A\u96EAB'||target.selectionStart!==1||target.selectionEnd!==2)throw 'UTF16 replacement';
+ target.value='A\u200DB';target.setRangeText('Q',1,2,'select');if(target.value!=='AQB')throw 'invisible code unit';
+}
+a.value='A\r\nB';a.setRangeText('X',0,2,'end');if(a.value!=='XB'||a.selectionStart!==1||a.selectionEnd!==1)throw 'textarea API value';
+"#);
+}
+#[test]
+fn control_range_text_index_error_dirty_only_and_applicability() {
+ let(mut d,mut f,mut p)=fixture();let node=id(&d,"x");f.controls.get_mut(&node).unwrap().last_value_change_user=true;
+ let before=(f.controls[&node].value.text(),f.controls[&node].value.anchor,f.controls[&node].value.cursor);
+ run(&mut d,&mut f,&mut p,r#"try{x.setRangeText('Z',3,1);throw 'missing IndexSizeError';}catch(e){if(!(e instanceof DOMException)||e.name!=='IndexSizeError')throw e;}for(var name of ['hidden','box','email']){try{document.getElementById(name).setRangeText('X');throw 'inapplicable replacement';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}}"#);
+ run(&mut d,&mut f,&mut p,"if(x.defaultValue!=='seed'||x.value!=='seed')throw 'IndexSize default changed';");let c=&f.controls[&node];assert!(c.dirty_value&&c.last_value_change_user);assert_eq!((c.value.text(),c.value.anchor,c.value.cursor),before);assert!(p.state.control_selects.0.is_empty());
+}
+#[test]
+fn control_range_text_events_defaults_detached_and_no_script_input_change() {
+ let(mut d,mut f,mut p)=fixture();let dom=format!("{:?}",d.nodes);let focus=d.native_focus.get();run(&mut d,&mut f,&mut p,r#"
+var inputs=0,changes=0,order=[];for(var n of [x,a]){n.addEventListener('input',function(){inputs++;});n.addEventListener('change',function(){changes++;});}x.addEventListener('select',function(){order.push('select');});x.setRangeText('Z',1,3,'select');x.setRangeText('',1,1,'start');x.setRangeText('',1,1,'start');order.push('sync');Promise.resolve().then(function(){order.push('microtask');});if(inputs||changes||seen.length||order.join(',')!=='sync')throw 'synchronous replacement event';
+"#);assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(p.state.control_selects.0.len(),2);drain(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,r#"if(order.join(',')!=='sync,microtask,select,select'||inputs||changes||seen.join(',')!=='x,x')throw 'replacement task order';if(x.defaultValue!=='seed'||a.defaultValue!=='area')throw 'defaults changed';a.remove();var detached=0;a.addEventListener('select',function(){detached++;});a.setRangeText('Z',1,3,'select');if(a.value!=='aZa'||a.isConnected)throw 'detached replacement';"#);drain(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,"if(detached!==1||inputs||changes)throw 'detached task';");
+ assert_eq!(d.native_focus.get(),focus);assert!(f.controls[&id(&d,"x")].dirty_value);// The only explicit DOM operation above is a.remove().
+}
+#[test]
+fn control_range_text_saved_child_origin_and_conversion_reentry() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var childReplace=frame.contentWindow.HTMLInputElement.prototype.setRangeText;childReplace.call(x,{toString:function(){x.value='WXYZ';x.setSelectionRange(1,3);return 'Q';}});if(x.value!=='WQZ'||x.selectionStart!==1||x.selectionEnd!==2)throw 'live replacement selection';"#);let n=id(&d,"x");let before=f.controls[&n].value.text();
+ p.set_location(&crate::navigation::address("https://foreign-control-select.test/",&crate::navigation::Location::home()).unwrap());p.begin_job();let e=p.runtime.execute("childReplace.call(x,{toString:function(){throw 'origin converted';}});",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(e.contains("origin")||e.contains("Security"),"{e}");assert_eq!(f.controls[&n].value.text(),before);
+ p.set_location(&crate::navigation::address("https://control-select.test/start",&crate::navigation::Location::home()).unwrap());run(&mut d,&mut f,&mut p,"childReplace.call(x,'Z',1,2,'end');if(x.value!=='WZZ'||x.selectionStart!==2)throw 'origin recovery';");
+}
+#[test]
+fn control_range_text_scalar_refusal_and_created_editors() {
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+for(var target of [x,a]){target.value='A\uD83D\uDE00B';target.setSelectionRange(1,3);for(var args of [['X',2,3,'select'],['\uD800',1,3,'select']]){try{target.setRangeText.apply(target,args);throw 'scalar refusal missing';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}if(target.value!=='A\uD83D\uDE00B'||target.selectionStart!==1||target.selectionEnd!==3)throw 'scalar refusal mutated';}}
+for(var tag of ['input','textarea']){var target=document.createElement(tag);target.value='ABCD';target.setRangeText('Z',1,3,'select');if(target.value!=='AZD'||target.isConnected||target.selectionStart!==1||target.selectionEnd!==2)throw 'created editor';}
+var inert=document.implementation.createHTMLDocument('inert').createElement('textarea');try{HTMLTextAreaElement.prototype.setRangeText.call(inert,'X');throw 'inert backend';}catch(e){if(!(e instanceof DOMException)||e.name!=='NotSupportedError')throw e;}
+"#);
+}
+#[test]
+fn control_range_text_native_refusal_atomic_editor_queue_and_recovery() {
+ for name in ["x","a"] {for mode in 0..5 {
+  let(mut d,mut f,mut p)=fixture();let node=id(&d,name);let object=node_handle(node);f.controls.get_mut(&node).unwrap().value.anchor=1;f.controls.get_mut(&node).unwrap().value.cursor=3;
+  let capture=|f:&Forms|{let c=&f.controls[&node];(c.value.text(),c.value.anchor,c.value.cursor,c.value.offset,c.dirty_value,c.last_value_change_user)};let before=capture(&f);let limit=p.state.retained_limit;let method=if name=="x"{INPUT_REPLACE}else{AREA_REPLACE};let replacement=if mode==4{"X".repeat(forms::MAX_VALUE_UNITS+1)}else{"Z".into()};p.begin_job();let retained=p.state.retained;
+  match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=retained,3=>p.state.execution_deadline=Some(Instant::now()),_=>{}}
+  let args=[Value::String(replacement),Value::Number(1.0),Value::Number(3.0),Value::String("select".into())];assert!(Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range_text(object,method,&args).is_err(),"mode {mode}");assert_eq!(capture(&f),before);assert_eq!(p.state.retained,retained);assert_eq!(p.state.control_selects.bytes(),0);
+  p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range_text(object,method,&[Value::String("Z".into()),Value::Number(1.0),Value::Number(3.0),Value::String("select".into())]).unwrap();assert_eq!(f.controls[&node].value.range(),1..2);
+ }}
+}
+#[test]
 fn control_direction_canonical_descriptors_string_hooks_and_windows_conventions() {
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 for(var row of [[HTMLInputElement,x,a],[HTMLTextAreaElement,a,x]]){
