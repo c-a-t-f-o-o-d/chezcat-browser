@@ -380,3 +380,26 @@ fn generous_normal_geometry_policy_measures_many_mutations_without_maximum_preal
 var box=document.getElementById('box');for(var i=0;i<128;i++){box.style.width=(10+i)+'px';if(box.clientWidth!==10+i||box.getBoundingClientRect().width!==10+i)throw 'measured mutation';}document.title='Generous geometry ready';
 </script></body></html>"#);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));assert_eq!(app.document.title,"Generous geometry ready");assert!(app.geometry_limits.layouts_per_job>=1024);
 }
+
+#[test]
+fn measured_horizontal_panel_scroll_width_actual_app() {
+    let fixture = Fixture::new();
+    let app = fixture.open(r#"<html><head><style>
+body { margin: 0 }
+#panel { position: relative; width: 100px; height: 30px; overflow: auto }
+#link { position: absolute; left: 180px; top: 0; width: 40px; height: 10px }
+</style></head><body><div id=panel><a id=link href=#target>go</a></div><script>
+var panel=document.getElementById('panel');
+if(panel.clientWidth!==100||panel.scrollWidth!==220)throw 'horizontal panel width';
+var link=document.getElementById('link');
+link.style.left='20px';
+if(panel.scrollWidth!==100)throw 'live horizontal shrink';
+link.style.left='180px';
+if(panel.scrollWidth!==220)throw 'live horizontal grow';
+link.style.transform='translate(20px, 0px)';
+if(panel.scrollWidth!==240)throw 'translated horizontal extent';
+document.title='horizontal-width-measured';
+</script></body></html>"#);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "horizontal-width-measured");
+}

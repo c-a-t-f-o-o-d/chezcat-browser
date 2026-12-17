@@ -447,6 +447,7 @@ impl Engine<'_> {
         // Reuse the existing measured-area pass in rounded visual coordinates
         // and union its vertical extent with the retained untransformed area.
         let previous_heights = self.layout.scroll_heights.clone();
+        let previous_widths = self.layout.scroll_widths.clone();
         let previous_viewport = self.layout.viewport_scroll_height;
         let visual = self
             .layout
@@ -470,6 +471,12 @@ impl Engine<'_> {
                 _ => None,
             };
         }
+        for (width, previous) in self.layout.scroll_widths.iter_mut().zip(previous_widths) {
+            *width = match (*width, previous) {
+                (Some(now), Some(old)) => Some(now.max(old)),
+                _ => None,
+            };
+        }
         self.layout.viewport_scroll_height =
             self.layout.viewport_scroll_height.max(previous_viewport);
         if known
@@ -489,6 +496,7 @@ impl Engine<'_> {
                     break;
                 };
                 self.layout.scroll_heights[parent] = None;
+                self.layout.scroll_widths[parent] = None;
                 current = self.clip_parent(parent);
             }
         }
