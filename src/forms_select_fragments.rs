@@ -162,7 +162,7 @@ impl Forms {
         Ok(plan)
     }
 
-    // Stage one direct OPTION insertion/removal or same-parent relocation.
+    // Stage one direct OPTION or OPTGROUP edge, or same-parent relocation.
     // Live selectedness and dirty/default state survive by native node identity.
     pub(crate) fn prepare_select_option_change(&self, doc:&Document, parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
         self.prepare_select_projected_change(doc, parent, parent, child, children)
@@ -196,7 +196,7 @@ impl Forms {
             && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied().filter(|n|*n!=child));
         if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
             || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
-            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || !grouped && inserting && tag(doc,child)=="optgroup" && !doc.nodes[child].children.is_empty())) {return Err("SELECT change requires an OPTION edge or original OPTGROUP insertion.".into());}
+            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || !grouped && tag(doc,child)=="optgroup")) {return Err("SELECT change requires a direct OPTION or one-level OPTGROUP edge.".into());}
         // Validate both old and prospective leaves, including removed choices.
         for &root in doc.nodes[parent].children.iter().chain(roots) {
             let item=doc.nodes.get(root).ok_or("Invalid SELECT child identity.")?;

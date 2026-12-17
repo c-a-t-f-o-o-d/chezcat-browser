@@ -297,11 +297,11 @@ impl Bridge<'_> {
         let grouped=select!=parent;
         let existing=self.forms.controls.get(&select).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
         let removing=method=="removeChild";
-        // Relocate only an existing direct native OPTION within this SELECT.
+        // Relocate an existing OPTION or direct OPTGROUP within this SELECT.
         // Grouped edges remain within their one existing native group owner.
         // Cross-parent, inert and non-single-select changes stay guarded.
         let moving=!removing && existing && self.state.tree.parents.get(child)==Some(&Some(parent))
-            && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option";
+            && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup");
         if !existing && !created(select,"select") || self.doc.nodes[select].namespace!=crate::html::Namespace::Html
             || tag(self.doc,select)!="select" || self.forms.controls.contains_key(&child)
             || self.inert_node_type(node_handle(select)).is_some()
@@ -309,8 +309,8 @@ impl Bridge<'_> {
             || grouped && !existing || !existing && self.doc.attr(select,"form").is_some() { return Ok(None); }
         if removing {
             if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
-                || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || tag(self.doc,child)!="option" { return Ok(None); }
-        } else if !moving && !created(child,"option") && !(!grouped && created(child,"optgroup") && !self.doc.nodes[child].children.is_empty()) { return Ok(None); }
+                || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || !(tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup") { return Ok(None); }
+        } else if !moving && !created(child,"option") && !(!grouped && created(child,"optgroup")) { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
         let mut payload=0usize;let mut option_count=0usize;let mut walked=0usize;
         for root in self.doc.nodes[select].children.iter().copied().chain((!grouped && !removing && !moving).then_some(child)) {
@@ -319,7 +319,6 @@ impl Bridge<'_> {
             if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
             let group=node.namespace==crate::html::Namespace::Html && tag(self.doc,root)=="optgroup";
             if group {
-                if root==child && node.children.is_empty(){return Ok(None);}
                 if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT group scratch overflow.")?;}}
             }
             let options=if group{node.children.as_slice()}else{std::slice::from_ref(&root)};
@@ -330,7 +329,7 @@ impl Bridge<'_> {
                 if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
                 option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
                 if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
-                if root==child && group && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
+                if root==child && group && !removing && !moving && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
                 if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
                 for &text in &node.children {let leaf=&self.doc.nodes[text];walked+=1;
                     if self.state.tree.parents.get(text)!=Some(&Some(option)) || leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
@@ -338,7 +337,8 @@ impl Bridge<'_> {
                 }
             }
         }
-        if option_count.saturating_sub(usize::from(removing))>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
+        let removed_options=if !removing{0}else if tag(self.doc,child)=="optgroup"{self.doc.nodes[child].children.iter().filter(|&&node|tag(self.doc,node)=="option").count()}else{1};
+        if option_count.saturating_sub(removed_options)>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
         payload=payload.checked_add(self.doc.attr(select,"name").map_or(0,str::len)).ok_or("SELECT name scratch overflow.")?;
         self.state.work(self.forms.default_scan_work().saturating_add(option_count.saturating_mul(option_count)).saturating_add(children.len()).saturating_add(128))?;
         let count=if removing{children.len()-1}else if moving{children.len()}else{children.len()+1};
@@ -375,3 +375,7 @@ mod option_move_tests;
 #[cfg(test)]
 #[path = "script_select_group_update_tests.rs"]
 mod group_update_tests;
+
+#[cfg(test)]
+#[path = "script_select_group_structure_tests.rs"]
+mod group_structure_tests;
