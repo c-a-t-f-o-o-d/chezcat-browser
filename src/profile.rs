@@ -819,6 +819,47 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(windows)]
+fn create_owned_lock_file(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .access_mode(0x4001_0000) // GENERIC_WRITE | DELETE
+        .share_mode(0x5); // FILE_SHARE_READ | FILE_SHARE_DELETE
+    options.open(path)
+}
+
+#[cfg(windows)]
+fn remove_owned_lock_file(file: &File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            class: i32,
+            information: *const c_void,
+            length: u32,
+        ) -> i32;
+    }
+    let delete_file: i32 = 1; // FILE_DISPOSITION_INFO.DeleteFile
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            4, // FileDispositionInfo
+            (&delete_file as *const i32).cast(),
+            std::mem::size_of_val(&delete_file) as u32,
+        )
+    };
+    if done == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 struct WriterLock {
     path: PathBuf,
     file: Option<File>,
@@ -827,14 +868,17 @@ struct WriterLock {
 impl WriterLock {
     fn acquire(profile: &Path) -> Result<Self, String> {
         let path = sibling(profile, ".lock");
-        let file = create_private_file(&path)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    format!("The profile is busy. Close other browser windows and retry. If no browser is running, remove the leftover lock file {}.", path.display())
-                } else {
-                    format!("Cannot lock the profile for saving: {error}")
-                }
-            })?;
+        #[cfg(windows)]
+        let file = create_owned_lock_file(&path);
+        #[cfg(not(windows))]
+        let file = create_private_file(&path);
+        let file = file.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("The profile is busy. Close other browser windows and retry. If no browser is running, remove the leftover lock file {}.", path.display())
+            } else {
+                format!("Cannot lock the profile for saving: {error}")
+            }
+        })?;
         let mut lock = Self {
             path,
             file: Some(file),
@@ -847,8 +891,17 @@ impl WriterLock {
 
 impl Drop for WriterLock {
     fn drop(&mut self) {
-        self.file.take();
-        let _ = fs::remove_file(&self.path);
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            // Never remove a later occupant of the lock pathname. The opened
+            // writer-owned file may have moved while the save was in progress.
+            let _ = remove_owned_lock_file(&file);
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -1176,6 +1229,20 @@ mod tests {
             b"An external editor changed this file."
         );
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaced_profile_lock_is_not_deleted_by_writer_cleanup() {
+        let fixture = Fixture::new();
+        let file = fixture.file();
+        let lock = WriterLock::acquire(&file).unwrap();
+        let moved = fixture.0.join("moved-owned-lock");
+        fs::rename(&lock.path, &moved).unwrap();
+        fs::write(&lock.path, b"foreign lock").unwrap();
+        drop(lock);
+        assert_eq!(fs::read(sibling(&file, ".lock")).unwrap(), b"foreign lock");
+        assert!(!moved.exists(), "the writer-owned lock was not removed");
     }
 
     #[test]
