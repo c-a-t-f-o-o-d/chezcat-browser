@@ -1591,6 +1591,12 @@ impl Page {
         }
     }
 
+    pub fn sync_nested_scroll_x(&mut self, doc: &Document, node: usize, offset: i32) {
+        if let Some(geometry) = &mut self.state.geometry {
+            geometry.sync_nested_scroll_x(doc, node, offset);
+        }
+    }
+
     pub fn update_geometry(
         &mut self,
         width: i32,
