@@ -1563,8 +1563,16 @@ impl Page {
         if let Some(geometry) = &mut self.state.geometry { geometry.set_scroll(scroll); }
     }
 
+    pub fn set_geometry_scroll_x(&mut self, scroll: i32) {
+        if let Some(geometry) = &mut self.state.geometry { geometry.set_scroll_x(scroll); }
+    }
+
     pub fn take_viewport_scroll_request(&mut self) -> Option<i32> {
         self.state.geometry.as_mut()?.take_scroll_request()
+    }
+
+    pub fn take_viewport_scroll_x_request(&mut self) -> Option<i32> {
+        self.state.geometry.as_mut()?.take_scroll_x_request()
     }
 
     pub fn take_nested_scroll_requests(&mut self) -> Vec<(usize, i32)> {

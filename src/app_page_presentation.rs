@@ -126,6 +126,7 @@ struct RasterInputs<'a> {
     top: i32,
     bottom: i32,
     scroll: i32,
+    scroll_x: i32,
     focus: Focus,
     view: View,
     selection: Option<Selection>,
@@ -146,6 +147,7 @@ impl<'a> RasterInputs<'a> {
             top: app.content_top(),
             bottom: app.content_bottom(),
             scroll: app.scroll,
+            scroll_x: app.scroll_x,
             focus: app.focus,
             view: app.view,
             selection: app.selection,
@@ -166,6 +168,7 @@ impl<'a> RasterInputs<'a> {
             top: self.top,
             bottom: self.bottom,
             scroll: self.scroll,
+            scroll_x: self.scroll_x,
             focus: self.focus,
             view: self.view,
             selection: self.selection,
@@ -543,6 +546,7 @@ pub(crate) struct ViewportRequest {
     password_base: Location,
     password_verification: bool,
     resolved_scroll: std::cell::Cell<Option<i32>>,
+    resolved_scroll_x: std::cell::Cell<Option<i32>>,
     document_scroll: std::cell::Cell<i32>,
     find: find::FindRequest,
     scroll_fragment: Option<(String, Option<IndicatedPart>)>,
@@ -602,6 +606,7 @@ pub(crate) struct NativePageFrame {
     pub(crate) canvas: Canvas,
     pub(crate) paint_refused: bool,
     pub(crate) scroll: i32,
+    pub(crate) scroll_x: i32,
     pub(crate) inspected: Option<InspectedNode>,
 }
 
@@ -749,6 +754,7 @@ impl App {
             password_base: self.base_location.clone(),
             password_verification: false,
             resolved_scroll: std::cell::Cell::new(None),
+            resolved_scroll_x: std::cell::Cell::new(None),
             document_scroll: std::cell::Cell::new(self.page_scroll),
             find: find::FindRequest::from_app(self),
             scroll_fragment: self.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part)),
@@ -798,11 +804,13 @@ impl ViewportRequest {
         }
         self.revision = revision;
         self.raster.scroll = app.scroll;
+        self.raster.scroll_x = app.scroll_x;
         self.raster.popup = app.select_popup;
         self.raster.selection = app.selection;
         self.raster.focus = app.focus;
         self.document_scroll.set(app.page_scroll);
         self.resolved_scroll.set(None);
+        self.resolved_scroll_x.set(None);
         self.scroll_fragment = app.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part));
         self.find = find::FindRequest::from_app(app);
         true
@@ -889,11 +897,15 @@ impl ViewportRequest {
             )?.styles.get(node).cloned();
         }
         let mut scroll_request = None;
+        let mut scroll_x_request = None;
         if let Some(realm) = page.scripting.as_mut() {
             let sizes = svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes).clone();
             if alternate.is_none() {
                 realm.sync_geometry(raster.width - 12, height, self.zoom, sizes, &layout);
-                if !self.password_verification { scroll_request = realm.take_viewport_scroll_request(); }
+                if !self.password_verification {
+                    scroll_request = realm.take_viewport_scroll_request();
+                    scroll_x_request = realm.take_viewport_scroll_x_request();
+                }
             } else {
                 // Author geometry continues to refer to the live page while
                 // Source or Resources uses a separate native viewport.
@@ -920,8 +932,14 @@ impl ViewportRequest {
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
         self.resolved_scroll.set(Some(scroll));
         viewport.set_scroll(scroll);
+        let scroll_x = if alternate.is_none() {
+            scroll_x_request.or(self.resolved_scroll_x.get()).unwrap_or(raster.scroll_x)
+        } else { 0 };
+        self.resolved_scroll_x.set(Some(scroll_x));
+        viewport.set_root_scroll_x(scroll_x, raster.width - 12);
         if let Some(realm) = page.scripting.as_mut() {
             realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
+            if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
         }
         let scripting = page.scripting.as_ref();
         let links = self
@@ -1018,6 +1036,7 @@ impl ViewportRequest {
             password_fill_target,
             viewport,
             scroll,
+            scroll_x,
             dom_generation: scripting.and_then(|realm| realm.dom_commit_generation()),
             title: page.document.title.clone(),
             ready,
@@ -1124,6 +1143,29 @@ mod tests {
         let next = request.render(&mut replacement, &signal).unwrap();
         assert!(next.inline_images.is_empty());
         assert!(!next.canvas.pixels.iter().any(|value| value & 0x00ff_ffff == 0xac3198));
+    }
+
+    #[test]
+    fn owner_raster_root_horizontal_offset_matches_app_paint_and_hit() {
+        const SOURCE: &str = "<style>body{margin:0;width:1600px;height:600px}#link{position:absolute;left:900px;top:200px;width:80px;height:40px;background:#228844}</style><body><a id=link href=#destination></a><div id=destination></div>";
+        let mut app = App::new();
+        app.resize(640, 480);
+        app.document = html::parse(SOURCE);
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        app.set_scroll_x(900);
+        let link = (0..app.document.nodes.len())
+            .find(|&node| app.document.attr(node, "id") == Some("link")).unwrap();
+        assert_eq!(app.page.link_node_at(5, 205), Some(link));
+        let expected = app.paint_document().canvas;
+        let request = app.capture_viewport_request(7, None).unwrap();
+        let mut page = PageDocument::new(html::parse(SOURCE));
+        let frame = request.render(&mut page, &ExecutionInterrupt::new()).unwrap();
+        assert_eq!(frame.scroll_x, 900);
+        assert_eq!(frame.viewport.link_node_at(5, 205), Some(link));
+        let pixel = (app.content_top() + 205) as usize * expected.width + 5;
+        assert_eq!(expected.pixels[pixel], 0x228844);
+        assert_eq!(frame.canvas.pixels[pixel], expected.pixels[pixel]);
     }
 
     #[test]
