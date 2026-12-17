@@ -166,6 +166,7 @@ impl Geometry {
         root: usize,
         parents: &[Option<usize>],
         block: ScrollIntoViewBlock,
+        inline: ScrollIntoViewBlock,
         nearest_container: bool,
         host_work: &mut usize,
         copy_work: &mut usize,
@@ -178,22 +179,22 @@ impl Geometry {
         };
         let Some(fixed) = measured else { return Ok(()); };
         if fixed { return Ok(()); }
-        let alignment = |y: f64, height: f64, viewport_height: f64| {
-            let start = y;
-            let end = y + height - viewport_height;
-            match block {
+        let alignment = |mode: ScrollIntoViewBlock, position: f64, size: f64, viewport: f64| {
+            let start = position;
+            let end = position + size - viewport;
+            match mode {
                 ScrollIntoViewBlock::Start => start,
                 ScrollIntoViewBlock::Center => (start + end) / 2.0,
                 ScrollIntoViewBlock::End => end,
                 ScrollIntoViewBlock::Nearest => {
-                    let bottom = y + height;
-                    if (y >= 0.0 && bottom <= viewport_height)
-                        || (y < 0.0 && bottom > viewport_height)
+                    let far = position + size;
+                    if (position >= 0.0 && far <= viewport)
+                        || (position < 0.0 && far > viewport)
                     {
                         0.0
-                    } else if y < 0.0 {
-                        if height <= viewport_height { start } else { end }
-                    } else if height <= viewport_height {
+                    } else if position < 0.0 {
+                        if size <= viewport { start } else { end }
+                    } else if size <= viewport {
                         end
                     } else {
                         start
@@ -248,30 +249,22 @@ impl Geometry {
                         let top = panel_y + f64::from(client.top) / zoom;
                         let right = left + f64::from(client.width) / zoom;
                         let target_left = target_x - left;
-                        let target_right = target_left + target_width;
                         let viewport_width = f64::from(client.width) / zoom;
-                        if target_x < left - 0.000001
+                        if move_x {
+                            let delta = alignment(inline, target_left, target_width, viewport_width);
+                            if delta != 0.0 {
+                                let current = self.scroll_offset(doc, forms, parent, false, Axis::X,
+                                    None, host_work, copy_work)?;
+                                self.scroll_offset(doc, forms, parent, false, Axis::X,
+                                    Some(current + delta), host_work, copy_work)?;
+                            }
+                        } else if target_x < left - 0.000001
                             || target_x + target_width > right + 0.000001
                         {
-                            if !move_x {
-                                return Err("Horizontal nested scrollIntoView alignment is not measured.".into());
-                            }
-                            let delta = if (target_left < 0.0 && target_right > 0.0)
-                                || (target_left >= 0.0 && target_right <= viewport_width) {
-                                0.0
-                            } else if target_left < 0.0 {
-                                if target_width <= viewport_width { target_left }
-                                else { target_right - viewport_width }
-                            } else if target_width <= viewport_width {
-                                target_right - viewport_width
-                            } else { target_left };
-                            let current = self.scroll_offset(doc, forms, parent, false, Axis::X,
-                                None, host_work, copy_work)?;
-                            self.scroll_offset(doc, forms, parent, false, Axis::X,
-                                Some(current + delta), host_work, copy_work)?;
+                            return Err("Horizontal nested scrollIntoView alignment is not measured.".into());
                         }
                         if move_y {
-                            let delta = alignment(target_y - top, target_height,
+                            let delta = alignment(block, target_y - top, target_height,
                                 f64::from(client.height) / zoom);
                             let current = self.scroll_offset(doc, forms, parent, false, Axis::Y,
                                 None, host_work, copy_work)?;
@@ -289,8 +282,13 @@ impl Geometry {
         if x < -0.000001 || x + width > viewport_width + 0.000001 {
             return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
         }
+        if inline != ScrollIntoViewBlock::Nearest
+            && (self.viewport_scroll_unavailable || self.viewport_scroll_width > self.width)
+        {
+            return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
+        }
         let viewport_height = f64::from(self.height) / f64::from(self.zoom);
-        let target = self.css_scroll_y() + alignment(y, height, viewport_height);
+        let target = self.css_scroll_y() + alignment(block, y, height, viewport_height);
         self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
         Ok(())
     }
@@ -594,7 +592,7 @@ mod tests {
             for &child in &item.children { parents[child] = Some(parent); }
         }
         assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
-            ScrollIntoViewBlock::Nearest, true, &mut 64_000_000, &mut 64_000_000).is_err());
+            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Nearest, true, &mut 64_000_000, &mut 64_000_000).is_err());
         assert!(geometry.nested_scrolls_x().is_empty());
     }
 
@@ -611,7 +609,28 @@ mod tests {
             for &child in &item.children { parents[child] = Some(parent); }
         }
         assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
-            ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).is_err());
+            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).is_err());
+        assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
+    }
+
+    #[test]
+    fn scroll_into_view_explicit_inline_does_not_claim_root_horizontal_alignment() {
+        let (doc, forms, mut geometry) = fixture(
+            "<div id=target style='position:absolute;left:20px;top:20px;width:40px;height:20px'></div><div style='position:absolute;left:900px;top:0;width:20px;height:20px'></div>",
+            1.0,
+        );
+        let root = node(&doc, "root");
+        let target = node(&doc, "target");
+        let mut parents = vec![None; doc.nodes.len()];
+        for (parent, item) in doc.nodes.iter().enumerate() {
+            for &child in &item.children { parents[child] = Some(parent); }
+        }
+        geometry.ensure_layout(&doc, &forms, &mut 64_000_000, &mut 64_000_000).unwrap();
+        assert!(geometry.viewport_scroll_width > geometry.width);
+        assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Center, false,
+            &mut 64_000_000, &mut 64_000_000).is_err());
+        assert!(geometry.nested_scrolls_x().is_empty());
         assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
     }
 
@@ -635,12 +654,12 @@ mod tests {
         ] {
             geometry.scroll_offset(&doc, &forms, root, true, Axis::Y, Some(0.0),
                 &mut 64_000_000, &mut 64_000_000).unwrap();
-            geometry.scroll_into_view(&doc, &forms, target, root, &parents, block, false,
+            geometry.scroll_into_view(&doc, &forms, target, root, &parents, block, ScrollIntoViewBlock::Nearest, false,
                 &mut 64_000_000, &mut 64_000_000).unwrap();
             assert_eq!(geometry.scroll, expected, "{block:?}");
         }
         geometry.scroll_into_view(&doc, &forms, target, root, &parents,
-            ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).unwrap();
+            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).unwrap();
         assert_eq!(geometry.scroll, 860, "nearest preserves a fully visible element");
     }
 
