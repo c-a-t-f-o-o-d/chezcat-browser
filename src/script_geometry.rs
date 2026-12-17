@@ -426,16 +426,16 @@ impl Geometry {
     ) -> Result<f64, String> {
         self.ensure_layout(doc, forms, host_work, copy_work)?;
         if property=="scrollWidth" {
-            // Root overflow propagation and non-scrolling boxes remain outside
-            // this measured panel slice. Never return a fabricated client alias.
+            // Root viewport propagation remains separate. Use the layout's
+            // measured horizontal area for both scrollable and visible boxes.
             if is_root { return Err("Root scroll width requires viewport overflow propagation.".into()); }
             let overflow = self.computed_properties.as_ref()
                 .ok_or("Scroll width requires current computed style.")?
                 .read_overflow(node)
                 .map_err(|_| "Scroll width requires complete computed overflow style.")?
                 .ok_or("Scroll width requires a measured scroll container.")?;
-            if !overflow.x.scrollable() {
-                return Err("Scroll width requires a measured horizontal scroll container.".into());
+            if !overflow.x.scrollable() && overflow.x != crate::css::OverflowValue::Visible {
+                return Err("Scroll width for clipped non-scrolling boxes is unavailable.".into());
             }
             let width = self.scroll_widths.get(node).copied().flatten()
                 .ok_or("Scroll width requires measured forward horizontal geometry.")?;

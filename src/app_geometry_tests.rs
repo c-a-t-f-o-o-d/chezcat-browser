@@ -403,3 +403,23 @@ document.title='horizontal-width-measured';
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
     assert_eq!(app.document.title, "horizontal-width-measured");
 }
+
+#[test]
+fn visible_overflow_element_scroll_width_drives_actual_app_widget() {
+    let fixture = Fixture::new();
+    let app = fixture.open(r#"<html><head><style>
+body { margin: 0 }
+#panel { position: relative; width: 100px; height: 30px; overflow: visible }
+#link { position: absolute; left: 180px; top: 0; width: 40px; height: 10px }
+</style></head><body><div id=panel><a id=link href=#target>go</a></div><script>
+var panel=document.getElementById('panel'),link=document.getElementById('link');
+if(panel.clientWidth!==100||panel.scrollWidth!==220)throw 'visible measured extent';
+link.style.left='20px';
+if(panel.scrollWidth!==100)throw 'visible live shrink';
+link.style.left='180px';
+if(panel.scrollWidth!==220)throw 'visible live grow';
+document.title='visible-width-widget-ready';
+</script></body></html>"#);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "visible-width-widget-ready");
+}
