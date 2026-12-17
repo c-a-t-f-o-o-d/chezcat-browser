@@ -950,6 +950,45 @@ fn keyboard_focus_reveals_clipped_panel_control_actual_app() {
 }
 
 #[test]
+fn keyboard_focus_reveals_horizontal_panel_input_actual_app() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<a id=subject href=#destination></a>",
+            "<input id=panel_input style='position:absolute;left:260px;top:60px;width:80px;height:24px' value=panel><div style='position:absolute;left:500px;top:0;width:10px;height:10px'></div><a id=subject href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let target = id(&app, "panel_input");
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), None);
+    for _ in 0..5 {
+        if matches!(app.focus, Focus::Control(node) if node == target) { break; }
+        app.tab_focus(false);
+    }
+    assert!(matches!(app.focus, Focus::Control(node) if node == target));
+    assert!(app.page.nested_scrolls_x().get(&panel).copied().unwrap_or(0) > 0,
+        "Tab focus must reveal the input across the panel's horizontal overflow");
+    assert_eq!(app.page.nested_scrolls().get(&panel), None);
+    assert_eq!(app.scroll, 0);
+    let rect = app.page.controls.iter().find(|rect| rect.node == target).unwrap();
+    let (x, page_y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert!(x >= 400 && x < 600, "Focused input must be inside panel viewport");
+    assert_eq!(app.page.control_at(x, page_y), Some(target));
+    let y = app.content_top() + page_y;
+    assert!(y >= app.content_top() && y < app.content_bottom());
+    assert_ne!(screen_pixel(&app.draw(), x, y), 0x336699,
+        "The focused control must paint over the panel background");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollLeft<=0||box.scrollTop!==0||root.scrollTop!==0||document.activeElement.id!=='panel_input')throw 'horizontal focus geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    app.paste(" reached");
+    assert_eq!(app.forms.controls[&target].value.text(), "panel reached");
+    clean(&app);
+}
+
+#[test]
 fn keyboard_focus_chains_panel_and_root_actual_app() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()
