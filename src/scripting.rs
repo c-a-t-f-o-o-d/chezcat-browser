@@ -2923,6 +2923,25 @@ impl Page {
         }
     }
 
+    /// Native label pointer click: a connected physical label hit and its
+    /// current association authorize this producer, never arbitrary event targets.
+    pub(crate) fn dispatch_label_click(
+        &mut self, doc: &mut Document, forms: &mut Forms, target: usize, control: usize,
+    ) -> Outcome {
+        if !self.state.enabled || !doc.scripting_enabled
+            || !doc.nodes.get(target).is_some_and(|n| matches!(n.kind, NodeKind::Element { .. }))
+            || crate::forms::label_activation_source(doc, target, control).is_none() {
+            return Outcome::default();
+        }
+        let before = self.state.errors;
+        let prevented = self.dispatch_composed_to(doc, forms, node_handle(target), "click", true, true, true);
+        Outcome {
+            prevented,
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+        }
+    }
+
     pub fn dispatch(
         &mut self,
         doc: &mut Document,

@@ -10,3 +10,31 @@ fn html_label_control_actual_app_pointer_targets_public_imported_and_promoted_ex
  let label=node(&app,"label");assert_eq!(crate::forms::label_targets(&app.document).get(&label),Some(&second));let run=app.page.runs.iter().find(|r|r.text=="Choice").unwrap();let(x,y)=(run.x+2,app.content_top()+run.y+2);let before=app.draw().pixels;app.pointer_down(x,y,false);app.pointer_up(x,y);assert!(!app.forms.controls[&first].checked);assert!(app.forms.controls[&second].checked);assert_ne!(before,app.draw().pixels);
  for round in 0..3{let go=node(&app,"go");let rect=app.page.controls.iter().find(|rect|rect.node==go).unwrap();let(x,button_y)=(rect.x+rect.width/2,app.content_top()+rect.y+rect.height/2-app.scroll);app.pointer_down(x,button_y,false);app.pointer_up(x,button_y);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());assert_eq!(app.document.title,format!("Exact label {round}"));let label=node(&app,"label");assert_eq!(crate::forms::label_targets(&app.document).get(&label),Some(&first),"round {round}, label {label}");let caption=match round{0=>"Choice",1=>"Imported",_=>"Promoted"};let run=app.page.runs.iter().find(|r|r.text==caption).unwrap();let(x,y)=(run.x+2,app.content_top()+run.y+2);let before=app.draw().pixels;app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.forms.controls[&first].checked,round%2==0);assert!(app.forms.controls[&second].checked);assert_ne!(before,app.draw().pixels);let e=&app.forms.controls[&neighbor].value;assert_eq!((e.text(),e.cursor,e.anchor,e.offset),("edited neighbor".into(),5,2,1));assert_eq!(app.page.link_node_at(230,110),Some(stable));assert_eq!(app.raw,raw);assert_eq!(app.location,location);assert_eq!(app.script_epoch,epoch);}
 }
+
+#[test]
+fn label_pointer_source_click_cancellation_precedes_control_activation() {
+    let file=Fixture(std::env::temp_dir().join(format!("chezcat-label-cancel-{}.html",std::process::id())));
+    std::fs::write(&file.0,r#"<!doctype html><title>Label ready</title><style>body{margin:0;background:white}#label{position:absolute;left:20px;top:20px;width:120px;height:24px}#choice{position:absolute;left:200px;top:20px}#allow{position:absolute;left:20px;top:100px;width:100px;height:30px}</style><body><label id=label for=choice>Toggle</label><input id=choice type=checkbox><button id=allow type=button>Allow</button><script>
+var calls=[],cancelLabel=true,label=document.getElementById('label'),choice=document.getElementById('choice');
+label.onclick=function(e){if(!e.isTrusted||e.target!==label||e.currentTarget!==label)throw 'actual source label target';calls.push('label');if(cancelLabel){e.preventDefault();document.title='Label canceled';}};
+choice.onclick=function(e){if(!e.isTrusted||e.target!==choice)throw 'forwarded actual control target';calls.push('control');};
+choice.oninput=function(){calls.push('input');};choice.onchange=function(){calls.push('change');document.title='Control changed';};
+document.getElementById('allow').onclick=function(e){if(!e.isTrusted)throw 'actual allow action';cancelLabel=false;calls=[];document.title='Allowed';};
+</script>"#).unwrap();
+    let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    let choice=node(&app,"choice");
+    let click_label=|app:&mut App|{let r=app.page.runs.iter().find(|r|r.text=="Toggle").unwrap();let(x,y)=(r.x+2,app.content_top()+r.y+2-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);};
+    assert!(!app.forms.controls[&choice].checked);
+    click_label(&mut app);
+    assert_eq!(app.document.title,"Label canceled","The original label click must run before forwarding a control default");
+    assert!(!app.forms.controls[&choice].checked,"Canceled label click toggled its associated checkbox");
+    assert!(!app.forms.controls[&choice].dirty_checked,"Canceled source click performed control preactivation");
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(calls.join(',')!=='label')throw 'canceled label forwarded or lost its click';");assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());
+    let allow=node(&app,"allow");let r=app.page.controls.iter().find(|r|r.node==allow).unwrap();let(x,y)=(r.x+r.width/2,app.content_top()+r.y+r.height/2-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Allowed");
+    click_label(&mut app);
+    assert!(app.forms.controls[&choice].checked,"Uncanceled label click failed to activate its checkbox");
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(calls.join(',')!=='label,control,input,change')throw 'source and forwarded click order';");assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
