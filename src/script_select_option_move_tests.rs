@@ -59,7 +59,7 @@ fn option_move_cross_parent_multiple_and_group_guards_preserve_state() {
         (format!("{SELECT}<select id=other><option value=x>X</option></select>"),"document.getElementById('other').appendChild(b);"),
         (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"s.appendChild(b);"),
         (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"s.appendChild(b);"),
-        (SELECT.replace("<option id=b", "<optgroup label=g><option id=b").replace("</option><option id=c","</option></optgroup><option id=c"),"s.appendChild(b);")
+        (format!("{SELECT}<select id=other><optgroup id=foreign><option value=x>X</option></optgroup></select>"),"document.getElementById('foreign').appendChild(b);")
     ] {
         let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');");
         let before=format!("{:?}",d.nodes);let controls=native_snapshot(&f);let commits=p.state.dom_commits;p.begin_job();
