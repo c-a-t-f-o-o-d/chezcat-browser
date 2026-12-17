@@ -269,49 +269,51 @@ mod checkbox_move_tests;
 mod checkbox_fragment_tests;
 
 impl Bridge<'_> {
-    pub(super) fn prepare_detached_select_option(&mut self, parent: usize, child: usize, method: &str, reference: Option<usize>) -> Result<Option<forms::SelectFormPlan>, String> {
+    pub(super) fn prepare_select_option_change(&mut self, parent: usize, child: usize, method: &str, reference: Option<usize>) -> Result<Option<forms::SelectFormPlan>, String> {
         if self.inert_node_type(node_handle(parent)).is_some() || self.inert_node_type(node_handle(child)).is_some() { return Ok(None); }
-        if self.doc.kind != crate::html::DocumentKind::Html || !matches!(method, "appendChild" | "insertBefore") || reference.is_some() || parent == child { return Ok(None); }
-        let created = |node: usize, name: &str| self.doc.nodes.get(node).is_some_and(|item|
-            item.namespace == crate::html::Namespace::Html && tag(self.doc,node) == name)
-            && self.state.dom.created.contains(&node) && self.state.dom.connected.get(node) == Some(&false)
-            && self.state.tree.parents.get(node) == Some(&None) && self.state.detached_nodes.contains(&node);
-        if !created(parent,"select") || !created(child,"option") || self.forms.controls.contains_key(&child)
-            || self.doc.attr(parent,"multiple").is_some() || self.doc.attr(parent,"form").is_some()
-            || self.doc.attr(parent,"size").is_some_and(|v| v != "1") { return Ok(None); }
+        if self.doc.kind != crate::html::DocumentKind::Html || !matches!(method,"appendChild"|"insertBefore"|"removeChild") || parent==child { return Ok(None); }
+        let created = |node:usize,name:&str| self.doc.nodes.get(node).is_some_and(|item|
+            item.namespace==crate::html::Namespace::Html && tag(self.doc,node)==name)
+            && self.state.dom.created.contains(&node) && self.state.dom.connected.get(node)==Some(&false)
+            && self.state.tree.parents.get(node)==Some(&None) && self.state.detached_nodes.contains(&node);
+        let existing=self.forms.controls.get(&parent).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
+        let removing=method=="removeChild";
+        if !existing && !created(parent,"select") || self.doc.nodes[parent].namespace!=crate::html::Namespace::Html
+            || tag(self.doc,parent)!="select" || self.forms.controls.contains_key(&child)
+            || self.doc.attr(parent,"multiple").is_some() || self.doc.attr(parent,"size").is_some_and(|v|v!="1")
+            || !existing && self.doc.attr(parent,"form").is_some() { return Ok(None); }
+        if removing {
+            if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some() { return Ok(None); }
+        } else if !created(child,"option") { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
-        if children.len() >= forms::MAX_SELECT_OPTIONS { return Err("Native SELECT option limit reached before append.".into()); }
+        if !removing && children.len()>=forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before insertion.".into());}
         let mut payload=0usize;
-        for option in children.iter().copied().chain(std::iter::once(child)) {
-            self.state.work(1)?;
-            let node=&self.doc.nodes[option];
-            if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
-                || !self.state.dom.created.contains(&option) || self.state.dom.connected.get(option)!=Some(&false)
-                || node.children.len()>1 { return Ok(None); }
-            if option != child && self.state.tree.parents.get(option)!=Some(&Some(parent)) { return Ok(None); }
-            if let NodeKind::Element { attrs, .. }=&node.kind {
-                for attr in attrs { self.state.work(attr.owned_bytes())?; payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?; }
-            }
-            for &text in &node.children {
-                let leaf=&self.doc.nodes[text];
-                if leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)) { return Ok(None); }
-                if let NodeKind::Text(text)=&leaf.kind { self.state.work(text.used_bytes())?; payload=payload.checked_add(text.capacity()).ok_or("SELECT text scratch overflow.")?; }
+        for option in children.iter().copied().chain((!removing).then_some(child)) {
+            self.state.work(1)?;let node=&self.doc.nodes[option];
+            if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
+            if option!=child && self.state.tree.parents.get(option)!=Some(&Some(parent)) {return Ok(None);}
+            if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
+            for &text in &node.children {let leaf=&self.doc.nodes[text];
+                if leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
+                if let NodeKind::Text(text)=&leaf.kind {self.state.work(text.used_bytes())?;payload=payload.checked_add(text.capacity()).ok_or("SELECT text scratch overflow.")?;}
             }
         }
         payload=payload.checked_add(self.doc.attr(parent,"name").map_or(0,str::len)).ok_or("SELECT name scratch overflow.")?;
-        self.state.work(self.forms.default_scan_work().saturating_add(128))?;
-        // Both old and prospective state coexist until the DOM edge commits.
-        // Preflight a conservative bound before the collector allocates strings.
-        let backing=(children.len()+1).checked_mul(16usize.saturating_mul(size_of::<forms::Control>().saturating_add(size_of::<forms::SelectOption>()).saturating_add(size_of::<forms::SelectRow>()).saturating_add(4*size_of::<usize>())))
-            .and_then(|n| n.checked_add(payload.checked_mul(16)?)).ok_or("SELECT construction scratch overflow.")?;
-        if backing > script_text_content::available(self.state,0)? { return Err("Detached SELECT construction storage allowance exhausted.".into()); }
+        self.state.work(self.forms.default_scan_work().saturating_add(children.len().saturating_mul(children.len())).saturating_add(128))?;
+        let count=if removing{children.len()-1}else{children.len()+1};
+        // Old and prospective state coexist until the checked DOM edge commits.
+        let backing=count.saturating_add(1).checked_mul(16usize.saturating_mul(size_of::<forms::Control>().saturating_add(size_of::<forms::SelectOption>()).saturating_add(size_of::<forms::SelectRow>()).saturating_add(4*size_of::<usize>())))
+            .and_then(|n|n.checked_add(payload.checked_mul(16)?)).ok_or("SELECT change scratch overflow.")?;
+        if backing>script_text_content::available(self.state,0)?{return Err("SELECT change storage allowance exhausted.".into());}
         self.state.copies(backing)?;script_text_content::deadline(self.state)?;
-        let mut projected=Vec::new();projected.try_reserve_exact(children.len()+1).map_err(|_|"Cannot reserve SELECT option projection.")?;
-        projected.extend_from_slice(children);projected.push(child);
-        let plan=self.forms.prepare_detached_select_option(self.doc,parent,child,&projected)?;
-        if plan.retained_bytes>backing { return Err("Detached SELECT prepared backing exceeds its admitted allowance.".into()); }
+        let mut projected=Vec::new();projected.try_reserve_exact(count).map_err(|_|"Cannot reserve SELECT option projection.")?;
+        if removing {projected.extend(children.iter().copied().filter(|n|*n!=child));}
+        else {let at=reference.map(|r|children.iter().position(|n|*n==r).ok_or("SELECT insertion reference is not a direct child.")).transpose()?.unwrap_or(children.len());projected.extend_from_slice(&children[..at]);projected.push(child);projected.extend_from_slice(&children[at..]);}
+        let plan=self.forms.prepare_select_option_change(self.doc,parent,child,&projected)?;
+        if plan.retained_bytes>backing{return Err("SELECT prepared backing exceeds its admitted allowance.".into());}
         script_text_content::deadline(self.state)?;Ok(Some(plan))
     }
+
 }
 #[cfg(test)]
 #[path = "script_select_first_option_tests.rs"]

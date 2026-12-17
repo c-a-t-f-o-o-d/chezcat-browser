@@ -246,7 +246,9 @@ impl Site {
                             path.clone(),
                             String::from_utf8(body).unwrap(),
                         ));
-                        let body = if path == "/form" {
+                        let body = if path == "/dynamic" {
+                            format!(r#"<!doctype html><title>Dynamic select form</title><form method={method} action='/result?old=1'><input type=hidden name=token value=fixture><select id=s name=choice><option value=a>Alpha</option><option value=b>Beta</option></select><button id=update name=update type=button>Update</button><button id=send name=action value=send>Send</button></form><p id=events></p><script>var s=document.getElementById('s'),log=document.getElementById('events');s.addEventListener('input',function(){{log.textContent=log.textContent+'I';}});s.addEventListener('change',function(){{log.textContent=log.textContent+'C';}});document.getElementById('update').addEventListener('click',function(){{var c=document.createElement('option');c.value='fresh café + &';c.appendChild(document.createTextNode('Gamma'));s.insertBefore(c,s.options[1]);s.removeChild(s.options[0]);if(s.value!=='fresh café + &'||s.options.length!==2)throw 'dynamic state';}});</script>"#)
+                        } else if path == "/form" {
                             format!("<title>Select form</title><form method={method} action='/result?old=1'><input type=hidden name=token value=fixture><select id=s name=choice><option value=a>Alpha<option value='café + &amp;'>Beta</select><button id=send name=action value=send>Send</button></form>")
                         } else {
                             "<title>Received select</title>Received".into()
@@ -331,4 +333,18 @@ fn select_fixture_waits_for_fragmented_requests_and_ignores_cancelled_connection
     assert!(response.contains("<select id=s"), "{response}");
     assert_eq!(site.requests.lock().unwrap().as_slice(),
         &[("GET".to_owned(), "/form".to_owned(), String::new())]);
+}
+
+
+#[test]
+fn dynamic_options_actual_popup_selection_and_get_post_submission(){
+ for method in ["get","post"] {
+  let site=Site::new(method);let mut app=App::new();app.set_javascript_enabled(true);app.open_address(&format!("{}/dynamic",site.base));app.wait_for_load();assert!(!app.failed,"{}",app.status);
+  let update=id(&app,"update");let r=app.page.controls.iter().find(|r|r.node==update).unwrap();let(x,y)=(r.x+8,r.y+app.content_top()-app.scroll+r.height/2);click(&mut app,x,y);
+  let s=id(&app,"s");assert_eq!(app.forms.controls[&s].caption,"Gamma");assert_eq!(app.forms.controls[&s].value.text(),"fresh café + &");assert_eq!(events(&app),"");
+  open_popup(&mut app);assert_eq!(app.forms.controls[&s].select.as_ref().unwrap().options.len(),2);click_row(&mut app,1);assert_eq!(app.forms.controls[&s].caption,"Beta");assert_eq!(app.forms.controls[&s].value.text(),"b");assert_eq!(events(&app),"IC");
+  open_popup(&mut app);click_row(&mut app,0);assert_eq!(app.forms.controls[&s].caption,"Gamma");assert_eq!(events(&app),"ICIC");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());let _=app.draw();
+  app.activate_control(id(&app,"send"));app.wait_for_load();assert!(!app.failed,"{}",app.status);assert_eq!(app.document.title,"Received select");let requests=site.requests.lock().unwrap();assert_eq!(requests.len(),2);let(actual,path,body)=&requests[1];let encoded="token=fixture&choice=fresh+caf%C3%A9+%2B+%26&action=send";
+  if method=="get"{assert_eq!(actual,"GET");assert_eq!(path,&format!("/result?{encoded}"));assert!(body.is_empty());}else{assert_eq!(actual,"POST");assert_eq!(path,"/result?old=1");assert_eq!(body,encoded);}
+ }
 }
