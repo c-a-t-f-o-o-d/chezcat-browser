@@ -1025,6 +1025,7 @@ impl InputState {
                         Some(node)
                     }
                     Target::Label { node, control } => {
+                        self.summary_space = None;
                         if button == 0 && label_source(&doc.document, node, control).is_some() {
                             self.press = Some((ticket, target));
                             self.label_focus = rect.is_some_and(|r| r.node == control);

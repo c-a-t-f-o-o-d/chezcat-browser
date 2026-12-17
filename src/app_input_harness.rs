@@ -404,7 +404,7 @@ mod tests {
         let mut log = Vec::new();
         assert!(app.input_click_text("missing", &mut log).is_err());
         assert!(app.input_click_text("Duplicate", &mut log).is_err());
-        app.input_click_text("Toggle choice", &mut log).unwrap();
+        app.input_click_text("Toggle", &mut log).unwrap();
         assert!(app.forms.controls.values().any(|c| c.checked));
         app.network.begin("GET","https://fixture.test/","document").response(403);
         assert!(app.input_guard_action("click-text").is_err());
