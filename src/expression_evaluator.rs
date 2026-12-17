@@ -621,6 +621,20 @@ impl Runtime {
                 Some(position) => error.at_program(&program, position),
                 None => error,
             };
+            // These leaves have already paid the step and frame charges. Skip
+            // constructing a transition, keeping the usual immediate read guard
+            // for global accessors. Reference and chain requests stay distinct.
+            if matches!(&frame.state, State::Begin(Mode::Value))
+                && matches!(&program.exprs[frame.id].kind,
+                    ExprKind::Literal(_) | ExprKind::Name(_) | ExprKind::This | ExprKind::NewTarget)
+            {
+                let marker = self.inhibit_transient_collection_for("immediate-expression");
+                let result = self.eval_heap_immediate(program, frame.id, env, this, host);
+                self.restore_transient_marker(marker);
+                completed = Some(Completion::Value(result.map_err(located)?));
+                self.evaluation_frames -= 1;
+                continue;
+            }
             let inhibited = self.inhibit_transient_collection_for("evaluator-dispatch");
             let transition = match frame.state {
                 State::Begin(mode) => self.begin_heap_expression(
