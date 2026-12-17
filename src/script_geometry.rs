@@ -446,8 +446,15 @@ impl Geometry {
             if !overflow.x.scrollable() && overflow.x != crate::css::OverflowValue::Visible {
                 return Err("Scroll width for clipped non-scrolling boxes is unavailable.".into());
             }
-            let width = self.scroll_widths.get(node).copied().flatten()
-                .ok_or("Scroll width requires measured forward horizontal geometry.")?;
+            let width = if let Some(width) = self.scroll_widths.get(node).copied().flatten() {
+                width
+            } else if self.boxes.as_ref().and_then(|boxes| boxes.get(node)).is_some_and(Option::is_some) {
+                return Err("Scroll width requires unsupported scrolling-area origin geometry.".into());
+            } else if self.offset_unavailable.get(node).copied().unwrap_or(true) {
+                return Err("Scroll width requires unmeasured layout fragments.".into());
+            } else {
+                0
+            };
             return Ok((f64::from(width) / f64::from(self.zoom)).round());
         }
         if property=="scrollHeight" {

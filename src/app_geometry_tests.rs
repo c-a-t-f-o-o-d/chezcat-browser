@@ -449,3 +449,29 @@ document.title='root-width-measured';
     assert!(report(&guarded).contains("unsupported viewport overflow propagation"));
     assert_ne!(guarded.document.title, "unmeasured");
 }
+
+#[test]
+fn hidden_panel_scroll_width_zero_then_live_measured_actual_app() {
+    let fixture = Fixture::new();
+    let app = fixture.open(r#"<!doctype html><html><head><style>
+body { margin: 0 }
+#panel { display: none; position: relative; width: 100px; height: 30px; overflow: auto }
+#child { position: absolute; left: 180px; width: 40px; height: 10px }
+</style></head><body><div id=panel><div id=child></div></div><script>
+var panel=document.getElementById('panel');
+if(panel.scrollWidth!==0||panel.clientWidth!==0)throw 'hidden panel should have no box';
+panel.style.display='block';
+if(panel.clientWidth!==100||panel.scrollWidth!==220)throw 'revealed panel measured width';
+panel.style.display='none';
+if(panel.scrollWidth!==0)throw 'live hidden panel width';
+panel.style.display='block';
+if(panel.scrollWidth!==220)throw 'restored measured width';
+document.title='hidden-width-widget-ready';
+</script></body></html>"#);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "hidden-width-widget-ready");
+    let guarded = fixture.open("<!doctype html><html><body><div id=reverse style='display:flex;flex-direction:row-reverse;width:40px;overflow:auto'><div style='width:100px;flex:none'></div></div><script>document.getElementById('reverse').scrollWidth;document.title='unmeasured';</script></body></html>");
+    assert_eq!(guarded.scripting.as_ref().unwrap().error_count(), 1, "{}", report(&guarded));
+    assert!(report(&guarded).contains("unsupported scrolling-area origin geometry"));
+    assert_ne!(guarded.document.title, "unmeasured");
+}
