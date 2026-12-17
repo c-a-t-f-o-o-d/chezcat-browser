@@ -20,6 +20,29 @@ impl Bridge<'_>{
   let text=self.dom_text(value)?;
   if self.inert_node_type(object)==Some(1){self.replace_inert_text_content(object,text)}else{let node=self.node(object)?;self.set_text_content(node,text)}
  }
+ // Only one existing leaf Text in a direct native single-select OPTION may
+ // use the content plan below. Other topology/resource ancestors stay guarded.
+ pub(super) fn option_character_data_owner(&mut self,node:usize)->Result<Option<usize>,String>{
+  self.state.work(1)?;script_text_content::deadline(self.state)?;
+  if self.doc.kind!=crate::html::DocumentKind::Html || self.doc.nodes[node].namespace!=crate::html::Namespace::None
+   || !matches!(self.doc.nodes[node].kind,NodeKind::Text(_)) || !self.doc.nodes[node].children.is_empty(){return Ok(None);}
+  let Some(option)=self.state.tree.parents.get(node).copied().flatten()else{return Ok(None);};
+  if self.doc.nodes[option].namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
+   || self.doc.nodes[option].children.as_slice()!=[node]{return Ok(None);}
+  let Some(select)=self.state.tree.parents.get(option).copied().flatten()else{return Ok(None);};
+  if self.doc.nodes[select].namespace!=crate::html::Namespace::Html || tag(self.doc,select)!="select"
+   || self.doc.attr(select,"multiple").is_some() || self.doc.attr(select,"size").is_some_and(|v|v!="1")
+   || self.forms.controls.get(&select).is_none_or(|c|c.kind!=Kind::Select||c.select.is_none()) {return Ok(None);}
+  let mut owners=0usize;
+  for (&owner,c)in &self.forms.controls{self.state.work(1)?;if let Some(state)=&c.select{self.state.work(state.options.len())?;
+   for entry in &state.options{if entry.node==option{if owner!=select{return Ok(None);}owners+=1;}}
+  }}
+  if owners!=1{return Ok(None);}
+  // Bypass only this admitted OPTION/SELECT pair, never an outer control or
+  // resource. Detached native selects use the same model and ownership checks.
+  if let Some(parent)=self.state.tree.parents.get(select).copied().flatten(){self.passive_text_mutation_ancestors(parent)?;}
+  script_text_content::deadline(self.state)?;Ok(Some(option))
+ }
  pub(super) fn prepare_option_content(&mut self,node:usize,text:&DomString)->Result<Option<forms::OptionContentPlan>,String>{
   if self.doc.nodes[node].namespace!=crate::html::Namespace::Html || tag(self.doc,node)!="option"{return Ok(None);}
   self.state.work(self.forms.controls.len())?;let mut target=None;
@@ -53,3 +76,7 @@ impl Bridge<'_>{
   Ok(Some(forms::OptionContentPlan{select,option,value,label,caption,editor,bytes}))
  }
 }
+
+#[cfg(test)]
+#[path="script_select_option_text_tests.rs"]
+mod native_character_data_tests;

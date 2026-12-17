@@ -1906,12 +1906,18 @@ impl Bridge<'_> {
             let retry_script = self.state.tree.parents[node].filter(|parent| {
                 renders_text && self.state.dom.retriable_parser_scripts.contains(parent)
             });
-            self.checked_mutation_ancestors(node, true, retry_script)?;
+            let option = self.option_character_data_owner(node)?;
+            if option.is_none() { self.checked_mutation_ancestors(node, true, retry_script)?; }
             let text = if matches!(value, Value::Null) && property != "data" {
                 DomString::new()
             } else {
                 self.dom_text(value)?
             };
+            let option_content = option.map(|option|self.prepare_option_content(option,&text)).transpose()?.flatten();
+            let option_bytes = option_content.as_ref().map_or(0,|plan|plan.bytes);
+            if option_bytes!=0 && self.state.retained.checked_add(text.capacity()).and_then(|n|n.checked_add(option_bytes)).is_none_or(|n|n>self.state.retained_limit) {
+                return Err("CharacterData OPTION combined scratch allowance exhausted.".into());
+            }
             self.state.prepare_range_changes(1,0)?;
             self.state.replace_storage(old_bytes, text.capacity(), text.used_bytes())?;
             if let Some((offset,removed,inserted))=splice{self.state.ranges_splice_data(object,offset,removed,inserted);}else{self.state.ranges_replace_data(node);}
@@ -1921,6 +1927,7 @@ impl Bridge<'_> {
                 }
                 _ => unreachable!("character data was checked above"),
             }
+            if let Some(plan) = option_content { plan.commit(self.forms); }
             self.state.dom_committed();
             self.state.invalidate_pi_attributes(object);
             if self.state.dom.connected[node] && renders_text {
