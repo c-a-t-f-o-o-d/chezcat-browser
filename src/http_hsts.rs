@@ -506,6 +506,22 @@ fn read_snapshot_after_check(path: &Path, after_check: impl FnOnce()) -> Result<
 
 #[cfg(windows)]
 fn ensure_hsts_identity(file: &File, selected: &Path) -> Result<(), String> {
+    if opened_hsts_path(file)? != selected {
+        return Err("The opened transport-security store path changed before loading.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_hsts_writer_parent(file: &File, selected_parent: &Path) -> Result<(), String> {
+    if opened_hsts_path(file)?.parent() != Some(selected_parent) {
+        return Err("The opened HSTS writer parent changed before committing.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn opened_hsts_path(file: &File) -> Result<PathBuf, String> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
@@ -531,11 +547,7 @@ fn ensure_hsts_identity(file: &File, selected: &Path) -> Result<(), String> {
             ));
         }
         if length < path.len() {
-            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
-            if actual != selected {
-                return Err("The opened transport-security store path changed before loading.".into());
-            }
-            return Ok(());
+            return Ok(PathBuf::from(OsString::from_wide(&path[..length])));
         }
         if length > 32768 {
             return Err("The opened transport-security store path is too long.".into());
@@ -693,11 +705,20 @@ impl Drop for OwnedPath {
 
 fn commit_store(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_epoch: u64,
     wall: Duration, steady: Instant) -> Result<(), String> {
+    commit_store_after_check(durable, entries, clear_epoch, wall, steady, || {})
+}
+
+fn commit_store_after_check(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_epoch: u64,
+    wall: Duration, steady: Instant, after_check: impl FnOnce()) -> Result<(), String> {
     let generation = durable.generation.checked_add(1)
         .ok_or("The transport-security generation is exhausted.")?;
     let encoded = encode_store(entries, generation, clear_epoch, wall, steady)?;
     let parent = durable.path.parent().ok_or("The transport-security store has no parent folder.")?;
     fs::create_dir_all(parent).map_err(|error| format!("Cannot create the transport-security folder: {error}"))?;
+    #[cfg(windows)]
+    let selected_parent = fs::canonicalize(parent)
+        .map_err(|error| format!("Cannot resolve selected transport-security folder: {error}"))?;
+    after_check();
     let lock_path = sibling(&durable.path, ".lock");
     #[cfg(windows)]
     let lock = create_owned_sidecar_file(&lock_path);
@@ -705,6 +726,8 @@ fn commit_store(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_
     let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path);
     let lock = lock.map_err(|error| format!("Cannot lock the transport-security store: {error}"))?;
     let _lock = OwnedPath { path: lock_path, file: Some(lock), installed: false };
+    #[cfg(windows)]
+    ensure_hsts_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
     if read_snapshot(&durable.path)? != durable.original {
         return Err("The transport-security store changed before this update.".into());
     }
@@ -724,6 +747,8 @@ fn commit_store(durable: &mut Durable, entries: &BTreeMap<String, Entry>, clear_
     let output = output.map_err(|error| format!("Cannot create the staged transport-security store: {error}"))?;
     let mut temporary = OwnedPath { path: temporary_path, file: Some(output), installed: false };
     let output = temporary.file.as_mut().ok_or("The staged transport-security store is unavailable.")?;
+    #[cfg(windows)]
+    ensure_hsts_writer_parent(output, &selected_parent)?;
     output.write_all(&encoded).and_then(|()| output.sync_all())
         .map_err(|error| format!("Cannot finish saving transport-security state: {error}"))?;
     // On Windows the DELETE-capable handle stays open through rename so
