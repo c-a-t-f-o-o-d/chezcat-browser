@@ -301,11 +301,17 @@ impl Bridge<'_> {
         let grouped=select!=parent;
         let existing=self.forms.controls.get(&select).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
         let removing=method=="removeChild";
-        // Relocate an existing OPTION or direct OPTGROUP within this SELECT.
-        // Grouped edges remain within their one existing native group owner.
-        // Cross-parent, inert and non-single-select changes stay guarded.
+        // Reclassification admits only an existing OPTION whose old and new
+        // parents belong to this same native SELECT. Cross-SELECT authority,
+        // inert contexts and unsupported native models retain their guards.
+        let source=self.state.tree.parents.get(child).copied().flatten();
+        let reparenting=!removing && existing && source.is_some_and(|source|source!=parent &&
+            (source==select || self.doc.nodes.get(source).is_some_and(|n|n.namespace==crate::html::Namespace::Html
+                && tag(self.doc,source)=="optgroup" && self.state.tree.parents.get(source)==Some(&Some(select)))))
+            && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option";
         let moving=!removing && existing && self.state.tree.parents.get(child)==Some(&Some(parent))
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup");
+        let relocating=moving||reparenting;
         if !existing && !created(select,"select") || self.doc.nodes[select].namespace!=crate::html::Namespace::Html
             || tag(self.doc,select)!="select" || self.forms.controls.contains_key(&child)
             || self.inert_node_type(node_handle(select)).is_some()
@@ -314,10 +320,10 @@ impl Bridge<'_> {
         if removing {
             if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
                 || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || !(tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup") { return Ok(None); }
-        } else if !moving && !created(child,"option") && !(!grouped && created(child,"optgroup")) { return Ok(None); }
+        } else if !relocating && !created(child,"option") && !(!grouped && created(child,"optgroup")) { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
         let mut payload=0usize;let mut option_count=0usize;let mut walked=0usize;let mut removed_options=0usize;
-        for root in self.doc.nodes[select].children.iter().copied().chain((!grouped && !removing && !moving).then_some(child)) {
+        for root in self.doc.nodes[select].children.iter().copied().chain((!grouped && !removing && !relocating).then_some(child)) {
             self.state.work(1)?;walked+=1;let node=&self.doc.nodes[root];
             if root!=child && self.state.tree.parents.get(root)!=Some(&Some(select)) {return Ok(None);}
             if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
@@ -326,15 +332,15 @@ impl Bridge<'_> {
                 if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT group scratch overflow.")?;}}
             }
             let options=if group{node.children.as_slice()}else{std::slice::from_ref(&root)};
-            for option in options.iter().copied().chain((grouped && root==parent && !removing && !moving).then_some(child)) {
+            for option in options.iter().copied().chain((grouped && root==parent && !removing && !relocating).then_some(child)) {
                 self.state.work(1)?;walked+=1;
-                if group && !(grouped && option==child && !removing && !moving) && self.state.tree.parents.get(option)!=Some(&Some(root)){return Ok(None);}
+                if group && !(grouped && option==child && !removing && !relocating) && self.state.tree.parents.get(option)!=Some(&Some(root)){return Ok(None);}
                 let node=&self.doc.nodes[option];
                 if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
                 option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
                 if removing && (root==child || grouped && option==child) {removed_options+=1;}
                 if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
-                if root==child && group && !removing && !moving && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
+                if root==child && group && !removing && !relocating && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
                 if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
                 for &text in &node.children {let leaf=&self.doc.nodes[text];walked+=1;
                     if self.state.tree.parents.get(text)!=Some(&Some(option)) || leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
@@ -357,7 +363,8 @@ impl Bridge<'_> {
             let at=reference.map(|r|projected.iter().position(|n|*n==r).ok_or("SELECT insertion reference is not a direct child.")).transpose()?.unwrap_or(projected.len());
             projected.insert(at,child);
         }
-        let plan=if grouped{self.forms.prepare_select_group_option_change(self.doc,select,parent,child,&projected)?}
+        let plan=if reparenting{self.forms.prepare_select_option_reparent(self.doc,select,parent,source.unwrap(),child,&projected)?}
+            else if grouped{self.forms.prepare_select_group_option_change(self.doc,select,parent,child,&projected)?}
             else{self.forms.prepare_select_option_change(self.doc,parent,child,&projected)?};
         if plan.retained_bytes>backing{return Err("SELECT prepared backing exceeds its admitted allowance.".into());}
         script_text_content::deadline(self.state)?;Ok(Some(plan))
@@ -383,3 +390,7 @@ mod group_update_tests;
 #[cfg(test)]
 #[path = "script_select_group_structure_tests.rs"]
 mod group_structure_tests;
+
+#[cfg(test)]
+#[path = "script_select_reclassification_tests.rs"]
+mod reclassification_tests;
