@@ -11,6 +11,8 @@ fn computed_unknown_original_camel_method_name(){let(mut d,mut f,mut p)=fixture(
 fn computed_unknown_matrix_preserves_native_members_and_observation(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),computed=getComputedStyle(target),before=target.getAttribute('style');
 var observer=new MutationObserver(function(){});observer.observe(target,{attributes:true});
+if(computed.absentStyleKey!==undefined || typeof computed['absent-style-key']!=='undefined' ||
+   'absentStyleKey' in computed || computed.getPropertyValue('absent-style-key')!=='')throw 'unknown attributes';
 for(var name of ['','made-up-property','fontSize','opacity ',' opacity','!invalid',null,undefined,'x'.repeat(1024),'not-\u00e9-property'])if(computed.getPropertyValue(name)!=='')throw 'unknown computed result';
 if(computed.getPropertyValue('OpAcItY')!=='0.5'||computed.getPropertyValue('--Tone').trim()!=='red'||computed.getPropertyValue('--tone').trim()!=='blue'||computed.getPropertyValue('--TONE')!=='')throw 'live CSS or custom identity';
 if(computed.fontSize!=='20px'||computed.getPropertyValue('FONT-SIZE')!=='20px')throw 'native attribute and CSS name';
@@ -34,14 +36,18 @@ fn computed_unknown_readonly_and_detached_live_handle(){let(mut d,mut f,mut p)=f
 var target=document.getElementById('target'),computed=getComputedStyle(target),before=target.getAttribute('style');
 for(var operation of [function(){computed.setProperty('unknown-property','red');},function(){computed.removeProperty('unknown-property');}]){var failed=false;try{operation();}catch(error){failed=error.name==='NoModificationAllowedError';}if(!failed)throw 'read-only before name absence';}
 if(target.getAttribute('style')!==before)throw 'read-only changed attribute';
-document.body.removeChild(target);if(computed.getPropertyValue('unknown-property')!==''||computed.getPropertyValue('opacity')!=='')throw 'detached declaration';
-document.body.appendChild(target);if(computed.getPropertyValue('OPACITY')!=='0.5'||computed.getPropertyValue('unknown-property')!=='')throw 'live retained declaration';
+document.body.removeChild(target);if(computed.absentStyleKey!==undefined||computed.getPropertyValue('unknown-property')!==''||computed.getPropertyValue('opacity')!=='')throw 'detached declaration';
+document.body.appendChild(target);if(computed.absentStyleKey!==undefined||computed.getPropertyValue('OPACITY')!=='0.5'||computed.getPropertyValue('unknown-property')!=='')throw 'live retained declaration';
 "#);}
 #[test]
 fn computed_unknown_funded_name_work_owner_refusal_and_recovery(){
  let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();p.begin_job();
  let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let Value::Host(handle)=bridge.create_computed_style(&[Value::Host(node_handle(n))]).unwrap()else{panic!("genuine computed declaration")};let commits=bridge.state.dom_commits;
- bridge.state.host_work=0;assert!(bridge.computed_property_value(handle,&[Value::String("unknown-property".into())]).is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);
- bridge.state.host_work=usize::MAX;let slot=index(handle).unwrap();bridge.state.computed_styles[slot].owner=DOCUMENT;assert!(bridge.computed_property_value(handle,&[Value::String("unknown-property".into())]).is_err());bridge.state.computed_styles[slot].owner=WINDOW;
+ bridge.state.host_work=0;
+ assert!(bridge.computed_style_get(handle,"absentStyleKey").is_err());
+ assert!(bridge.computed_property_value(handle,&[Value::String("unknown-property".into())]).is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);
+ bridge.state.host_work=usize::MAX;let slot=index(handle).unwrap();bridge.state.computed_styles[slot].owner=DOCUMENT;
+ assert!(bridge.computed_style_get(handle,"absentStyleKey").is_err());
+ assert!(bridge.computed_property_value(handle,&[Value::String("unknown-property".into())]).is_err());bridge.state.computed_styles[slot].owner=WINDOW;
  p.begin_job();run(&mut d,&mut f,&mut p,"if(getComputedStyle(document.getElementById('target')).getPropertyValue('unknown-property')!=='')throw 'funded recovery';");
 }

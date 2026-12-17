@@ -250,11 +250,9 @@ if (detached.position !== 'static') throw 'fresh connected initial position';
         assert_eq!(page.state.dom_commits, commits);
         kept(&doc, &forms, &mut page);
     }
-    for statement in ["saved.Position;"] {
-        let out = page.console_eval(&mut doc, &mut forms, statement);
-        assert_eq!(out.errors, 1, "{statement}\n{}", page.report());
-        assert_eq!(page.state.dom_commits, commits);
-        kept(&doc, &forms, &mut page);
-    }
+    run(&mut doc, &mut forms, &mut page,
+        "if (saved.Position !== undefined || 'Position' in saved || saved.getPropertyValue('Position') !== 'absolute') throw 'JS key and CSS name case';");
+    assert_eq!(page.state.dom_commits, commits);
+    kept(&doc, &forms, &mut page);
     run(&mut doc, &mut forms, &mut page, "if (saved.position !== 'absolute' || saved.overflow !== 'hidden') throw 'unsupported different CSS key changed position';");
 }
