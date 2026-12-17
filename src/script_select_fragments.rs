@@ -291,9 +291,9 @@ impl Bridge<'_> {
         for option in children.iter().copied().chain((!removing).then_some(child)) {
             self.state.work(1)?;let node=&self.doc.nodes[option];
             if option!=child && self.state.tree.parents.get(option)!=Some(&Some(parent)) {return Ok(None);}
-            // Text is a physical DOM child, never a native choice. It is kept
-            // in the edge projection without copying or changing its contents.
-            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)) {continue;}
+            // Text and Comment nodes stay physical DOM children, never native
+            // choices. Preserve their edges without copying their contents.
+            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
             option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
             if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
             if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
