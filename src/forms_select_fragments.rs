@@ -176,21 +176,24 @@ impl Forms {
             && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied());
         if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
             || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
-            || !inserting&&!removing {return Err("SELECT change requires one direct insertion or removal.".into());}
+            || !inserting&&!removing || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option") {return Err("SELECT change requires one direct OPTION insertion or removal.".into());}
         for &option in before.iter().chain(children) {
             let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
+            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)) {continue;}
             if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
                 || node.children.iter().any(|&n|doc.nodes.get(n).is_none_or(|n|n.namespace!=crate::html::Namespace::None||!n.children.is_empty()||!matches!(n.kind,NodeKind::Text(_)))) {
                 return Err("SELECT change accepts direct OPTION text only.".into());
             }
         }
         let old_control=self.controls.get(&parent);let old=old_control.and_then(|c|c.select.as_ref());
-        if old.is_some_and(|s|s.options.len()!=before.len()||s.options.iter().zip(before).any(|(o,n)|o.node!=*n)) {
+        let option_nodes=||before.iter().copied().filter(|&node|tag(doc,node)=="option");
+        if old.is_some_and(|s|s.options.len()!=option_nodes().count()||s.options.iter().zip(option_nodes()).any(|(o,n)|o.node!=n)) {
             return Err("Existing SELECT option identities differ from the DOM.".into());
         }
         let others=self.controls.iter().filter(|(n,_)|**n!=parent);
-        let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(children.len(),|n,s|n.saturating_add(s.options.len()));
-        if options>MAX_TOTAL_OPTIONS||children.len()>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
+        let count=children.iter().filter(|&&node|tag(doc,node)=="option").count();
+        let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(count,|n,s|n.saturating_add(s.options.len()));
+        if options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
         let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
         let(mut selected,limited,_)=select_state_for_children(doc,children);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
         if let Some(old)=old {
@@ -382,4 +385,20 @@ mod created_textarea_native_limits_tests {
         for n in count..MAX_CONTROLS {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
         assert_eq!(forms.controls.len(),MAX_CONTROLS);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
     }
+}
+
+
+#[cfg(test)]
+mod formatted_options_capacity_tests {
+ use super::*;
+ #[test]
+ fn formatted_options_count_native_choices_instead_of_text_children(){
+  for count in [MAX_SELECT_OPTIONS-1,MAX_SELECT_OPTIONS]{
+   let doc=crate::html::parse(&format!("<select id=s>\n{}</select><option id=new value=new>New</option>","<option value=x>X</option>\n".repeat(count)));
+   let s=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("s")).unwrap();let new=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("new")).unwrap();let forms=Forms::new(&doc);assert!(!forms.limited);assert!(doc.nodes[s].children.len()>MAX_SELECT_OPTIONS);
+   let mut children=doc.nodes[s].children.clone();children.insert(0,new);let plan=forms.prepare_select_option_change(&doc,s,new,&children);
+   if count<MAX_SELECT_OPTIONS{let plan=plan.unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),MAX_SELECT_OPTIONS);}else{assert!(plan.is_err());}
+   assert_eq!(forms.controls[&s].select.as_ref().unwrap().options.len(),count);
+  }
+ }
 }

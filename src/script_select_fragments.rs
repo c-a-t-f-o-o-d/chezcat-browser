@@ -283,21 +283,26 @@ impl Bridge<'_> {
             || self.doc.attr(parent,"multiple").is_some() || self.doc.attr(parent,"size").is_some_and(|v|v!="1")
             || !existing && self.doc.attr(parent,"form").is_some() { return Ok(None); }
         if removing {
-            if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some() { return Ok(None); }
+            if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
+                || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || tag(self.doc,child)!="option" { return Ok(None); }
         } else if !created(child,"option") { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
-        if !removing && children.len()>=forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before insertion.".into());}
-        let mut payload=0usize;
+        let mut payload=0usize;let mut option_count=0usize;
         for option in children.iter().copied().chain((!removing).then_some(child)) {
             self.state.work(1)?;let node=&self.doc.nodes[option];
-            if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
             if option!=child && self.state.tree.parents.get(option)!=Some(&Some(parent)) {return Ok(None);}
+            // Text is a physical DOM child, never a native choice. It is kept
+            // in the edge projection without copying or changing its contents.
+            if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)) {continue;}
+            option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
+            if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
             if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
             for &text in &node.children {let leaf=&self.doc.nodes[text];
                 if leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
                 if let NodeKind::Text(text)=&leaf.kind {self.state.work(text.used_bytes())?;payload=payload.checked_add(text.capacity()).ok_or("SELECT text scratch overflow.")?;}
             }
         }
+        if option_count.saturating_sub(usize::from(removing))>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
         payload=payload.checked_add(self.doc.attr(parent,"name").map_or(0,str::len)).ok_or("SELECT name scratch overflow.")?;
         self.state.work(self.forms.default_scan_work().saturating_add(children.len().saturating_mul(children.len())).saturating_add(128))?;
         let count=if removing{children.len()-1}else{children.len()+1};
