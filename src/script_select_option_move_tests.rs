@@ -62,9 +62,9 @@ fn option_move_cross_parent_multiple_and_group_guards_preserve_state() {
         (SELECT.replace("<option id=b", "<optgroup label=g><option id=b").replace("</option><option id=c","</option></optgroup><option id=c"),"s.appendChild(b);")
     ] {
         let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');");
-        let before=format!("{:?}",d.nodes);let controls=format!("{:?}",f.controls);let commits=p.state.dom_commits;p.begin_job();
+        let before=format!("{:?}",d.nodes);let controls=native_snapshot(&f);let commits=p.state.dom_commits;p.begin_job();
         assert!(p.runtime.execute(script,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());
-        assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(format!("{:?}",f.controls),controls);assert_eq!(p.state.dom_commits,commits);
+        assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(native_snapshot(&f),controls);assert_eq!(p.state.dom_commits,commits);
     }
 }
 
@@ -73,10 +73,10 @@ fn option_move_budget_refusals_do_not_publish_tree_native_state_or_observers() {
     for mode in 0..4 {
         let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);
         run(&mut d,&mut f,&mut p,"var watch=new MutationObserver(function(){});watch.observe(s,{childList:true,subtree:true});");
-        let before=format!("{:?}",d.nodes);let controls=format!("{:?}",f.controls);let prior=(p.state.retained,p.state.dom_commits);let limit=p.state.retained_limit;p.begin_job();
+        let before=format!("{:?}",d.nodes);let controls=native_snapshot(&f);let prior=(p.state.retained,p.state.dom_commits);let limit=p.state.retained_limit;p.begin_job();
         match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())}
         assert!(p.runtime.execute("s.appendChild(b);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"mode {mode}");
-        assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(format!("{:?}",f.controls),controls);assert_eq!((p.state.retained,p.state.dom_commits),prior);
+        assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(native_snapshot(&f),controls);assert_eq!((p.state.retained,p.state.dom_commits),prior);
         p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();
         run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||s.selectedIndex!==1)throw 'refusal silence';s.appendChild(b);if(s.value!=='b'||s.selectedIndex!==2||selected[0]!==b)throw 'funded recovery';");
     }
@@ -94,4 +94,10 @@ fn option_move_at_native_capacity_neither_duplicates_choices_nor_admits_other_pe
     assert!(bridge.forms.prepare_select_option_change(bridge.doc,s,child,&bad).is_err());
     let mut duplicate=bridge.doc.nodes[s].children.clone();duplicate[2]=child;
     assert!(bridge.forms.prepare_select_option_change(bridge.doc,s,child,&duplicate).is_err());
+}
+
+fn native_snapshot(forms:&Forms)->String {
+    let rows:Vec<_>=forms.controls.iter().map(|(&node,c)|(node,c.value.text(),c.caption.clone(),c.owner,c.disabled,c.dirty_value,
+        c.select.as_ref().map(|s|(s.selected,s.initially_selected,s.options.iter().map(|o|(o.node,o.dirty_selected,o.default_selected,o.disabled)).collect::<Vec<_>>())))).collect();
+    format!("{rows:?}")
 }
