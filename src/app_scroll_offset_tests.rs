@@ -760,9 +760,10 @@ fn nested_panel_scroll_into_view_nearest_keeps_visible_root_still() {
 }
 
 #[test]
-fn nested_panel_scroll_into_view_refuses_unmeasured_horizontal_alignment() {
+fn nested_horizontal_panel_scroll_into_view_reveals_trusted_link() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:100px;width:200px")
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("left:20px;top:60px;width:80px", "left:220px;top:260px;width:80px")
         .replace("<a id=subject href=#destination></a>",
@@ -770,20 +771,60 @@ fn nested_panel_scroll_into_view_refuses_unmeasured_horizontal_alignment() {
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 520, top + 256), 0x336699);
     let page = app.scripting.as_mut().unwrap();
     let result = page.console_eval(&mut app.document, &mut app.forms,
-        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'nearest'});};");
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'nearest',inline:'nearest',container:'nearest'});document.title='Panel_revealed';};");
     assert_eq!(result.errors, 0, "{}", page.report());
-    let button = id(&app, "action");
-    let rect = app.page.controls.iter().find(|rect| rect.node == button).unwrap();
-    let (x, y) = (rect.x + rect.width / 2,
-        app.content_top() + rect.y + rect.height / 2 - app.scroll);
-    assert!(matches!(app.pointer_down(x, y, false), PlatformAction::None));
-    assert!(matches!(app.pointer_up(x, y), PlatformAction::None));
-    assert!(app.scripting.as_ref().unwrap().report().contains(
-        "Horizontal nested scrollIntoView alignment is not implemented"));
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Panel_revealed");
     assert_eq!(app.scroll, 0);
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&100));
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&104));
+    assert_eq!(app.page.link_node_at(520, 256), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 520, top + 256), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollLeft!==100||box.scrollTop!==104||root.scrollTop!==0||document.getElementById('subject').getBoundingClientRect().x!==520)throw 'horizontal panel reveal geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let (action, hit) = app.primary_anchor_down(520, top + 256, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Horizontally revealed panel link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 520, top + 256, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: 520.0, screen_y: f64::from(top + 256),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, 520, top + 256, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_link");
+}
+
+#[test]
+fn horizontal_only_panel_scroll_into_view_moves_x_without_y_or_root() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:100px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:220px;top:60px;width:80px");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 520, top + 160), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'nearest',container:'nearest'});document.title='Horizontal_only_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Horizontal_only_revealed");
+    assert_eq!(app.scroll, 0);
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&100));
     assert_eq!(app.page.nested_scrolls().get(&panel), None);
+    assert_eq!(app.page.link_node_at(520, 160), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 520, top + 160), 0xcc3300);
 }
 
 #[test]
