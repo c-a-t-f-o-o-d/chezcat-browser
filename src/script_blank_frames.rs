@@ -1646,11 +1646,40 @@ document.title='event-target-realms-ok';
     }
 
     #[test]
+    fn performance_marks_and_entry_lists_are_document_local_snapshots() {
+        let source = r#"
+if(performance.navigation!==undefined||performance.getEntriesByType('navigation').length)throw 'no measurement';
+var conversions=0;
+var first=performance.mark({toString:function(){conversions++;return 'ready';}});
+var list=performance.getEntriesByType('mark');
+var second=performance.mark('ready');
+if(!Array.isArray(list)||list.length!==1||list[0]!==first||first===second||conversions!==1)throw 'snapshot';
+if(first.name!=='ready'||first.entryType!=='mark'||first.startTime<0||first.startTime>second.startTime||
+   second.startTime>performance.now()||second.duration!==0||second.detail!==null)throw 'mark data';
+list[0]=null;
+var next=performance.getEntriesByType('mark');
+if(next.length!==2||next[0]!==first||next[1]!==second||performance.getEntriesByType('other').length)throw 'list mutation';
+"#;
+        let (_, _, page, outcome) = start(source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let (_, _, page, outcome) = start("if(performance.getEntriesByType('mark').length)throw 'leak';",
+            &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
     fn navigation_timing_is_measured_readonly_stable_and_owner_guarded() {
         let(mut doc,mut forms,mut page,outcome)=start("if(performance.timing!==undefined||('timing' in performance))throw 'fabricated measurement';",&crate::csp::PolicySet::default());assert_eq!(outcome.errors,0,"{}",page.report());
         let trace=crate::network_trace::Trace::default();let ticket=trace.begin("GET","https://example.test/parent/page","document");ticket.phase(crate::network_trace::PhaseKind::Send);ticket.received(1);ticket.response(200);let timing=ticket.document_timing().unwrap();ticket.complete(200,Some(1),Some(1),"");page.set_navigation_timing(Some(timing));
         let source=format!("{CREATE}{}",r#"
 var savedTiming=performance.timing,savedPerformance=performance,stamp=savedTiming.responseStart;
+var legacyNav=performance.navigation,navList=performance.getEntriesByType('navigation'),navEntry=navList[0];
+if(legacyNav.type!==0||legacyNav!==performance.navigation||!Array.isArray(navList)||navList.length!==1||
+   navEntry!==performance.getEntriesByType('navigation')[0]||navEntry.type!=='navigate'||navEntry.entryType!=='navigation'||
+   navEntry.startTime!==0||navEntry.responseStart!==stamp-savedTiming.navigationStart||
+   navEntry.responseEnd!==savedTiming.responseEnd-savedTiming.navigationStart)throw 'navigation snapshot';
+legacyNav.type=1;navEntry.type='reload';
+if(performance.navigation.type!==0||navEntry.type!=='navigate')throw 'timing mutation';
 if(savedTiming!==performance.timing||!('responseStart' in savedTiming)||('redirectStart' in savedTiming)||stamp<=0||Math.floor(stamp)!==stamp||savedTiming.navigationStart>savedTiming.requestStart||savedTiming.requestStart>stamp||stamp>savedTiming.responseEnd)throw 'measured timing';
 var measured=[];
 for(var field in savedTiming) {
@@ -1670,7 +1699,7 @@ if(childRead(savedTiming)!==stamp||childPerformance(savedPerformance)!==stamp)th
         page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://example.test/same-document#hash").unwrap().0),path:None,root:None,fragment:None});
         let outcome=page.console_eval(&mut doc,&mut forms,"if(performance.timing!==savedTiming||savedTiming.responseStart!==stamp)throw 'history replaced timing';");assert_eq!(outcome.errors,0,"{}",page.report());
         page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/").unwrap().0),path:None,root:None,fragment:None});let allocations=page.runtime.window_allocation_state_for_test();
-        for operation in ["childRead(savedTiming);","childPerformance(savedPerformance);","childEnumerate(savedTiming);"] {let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{}",page.report());assert!(page.report().contains("same-origin"));assert_eq!(page.runtime.window_allocation_state_for_test(),allocations);}
+        for operation in ["childRead(savedTiming);","childRead(navEntry);","childEnumerate(legacyNav);","childPerformance(savedPerformance);","childEnumerate(savedTiming);"] {let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{}",page.report());assert!(page.report().contains("same-origin"));assert_eq!(page.runtime.window_allocation_state_for_test(),allocations);}
         let outcome=page.console_eval(&mut doc,&mut forms,"if(savedTiming.responseStart!==stamp)throw 'foreign read mutated timing';");assert_eq!(outcome.errors,0,"{}",page.report());
     }
 

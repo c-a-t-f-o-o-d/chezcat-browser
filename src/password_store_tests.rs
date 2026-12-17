@@ -254,6 +254,55 @@ fn interrupted_or_modified_files_are_never_replaced_as_empty_stores() {
     assert_eq!(fs::metadata(fixture.path()).unwrap().len(), MAX_FILE as u64 + 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn vault_parent_swap_must_not_load_a_different_file() {
+    use std::os::windows::fs::symlink_dir;
+    let fixture = Fixture::new();
+    let selected_dir = fixture.root.join("selected");
+    let other_dir = fixture.root.join("other");
+    fs::create_dir(&selected_dir).unwrap();
+    fs::create_dir(&other_dir).unwrap();
+    let selected = selected_dir.join("profile.txt.passwords.vault");
+    fs::write(&selected, b"selected vault").unwrap();
+    fs::write(other_dir.join("profile.txt.passwords.vault"), b"different vault").unwrap();
+    let probe = fixture.root.join("probe");
+    if let Err(error) = symlink_dir(&other_dir, &probe) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+    fs::remove_dir(&probe).unwrap();
+    let changed = read_snapshot_with(&selected, || {
+        fs::rename(&selected_dir, fixture.root.join("selected-old")).unwrap();
+        symlink_dir(&other_dir, &selected_dir).unwrap();
+    });
+    assert!(changed.is_err(), "redirected vault loaded: {changed:?}");
+    fs::remove_dir(&selected_dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn vault_final_link_swap_must_not_load_a_different_file() {
+    use std::os::windows::fs::symlink_file;
+    let fixture = Fixture::new();
+    let selected = fixture.path();
+    let other = fixture.root.join("other.vault");
+    fs::write(&selected, b"selected vault").unwrap();
+    fs::write(&other, b"different vault").unwrap();
+    let probe = fixture.root.join("probe");
+    if let Err(error) = symlink_file(&other, &probe) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+    fs::remove_file(&probe).unwrap();
+    let changed = read_snapshot_with(&selected, || {
+        fs::remove_file(&selected).unwrap();
+        symlink_file(&other, &selected).unwrap();
+    });
+    assert!(changed.is_err(), "redirected vault loaded: {changed:?}");
+    fs::remove_file(&selected).unwrap();
+}
+
 #[test]
 fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects() {
     let fixture = Fixture::new();

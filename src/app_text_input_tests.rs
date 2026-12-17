@@ -344,3 +344,77 @@ fn text_input_actual_app_reflow_retires_focused_editor_and_preserves_visible_nei
     assert_eq!((app.history_index, app.history.len()), history);
     clean(&app);
 }
+
+#[test]
+fn search_input_in_auto_height_flex_row_accepts_typing_and_enter() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("page.html"), r#"<!doctype html><title>Text input ready</title>
+<style>
+form{display:flex;align-items:center;width:320px}
+input{flex:0 0 auto;width:210px;height:80%}
+button{flex:0 0 auto;width:70px;height:40px}
+</style>
+<form id=f><input id=query name=q type=search><button id=go type=submit>Go</button></form>
+<script>
+var submits=0;
+document.getElementById('f').addEventListener('submit',function(e){
+ e.preventDefault();
+ if(!e.isTrusted||e.submitter!==document.getElementById('go'))throw 'default submitter';
+ submits++;
+ document.title=submits+' '+document.getElementById('query').value;
+});
+</script>"#).unwrap();
+    let mut app = fixture.open();
+    let query = id(&app, "query");
+    click(&mut app, "query");
+    assert!(app.focus == Focus::Control(query));
+    app.text_input('a');
+    app.text_input('b');
+    clean(&app);
+    assert_eq!(app.forms.controls[&query].value.text(), "ab");
+    assert_eq!(app.document.title, "Text input ready");
+    key(&mut app, 0x0d, false);
+    assert_eq!(app.document.title, "1 ab");
+}
+
+#[test]
+fn rendered_label_activates_only_enabled_zero_size_submit() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("page.html"), r#"<!doctype html><title>Text input ready</title>
+<style>
+label{display:block;width:140px;height:34px}
+input{width:0;height:0;padding:0;margin:0}
+</style>
+<form id=f>
+<label id=off for=unavailable>Off</label><input type=submit id=unavailable disabled>
+<label id=on for=send>Send</label><input type=submit id=send>
+</form>
+<script>
+var clicks=0, submits=0;
+document.getElementById('unavailable').onclick=function(){throw 'disabled click';};
+document.getElementById('send').onclick=function(){clicks++;};
+document.getElementById('f').addEventListener('submit',function(e){
+ e.preventDefault();
+ if(!e.isTrusted||e.submitter!==document.getElementById('send'))throw 'label submitter';
+ submits++;
+ document.title='Clicks '+clicks+' submits '+submits;
+});
+</script>"#).unwrap();
+    let mut app = fixture.open();
+    for (label, target, expected) in [
+        ("off", "unavailable", "Text input ready"),
+        ("on", "send", "Clicks 1 submits 1"),
+    ] {
+        let node = id(&app, target);
+        assert!(!app.page.controls.iter().any(|rect| rect.node == node));
+        let rect = app.page.border_rects[id(&app, label)].unwrap();
+        let (x, page_y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+        assert_eq!(app.page.control_at(x, page_y), Some(node));
+        let y = app.content_top() + page_y - app.scroll;
+        assert!(matches!(app.pointer_down(x, y, false), PlatformAction::None));
+        assert!(matches!(app.pointer_up(x, y), PlatformAction::None));
+        clean(&app);
+        assert!(app.focus != Focus::Control(node));
+        assert_eq!(app.document.title, expected);
+    }
+}

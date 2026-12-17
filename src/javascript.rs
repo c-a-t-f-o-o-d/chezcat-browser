@@ -1742,6 +1742,9 @@ pub trait Host {
     /// override this for committed work; repeated cancellation is harmless.
     fn cancel_native_microtask(&mut self,ticket:u64){self.finish_native_microtask(ticket);}
     fn run_native_microtask(&mut self,_ticket:u64)->Result<(),String>{Err("Native microtask is unavailable.".into())}
+    /// The runtime owns the array object. Hosts supply only the measured members.
+    fn performance_entries(&mut self, _object: u32, _args: &[Value])
+        -> Option<Result<Vec<Value>, String>> { None }
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String>;
 }
 
@@ -12047,6 +12050,15 @@ impl Runtime {
         if let Err((kind,message))=host.validate_dictionary_call(object,method,args,fields.as_deref()){
             if method==DOCUMENT_IMPORT_NODE&&kind=="NotSupportedError" || method==range_interface::STATIC&&kind!="TypeError" {return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             return Err(Fault::exception(kind,message));
+        }
+        if matches!(method, "getEntriesByType" | "mark") {
+            // Argument conversion may have run script since the initial check.
+            self.validate_native_access(object, host)?;
+        }
+        if method == "getEntriesByType" {
+            if let Some(entries) = host.performance_entries(object, args) {
+                return self.array_from_values(&entries.map_err(Fault::new)?);
+            }
         }
         if method == "FormDataEvent" {
             let form_data = fields.iter().flatten().find(|(name, _)| *name == "formData")
