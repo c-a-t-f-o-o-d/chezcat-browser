@@ -180,15 +180,23 @@ impl Runtime {
         result
     }
 
+    // Nested markers only truncate roots added after their own entry. Borrow
+    // the exact live suffix until return, including any arena-backed receiver.
+    pub(super) fn has_context_roots(&self, environment: usize, this: &Value) -> bool {
+        match (self.transient_roots.roots.as_slice(), this) {
+            ([.., Edge::Environment(e), Edge::Object(id)], Value::Object(want)) => *e == environment && id == want,
+            ([.., Edge::Environment(e), Edge::Function(id)], Value::Function(want)) => *e == environment && id == want,
+            (_, Value::Object(_) | Value::Function(_)) => false,
+            ([.., Edge::Environment(e)], _) => *e == environment,
+            _ => false,
+        }
+    }
+
     #[inline(never)]
     pub(super) fn publish_statement_inputs(&mut self, environment: usize, this: &Value,
         previous: Option<&Value>) -> Result<RootMarker, Fault> {
-        // A containing statement already owns this environment until its child
-        // returns. Primitive/Host values add no arena edges. Reuse that root
-        // without republishing it on every empty-loop condition and body.
-        if !matches!(this, Value::Object(_) | Value::Function(_))
-            && !matches!(previous, Some(Value::Object(_) | Value::Function(_)))
-            && matches!(self.transient_roots.roots.last(), Some(Edge::Environment(id)) if *id == environment) {
+        if !matches!(previous, Some(Value::Object(_) | Value::Function(_)))
+            && self.has_context_roots(environment, this) {
             self.transient_roots.completion_scopes = self.transient_roots.completion_scopes.saturating_add(1);
             return Ok(self.root_marker());
         }
@@ -488,6 +496,29 @@ if(eval("'use strict';target.call(receiver,function(){return 17;},{n:23});")!==7
         }
         runtime.begin_job();
         assert_eq!(runtime.execute("saved()+held();", &mut NoHost).unwrap().to_number(), 24.0);
+    }
+
+    #[test]
+    fn transient_roots_reuse_only_live_environment_and_receiver_pairs() {
+        let mut runtime = Runtime::for_capacity_test();
+        for (receiver, other) in [(Value::Object(7), Value::Function(7)), (Value::Function(7), Value::Object(7))] {
+            let outer = runtime.publish_statement_inputs(0, &receiver, None).unwrap();
+            let nested = runtime.publish_statement_inputs(0, &receiver, Some(&Value::Number(2.0))).unwrap();
+            assert_eq!(runtime.transient_roots.roots.len(), 2);
+            assert!(!runtime.has_context_roots(1, &receiver));
+            assert!(!runtime.has_context_roots(0, &other));
+            assert!(!runtime.has_context_roots(0, &Value::Object(8)));
+            let distinct = runtime.publish_statement_inputs(0, &other, Some(&receiver)).unwrap();
+            assert_eq!(runtime.transient_roots.roots.len(), 5);
+            runtime.restore_root_marker(distinct);
+            let prior = runtime.publish_statement_inputs(0, &receiver, Some(&other)).unwrap();
+            assert_eq!(runtime.transient_roots.roots.len(), 5);
+            runtime.restore_root_marker(prior);
+            runtime.restore_root_marker(nested);
+            assert!(runtime.has_context_roots(0, &receiver));
+            runtime.restore_root_marker(outer);
+            assert!(runtime.transient_registration_is_empty());
+        }
     }
 
     #[test]
