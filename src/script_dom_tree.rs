@@ -1272,7 +1272,7 @@ impl Bridge<'_> {
                 && !matches!(name, "select" | "option" | "optgroup") && !select_hr {
                 return Err("Moving nonconventional select descendants or resources is not implemented.".into());
             }
-            if forms::kind(self.doc, node).is_some() && !owned_select && !self.hidden_input(node) && !self.owned_fragment_text_input(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.fresh_text_input(node) && !self.native_button(node) && !self.fresh_button(node)
+            if forms::kind(self.doc, node).is_some() && !owned_select && !self.hidden_input(node) && !self.owned_fragment_text_input(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.fresh_text_input(node) && !self.created_file_input(node) && !self.native_button(node) && !self.fresh_button(node)
                 || matches!(
                     name,
                     "html"
@@ -1366,7 +1366,7 @@ impl Bridge<'_> {
 
     pub(super) fn validate_native_control_resource_batch(&mut self, nodes: &[usize]) -> Result<(), String> {
         self.state.work(nodes.len().saturating_mul(2))?;
-        if nodes.iter().any(|&node| self.fresh_text_input(node) || self.owned_native_checkbox(node)
+        if nodes.iter().any(|&node| self.fresh_text_input(node) || self.created_file_input(node) || self.owned_native_checkbox(node)
             || self.owned_native_radio(node) || self.owned_native_textarea(node)
             || self.fresh_button(node) || self.native_button(node))
             && nodes.iter().any(|&node| matches!(tag(self.doc, node), "script" | "link" | "iframe"))

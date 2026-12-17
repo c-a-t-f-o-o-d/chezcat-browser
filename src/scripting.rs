@@ -4022,6 +4022,26 @@ impl Bridge<'_> {
         })
     }
 
+    fn interaction_event_target(&self, handle: u32, event: &str) -> bool {
+        matches!(event,
+            "mousedown" | "mouseup" | "mousemove" | "mouseenter" | "mouseleave"
+            | "mouseover" | "mouseout" | "dblclick" | "contextmenu" | "wheel"
+            | "pointercancel" | "pointerdown" | "pointerup" | "pointermove"
+            | "pointerenter" | "pointerleave" | "pointerover" | "pointerout"
+            | "gotpointercapture" | "lostpointercapture"
+            | "touchstart" | "touchmove" | "touchend" | "touchcancel"
+            | "drag" | "dragstart" | "dragend" | "dragover" | "dragleave" | "dragenter" | "drop"
+        ) && self.attr_element_receiver(handle)
+            && node_index(handle).is_some_and(|node| self.doc.nodes.get(node)
+                .is_some_and(|n| n.namespace == crate::html::Namespace::Html))
+    }
+
+    fn dom_handler_event<'a>(&self, object: u32, property: &'a str) -> Option<&'a str> {
+        self.media_handler_event(object, property).or_else(|| {
+            property.strip_prefix("on").filter(|event| self.interaction_event_target(object, event))
+        })
+    }
+
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
@@ -4029,9 +4049,10 @@ impl Bridge<'_> {
             || matches!(event, "message" | "messageerror")
                 && (handle == WINDOW || self.frame_context(handle).is_some()
                     || self.message_port_owner(handle).is_some() || self.broadcast_owner(handle).is_some())
+            || self.interaction_event_target(handle, event)
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
-            "click" | "auxclick" | "input" | "change" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
+            "click" | "auxclick" | "input" | "change" | "cancel" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || event == "visibilitychange" && handle == DOCUMENT
             || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload"
@@ -4045,7 +4066,7 @@ impl Bridge<'_> {
 
     fn handler(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
         let Some(event) = (property == "onabort" && self.abort_signal_owner(object).is_some())
-            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.media_handler_event(object,property))
+            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.dom_handler_event(object, property))
             .or_else(|| self.file_reader_handler_event(object, property))
             .or_else(|| self.message_handler_event(object, property)) else {
             return Ok(None);
@@ -4064,14 +4085,15 @@ impl Bridge<'_> {
 
     fn set_handler(&mut self, object: u32, property: &str, value: Value) -> Result<bool, String> {
         let Some(event) = (property == "onabort" && self.abort_signal_owner(object).is_some())
-            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.media_handler_event(object,property))
+            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.dom_handler_event(object, property))
             .or_else(|| self.file_reader_handler_event(object, property))
             .or_else(|| self.message_handler_event(object, property)) else {
             return Ok(false);
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
-        let null_for_primitive = object == WINDOW && event == "error"
+        let null_for_primitive = self.interaction_event_target(object, event)
+            || event == "cancel" || object == WINDOW && event == "error"
             || self.file_reader_owner(object).is_some()
             || matches!(event, "message" | "messageerror") && self.frame_context(object).is_some();
         let value = if null_for_primitive
@@ -4858,6 +4880,8 @@ impl Host for Bridge<'_> {
         if matches!(property,"enctype"|"encoding")&&self.form_enctype_receiver(target){return Some("enctype");}
         if property=="name"&&self.form_name_receiver(target){return Some("name");}
         if property=="name"&&self.button_name_receiver(target){return Some("name");}
+        if property == "defaultValue" && self.input_receiver(target)
+            && node_index(target).is_some_and(|node| self.created_file_input(node)) { return Some("value"); }
         if property=="type"&&self.input_receiver(target){return Some("type");}
         if property=="name"&&self.input_name_receiver(target){return Some("name");}
         if property=="acceptCharset"&&self.form_accept_charset_receiver(target){return Some("accept-charset");}
@@ -7466,6 +7490,14 @@ impl Host for Bridge<'_> {
         if self.textarea_min_length_member(object,property){return self.validate_textarea_min_length_assignment(object,value);}
         if self.input_min_length_member(object,property){return self.validate_input_min_length_assignment(object,value);}
         if self.textarea_max_length_member(object,property){return self.validate_textarea_max_length_assignment(object,value);}
+        if property == "value" && self.input_receiver(object)
+            && node_index(object).is_some_and(|node| self.created_file_input(node))
+            && !matches!(value, Value::Null)
+            && !matches!(value, Value::String(s) if s.is_empty())
+            && !matches!(value, Value::StringUnits(s) if s.is_empty())
+        {
+            return Err(("InvalidStateError", "A file input value can only be cleared.".into()));
+        }
         if self.input_max_length_member(object,property){return self.validate_input_max_length_assignment(object,value);}
         if self.ul_compact_member(object,property){return self.validate_ul_compact(object);}
         if self.dir_compact_member(object,property){return self.validate_dir_compact(object);}
@@ -7578,6 +7610,8 @@ impl Host for Bridge<'_> {
         if self.textarea_min_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         if self.input_min_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         if self.textarea_max_length_member(object,property)&&kind=="IndexSizeError"{return true;}
+        if property == "value" && kind == "InvalidStateError" && self.input_receiver(object)
+            && node_index(object).is_some_and(|node| self.created_file_input(node)) { return true; }
         if self.input_max_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         self.xhr_index(object).is_some()&&!matches!(kind,"TypeError"|"RangeError") || kind=="SyntaxError" && self.content_editable_attribute(object,property)
     }
@@ -8773,7 +8807,7 @@ impl Host for Bridge<'_> {
                 ("clientInformation", true), ("location", true), ("performance", true),
                 ("scrollX", false), ("scrollY", false), ("pageXOffset", false), ("pageYOffset", false),
                 ("innerWidth", false), ("innerHeight", false),
-                ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("onsubmit", true), ("onformdata", true),
+                ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("oncancel", true), ("onsubmit", true), ("onformdata", true),
                 ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
                 ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true), ("onmessageerror", true)]);
@@ -8936,7 +8970,7 @@ impl Host for Bridge<'_> {
         if object == CONSOLE {
             return Ok(matches!(property, "log" | "info" | "warn" | "error"));
         }
-        if let Some(event) = self.media_handler_event(object,property)
+        if let Some(event) = self.dom_handler_event(object, property)
             .or_else(|| self.message_handler_event(object, property)) {
             if self.media_element_receiver(object)&&script_media::event_name(event){return Ok(true);}
             return if matches!(event, "load" | "error") {
@@ -11113,7 +11147,7 @@ fn history_event_getter(method: &str) -> Option<(bool, &'static str)> {
 
 fn handler_event(property: &str) -> Option<&str> {
     match property {
-        "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onformdata" | "onreset" | "oninvalid" | "onload" | "onkeydown"
+        "onclick" | "onauxclick" | "oninput" | "onchange" | "oncancel" | "onsubmit" | "onformdata" | "onreset" | "oninvalid" | "onload" | "onkeydown"
         | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
         | "onpopstate" | "onhashchange" | "ontoggle" | "onunhandledrejection" | "onrejectionhandled" => Some(&property[2..]),
         _ => None,

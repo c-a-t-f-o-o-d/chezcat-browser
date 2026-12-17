@@ -78,3 +78,32 @@ fn image_import_responsive_and_handler_guards_refuse_without_partial_nodes() {
  }
     run(&mut doc,&mut forms,&mut page,"t.innerHTML='<img src=one.ppm>';var copy=document.importNode(t.content,true);if(!(copy.firstChild instanceof HTMLImageElement)||copy.firstChild.getAttribute('src')!=='one.ppm')throw 'recovery';");
 }
+
+#[test]
+fn image_import_picture_queues_only_plain_fallback_on_connection() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var host=document.createElement('template');
+host.innerHTML='<picture><img src="fallback.ppm"></picture>';
+var fragment=document.importNode(host.content,true),pic=fragment.firstChild,img=pic.firstChild;
+if(img.isConnected||img.currentSrc!=='')throw 'premature selection';
+"#);
+    assert!(page.take_image_changes().2.is_empty());
+    run(&mut doc, &mut forms, &mut page,
+        "document.getElementById('target').appendChild(fragment);if(!img.isConnected||img.parentNode!==pic)throw 'lost fallback';");
+    let requests = page.take_image_changes().2;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].source.ends_with("fallback.ppm"));
+    assert!(page.current_image_request(&requests[0]));
+
+    run(&mut doc, &mut forms, &mut page, r#"
+host.innerHTML='<picture><source srcset="candidate.ppm"><img src="other.ppm"></picture>';
+var responsive=document.importNode(host.content,true);
+"#);
+    let rejected = page.console_eval(&mut doc, &mut forms,
+        "document.getElementById('target').appendChild(responsive);");
+    assert_eq!(rejected.errors, 1);
+    assert!(page.take_image_changes().2.is_empty());
+    run(&mut doc, &mut forms, &mut page,
+        "if(!responsive.firstChild||responsive.firstChild.isConnected||pic.parentNode!==document.getElementById('target'))throw 'partial publication';");
+}
