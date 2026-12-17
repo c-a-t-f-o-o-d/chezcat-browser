@@ -53,3 +53,7 @@ impl Bridge<'_>{
   Ok(Some(forms::OptionContentPlan{select,option,value,label,caption,editor,bytes}))
  }
 }
+
+#[cfg(test)]
+#[path="script_select_option_text_tests.rs"]
+mod native_character_data_tests;
