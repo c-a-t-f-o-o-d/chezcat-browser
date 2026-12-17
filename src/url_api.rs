@@ -1,6 +1,6 @@
 //! Original bounded, local URL and URLSearchParams values.
 //! URL values support HTTP(S) and opaque data: and about: paths. Settings,
-//! hyperlink projection and requests still require the HTTP(S) parser.
+//! hyperlink projection and network dispatch remain HTTP(S)-only.
 //! No resource loading or IDNA conversion is performed here.
 //! Source: https://url.spec.whatwg.org/#api (algorithms, not engine source).
 
@@ -1028,6 +1028,20 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    // A Request can describe a data URL without decoding it or starting a
+    // transfer. Referrers and network targets retain separate checks.
+    pub(super) fn request_value_url(&mut self, raw: &str, base: &str) -> Result<String, Fault> {
+        if raw.len() <= MAX_URL_BYTES && raw.trim_start_matches(|c: char| c <= '\u{20}')
+            .bytes().filter(|&b| !matches!(b, b'\t' | b'\r' | b'\n')).take(5)
+            .map(|b| b.to_ascii_lowercase()).eq(b"data:".iter().copied())
+        {
+            self.work(raw.len().saturating_mul(8))?;
+            let url = parse_value_url(raw, None).map_err(ParseError::fault)?;
+            return self.serialize_settings_url(&url);
+        }
+        self.fetch_request_url(raw, base, None)
     }
 
     pub(super) fn fetch_request_url(

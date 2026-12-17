@@ -468,3 +468,17 @@ fn nested_leaf_reads_keep_order_locations_and_charges() {
         assert_eq!(observation(source, false), observation(source, true), "{source}");
     }
 }
+
+#[test]
+fn heap_evaluation_member_reference_preserves_receiver_and_side_effects() {
+    for source in [
+        "var n=0,o={x:1};function key(){n++;return 'x';}o[key()]+=3;[n,o.x].join(',');",
+        "var log='',o={get a(){log+='a';return {x:4};}};function rhs(){log+='r';return 2;}o.a.x+=rhs();log;",
+        "var o={get a(){throw 17;}};try{o.a.x=5;}catch(e){String(e);}",
+        "var o={x:2,inc:function(){return ++this.x;}};o.inc()+o.inc();",
+    ] {
+        let heap = observation(source, false);
+        assert!(heap.0.is_ok(), "{source}: {heap:?}");
+        assert_eq!(heap, observation(source, true), "{source}");
+    }
+}
