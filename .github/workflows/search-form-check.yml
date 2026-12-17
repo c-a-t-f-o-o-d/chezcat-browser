@@ -1,0 +1,48 @@
+name: Search form Windows checks
+on:
+  push:
+    branches: ['checks/search-form-windows-1576']
+permissions:
+  contents: read
+jobs:
+  focused:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '6d20508307287c3154f8ca372cecd1cfd4f99ffe'
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14.8'
+      - name: Verify source and exact license
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '6d20508307287c3154f8ca372cecd1cfd4f99ffe') { throw 'Source mismatch' }
+          if ((Get-FileHash -LiteralPath LICENSE -Algorithm SHA256).Hash -ne $env:LICENSE_SHA256) { throw 'License mismatch' }
+          $env:CHEZCAT_LICENSE_RECEIPT_DIR = Join-Path $env:RUNNER_TEMP 'chezcat-license'
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "CHEZCAT_LICENSE_RECEIPT_DIR=$env:CHEZCAT_LICENSE_RECEIPT_DIR"
+          python tools/accept_license.py --accept-license "$env:LICENSE_SHA256" --license-scope personal
+      - name: Install compiler
+        run: rustup toolchain install 1.99.1 --profile minimal --component clippy --no-self-update
+      - name: Offline production build
+        run: cargo build --locked --offline --jobs 1
+      - name: Run offline regressions
+        run: >-
+          cargo test --locked --offline --jobs 1 --
+          --test-threads=1
+          selector_group_tests:: font_value_budget_tests:: font_value_tests::
+          native_padding_tests:: text_input_tests:: navigation_timing_
+          performance_marks_and_entry_lists_ script_navigation_tests::
+          native_submit_label_requires_ native_page_form_ flex_ css::background_tests::
+          font_size_variable_tests:: css_background_image_raw_tests:: selector_list
+          navigation_timing_reaches_ nested_vertical_ scroll_offset_tests::
