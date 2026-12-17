@@ -5,6 +5,8 @@ pub(super) fn accessor(method: &str) -> Option<(&'static str, bool)> {
     match method {
         crate::javascript::TEXTAREA_VALUE_GET => Some(("value", false)),
         crate::javascript::TEXTAREA_VALUE_SET => Some(("value", true)),
+        "\0HTMLTextAreaElement.get.selectionDirection" => Some(("selectionDirection", false)),
+        "\0HTMLTextAreaElement.set.selectionDirection" => Some(("selectionDirection", true)),
         "\0HTMLTextAreaElement.get.selectionStart" => Some(("selectionStart", false)),
         "\0HTMLTextAreaElement.set.selectionStart" => Some(("selectionStart", true)),
         "\0HTMLTextAreaElement.get.selectionEnd" => Some(("selectionEnd", false)),
@@ -37,7 +39,7 @@ impl Bridge<'_> {
         property == "value" && self.textarea_value_receiver(object)
     }
     pub(super) fn textarea_selection_member(&self, object: u32, property: &str) -> bool {
-        matches!(property, "selectionStart" | "selectionEnd") && self.textarea_value_receiver(object)
+        matches!(property, "selectionStart" | "selectionEnd" | "selectionDirection") && self.textarea_value_receiver(object)
     }
     pub(super) fn validate_textarea_value(
         &self,
