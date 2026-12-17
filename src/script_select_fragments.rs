@@ -285,7 +285,9 @@ impl Bridge<'_> {
                 if self.doc.nodes[option].namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
                     || !self.state.dom.created.contains(&option) || self.state.dom.connected[option]
                     || self.forms.controls.contains_key(&option) || self.doc.nodes[option].children.len()>1
-                    || self.doc.nodes[option].children.iter().any(|&n|!self.is_native_leaf_text(n)) {return Ok(None);}
+                    || self.doc.nodes[option].children.iter().any(|&n|self.doc.nodes[n].namespace!=crate::html::Namespace::None
+                        || !self.doc.nodes[n].children.is_empty() || !matches!(self.doc.nodes[n].kind,NodeKind::Text(_))
+                        || self.state.tree.parents.get(n)!=Some(&Some(option))) {return Ok(None);}
             }
             script_text_content::deadline(self.state)?;return Ok(Some(forms::SelectFormPlan::default()));
         }
