@@ -1273,8 +1273,8 @@ fn measured_panel_scroll_to_method_reveals_trusted_app_link() {
         "box.scrollBy({left:-20,top:0,behavior:'instant'});if(box.scrollLeft!==100)throw 'relative options';box.scrollBy(20,0);if(box.scrollLeft!==120)throw 'relative numbers';box.scrollTo(120,0);if(box.scrollLeft!==120)throw 'absolute numbers';var blocked=false;try{box.scrollTo({left:0,behavior:'smooth'});}catch(e){blocked=true;}if(!blocked||box.scrollLeft!==120)throw 'smooth guard';");
     assert_eq!(result.errors, 0, "{}", page.report());
     let result = page.console_eval(&mut app.document, &mut app.forms,
-        "root.scrollTo({left:5,top:40});");
-    assert_eq!(result.errors, 1, "Root horizontal request must be guarded");
+        "root.scrollTo({left:5,top:0});");
+    assert_eq!(result.errors, 0, "Measured narrow root clamps horizontal request");
     let result = page.console_eval(&mut app.document, &mut app.forms,
         "if(root.scrollTop!==0||box.scrollLeft!==120)throw 'root guard must preserve offsets';");
     assert_eq!(result.errors, 0, "{}", page.report());
@@ -1322,8 +1322,8 @@ fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
         "window.scrollBy({top:-20,behavior:'instant'});if(root.scrollTop!==680)throw 'Window relative options';window.scrollBy(0,20);if(root.scrollTop!==700)throw 'Window relative numbers';window.scrollTo(0,700);if(root.scrollTop!==700)throw 'Window absolute numbers';var blocked=false;try{window.scrollTo({top:0,behavior:'smooth'});}catch(e){blocked=e.name==='NotSupportedError';}if(!blocked||root.scrollTop!==700)throw 'Window smooth guard';");
     assert_eq!(result.errors, 0, "{}", page.report());
     let result = page.console_eval(&mut app.document, &mut app.forms,
-        "window.scrollTo({left:5,top:0});");
-    assert_eq!(result.errors, 1, "Unsupported horizontal viewport movement must refuse");
+        "window.scrollTo({left:5,top:700});");
+    assert_eq!(result.errors, 0, "Measured narrow viewport clamps horizontal movement");
     let result = page.console_eval(&mut app.document, &mut app.forms,
         "if(root.scrollTop!==700)throw 'Window horizontal guard must preserve Y';");
     assert_eq!(result.errors, 0, "{}", page.report());
@@ -1421,6 +1421,55 @@ fn scroll_margin_fixed_header_app_reveals_section_link_below_header() {
     assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_margin_link");
+}
+
+#[test]
+fn root_horizontal_scroll_into_view_reveals_and_activates_offscreen_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1000px;width:1600px}")
+        .replace("left:420px;top:900px", "left:900px;top:200px")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "document.getElementById('bottom-marker').onclick=function(e){if(!e.isTrusted)throw 'trusted link required';e.preventDefault();document.title='Trusted_root_horizontal';};action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({inline:'start',block:'nearest'});document.title='Root_horizontal_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Root_horizontal_revealed");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(root.scrollLeft!==900||window.scrollX!==900)throw 'root horizontal readback';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let x = 5;
+    let y = app.content_top() + 205;
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    let (action, hit) = app.primary_anchor_down(x, y, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Root horizontally revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, x, y, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: f64::from(x), screen_y: f64::from(y),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_root_horizontal");
+    assert_eq!(app.page.link_node_at(5, 205), Some(marker));
+    assert_eq!(app.page.control_at(225, 25), Some(id(&app, "action")), "fixed action keeps its horizontal position");
+    app.wheel_with_target(-120, false, Some((x, y)), true);
+    assert_eq!(app.scroll_x, 972, "horizontal wheel reaches measured root limit");
+    app.wheel_with_target(120, false, Some((x, y)), true);
+    assert_eq!(app.scroll_x, 900);
+    assert_eq!(app.page.link_node_at(5, 205), Some(marker));
+    app.reflow();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(window.scrollX!==900||document.getElementById('bottom-marker').getBoundingClientRect().x!==0)throw 'reflowed root geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(screen_pixel(&app.draw(), 5, y), 0x228844);
+    assert_eq!(app.page.link_node_at(5, 205), Some(marker));
 }
 
 #[test]

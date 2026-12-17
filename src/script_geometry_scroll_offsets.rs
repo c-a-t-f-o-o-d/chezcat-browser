@@ -1,6 +1,6 @@
 //! Bounded CSSOM scroll offsets from the actual viewport scrolling state.
 //!
-//! The viewport has a downward vertical offset and a fixed horizontal origin.
+//! The viewport retains measured forward horizontal and downward vertical offsets.
 //! Ordinary non-scrollable CSS axes and genuine no-box elements stay at zero.
 //! Measured forward-origin nested scroll containers retain offsets on both axes.
 //! Native control internals and unmeasured origins remain unavailable. In
@@ -52,13 +52,18 @@ impl Geometry {
         if is_root {
             return match axis {
                 Axis::X => {
-                    // There is no retained horizontal range or computed
-                    // direction proof. Even a negative request cannot be
-                    // silently clamped by assuming left-to-right CSS flow.
-                    if request.is_some_and(|value| value != 0.0) {
-                        return Err("Horizontal viewport scrolling is not implemented.".into());
+                    if self.viewport_scroll_unavailable {
+                        return Err("Horizontal viewport scroll range is not measured.".into());
                     }
-                    Ok(0.0)
+                    if let Some(value) = request {
+                        let pixels = (value * f64::from(self.zoom)).round()
+                            .clamp(0.0, f64::from(self.viewport_max_scroll_x)) as i32;
+                        if pixels != self.scroll_x {
+                            self.scroll_x = pixels;
+                            self.pending_scroll_x = Some(pixels);
+                        }
+                    }
+                    Ok(self.css_scroll_x())
                 }
                 Axis::Y => {
                     if let Some(value) = request {
@@ -323,17 +328,15 @@ impl Geometry {
             .scroll_padding;
         let [pad_top, pad_right, pad_bottom, pad_left] =
             padding(root_padding, viewport_width, viewport_height)?;
-        if pad_top + pad_bottom >= viewport_height {
+        if pad_top + pad_bottom >= viewport_height || pad_left + pad_right >= viewport_width {
             return Err("Viewport scrollIntoView requires a positive padded scrollport.".into());
         }
-        if x - left_margin < pad_left - 0.000001 || x + width + right_margin > viewport_width - pad_right + 0.000001 {
-            return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
+        if self.viewport_scroll_unavailable {
+            return Err("Horizontal viewport scroll range is not measured.".into());
         }
-        if inline != ScrollIntoViewBlock::Nearest
-            && (self.viewport_scroll_unavailable || self.viewport_scroll_width > self.width)
-        {
-            return Err("Horizontal viewport scrollIntoView alignment is not implemented.".into());
-        }
+        let target_x = self.css_scroll_x() + alignment(inline, x - left_margin - pad_left,
+            width + left_margin + right_margin, viewport_width - pad_left - pad_right);
+        self.scroll_offset(doc, forms, root, true, Axis::X, Some(target_x), host_work, copy_work)?;
         let target = self.css_scroll_y() + alignment(block, y - top_margin - pad_top, height + top_margin + bottom_margin, viewport_height - pad_top - pad_bottom);
         self.scroll_offset(doc, forms, root, true, Axis::Y, Some(target), host_work, copy_work)?;
         Ok(())
@@ -444,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_offset_geometry_root_x_origin_and_rejected_move_preserve_y_and_pending() {
+    fn scroll_offset_geometry_root_x_range_preserves_y_and_pending() {
         let (doc, forms, mut geometry) =
             fixture("<div style='height:600px;width:900px'></div>", 1.0);
         access(&mut geometry, &doc, &forms, "root", Axis::Y, Some(25.0)).unwrap();
@@ -454,8 +457,9 @@ mod tests {
                 0.0
             );
         }
-        assert!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(1.0)).is_err());
-        assert!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(-4.0)).is_err());
+        assert_eq!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(1.0)).unwrap(), 1.0);
+        assert_eq!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(-4.0)).unwrap(), 0.0);
+        assert_eq!((geometry.scroll_x, geometry.pending_scroll_x), (0, Some(0)));
         assert_eq!((geometry.scroll, geometry.pending_scroll), (25, Some(25)));
     }
 
@@ -643,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_into_view_does_not_claim_unimplemented_root_horizontal_motion() {
+    fn scroll_into_view_nearest_moves_measured_root_horizontally() {
         let (doc, forms, mut geometry) = fixture(
             "<div id=target style='position:absolute;left:500px;top:20px;width:40px;height:20px'></div>",
             1.0,
@@ -654,13 +658,14 @@ mod tests {
         for (parent, item) in doc.nodes.iter().enumerate() {
             for &child in &item.children { parents[child] = Some(parent); }
         }
-        assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
-            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).is_err());
+        geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Nearest, false, &mut 64_000_000, &mut 64_000_000).unwrap();
+        assert_eq!((geometry.scroll_x, geometry.pending_scroll_x), (220, Some(220)));
         assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
     }
 
     #[test]
-    fn scroll_into_view_explicit_inline_does_not_claim_root_horizontal_alignment() {
+    fn scroll_into_view_explicit_inline_clamps_at_root_origin() {
         let (doc, forms, mut geometry) = fixture(
             "<div id=target style='position:absolute;left:20px;top:20px;width:40px;height:20px'></div><div style='position:absolute;left:900px;top:0;width:20px;height:20px'></div>",
             1.0,
@@ -673,9 +678,10 @@ mod tests {
         }
         geometry.ensure_layout(&doc, &forms, &mut 64_000_000, &mut 64_000_000).unwrap();
         assert!(geometry.viewport_scroll_width > geometry.width);
-        assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+        geometry.scroll_into_view(&doc, &forms, target, root, &parents,
             ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Center, false,
-            &mut 64_000_000, &mut 64_000_000).is_err());
+            &mut 64_000_000, &mut 64_000_000).unwrap();
+        assert_eq!(geometry.scroll_x, 0);
         assert!(geometry.nested_scrolls_x().is_empty());
         assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
     }

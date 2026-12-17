@@ -565,6 +565,7 @@ pub struct ViewportLayout {
     run_clips: Vec<Option<ClipRect>>,
     fixed: FixedGeometry,
     scroll: i32,
+    root_scroll_x: i32,
     nested_scrolls: HashMap<usize, i32>,
     nested_scrolls_x: HashMap<usize, i32>,
     scroll_parents: Vec<Option<usize>>,
@@ -729,6 +730,78 @@ impl ViewportLayout {
         for &index in &self.fixed.hits {
             self.hits[index].y += delta;
         }
+    }
+
+    /// Move the retained root scene while keeping fixed descendants stationary.
+    /// The measured document width and raw layout boxes retain document coordinates.
+    pub(crate) fn root_scroll_x(&self) -> i32 { self.root_scroll_x }
+
+    pub(crate) fn set_root_scroll_x(&mut self, offset: i32, viewport_width: i32) {
+        let maximum = self.viewport_scroll_width.saturating_sub(viewport_width).max(0);
+        let next = offset.clamp(0, maximum);
+        let delta = self.root_scroll_x.saturating_sub(next);
+        if delta == 0 { return; }
+        self.root_scroll_x = next;
+        for (index, run) in self.runs.iter_mut().enumerate() {
+            if !self.fixed_runs[index] { run.x = run.x.saturating_add(delta); }
+        }
+        for (index, control) in self.controls.iter_mut().enumerate() {
+            if !self.fixed_controls[index] { control.x = control.x.saturating_add(delta); }
+        }
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if self.fixed_items[index] { continue; }
+            match item {
+                PaintItem::Rect { x, .. } | PaintItem::RoundedRect { x, .. }
+                | PaintItem::Background { x, .. } | PaintItem::Image { x, .. }
+                | PaintItem::HitBox { x, .. } => *x = x.saturating_add(delta),
+                PaintItem::Text(_) | PaintItem::Control(_) => {},
+            }
+            if let Some(clip) = self.item_clips[index].as_mut() {
+                *clip = ClipRect { left: clip.left.saturating_add(delta),
+                    right: clip.right.saturating_add(delta), ..*clip };
+            }
+        }
+        for (index, clip) in self.run_clips.iter_mut().enumerate() {
+            if !self.fixed_runs[index] {
+                if let Some(clip) = clip.as_mut() {
+                    *clip = ClipRect { left: clip.left.saturating_add(delta),
+                        right: clip.right.saturating_add(delta), ..*clip };
+                }
+            }
+        }
+        for (index, rect) in self.visual_border_rects.iter_mut().enumerate() {
+            if let Some(rect) = rect.as_mut() {
+                if !rect.fixed && index < self.border_rects.len() { rect.x += f64::from(delta); }
+            }
+        }
+        for (index, clip) in self.hit_clips.iter_mut().enumerate() {
+            if !self.fixed_hits[index] {
+                if let Some(clip) = clip.as_mut() {
+                    *clip = ClipRect { left: clip.left.saturating_add(delta),
+                        right: clip.right.saturating_add(delta), ..*clip };
+                }
+            }
+        }
+        self.hits.clear();
+        for (index, source) in self.raw_hits.iter_mut().enumerate() {
+            if !self.fixed_hits[index] { source.x = source.x.saturating_add(delta); }
+            let mut hit = source.clone();
+            if let Some(clip) = self.hit_clips[index] {
+                let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
+                hit.x = area.left; hit.y = area.top;
+                hit.width = area.right - area.left; hit.height = area.bottom - area.top;
+            }
+            self.hits.push(hit);
+        }
+        self.hit_chunks = self.hits.chunks(HIT_CHUNK_SIZE)
+            .zip(self.fixed_hits.chunks(HIT_CHUNK_SIZE))
+            .map(|(hits, fixed)| HitChunk {
+                left: hits.iter().map(|hit| hit.x).min().unwrap_or(0),
+                top: hits.iter().map(|hit| hit.y).min().unwrap_or(0),
+                right: hits.iter().map(|hit| hit.x.saturating_add(hit.width)).max().unwrap_or(0),
+                bottom: hits.iter().map(|hit| hit.y.saturating_add(hit.height)).max().unwrap_or(0),
+                has_fixed: fixed.iter().any(|&value| value),
+            }).collect();
     }
 
     /// Move one measured scrollport's descendants on its selected axis in the
@@ -1576,6 +1649,7 @@ fn format_viewport(
         run_clips: Vec::new(),
         fixed: FixedGeometry::default(),
         scroll: 0,
+        root_scroll_x: 0,
         nested_scrolls: HashMap::new(),
         nested_scrolls_x: HashMap::new(),
         scroll_parents: Vec::new(),
@@ -2586,7 +2660,9 @@ impl<'a> Engine<'a> {
     }
 
     fn retain_nested_hits(&self) -> bool {
-        self.styles.iter().enumerate().any(|(node, style)| {
+        (self.layout.viewport_scroll_width > self.viewport.width
+            && !self.layout.viewport_scroll_unavailable)
+        || self.styles.iter().enumerate().any(|(node, style)| {
             self.layout.client_boxes.get(node).copied().flatten()
                 .is_some_and(|client| {
                     (style.overflow.y.scrollable()
