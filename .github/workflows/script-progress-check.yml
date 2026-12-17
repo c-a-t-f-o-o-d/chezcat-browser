@@ -222,12 +222,7 @@ jobs:
                   cmd = [sys.argv[1], "https://www.youtube.com/", "--trust-file",sys.argv[2],"--javascript","--no-profile","--wait-ms","1800","--width","1280","--height","800","--dev-input-script",str(actions),"--dev-input-output",str(root/"page")]
                   result = subprocess.run(cmd,cwd=tmp,timeout=240,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                   import collections
-                  recs = re.findall(rb'^PROFILE (\d+) (\d+) (\d+) ([0-9,]*),result.returncode, "seconds", round(time.monotonic()-start,2), "signals", [key for key in [b"denied",b"stack overflow",b"failed to resolve",b"TLS",b"certificate",b"timeout",b"connect",b"trust",b"HTTP",b"failed",b"unavailable",b"allowance",b"limit",b"DNS",b"without retry"] if key.lower() in result.stderr.lower()])
-              except subprocess.TimeoutExpired:
-                  print("CHECK timeout")
-              report(root/"page")
-          PY
-,result.stderr,re.M)
+                  recs = re.findall(rb'^PROFILE (\d+) (\d+) (\d+) ([0-9,]*)$',result.stderr,re.M)
                   print("SAMPLE",len(recs))
                   for part in [recs, recs[-600:]]:
                       if not part: continue
