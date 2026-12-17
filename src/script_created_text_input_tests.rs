@@ -705,3 +705,38 @@ field.dispatchEvent(new Event('pointerdown'));
 if(log!=='abptb'||host.onmousedown!==null||field.onpointerdown!==null)throw 'interaction removal';
 "#);
 }
+
+#[test]
+fn created_text_input_editing_hints_mutate_attributes_without_editing_text() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var search=document.createElement('input'), changes=0;
+search.type='search';
+search.name='q';
+search.defaultValue='MiXeD';
+search.addEventListener('input',function(){changes++;});
+var watch=new MutationObserver(function(){});
+watch.observe(search,{attributes:true,attributeOldValue:true});
+search.setAttribute('autoCorrect','off');
+search.setAttribute('autocapitalize','none');
+search.setAttribute('spellcheck','false');
+search.setAttribute('inputmode','search');
+search.setAttribute('enterkeyhint','search');
+search.setAttribute('writingsuggestions','false');
+var records=watch.takeRecords();
+if(records.length!==6||records[0].attributeName!=='autocorrect'||records[0].oldValue!==null)
+    throw 'editing hint mutations';
+document.getElementById('host').appendChild(search);
+if(search.getAttribute('autocorrect')!=='off'||search.getAttribute('autocapitalize')!=='none'||
+   search.getAttribute('spellcheck')!=='false'||search.getAttribute('inputmode')!=='search'||
+   search.getAttribute('enterkeyhint')!=='search'||search.getAttribute('writingsuggestions')!=='false')
+    throw 'editing hint attributes';
+search.setAttribute('autocorrect','on');
+search.removeAttribute('autocorrect');
+records=watch.takeRecords();
+if(records.length!==2||records[0].oldValue!=='off'||records[1].oldValue!=='on'||
+   search.hasAttribute('autocorrect')||changes||search.value!=='MiXeD'||search.defaultValue!=='MiXeD')
+    throw 'editing hint effects';
+"#);
+    assert_eq!(query(&doc, &forms, "f").as_deref(), Some("neighbor=original&q=MiXeD"));
+}
