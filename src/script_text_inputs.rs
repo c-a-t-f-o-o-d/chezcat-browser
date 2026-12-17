@@ -24,7 +24,7 @@ impl Bridge<'_> {
         matches!(property, "name" | "defaultValue" | "value") && self.input_receiver(object)
             && node_index(object).is_some_and(|node| self.native_text_input(node) || self.fresh_text_input(node)
                 || self.owned_native_checkbox(node) || self.owned_native_radio(node)
-                || property == "defaultValue" && self.detached_file_input(node))
+                || property == "defaultValue" && self.created_file_input(node))
     }
 
     pub(super) fn fresh_text_input(&self, node: usize) -> bool {
@@ -33,16 +33,22 @@ impl Bridge<'_> {
             && !self.state.dom.connected.get(node).copied().unwrap_or(true)
     }
 
-    // A newly created file input has no selected files or native editor.
-    // Keep the content attribute separate from its always-empty filename.
-    pub(super) fn detached_file_input(&self, node: usize) -> bool {
-        self.doc.nodes.get(node).is_some_and(|entry| entry.namespace == crate::html::Namespace::Html)
+    // Created file inputs carry metadata only. On connection they acquire
+    // ordinary form ownership, never a file selection or editable filename.
+    pub(super) fn created_file_input(&self, node: usize) -> bool {
+        self.doc.nodes.get(node).is_some_and(|entry| entry.namespace == crate::html::Namespace::Html
+            && entry.children.is_empty())
             && tag(self.doc, node) == "input"
             && self.doc.attr(node, "type").is_some_and(|s| s.eq_ignore_ascii_case("file"))
             && self.state.dom.created.contains(&node)
-            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
-            && !self.forms.controls.contains_key(&node)
             && self.inert_node_document(node_handle(node)).is_none()
+            && self.forms.controls.get(&node).map_or_else(
+                || self.state.dom.connected.get(node) == Some(&false),
+                |control| control.kind == Kind::Unsupported)
+    }
+
+    pub(super) fn detached_file_input(&self, node: usize) -> bool {
+        self.created_file_input(node) && !self.forms.controls.contains_key(&node)
     }
 
     fn detached_file_type_change(&self, node: usize, raw: &str) -> bool {
@@ -197,7 +203,7 @@ impl Bridge<'_> {
     pub(super) fn accepts_input_type(&self, node: usize, name: &crate::html::AttributeName, value: Option<&str>) -> bool {
         if !name.html_is("type") { return false; }
         let raw = value.unwrap_or("");
-        if self.detached_file_type_change(node, raw) { return true; }
+        if self.detached_file_type_change(node, raw) || raw.eq_ignore_ascii_case("file") && self.created_file_input(node) { return true; }
         if self.checkable_hidden_transition(node,value) || self.text_checkable_transition(node,value) || self.default_mode_text_transition(node,value) || self.checkable_kind_transition(node,value) || self.hidden_checkable_transition(node,value) { return true; }
         if (self.native_text_input(node) || self.fresh_text_input(node)) && forms::input_kind(raw) == Kind::Text { return true; }
         if raw.eq_ignore_ascii_case("checkbox") {
@@ -237,7 +243,7 @@ impl Bridge<'_> {
         }
         if matches!(property, "value" | "defaultValue") && self.input_receiver(object) {
             let node = self.node(object)?;
-            if self.detached_file_input(node) {
+            if self.created_file_input(node) {
                 if property == "defaultValue" {
                     let text = self.text(value)?;
                     self.attribute(node, "value", Some(text))?;
@@ -288,7 +294,7 @@ impl Bridge<'_> {
         }
         if matches!(property, "value" | "defaultValue") && self.input_receiver(object) {
             let node = self.node(object)?;
-            if self.detached_file_input(node) {
+            if self.created_file_input(node) {
                 return if property == "value" { Ok(Some(Value::String(String::new()))) }
                     else { Ok(Some(self.element_optional_attribute_string_get(object, "value")?
                         .unwrap_or_else(|| Value::String(String::new())))) };

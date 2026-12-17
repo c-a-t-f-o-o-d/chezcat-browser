@@ -834,7 +834,7 @@ impl Bridge<'_> {
         let input_attribute = key == "multiple" && self.input_receiver(node_handle(node))
             || matches!(key,"name"|"value") && (self.native_text_input(node) || self.fresh_text_input(node))
             || matches!(key,"name"|"value") && (self.owned_native_checkbox(node) || self.owned_native_radio(node))
-            || matches!(key, "name" | "value" | "accept") && self.detached_file_input(node)
+            || matches!(key, "name" | "value" | "accept") && self.created_file_input(node)
             || key == "checked" && self.input_receiver(node_handle(node));
         let button_attribute = matches!(key,"name"|"value"|"type") && (self.native_button(node) || self.fresh_button(node));
         let content_editable = key == "contenteditable" && self.content_editable_receiver(node_handle(node));

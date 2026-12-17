@@ -4859,7 +4859,7 @@ impl Host for Bridge<'_> {
         if property=="name"&&self.form_name_receiver(target){return Some("name");}
         if property=="name"&&self.button_name_receiver(target){return Some("name");}
         if property == "defaultValue" && self.input_receiver(target)
-            && node_index(target).is_some_and(|node| self.detached_file_input(node)) { return Some("value"); }
+            && node_index(target).is_some_and(|node| self.created_file_input(node)) { return Some("value"); }
         if property=="type"&&self.input_receiver(target){return Some("type");}
         if property=="name"&&self.input_name_receiver(target){return Some("name");}
         if property=="acceptCharset"&&self.form_accept_charset_receiver(target){return Some("accept-charset");}
@@ -7469,7 +7469,7 @@ impl Host for Bridge<'_> {
         if self.input_min_length_member(object,property){return self.validate_input_min_length_assignment(object,value);}
         if self.textarea_max_length_member(object,property){return self.validate_textarea_max_length_assignment(object,value);}
         if property == "value" && self.input_receiver(object)
-            && node_index(object).is_some_and(|node| self.detached_file_input(node))
+            && node_index(object).is_some_and(|node| self.created_file_input(node))
             && !matches!(value, Value::Null)
             && !matches!(value, Value::String(s) if s.is_empty())
             && !matches!(value, Value::StringUnits(s) if s.is_empty())
@@ -7589,7 +7589,7 @@ impl Host for Bridge<'_> {
         if self.input_min_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         if self.textarea_max_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         if property == "value" && kind == "InvalidStateError" && self.input_receiver(object)
-            && node_index(object).is_some_and(|node| self.detached_file_input(node)) { return true; }
+            && node_index(object).is_some_and(|node| self.created_file_input(node)) { return true; }
         if self.input_max_length_member(object,property)&&kind=="IndexSizeError"{return true;}
         self.xhr_index(object).is_some()&&!matches!(kind,"TypeError"|"RangeError") || kind=="SyntaxError" && self.content_editable_attribute(object,property)
     }

@@ -638,3 +638,40 @@ file.oncancel=false;
 if(file.oncancel!==null)throw 'cancel primitive';
 "#);
 }
+
+#[test]
+fn created_file_input_connection_tracks_ownership_without_selection_or_upload() {
+    let (mut doc, mut forms, mut page) = fixture();
+    let before = forms.controls.len();
+    run(&mut doc, &mut forms, &mut page, r#"
+var upload=document.createElement('input'), fired=0;
+upload.type='file';
+upload.id='upload';
+upload.name='attachment';
+upload.defaultValue='not-selected';
+upload.oncancel=function(){fired++;};
+document.getElementById('host').appendChild(upload);
+if(!upload.isConnected||upload.form!==document.getElementById('f')||upload.value!==''||
+   upload.defaultValue!=='not-selected'||fired)throw 'file connection';
+var refused=false;
+try{upload.value='blocked';}catch(e){refused=e.name==='InvalidStateError';}
+if(!refused||upload.value!==''||fired)throw 'file write';
+"#);
+    let node = id(&doc, "upload");
+    assert_eq!(forms.controls.len(), before + 1);
+    let c = &forms.controls[&node];
+    assert_eq!(c.kind, Kind::Unsupported);
+    assert!(!c.focusable());
+    assert!(c.value.chars.is_empty());
+    let base = current();
+    assert!(forms.submit_request(&doc, id(&doc, "f"), None, &base, &base).is_err());
+    run(&mut doc, &mut forms, &mut page, r#"
+document.getElementById('destination').appendChild(upload);
+if(upload.form!==document.getElementById('g')||upload.value!==''||fired)throw 'file move';
+upload.remove();
+if(upload.isConnected||upload.form!==null||upload.value!==''||fired)throw 'file removal';
+"#);
+    assert_eq!(forms.controls.len(), before + 1);
+    assert_eq!(forms.controls[&node].owner, None);
+    assert_eq!(query(&doc, &forms, "f").as_deref(), Some("neighbor=original"));
+}
