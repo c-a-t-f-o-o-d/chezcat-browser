@@ -613,13 +613,23 @@ fn save_response(
 struct Partial {
     path: PathBuf,
     file: Option<File>,
+    published: bool,
 }
 impl Drop for Partial {
     fn drop(&mut self) {
         // Windows must not retain our writable handle during cleanup.
         drop(self.file.take());
+        // A successful Windows rename consumed the staging pathname. Removing
+        // it here could delete another file created after publication.
+        if cfg!(windows) && self.published { return; }
         let _ = fs::remove_file(&self.path);
     }
+}
+
+fn finish_published(mut partial: Partial, path: PathBuf, bytes: u64) -> Saved {
+    partial.published = true;
+    drop(partial);
+    Saved { path, bytes }
 }
 
 fn save_reader(
@@ -654,6 +664,7 @@ fn save_reader(
     let mut partial = Partial {
         path: partial_path,
         file: Some(file),
+        published: false,
     };
     let mut buffer = [0u8; 64 * 1024];
     let mut count = 0u64;
@@ -705,7 +716,7 @@ fn save_reader(
         // Publication never opts into overwriting an existing path, including
         // symlinks. The usual std::fs::rename would replace existing files.
         match publish_no_replace(&partial.path, &path) {
-            Ok(()) => { drop(partial); return Ok(Saved { path, bytes: count }); }
+            Ok(()) => return Ok(finish_published(partial, path, count)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("Cannot publish the download without overwriting another file: {error}. Choose another local download folder.")),
         }

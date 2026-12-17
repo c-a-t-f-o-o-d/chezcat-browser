@@ -417,6 +417,25 @@ fn redirected_ancestor_cannot_change_selected_local_source() {
         .contains("changed"));
 }
 
+#[cfg(windows)]
+#[test]
+fn successful_publication_must_not_remove_reused_staging_name() {
+    let temp = Temp::new();
+    let folder = temp.folder();
+    fs::create_dir(&folder).unwrap();
+    let staging = folder.join(".chezcat-published-test.part");
+    let saved = folder.join("saved.bin");
+    fs::write(&staging, b"download bytes").unwrap();
+    let partial = Partial { path: staging.clone(), file: None, published: false };
+    publish_no_replace(&staging, &saved).unwrap();
+    fs::write(&staging, b"different file").unwrap();
+    let published = finish_published(partial, saved.clone(), 14);
+    assert_eq!(published.path, saved);
+    assert_eq!(published.bytes, 14);
+    assert_eq!(fs::read(&saved).unwrap(), b"download bytes");
+    assert_eq!(fs::read(&staging).unwrap(), b"different file");
+}
+
 #[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {
