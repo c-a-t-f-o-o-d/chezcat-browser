@@ -256,7 +256,11 @@ impl Store {
     /// Save first, then publish the new data to the caller. Failure preserves
     /// both the last committed UI model and the previous destination contents.
     /// The caller owns its staged clone and can keep an editor open for retry.
-    pub fn save(&mut self, mut next: Data) -> Result<(), String> {
+    pub fn save(&mut self, next: Data) -> Result<(), String> {
+        self.save_after_parent(next, || {})
+    }
+
+    fn save_after_parent(&mut self, mut next: Data, after_parent: impl FnOnce()) -> Result<(), String> {
         if let Some(problem) = &self.problem {
             return Err(format!(
                 "This profile is read-only because it could not be loaded: {problem}"
@@ -282,10 +286,18 @@ impl Store {
         directories
             .create(parent)
             .map_err(|error| format!("Cannot create the profile folder: {error}"))?;
+        #[cfg(windows)]
+        let selected_parent = fs::canonicalize(parent)
+            .map_err(|error| format!("Cannot resolve selected profile folder: {error}"))?;
+        after_parent();
         let _lock = WriterLock::acquire(path)?;
+        #[cfg(windows)]
+        ensure_profile_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
         self.check_original(path)?;
 
         let mut temporary = Temporary::create(path)?;
+        #[cfg(windows)]
+        ensure_profile_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
         let output = temporary.file.as_mut().unwrap();
         output
             .write_all(&encoded)
@@ -297,6 +309,11 @@ impl Store {
         #[cfg(not(windows))]
         temporary.file.take();
         self.check_original(path)?;
+        #[cfg(windows)]
+        {
+            ensure_profile_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
+            ensure_profile_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
+        }
         fs::rename(&temporary.path, path)
             .map_err(|error| format!("Cannot replace the profile file: {error}"))?;
         temporary.installed = true;
@@ -409,6 +426,22 @@ fn profile_link(metadata: &fs::Metadata) -> bool {
 
 #[cfg(windows)]
 fn ensure_profile_identity(file: &File, expected: &Path) -> Result<(), String> {
+    if opened_profile_path(file)? != expected {
+        return Err("The opened profile path changed during loading.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_profile_writer_parent(file: &File, selected_parent: &Path) -> Result<(), String> {
+    if opened_profile_path(file)?.parent() != Some(selected_parent) {
+        return Err("The opened profile writer parent changed before saving.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn opened_profile_path(file: &File) -> Result<PathBuf, String> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
@@ -430,11 +463,7 @@ fn ensure_profile_identity(file: &File, expected: &Path) -> Result<(), String> {
             return Err(format!("Cannot resolve the opened profile: {}", std::io::Error::last_os_error()));
         }
         if length < path.len() {
-            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
-            if actual != expected {
-                return Err("The opened profile path changed during loading.".into());
-            }
-            return Ok(());
+            return Ok(PathBuf::from(OsString::from_wide(&path[..length])));
         }
         if length > 32768 {
             return Err("The opened profile path is too long.".into());
@@ -1415,6 +1444,42 @@ mod tests {
             .unwrap_err()
             .contains("already exists"));
         assert_eq!(store.data(), &Data::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_writer_does_not_follow_replaced_ancestor_directory() {
+        use std::cell::Cell;
+        use std::os::windows::fs::symlink_dir;
+        let fixture = Fixture::new();
+        let site = fixture.0.join("site");
+        let private = fixture.0.join("private");
+        let moved = fixture.0.join("moved-site");
+        fs::create_dir(&site).unwrap();
+        fs::create_dir(&private).unwrap();
+        let selected = site.join("profile.txt");
+        let alternate = private.join("profile.txt");
+        let original = encode(&sample()).unwrap();
+        fs::write(&selected, &original).unwrap();
+        fs::write(&alternate, &original).unwrap();
+        let mut store = Store::open(selected.clone()).unwrap();
+        let mut next = sample();
+        next.settings.javascript = true;
+        let swapped = Cell::new(false);
+        let result = store.save_after_parent(next, || {
+            fs::rename(&site, &moved).unwrap();
+            match symlink_dir(&private, &site) {
+                Ok(()) => swapped.set(true),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) => {},
+                Err(error) => panic!("Cannot create profile writer ancestor symlink fixture: {error}"),
+            }
+        });
+        if !swapped.get() { return; }
+        assert!(matches!(result, Err(ref error) if error.contains("opened profile writer parent changed")),
+            "profile writer accepted a redirected parent directory: {result:?}");
+        assert_eq!(fs::read(moved.join("profile.txt")).unwrap(), original);
+        assert_eq!(fs::read(&alternate).unwrap(), original);
     }
 
     #[cfg(windows)]
