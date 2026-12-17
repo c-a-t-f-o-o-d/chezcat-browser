@@ -1030,6 +1030,7 @@ fn nested_horizontal_panel_reveals_clickable_link_in_actual_app() {
     let result = page.console_eval(&mut app.document, &mut app.forms,
         "box.scrollLeft=120;if(box.scrollLeft!==120||box.scrollTop!==0||document.getElementById('subject').getBoundingClientRect().x!==540)throw 'horizontal panel readback';");
     assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll(), "App must deliver the script's measured panel move");
     assert_eq!(app.page.link_node_at(540, 260), Some(subject));
     assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0xcc3300);
     let (action, hit) = app.primary_anchor_down(540, top + 260, false);
@@ -1042,6 +1043,13 @@ fn nested_horizontal_panel_reveals_clickable_link_in_actual_app() {
     assert!(matches!(app.activate_anchor(hit, 540, top + 260, false, input).unwrap(),
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_link");
+    app.resize(641, 480);
+    assert_eq!(app.page.link_node_at(540, 260), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 540, app.content_top() + 260), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollLeft!==120||box.scrollTop!==0)throw 'horizontal panel state after resize';");
+    assert_eq!(result.errors, 0, "{}", page.report());
 }
 
 #[test]

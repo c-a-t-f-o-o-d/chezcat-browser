@@ -442,6 +442,16 @@ mod tests {
         assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
     }
 
+
+    #[test]
+    fn nested_horizontal_reverse_origin_remains_unavailable() {
+        let (doc, forms, mut geometry) = fixture(
+            "<div id=reverse style='display:flex;flex-direction:row-reverse;overflow:auto;width:40px;height:20px'><div style='width:200px;height:20px;flex:none'></div></div>", 1.0);
+        assert!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, None).is_err());
+        assert!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, Some(10.0)).is_err());
+        assert!(geometry.nested_scrolls_x().is_empty());
+    }
+
     #[test]
     fn nested_scroll_range_revalidates_after_style_change() {
         let (doc, forms, mut geometry) = fixture(
@@ -512,7 +522,7 @@ mod tests {
             0.0
         );
         geometry.update(640, 80, 1.0, HashMap::new());
-        assert!(access(&mut geometry, &doc, &forms, "box", Axis::X, None).is_err());
+        assert_eq!(access(&mut geometry, &doc, &forms, "box", Axis::X, None).unwrap(), 0.0);
         geometry.set_stylesheet(sheet, Some("#box{overflow:clip}"));
         assert_eq!(
             access(&mut geometry, &doc, &forms, "box", Axis::X, None).unwrap(),

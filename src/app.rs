@@ -2071,6 +2071,7 @@ impl App {
             .filter(|_| svg_complete && self.inline_svg_sources.is_empty() && self.images.is_empty())
             .and_then(|ready| ready.take_for(self.width - 12, self.viewport_height(), self.zoom, &self.base_fonts, &self.document));
         let retained_nested_scrolls = self.page.nested_scrolls().clone();
+        let retained_nested_scrolls_x = self.page.nested_scrolls_x().clone();
         self.page = if let Some(doc) = &self.alternate {
             layout::build_viewport_with_fonts(
                 doc,
@@ -2109,9 +2110,15 @@ impl App {
             for (node, offset) in retained_nested_scrolls {
                 let _ = self.page.set_nested_scroll(&self.document, node, offset);
             }
+            for (node, offset) in retained_nested_scrolls_x {
+                let _ = self.page.set_nested_scroll_x(&self.document, node, offset);
+            }
             if let Some(scripting) = &self.scripting {
                 for (node, offset) in scripting.nested_scrolls() {
                     let _ = self.page.set_nested_scroll(&self.document, node, offset);
+                }
+                for (node, offset) in scripting.nested_scrolls_x() {
+                    let _ = self.page.set_nested_scroll_x(&self.document, node, offset);
                 }
             }
         }
@@ -2211,11 +2218,17 @@ impl App {
     fn apply_script_scroll(&mut self) -> bool {
         let Some(page) = self.scripting.as_mut() else { return false; };
         let nested = page.take_nested_scroll_requests();
+        let nested_x = page.take_nested_scroll_x_requests();
         let root = page.take_viewport_scroll_request();
         let mut changed = false;
         if self.alternate.is_none() {
             for (node, target) in nested {
                 if self.page.set_nested_scroll(&self.document, node, target).unwrap_or(false) {
+                    changed = true;
+                }
+            }
+            for (node, target) in nested_x {
+                if self.page.set_nested_scroll_x(&self.document, node, target).unwrap_or(false) {
                     changed = true;
                 }
             }
