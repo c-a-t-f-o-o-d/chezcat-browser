@@ -311,7 +311,7 @@ impl Bridge<'_> {
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option";
         let moving=!removing && existing && self.state.tree.parents.get(child)==Some(&Some(parent))
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup");
-        let transfer=if !removing && (existing||admission) && !reparenting && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option" {
+        let transfer=if !removing && (existing||admission) && !reparenting && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || existing && !grouped && tag(self.doc,child)=="optgroup") {
             source.and_then(|edge|{
                 let owner=if tag(self.doc,edge)=="optgroup"{self.state.tree.parents.get(edge).copied().flatten()?}else{edge};
                 (owner!=select).then_some((owner,edge))
@@ -335,6 +335,11 @@ impl Bridge<'_> {
             if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
                 || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || !(tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup") { return Ok(None); }
         } else if !relocating && !created(child,"option") && !(!grouped && created(child,"optgroup")) { return Ok(None); }
+        let incoming_options=if let Some((owner,_))=transfer {
+            let state=self.forms.controls[&owner].select.as_ref().unwrap();
+            self.state.work(state.options.len())?;
+            state.options.iter().filter(|o|o.node==child || o.group==Some(child)).count()
+        }else{0};
         let children=&self.doc.nodes[parent].children;
         let mut payload=0usize;let mut option_count=0usize;let mut walked=0usize;let mut removed_options=0usize;
         for owner in std::iter::once(select).chain(transfer.map(|(owner,_)|owner)) {
@@ -365,7 +370,7 @@ impl Bridge<'_> {
             }
         }
         let count=option_count-before_count;
-        if count.saturating_sub(if destination{removed_options}else{0}).saturating_add(usize::from(destination&&transfer.is_some()))>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
+        if count.saturating_sub(if destination{removed_options}else{0}).saturating_add(if destination{incoming_options}else{0})>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
         payload=payload.checked_add(self.doc.attr(owner,"name").map_or(0,str::len)).ok_or("SELECT name scratch overflow.")?;
         }
         self.state.work(self.forms.default_scan_work().saturating_add(option_count.saturating_mul(option_count)).saturating_add(children.len()).saturating_add(128))?;
@@ -420,3 +425,7 @@ mod reclassification_tests;
 #[cfg(test)]
 #[path = "script_select_transfer_admission_tests.rs"]
 mod transfer_admission_tests;
+
+#[cfg(test)]
+#[path = "script_select_group_transfer_tests.rs"]
+mod group_transfer_tests;

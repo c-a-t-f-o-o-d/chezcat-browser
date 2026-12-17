@@ -191,7 +191,7 @@ impl Forms {
         self.prepare_select_projected_change(doc,select,destination,child,children,Some(source))
     }
 
-    /// Stage both native owners before the physical OPTION edge can commit.
+    /// Stage both native owners before an OPTION or whole OPTGROUP edge commits.
     pub(crate) fn prepare_select_option_transfer(&self, doc:&Document, destination:usize, destination_parent:usize, source:usize, source_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
         self.prepare_select_option_transfer_inner(doc,destination,destination_parent,source,source_parent,child,children,false)
     }
@@ -205,24 +205,28 @@ impl Forms {
         let birth=admission && destination==destination_parent && !self.controls.contains_key(&destination)
             && doc.nodes.get(destination).is_some_and(|n|n.children.is_empty()) && doc.attr(destination,"form").is_none();
         if admission&&!birth{return Err("First SELECT transfer requires an empty unowned destination.".into());}
+        let whole_group=!admission && destination_parent==destination && source_parent==source
+            && doc.nodes.get(child).is_some_and(|n|n.namespace==crate::html::Namespace::Html && tag(doc,child)=="optgroup");
         let member=|owner:usize,parent:usize|parent==owner || doc.nodes.get(parent).is_some_and(|n|
             n.namespace==crate::html::Namespace::Html && tag(doc,parent)=="optgroup" && doc.nodes[owner].children.iter().filter(|&&n|n==parent).count()==1);
         if source==destination || [source,destination].iter().any(|&owner|
             doc.nodes.get(owner).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,owner)!="select")
             || !(birth&&owner==destination) && !self.controls.get(&owner).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some()))
             || !member(source,source_parent) || !member(destination,destination_parent)
-            || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option")
+            || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || whole_group))
             || doc.nodes[source_parent].children.iter().filter(|&&n|n==child).count()!=1
             || doc.nodes[destination_parent].children.contains(&child) {
             return Err("OPTION transfer requires two genuine native SELECT owners.".into());
         }
         let prior=self.controls[&source].select.as_ref().unwrap();
-        let (at,option)=prior.options.iter().enumerate().find(|(_,o)|o.node==child).ok_or("OPTION transfer has no source native identity.")?;
+        if !whole_group && !prior.options.iter().any(|o|o.node==child) {
+            return Err("OPTION transfer has no source native identity.".into());
+        }
         let mut remaining=Vec::new();remaining.try_reserve_exact(doc.nodes[source_parent].children.len()).map_err(|_|"Cannot reserve OPTION transfer source.")?;
         remaining.extend(doc.nodes[source_parent].children.iter().copied().filter(|n|*n!=child));
         // Check the joint final totals, not an intermediate duplicated option.
         let mut source_plan=self.prepare_select_projected_change_inner(doc,source,source_parent,child,&remaining,None,None,None,true)?;
-        let mut plan=self.prepare_select_projected_change_inner(doc,destination,destination_parent,child,children,None,Some(&source_plan),Some((option,prior.selected==Some(at))),false)?;
+        let mut plan=self.prepare_select_projected_change_inner(doc,destination,destination_parent,child,children,None,Some(&source_plan),Some((prior,child)),false)?;
         plan.retained_bytes=plan.retained_bytes.checked_add(source_plan.retained_bytes).ok_or("Joint SELECT backing overflow.")?;
         plan.additions.append(&mut source_plan.additions);Ok(plan)
     }
@@ -231,7 +235,7 @@ impl Forms {
         self.prepare_select_projected_change_inner(doc,parent,mutation_parent,child,children,source_parent,None,None,false)
     }
 
-    fn prepare_select_projected_change_inner(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>, projected_other:Option<&SelectFormPlan>, incoming:Option<(&SelectOption,bool)>, joint_source:bool)->Result<SelectFormPlan,String>{
+    fn prepare_select_projected_change_inner(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>, projected_other:Option<&SelectFormPlan>, incoming:Option<(&SelectState,usize)>, joint_source:bool)->Result<SelectFormPlan,String>{
         let grouped=mutation_parent!=parent;
         if self.limited || self.controls.contains_key(&child)
             || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
@@ -293,7 +297,9 @@ impl Forms {
                 if let Some((at,prior))=old.and_then(|old|old.options.iter().enumerate().find(|(_,o)|o.node==next.node)) {
                     next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
                     if old.is_some_and(|old|old.selected==Some(at)){last=Some(index);}
-                } else if let Some((prior,is_selected))=incoming.filter(|(o,_)|o.node==next.node) {
+                } else if let Some((prior,is_selected))=incoming.and_then(|(state,root)|
+                    state.options.iter().enumerate().find(|(_,o)|o.node==next.node && (o.node==root || o.group==Some(root)))
+                        .map(|(at,o)|(o,state.selected==Some(at)))) {
                     next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
                     if is_selected{incoming_selected=Some(index);}
                 } else if inserting&&next.default_selected {last=Some(index);}
