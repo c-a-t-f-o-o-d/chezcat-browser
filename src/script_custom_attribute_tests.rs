@@ -60,3 +60,31 @@ fn custom_html_attributes_keep_native_guards_and_failure_atomicity(){
     let e=&forms.controls[&neighbor];assert_eq!((e.value.text(),e.value.cursor,e.value.anchor,e.value.offset,e.dirty_value,e.owner),editor);
     assert_eq!(forms.text_default_value(neighbor).unwrap(),"original");assert_eq!(doc.attr(target,"panel-mode"),Some("recovered"));
 }
+
+#[test]
+fn custom_html_attributes_reflect_presentation_state_without_changing_style() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var box=document.getElementById('target'), set=box.setAttribute;
+box.setAttribute('style','position: relative');
+var original=box.getAttribute('style'), observer=new MutationObserver(function(){throw 'undrained';});
+observer.observe(box,{attributes:true,attributeOldValue:true});
+set.call(box,'POSITION','above');
+var position=box.getAttributeNode('position');
+if(!box.matches('[position="above"]')||position.value!=='above')throw 'selector';
+set.call(box,'position','below');
+if(position.value!=='below'||box.getAttribute('style')!==original)throw 'reflection';
+box.removeAttribute('position');
+var records=observer.takeRecords();observer.disconnect();
+if(records.length!==3||records[1].oldValue!=='above'||records[2].oldValue!=='below'||
+   position.ownerElement!==null||box.hasAttribute('position'))throw 'removal';
+var item=document.createElement('info-panel'), label=document.createElement('span');
+for(var key of ['position','placement','alignment','orientation','offset','horizontal','vertical',
+                'layout','fit','compact','theme','active','focused','expanded','visible']){
+    item.setAttribute(key,'ready');
+    if(item.getAttribute(key)!=='ready')throw key;
+}
+item.setAttribute('orientation','horizontal');label.setAttribute('placement','end');
+if(item.getAttribute('orientation')!=='horizontal'||label.getAttribute('placement')!=='end')throw 'state';
+"#);
+}

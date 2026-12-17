@@ -318,3 +318,22 @@ if(boundaryTail.getRootNode()!==boundaryRoot||boundaryRoot.isConnected||boundary
     run(&mut doc,&mut forms,&mut page,"if(boundaryTail.getRootNode()!==boundaryRoot||beyond.parentNode!==null||boundaryRoot.isConnected)throw 'partial depth mutation';document.title='Exact depth recovered';");
     assert_eq!(doc.title,"Exact depth recovered");
 }
+
+#[test]
+fn created_button_deep_import_preserves_component_caption_and_inert_source() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var template=document.getElementById('inert');
+template.innerHTML='<button type="button" value="action"><icon-box><svg viewBox="0 0 10 10"><path d="M1 1L9 9"/></svg></icon-box><div><span>Show</span> details</div></button>';
+var source=template.content.firstChild, copy=document.importNode(template.content,true), item=copy.firstChild;
+if(item===source||item.firstChild===source.firstChild||item.textContent!=='Show details')throw 'deep copy';
+item.id='imported-control';
+document.getElementById('host').appendChild(copy);
+if(item.form!==document.getElementById('f')||item.value!=='action'||source.isConnected)throw 'ownership';
+"#);
+    let node = id(&doc, "imported-control");
+    assert_eq!(forms.controls[&node].caption, "Show details");
+    assert_eq!(forms.controls[&node].kind, Kind::Button);
+    assert_eq!(forms.controls[&node].owner, Some(id(&doc, "f")));
+    assert!(page.take_image_changes().2.is_empty());
+}

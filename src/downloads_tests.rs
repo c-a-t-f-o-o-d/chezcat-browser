@@ -483,6 +483,42 @@ fn failed_cleanup_removes_only_its_opened_partial_file() {
     assert!(!moved.exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn substituted_staging_name_must_not_publish_foreign_bytes() {
+    let temp = Temp::new();
+    let folder = prepare_folder(&temp.folder()).unwrap();
+    let moved = folder.join("moved-owned-part");
+    let swapped = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+    let observed = swapped.clone();
+    let callback_folder = folder.clone();
+    let callback_moved = moved.clone();
+    let wake: Wake = Arc::new(move || {
+        let staging = fs::read_dir(&callback_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().ends_with(".part"))
+            .unwrap();
+        fs::rename(&staging, &callback_moved).unwrap();
+        fs::write(&staging, vec![b'F'; 256 * 1024]).unwrap();
+        *observed.lock().unwrap() = Some(staging);
+    });
+    let (send, _receive) = mpsc::sync_channel(4);
+    let result = save_reader(
+        vec![b'O'; 256 * 1024].as_slice(),
+        &folder,
+        "result.bin",
+        &AtomicBool::new(false),
+        &send,
+        &wake,
+    );
+    assert!(result.is_err(), "a substituted staging file was published");
+    let staging = swapped.lock().unwrap().clone().unwrap();
+    assert_eq!(fs::read(staging).unwrap(), vec![b'F'; 256 * 1024]);
+    assert!(!moved.exists(), "owned partial was not cleaned up");
+    assert!(!folder.join("result.bin").exists());
+}
+
 #[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {
