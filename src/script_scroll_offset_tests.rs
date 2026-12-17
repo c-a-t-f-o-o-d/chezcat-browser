@@ -160,24 +160,28 @@ if (root.scrollTop !== 240 || root.scrollLeft !== 0 || body.scrollTop !== 0 || b
         "if (root.scrollTop !== 36 || outer.scrollTop !== 0 || outer.getBoundingClientRect().y !== -26) throw 'live viewport state';",
     );
 
-    // No per-element scrolling machinery is claimed by this finite slice.
+    // The measured forward vertical range works while horizontal scrolling
+    // and unrelated root and positioned-ancestor offsets remain unchanged.
     let commits = page.state.dom_commits;
-    for source in [
-        "document.getElementById('scroller').scrollLeft;",
-        "document.getElementById('scroller').scrollTop;",
-    ] {
-        page.clear_console();
-        let outcome = page.console_eval(&mut doc, &mut forms, source);
-        assert_eq!(outcome.errors, 1, "{source}\n{}", page.report());
-        assert!(page.report().to_ascii_lowercase().contains("scroll"));
-        assert_eq!(page.state.dom_commits, commits);
-        kept(&doc, &forms, &mut page);
-    }
+    page.clear_console();
+    let source = "document.getElementById('scroller').scrollLeft;";
+    let outcome = page.console_eval(&mut doc, &mut forms, source);
+    assert_eq!(outcome.errors, 1, "{source}\n{}", page.report());
+    assert!(page.report().to_ascii_lowercase().contains("scroll"));
+    assert_eq!(page.state.dom_commits, commits);
+    kept(&doc, &forms, &mut page);
     run(
         &mut doc,
         &mut forms,
         &mut page,
-        "if (root.scrollTop !== 36 || outer.scrollLeft !== 0 || outer.scrollTop !== 0 || menu.parentNode !== outer) throw 'refusal preserves measured state';",
+        "var scroller=document.getElementById('scroller'),inner=scroller.firstChild,oldY=inner.getBoundingClientRect().y,oldOffset=inner.offsetTop;if(scroller.scrollTop!==0)throw 'initial panel offset';scroller.scrollTop=30;if(scroller.scrollTop!==30||inner.getBoundingClientRect().y!==oldY-30||inner.offsetTop!==oldOffset)throw 'live nested panel geometry';",
+    );
+    assert_eq!(page.take_nested_scroll_requests(), vec![(id(&doc, "scroller"), 30)]);
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        "if (root.scrollTop !== 36 || outer.scrollLeft !== 0 || outer.scrollTop !== 0 || menu.parentNode !== outer || scroller.scrollTop!==30) throw 'nested move preserves other measured state';",
     );
 }
 

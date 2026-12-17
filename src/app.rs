@@ -2095,6 +2095,13 @@ impl App {
                 self.stylesheet_cache.as_ref(),
             )
         };
+        if self.alternate.is_none() {
+            if let Some(scripting) = &self.scripting {
+                for (node, offset) in scripting.nested_scrolls() {
+                    let _ = self.page.set_nested_scroll(&self.document, node, offset);
+                }
+            }
+        }
         self.finish_viewport_reflow(svg_started, svg_complete, previous_svg_error);
     }
 
@@ -2189,17 +2196,33 @@ impl App {
         (self.page.height - self.viewport_height()).max(0)
     }
     fn apply_script_scroll(&mut self) -> bool {
-        let Some(target) = self.scripting.as_mut().and_then(|page| page.take_viewport_scroll_request()) else {
-            return false;
-        };
-        if self.view == View::Page {
-            self.set_scroll(target);
-        } else {
-            // Source and Resources have their own viewport. Update the saved
-            // page position for restoration when the document is shown again.
-            self.page_scroll = target;
+        let Some(page) = self.scripting.as_mut() else { return false; };
+        let nested = page.take_nested_scroll_requests();
+        let root = page.take_viewport_scroll_request();
+        let mut changed = false;
+        if self.alternate.is_none() {
+            for (node, target) in nested {
+                if self.page.set_nested_scroll(&self.document, node, target).unwrap_or(false) {
+                    changed = true;
+                }
+            }
         }
-        true
+        if changed {
+            self.anchor_geometry_scope = std::rc::Rc::new(());
+            self.select_popup = None;
+            self.hover = None;
+        }
+        if let Some(target) = root {
+            if self.view == View::Page {
+                self.set_scroll(target);
+            } else {
+                // Source and Resources have their own viewport. Update the saved
+                // page position for restoration when the document is shown again.
+                self.page_scroll = target;
+            }
+            changed = true;
+        }
+        changed
     }
     fn set_scroll(&mut self, scroll: i32) {
         let scroll = scroll.clamp(0, self.max_scroll());
