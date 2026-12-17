@@ -5,14 +5,16 @@ pub(super) const INPUT: &str = "\0HTMLInputElement.select";
 pub(super) const AREA: &str = "\0HTMLTextAreaElement.select";
 pub(super) const INPUT_RANGE: &str = "\0HTMLInputElement.setSelectionRange";
 pub(super) const AREA_RANGE: &str = "\0HTMLTextAreaElement.setSelectionRange";
-pub(super) fn range_method(method: &str) -> bool { matches!(method, INPUT_RANGE | AREA_RANGE) }
+pub(super) const INPUT_REPLACE: &str = "\0HTMLInputElement.setRangeText";
+pub(super) const AREA_REPLACE: &str = "\0HTMLTextAreaElement.setRangeText";
+pub(super) fn range_method(method: &str) -> bool { matches!(method, INPUT_RANGE | AREA_RANGE | INPUT_REPLACE | AREA_REPLACE) }
 fn unsigned_long(value: &Value) -> Result<usize, (Option<&'static str>, String)> {
     let Value::Number(value) = value else { return Err((None, "Control range requires converted numeric arguments.".into())); };
     Ok(if !value.is_finite() || *value == 0.0 { 0 } else { value.trunc().rem_euclid(4294967296.0) as usize })
 }
 
 pub(super) fn interface(method: &str) -> Option<&'static str> {
-    match method { INPUT | INPUT_RANGE => Some("HTMLInputElement"), AREA | AREA_RANGE => Some("HTMLTextAreaElement"), _ => None }
+    match method { INPUT | INPUT_RANGE | INPUT_REPLACE => Some("HTMLInputElement"), AREA | AREA_RANGE | AREA_REPLACE => Some("HTMLTextAreaElement"), _ => None }
 }
 #[derive(Default)]
 pub(super) struct SelectTasks(VecDeque<(usize, Instant)>);
@@ -26,7 +28,7 @@ impl Bridge<'_> {
             .filter(|name| matches!(*name, "HTMLInputElement" | "HTMLTextAreaElement"))
     }
     pub(super) fn control_select_member(&self, object: u32, property: &str) -> bool {
-        matches!(property, "select" | "setSelectionRange") && self.control_select_class(object).is_some()
+        matches!(property, "select" | "setSelectionRange" | "setRangeText") && self.control_select_class(object).is_some()
     }
     pub(super) fn validate_control_select(&self, object: u32, method: &str) -> Result<(), (&'static str, String)> {
         if self.control_select_class(object) != interface(method) || interface(method).is_none() {
@@ -55,42 +57,97 @@ impl Bridge<'_> {
         if end == 0 || control.value.anchor == 0 && control.value.cursor == end { return Ok(Value::Undefined); }
         self.commit_control_selection(node, 0, end)
     }
-    // Both public operations admit the complete queue/editor update before
-    // changing either. No shared Editor representation or signature changes.
-    fn commit_control_selection(&mut self, node: usize, anchor: usize, cursor: usize) -> Result<Value, String> {
-        let queue = &self.state.control_selects.0;
-        let len = queue.len();
-        let capacity = queue.capacity();
-        let slot = size_of::<(usize, Instant)>();
-        self.state.copies(slot)?;
-        let mut replacement = None;
-        let mut backing = 0;
-        if len == capacity {
-            let available = self.state.retained_limit.saturating_sub(self.state.retained);
-            let slots = available / slot;
-            if slots == 0 { return Err("Control select task retained allowance exhausted.".into()); }
+    // Stage task allocation and retained accounting before any native mutation.
+    fn prepare_control_select_task(&mut self) -> Result<Option<VecDeque<(usize,Instant)>>,String> {
+        let queue=&self.state.control_selects.0;let len=queue.len();let capacity=queue.capacity();
+        let slot=size_of::<(usize,Instant)>();self.state.copies(slot)?;
+        let mut replacement=None;let mut backing=0;
+        if len==capacity {
+            let available=self.state.retained_limit.saturating_sub(self.state.retained);
+            let slots=available/slot;if slots==0{return Err("Control select task retained allowance exhausted.".into());}
             self.state.copies(len.saturating_mul(slot))?;
-            let desired = capacity.saturating_mul(2).min(capacity.saturating_add(slots)).max(len + 1);
-            let mut queue = VecDeque::new();
-            queue.try_reserve_exact(desired).map_err(|_| "Cannot reserve control select tasks.")?;
-            backing = queue.capacity().checked_mul(slot)
-                .and_then(|bytes| bytes.checked_sub(self.state.control_selects.bytes()))
-                .filter(|bytes| *bytes <= available).ok_or("Control select task allocation exceeds its retained allowance.")?;
-            replacement = Some(queue);
+            let desired=capacity.saturating_mul(2).min(capacity.saturating_add(slots)).max(len+1);
+            let mut queue=VecDeque::new();queue.try_reserve_exact(desired).map_err(|_|"Cannot reserve control select tasks.")?;
+            backing=queue.capacity().checked_mul(slot).and_then(|bytes|bytes.checked_sub(self.state.control_selects.bytes()))
+                .filter(|bytes|*bytes<=available).ok_or("Control select task allocation exceeds its retained allowance.")?;
+            replacement=Some(queue);
         }
-        script_text_content::deadline(self.state)?;
-        self.state.replace_bytes(0, backing)?;
-        // No fallible operation follows publication of the editor/queue pair.
-        if let Some(mut queue) = replacement {
-            queue.append(&mut self.state.control_selects.0);
-            self.state.control_selects.0 = queue;
+        script_text_content::deadline(self.state)?;self.state.replace_bytes(0,backing)?;
+        Ok(replacement)
+    }
+    fn publish_control_select_task(&mut self,node:usize,replacement:Option<VecDeque<(usize,Instant)>>) {
+        if let Some(mut queue)=replacement {queue.append(&mut self.state.control_selects.0);self.state.control_selects.0=queue;}
+        self.state.control_selects.0.push_back((node,Instant::now()));
+    }
+    fn commit_control_selection(&mut self,node:usize,anchor:usize,cursor:usize)->Result<Value,String> {
+        let task=self.prepare_control_select_task()?;
+        let control=self.forms.controls.get_mut(&node).unwrap();control.value.anchor=anchor;control.value.cursor=cursor;
+        self.publish_control_select_task(node,task);self.state.layout_changed();Ok(Value::Undefined)
+    }
+
+    fn control_range_text(&mut self,object:u32,method:&str,args:&[Value])->Result<Value,(Option<&'static str>,String)> {
+        let range=if method==INPUT_REPLACE {INPUT_RANGE}else{AREA_RANGE};
+        self.validate_control_select(object,range).map_err(|(k,s)|(Some(k),s))?;
+        self.state.work(1).map_err(|s|(None,s))?;script_text_content::deadline(self.state).map_err(|s|(None,s))?;
+        let node=self.node(object).map_err(|s|(None,s))?;
+        if range==INPUT_RANGE && (forms::input_kind(self.doc.attr(node,"type").unwrap_or(""))!=Kind::Text
+            || self.doc.attr(node,"type").is_some_and(|v|v.eq_ignore_ascii_case("email"))) {
+            return Err((Some("InvalidStateError"),"This input state has no text range replacement.".into()));
         }
-        let control = self.forms.controls.get_mut(&node).unwrap();
-        control.value.anchor = anchor;
-        control.value.cursor = cursor;
-        self.state.control_selects.0.push_back((node, Instant::now()));
-        self.state.layout_changed();
-        Ok(Value::Undefined)
+        let control=self.forms.controls.get(&node).filter(|c|matches!(c.kind,Kind::Text|Kind::TextArea))
+            .ok_or_else(||(Some("NotSupportedError"),"Range replacement requires an admitted native editor.".into()))?;
+        self.state.work(control.value.chars.len().saturating_mul(5)).map_err(|s|(None,s))?;
+        let old_range=control.value.range();
+        let old_start=control.value.chars[..old_range.start].iter().map(|c|c.len_utf16()).sum::<usize>();
+        let old_end=control.value.chars[..old_range.end].iter().map(|c|c.len_utf16()).sum::<usize>();
+        let total=control.value.chars.iter().map(|c|c.len_utf16()).sum::<usize>();
+        let (start,end)=if args.len()==1 {(old_start,old_end)}else{
+            if args.len()!=4{return Err((Some("TypeError"),"Range replacement requires converted overload arguments.".into()));}
+            (unsigned_long(&args[1])?,unsigned_long(&args[2])?)
+        };
+        if start>end {
+            // HTML deliberately dirties an applicable control before IndexSizeError.
+            self.forms.controls.get_mut(&node).unwrap().dirty_value=true;
+            return Err((Some("IndexSizeError"),"setRangeText start exceeds end.".into()));
+        }
+        let (start,end)=(start.min(total),end.min(total));
+        let mode=if args.len()==1 {"preserve"}else{match &args[3] {Value::String(s) if matches!(s.as_str(),"select"|"start"|"end"|"preserve")=>s.as_str(),_=>return Err((Some("TypeError"),"Invalid converted SelectionMode.".into()))}};
+        let replacement=args.first().ok_or_else(||(Some("TypeError"),"setRangeText requires replacement.".into()))?;
+        self.state.work(replacement.bytes().saturating_mul(8)).map_err(|s|(None,s))?;
+        self.state.copies(replacement.bytes().saturating_mul(4).saturating_add(control.value.chars.len().saturating_mul(24))).map_err(|s|(None,s))?;
+        let replacement=match replacement {
+            Value::String(s)=>s.clone(),Value::StringUnits(s)=>String::from_utf16(s).map_err(|_|(Some("NotSupportedError"),"Native scalar editors cannot store an unpaired UTF-16 surrogate.".into()))?,
+            _=>return Err((None,"Range replacement requires a converted DOMString.".into())),
+        };
+        let mut units=0;let(mut a,mut b)=(None,None);
+        for i in 0..=control.value.chars.len(){if units==start{a=Some(i);}if units==end{b=Some(i);break;}if i==control.value.chars.len(){break;}units+=control.value.chars[i].len_utf16();}
+        let(Some(a),Some(b))=(a,b)else{return Err((Some("NotSupportedError"),"Native scalar editors cannot replace inside a UTF-16 surrogate pair.".into()));};
+        let new_length=replacement.encode_utf16().count();let new_end=start.checked_add(new_length).ok_or_else(||(None,"Replacement size overflow.".into()))?;
+        let capacity=control.value.chars.len().checked_mul(4).and_then(|n|n.checked_add(replacement.len())).ok_or_else(||(None,"Replacement allocation overflow.".into()))?;
+        let mut text=String::new();text.try_reserve_exact(capacity).map_err(|_|(None,"Cannot reserve native replacement text.".into()))?;
+        text.extend(control.value.chars[..a].iter());text.push_str(&replacement);text.extend(control.value.chars[b..].iter());
+        // Reuse the same input-state sanitization as the existing native value setter.
+        let text=if control.kind==Kind::Text {control.text_state.editor(&text).map_err(|s|(None,s))?.text()}
+            else {let mut previous_cr=false;text.chars().filter_map(|ch|{if ch=='\r'{previous_cr=true;Some('\n')}else if ch=='\n'&&previous_cr{previous_cr=false;None}else{previous_cr=false;Some(ch)}}).collect::<String>()};
+        let new_total=text.encode_utf16().count();
+        if new_total>forms::MAX_VALUE_UNITS{return Err((None,"A form value is limited to 4096 UTF-16 units.".into()));}
+        let shift=|position:usize,is_end:bool|if position>end {position-(end-start)+new_length}else if position>start {if is_end{new_end}else{start}}else{position};
+        let (sel_start,sel_end)=match mode {"select"=>(start,new_end),"start"=>(start,start),"end"=>(new_end,new_end),_=>(shift(old_start,false),shift(old_end,true))};
+        let sel_end=sel_end.min(new_total);let sel_start=sel_start.min(sel_end);
+        let(mut anchor,mut cursor,mut units)=(None,None,0);
+        for (index,ch) in text.chars().map(Some).chain(std::iter::once(None)).enumerate(){if units==sel_start{anchor=Some(index);}if units==sel_end{cursor=Some(index);break;}if let Some(ch)=ch{units+=ch.len_utf16();}}
+        let(Some(anchor),Some(cursor))=(anchor,cursor)else{return Err((Some("NotSupportedError"),"Replacement selection cannot split a native UTF-16 surrogate pair.".into()));};
+        let prior_start=old_start.min(new_total);let prior_end=old_end.min(new_total);
+        let changed=prior_start!=sel_start||prior_end!=sel_end||control.value.anchor>control.value.cursor&&prior_start!=prior_end;
+        script_text_content::deadline(self.state).map_err(|s|(None,s))?;
+        let retained=self.state.retained;
+        let task=if changed{Some(self.prepare_control_select_task().map_err(|s|(None,s))?)}else{None};
+        if let Err(error)=self.forms.script_set_value(node,&text){self.state.retained=retained;return Err((None,error));}
+        // Existing setter enforces aggregate form limits and dirties without user input/change.
+        // Every remaining operation is infallible and publishes this editor/task pair.
+        let control=self.forms.controls.get_mut(&node).unwrap();control.value.anchor=anchor;control.value.cursor=cursor;
+        if let Some(task)=task{self.publish_control_select_task(node,task);}
+        self.state.layout_changed();Ok(Value::Undefined)
     }
 
     // Attribute writes share the same admitted native range/event commit.
@@ -164,6 +221,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn control_range(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, (Option<&'static str>, String)> {
+        if matches!(method,INPUT_REPLACE|AREA_REPLACE){return self.control_range_text(object,method,args);}
         if matches!(method,"\0HTMLInputElement.get.selectionDirection"|"\0HTMLInputElement.set.selectionDirection"
             |"\0HTMLTextAreaElement.get.selectionDirection"|"\0HTMLTextAreaElement.set.selectionDirection") {
             return self.control_direction(object,method,args);
