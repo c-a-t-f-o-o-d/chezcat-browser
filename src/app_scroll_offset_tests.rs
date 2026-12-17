@@ -1291,3 +1291,51 @@ fn measured_panel_scroll_to_method_reveals_trusted_app_link() {
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_link");
 }
+
+#[test]
+fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "document.getElementById('bottom-marker').onclick=function(e){if(!e.isTrusted)throw 'trusted viewport link required';e.preventDefault();document.title='Trusted_window_link';};action.onclick=function(){window.scrollTo({top:700,behavior:'instant'});document.title='Window_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, 0);
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Window_revealed");
+    assert_eq!(app.scroll, 700);
+    let rect = app.page.border_rects[marker].unwrap();
+    let x = rect.x + 5;
+    let y = app.content_top() + rect.y - app.scroll + 5;
+    assert!(y >= app.content_top() && y < app.content_bottom());
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(root.scrollTop!==700)throw 'Window scroll readback';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "window.scrollBy({top:-20,behavior:'instant'});if(root.scrollTop!==680)throw 'Window relative options';window.scrollBy(0,20);if(root.scrollTop!==700)throw 'Window relative numbers';window.scrollTo(0,700);if(root.scrollTop!==700)throw 'Window absolute numbers';var blocked=false;try{window.scrollTo({top:0,behavior:'smooth'});}catch(e){blocked=e.name==='NotSupportedError';}if(!blocked||root.scrollTop!==700)throw 'Window smooth guard';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "window.scrollTo({left:5,top:0});");
+    assert_eq!(result.errors, 1, "Unsupported horizontal viewport movement must refuse");
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(root.scrollTop!==700)throw 'Window horizontal guard must preserve Y';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, 700);
+    let (action, hit) = app.primary_anchor_down(x, y, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Window-revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, x, y, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: f64::from(x), screen_y: f64::from(y),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_window_link");
+}
