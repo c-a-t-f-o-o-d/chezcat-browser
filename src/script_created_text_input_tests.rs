@@ -675,3 +675,33 @@ if(upload.isConnected||upload.form!==null||upload.value!==''||fired)throw 'file 
     assert_eq!(forms.controls[&node].owner, None);
     assert_eq!(query(&doc, &forms, "f").as_deref(), Some("neighbor=original"));
 }
+
+#[test]
+fn created_text_input_interaction_handlers_dispatch_in_registration_order() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var host=document.getElementById('host'), field=document.createElement('input'), log='';
+host.appendChild(field);
+if(!('onmousedown' in host)||host.onmousedown!==null||field.onpointerdown!==null||
+   field.ontouchstart!==null||field.ondrop!==null||field.onwheel!==null)throw 'interaction slots';
+host.onmousedown=function(){log+='old';};
+host.addEventListener('mousedown',function(){log+='b';});
+function replacement(e){
+    if(this!==host||e.target!==field||e.currentTarget!==host||e.isTrusted)throw 'mouse target';
+    log+='a';
+}
+host.onmousedown=replacement;
+field.onpointerdown=function(){log+='p';};
+field.ontouchstart=function(){log+='t';};
+if(log!==''||host.onmousedown!==replacement)throw 'interaction registration';
+field.dispatchEvent(new Event('mousedown',{bubbles:true}));
+field.dispatchEvent(new Event('pointerdown'));
+field.dispatchEvent(new Event('touchstart'));
+if(log!=='abpt')throw 'interaction order';
+host.onmousedown=false;
+field.onpointerdown=null;
+field.dispatchEvent(new Event('mousedown',{bubbles:true}));
+field.dispatchEvent(new Event('pointerdown'));
+if(log!=='abptb'||host.onmousedown!==null||field.onpointerdown!==null)throw 'interaction removal';
+"#);
+}

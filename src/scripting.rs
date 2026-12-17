@@ -4022,6 +4022,26 @@ impl Bridge<'_> {
         })
     }
 
+    fn interaction_event_target(&self, handle: u32, event: &str) -> bool {
+        matches!(event,
+            "mousedown" | "mouseup" | "mousemove" | "mouseenter" | "mouseleave"
+            | "mouseover" | "mouseout" | "dblclick" | "contextmenu" | "wheel"
+            | "pointercancel" | "pointerdown" | "pointerup" | "pointermove"
+            | "pointerenter" | "pointerleave" | "pointerover" | "pointerout"
+            | "gotpointercapture" | "lostpointercapture"
+            | "touchstart" | "touchmove" | "touchend" | "touchcancel"
+            | "drag" | "dragstart" | "dragend" | "dragover" | "dragleave" | "dragenter" | "drop"
+        ) && self.attr_element_receiver(handle)
+            && node_index(handle).is_some_and(|node| self.doc.nodes.get(node)
+                .is_some_and(|n| n.namespace == crate::html::Namespace::Html))
+    }
+
+    fn dom_handler_event<'a>(&self, object: u32, property: &'a str) -> Option<&'a str> {
+        self.media_handler_event(object, property).or_else(|| {
+            property.strip_prefix("on").filter(|event| self.interaction_event_target(object, event))
+        })
+    }
+
     fn handler_event_target(&mut self, handle: u32, event: &str) -> Result<(), String> {
         // Custom names are available through add/removeEventListener.
         let allowed = self.xhr_index(handle).is_some() && matches!(event,"readystatechange"|"loadstart"|"progress"|"abort"|"error"|"load"|"timeout"|"loadend") || event == "abort" && self.abort_signal_owner(handle).is_some()
@@ -4029,6 +4049,7 @@ impl Bridge<'_> {
             || matches!(event, "message" | "messageerror")
                 && (handle == WINDOW || self.frame_context(handle).is_some()
                     || self.message_port_owner(handle).is_some() || self.broadcast_owner(handle).is_some())
+            || self.interaction_event_target(handle, event)
             || self.media_element_receiver(handle) && script_media::event_name(event) || matches!(
             event,
             "click" | "auxclick" | "input" | "change" | "cancel" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
@@ -4045,7 +4066,7 @@ impl Bridge<'_> {
 
     fn handler(&mut self, object: u32, property: &str) -> Result<Option<Value>, String> {
         let Some(event) = (property == "onabort" && self.abort_signal_owner(object).is_some())
-            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.media_handler_event(object,property))
+            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.dom_handler_event(object, property))
             .or_else(|| self.file_reader_handler_event(object, property))
             .or_else(|| self.message_handler_event(object, property)) else {
             return Ok(None);
@@ -4064,14 +4085,15 @@ impl Bridge<'_> {
 
     fn set_handler(&mut self, object: u32, property: &str, value: Value) -> Result<bool, String> {
         let Some(event) = (property == "onabort" && self.abort_signal_owner(object).is_some())
-            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.media_handler_event(object,property))
+            .then_some("abort").or_else(||self.xhr_handler_event(object,property)).or_else(|| self.dom_handler_event(object, property))
             .or_else(|| self.file_reader_handler_event(object, property))
             .or_else(|| self.message_handler_event(object, property)) else {
             return Ok(false);
         };
         let object = self.handler_target(object, event);
         self.handler_event_target(object, event)?;
-        let null_for_primitive = event == "cancel" || object == WINDOW && event == "error"
+        let null_for_primitive = self.interaction_event_target(object, event)
+            || event == "cancel" || object == WINDOW && event == "error"
             || self.file_reader_owner(object).is_some()
             || matches!(event, "message" | "messageerror") && self.frame_context(object).is_some();
         let value = if null_for_primitive
@@ -8948,7 +8970,7 @@ impl Host for Bridge<'_> {
         if object == CONSOLE {
             return Ok(matches!(property, "log" | "info" | "warn" | "error"));
         }
-        if let Some(event) = self.media_handler_event(object,property)
+        if let Some(event) = self.dom_handler_event(object, property)
             .or_else(|| self.message_handler_event(object, property)) {
             if self.media_element_receiver(object)&&script_media::event_name(event){return Ok(true);}
             return if matches!(event, "load" | "error") {
