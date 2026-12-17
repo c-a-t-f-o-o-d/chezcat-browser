@@ -8372,6 +8372,9 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Option<(usize, &'static [&'static str])> {
+        if object == PERFORMANCE && method == "mark" {
+            return Some((1, &["detail", "startTime"]));
+        }
         if CanvasOperation::parse(method) == Some(CanvasOperation::GetContext) {
             return self.canvas_context_dictionary(object, args);
         }
@@ -8431,6 +8434,7 @@ impl Host for Bridge<'_> {
     }
 
     fn dictionary_member_conversion(&self,object:u32,method:&str,member:&str)->Option<bool>{
+        if object == PERFORMANCE && method == "mark" && member == "startTime" { return Some(false); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object)
             && matches!(member, "behavior" | "block" | "inline" | "container") { return Some(true); }
         if method==crate::javascript::range_interface::STATIC {return matches!(member,"endOffset"|"startOffset").then_some(false);}
@@ -8452,6 +8456,11 @@ impl Host for Bridge<'_> {
             || matches!(method,"MouseEvent"|"WheelEvent")&&matches!(member,"button"|"buttons"|"clientX"|"clientY"|"screenX"|"screenY"))).then_some(false)
     }
     fn validate_dictionary_member(&self,object:u32,method:&str,member:&str,value:&Value)->Result<(),(&'static str,String)>{
+        if object == PERFORMANCE && method == "mark" && member == "startTime"
+            && !matches!(value, Value::Undefined) && !matches!(value, Value::Number(n) if n.is_finite())
+        {
+            return Err(("TypeError", "Mark startTime requires a finite double.".into()));
+        }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) && !matches!(value, Value::Undefined) {
             let Value::String(text) = value else {
                 return Err(("TypeError", "scrollIntoView option must be a valid enum string.".into()));
@@ -8501,6 +8510,9 @@ impl Host for Bridge<'_> {
         Ok(())
     }
     fn validate_dictionary_call(&mut self,object:u32,method:&str,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<(),(&'static str,String)>{
+        if object == PERFORMANCE && method == "mark" {
+            return script_performance::validate_mark(args, fields);
+        }
         if method == "PromiseRejectionEvent" && self.event_target_interface(object) && fields.is_none() {
             return promise_rejection_object(None).map(|_| ());
         }
@@ -8512,6 +8524,9 @@ impl Host for Bridge<'_> {
         args: &[Value],
         fields: Option<&[(&str, Value)]>,
     ) -> Result<Value, String> {
+        if object == PERFORMANCE && method == "mark" {
+            return self.state.record_mark(args, fields);
+        }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) {
             return self.element_scroll_into_view_options(object, args, fields);
         }
@@ -8978,6 +8993,16 @@ impl Host for Bridge<'_> {
     }
 
     fn get(&mut self, object: u32, property: &str) -> Result<Value, String> {
+        // Walkers read several links per node. Route main-tree links straight
+        // to the usual checked DOM getter, including its live topology checks.
+        // Adopted nodes keep their inert document's dispatch.
+        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling" | "parentNode")
+            && node_index(object).is_some() && self.inert_interface(object).is_none()
+        {
+            self.state.work(1)?;
+            return self.dom_get(object, property)?
+                .ok_or_else(|| "Unavailable DOM node relationship.".into());
+        }
         if matches!(property,"id"|"className"|"classList"|"baseURI"|"dataset") && self.form_named_control(object,property) {return self.named_form_property(node_index(object).unwrap(),property);}
         if property=="baseURI" && self.text_content_receiver(object) {return self.node_base_uri_get(object);}
         if self.aria_reflection_member(object,property){return self.aria_reflection_get(object,property);}
@@ -9195,7 +9220,10 @@ impl Host for Bridge<'_> {
             return self.state.performance_field(object, property);
         }
         if object == DOCUMENT_FONTS { return Ok(Value::Undefined); }
-        if object==PERFORMANCE_TIMING {return self.state.navigation_timing.and_then(|t|t.value(property)).map(|n|Value::Number(n as f64)).ok_or_else(||format!("Unmeasured or unsupported PerformanceTiming member {property:?}."));}
+        if object == PERFORMANCE_TIMING {
+            return Ok(self.state.navigation_timing.and_then(|t| t.value(property))
+                .map_or(Value::Undefined, |n| Value::Number(n as f64)));
+        }
         if object == NAVIGATOR {
             return Ok(match property {
                 "userAgent" => Value::String(crate::http::USER_AGENT.into()),
@@ -10599,7 +10627,10 @@ impl Host for Bridge<'_> {
         if object == PERFORMANCE {
             return match method {
                 "now" => Ok(Value::Number(self.state.clock_ms(Instant::now()))),
-                "mark" => self.state.record_mark(args),
+                "mark" => {
+                    script_performance::validate_mark(args, None).map_err(|(_, message)| message)?;
+                    self.state.record_mark(args, None)
+                }
                 _ => Err(format!("Performance method {method:?} is not implemented.")),
             };
         }
@@ -11338,6 +11369,26 @@ mod background_style_tests;
 mod tests {
     use super::*;
     use crate::html;
+
+    #[test]
+    fn tree_walker_reads_live_links_across_detach_and_reinsertion() {
+        let (_, _, page, outcome) = setup(
+            "<div id=box><i></i><b></b><u></u></div>",
+            &[r#"
+                var box = document.getElementById('box');
+                var first = box.firstChild, last = box.lastChild, middle = first.nextSibling;
+                var walker = document.createTreeWalker(box, 1);
+                if (walker.firstChild() !== first || walker.nextSibling() !== middle) throw 'initial';
+                box.removeChild(middle);
+                if (walker.parentNode() !== null || middle.nextSibling !== null ||
+                    middle.previousSibling !== null || first.nextSibling !== last) throw 'detached';
+                box.appendChild(middle);
+                if (walker.previousSibling() !== last || walker.parentNode() !== box ||
+                    walker.lastChild() !== middle || middle.parentNode !== box) throw 'reinserted';
+            "#],
+        );
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
 
     #[test]
     fn readiness_load_refuses_incomplete_startup_on_a_fresh_turn() {

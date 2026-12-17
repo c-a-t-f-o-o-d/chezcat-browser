@@ -11563,6 +11563,32 @@ impl Runtime {
         result
     }
 
+    // Read both dictionary members before walking the detail graph. Getters
+    // in either stage can run script, including retiring the owning window.
+    fn prepare_mark_options(
+        &mut self, object: u32, fields: &mut [(&str, Value)], host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let [("detail", detail), ("startTime", start)] = fields else {
+            return Err(Fault::new("Invalid performance mark dictionary."));
+        };
+        if matches!(start, Value::Undefined) {
+            *start = host.call(object, "now", &[]).map_err(Fault::new)?;
+        }
+        if !matches!(detail, Value::Undefined | Value::Null) {
+            let window = host.native_access_owner(object)
+                .ok_or_else(|| Fault::new("Performance mark has no owning window."))?;
+            let previous = self.native_access_caller;
+            self.native_access_caller = previous.or_else(|| Some(self.browser_global.map(|(window, _)| window)));
+            let result = self.window_structured_clone(
+                std::slice::from_ref(detail), Value::Host(window), host,
+            );
+            self.native_access_caller = previous;
+            *detail = result?;
+            self.validate_native_access(object, host)?;
+        }
+        Ok(())
+    }
+
     fn call_host_unpublished(
         &mut self,
         object: u32,
@@ -11761,7 +11787,7 @@ impl Runtime {
         // Event payloads pin only values actually published to native records.
         use message_channel_interface::{EVENT as MESSAGE_EVENT, INIT as MESSAGE_INIT, PORTS as MESSAGE_PORTS};
         let history_graph_limit = host.history_graph_write_limit(object, method);
-        if !matches!(method, canvas_readback::METHOD | "PromiseRejectionEvent" | "FormDataEvent" | MESSAGE_EVENT | MESSAGE_INIT | MESSAGE_PORTS)
+        if !matches!(method, canvas_readback::METHOD | "mark" | "PromiseRejectionEvent" | "FormDataEvent" | MESSAGE_EVENT | MESSAGE_INIT | MESSAGE_PORTS)
             && !(history_graph_limit.is_some() && matches!(args.first(), Some(Value::Object(_))))
         {
             for value in args { self.pin_exported_value(value); }
@@ -12048,12 +12074,20 @@ impl Runtime {
             if let Some(fields)=&fields {for (name,value) in fields {if matches!(*name,"startContainer"|"endContainer") {if let Value::Host(node)=value {self.validate_native_access(*node,host)?;}}}}
         }
         if let Err((kind,message))=host.validate_dictionary_call(object,method,args,fields.as_deref()){
+            if method == "mark" && kind == "SyntaxError" {
+                return Err(Fault::thrown(self.native_dom_exception(kind, &message)?));
+            }
             if method==DOCUMENT_IMPORT_NODE&&kind=="NotSupportedError" || method==range_interface::STATIC&&kind!="TypeError" {return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             return Err(Fault::exception(kind,message));
         }
         if matches!(method, "getEntriesByType" | "mark") {
             // Argument conversion may have run script since the initial check.
             self.validate_native_access(object, host)?;
+        }
+        if method == "mark" {
+            if let Some(options) = fields.as_deref_mut() {
+                self.prepare_mark_options(object, options, host)?;
+            }
         }
         if method == "getEntriesByType" {
             if let Some(entries) = host.performance_entries(object, args) {
@@ -12068,7 +12102,7 @@ impl Runtime {
                 Fault::exception("TypeError", "FormDataEventInit.formData requires a genuine FormData.")
             })?;
         }
-        if !matches!(method, "PromiseRejectionEvent" | "FormDataEvent") {
+        if !matches!(method, "mark" | "PromiseRejectionEvent" | "FormDataEvent") {
             if let Some(fields) = &fields { for (_, value) in fields { self.pin_exported_value(value); } }
         }
         if method==range_interface::SURROUND_CONTENTS{return self.surround_native_range(object,args,host);}
@@ -12114,7 +12148,12 @@ impl Runtime {
             }
             self.finish_new_event_result(object,method,value,host)?;
             // The call inhibits transient collection during dictionary access.
-            // Only a successfully retained event exports these payload values.
+            // Only a successfully retained mark or event exports its payload.
+            if method == "mark" {
+                if let Some(("detail", value)) = fields.as_ref().and_then(|options| options.first()) {
+                    self.pin_exported_value(value);
+                }
+            }
             if matches!(method, "PromiseRejectionEvent" | "FormDataEvent") {
                 for (name, field) in fields.iter().flatten() {
                     if matches!(*name, "promise" | "reason" | "formData") {
