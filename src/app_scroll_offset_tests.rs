@@ -1422,3 +1422,114 @@ fn scroll_margin_fixed_header_app_reveals_section_link_below_header() {
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_margin_link");
 }
+
+#[test]
+fn scroll_padding_fixed_header_app_reveals_section_link_below_header() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("#action{display:block;position:fixed;left:220px;top:20px", "#action{display:block;position:fixed;left:220px;top:100px")
+        .replace("</style>", "html{scroll-padding-top:80px}</style>")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>")
+        .replace("</body>", "<div id=fixed-header style='position:fixed;left:0;top:0;width:628px;height:80px;background:#335577'></div></body>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "document.getElementById('bottom-marker').onclick=function(e){if(!e.isTrusted)throw 'trusted section link required';e.preventDefault();document.title='Trusted_padding_link';};action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'start'});document.title='Padding_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, 0);
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Padding_revealed");
+    assert_eq!(app.scroll, 820, "80px scroll padding keeps the 900px section below the fixed header");
+    let rect = app.page.border_rects[marker].unwrap();
+    let x = rect.x + 5;
+    let y = app.content_top() + rect.y - app.scroll + 5;
+    assert_eq!(y, app.content_top() + 85);
+    assert_eq!(screen_pixel(&app.draw(), 450, app.content_top() + 40), 0x335577);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    let (action, hit) = app.primary_anchor_down(x, y, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Section link below fixed header must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, x, y, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: f64::from(x), screen_y: f64::from(y),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_padding_link");
+}
+
+#[test]
+fn scroll_padding_mixed_sign_calc_aligns_app_link_at_actual_viewport_height() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("#action{display:block;position:fixed;left:220px;top:20px", "#action{display:block;position:fixed;left:220px;top:100px")
+        .replace("</style>", "html{scroll-padding-top:calc(10% - 20px)}</style>")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'start'});document.title='Calculated_padding';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Calculated_padding");
+    let inset = (f64::from(app.viewport_height()) * 0.1 - 20.0).round() as i32;
+    assert_eq!(inset, 15, "The used inset resolves against the App content scrollport");
+    assert_eq!(app.scroll, 900 - inset);
+    let rect = app.page.border_rects[marker].unwrap();
+    let x = rect.x + 5;
+    let y = app.content_top() + rect.y - app.scroll + 5;
+    assert_eq!(y, app.content_top() + inset + 5);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    assert_eq!(app.page.link_node_at(x, y - app.content_top() + app.scroll), Some(marker));
+}
+
+#[test]
+fn scroll_padding_nested_panel_aligns_link_inside_padded_scrollport() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;scroll-padding-top:30px;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
+        .replace("<a id=subject href=#destination></a>",
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(app.scroll, 0);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 242), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){document.getElementById('subject').scrollIntoView({block:'start',container:'nearest'});document.title='Padded_panel';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Padded_panel");
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&230));
+    assert_eq!(app.scroll, 0, "Nearest panel must not move the root");
+    assert_eq!(app.page.link_node_at(430, 242), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 242), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollTop!==230||root.scrollTop!==0||document.getElementById('subject').getBoundingClientRect().y-box.getBoundingClientRect().y!==30)throw 'nearest container geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let (action, hit) = app.primary_anchor_down(430, top + 242, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Nearest-revealed link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 430, top + 242, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput {
+        screen_x: 430.0, screen_y: f64::from(top + 242),
+        ..AnchorMouseInput::default()
+    };
+    assert!(matches!(
+        app.activate_anchor(hit, 430, top + 242, false, input).unwrap(),
+        AnchorDefault::Cancelled
+    ));
+    assert_eq!(app.document.title, "Trusted_link");
+}
