@@ -1240,3 +1240,54 @@ fn nested_horizontal_scene_moves_paint_and_hit_together() {
     assert_eq!(app.page.link_node_at(540, 260), None);
     assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0x336699);
 }
+
+#[test]
+fn measured_panel_scroll_to_method_reveals_trusted_app_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("left:20px;top:60px;width:80px", "left:260px;top:60px;width:80px");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let subject = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0x336699);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){box.scrollTo({left:120,top:0,behavior:'instant'});document.title='Method_scrolled';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Method_scrolled");
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&120));
+    assert_eq!(app.page.nested_scrolls().get(&panel), None);
+    assert_eq!(app.scroll, 0);
+    assert_eq!(app.page.link_node_at(540, 260), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 540, top + 260), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollLeft!==120||box.scrollTop!==0||root.scrollTop!==0)throw 'method offset readback';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "box.scrollBy({left:-20,top:0,behavior:'instant'});if(box.scrollLeft!==100)throw 'relative options';box.scrollBy(20,0);if(box.scrollLeft!==120)throw 'relative numbers';box.scrollTo(120,0);if(box.scrollLeft!==120)throw 'absolute numbers';var blocked=false;try{box.scrollTo({left:0,behavior:'smooth'});}catch(e){blocked=true;}if(!blocked||box.scrollLeft!==120)throw 'smooth guard';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "root.scrollTo({left:5,top:40});");
+    assert_eq!(result.errors, 1, "Root horizontal request must be guarded");
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(root.scrollTop!==0||box.scrollLeft!==120)throw 'root guard must preserve offsets';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    app.apply_script_scroll();
+    assert_eq!(app.page.nested_scrolls_x().get(&panel), Some(&120));
+    let (action, hit) = app.primary_anchor_down(540, top + 260, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Method-scrolled link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 540, top + 260, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: 540.0, screen_y: f64::from(top + 260),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, 540, top + 260, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_link");
+}

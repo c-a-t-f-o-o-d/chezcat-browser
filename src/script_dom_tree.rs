@@ -590,6 +590,7 @@ impl Bridge<'_> {
         match property {
             "getBoundingClientRect" if self.class_list_element_receiver(object) => Some("getBoundingClientRect"),
             "scrollIntoView" if self.class_list_element_receiver(object) => Some("scrollIntoView"),
+            "scrollTo" | "scrollBy" if self.class_list_element_receiver(object) => Some(if property == "scrollTo" { "scrollTo" } else { "scrollBy" }),
             "getAttributeNode" if self.attr_element_receiver(object) => Some("getAttributeNode"),
             "hasAttributes" if self.attr_element_receiver(object) => Some("hasAttributes"),
             "getAttributeNodeNS" if self.attr_element_receiver(object) => Some("getAttributeNodeNS"),
@@ -2045,6 +2046,9 @@ impl Bridge<'_> {
         }
         if method == "scrollIntoView" {
             return self.element_scroll_into_view(object, args).map(Some);
+        }
+        if matches!(method, "scrollTo" | "scrollBy") {
+            return self.element_scroll_method(object, method, args, None).map(Some);
         }
         if method == "focus" {
             let node = self.node(object)?;
