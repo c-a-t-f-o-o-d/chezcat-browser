@@ -500,6 +500,7 @@ impl App {
         if self.view != View::Page || self.native_page_stopped() { return false; }
         let Some(frame) = self.native_page_frame() else { return false };
         let rendered_scroll = frame.scroll;
+        let rendered_scroll_x = frame.scroll_x;
         let dom_generation = frame.dom_generation;
         let previous_focus = frame.native_focus;
         let focusable = frame.fragment_scroll.as_ref().and_then(|(_, part, _)| match part {
@@ -510,6 +511,7 @@ impl App {
             (self.native_scroll_fragment() == Some((fragment.as_str(), *part))).then_some(*result));
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
         self.scroll = rendered_scroll;
+        self.scroll_x = rendered_scroll_x;
         let Some((document, target)) = remote.scroll_when_laid_out.as_ref() else { return false; };
         if *document != self.script_epoch {
             remote.scroll_when_laid_out = None;

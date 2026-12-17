@@ -80,7 +80,7 @@ impl Bridge<'_> {
             "which"=>Value::Number(f64::from(input.button)+1.0),
             "screenX"=>Value::Number(input.screen_x),"screenY"=>Value::Number(input.screen_y),
             "clientX"|"x"=>Value::Number(input.client_x),"clientY"|"y"=>Value::Number(input.client_y),
-            "pageX"=>Value::Number(0.0+input.client_x),
+            "pageX"=>Value::Number(input.client_x+self.state.geometry.as_ref().map_or(0.0,|geometry|geometry.css_scroll_x())),
             "pageY"=>Value::Number(input.client_y+self.state.geometry.as_ref().map_or(0.0,|geometry|geometry.css_scroll_y())),
             "button"=>Value::Number(f64::from(input.button)),"buttons"=>Value::Number(0.0),
             "ctrlKey"=>Value::Bool(input.ctrl),"shiftKey"=>Value::Bool(input.shift),

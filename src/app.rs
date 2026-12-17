@@ -276,6 +276,7 @@ pub struct App {
     pub width: i32,
     pub height: i32,
     pub scroll: i32,
+    pub scroll_x: i32,
     pub source: Option<PathBuf>,
     pub status: String,
     validation_status:Option<(u64,String)>,
@@ -428,6 +429,7 @@ impl App {
             width: 1080,
             height: 760,
             scroll: 0,
+            scroll_x: 0,
             source: None,
             status: String::new(),
             validation_status:None,
@@ -1861,6 +1863,7 @@ impl App {
         self.embedded_video=None;
         self.cancel_script_requests();
         self.script_epoch = self.script_epoch.wrapping_add(1);
+        self.scroll_x = 0;
         self.visibility.clear();
         self.committed_request = None;
         self.network = loaded.network.clone();
@@ -2124,6 +2127,7 @@ impl App {
                     let _ = self.page.set_nested_scroll_x(&self.document, node, offset);
                 }
             }
+            self.page.set_root_scroll_x(self.scroll_x, self.width - 12);
         }
         self.finish_viewport_reflow(svg_started, svg_complete, previous_svg_error);
     }
@@ -2223,6 +2227,7 @@ impl App {
         let nested = page.take_nested_scroll_requests();
         let nested_x = page.take_nested_scroll_x_requests();
         let root = page.take_viewport_scroll_request();
+        let root_x = page.take_viewport_scroll_x_request();
         let mut changed = false;
         if self.alternate.is_none() {
             for (node, target) in nested {
@@ -2251,7 +2256,32 @@ impl App {
             }
             changed = true;
         }
+        if let Some(target) = root_x {
+            self.set_scroll_x(target);
+            changed = true;
+        }
         changed
+    }
+    fn set_scroll_x(&mut self, scroll: i32) {
+        if self.view != View::Page {
+            self.scroll_x = scroll.max(0);
+            if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(self.scroll_x); }
+            return;
+        }
+        let maximum = self.input_viewport().map_or(0, |viewport|
+            viewport.viewport_scroll_width.saturating_sub(self.width - 12).max(0));
+        let scroll = scroll.clamp(0, maximum);
+        let moved = scroll != self.scroll_x;
+        if moved {
+            self.anchor_geometry_scope = std::rc::Rc::new(());
+            self.select_popup = None;
+            self.hover = None;
+        }
+        self.scroll_x = scroll;
+        if !self.native_page_active() { self.page.set_root_scroll_x(scroll, self.width - 12); }
+        if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(scroll); }
+        if moved { self.refresh_native_hover(); }
+        if moved && self.native_page_active() { self.request_visual_update(); }
     }
     fn set_scroll(&mut self, scroll: i32) {
         let scroll = scroll.clamp(0, self.max_scroll());
@@ -2265,6 +2295,7 @@ impl App {
         self.page.set_scroll(self.scroll);
         if let Some(page) = &mut self.scripting {
             page.set_geometry_scroll(if self.view == View::Page { self.scroll } else { self.page_scroll });
+            page.set_geometry_scroll_x(self.scroll_x);
         }
         if moved{self.refresh_native_hover();}
         if moved && self.native_page_active() { self.request_native_scroll(); }
@@ -2352,6 +2383,9 @@ impl App {
             self.anchor_geometry_scope = std::rc::Rc::new(());
             self.hover = None;
             self.refresh_native_hover();
+        }
+        if horizontal && (remaining != 0 || !nested_changed) && self.view == View::Page {
+            self.set_scroll_x(self.scroll_x.saturating_add(remaining));
         }
         if !horizontal && (remaining != 0 || !nested_changed) { self.scroll_by(remaining); }
     }
