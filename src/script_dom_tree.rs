@@ -1619,9 +1619,18 @@ impl Bridge<'_> {
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
         let old_parent = self.state.tree.parents[child];
-        let first_select = self.prepare_detached_select_option(parent, child, method, reference)?;
+        let first_select = self.prepare_select_option_change(parent, child, method, reference)?;
         let first_select_edge = first_select.is_some();
-        if !first_select_edge { self.script_text_child_mutation_ancestors(parent, child)?; }
+        // Construct one original OPTION text leaf before admitting the option.
+        // No existing native option, connected/inert tree or resource is bypassed.
+        let fresh_option_text = matches!(method,"appendChild"|"insertBefore") && reference.is_none()
+            && self.doc.kind==crate::html::DocumentKind::Html
+            && self.doc.nodes[parent].namespace==crate::html::Namespace::Html && tag(self.doc,parent)=="option"
+            && self.state.dom.created.contains(&parent) && !self.state.dom.connected[parent]
+            && self.state.tree.parents[parent].is_none() && self.state.detached_nodes.contains(&parent)
+            && self.doc.nodes[parent].children.is_empty() && old_parent.is_none() && self.is_native_leaf_text(child)
+            && self.inert_node_type(node_handle(parent)).is_none();
+        if !first_select_edge && !fresh_option_text { self.script_text_child_mutation_ancestors(parent, child)?; }
         // Moving Text from an eligible script can run the original source
         // at the removal hook, before inserting at the destination.
         if let Some(source) = old_parent.filter(|_| method != "removeChild") {

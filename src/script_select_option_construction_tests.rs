@@ -15,4 +15,50 @@ fn select_option_construction_observers_ranges_and_no_input_events(){let(mut d,m
 #[test]
 fn select_option_construction_refusals_preserve_native_dom_and_recover(){for mode in 0..8{let(mut d,mut f,mut p)=fixture();let n=setup(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,"s.appendChild(a);s.selectedIndex=0;var watch=new MutationObserver(function(){});watch.observe(s,{childList:true,subtree:true});");if mode>=4{run(&mut d,&mut f,&mut p,"b.value='😀'.repeat(2046)+'ab';b.defaultSelected=true;");}let dom=format!("{:?}",d.nodes);let native=native_snapshot(&f);let before=(p.state.retained,p.state.dom_commits);let limit=p.state.retained_limit;p.begin_job();match mode%4{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};assert!(p.runtime.execute("s.appendChild(b);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(native_snapshot(&f),native);assert_eq!((p.state.retained,p.state.dom_commits),before);p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(b.parentNode!==null||watch.takeRecords().length||s.value!=='amber')throw 'silent refusal';s.appendChild(b);if(s.childNodes.length!==2||watch.takeRecords().length!==1)throw 'funded recovery';");assert!(f.controls[&n].select.as_ref().unwrap().options[0].dirty_selected);}}
 #[test]
-fn select_option_construction_connected_foreign_and_optgroup_boundaries(){for setup_tail in ["document.getElementById('form').appendChild(s);","b=document.createElementNS('urn:foreign','option');","b=document.createElement('optgroup');"]{let(mut d,mut f,mut p)=fixture();setup(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,"s.appendChild(a);");run(&mut d,&mut f,&mut p,setup_tail);let dom=format!("{:?}",d.nodes);let native=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(b);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{setup_tail}");assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(native_snapshot(&f),native);}}
+fn select_option_construction_foreign_and_optgroup_boundaries(){for setup_tail in ["b=document.createElementNS('urn:foreign','option');","b=document.createElement('optgroup');"]{let(mut d,mut f,mut p)=fixture();setup(&mut d,&mut f,&mut p);run(&mut d,&mut f,&mut p,"s.appendChild(a);");run(&mut d,&mut f,&mut p,setup_tail);let dom=format!("{:?}",d.nodes);let native=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(b);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{setup_tail}");assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(native_snapshot(&f),native);}}
+
+
+fn dynamic_options_fixture()->(Document,Forms,Page,usize){
+ let mut d=crate::html::parse("<!doctype html><body><form id=form><input id=neighbor value=seed><select id=s name=choice required><option id=a value=a selected>Alpha</option><option id=b value=b>Beta</option></select></form>");d.scripting_enabled=true;
+ let node=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("s")).unwrap();let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+ run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),view=s.options,events=0;s.addEventListener('input',function(){events++;});s.addEventListener('change',function(){events++;});var c=document.createElement('option');c.value='c';c.appendChild(document.createTextNode('Gamma'));var z=document.createElement('option');z.value='z';z.textContent='Zeta';");(d,f,p,node)
+}
+#[test]
+fn dynamic_options_connected_insert_append_remove_live_state_and_fallback(){
+ let(mut d,mut f,mut p,n)=dynamic_options_fixture();let owner=f.controls[&n].owner;let root=f.controls[&n].group_root;
+ run(&mut d,&mut f,&mut p,"c.defaultSelected=true;s.insertBefore(c,b);s.appendChild(z);if(view!==s.options||view.length!==4||view[1]!==c||view[3]!==z||s.selectedIndex!==1||s.value!=='c'||!c.selected||a.selected||events)throw 'insertion';s.removeChild(c);if(s.value!=='a'||view.length!==3||c.parentNode!==null||c.isConnected)throw 'first fallback';s.removeChild(a);s.removeChild(z);if(s.value!=='b'||view.length!==1||view[0]!==b||events||s.form!==document.getElementById('form')||document.getElementById('neighbor').value!=='seed')throw 'removal';");
+ let control=&f.controls[&n];assert_eq!((control.owner,control.group_root,control.required),(owner,root,true));assert_eq!(control.caption,"Beta");assert_eq!(control.value.text(),"b");assert_eq!(control.select.as_ref().unwrap().options.len(),1);
+ run(&mut d,&mut f,&mut p,"s.removeChild(b);if(view.length||s.selectedIndex!==-1||s.value!=='')throw 'empty';");assert_eq!(f.controls[&n].caption,"");assert_eq!(f.controls[&n].select.as_ref().unwrap().selected,None);
+}
+#[test]
+fn dynamic_options_preserve_dirty_selection_by_identity_and_normalize_tree_order(){
+ let(mut d,mut f,mut p,n)=dynamic_options_fixture();
+ run(&mut d,&mut f,&mut p,"s.selectedIndex=1;c.defaultSelected=true;s.insertBefore(c,a);if(s.value!=='b'||s.selectedIndex!==2||!b.selected||c.selected||!a.defaultSelected)throw 'dirty survivor';z.defaultSelected=true;s.appendChild(z);if(s.value!=='z'||s.selectedIndex!==3||b.selected)throw 'last selected';s.removeChild(c);if(s.value!=='z'||s.selectedIndex!==2)throw 'identity';");
+ let state=f.controls[&n].select.as_ref().unwrap();assert_eq!(state.options.iter().map(|o|o.dirty_selected).collect::<Vec<_>>(),vec![false,true,false]);
+ run(&mut d,&mut f,&mut p,"document.getElementById('form').reset();if(s.value!=='z'||s.selectedIndex!==2||events)throw 'updated defaults';");assert!(f.controls[&n].select.as_ref().unwrap().options.iter().all(|o|!o.dirty_selected));
+}
+#[test]
+fn dynamic_options_mutation_records_ranges_and_inherited_disabled_metadata(){
+ let(mut d,mut f,mut p,n)=dynamic_options_fixture();f.controls.get_mut(&n).unwrap().disabled=true;
+ let original=f.controls[&n].owner;run(&mut d,&mut f,&mut p,"var watch=new MutationObserver(function(){});watch.observe(s,{childList:true});var range=document.createRange();range.selectNodeContents(s);s.insertBefore(c,b);s.removeChild(a);var records=watch.takeRecords();if(records.length!==2||records[0].target!==s||records[0].addedNodes[0]!==c||records[0].nextSibling!==b||records[1].removedNodes[0]!==a||range.startOffset!==0||range.endOffset!==1||events)throw 'normal DOM hooks';");
+ assert!(f.controls[&n].disabled);assert_eq!(f.controls[&n].owner,original);assert_eq!(f.controls[&n].value.text(),"c");
+}
+#[test]
+fn dynamic_options_insert_remove_refusal_is_atomic_and_recovers(){
+ for operation in ["s.insertBefore(c,b);","s.appendChild(c);","s.removeChild(a);"] {for mode in 0..4 {
+  let(mut d,mut f,mut p,_)=dynamic_options_fixture();run(&mut d,&mut f,&mut p,"var watch=new MutationObserver(function(){});watch.observe(s,{childList:true});");let dom=format!("{:?}",d.nodes);let native=native_snapshot(&f);let before=(p.state.retained,p.state.dom_commits);let limit=p.state.retained_limit;p.begin_job();
+  match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};
+  assert!(p.runtime.execute(operation,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{operation} mode={mode}");assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(native_snapshot(&f),native);assert_eq!((p.state.retained,p.state.dom_commits),before);
+  p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||s.value!=='a'||view.length!==2)throw 'refusal leaked';");run(&mut d,&mut f,&mut p,operation);run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length!==1||events)throw 'funded recovery';");
+ }}
+}
+#[test]
+fn dynamic_options_fresh_text_leaf_uses_native_dom_hooks_and_refusal(){
+ for mode in 0..4 {let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var o=document.createElement('option'),t=document.createTextNode('Gamma'),watch=new MutationObserver(function(){});watch.observe(o,{childList:true});");let dom=format!("{:?}",d.nodes);let before=p.state.retained;let limit=p.state.retained_limit;p.begin_job();match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};assert!(p.runtime.execute("o.appendChild(t);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(p.state.retained,before);p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||o.firstChild!==null)throw 'text refusal';o.insertBefore(t,null);var r=watch.takeRecords();if(r.length!==1||r[0].addedNodes[0]!==t||t.parentNode!==o||o.textContent!=='Gamma')throw 'text recovery';");}
+}
+#[test]
+fn dynamic_options_unadmitted_moves_groups_and_existing_option_text_stay_atomic(){
+ for code in ["s.appendChild(a);","s.insertBefore(b,a);","a.appendChild(document.createTextNode('more'));","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"] {
+  let(mut d,mut f,mut p,_)=dynamic_options_fixture();let native=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(native_snapshot(&f),native);run(&mut d,&mut f,&mut p,"if(view.length!==2||s.value!=='a'||a.parentNode!==s||b.parentNode!==s)throw 'boundary mutation';");
+ }
+}
