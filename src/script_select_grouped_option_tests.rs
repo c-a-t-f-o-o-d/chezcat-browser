@@ -60,7 +60,7 @@ fn grouped_option_value_bound_and_native_group_mismatch_preserve_atomic_guards()
 
 #[test]
 fn grouped_option_connected_group_edits_nested_groups_foreign_and_multiple_remain_guarded(){
- for code in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElementNS('urn:foreign','option'));","s.appendChild(b);"]{let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(snapshot(&f),native);}
+ for code in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElementNS('urn:foreign','option'));"]{let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(snapshot(&f),native);}
  let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(document.createElementNS('urn:foreign','option'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(snapshot(&f),native);
  // Detached passive topology may be constructed without native admission.
  // The checked SELECT edge, not that earlier author effect, must refuse it.

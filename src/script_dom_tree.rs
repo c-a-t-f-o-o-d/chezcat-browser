@@ -1634,9 +1634,9 @@ impl Bridge<'_> {
         if !first_select_edge && !fresh_option_text { self.script_text_child_mutation_ancestors(parent, child)?; }
         // Moving Text from an eligible script can run the original source
         // at the removal hook, before inserting at the destination.
-        if let Some(source) = old_parent.filter(|source| method != "removeChild" && !(first_select_edge && *source==parent)) {
-            // The native plan checked both edges of an admitted same-parent
-            // OPTION relocation. Every other source retains its ancestry guard.
+        if let Some(source) = old_parent.filter(|_| method != "removeChild" && !first_select_edge) {
+            // The native capability checked both source and destination for
+            // admitted OPTION/category moves. Other sources retain this guard.
             self.text_child_mutation_ancestors(source, child)?;
         }
         let (descendants, depth, referrer_policy) = if first_select_edge {

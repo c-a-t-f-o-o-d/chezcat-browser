@@ -297,10 +297,10 @@ fn select_state(doc: &Document, node: usize) -> (SelectState, bool, usize) {
     select_state_for_children(doc, &doc.nodes[node].children)
 }
 fn select_state_for_children(doc: &Document, children: &[usize]) -> (SelectState, bool, usize) {
-    select_state_for_projection(doc, children, None)
+    select_state_for_projection(doc, children, &[])
 }
-// Borrow one checked group projection while the authoritative DOM is unchanged.
-fn select_state_for_projection(doc: &Document, children: &[usize], group_children: Option<(usize, &[usize])>) -> (SelectState, bool, usize) {
+// Borrow checked group projections while the authoritative DOM is unchanged.
+fn select_state_for_projection(doc: &Document, children: &[usize], group_children: &[(usize, &[usize])]) -> (SelectState, bool, usize) {
     let mut state = SelectState {
         options: Vec::new(),
         rows: Vec::new(),
@@ -374,8 +374,8 @@ fn select_state_for_projection(doc: &Document, children: &[usize], group_childre
                     break;
                 }
                 state.rows.push(SelectRow::Group { node: child, label });
-                let children = group_children.filter(|(node, _)| *node == child)
-                    .map_or(doc.nodes[child].children.as_slice(), |(_, children)| children);
+                let children = group_children.iter().find(|(node, _)| *node == child)
+                    .map_or(doc.nodes[child].children.as_slice(), |(_, children)| *children);
                 stack.extend(children.iter().rev().map(|&node| (node, Some(child))));
             }
             "select" | "script" | "style" | "template" | "datalist" | "iframe" | "object" => {}
