@@ -162,56 +162,62 @@ impl Forms {
         Ok(plan)
     }
 
-    // Prospective direct options belong to a detached created single SELECT.
-    // Rebuild only this select's unpublished state; existing selectedness and
-    // option dirtiness survive by native node identity, not default attributes.
-    pub(crate) fn prepare_detached_select_option(&self, doc: &Document, parent: usize, child: usize, children: &[usize]) -> Result<SelectFormPlan, String> {
+    // Stage one direct OPTION insertion/removal; live state survives by identity.
+    pub(crate) fn prepare_select_option_change(&self, doc:&Document, parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
         if self.limited || self.controls.contains_key(&child)
-            || self.controls.get(&parent).is_some_and(|c| c.kind != Kind::Select || c.owner.is_some() || c.group_root != parent)
-            || !self.controls.contains_key(&parent) && self.controls.len() >= MAX_CONTROLS {
-            return Err("Native form limit or identity conflict before detached SELECT construction.".into());
+            || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
+            || !self.controls.contains_key(&parent)&&self.controls.len()>=MAX_CONTROLS {
+            return Err("Native form limit or identity conflict before SELECT change.".into());
         }
-        if doc.nodes.get(parent).is_none_or(|n| n.namespace != crate::html::Namespace::Html)
-            || tag(doc, parent) != "select" || doc.attr(parent, "multiple").is_some()
-            || doc.attr(parent, "form").is_some() || doc.attr(parent, "size").is_some_and(|v| v != "1")
-            || children.last() != Some(&child) || children.len() != doc.nodes[parent].children.len() + 1
-            || children[..children.len()-1] != doc.nodes[parent].children {
-            return Err("Detached SELECT construction requires direct single-select append order.".into());
-        }
-        for &option in children {
-            let Some(node) = doc.nodes.get(option) else { return Err("Invalid OPTION identity.".into()); };
-            if node.namespace != crate::html::Namespace::Html || tag(doc, option) != "option"
-                || node.children.len() > 1 || node.children.iter().any(|&n| doc.nodes.get(n).is_none_or(|n|
-                    n.namespace != crate::html::Namespace::None || !n.children.is_empty() || !matches!(n.kind, NodeKind::Text(_)))) {
-                return Err("Detached SELECT construction accepts direct OPTION text only.".into());
+        let before=&doc.nodes.get(parent).ok_or("Invalid SELECT identity.")?.children;
+        let inserting=children.len()==before.len()+1 && !before.contains(&child)
+            && children.iter().copied().filter(|n|*n!=child).eq(before.iter().copied());
+        let removing=children.len()+1==before.len() && before.contains(&child)
+            && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied());
+        if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
+            || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
+            || !inserting&&!removing {return Err("SELECT change requires one direct insertion or removal.".into());}
+        for &option in before.iter().chain(children) {
+            let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
+            if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
+                || node.children.iter().any(|&n|doc.nodes.get(n).is_none_or(|n|n.namespace!=crate::html::Namespace::None||!n.children.is_empty()||!matches!(n.kind,NodeKind::Text(_)))) {
+                return Err("SELECT change accepts direct OPTION text only.".into());
             }
         }
-        let old = self.controls.get(&parent).and_then(|c| c.select.as_ref());
-        if old.is_some_and(|s| s.options.len() != doc.nodes[parent].children.len()
-            || s.options.iter().zip(&doc.nodes[parent].children).any(|(o,n)| o.node != *n)) {
-            return Err("Existing detached SELECT option identities differ from the DOM.".into());
+        let old_control=self.controls.get(&parent);let old=old_control.and_then(|c|c.select.as_ref());
+        if old.is_some_and(|s|s.options.len()!=before.len()||s.options.iter().zip(before).any(|(o,n)|o.node!=*n)) {
+            return Err("Existing SELECT option identities differ from the DOM.".into());
         }
-        let options = self.controls.values().filter_map(|c| c.select.as_ref()).fold(0usize, |n,s| n.saturating_add(s.options.len()));
-        if options >= MAX_TOTAL_OPTIONS || children.len() > MAX_SELECT_OPTIONS { return Err("Native SELECT option limit reached before append.".into()); }
-        let bytes = self.controls.values().fold(0usize, |n,c| n.saturating_add(c.name.len())
-            .saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
-        let (mut selected, limited, _) = select_state_for_children(doc, children);
-        if limited { return Err("Prospective SELECT state exceeds native limits.".into()); }
-        if let Some(old) = old {
-            for (next, prior) in selected.options.iter_mut().zip(&old.options) { next.dirty_selected = prior.dirty_selected; }
-            selected.selected = if doc.attr(child,"selected").is_some() { Some(children.len()-1) }
-                else { old.selected.or_else(|| selected.options.iter().position(|o| !o.disabled)) };
+        let others=self.controls.iter().filter(|(n,_)|**n!=parent);
+        let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(children.len(),|n,s|n.saturating_add(s.options.len()));
+        if options>MAX_TOTAL_OPTIONS||children.len()>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
+        let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
+        let(mut selected,limited,_)=select_state_for_children(doc,children);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
+        if let Some(old)=old {
+            let mut last=None;
+            for (index,next) in selected.options.iter_mut().enumerate() {
+                if let Some((at,prior))=old.options.iter().enumerate().find(|(_,o)|o.node==next.node) {
+                    next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
+                    if old.selected==Some(at){last=Some(index);}
+                } else if inserting&&next.node==child&&next.default_selected {last=Some(index);}
+            }
+            selected.selected=last.or_else(||selected.options.iter().position(|o|!o.disabled));
+            selected.initially_selected=selected.options.iter().rposition(|o|o.default_selected);
         }
-        let backing = 16usize.checked_mul(std::mem::size_of::<(usize, Control)>())
-            .and_then(|n| n.checked_add(selected.options.capacity().checked_mul(std::mem::size_of::<SelectOption>())?))
-            .and_then(|n| n.checked_add(selected.rows.capacity().checked_mul(std::mem::size_of::<SelectRow>())?))
-            .ok_or("Detached SELECT backing overflow.")?;
-        let (control, extra, retained) = native_select_control(doc, parent, parent, selected)?;
-        if bytes.checked_add(extra).is_none_or(|n| n > MAX_TOTAL_VALUE_BYTES) { return Err("Prospective SELECT payload exceeds native limits.".into()); }
-        let mut plan = SelectFormPlan::default();
-        plan.retained_bytes = backing.checked_add(retained).ok_or("Detached SELECT retained backing overflow.")?;
-        plan.additions.insert(parent, control);
-        Ok(plan)
+        let backing=16usize.checked_mul(std::mem::size_of::<(usize,Control)>())
+            .and_then(|n|n.checked_add(selected.options.capacity().checked_mul(std::mem::size_of::<SelectOption>())?))
+            .and_then(|n|n.checked_add(selected.rows.capacity().checked_mul(std::mem::size_of::<SelectRow>())?)).ok_or("SELECT backing overflow.")?;
+        let(mut control,extra,retained)=native_select_control(doc,parent,parent,selected)?;
+        if let Some(old)=old_control {
+            control.owner=old.owner;control.group_root=old.group_root;control.disabled=old.disabled;
+            control.readonly=old.readonly;control.required=old.required;control.tab_index=old.tab_index;
+            control.dirty_value=old.dirty_value;control.last_value_change_user=old.last_value_change_user;
+            control.checked=old.checked;control.indeterminate=old.indeterminate;control.dirty_checked=old.dirty_checked;
+            control.initially_checked=old.initially_checked;control.image_point=old.image_point;control.max_length=old.max_length;
+        }
+        if bytes.checked_add(extra).is_none_or(|n|n>MAX_TOTAL_VALUE_BYTES){return Err("Prospective SELECT payload exceeds native limits.".into());}
+        let mut plan=SelectFormPlan::default();plan.retained_bytes=backing.checked_add(retained).ok_or("SELECT retained backing overflow.")?;
+        plan.additions.insert(parent,control);Ok(plan)
     }
 
     pub(crate) fn prepare_selects(&self, fragment: Option<(&Document, usize)>) -> Result<SelectFormPlan, String> {
@@ -344,7 +350,7 @@ mod select_option_construction_capacity_tests {
         let select = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("s")).unwrap();
         let option = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("o")).unwrap();
         let mut forms = Forms::new(&doc); forms.controls.remove(&select);
-        let plan = forms.prepare_detached_select_option(&doc,select,option,&[option]).unwrap();
+        let plan = forms.prepare_select_option_change(&doc,select,option,&[option]).unwrap();
         let control = &plan.additions[&select]; let state = control.select.as_ref().unwrap();
         assert!(control.value.chars.capacity() > control.value.chars.len(), "fixture must exercise real iterator allocation slack");
         let payload = control.name.capacity() + control.initial.capacity() + control.caption.capacity()
