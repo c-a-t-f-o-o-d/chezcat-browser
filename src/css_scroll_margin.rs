@@ -30,11 +30,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, name: &str, value: &str) 
             "scroll-margin-bottom" => 2, _ => 3 }][..]
     };
     if matches!(value, "inherit" | "initial" | "unset") {
-        for &side in sides {
-            style.scroll_margin[side] = if value == "inherit" {
-                parent.scroll_margin[side]
-            } else { Length::Px(0.0) };
-        }
+        super::custom_properties::reset_box(style, parent, name, value == "inherit");
     } else if name == "scroll-margin" {
         if let Some(values) = shorthand(value) { style.scroll_margin = values; }
     } else if let Some(value) = length(value) {
@@ -60,6 +56,27 @@ mod tests {
         assert_eq!(style.scroll_margin, [Length::Em(1.0),Length::Px(2.0),Length::Px(3.0),Length::Px(-4.0)]);
         assert_eq!(computed("#parent{scroll-margin:8px}").scroll_margin, [Length::Px(0.0);4]);
         assert_eq!(computed("#parent{scroll-margin:8px} #test{scroll-margin:inherit}").scroll_margin, [Length::Px(8.0);4]);
+    }
+
+    #[test]
+    fn scroll_margin_variables_reset_invalid_winners_and_inherit_computed_lengths() {
+        let resolved = computed("#parent{--header:80px} #test{scroll-margin:7px;scroll-margin-top:var(--header)}");
+        assert_eq!(resolved.scroll_margin, [Length::Px(80.0),Length::Px(7.0),Length::Px(7.0),Length::Px(7.0)]);
+        let missing = computed("#test{scroll-margin:7px;scroll-margin-top:var(--missing)}");
+        assert_eq!(missing.scroll_margin, [Length::Px(0.0),Length::Px(7.0),Length::Px(7.0),Length::Px(7.0)]);
+        let inherited = computed("#parent{font-size:20px;scroll-margin-top:2em} #test{font-size:10px;scroll-margin-top:inherit}");
+        assert_eq!(inherited.scroll_margin[0], Length::Px(40.0));
+    }
+
+    #[test]
+    fn scroll_margin_viewport_units_resolve_before_presentation() {
+        let doc = crate::html::parse("<style>#test{scroll-margin-top:10vh}</style><div id=test></div>");
+        let id = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("test")).unwrap();
+        let result = super::super::compute_with_environment_and_properties(
+            &doc, &HashMap::new(), None, Some(super::super::MediaEnvironment {
+                width: 640.0, height: 480.0, hover: super::super::Hover::Hover }));
+        assert_eq!(result.styles[id].scroll_margin[0].resolve(0.0, 16.0, 16.0), Some(48.0));
+        assert_eq!(result.computed_properties.read_presentation(id).unwrap().unwrap().scroll_margin[0], Some(48.0));
     }
 
     #[test]
