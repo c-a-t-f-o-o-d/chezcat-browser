@@ -337,3 +337,126 @@ if(item.form!==document.getElementById('f')||item.value!=='action'||source.isCon
     assert_eq!(forms.controls[&node].owner, Some(id(&doc, "f")));
     assert!(page.take_image_changes().2.is_empty());
 }
+
+#[test]
+fn created_button_passive_replace_child_updates_native_caption_and_preserves_owner() {
+    let (mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var button=document.createElement('button');button.id='created';button.name='submitter';
+button.type='submit';button.value='selected';
+var outer=document.createElement('span'),old=document.createTextNode('Old');
+outer.appendChild(old);button.appendChild(outer);
+document.getElementById('host').appendChild(button);
+var replacement=document.createElement('span');replacement.textContent='New caption';
+if(outer.replaceChild(replacement,old)!==old||old.parentNode!==null||old.isConnected||
+   replacement.parentNode!==outer||!replacement.isConnected||button.textContent!=='New caption'||
+   button.form!==document.getElementById('f')||button.value!=='selected')
+    throw 'native caption replacement';
+"#);
+    let node=id(&doc,"created");
+    assert_eq!(forms.controls[&node].caption,"New caption");
+    assert_eq!(query(&doc,&forms,"f",Some(node)).as_deref(),Some("neighbor=seed&submitter=selected"));
+    run(&mut doc,&mut forms,&mut page,r#"
+var label=document.createTextNode('Search');
+if(button.replaceChild(label,outer)!==outer||outer.parentNode!==null||!label.isConnected||
+   button.textContent!=='Search'||replacement.isConnected)throw 'direct caption replacement';
+var resource=document.createElement('img');resource.src='/unrequested.png';
+var input=document.createElement('input');
+var move=document.createElement('span');move.textContent='Moved';
+var donor=document.createDocumentFragment();donor.appendChild(move);
+if(button.replaceChild(move,label)!==label||donor.firstChild!==null||move.parentNode!==button||
+   button.textContent!=='Moved')throw 'caption from fragment';
+var second=document.createElement('span');second.textContent='Same button';
+// Build both children before admitting this second native button.
+var siblingButton=document.createElement('button'),first=document.createTextNode('First ');
+siblingButton.id='sibling';siblingButton.appendChild(first);siblingButton.appendChild(second);
+document.getElementById('host').appendChild(siblingButton);
+if(siblingButton.replaceChild(second,first)!==first||siblingButton.childNodes.length!==1||
+   siblingButton.firstChild!==second||siblingButton.textContent!=='Same button')throw 'same caption owner';
+if(siblingButton.replaceChild(second,second)!==second||siblingButton.firstChild!==second||
+   siblingButton.childNodes.length!==1)throw 'self caption replacement';
+var guarded=document.createElement('span');guarded.textContent='Guarded';
+var other=document.createElement('button');other.appendChild(guarded);document.getElementById('destination').appendChild(other);
+"#);
+    let before=controls(&forms);
+    let links=doc.nodes[node].children.clone();
+    assert_eq!(forms.controls[&node].caption,"Moved");
+    assert_eq!(forms.controls[&id(&doc,"sibling")].caption,"Same button");
+    for source in ["button.replaceChild(resource,move);","button.replaceChild(input,move);",
+        "button.replaceChild(guarded,move);"] {
+        assert_eq!(page.console_eval(&mut doc,&mut forms,source).errors,1,"{source}: {}",page.report());
+        assert_eq!(controls(&forms),before);
+        assert_eq!(doc.nodes[node].children,links);
+        assert!(page.take_image_changes().2.is_empty());
+        assert!(page.take_dynamic_scripts().is_empty());
+    }
+    run(&mut doc,&mut forms,&mut page,r#"
+var destination=document.getElementById('destination'), placeholder=document.createElement('span');
+destination.appendChild(placeholder);
+if(destination.replaceChild(move,placeholder)!==placeholder||move.parentNode!==destination||
+   button.textContent!==''||button.form!==document.getElementById('f')||button.value!=='selected')
+    throw 'source caption replacement';
+"#);
+    assert_eq!(forms.controls[&node].caption,"");
+    assert_eq!(query(&doc,&forms,"f",Some(node)).as_deref(),Some("neighbor=seed&submitter=selected"));
+}
+
+#[test]
+fn created_button_replace_child_splices_a_whole_fragment_atomically() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var button=document.getElementById('parsed'), old=button.firstChild;
+var donor=document.createDocumentFragment(), left=document.createElement('span');
+var right=document.createTextNode(' results');
+left.textContent='Find';donor.appendChild(left);donor.appendChild(right);
+if(button.replaceChild(donor,old)!==old || old.isConnected || old.parentNode!==null ||
+   donor.firstChild!==null || button.firstChild!==left || button.lastChild!==right ||
+   !left.isConnected || !right.isConnected || button.value!=='before' ||
+   button.form!==document.getElementById('f'))throw 'fragment transfer';
+"#);
+    let node = id(&doc, "parsed");
+    assert_eq!(forms.controls[&node].caption, "Find results");
+    run(&mut doc, &mut forms, &mut page, r#"
+var text=left.firstChild;
+donor.appendChild(document.createTextNode('Show'));
+if(left.replaceChild(donor,text)!==text || donor.firstChild!==null || text.isConnected)
+    throw 'nested caption';
+var blocked=document.createDocumentFragment(), safe=document.createTextNode('blocked');
+var input=document.createElement('input');
+blocked.appendChild(safe);blocked.appendChild(input);
+"#);
+    assert_eq!(forms.controls[&node].caption, "Show results");
+    let before = controls(&forms);
+    let result = page.console_eval(&mut doc, &mut forms, "button.replaceChild(blocked,left);");
+    assert_eq!(result.errors, 1);
+    assert_eq!(controls(&forms), before);
+    run(&mut doc, &mut forms, &mut page, r#"
+if(blocked.firstChild!==safe || blocked.lastChild!==input || input.parentNode!==blocked ||
+   button.firstChild!==left || !left.isConnected || right.parentNode!==button)
+    throw 'atomic refusal';
+if(button.replaceChild(donor,right)!==right || right.isConnected ||
+   button.lastChild!==left || button.textContent!=='Show')throw 'empty fragment';
+"#);
+    assert_eq!(forms.controls[&node].caption, "Show");
+    assert_eq!(forms.controls[&node].owner, Some(id(&doc, "f")));
+}
+
+#[test]
+fn created_button_alternating_captions_reuse_retained_storage() {
+    let (mut doc, mut forms, mut page) = fixture();
+    let node = id(&doc, "parsed");
+    run(&mut doc, &mut forms, &mut page, r#"
+var target=document.getElementById('parsed'), short=target.firstChild;
+var longLabel=document.createTextNode('A much longer caption than the original button');
+target.replaceChild(longLabel,short);
+"#);
+    let capacity = forms.controls[&node].caption.capacity();
+    for _ in 0..3 {
+        run(&mut doc, &mut forms, &mut page, "target.replaceChild(short,longLabel);");
+        assert_eq!(forms.controls[&node].caption, "Parsed caption");
+        assert_eq!(forms.controls[&node].caption.capacity(), capacity);
+        run(&mut doc, &mut forms, &mut page, "target.replaceChild(longLabel,short);");
+        assert_eq!(forms.controls[&node].caption, "A much longer caption than the original button");
+        assert_eq!(forms.controls[&node].caption.capacity(), capacity);
+    }
+}

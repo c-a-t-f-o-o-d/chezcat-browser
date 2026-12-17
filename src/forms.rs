@@ -1777,7 +1777,7 @@ mod hidden_inputs;
 mod text_inputs;
 #[path = "forms_buttons.rs"]
 mod buttons;
-pub(crate) use buttons::{button_caption_node, button_caption_work, validate_button_caption, ButtonAttributePlan};
+pub(crate) use buttons::{button_caption_node, button_caption_work, projected_button_caption, validate_button_caption, ButtonAttributePlan};
 pub(crate) use text_inputs::InputPlan;
 pub(crate) use select_fragments::{fragment_checkbox_input, native_radio_input, fragment_text_input, textarea_content, SelectFormPlan};
 #[path = "forms_textarea_clones.rs"]
