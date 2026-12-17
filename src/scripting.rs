@@ -288,6 +288,8 @@ mod script_meta_element;
 mod script_title_element;
 #[path = "script_history.rs"]
 mod script_history;
+#[path = "script_performance.rs"]
+mod script_performance;
 #[cfg(test)]
 pub use script_history::HistoryData;
 use script_history::HistoryState;
@@ -640,6 +642,7 @@ struct State {
     animation_callbacks: u64,
     clock_origin: Instant,
     navigation_timing:Option<crate::network_trace::DocumentTiming>,
+    marks: Vec<script_performance::Mark>,
     embedded_video:Option<crate::embedded_video::Snapshot>,
     media_changes:script_media::Changes,
     media_play:script_media_play::State,
@@ -762,6 +765,7 @@ impl State {
             animation_callbacks: 0,
             clock_origin: Instant::now(),
             navigation_timing:None,
+            marks: Vec::new(),
             embedded_video:None,
             media_changes:script_media::Changes::default(),
             media_play:script_media_play::State::default(),
@@ -1456,6 +1460,8 @@ impl Page {
             (HISTORY, "back"),
             (HISTORY, "forward"),
             (PERFORMANCE, "now"),
+            (PERFORMANCE, "getEntriesByType"),
+            (PERFORMANCE, "mark"),
             (DOCUMENT, "getElementsByTagName"),
             (DOCUMENT, "querySelector"),
             (DOCUMENT, "querySelectorAll"),
@@ -1470,6 +1476,8 @@ impl Page {
         ] {
             let function = if object == HISTORY {
                 runtime.host_method_with_length(object, method, script_history::history_method_length(method).unwrap())
+            } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
+                runtime.host_method_with_length(object, method, 1)
             } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
                 else if object==DOCUMENT&&method=="createComment" {runtime.host_method_with_length(object,method,1)}
                 else if object==DOCUMENT&&method=="createDocumentFragment" {runtime.host_method_with_length(object,method,0)}
@@ -5026,6 +5034,7 @@ impl Host for Bridge<'_> {
         } else if object==DOCUMENT {Some((WINDOW,"Document"))}
         else if self.attr_receiver(object) {Some((WINDOW,"Node"))} else {None};
         let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY)
+            || script_performance::handle(object)
             || self.attr_receiver(object) || self.event_receiver(object) || self.class_list_receiver(object) || self.named_map_receiver(object)
             || node_list_index(object).is_some_and(|index|index<self.state.node_lists.len())
             || collection_handle_index(object).is_some_and(|index|index<self.state.dom.collections.len())
@@ -5361,6 +5370,7 @@ impl Host for Bridge<'_> {
         else {self.ordinary_lookup_tail(object)}
     }
     fn native_access_owner(&self, object: u32) -> Option<u32> {
+        if script_performance::handle(object) { return Some(WINDOW); }
         if (DATASET_BASE..EVENT_BASE).contains(&object){return Some(WINDOW);}
         if self.validity_receiver(object){return Some(WINDOW);}
         if self.class_list_receiver(object){return Some(WINDOW);}
@@ -5559,7 +5569,10 @@ impl Host for Bridge<'_> {
         if self.element_sibling_member(object,property) || self.assigned_slot_lookup(object,property) && self.slottable(object).is_some() {return true;}
         if self.ordinary_event_owner(object).is_some() {return false;}
         if self.media_element_receiver(object) && matches!(property,"currentSrc"|"videoWidth"|"videoHeight"|"duration"|"paused"|"ended"|"seeking"|"readyState"|"networkState") {return true;}
-        if object==PERFORMANCE&&property=="timing"||object==PERFORMANCE_TIMING&&self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()) {return true;}
+        if script_performance::handle(object) {
+            return self.state.performance_keys(object).contains(&property);
+        }
+        if object==PERFORMANCE&&matches!(property, "timing" | "navigation")||object==PERFORMANCE_TIMING&&self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()) {return true;}
         object == WINDOW && property == "history" || object == HISTORY && matches!(property, "state" | "length")
             || self.created_event_readonly(object, property) || self.attr_readonly(object, property) || self.dom_readonly(object, property)
             || collection_handle_index(object).is_some()
@@ -6087,6 +6100,7 @@ impl Host for Bridge<'_> {
         self.control_range(object,method,args)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return &[(0, true)]; }
         if script_control_select::range_method(method) {return &[(0,false),(1,false),(2,true)];}
         if object == DOCUMENT_FONTS && method == "check" {
             return match args.get(1) {
@@ -6633,6 +6647,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return 1; }
         if script_control_select::range_method(method) {return 2;}
         if object == DOCUMENT_FONTS && method == "check" { return 1; }
         if crate::javascript::file_reader_interface::read_operation(method) { return 1; }
@@ -8005,7 +8020,7 @@ impl Host for Bridge<'_> {
 
     fn own_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
         // Timing attributes are inherited, never enumerable own data.
-        if object == PERFORMANCE_TIMING { self.state.work(1)?; return Ok(Vec::new()); }
+        if object == PERFORMANCE_TIMING || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
@@ -8036,6 +8051,11 @@ impl Host for Bridge<'_> {
     }
 
     fn inherited_keys(&mut self,object:u32) -> Result<Vec<String>,String> {
+        if script_performance::handle(object) {
+            let keys = self.state.performance_keys(object);
+            self.state.work(keys.len())?;
+            return Ok(keys.iter().copied().map(str::to_owned).collect());
+        }
         if object == PERFORMANCE_TIMING {
             // Snapshot only the measured subset. No synthetic zero times.
             let names = ["navigationStart", "requestStart", "responseStart", "responseEnd"];
@@ -8052,7 +8072,7 @@ impl Host for Bridge<'_> {
     }
 
     fn enumeration_member(&mut self, object: u32, name: &str) -> Result<bool, String> {
-        if object == PERFORMANCE_TIMING { return self.has(object, name); }
+        if object == PERFORMANCE_TIMING || script_performance::handle(object) { return self.has(object, name); }
         if script_inline_style::handle(object) {
             // Supported inline CSS properties, IDL members and live own indices
             // are enumerable. Presence validates the receiver and current list.
@@ -8679,7 +8699,11 @@ impl Host for Bridge<'_> {
                 .map(|value| !matches!(value, Value::Undefined));
         }
         if object == PERFORMANCE {
-            return Ok(property == "now"||property=="timing"&&self.state.navigation_timing.is_some());
+            return Ok(matches!(property, "now" | "getEntriesByType" | "mark")
+                || matches!(property, "timing" | "navigation") && self.state.navigation_timing.is_some());
+        }
+        if script_performance::handle(object) {
+            return Ok(self.state.performance_keys(object).contains(&property));
         }
         if object==PERFORMANCE_TIMING {return Ok(self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()));}
         if object == DOCUMENT_FONTS { return Ok(property == "check"); }
@@ -9161,7 +9185,14 @@ impl Host for Bridge<'_> {
             return Ok(function.clone());
         }
         if object == PERFORMANCE {
-            return Ok(if property=="timing"&&self.state.navigation_timing.is_some(){Value::Host(PERFORMANCE_TIMING)}else{Value::Undefined});
+            return Ok(match property {
+                "timing" if self.state.navigation_timing.is_some() => Value::Host(PERFORMANCE_TIMING),
+                "navigation" if self.state.navigation_timing.is_some() => Value::Host(script_performance::LEGACY),
+                _ => Value::Undefined,
+            });
+        }
+        if script_performance::handle(object) {
+            return self.state.performance_field(object, property);
         }
         if object == DOCUMENT_FONTS { return Ok(Value::Undefined); }
         if object==PERFORMANCE_TIMING {return self.state.navigation_timing.and_then(|t|t.value(property)).map(|n|Value::Number(n as f64)).ok_or_else(||format!("Unmeasured or unsupported PerformanceTiming member {property:?}."));}
@@ -9747,7 +9778,7 @@ impl Host for Bridge<'_> {
             self.state.copies(attribute.len())?;
             return self.public_dom_attribute(node,crate::html::AttributeName::unqualified(attribute),Some(value),script_attr::InputPreparation::Pending);
         }
-        if matches!(object,PERFORMANCE|PERFORMANCE_TIMING) {
+        if matches!(object, PERFORMANCE | PERFORMANCE_TIMING) || script_performance::handle(object) {
             return Err("Performance is read-only in this subset.".into());
         }
         if object == LOCATION {
@@ -9979,6 +10010,12 @@ impl Host for Bridge<'_> {
                 "Element property {property:?} is not writable in this subset."
             )),
         }
+    }
+
+    fn performance_entries(&mut self, object: u32, args: &[Value])
+        -> Option<Result<Vec<Value>, String>>
+    {
+        (object == PERFORMANCE).then(|| self.state.entries_by_type(args))
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -10560,10 +10597,10 @@ impl Host for Bridge<'_> {
             return self.send_beacon(args);
         }
         if object == PERFORMANCE {
-            return if method == "now" {
-                Ok(Value::Number(self.state.clock_ms(Instant::now())))
-            } else {
-                Err(format!("Performance method {method:?} is not implemented."))
+            return match method {
+                "now" => Ok(Value::Number(self.state.clock_ms(Instant::now()))),
+                "mark" => self.state.record_mark(args),
+                _ => Err(format!("Performance method {method:?} is not implemented.")),
             };
         }
         if object == LOCATION {

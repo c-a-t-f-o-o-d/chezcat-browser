@@ -169,3 +169,64 @@ fn native_padding_layout_zero_content_bounded_edges_and_other_control_consumers(
     let content = image.image.as_ref().unwrap();
     assert_eq!((content.x, content.y, content.width, content.height), (3, 2, 24, 12));
 }
+
+#[test]
+fn native_control_percentage_height_follows_definite_or_intrinsic_flex_size() {
+    let markup = r#"<style>
+body{margin:0}
+div{display:flex;align-items:flex-start;width:280px}
+input{flex:0 0 auto;width:180px;margin:0}
+#fixed{height:64px}
+</style><body>
+<div><input id=auto type=search></div>
+<div><input id=percent type=search style='height:80%'></div>
+<div id=fixed><input id=half type=search style='height:50%'></div>
+</body>"#;
+    for zoom in [1.0, 2.0] {
+        let (doc, page) = build_page(markup, 700, 500, zoom);
+        let auto = control(&doc, &page, "auto");
+        let percent = control(&doc, &page, "percent");
+        let half = control(&doc, &page, "half");
+        assert!(auto.height > 0);
+        assert_eq!(percent.height, auto.height);
+        assert_eq!(half.height, 32 * zoom as i32);
+        for field in [percent, half] {
+            let (x, y) = (field.x + field.width / 2, field.y + field.height / 2);
+            assert_eq!(page.control_at(x, y), Some(field.node));
+        }
+    }
+}
+
+#[test]
+fn native_control_size_constraints_respect_minimums_maximums_and_explicit_zero() {
+    let markup = r#"<style>
+input,textarea{display:block;margin:0;padding:0}
+#min{width:0;min-width:120px;height:0;min-height:34px;max-height:12px}
+#max{width:200px;max-width:100px;height:72px;max-height:40px}
+#zero{width:120px;height:0}
+</style><body>
+<input id=min type=search><textarea id=max></textarea><input id=zero type=search>
+</body>"#;
+    for zoom in [1.0, 2.0] {
+        let (doc, page) = build_page(markup, 700, 500, zoom);
+        let min = control(&doc, &page, "min");
+        let max = control(&doc, &page, "max");
+        let scale = zoom as i32;
+        assert_eq!((min.width, min.height), (120 * scale, 34 * scale));
+        assert_eq!((max.width, max.height), (100 * scale, 40 * scale));
+        assert!(!page.controls.iter().any(|rect| rect.node == id(&doc, "zero")));
+    }
+}
+
+#[test]
+fn percentage_editor_height_tracks_nested_definite_content_boxes_only() {
+    let markup = r#"<style>
+section{height:120px}div{height:50%}input{width:180px;height:50%}
+</style><body><section><div><input id=inside></div>
+<article><input id=indefinite><input id=natural style="height:auto"></article></section></body>"#;
+    for zoom in [1.0, 1.5] {
+        let (doc, page) = build_page(markup, 800, 600, zoom);
+        assert_eq!(control(&doc, &page, "inside").height, (30.0 * zoom) as i32);
+        assert_eq!(control(&doc, &page, "indefinite").height, control(&doc, &page, "natural").height);
+    }
+}
