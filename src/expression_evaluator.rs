@@ -621,19 +621,25 @@ impl Runtime {
                 Some(position) => error.at_program(&program, position),
                 None => error,
             };
-            let inhibited = self.inhibit_transient_collection_for("evaluator-dispatch");
-            let transition = match frame.state {
-                State::Begin(mode) => self.begin_heap_expression(
-                    program, frame.id, mode, env, this, host),
-                state => self.resume_heap_expression(
-                    program, state, completed.take().expect("completed child"),
-                    &mut scratch, env, this, host),
-            };
-            self.restore_transient_marker(inhibited);
-            let transition = transition.map_err(located)?;
+            // These leaves have already paid the step and frame charges. Skip
+            // constructing a transition, keeping the usual immediate read guard
+            // for global accessors. Reference and chain requests stay distinct.
+            if matches!(&frame.state, State::Begin(Mode::Value))
+                && matches!(&program.exprs[frame.id].kind,
+                    ExprKind::Literal(_) | ExprKind::Name(_) | ExprKind::This | ExprKind::NewTarget)
+            {
+                let marker = self.inhibit_transient_collection_for("immediate-expression");
+                let result = self.eval_heap_immediate(program, frame.id, env, this, host);
+                self.restore_transient_marker(marker);
+                completed = Some(Completion::Value(result.map_err(located)?));
+                self.evaluation_frames -= 1;
+                continue;
+            }
+            let mut pending = self.dispatch_heap_expression(
+                program, frame.id, frame.state, &mut completed, &mut scratch, env, this, host,
+            ).map_err(located)?;
             // Finish callback-capable actions outside begin/resume dispatch.
             // This loop is iterative even when a spread ends directly in a call.
-            let mut pending = transition;
             let transition = loop {
                 pending = match pending {
                     Transition::Invoke(call) => {
@@ -789,6 +795,26 @@ impl Runtime {
             self.restore_transient_marker(marker);
             result
         }
+    }
+
+    // Drop the dispatch temporaries before an Invoke can recursively enter
+    // this driver or start a parser on the same native stack.
+    #[inline(never)]
+    fn dispatch_heap_expression<'p>(
+        &mut self, program: &'p Rc<Program>, id: ExprId, state: State<'p>,
+        completed: &mut Option<Completion>, scratch: &mut Scratch<'p>,
+        env: usize, this: &Value, host: &mut dyn Host,
+    ) -> Result<Transition<'p>, Fault> {
+        let inhibited = self.inhibit_transient_collection_for("evaluator-dispatch");
+        let transition = match state {
+            State::Begin(mode) => self.begin_heap_expression(
+                program, id, mode, env, this, host),
+            state => self.resume_heap_expression(
+                program, state, completed.take().expect("completed child"),
+                scratch, env, this, host),
+        };
+        self.restore_transient_marker(inhibited);
+        transition
     }
 
     #[inline(never)]

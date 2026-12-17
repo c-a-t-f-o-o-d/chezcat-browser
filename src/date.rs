@@ -657,6 +657,18 @@ impl Runtime {
                             if time.is_nan() && name.starts_with("get") {
                                 return Ok(Value::Number(f64::NAN));
                             }
+                            if matches!(name, "getFullYear" | "getYear" | "getMonth" | "getDate" | "getDay") {
+                                let p = parts(self.date_local_time(time, host)?);
+                                let value = match name {
+                                    "getFullYear" => p.year,
+                                    "getYear" => p.year - 1900,
+                                    "getMonth" => p.month as i64,
+                                    "getDate" => p.day,
+                                    "getDay" => p.weekday as i64,
+                                    _ => unreachable!(),
+                                };
+                                return Ok(Value::Number(value as f64));
+                            }
                             if matches!(name, "getSeconds" | "getMilliseconds" | "getMinutes" | "getHours" | "getTimezoneOffset") {
                                 let local = self.date_local_time(time, host)?;
                                 let value = match name {
@@ -1167,6 +1179,29 @@ if(new Date(NaN).toUTCString()!=='Invalid Date'||new Date(NaN).toString()!=='Inv
     }
     fn local_succeeds(source: &str, host: &mut LocalHost) {
         assert_eq!(Runtime::for_test().execute(source, host).unwrap().to_text(), "ok");
+    }
+
+    #[test]
+    fn dates_local_calendar_reads_respect_day_and_year_boundaries() {
+        let mut host = LocalHost { central: true, ..LocalHost::default() };
+        local_succeeds(r#"
+var d=new Date('2024-01-01T05:01:02Z');
+if(d.getFullYear()!==2023 || d.getYear()!==123 || d.getMonth()!==11 ||
+   d.getDate()!==31 || d.getDay()!==0 || d.getUTCFullYear()!==2024)throw 'local year';
+var bad=new Date(NaN);
+if(!isNaN(bad.getFullYear()) || !isNaN(bad.getYear()) || !isNaN(bad.getMonth()) ||
+   !isNaN(bad.getDate()) || !isNaN(bad.getDay()))throw 'invalid date';
+'ok';
+"#, &mut host);
+        assert_eq!((host.reads, host.writes), (5, 0));
+        let mut east = LocalHost { offset: 19_800_000.0, ..LocalHost::default() };
+        local_succeeds(r#"
+var d=new Date('2024-02-28T18:30:00Z');
+if(d.getMonth()!==1 || d.getDate()!==29 || d.getDay()!==4 ||
+   d.getUTCDate()!==28)throw 'leap day';
+'ok';
+"#, &mut east);
+        assert_eq!((east.reads, east.writes), (3, 0));
     }
 
     #[test]
