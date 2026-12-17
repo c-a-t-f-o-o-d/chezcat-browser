@@ -58,6 +58,7 @@ pub struct Geometry {
     viewport_max_scroll_x: i32,
     pending_scroll: Option<i32>,
     pending_scroll_x: Option<i32>,
+    pending_instant_root_scroll: bool,
     smooth_root_target: Option<(i32, i32)>,
     smooth_root_active: bool,
     nested_scrolls: HashMap<usize, i32>,
@@ -110,6 +111,7 @@ impl Geometry {
             viewport_max_scroll_x: 0,
             pending_scroll: None,
             pending_scroll_x: None,
+            pending_instant_root_scroll: false,
             smooth_root_target: None,
             smooth_root_active: false,
             nested_scrolls: HashMap::new(),
@@ -140,6 +142,7 @@ impl Geometry {
 
     pub(crate) fn take_scroll_request(&mut self) -> Option<i32> { self.pending_scroll.take() }
     pub(crate) fn take_scroll_x_request(&mut self) -> Option<i32> { self.pending_scroll_x.take() }
+    pub(crate) fn take_instant_root_scroll(&mut self) -> bool { std::mem::take(&mut self.pending_instant_root_scroll) }
     pub(crate) fn take_smooth_root_target(&mut self) -> Option<(i32, i32)> { self.smooth_root_target.take() }
 
     pub(crate) fn take_nested_scroll_requests(&mut self) -> Vec<(usize, i32)> {

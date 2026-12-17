@@ -63,6 +63,7 @@ impl Geometry {
                             return Ok(self.css_scroll_x());
                         }
                         self.smooth_root_target = None;
+                        self.pending_instant_root_scroll = true;
                         if pixels != self.scroll_x {
                             self.scroll_x = pixels;
                             self.pending_scroll_x = Some(pixels);
@@ -81,6 +82,7 @@ impl Geometry {
                             return Ok(self.css_scroll_y());
                         }
                         self.smooth_root_target = None;
+                        self.pending_instant_root_scroll = true;
                         if pixels != self.scroll {
                             self.scroll = pixels;
                             self.pending_scroll = Some(pixels);

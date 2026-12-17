@@ -1575,6 +1575,10 @@ impl Page {
         self.state.geometry.as_mut()?.take_scroll_x_request()
     }
 
+    pub fn take_instant_root_scroll(&mut self) -> bool {
+        self.state.geometry.as_mut().is_some_and(|geometry| geometry.take_instant_root_scroll())
+    }
+
     pub fn take_smooth_root_scroll_target(&mut self) -> Option<(i32, i32)> {
         self.state.geometry.as_mut()?.take_smooth_root_target()
     }
