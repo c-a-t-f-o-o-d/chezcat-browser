@@ -1,0 +1,116 @@
+name: Headless script startup
+on:
+  push:
+    branches: ['checks/script-progress-1587']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '74c12efee8852c4562224466c84fdad96739a46f'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '74c12efee8852c4562224466c84fdad96739a46f'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: original
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+          mkdir "$RUNNER_TEMP/baseline-bin"
+          cp "target/$CARGO_BUILD_TARGET/debug/chezcat" "$RUNNER_TEMP/baseline-bin/unchanged"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '6982d227154f32d61ddd1d8c013f048ea72f0bf0'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '6982d227154f32d61ddd1d8c013f048ea72f0bf0'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: compile
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+      - name: Compare DOM traversal on loopback
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/baseline-bin/unchanged" "$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat" <<'PY'
+          import http.server,sys,pathlib,subprocess,tempfile,threading,time,statistics
+          source=b'<!doctype html><title>Traversal</title><p id="bench">start</p><div id="tree">'+b'<span data-v="x">test</span>'*100+b"""</div><script>
+          var root=document.getElementById('tree');
+          function visit(node) {
+            var child=node.firstChild, count=0;
+            while(child!==null) {
+              if(child.nodeType===1 && child.getAttribute('data-v')==='x' &&
+                 child.parentNode===node && child.firstChild.nodeType===3) count++;
+              child=child.nextSibling;
+            }
+            return count;
+          }
+          var sum=0;for(var i=0;i<40;i++){sum+=visit(root);}
+          document.getElementById("bench").textContent='count-'+sum;
+          </script>"""
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def log_message(self,*args): pass
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type","text/html; charset=utf-8")
+                  self.send_header("Content-Length",str(len(source)))
+                  self.end_headers()
+                  self.wfile.write(source)
+          elapsed=[[],[]]
+          with http.server.HTTPServer(("127.0.0.1",0),Handler) as srv:
+              threading.Thread(target=srv.serve_forever,daemon=True).start()
+              for n in (0,1,1,0,0,1):
+                  with tempfile.TemporaryDirectory() as tmp:
+                      path=pathlib.Path(tmp)
+                      (path/'a.tsv').write_text("snapshot\tready\n")
+                      start=time.monotonic()
+                      subprocess.run([sys.argv[1+n], "http://127.0.0.1:%d/"%srv.server_port,"--javascript","--no-profile","--dev-input-script","a.tsv","--dev-input-output","result"],cwd=tmp,timeout=40,check=True)
+                      elapsed[n].append(round(time.monotonic()-start,3))
+                      assert 'count-4000' in (path/'result/final.layout.txt').read_text()
+              srv.shutdown()
+          print('BENCH original and candidate',elapsed,list(map(statistics.median,elapsed)))
+          PY
