@@ -617,12 +617,54 @@ struct Partial {
 }
 impl Drop for Partial {
     fn drop(&mut self) {
-        // Windows must not retain our writable handle during cleanup.
-        drop(self.file.take());
-        // A successful Windows rename consumed the staging pathname. Removing
-        // it here could delete another file created after publication.
-        if cfg!(windows) && self.published { return; }
-        let _ = fs::remove_file(&self.path);
+        #[cfg(windows)]
+        {
+            // Keep the owned file handle until the outcome is known. A failed
+            // transfer may leave a foreign file at the old staging pathname.
+            if let Some(file) = self.file.take() {
+                if !self.published {
+                    let _ = remove_owned_partial(&file);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            drop(self.file.take());
+            // Non-Windows publication creates a second hard link; remove the
+            // staging link on either outcome.
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_owned_partial(file: &File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            class: i32,
+            information: *const c_void,
+            length: u32,
+        ) -> i32;
+    }
+    let delete_file: i32 = 1; // FILE_DISPOSITION_INFO.DeleteFile
+    // FileDispositionInfo (4) marks this opened file, never a later occupant
+    // of the staging pathname. The handle was created with DELETE access.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            4,
+            (&delete_file as *const i32).cast(),
+            std::mem::size_of_val(&delete_file) as u32,
+        )
+    };
+    if done == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -650,6 +692,11 @@ fn save_reader(
     let partial_path = folder.join(format!(".chezcat-{token}.part"));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.access_mode(0x4001_0000); // GENERIC_WRITE | DELETE
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -701,6 +748,7 @@ fn save_reader(
         .unwrap()
         .sync_all()
         .map_err(|e| format!("Cannot finish the download file: {e}"))?;
+    #[cfg(not(windows))]
     drop(partial.file.take());
     check_cancel(cancel)?;
     check_folder(folder, false)?;
