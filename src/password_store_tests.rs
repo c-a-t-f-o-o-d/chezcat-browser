@@ -404,6 +404,21 @@ fn writer_lock_cleanup_must_not_delete_a_substituted_lock_file() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn failed_stage_cleanup_must_not_delete_a_substituted_vault_file() {
+    let fixture = Fixture::new();
+    let stage = Temporary::create(&fixture.path()).unwrap();
+    let moved = fixture.root.join("moved-owned-stage");
+    fs::rename(&stage.path, &moved).unwrap();
+    fs::write(&stage.path, b"unrelated staged file").unwrap();
+    let replacement = stage.path.clone();
+    drop(stage);
+    assert!(!moved.exists(), "owned failed vault stage survived cleanup");
+    assert_eq!(fs::read(&replacement).unwrap(), b"unrelated staged file",
+        "failed vault stage cleanup removed a different file");
+}
+
 #[test]
 fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects() {
     let fixture = Fixture::new();

@@ -278,6 +278,9 @@ impl Store {
         let file = staged.file.as_mut().ok_or("The staged vault is unavailable.")?;
         file.write_all(&encoded).and_then(|()| file.sync_all())
             .map_err(|error| format!("Cannot finish saving the encrypted vault: {error}"))?;
+        // Keep the Windows DELETE-capable handle through rename, so failed
+        // cleanup targets only the staged file opened by this writer.
+        #[cfg(not(windows))]
         staged.file.take();
         self.check_original(path)?;
         #[cfg(windows)]
@@ -637,6 +640,35 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(windows)]
+fn create_owned_stage_file(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new().write(true).create_new(true)
+        .access_mode(0x4001_0000) // GENERIC_WRITE | DELETE
+        .share_mode(0x5) // FILE_SHARE_READ | FILE_SHARE_DELETE
+        .open(path)
+}
+
+#[cfg(windows)]
+fn remove_owned_stage_file(file: &File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void, class: i32, information: *const c_void, length: u32,
+        ) -> i32;
+    }
+    let delete_file: i32 = 1; // FILE_DISPOSITION_INFO.DeleteFile
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(), 4, // FileDispositionInfo
+            (&delete_file as *const i32).cast(), std::mem::size_of_val(&delete_file) as u32,
+        )
+    };
+    if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
 struct WriterLock {
     path: PathBuf,
     file: Option<File>,
@@ -682,16 +714,29 @@ impl Temporary {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let suffix = format!(".tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let path = sibling(vault, &suffix);
-        let file = create_private_file(&path)
-            .map_err(|error| format!("Cannot stage the encrypted password vault: {error}"))?;
+        #[cfg(windows)]
+        let file = create_owned_stage_file(&path);
+        #[cfg(not(windows))]
+        let file = create_private_file(&path);
+        let file = file.map_err(|error| format!("Cannot stage the encrypted password vault: {error}"))?;
         Ok(Self { path, file: Some(file), installed: false })
     }
 }
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        self.file.take();
-        if !self.installed { let _ = fs::remove_file(&self.path); }
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            if !self.installed {
+                // Another occupant of the old stage pathname is unrelated.
+                let _ = remove_owned_stage_file(&file);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            if !self.installed { let _ = fs::remove_file(&self.path); }
+        }
     }
 }
 
