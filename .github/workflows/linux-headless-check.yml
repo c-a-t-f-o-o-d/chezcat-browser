@@ -1,0 +1,175 @@
+name: Linux headless check
+on:
+  push:
+    branches: ['checks/linux-headless-1581']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 'c8218e18875e1347606a4b72c6dbda2b7075d828'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'c8218e18875e1347606a4b72c6dbda2b7075d828'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: compile
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+      - name: Render local search document
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          mkdir "$RUNNER_TEMP/preview"
+          cd "$RUNNER_TEMP/preview"
+          cat > search.html <<'PAGE'
+          <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Field notes - Local search</title>
+          <style>
+          html,body { margin:0; background:#eff3f7; color:#162b42; font-family:Arial,sans-serif; }
+          header { background:#14354b; color:white; padding:22px 54px; }
+          .brand { font-size:21px; font-weight:bold; }
+          main { margin:30px 54px; }
+          h1 { font-size:32px; margin:0 0 18px; }
+          form { margin:0 0 24px; }
+          input { font-size:18px; padding:10px; width:500px; background:white; color:#153148; border:1px solid #a4bacb; }
+          button { font-size:18px; background:#17566e; color:white; padding:10px 26px; border:1px solid #17566e; }
+          .result { background:white; border-left:6px solid #dda748; padding:16px 22px; margin:0 0 12px; }
+          a { color:#075f7c; font-size:21px; text-decoration:none; font-weight:bold; }
+          p { font-size:16px; margin:9px 0 0; }
+          #state { padding:10px 14px; color:white; background:#a34437; font-size:15px; margin:0 0 15px; }
+          </style></head>
+          <body><header><div class="brand">Field notes</div></header><main>
+          <h1>Search the collection</h1>
+          <form method="get" action="/search"><input type="text" name="q" value="blue sky"> <button type="submit">Search</button></form>
+          <div id="state">Waiting for JavaScript</div>
+          <div class="result"><a href="/sky">Why the sky looks blue</a><p>How sunlight scatters as it travels through the atmosphere.</p></div>
+          <div class="result"><a href="/weather">Reading the weather</a><p>What a clear morning can tell you about the day ahead.</p></div>
+          <div class="result"><a href="/gallery">Cloud gallery</a><p>A field guide to cloud shapes and the light between them.</p></div>
+          </main>
+          <script>
+          var badge = document.getElementById("state");
+          badge.textContent = "3 local results for blue sky";
+          badge.style.backgroundColor = "#087c71";
+          </script></body></html>
+          PAGE
+          timeout 75 "$exe" "$PWD/search.html" --javascript --no-profile --render render.ppm --width 1080 --height 760 --activity-report activity.txt
+          head -c 2200 activity.txt
+          echo
+          python3 - <<'PY'
+          import base64, hashlib, pathlib, struct, zlib
+          p = pathlib.Path("render.ppm").read_bytes()
+          magic, shape, depth, pixels = p.split(b"\n", 3)
+          w, h = map(int, shape.split())
+          assert magic == b"P6" and depth == b"255" and (w, h) == (1080, 760) and len(pixels) == 3*w*h
+          def u32(i):
+              return struct.pack(">I", i)
+          def chunk(t, data):
+              return u32(len(data)) + t + data + u32(zlib.crc32(t+data))
+          rows = b"".join(b"\0" + pixels[y*3*w:(y+1)*3*w] for y in range(h))
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", u32(w)+u32(h)+bytes([8,2,0,0,0])) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+          pathlib.Path("chezcat-linux.png").write_bytes(png)
+          print("ChezCat frame", w, h, "RGB digest", hashlib.sha256(pixels).hexdigest(), "PNG size", len(png))
+          thumb = base64.b64encode(png).decode("ascii")
+          if len(thumb) <= 240000:
+              for offset in range(0,len(thumb),4000):
+                  print("FRAME_BYTES=" + thumb[offset:offset+4000])
+          for tag, color in (("header", "14354b"), ("script", "087c71"), ("pending", "a34437"), ("page", "eff3f7")):
+              print(tag, "pixels", pixels.count(bytes.fromhex(color)))
+          assert pixels.count(bytes.fromhex("14354b")) > 5000, "static header absent"
+          assert pixels.count(bytes.fromhex("087c71")) > 5000, "scripted background absent"
+          assert pixels.count(bytes.fromhex("a34437")) < 100, "pending state still visible"
+          PY
+      - name: Retain the lossless frame
+        if: always() && steps.compile.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: chezcat-linux-render
+          path: ${{ runner.temp }}/preview/chezcat-linux.png
+          retention-days: 7
+          if-no-files-found: error
+      - name: Exercise gallery navigation and search input over loopback
+        if: always() && steps.compile.outcome == 'success'
+        run: |
+          set -euo pipefail
+          exe="$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat"
+          cd "$RUNNER_TEMP"
+          python3 - "$exe" <<'PY'
+          import http.server, threading, pathlib, subprocess, sys
+          seen = []
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  seen.append(self.path)
+                  if self.path == "/finder":
+                      page = '''<!doctype html><title>Search</title><style>body{font-size:18px;padding:32px}input{width:300px}</style><a href="/tiles">Gallery</a><h1>Search</h1><form action="/results" method="get"><input type="search" name="q" id="query"><button type="submit">Find</button></form><p id="echo">Waiting</p><script>document.getElementById("query").oninput=function(){document.getElementById("echo").textContent="Typed "+this.value;};</script>'''
+                  elif self.path == "/tiles":
+                      page = '<!doctype html><title>Gallery</title><h1>Cloud gallery</h1>' + '<span style="font-size:110%">Blue </span>' * 1200
+                  elif self.path == "/results?q=blue+sky":
+                      page = '<!doctype html><title>Results</title><h1>Results for blue sky</h1>'
+                  else:
+                      self.send_error(404)
+                      return
+                  data = page.encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+          root = pathlib.Path("probe")
+          pathlib.Path("input.tsv").write_text("link\tGallery\nsnapshot\tgallery\nback\nfill\tq\tblue sky\nsnapshot\ttyped\nkey\tEnter\n")
+          with http.server.HTTPServer(("127.0.0.1",0), Handler) as srv:
+              threading.Thread(target=srv.serve_forever, daemon=True).start()
+              run = subprocess.run([sys.argv[1], "http://127.0.0.1:%d/finder" % srv.server_port, "--no-profile", "--javascript", "--dev-input-script", "input.tsv", "--dev-input-output", "probe"], timeout=90)
+              srv.shutdown()
+          print("Loopback requests", seen)
+          log = (root/"input.log").read_text()
+          print(log[:1500])
+          run.check_returncode()
+          assert "/tiles" in seen and "/results?q=blue+sky" in seen
+          assert 'Typed control value: "blue sky"' in log
+          assert "Cloud gallery" in (root/"02-gallery.source.html").read_text()
+          assert "Results for blue sky" in (root/"final.source.html").read_text()
+          print("Typed layout", (root/"05-typed.layout.txt").read_text()[:1200])
+          print("Gallery, Back, typing and GET submission passed")
+          PY
+      - name: Run focused offline browser tests
+        if: always() && steps.compile.outcome == 'success'
+        run: >-
+          cargo test --locked --offline --jobs 1 --
+          --test-threads=1
+          selector_group_tests:: font_value_budget_tests:: font_value_tests::
+          native_padding_tests:: text_input_tests:: navigation_timing_
+          performance_marks_and_entry_lists_ script_navigation_tests::
+          native_submit_label_requires_ native_page_form_ flex_ css::background_tests::
+          font_size_variable_tests:: css_background_image_raw_tests:: selector_list
+          navigation_timing_reaches_ nested_vertical_ scroll_offset_tests::
+          page_input::tests:: layout::tests:: control_select_tests::
+          input_labels_tests:: font_size_ timing_is_measured_
