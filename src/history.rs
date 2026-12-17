@@ -355,6 +355,9 @@ impl Store {
                 .write_all(&encoded)
                 .and_then(|()| temporary.file.as_ref().unwrap().sync_all())
                 .map_err(|error| format!("Cannot finish saving history: {error}"))?;
+            // Keep the Windows DELETE-capable stage handle through rename so
+            // failed cleanup can delete only the opened writer-owned file.
+            #[cfg(not(windows))]
             temporary.file.take();
             check_snapshot(&path, &original)?;
             fs::rename(&temporary.path, &path)
@@ -700,6 +703,7 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+#[cfg(not(windows))]
 fn private_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -711,6 +715,47 @@ fn private_file(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(windows)]
+fn create_owned_sidecar_file(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .access_mode(0x4001_0000) // GENERIC_WRITE | DELETE
+        .share_mode(0x5); // FILE_SHARE_READ | FILE_SHARE_DELETE
+    options.open(path)
+}
+
+#[cfg(windows)]
+fn remove_owned_sidecar_file(file: &File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void,
+            class: i32,
+            information: *const c_void,
+            length: u32,
+        ) -> i32;
+    }
+    let delete_file: i32 = 1; // FILE_DISPOSITION_INFO.DeleteFile
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            4, // FileDispositionInfo
+            (&delete_file as *const i32).cast(),
+            std::mem::size_of_val(&delete_file) as u32,
+        )
+    };
+    if done == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 struct WriterLock {
     path: PathBuf,
     file: Option<File>,
@@ -719,7 +764,11 @@ struct WriterLock {
 impl WriterLock {
     fn acquire(history: &Path) -> Result<Self, String> {
         let path = sibling(history, ".lock");
-        let file = private_file(&path).map_err(|error| {
+        #[cfg(windows)]
+        let file = create_owned_sidecar_file(&path);
+        #[cfg(not(windows))]
+        let file = private_file(&path);
+        let file = file.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 format!("History is busy in another window. Retry shortly. If no browser is running, remove the leftover lock file {}.", path.display())
             } else {
@@ -738,8 +787,16 @@ impl WriterLock {
 
 impl Drop for WriterLock {
     fn drop(&mut self) {
-        self.file.take();
-        let _ = fs::remove_file(&self.path);
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            // Delete only the writer-owned lock even if its pathname moved.
+            let _ = remove_owned_sidecar_file(&file);
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -760,8 +817,11 @@ impl Temporary {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ),
         );
-        let file = private_file(&path)
-            .map_err(|error| format!("Cannot create the staged history file: {error}"))?;
+        #[cfg(windows)]
+        let file = create_owned_sidecar_file(&path);
+        #[cfg(not(windows))]
+        let file = private_file(&path);
+        let file = file.map_err(|error| format!("Cannot create the staged history file: {error}"))?;
         Ok(Self {
             path,
             file: Some(file),
@@ -772,9 +832,19 @@ impl Temporary {
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        self.file.take();
-        if !self.installed {
-            let _ = fs::remove_file(&self.path);
+        #[cfg(windows)]
+        if let Some(file) = self.file.take() {
+            if !self.installed {
+                // A later occupant of the old stage pathname is unrelated.
+                let _ = remove_owned_sidecar_file(&file);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.file.take();
+            if !self.installed {
+                let _ = fs::remove_file(&self.path);
+            }
         }
     }
 }
@@ -823,6 +893,35 @@ mod tests {
             .record(time, page, &format!("https://example.com/{page}"))
             .unwrap()
             .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaced_history_lock_is_not_deleted_by_writer_cleanup() {
+        let fixture = Fixture::new();
+        let lock = WriterLock::acquire(&fixture.file()).unwrap();
+        let old = lock.path.clone();
+        let moved = fixture.0.join("moved-owned-lock");
+        fs::rename(&old, &moved).unwrap();
+        fs::write(&old, b"foreign lock").unwrap();
+        drop(lock);
+        assert_eq!(fs::read(&old).unwrap(), b"foreign lock");
+        assert!(!moved.exists(), "the writer-owned lock was not removed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaced_history_stage_is_not_deleted_by_failure_cleanup() {
+        let fixture = Fixture::new();
+        let mut temporary = Temporary::create(&fixture.file()).unwrap();
+        temporary.file.as_mut().unwrap().write_all(b"owned stage").unwrap();
+        let old = temporary.path.clone();
+        let moved = fixture.0.join("moved-owned-stage");
+        fs::rename(&old, &moved).unwrap();
+        fs::write(&old, b"foreign stage").unwrap();
+        drop(temporary);
+        assert_eq!(fs::read(&old).unwrap(), b"foreign stage");
+        assert!(!moved.exists(), "the writer-owned stage was not removed");
     }
 
     #[test]
