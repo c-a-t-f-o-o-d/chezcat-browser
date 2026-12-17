@@ -388,6 +388,35 @@ fn swapped_local_source_symlink_is_never_read() {
     assert!(open_local_source(&checked, Some(&document)).is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn redirected_ancestor_cannot_change_selected_local_source() {
+    use std::os::windows::fs::symlink_dir;
+    let temp = Temp::new();
+    let document = temp.0.join("document");
+    let selected_dir = document.join("selected");
+    let other_dir = document.join("other");
+    fs::create_dir_all(&selected_dir).unwrap();
+    fs::create_dir(&other_dir).unwrap();
+    fs::write(selected_dir.join("file.txt"), b"selected").unwrap();
+    fs::write(other_dir.join("file.txt"), b"different").unwrap();
+    let checked = fs::canonicalize(selected_dir.join("file.txt")).unwrap();
+    fs::rename(&selected_dir, document.join("selected-old")).unwrap();
+    if let Err(error) = symlink_dir(&other_dir, &selected_dir) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+    // The destination is still within the admitted root, but is not the
+    // source file whose canonical path passed the pre-open check.
+    assert!(open_local_source(&checked, Some(&document))
+        .unwrap_err()
+        .contains("changed"));
+    // Explicit local downloads without a document root need the same identity.
+    assert!(open_local_source(&checked, None)
+        .unwrap_err()
+        .contains("changed"));
+}
+
 #[test]
 fn cancellation_during_file_write_removes_partial_files() {
     struct CancellingReader<'a> {

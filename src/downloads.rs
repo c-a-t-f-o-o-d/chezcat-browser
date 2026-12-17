@@ -525,9 +525,20 @@ fn open_local_source(path: &Path, root: Option<&Path>) -> Result<(File, u64), St
     if metadata.len() > MAX_DOWNLOAD_BYTES as u64 {
         return Err("Downloads are limited to 32 MiB in this build.".into());
     }
+    // On Windows, bind the opened handle to the exact canonical file that
+    // passed the pre-open check. Root containment alone can accept another
+    // file within that root after an ancestor directory changes.
+    let opened = if cfg!(windows) || root.is_some() {
+        Some(opened_source_path(&file, path)?)
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    if opened.as_deref() != Some(path) {
+        return Err("The opened local download source path changed before reading.".into());
+    }
     if let Some(root) = root {
-        let opened = opened_source_path(&file, path)?;
-        if !opened.starts_with(root) {
+        if !opened.as_ref().unwrap().starts_with(root) {
             return Err("The opened local download is outside the document's content folder.".into());
         }
     }
