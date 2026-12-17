@@ -269,8 +269,21 @@ impl App {
             .ok_or("Text disappeared while scrolling.")?;
         let (x, page_y) = (run.x + (run.width() / 2).max(1), run.y + (run.height() / 2).max(1));
         let y = page_y + self.content_top() - self.scroll;
+        // Painted text hits name their nearest element, while TextRun retains
+        // its actual text node. Verify that exact text below the hit owner.
+        let hit = self.page.element_node_at(x, page_y);
+        let mut stack: Vec<_> = hit.into_iter().collect();
+        let mut seen = vec![false; self.document.nodes.len()];
+        let mut contains_text = false;
+        while let Some(node) = stack.pop() {
+            let Some(visited) = seen.get_mut(node) else { break; };
+            if *visited { continue; }
+            *visited = true;
+            if node == run.node { contains_text = true; break; }
+            stack.extend(self.document.nodes[node].children.iter().copied());
+        }
         if x < 0 || x >= self.width || y < self.content_top() || y >= self.content_bottom()
-            || self.page.element_node_at(x, page_y) != Some(run.node) {
+            || !contains_text {
             return Err("Rendered text is not an unobstructed visible hit target.".into());
         }
         writeln!(log, "Pointer text={text:?} node={} x={x} y={y}", run.node).map_err(|e| e.to_string())?;
@@ -380,6 +393,22 @@ mod link_driver_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_text_pointer_requires_exact_unique_visible_text_and_access() {
+        let mut app = App::new();
+        app.resize(640,480);
+        app.document = crate::html::parse("<label for=c>Toggle choice</label><input id=c type=checkbox><p>Duplicate</p><p>Duplicate</p>");
+        app.forms = crate::forms::Forms::new(&app.document);
+        app.reflow();
+        let mut log = Vec::new();
+        assert!(app.input_click_text("missing", &mut log).is_err());
+        assert!(app.input_click_text("Duplicate", &mut log).is_err());
+        app.input_click_text("Toggle choice", &mut log).unwrap();
+        assert!(app.forms.controls.values().any(|c| c.checked));
+        app.network.begin("GET","https://fixture.test/","document").response(403);
+        assert!(app.input_guard_action("click-text").is_err());
+    }
 
     #[test]
     fn input_guard_uses_document_status_and_keeps_compatibility_response_distinct() {
