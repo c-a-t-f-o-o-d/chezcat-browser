@@ -327,3 +327,7 @@ mod first_option_tests;
 #[cfg(test)]
 #[path = "script_select_option_construction_tests.rs"]
 mod option_construction_tests;
+
+#[cfg(test)]
+#[path = "script_select_option_move_tests.rs"]
+mod option_move_tests;
