@@ -1,0 +1,52 @@
+name: Headless script startup
+on:
+  push:
+    branches: ['checks/script-progress-1587']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 'ae49a244fee92bbf0d7f816de4a3f3e4b8128e15'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'ae49a244fee92bbf0d7f816de4a3f3e4b8128e15'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Verify parser and evaluator admission on Linux
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          cargo test --locked --offline --jobs 1 --no-run
+          set +e
+          failed=0
+          for group in 'generator_scope_storage_recovers_after_admission_failure generator_deep_scopes_unwind_on_return_and_throw' 'statement_expression_live_stack_and_recursive_parser_share_measured_headroom' 'browser_native_parser_ native_call_stack:: browser_native_call_stack_ original_selected_if_branch_native_pressure' 'script_inline_style::'; do
+            cargo test --locked --offline --jobs 1 -- --test-threads=1 $group || failed=1
+          done
+          exit "$failed"
