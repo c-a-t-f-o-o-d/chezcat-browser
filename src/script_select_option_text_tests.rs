@@ -21,7 +21,7 @@ fn option_character_data_setters_and_splices_update_existing_native_caption(){
 #[test]
 fn option_character_data_fallback_dirty_empty_selection_and_reset_are_independent(){
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);
- run(&mut d,&mut f,&mut p,"a.selected=true;a.firstChild.data='  New\n choice  ';if(a.value!=='New choice'||a.textContent!=='  New\n choice  '||s.value!=='New choice'||selected[0]!==a||b.selected||!b.defaultSelected)throw 'fallback dirty selection';");
+ run(&mut d,&mut f,&mut p,r"a.selected=true;a.firstChild.data='  New\n choice  ';if(a.value!=='New choice'||a.textContent!=='  New\n choice  '||s.value!=='New choice'||selected[0]!==a||b.selected||!b.defaultSelected)throw 'fallback dirty selection';");
  let s=id(&d,"s");assert_eq!(f.controls[&s].caption,"New choice");assert!(f.controls[&s].select.as_ref().unwrap().options[0].dirty_selected);
  run(&mut d,&mut f,&mut p,"s.selectedIndex=-1;a.firstChild.data='';if(s.value!==''||s.selectedIndex!==-1||selected.length!==0||a.value!==''||a.selected)throw 'empty selection preserved';document.getElementById('f').reset();if(s.value!=='b'||!b.selected||selected[0]!==b||a.selected)throw 'authored defaults preserved';");
  run(&mut d,&mut f,&mut p,"b.label='Explicit';t.data='Hidden native fallback';if(s.value!=='b'||b.label!=='Explicit'||b.text!=='Hidden native fallback')throw 'explicit metadata';");assert_eq!(f.controls[&s].caption,"Explicit");
@@ -42,7 +42,7 @@ fn option_character_data_detached_native_select_connects_without_losing_state(){
 #[test]
 fn option_character_data_unsupported_topologies_keep_atomic_guards(){
  for markup in [SELECT.replace("id=s name=choice","id=s name=choice multiple"),SELECT.replace("id=s name=choice","id=s name=choice size=3"),SELECT.replace("<option id=b","<optgroup label=Group><option id=b").replace("Beta</option>","Beta</option></optgroup>")]{
-  let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,SETUP);let before=format!("{:?}",d.nodes);let native=snapshot(&f);let commits=p.state.dom_commits;p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);assert_eq!(p.state.dom_commits,commits);
+  let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),t=b.firstChild;");let before=format!("{:?}",d.nodes);let native=snapshot(&f);let commits=p.state.dom_commits;p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);assert_eq!(p.state.dom_commits,commits);
  }
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let b=id(&d,"b");let extra=d.nodes.len();d.nodes.push(Node{kind:NodeKind::Text(DomString::from("Extra")),children:Vec::new(),namespace:crate::html::Namespace::None});d.nodes[b].children.push(extra);p.state.rebuild(&d).unwrap();let before=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);
 }
