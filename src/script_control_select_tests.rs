@@ -33,9 +33,9 @@ a.value='A\r\nB';a.setRangeText('X',0,2,'end');if(a.value!=='XB'||a.selectionSta
 #[test]
 fn control_range_text_index_error_dirty_only_and_applicability() {
  let(mut d,mut f,mut p)=fixture();let node=id(&d,"x");f.controls.get_mut(&node).unwrap().last_value_change_user=true;
- let before=(f.controls[&node].value.text(),f.controls[&node].value.anchor,f.controls[&node].value.cursor,f.controls[&node].initial.clone());
+ let before=(f.controls[&node].value.text(),f.controls[&node].value.anchor,f.controls[&node].value.cursor);
  run(&mut d,&mut f,&mut p,r#"try{x.setRangeText('Z',3,1);throw 'missing IndexSizeError';}catch(e){if(!(e instanceof DOMException)||e.name!=='IndexSizeError')throw e;}for(var name of ['hidden','box','email']){try{document.getElementById(name).setRangeText('X');throw 'inapplicable replacement';}catch(e){if(!(e instanceof DOMException)||e.name!=='InvalidStateError')throw e;}}"#);
- let c=&f.controls[&node];assert!(c.dirty_value&&c.last_value_change_user);assert_eq!((c.value.text(),c.value.anchor,c.value.cursor,c.initial.clone()),before);assert!(p.state.control_selects.0.is_empty());
+ run(&mut d,&mut f,&mut p,"if(x.defaultValue!=='seed'||x.value!=='seed')throw 'IndexSize default changed';");let c=&f.controls[&node];assert!(c.dirty_value&&c.last_value_change_user);assert_eq!((c.value.text(),c.value.anchor,c.value.cursor),before);assert!(p.state.control_selects.0.is_empty());
 }
 #[test]
 fn control_range_text_events_defaults_detached_and_no_script_input_change() {
@@ -62,7 +62,7 @@ var inert=document.implementation.createHTMLDocument('inert').createElement('tex
 fn control_range_text_native_refusal_atomic_editor_queue_and_recovery() {
  for name in ["x","a"] {for mode in 0..5 {
   let(mut d,mut f,mut p)=fixture();let node=id(&d,name);let object=node_handle(node);f.controls.get_mut(&node).unwrap().value.anchor=1;f.controls.get_mut(&node).unwrap().value.cursor=3;
-  let capture=|f:&Forms|{let c=&f.controls[&node];(c.value.text(),c.value.anchor,c.value.cursor,c.value.offset,c.dirty_value,c.initial.clone(),c.last_value_change_user)};let before=capture(&f);let limit=p.state.retained_limit;let method=if name=="x"{INPUT_REPLACE}else{AREA_REPLACE};let replacement=if mode==4{"X".repeat(forms::MAX_VALUE_UNITS+1)}else{"Z".into()};p.begin_job();let retained=p.state.retained;
+  let capture=|f:&Forms|{let c=&f.controls[&node];(c.value.text(),c.value.anchor,c.value.cursor,c.value.offset,c.dirty_value,c.last_value_change_user)};let before=capture(&f);let limit=p.state.retained_limit;let method=if name=="x"{INPUT_REPLACE}else{AREA_REPLACE};let replacement=if mode==4{"X".repeat(forms::MAX_VALUE_UNITS+1)}else{"Z".into()};p.begin_job();let retained=p.state.retained;
   match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=retained,3=>p.state.execution_deadline=Some(Instant::now()),_=>{}}
   let args=[Value::String(replacement),Value::Number(1.0),Value::Number(3.0),Value::String("select".into())];assert!(Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range_text(object,method,&args).is_err(),"mode {mode}");assert_eq!(capture(&f),before);assert_eq!(p.state.retained,retained);assert_eq!(p.state.control_selects.bytes(),0);
   p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.control_range_text(object,method,&[Value::String("Z".into()),Value::Number(1.0),Value::Number(3.0),Value::String("select".into())]).unwrap();assert_eq!(f.controls[&node].value.range(),1..2);

@@ -94,6 +94,11 @@ impl Bridge<'_> {
             || self.doc.attr(node,"type").is_some_and(|v|v.eq_ignore_ascii_case("email"))) {
             return Err((Some("InvalidStateError"),"This input state has no text range replacement.".into()));
         }
+        // Admit the same aggregate native-form scan/copy work as value writes.
+        self.state.work(self.forms.controls.len()).map_err(|s|(None,s))?;
+        let existing_bytes=self.forms.controls.values().fold(0usize,|bytes,c|bytes
+            .saturating_add(c.name.len()).saturating_add(c.value.chars.len().saturating_mul(4)));
+        self.state.copies(existing_bytes).map_err(|s|(None,s))?;
         let control=self.forms.controls.get(&node).filter(|c|matches!(c.kind,Kind::Text|Kind::TextArea))
             .ok_or_else(||(Some("NotSupportedError"),"Range replacement requires an admitted native editor.".into()))?;
         self.state.work(control.value.chars.len().saturating_mul(5)).map_err(|s|(None,s))?;
