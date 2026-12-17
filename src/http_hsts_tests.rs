@@ -135,6 +135,38 @@ impl Drop for Fixture {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
+#[cfg(windows)]
+#[test]
+fn hsts_replaced_lock_is_not_deleted_by_writer_cleanup() {
+    let fixture = Fixture::new();
+    let path = sibling(&fixture.file(), ".lock");
+    let lock = create_owned_sidecar_file(&path).unwrap();
+    let guard = OwnedPath { path: path.clone(), file: Some(lock), installed: false };
+    let moved = fixture.0.join("moved-owned-lock");
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"unrelated lock").unwrap();
+    drop(guard);
+    assert!(!moved.exists(), "owned HSTS sidecar survived cleanup");
+    assert_eq!(fs::read(&path).unwrap(), b"unrelated lock",
+        "HSTS lock cleanup removed another file");
+}
+
+#[cfg(windows)]
+#[test]
+fn hsts_replaced_stage_is_not_deleted_by_failed_cleanup() {
+    let fixture = Fixture::new();
+    let path = sibling(&fixture.file(), ".tmp-test");
+    let stage = create_owned_sidecar_file(&path).unwrap();
+    let guard = OwnedPath { path: path.clone(), file: Some(stage), installed: false };
+    let moved = fixture.0.join("moved-owned-stage");
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"unrelated stage").unwrap();
+    drop(guard);
+    assert!(!moved.exists(), "owned HSTS sidecar survived cleanup");
+    assert_eq!(fs::read(&path).unwrap(), b"unrelated stage",
+        "HSTS stage cleanup removed another file");
+}
+
 #[test]
 fn durable_store_distinguishes_absence_from_unknown_or_corrupt_state() {
     let fixture = Fixture::new();
