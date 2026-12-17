@@ -1,0 +1,95 @@
+name: Headless script startup
+on:
+  push:
+    branches: ['checks/script-progress-1628']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '3f59a09f0468f0822ae1618ea6bc6272542eeba4'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '3f59a09f0468f0822ae1618ea6bc6272542eeba4'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Offline native build
+        id: compile
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --jobs 1
+          file "target/$CARGO_BUILD_TARGET/debug/chezcat"
+      - name: Check signed-out script progress with local-only captures
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/target/$CARGO_BUILD_TARGET/debug/chezcat" "$RUNNER_TEMP" <<'PY'
+          import pathlib, subprocess, sys, tempfile, os, re, time
+          p=pathlib.Path
+          trust=p('trust/roots.pem').resolve()
+          assert trust.is_file()
+          with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+              out=p(work)/'snap'
+              (p(work)/'input.tsv').write_text("snapshot\tshell\n")
+              before=time.monotonic()
+              try:
+                  result=subprocess.run([sys.argv[1],"https://www.youtube.com/","--trust-file",str(trust),"--no-profile","--javascript","--wait-ms","3000","--dev-input-script","input.tsv","--dev-input-output","snap"],cwd=work,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=360)
+              except subprocess.TimeoutExpired:
+                  sys.exit('Visit timed out')
+              print("Process",result.returncode,"seconds",round(time.monotonic()-before,2))
+              if result.returncode: sys.exit(1)
+              def read(key):
+                  return (out/('final.'+key)).read_text(errors='replace')
+              act=read("activity.txt")
+              layout=read("layout.txt")
+              source=read("source.html")
+              if re.search(r"(?i)(our systems have detected|unusual traffic|/sorry/index|verify you are human|confirm you.re not a bot|before you continue to youtube|too many requests|access denied|captcha challenge)",layout+' '+source[:12000]) or re.search(r"(?i)(?:HTTP(?:/[\d.]+)?|status(?: code)?)[ :=]+(?:401|403|429)\b|/sorry/index",act):
+                  sys.exit("Access gate detected. Stop checks.")
+              print("Lengths",len(act),len(layout),len(source),"layout lines",len(layout.splitlines()))
+              for marker in ['search_query','Search','Sign in','Try searching','Explore','Home','YouTube','ytd-masthead','ytd-app','guide-button','Kind::Text','Input','Button']:
+                  print('marker',marker,layout.count(marker),source.count(marker))
+              messages=[]
+              for src in p('src').rglob('*.rs'):
+                  if 'test' in src.name: continue
+                  for i,line in enumerate(src.read_text(errors='ignore').splitlines()):
+                      for part in re.findall(r'"([^"\n]{9,})"',line):
+                          for match in re.findall(r"[a-zA-Z][a-zA-Z. _()<>/:-]{8,}",part):
+                              if match in act and len(match.strip())>=9:
+                                  messages.append((match,src.name,i+1))
+              types=r"(?:hidden|text|search|tel|url|email|password|date|month|week|time|datetime-local|number|range|color|checkbox|radio|file|submit|image|reset|button|other|missing)"
+              for line in act.splitlines():
+                  for hit in re.findall(r"native INPUT type transition \("+types+" to "+types+r", connected=(?:true|false), admitted=(?:true|false)\)",line):
+                      print('Refused',hit)
+                  for hit in re.findall(r"(?i)\d+ (?:error\(s\)|listeners?|script\(s\)|scripts?|listener\(s\)|nodes?|exceptions?|timeouts?|mutation\(s\))",line):
+                      print('Counter',hit)
+              faults=[l for l in act.splitlines() if re.search(r'(?i)(javascript error|exception|unsupported|not supported|refused|limit reached|time limit|failed to execute|unhandled|uncaught|could not execute|no .* changed|script error|script failure|not implemented)',l)]
+              print('Diagnostic lines',len(faults))
+              for line in faults[:14]:
+                  hits=sorted(set((len(m),m,f,i) for m,f,i in messages if m in line),reverse=True)
+                  print('Categories',[(f,i,m[:100]) for n,m,f,i in hits[:5]])
+              PY
