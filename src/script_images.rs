@@ -170,10 +170,19 @@ impl Page {
 impl Bridge<'_> {
     pub(super) fn validate_plain_image(&mut self, node: usize) -> Result<(), String> {
         self.state.rebuild(self.doc)?;
+        // Without any SOURCE children, a picture uses the IMG fallback.
+        // Keep responsive selection and foreign or inactive trees separate.
+        let mut needs_selection = false;
+        if let Some(parent) = self.state.tree.parents[node].filter(|&p| tag(self.doc, p) == "picture") {
+            let picture = &self.doc.nodes[parent];
+            self.state.work(picture.children.len())?;
+            needs_selection = picture.namespace != crate::html::Namespace::Html
+                || picture.children.iter().any(|&child| tag(self.doc, child) == "source");
+        }
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html
             || self.state.dom.connected[node] && !self.state.tree.active[node]
             || self.doc.attr(node, "srcset").is_some()
-            || self.state.tree.parents[node].is_some_and(|parent| tag(self.doc, parent) == "picture") {
+            || needs_selection {
             return Err("Dynamic image source updates for foreign, srcset or picture selection are not implemented.".into());
         }
         Ok(())
