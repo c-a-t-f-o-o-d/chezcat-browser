@@ -183,7 +183,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
             response.body
         } else {
             if job.request.origin.url.is_some() { return Err("A web document cannot load local files.".into()); }
-            navigation::read_limited(target.path.as_ref().ok_or("Image has no local file path.")?, 32 * 1024 * 1024)?
+            navigation::read_limited_location(&target, 32 * 1024 * 1024)?
         }
     };
     check()?;
