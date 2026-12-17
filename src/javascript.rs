@@ -7451,6 +7451,13 @@ impl Runtime {
             )
         })?;
         let bytes = value.bytes();
+        // Copy scalar and handle bindings from the first lookup. Payloads
+        // must still pass admission before any owned bytes are cloned.
+        if bytes == 0 {
+            let result = value.clone();
+            self.work_as(0, WorkKind::BindingCopy)?;
+            return Ok(result);
+        }
         self.work_as(bytes, WorkKind::BindingCopy)?;
         Ok(self.environment(env).bindings[name]
             .value
