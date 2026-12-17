@@ -165,12 +165,28 @@ impl Forms {
     // Stage one direct OPTION insertion/removal or same-parent relocation.
     // Live selectedness and dirty/default state survive by native node identity.
     pub(crate) fn prepare_select_option_change(&self, doc:&Document, parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        self.prepare_select_projected_change(doc, parent, parent, child, children)
+    }
+
+    pub(crate) fn prepare_select_group_option_change(&self, doc:&Document, select:usize, group:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        if tag(doc,group)!="optgroup" || doc.nodes[group].namespace!=crate::html::Namespace::Html
+            || !doc.nodes[select].children.contains(&group) || !self.controls.contains_key(&select) {
+            return Err("Grouped OPTION change requires its existing native SELECT owner.".into());
+        }
+        self.prepare_select_projected_change(doc, select, group, child, children)
+    }
+
+    fn prepare_select_projected_change(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        let grouped=mutation_parent!=parent;
         if self.limited || self.controls.contains_key(&child)
             || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
             || !self.controls.contains_key(&parent)&&self.controls.len()>=MAX_CONTROLS {
             return Err("Native form limit or identity conflict before SELECT change.".into());
         }
-        let before=&doc.nodes.get(parent).ok_or("Invalid SELECT identity.")?.children;
+        let before=&doc.nodes.get(mutation_parent).ok_or("Invalid SELECT edge identity.")?.children;
+        let roots=if grouped{doc.nodes[parent].children.as_slice()}else{children};
+        let projected_group=grouped.then_some((mutation_parent,children));
+        let group_options=|node|projected_group.filter(|(group,_)|*group==node).map_or(doc.nodes[node].children.as_slice(),|(_,children)|children);
         let inserting=children.len()==before.len()+1 && !before.contains(&child)
             && children.iter().copied().filter(|n|*n!=child).eq(before.iter().copied());
         let removing=children.len()+1==before.len() && before.contains(&child)
@@ -180,13 +196,14 @@ impl Forms {
             && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied().filter(|n|*n!=child));
         if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
             || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
-            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || inserting && tag(doc,child)=="optgroup" && !doc.nodes[child].children.is_empty())) {return Err("SELECT change requires an OPTION edge or original OPTGROUP insertion.".into());}
-        for &root in before.iter().chain(children) {
+            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || !grouped && inserting && tag(doc,child)=="optgroup" && !doc.nodes[child].children.is_empty())) {return Err("SELECT change requires an OPTION edge or original OPTGROUP insertion.".into());}
+        // Validate both old and prospective leaves, including removed choices.
+        for &root in doc.nodes[parent].children.iter().chain(roots) {
             let item=doc.nodes.get(root).ok_or("Invalid SELECT child identity.")?;
             if item.namespace==crate::html::Namespace::None && item.children.is_empty() && matches!(item.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
             let group=item.namespace==crate::html::Namespace::Html && tag(doc,root)=="optgroup";
-            let options=if group{item.children.as_slice()}else{std::slice::from_ref(&root)};
-            for &option in options {
+            let options=if group{group_options(root)}else{std::slice::from_ref(&root)};
+            for option in options.iter().copied().chain((grouped && root==mutation_parent).then_some(before.as_slice()).into_iter().flatten().copied()) {
                 let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
                 if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
                 if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
@@ -196,16 +213,20 @@ impl Forms {
             }
         }
         let old_control=self.controls.get(&parent);let old=old_control.and_then(|c|c.select.as_ref());
-        let option_nodes=||before.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{doc.nodes[*node].children.as_slice()}else{std::slice::from_ref(node)}).copied().filter(|&node|tag(doc,node)=="option");
-        if old.is_some_and(|s|s.options.len()!=option_nodes().count()||s.options.iter().zip(option_nodes()).any(|(o,n)|o.node!=n)) {
+        let option_nodes=||doc.nodes[parent].children.iter().flat_map(|node|{
+            let group=(tag(doc,*node)=="optgroup").then_some(*node);
+            let options=if group.is_some(){doc.nodes[*node].children.as_slice()}else{std::slice::from_ref(node)};
+            options.iter().copied().filter(|&node|tag(doc,node)=="option").map(move|node|(node,group))
+        });
+        if old.is_some_and(|s|s.options.len()!=option_nodes().count()||s.options.iter().zip(option_nodes()).any(|(o,(n,group))|o.node!=n || o.group!=group)) {
             return Err("Existing SELECT option identities differ from the DOM.".into());
         }
         let others=self.controls.iter().filter(|(n,_)|**n!=parent);
-        let count=children.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{doc.nodes[*node].children.as_slice()}else{std::slice::from_ref(node)}).filter(|&&node|tag(doc,node)=="option").count();
+        let count=roots.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{group_options(*node)}else{std::slice::from_ref(node)}).filter(|&&node|tag(doc,node)=="option").count();
         let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(count,|n,s|n.saturating_add(s.options.len()));
         if options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
         let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
-        let(mut selected,limited,_)=select_state_for_children(doc,children);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
+        let(mut selected,limited,_)=select_state_for_projection(doc,roots,projected_group);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
         if let Some(old)=old {
             let mut last=None;
             for (index,next) in selected.options.iter_mut().enumerate() {
