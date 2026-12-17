@@ -193,11 +193,23 @@ impl Forms {
 
     /// Stage both native owners before the physical OPTION edge can commit.
     pub(crate) fn prepare_select_option_transfer(&self, doc:&Document, destination:usize, destination_parent:usize, source:usize, source_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        self.prepare_select_option_transfer_inner(doc,destination,destination_parent,source,source_parent,child,children,false)
+    }
+
+    // Bridge additionally proves this is an original, detached, empty SELECT.
+    pub(crate) fn prepare_select_option_transfer_admission(&self, doc:&Document, destination:usize, source:usize, source_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        self.prepare_select_option_transfer_inner(doc,destination,destination,source,source_parent,child,children,true)
+    }
+
+    fn prepare_select_option_transfer_inner(&self, doc:&Document, destination:usize, destination_parent:usize, source:usize, source_parent:usize, child:usize, children:&[usize], admission:bool)->Result<SelectFormPlan,String>{
+        let birth=admission && destination==destination_parent && !self.controls.contains_key(&destination)
+            && doc.nodes.get(destination).is_some_and(|n|n.children.is_empty()) && doc.attr(destination,"form").is_none();
+        if admission&&!birth{return Err("First SELECT transfer requires an empty unowned destination.".into());}
         let member=|owner:usize,parent:usize|parent==owner || doc.nodes.get(parent).is_some_and(|n|
             n.namespace==crate::html::Namespace::Html && tag(doc,parent)=="optgroup" && doc.nodes[owner].children.iter().filter(|&&n|n==parent).count()==1);
         if source==destination || [source,destination].iter().any(|&owner|
             doc.nodes.get(owner).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,owner)!="select")
-            || !self.controls.get(&owner).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some()))
+            || !(birth&&owner==destination) && !self.controls.get(&owner).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some()))
             || !member(source,source_parent) || !member(destination,destination_parent)
             || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option")
             || doc.nodes[source_parent].children.iter().filter(|&&n|n==child).count()!=1
@@ -275,12 +287,12 @@ impl Forms {
         if !joint_source&&options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
         let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
         let(mut selected,limited,_)=select_state_for_projection(doc,roots,&projected_groups);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
-        if let Some(old)=old {
+        if old.is_some()||incoming.is_some() {
             let mut last=None;let mut incoming_selected=None;
             for (index,next) in selected.options.iter_mut().enumerate() {
-                if let Some((at,prior))=old.options.iter().enumerate().find(|(_,o)|o.node==next.node) {
+                if let Some((at,prior))=old.and_then(|old|old.options.iter().enumerate().find(|(_,o)|o.node==next.node)) {
                     next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
-                    if old.selected==Some(at){last=Some(index);}
+                    if old.is_some_and(|old|old.selected==Some(at)){last=Some(index);}
                 } else if let Some((prior,is_selected))=incoming.filter(|(o,_)|o.node==next.node) {
                     next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
                     if is_selected{incoming_selected=Some(index);}
