@@ -1656,6 +1656,15 @@ fn load_critical_resources(
             continue;
         }
         let target = reference.unwrap_or("");
+        // An inline data block belongs to the DOM. It has no fetch or
+        // execution attempt, even when scripting is disabled.
+        if kind == "SCRIPT" && reference.is_none() && item.namespace == html::Namespace::Html
+            && loaded.document.attr(node, "type").is_some_and(inline_data_type)
+        {
+            let label = format!("inline node {node}");
+            stats.record("SCRIPT", &label, false, Ok("inert data block".into()), &mut loaded.events);
+            continue;
+        }
         let module = kind == "SCRIPT" && script_kind(&loaded.document, node) == ScriptKind::Module;
         let parser_async = kind == "SCRIPT" && !module && reference.is_some() && loaded.document.attr(node, "async").is_some();
         let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
@@ -2950,6 +2959,16 @@ fn strip_script_space(value: &str) -> &str {
     value.trim_matches(['\t', '\n', '\x0c', '\r', ' '])
 }
 
+fn inline_data_type(value: &str) -> bool {
+    // Keep diagnostics for unsupported script keywords and malformed
+    // JavaScript declarations such as a MIME type with parameters.
+    let essence = strip_script_space(value.split(';').next().unwrap_or_default());
+    let Some((kind, subtype)) = essence.split_once('/') else { return false; };
+    let token = |s: &str| !s.is_empty() && s.bytes().all(|b|
+        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    token(kind) && token(subtype) && !javascript_mime(essence)
+}
+
 pub(crate) fn script_kind(doc: &Document, node: usize) -> ScriptKind {
     if let Some(kind) = doc.attr(node, "type") {
         if kind.is_empty() || javascript_mime(strip_script_space(kind)) {
@@ -3514,7 +3533,8 @@ mod tests {
             .events
             .iter()
             .any(|e| e.contains("text/javascript;charset=utf-8")));
-        assert_eq!(loaded.skipped, 6);
+        assert!(loaded.events.iter().any(|e| e.contains("inert data block")));
+        assert_eq!(loaded.skipped, 5);
     }
 
     #[test]
@@ -3631,6 +3651,24 @@ mod tests {
             .events
             .iter()
             .any(|e| e.contains("reused stylesheet")));
+    }
+
+    #[test]
+    fn resource_startup_inline_data_is_available_without_a_failed_request() {
+        let folder = Folder::new();
+        let page = folder.page(&format!(
+            "{}<script>var ready = true;</script><script src=missing.js></script>",
+            "<script type='text/x-template'>throw 'inert';</script>".repeat(10)
+        ));
+        let loaded = local(&page).unwrap();
+        assert_eq!(loaded.scripts.len(), 1);
+        assert_eq!(loaded.scripts[0].source, "var ready = true;");
+        assert_eq!(loaded.skipped, 1, "{:?}", loaded.events);
+        assert_eq!(loaded.events.iter().filter(|e| e.contains("inert data block")).count(), 10);
+        assert!(loaded.events.iter().any(|e| e.contains("missing.js") && e.contains("SKIPPED")));
+        let doc = &loaded.document;
+        assert_eq!((0..doc.nodes.len()).filter(|&n| doc.attr(n, "type") == Some("text/x-template")
+            && has_script_text(doc, n)).count(), 10);
     }
 
     #[test]
