@@ -301,6 +301,7 @@ impl Bridge<'_> {
         let grouped=select!=parent;
         let existing=self.forms.controls.get(&select).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
         let removing=method=="removeChild";
+        let admission=!existing && !grouped && created(select,"select") && self.doc.nodes[select].children.is_empty();
         // Same-owner reclassification and two-owner transfer use the same
         // checked physical edge. Both genuine native states are staged first.
         let source=self.state.tree.parents.get(child).copied().flatten();
@@ -310,7 +311,7 @@ impl Bridge<'_> {
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option";
         let moving=!removing && existing && self.state.tree.parents.get(child)==Some(&Some(parent))
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup");
-        let transfer=if !removing && existing && !reparenting && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option" {
+        let transfer=if !removing && (existing||admission) && !reparenting && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option" {
             source.and_then(|edge|{
                 let owner=if tag(self.doc,edge)=="optgroup"{self.state.tree.parents.get(edge).copied().flatten()?}else{edge};
                 (owner!=select).then_some((owner,edge))
@@ -380,7 +381,10 @@ impl Bridge<'_> {
             let at=reference.map(|r|projected.iter().position(|n|*n==r).ok_or("SELECT insertion reference is not a direct child.")).transpose()?.unwrap_or(projected.len());
             projected.insert(at,child);
         }
-        let plan=if let Some((owner,edge))=transfer{self.forms.prepare_select_option_transfer(self.doc,select,parent,owner,edge,child,&projected)?}
+        let plan=if let Some((owner,edge))=transfer{
+                if admission{self.forms.prepare_select_option_transfer_admission(self.doc,select,owner,edge,child,&projected)?}
+                else{self.forms.prepare_select_option_transfer(self.doc,select,parent,owner,edge,child,&projected)?}
+            }
             else if reparenting{self.forms.prepare_select_option_reparent(self.doc,select,parent,source.unwrap(),child,&projected)?}
             else if grouped{self.forms.prepare_select_group_option_change(self.doc,select,parent,child,&projected)?}
             else{self.forms.prepare_select_option_change(self.doc,parent,child,&projected)?};
@@ -412,3 +416,7 @@ mod group_structure_tests;
 #[cfg(test)]
 #[path = "script_select_reclassification_tests.rs"]
 mod reclassification_tests;
+
+#[cfg(test)]
+#[path = "script_select_transfer_admission_tests.rs"]
+mod transfer_admission_tests;
