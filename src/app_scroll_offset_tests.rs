@@ -972,3 +972,45 @@ fn keyboard_focus_reveals_two_panels_actual_app() {
     let result = page.console_eval(&mut app.document, &mut app.forms, &source);
     assert_eq!(result.errors, 0, "{}", page.report());
 }
+
+#[test]
+fn repeated_nested_clip_scroll_actual_app_timing() {
+    let fixture = Fixture::new();
+    let mut content = String::new();
+    for index in 0..600 {
+        content.push_str(&format!(
+            "<a id=item{index} href=#destination style='display:block;height:8px;background:#cc3300'></a>"
+        ));
+    }
+    for _ in 0..16 {
+        content = format!("<div style='height:300px;overflow:hidden'>{content}</div>");
+    }
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<div id=box><a id=subject href=#destination></a></div>",
+            &format!("<div id=box>{content}<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div></div>"));
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let target = id(&app, "item12");
+    assert!(app.page.scroll_heights[panel].unwrap() > 180);
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        for step in 0..100 {
+            assert!(app.page.set_nested_scroll(&app.document, panel,
+                if step % 2 == 0 { 40 } else { 0 }).unwrap());
+        }
+        times.push(start.elapsed().as_micros());
+    }
+    println!("nested_clip_100_us={times:?}");
+    assert!(app.page.set_nested_scroll(&app.document, panel, 40).unwrap());
+    let rect = app.page.visual_border_rects[target].unwrap();
+    let (x, y) = ((rect.x + rect.width / 2.0).round() as i32,
+        (rect.y + rect.height / 2.0).round() as i32);
+    assert_eq!(app.page.link_node_at(x, y), Some(target));
+    assert_eq!(screen_pixel(&app.draw(), x, app.content_top() + y), 0xcc3300);
+    assert!(app.page.set_nested_scroll(&app.document, panel, 0).unwrap());
+    assert_eq!(app.page.nested_scrolls().get(&panel), None);
+}

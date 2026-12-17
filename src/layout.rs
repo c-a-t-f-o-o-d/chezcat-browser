@@ -834,30 +834,19 @@ impl ViewportLayout {
         changed
     }
 
-    /// Rebuild an affected descendant's clip from its retained CSS clipping
-    /// ancestry after a nested panel changes position.
-    fn moved_ancestor_clip(&self, node: usize) -> Option<ClipRect> {
-        let mut current = node;
-        let mut clip: Option<ClipRect> = None;
-        for _ in 0..MAX_DEPTH {
-            let Some(parent) = self.clip_parents.get(current).copied().flatten() else { break; };
-            let measured = self.client_boxes.get(parent).copied().flatten()
-                .zip(self.visual_border_rects.get(parent).copied().flatten());
-            if let Some((client, rect)) = measured {
-                if let Some(overflow) = self.computed_properties.read_overflow(parent).ok().flatten() {
-                    let bounds = ClipRect::new(
-                        (rect.x.round() as i32).saturating_add(client.left),
-                        (rect.y.round() as i32).saturating_add(client.top),
-                        client.width, client.height,
-                    );
-                    if let Some(bounds) = overflow_clip(bounds, overflow) {
-                        clip = Some(clip.map_or(bounds, |old| old.intersect(bounds)));
-                    }
-                }
-            }
-            current = parent;
-        }
-        clip
+    /// Resolve one clipping box at its current visual position. A scroll
+    /// update shares this result across descendants with the same parent.
+    fn moved_clip_boundary(&self, node: usize) -> Option<ClipRect> {
+        let measured = self.client_boxes.get(node).copied().flatten()
+            .zip(self.visual_border_rects.get(node).copied().flatten());
+        let (client, rect) = measured?;
+        let overflow = self.computed_properties.read_overflow(node).ok().flatten()?;
+        let bounds = ClipRect::new(
+            (rect.x.round() as i32).saturating_add(client.left),
+            (rect.y.round() as i32).saturating_add(client.top),
+            client.width, client.height,
+        );
+        overflow_clip(bounds, overflow)
     }
 
     pub(crate) fn set_nested_scroll(
@@ -943,9 +932,42 @@ impl ViewportLayout {
                 && self.computed_properties.read_overflow(index).ok().flatten()
                     .is_some_and(|overflow| overflow.clips_x() || overflow.clips_y()));
         if moving_clip {
-            let mut clips = vec![None; doc.nodes.len()];
+            let mut clips: Vec<Option<ClipRect>> = vec![None; doc.nodes.len()];
+            let mut ready = vec![false; doc.nodes.len()];
+            let mut boundaries: Vec<Option<Option<ClipRect>>> = vec![None; doc.nodes.len()];
+            let mut chain = Vec::new();
             for (index, &child) in descendants.iter().enumerate() {
-                if child { clips[index] = self.moved_ancestor_clip(index); }
+                if !child || ready[index] { continue; }
+                let mut current = index;
+                for _ in 0..MAX_DEPTH {
+                    if current >= doc.nodes.len() || ready[current] { break; }
+                    chain.push(current);
+                    let Some(parent) = self.clip_parents.get(current).copied().flatten() else { break; };
+                    if parent == current { break; }
+                    current = parent;
+                }
+                while let Some(node) = chain.pop() {
+                    let clip = self.clip_parents.get(node).copied().flatten()
+                        .filter(|&parent| parent < doc.nodes.len())
+                        .map(|parent| {
+                            let inherited = clips[parent];
+                            let boundary = if let Some(cached) = boundaries[parent] {
+                                cached
+                            } else {
+                                let measured = self.moved_clip_boundary(parent);
+                                boundaries[parent] = Some(measured);
+                                measured
+                            };
+                            match (inherited, boundary) {
+                                (Some(outer), Some(inner)) => Some(outer.intersect(inner)),
+                                (Some(outer), None) => Some(outer),
+                                (None, Some(inner)) => Some(inner),
+                                (None, None) => None,
+                            }
+                        }).flatten();
+                    clips[node] = clip;
+                    ready[node] = true;
+                }
             }
             for (index, item) in self.items.iter().enumerate() {
                 if self.fixed_items[index] { continue; }
