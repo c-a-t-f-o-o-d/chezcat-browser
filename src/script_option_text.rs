@@ -32,7 +32,7 @@ impl Bridge<'_>{
   let Some(select)=self.state.tree.parents.get(option).copied().flatten()else{return Ok(None);};
   if self.doc.nodes[select].namespace!=crate::html::Namespace::Html || tag(self.doc,select)!="select"
    || self.doc.attr(select,"multiple").is_some() || self.doc.attr(select,"size").is_some_and(|v|v!="1")
-   || self.forms.limited || self.forms.controls.get(&select).is_none_or(|c|c.kind!=Kind::Select||c.select.is_none()) {return Ok(None);}
+   || self.forms.controls.get(&select).is_none_or(|c|c.kind!=Kind::Select||c.select.is_none()) {return Ok(None);}
   let mut owners=0usize;
   for (&owner,c)in &self.forms.controls{self.state.work(1)?;if let Some(state)=&c.select{self.state.work(state.options.len())?;
    for entry in &state.options{if entry.node==option{if owner!=select{return Ok(None);}owners+=1;}}
