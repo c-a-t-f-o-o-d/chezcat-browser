@@ -135,6 +135,7 @@ fn save(session: &Session, tab: TabId) -> Saved {
             Drag::Field => (3, 0, 0, 0, 0, false, None),
             Drag::Control { node } => (4, *node, 0, 0, 0, false, None),
             Drag::SelectOption { node, index } => (5, *node, *index, 0, 0, false, None),
+            Drag::Label { node, control, epoch } => (6, *node, *control, 0, 0, false, Some(epoch.to_string())),
         };
         Saved {
             state: PageState {
