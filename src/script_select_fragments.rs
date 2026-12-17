@@ -278,6 +278,10 @@ impl Bridge<'_> {
             && self.state.tree.parents.get(node)==Some(&None) && self.state.detached_nodes.contains(&node);
         let existing=self.forms.controls.get(&parent).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
         let removing=method=="removeChild";
+        // Relocate only an existing direct native OPTION within this SELECT.
+        // Cross-parent, grouped, inert and non-single-select changes stay guarded.
+        let moving=!removing && existing && self.state.tree.parents.get(child)==Some(&Some(parent))
+            && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option";
         if !existing && !created(parent,"select") || self.doc.nodes[parent].namespace!=crate::html::Namespace::Html
             || tag(self.doc,parent)!="select" || self.forms.controls.contains_key(&child)
             || self.doc.attr(parent,"multiple").is_some() || self.doc.attr(parent,"size").is_some_and(|v|v!="1")
@@ -285,10 +289,10 @@ impl Bridge<'_> {
         if removing {
             if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
                 || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || tag(self.doc,child)!="option" { return Ok(None); }
-        } else if !created(child,"option") { return Ok(None); }
+        } else if !moving && !created(child,"option") { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
         let mut payload=0usize;let mut option_count=0usize;
-        for option in children.iter().copied().chain((!removing).then_some(child)) {
+        for option in children.iter().copied().chain((!removing && !moving).then_some(child)) {
             self.state.work(1)?;let node=&self.doc.nodes[option];
             if option!=child && self.state.tree.parents.get(option)!=Some(&Some(parent)) {return Ok(None);}
             // Text and Comment nodes stay physical DOM children, never native
@@ -305,15 +309,18 @@ impl Bridge<'_> {
         if option_count.saturating_sub(usize::from(removing))>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
         payload=payload.checked_add(self.doc.attr(parent,"name").map_or(0,str::len)).ok_or("SELECT name scratch overflow.")?;
         self.state.work(self.forms.default_scan_work().saturating_add(children.len().saturating_mul(children.len())).saturating_add(128))?;
-        let count=if removing{children.len()-1}else{children.len()+1};
+        let count=if removing{children.len()-1}else if moving{children.len()}else{children.len()+1};
         // Old and prospective state coexist until the checked DOM edge commits.
         let backing=count.saturating_add(1).checked_mul(16usize.saturating_mul(size_of::<forms::Control>().saturating_add(size_of::<forms::SelectOption>()).saturating_add(size_of::<forms::SelectRow>()).saturating_add(4*size_of::<usize>())))
             .and_then(|n|n.checked_add(payload.checked_mul(16)?)).ok_or("SELECT change scratch overflow.")?;
         if backing>script_text_content::available(self.state,0)?{return Err("SELECT change storage allowance exhausted.".into());}
         self.state.copies(backing)?;script_text_content::deadline(self.state)?;
         let mut projected=Vec::new();projected.try_reserve_exact(count).map_err(|_|"Cannot reserve SELECT option projection.")?;
-        if removing {projected.extend(children.iter().copied().filter(|n|*n!=child));}
-        else {let at=reference.map(|r|children.iter().position(|n|*n==r).ok_or("SELECT insertion reference is not a direct child.")).transpose()?.unwrap_or(children.len());projected.extend_from_slice(&children[..at]);projected.push(child);projected.extend_from_slice(&children[at..]);}
+        projected.extend(children.iter().copied().filter(|n|!removing && !moving || *n!=child));
+        if !removing {
+            let at=reference.map(|r|projected.iter().position(|n|*n==r).ok_or("SELECT insertion reference is not a direct child.")).transpose()?.unwrap_or(projected.len());
+            projected.insert(at,child);
+        }
         let plan=self.forms.prepare_select_option_change(self.doc,parent,child,&projected)?;
         if plan.retained_bytes>backing{return Err("SELECT prepared backing exceeds its admitted allowance.".into());}
         script_text_content::deadline(self.state)?;Ok(Some(plan))
@@ -327,3 +334,7 @@ mod first_option_tests;
 #[cfg(test)]
 #[path = "script_select_option_construction_tests.rs"]
 mod option_construction_tests;
+
+#[cfg(test)]
+#[path = "script_select_option_move_tests.rs"]
+mod option_move_tests;
