@@ -201,8 +201,16 @@ pub struct Ticket {
 #[derive(Default,Clone,Copy)]
 struct DocumentAttempt {request:Option<Duration>,first:Option<Duration>,last:Option<Duration>,headers:Option<Duration>}
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NavigationType {
+    Navigate,
+    Reload,
+    BackForward,
+}
+
 #[derive(Clone,Copy,Debug)]
 pub struct DocumentTiming {
+    pub(crate) kind: NavigationType,
     origin:Instant,
     navigation_start:u64,
     request_start:u64,
@@ -222,7 +230,7 @@ impl Ticket {
         let stamp=|offset:Duration| {let n=u64::try_from(epoch.checked_add(offset)?.as_millis()).ok()?;(n<=9_007_199_254_740_991).then_some(n)};
         let(request,first,last,headers)=(a.request?,a.first?,a.last?,a.headers?);
         if first<request||last<first||headers<first {return None;}
-        Some(DocumentTiming {origin:self.trace.0.start,navigation_start:stamp(Duration::ZERO)?,request_start:stamp(request)?,response_start:stamp(first)?,response_end:stamp(last)?,final_headers:stamp(headers)?})
+        Some(DocumentTiming {kind:NavigationType::Navigate,origin:self.trace.0.start,navigation_start:stamp(Duration::ZERO)?,request_start:stamp(request)?,response_start:stamp(first)?,response_end:stamp(last)?,final_headers:stamp(headers)?})
     }
     fn update(&self, change: impl FnOnce(&mut Exchange, Duration)) {
         let Some(id) = self.id else {

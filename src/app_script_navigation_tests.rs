@@ -256,6 +256,26 @@ impl Peer {
                         "/timed"=>{std::thread::sleep(Duration::from_millis(15));"<html><head><title>Timing pending</title></head><body><script>var savedTiming=performance.timing,savedStamp=savedTiming.responseStart;if(savedTiming.navigationStart<=0||savedTiming.requestStart<savedTiming.navigationStart||savedStamp<savedTiming.requestStart||savedTiming.responseEnd<savedStamp||savedTiming.responseEnd>Date.now()||performance.now()+savedTiming.navigationStart+1<savedTiming.responseEnd)throw Error('actual timing unavailable before startup');document.title='Timing ready';</script></body></html>".into()},
                         "/timing-held"=>"<html><body><script>document.title='STALE timing';</script></body></html>".into(),
                         "/timing-fail"=>{status=204;String::new()},
+                        "/finder" => {
+                            let selectors = (0..24).map(|n| format!("html[data-option-{n:02}=on]"))
+                                .collect::<Vec<_>>().join(",");
+                            format!(r#"<!doctype html><html data-option-23=on><head><title>Waiting</title>
+<style>form{{display:flex;align-items:center}}input{{height:80%;width:240px}}</style>
+</head><body><a href="/tiles">Gallery</a>
+<form action="/results" method="get"><input type="search" name="q"><button type="submit">Find</button></form>
+<script>
+if(document.querySelector("{selectors}")!==document.documentElement)throw 'root selector';
+performance.mark('startup');
+var record=performance.getEntriesByType('navigation')[0];
+if(typeof performance.navigation.type!=='number')throw 'navigation';
+document.title='Ready '+record.type;
+</script></body></html>"#)
+                        }
+                        "/tiles" => format!(r#"<!doctype html><html><head><title>Gallery</title>
+<style>span{{font-family:'{}',serif;font-weight:600;font-style:italic}}</style></head>
+<body><p>Gallery</p>{}<script>performance.mark('paint');</script></body></html>"#,
+                            "Example Display".repeat(8), "<span></span>".repeat(1200)),
+                        "/results?q=blue+sky" => "<!doctype html><title>Query received</title><p>Results</p>".into(),
                         "/home" => {
                             extra.push_str("Set-Cookie: sid=server; HttpOnly; Path=/\r\n");
                             if load_navigation {
@@ -434,14 +454,70 @@ fn no_script_errors(app: &App) {
 }
 
 #[test]
+fn search_page_survives_large_gallery_back_and_get_submission() {
+    let peer = Peer::new(None);
+    let mut app = App::new();
+    app.resize(800, 600);
+    app.open_address(&peer.url("/finder"));
+    app.wait_for_load();
+    let check = |app: &App, title: &str| {
+        assert!(!app.failed, "{}", app.status);
+        no_script_errors(app);
+        assert_eq!(app.document.title, title, "{}", report(app));
+    };
+    check(&app, "Ready navigate");
+    let (x, y) = (0..100).find_map(|y| (0..300).find_map(|x| {
+        (app.page.link_at(x, y) == Some("/tiles")).then_some((x, y))
+    })).expect("visible gallery link");
+    let y = app.content_top() + y - app.scroll;
+    app.pointer_down(x, y, false);
+    app.pointer_up(x, y);
+    app.wait_for_load();
+    check(&app, "Gallery");
+    assert!(app.page.runs.iter().any(|run| run.text.contains("Gallery")));
+    app.history_move(-1);
+    app.wait_for_load();
+    check(&app, "Ready back_forward");
+    let field = app.page.controls.iter().find(|rect| {
+        app.document.attr(rect.node, "name") == Some("q")
+    }).expect("editor after Back");
+    let (node, x, y) = (field.node, field.x + field.width / 2,
+        app.content_top() + field.y + field.height / 2 - app.scroll);
+    app.pointer_down(x, y, false);
+    app.pointer_up(x, y);
+    assert!(app.focus == Focus::Control(node));
+    for character in "blue sky".chars() { app.text_input(character); }
+    assert_eq!(app.forms.controls[&node].value.text(), "blue sky");
+    no_script_errors(&app);
+    app.key(0x0d, false, false, false);
+    app.wait_for_load();
+    assert!(peer.request("/results?q=blue+sky").is_some(), "{}", failure_context(&app, &peer));
+    assert_eq!(app.document.title, "Query received");
+}
+
+#[test]
 fn navigation_timing_reaches_actual_startup_and_only_matching_document_commit() {
     let peer=Peer::new(None);let mut app=App::new();app.open_address(&peer.url("/timed"));app.wait_for_load();assert!(!app.failed,"{}",app.status);assert_eq!(app.document.title,"Timing ready","{}",report(&app));no_script_errors(&app);
+    let check = |app: &mut App, code: u8, kind: &str| {
+        let source = format!("if(performance.navigation.type!=={code}||performance.getEntriesByType('navigation')[0].type!=='{kind}')throw 'wrong navigation kind';");
+        let outcome = app.scripting.as_mut().unwrap().console_eval(&mut app.document, &mut app.forms, &source);
+        assert_eq!(outcome.errors, 0, "{}", report(app));
+    };
+    check(&mut app, 0, "navigate");
     let timing_line=|app:&App|report(app).lines().find(|l|l.starts_with("Measured document timing")).unwrap().to_owned();let original=timing_line(&app);
     app.open_address(&peer.url("/timed#same-document"));app.wait_for_load();assert_eq!(timing_line(&app),original);
     let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(performance.timing!==savedTiming||savedTiming.responseStart!==savedStamp)throw 'same-document record changed';");assert_eq!(outcome.errors,0,"{}",report(&app));
     app.open_address(&peer.url("/timing-fail"));app.wait_for_load();assert_eq!(app.document.title,"Timing ready");assert_eq!(timing_line(&app),original);
     app.open_address(&peer.url("/timing-held"));until(&mut app,|app|app.network.snapshot().rows.iter().any(|r|r.url.ends_with("/timing-held")&&r.status==Some(200)&&r.http_bytes>0));assert_eq!(timing_line(&app),original);app.stop_loading();peer.release();app.wait_for_load();assert_eq!(app.document.title,"Timing ready");assert_eq!(timing_line(&app),original);
     app.reload();app.wait_for_load();assert!(!app.failed,"{}",app.status);assert_eq!(app.document.title,"Timing ready");no_script_errors(&app);assert_ne!(timing_line(&app),original);
+    check(&mut app, 1, "reload");
+    app.open_address(&peer.url("/csp"));
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    app.history_move(-1);
+    app.wait_for_load();
+    assert_eq!(app.document.title, "Timing ready", "{}", report(&app));
+    check(&mut app, 2, "back_forward");
 }
 
 #[test]
