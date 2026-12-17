@@ -964,7 +964,13 @@ impl InputState {
                         else {
                             return result;
                         };
+                        let label_only = rect.is_none();
                         let Some(rect) = rect.filter(|r| r.node == node) else {
+                            // A visible label can target a submitter without a
+                            // painted box. Keep release matching, without focus.
+                            if control.kind == Kind::Submit && label_only {
+                                self.press = Some((ticket, target));
+                            }
                             return result;
                         };
                         if matches!(control.kind, Kind::Text | Kind::TextArea) {

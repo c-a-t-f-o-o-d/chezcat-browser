@@ -436,12 +436,26 @@ fn no_script_errors(app: &App) {
 #[test]
 fn navigation_timing_reaches_actual_startup_and_only_matching_document_commit() {
     let peer=Peer::new(None);let mut app=App::new();app.open_address(&peer.url("/timed"));app.wait_for_load();assert!(!app.failed,"{}",app.status);assert_eq!(app.document.title,"Timing ready","{}",report(&app));no_script_errors(&app);
+    let check = |app: &mut App, code: u8, kind: &str| {
+        let source = format!("if(performance.navigation.type!=={code}||performance.getEntriesByType('navigation')[0].type!=='{kind}')throw 'wrong navigation kind';");
+        let outcome = app.scripting.as_mut().unwrap().console_eval(&mut app.document, &mut app.forms, &source);
+        assert_eq!(outcome.errors, 0, "{}", report(app));
+    };
+    check(&mut app, 0, "navigate");
     let timing_line=|app:&App|report(app).lines().find(|l|l.starts_with("Measured document timing")).unwrap().to_owned();let original=timing_line(&app);
     app.open_address(&peer.url("/timed#same-document"));app.wait_for_load();assert_eq!(timing_line(&app),original);
     let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(performance.timing!==savedTiming||savedTiming.responseStart!==savedStamp)throw 'same-document record changed';");assert_eq!(outcome.errors,0,"{}",report(&app));
     app.open_address(&peer.url("/timing-fail"));app.wait_for_load();assert_eq!(app.document.title,"Timing ready");assert_eq!(timing_line(&app),original);
     app.open_address(&peer.url("/timing-held"));until(&mut app,|app|app.network.snapshot().rows.iter().any(|r|r.url.ends_with("/timing-held")&&r.status==Some(200)&&r.http_bytes>0));assert_eq!(timing_line(&app),original);app.stop_loading();peer.release();app.wait_for_load();assert_eq!(app.document.title,"Timing ready");assert_eq!(timing_line(&app),original);
     app.reload();app.wait_for_load();assert!(!app.failed,"{}",app.status);assert_eq!(app.document.title,"Timing ready");no_script_errors(&app);assert_ne!(timing_line(&app),original);
+    check(&mut app, 1, "reload");
+    app.open_address(&peer.url("/csp"));
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    app.history_move(-1);
+    app.wait_for_load();
+    assert_eq!(app.document.title, "Timing ready", "{}", report(&app));
+    check(&mut app, 2, "back_forward");
 }
 
 #[test]

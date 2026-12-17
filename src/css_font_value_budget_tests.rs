@@ -89,3 +89,62 @@ fn font_finite_allowance_keeps_unmetered_readback_incomplete_until_fresh_recover
         assert_eq!(format!("{:?}", doc.nodes), before);
     }
 }
+
+#[test]
+fn repeated_sheet_font_does_not_reparse_the_same_stack_per_result() {
+    let source = format!(
+        "<!doctype html><html><head><link id=sheet rel=stylesheet href=fonts.css></head>\
+         <body>{}<span id=last></span></body></html>", "<span></span>".repeat(1200)
+    );
+    let doc = crate::html::parse(&source);
+    let family = "Sample Display".repeat(8);
+    let sheet = format!("span{{font-family:'{family}',Arial,sans-serif;font-weight:600;font-style:italic}}");
+    let external = HashMap::from([(id(&doc, "sheet"), sheet)]);
+    let target = id(&doc, "last");
+    for transform in [false, true] {
+        let output = budgeted(&doc, &external, transform).unwrap();
+        let style = &output.styles[target];
+        assert_eq!(style.font_families, [family.as_str(), "Arial", "sans-serif"]);
+        assert!(style.italic && style.bold);
+        assert_eq!(style.font_weight, 600);
+        assert_eq!(output.computed_properties.read_font_size(target), Ok(Some(16.0)));
+    }
+}
+
+#[test]
+fn reused_literals_keep_inheritance_relative_units_and_substitutions_local() {
+    let doc = crate::html::parse(
+        "<style>span {font:bolder 150%/1.25 Arial} i {font-family:var(--face)} b {font-family:inherit}</style>\
+         <div style='font:400 10px First;--face:One'><span id=a></span><i id=u></i><b id=p></b></div>\
+         <div style='font:400 20px Second;--face:Two'><span id=b></span><i id=v></i><b id=q></b></div>\
+         <div style='font:700 20px Third'><span id=c></span></div>"
+    );
+    let output = budgeted(&doc, &HashMap::new(), false).unwrap();
+    let style = |name: &str| &output.styles[id(&doc, name)];
+    for (name, size, weight) in [("a", 15.0, 700), ("b", 30.0, 700), ("c", 30.0, 900)] {
+        assert_eq!((style(name).font_size, style(name).font_weight), (size, weight));
+        assert!(matches!(style(name).line_height, LineHeight::Factor(1.25)));
+    }
+    for (name, face) in [("u", "One"), ("v", "Two"), ("p", "First"), ("q", "Second")] {
+        assert_eq!(style(name).font_families, [face]);
+    }
+}
+
+#[test]
+fn reused_family_still_requires_copy_admission_before_assignment() {
+    let mut cache = font_values::LiteralCache::default();
+    let declarations = parse_declarations("font-family:'Sample Face',serif");
+    let mut apply = |style: &mut Style, budget: &mut custom_properties::Budget| {
+        font_values::apply(style, &Style::default(), &declarations[0],
+            &custom_properties::Variables::default(), budget, true,
+            &mut true, true, true, &mut cache, Some((0, 0)))
+    };
+    let mut first = Style::default();
+    assert_eq!(apply(&mut first, &mut custom_properties::Budget::default()), Ok(true));
+    let mut later = Style::default();
+    let before = later.font_families.clone();
+    assert_eq!(apply(&mut later, &mut custom_properties::Budget::with_remaining(1000, 0)), Err(()));
+    assert_eq!(later.font_families, before);
+    assert_eq!(apply(&mut later, &mut custom_properties::Budget::with_remaining(1000, 100)), Ok(true));
+    assert_eq!(later.font_families, first.font_families);
+}
