@@ -337,5 +337,153 @@
       "result": "Original loopback App checks admitted/CSP-blocked bases, real relative-image requests and pixels, edited input preservation and native link activation.",
       "boundary": "Existing HTTP(S) URL projection and 16 KiB bounds remain; general scheme expansion and live main-document base mutation are outside the slice."
     }
+  },
+  "development_workflows_2026_12_17": {
+    "measured_source": "9850ce8de4920ac72c1a7e2a27d6d5da4de5aa8d",
+    "executable_sha256": "8203d14b9a2952d492d2f5bdf67a4af4a888d24ce9c4dd24c4fdcafd659c70bf",
+    "build_kind": "development; offline locked static CRT; existing license; no profile",
+    "zoom": 100,
+    "legacy": {
+      "versions": {
+        "jquery": "1.12.4",
+        "bootstrap": "3.4.1"
+      },
+      "workflow": "Original unchanged W2",
+      "viewport": [
+        1280,
+        800
+      ],
+      "input_manifest_sha256": "055f43044412d56234ef16438479f9c7d2b21024b65bc0c0db23b5dd6cefacdc",
+      "fixture_manifest_sha256": "502a4c9d783db642b32636b017e07a11f9db9fcb95a6d2981946b9fa92847ee1",
+      "passed": true,
+      "checks": {
+        "paired_actual_snapshots": true,
+        "independent_original_control_rendered": true,
+        "all_current_scripts_zero_errors": true,
+        "libraries_initialized": true,
+        "dropdown_opened": true,
+        "trusted_choice": true,
+        "async_library_update": true,
+        "actual_form_result": true,
+        "real_form_get": true,
+        "process_completed": true,
+        "server_stopped": true
+      }
+    },
+    "modern": {
+      "versions": {
+        "jquery": "4.0.0",
+        "bootstrap": "5.3.9",
+        "popper": "2.11.8"
+      },
+      "input_manifest_sha256": "61261579acf07352274a03be6562d206b0eda27474a00da7fab16dd949eb1bae",
+      "fixture_manifest_sha256": "41c67b054991d7d786758a172ac347ee918e08d7376878145a9f3756b84569ab",
+      "cases": [
+        {
+          "workflow": "jquery",
+          "viewport": [
+            1280,
+            800
+          ],
+          "passed": true,
+          "checks": {
+            "process_completed": true,
+            "fixture_stopped": true,
+            "selected_stages_passed": true
+          }
+        },
+        {
+          "workflow": "bootstrap",
+          "viewport": [
+            1280,
+            800
+          ],
+          "passed": true,
+          "checks": {
+            "process_completed": true,
+            "fixture_stopped": true,
+            "selected_stages_passed": true
+          }
+        },
+        {
+          "workflow": "bootstrap",
+          "viewport": [
+            640,
+            800
+          ],
+          "passed": true,
+          "checks": {
+            "process_completed": true,
+            "fixture_stopped": true,
+            "selected_stages_passed": true
+          }
+        }
+      ]
+    },
+    "separate_react_application": {
+      "versions": {
+        "react": "18.3.1",
+        "react_dom_package": "18.3.1",
+        "react_dom_export": "18.3.1-next-f1338f8080-20240426"
+      },
+      "viewport": [
+        1280,
+        800
+      ],
+      "fixture_hashes": {
+        "html": "bdd683012234efe695560157c2f493c3260e345158313c8a4e30f91f4b693a5b",
+        "js": "a1752864c54637a004f2dac1d9a9c7e2d1e98c34bef30a2f047030ffde434ef1"
+      },
+      "runtime_inputs": [
+        {
+          "package": "react",
+          "version": "18.3.1",
+          "tarball": "https://registry.npmjs.org/react/-/react-18.3.1.tgz",
+          "integrity": "sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==",
+          "assets": [
+            {
+              "file": "react.production.min.js",
+              "bytes": 10751,
+              "sha256": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd"
+            },
+            {
+              "file": "LICENSE",
+              "bytes": 1086,
+              "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85"
+            }
+          ]
+        },
+        {
+          "package": "react-dom",
+          "version": "18.3.1",
+          "tarball": "https://registry.npmjs.org/react-dom/-/react-dom-18.3.1.tgz",
+          "integrity": "sha512-5m4nQKp+rZRb09LNH59GM4BxTh9251/ylbKIbpe7TpGxfJ+9kv6BLkLBXIjjspbgbnIBNqlI23tRnTWT0snUIw==",
+          "assets": [
+            {
+              "file": "react-dom.production.min.js",
+              "bytes": 131835,
+              "sha256": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d"
+            },
+            {
+              "file": "LICENSE",
+              "bytes": 1086,
+              "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85"
+            }
+          ]
+        }
+      ],
+      "mounted": true,
+      "independent_native_unicode_editor": true,
+      "trusted_counter_click": true,
+      "counter_after_click": 1,
+      "captured_stages": 4,
+      "all_stages_zero_errors": true,
+      "paired_dom_layout_paint": true,
+      "literal_color_control_painted": true,
+      "historical_application_rerun": false,
+      "form_submission": "Not part of this application",
+      "client_navigation": "Not part of this application"
+    },
+    "scope": "These current-source application measurements are distinct from the historical records. No whole-framework, physical desktop, live-site, milestone or release acceptance."
   }
 }
