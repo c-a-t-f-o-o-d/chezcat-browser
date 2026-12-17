@@ -24,12 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: '0371af7955d1219c0b40f10cc8199207f7cdb3bb'
+          ref: 'f1b6337c3096c3d1a4a382c172e8589926ace29a'
           persist-credentials: false
       - name: Verify source and exact license
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '0371af7955d1219c0b40f10cc8199207f7cdb3bb'
+          test "$(git rev-parse HEAD)" = 'f1b6337c3096c3d1a4a382c172e8589926ace29a'
           echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
           export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
           echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
@@ -204,8 +204,11 @@ jobs:
                                   messages.append((match,src.name,i+1))
               types=r"(?:hidden|text|search|tel|url|email|password|date|month|week|time|datetime-local|number|range|color|checkbox|radio|file|submit|image|reset|button|other|missing)"
               tags="html|head|body|frameset|frame|caption|colgroup|col|tbody|thead|tfoot|tr|td|th|math|picture|image|xmp|noembed|noframes|plaintext|listing|template|svg|div|span|section|#document|button|a|style|p|input|form|ul|li|label|img|g|path|select|option|textarea|link|b|slot|main|script|yt-icon|yt-icon-button|ytd-app|ytd-masthead|yt-formatted-string"
-              known=set(tags.split('|'))
+              known=set(tags.split('|'))|set('yt-img-shadow ytd-searchbox yt-searchbox yt-searchbox-input yt-icon ytd-button-renderer ytd-popup-container yt-image video audio canvas textarea form select input source span iframe dialog style body head link meta div title button img button form ytd-app ytd-page-manager yt-interaction'.split())
+              props=set('files value name label file type search query multiple accept disabled directory webkitdirectory capture webkitEntries size placeholder autofocus required readOnly validity form action method noValidate selectedIndex title selected options text valueAsNumber loading title height width href src srcset currentSrc role shadowRoot assignedSlot content contentWindow contentDocument dataset childElementCount children open style hidden className localName dir scrollTop scrollHeight offsetHeight offsetWidth offsetParent innerText innerHTML outerHTML textContent firstElementChild firstChild lastElementChild checked tabIndex inert part popover sheet nonce media async defer crossOrigin download origin textLength documentElement namespaceURI baseURI autocomplete accessKey id formAction htmlFor list parentNode onload onerror oninput onchange onclick isConnected onfocus attributes complete naturalWidth naturalHeight naturalSize referrerPolicy viewBox classList'.split())
               for line in act.splitlines():
+                  for prop,tag in re.findall(r'Element property "([a-zA-Z0-9_-]+)" is not supported\. Receiver tag=([a-z0-9-]+)',line):
+                      print("Missing",prop if prop in props else 'other',tag if tag in known else 'other')
                   for tag,closing,context in re.findall(r'recovery is not implemented \(tag ([a-z0-9-]+), closing (true|false), context ([a-z0-9#-]+)\)',line):
                       print("Fragment",tag if tag in known else "other",closing,context if context in known else "other")
                   for attr,tag in re.findall(r'Supported attributes exclude [^\w]?([a-zA-Z-]+)[^\w]? on [^\w]?([a-z0-9-]+)',line):
@@ -238,12 +241,12 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: '0371af7955d1219c0b40f10cc8199207f7cdb3bb'
+          ref: 'f1b6337c3096c3d1a4a382c172e8589926ace29a'
           persist-credentials: false
       - name: Verify source and exact license
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '0371af7955d1219c0b40f10cc8199207f7cdb3bb'
+          test "$(git rev-parse HEAD)" = 'f1b6337c3096c3d1a4a382c172e8589926ace29a'
           echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
           export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
           echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
@@ -288,4 +291,40 @@ jobs:
           native_indexed_ indexed_host_ script_style_ inheritance_ html_element_expando
           browser_native_parser_ original_selected_if_branch_native_pressure node_identity_ script_element_attribute_ dates_local_calendar_
           script_computed_style:: computed_unknown_ computed_presentation_ css_attribute_conversion_ binding_identifier_leaf_ url_api:: url_protocol_ urls_ fetch_request_url_ script_font_properties_
-          heap_evaluation_ custom_html_attributes_ custom_host_content_ script_attr:: attribute_ url_attribute_ anchor_url_ anchor_interface_ hyperlink_ opaque_url_ request_api:: fetch_request_ window_fetch_ script_request_ created_button_ button_ script_button_ hidden_input_ select_fragment_ template_ import_node_ clone_node_ svg_dom_ custom_host_ text_input_ checkable_ input_transition_ inert_replace_ detached_file_input_ input_accessor_ script_input_ created_checkbox_ created_radio_ input_multiple_ native_select_ script_select_ html_fragment_ html::tests:: script_fragment_ fragment_svg_ html_svg_ inner_html_ inert_ fragment_ script_html_
+          heap_evaluation_ custom_html_attributes_ custom_host_content_ script_attr:: attribute_ url_attribute_ anchor_url_ anchor_interface_ hyperlink_ opaque_url_ request_api:: fetch_request_ window_fetch_ script_request_ created_button_ button_ script_button_ hidden_input_ select_fragment_ template_ import_node_ clone_node_ svg_dom_ custom_host_ text_input_ checkable_ input_transition_ inert_replace_ detached_file_input_ input_accessor_ script_input_ created_checkbox_ created_radio_ input_multiple_ native_select_ script_select_ html_fragment_ html::tests:: script_fragment_ fragment_svg_ html_svg_ inner_html_ inert_ fragment_ script_html_ input_selection_read_
+  baseline:
+    if: github.repository == 'c-a-t-f-o-o-d/chezcat-browser' && github.actor == 'c-a-t-f-o-o-d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LICENSE_SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_MIN_STACK: "16777216"
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-unknown-linux-gnu"
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '1c1288032c12df55553e5a75186107a43e1c4c15'
+          persist-credentials: false
+      - name: Verify source and exact license
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '1c1288032c12df55553e5a75186107a43e1c4c15'
+          echo "$LICENSE_SHA256  LICENSE" | sha256sum --check -
+          export CHEZCAT_LICENSE_RECEIPT_DIR="$RUNNER_TEMP/chezcat-license"
+          echo "CHEZCAT_LICENSE_RECEIPT_DIR=$CHEZCAT_LICENSE_RECEIPT_DIR" >> "$GITHUB_ENV"
+          python3 tools/accept_license.py --accept-license "$LICENSE_SHA256" --license-scope personal
+          python3 tools/accept_license.py --check
+      - name: Install and verify native compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+          rustc -vV | grep -Fx "host: $CARGO_BUILD_TARGET"
+          uname -sm
+      - name: Compare four failing tests on unchanged base
+        run: cargo test --locked --offline --jobs 1 -- --test-threads=1 --exact app::tests::live_http_redirect_base_assets_and_fragment_history scripting::optgroup_content_tests::optgroup_content_preserves_select_option_resource_and_rich_fragment_guards scripting::script_created_radio_tests::created_radio_active_type_refusals_preserve_control_group_and_attr_handles scripting::script_html_label_control_tests::html_label_control_live_type_ids_namespace_and_author_overrides
