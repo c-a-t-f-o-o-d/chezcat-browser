@@ -276,6 +276,21 @@ impl Bridge<'_> {
             item.namespace==crate::html::Namespace::Html && tag(self.doc,node)==name)
             && self.state.dom.created.contains(&node) && self.state.dom.connected.get(node)==Some(&false)
             && self.state.tree.parents.get(node)==Some(&None) && self.state.detached_nodes.contains(&node);
+        // Build only an original detached OPTGROUP from original OPTION leaves.
+        // It has no native owner yet; the later SELECT edge stages admission.
+        if created(parent,"optgroup") && matches!(method,"appendChild"|"insertBefore") && created(child,"option") {
+            self.state.work(self.doc.nodes[parent].children.len().saturating_add(1))?;
+            if self.doc.nodes[parent].children.len()>=forms::MAX_SELECT_OPTIONS {return Err("Native OPTGROUP option limit reached before change.".into());}
+            for option in self.doc.nodes[parent].children.iter().copied().chain(Some(child)) {
+                if self.doc.nodes[option].namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
+                    || !self.state.dom.created.contains(&option) || self.state.dom.connected[option]
+                    || self.forms.controls.contains_key(&option) || self.doc.nodes[option].children.len()>1
+                    || self.doc.nodes[option].children.iter().any(|&n|self.doc.nodes[n].namespace!=crate::html::Namespace::None
+                        || !self.doc.nodes[n].children.is_empty() || !matches!(self.doc.nodes[n].kind,NodeKind::Text(_))
+                        || self.state.tree.parents.get(n)!=Some(&Some(option))) {return Ok(None);}
+            }
+            script_text_content::deadline(self.state)?;return Ok(Some(forms::SelectFormPlan::default()));
+        }
         let existing=self.forms.controls.get(&parent).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
         let removing=method=="removeChild";
         // Relocate only an existing direct native OPTION within this SELECT.
@@ -289,21 +304,32 @@ impl Bridge<'_> {
         if removing {
             if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
                 || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || tag(self.doc,child)!="option" { return Ok(None); }
-        } else if !moving && !created(child,"option") { return Ok(None); }
+        } else if !moving && !created(child,"option") && !(created(child,"optgroup") && !self.doc.nodes[child].children.is_empty()) { return Ok(None); }
         let children=&self.doc.nodes[parent].children;
-        let mut payload=0usize;let mut option_count=0usize;
-        for option in children.iter().copied().chain((!removing && !moving).then_some(child)) {
-            self.state.work(1)?;let node=&self.doc.nodes[option];
-            if option!=child && self.state.tree.parents.get(option)!=Some(&Some(parent)) {return Ok(None);}
-            // Text and Comment nodes stay physical DOM children, never native
-            // choices. Preserve their edges without copying their contents.
+        let mut payload=0usize;let mut option_count=0usize;let mut walked=0usize;
+        for root in children.iter().copied().chain((!removing && !moving).then_some(child)) {
+            self.state.work(1)?;walked+=1;let node=&self.doc.nodes[root];
+            if root!=child && self.state.tree.parents.get(root)!=Some(&Some(parent)) {return Ok(None);}
             if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
-            option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
-            if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
-            if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
-            for &text in &node.children {let leaf=&self.doc.nodes[text];
-                if leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
-                if let NodeKind::Text(text)=&leaf.kind {self.state.work(text.used_bytes())?;payload=payload.checked_add(text.capacity()).ok_or("SELECT text scratch overflow.")?;}
+            let group=node.namespace==crate::html::Namespace::Html && tag(self.doc,root)=="optgroup";
+            if group {
+                if root==child && node.children.is_empty(){return Ok(None);}
+                if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT group scratch overflow.")?;}}
+            }
+            let options=if group{node.children.as_slice()}else{std::slice::from_ref(&root)};
+            for &option in options {
+                self.state.work(1)?;walked+=1;
+                if group && self.state.tree.parents.get(option)!=Some(&Some(root)){return Ok(None);}
+                let node=&self.doc.nodes[option];
+                if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
+                option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
+                if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
+                if root==child && group && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
+                if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
+                for &text in &node.children {let leaf=&self.doc.nodes[text];walked+=1;
+                    if self.state.tree.parents.get(text)!=Some(&Some(option)) || leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
+                    if let NodeKind::Text(text)=&leaf.kind {self.state.work(text.used_bytes())?;payload=payload.checked_add(text.capacity()).ok_or("SELECT text scratch overflow.")?;}
+                }
             }
         }
         if option_count.saturating_sub(usize::from(removing))>forms::MAX_SELECT_OPTIONS {return Err("Native SELECT option limit reached before change.".into());}
@@ -311,7 +337,7 @@ impl Bridge<'_> {
         self.state.work(self.forms.default_scan_work().saturating_add(children.len().saturating_mul(children.len())).saturating_add(128))?;
         let count=if removing{children.len()-1}else if moving{children.len()}else{children.len()+1};
         // Old and prospective state coexist until the checked DOM edge commits.
-        let backing=count.saturating_add(1).checked_mul(16usize.saturating_mul(size_of::<forms::Control>().saturating_add(size_of::<forms::SelectOption>()).saturating_add(size_of::<forms::SelectRow>()).saturating_add(4*size_of::<usize>())))
+        let backing=walked.saturating_add(1).checked_mul(16usize.saturating_mul(size_of::<forms::Control>().saturating_add(size_of::<forms::SelectOption>()).saturating_add(size_of::<forms::SelectRow>()).saturating_add(4*size_of::<usize>())))
             .and_then(|n|n.checked_add(payload.checked_mul(16)?)).ok_or("SELECT change scratch overflow.")?;
         if backing>script_text_content::available(self.state,0)?{return Err("SELECT change storage allowance exhausted.".into());}
         self.state.copies(backing)?;script_text_content::deadline(self.state)?;
