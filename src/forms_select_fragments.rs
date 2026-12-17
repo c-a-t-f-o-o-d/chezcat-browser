@@ -165,7 +165,7 @@ impl Forms {
     // Stage one direct OPTION or OPTGROUP edge, or same-parent relocation.
     // Live selectedness and dirty/default state survive by native node identity.
     pub(crate) fn prepare_select_option_change(&self, doc:&Document, parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
-        self.prepare_select_projected_change(doc, parent, parent, child, children)
+        self.prepare_select_projected_change(doc, parent, parent, child, children, None)
     }
 
     pub(crate) fn prepare_select_group_option_change(&self, doc:&Document, select:usize, group:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
@@ -173,10 +173,25 @@ impl Forms {
             || !doc.nodes[select].children.contains(&group) || !self.controls.contains_key(&select) {
             return Err("Grouped OPTION change requires its existing native SELECT owner.".into());
         }
-        self.prepare_select_projected_change(doc, select, group, child, children)
+        self.prepare_select_projected_change(doc, select, group, child, children, None)
     }
 
-    fn prepare_select_projected_change(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+    // Reclassify one existing option inside its genuine one-level SELECT.
+    // Both old and new parent lists are projected before either DOM edge changes.
+    pub(crate) fn prepare_select_option_reparent(&self, doc:&Document, select:usize, destination:usize, source:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
+        let member=|node:usize|node==select || doc.nodes.get(node).is_some_and(|n|
+            n.namespace==crate::html::Namespace::Html && tag(doc,node)=="optgroup" && doc.nodes[select].children.iter().filter(|&&n|n==node).count()==1);
+        if doc.nodes.get(select).is_none() || !self.controls.get(&select).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some())
+            || source==destination || !member(source) || !member(destination)
+            || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option")
+            || doc.nodes[source].children.iter().filter(|&&n|n==child).count()!=1
+            || doc.nodes[destination].children.contains(&child) {
+            return Err("OPTION reclassification requires two parents in one native SELECT.".into());
+        }
+        self.prepare_select_projected_change(doc,select,destination,child,children,Some(source))
+    }
+
+    fn prepare_select_projected_change(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>)->Result<SelectFormPlan,String>{
         let grouped=mutation_parent!=parent;
         if self.limited || self.controls.contains_key(&child)
             || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
@@ -184,9 +199,14 @@ impl Forms {
             return Err("Native form limit or identity conflict before SELECT change.".into());
         }
         let before=&doc.nodes.get(mutation_parent).ok_or("Invalid SELECT edge identity.")?.children;
-        let roots=if grouped{doc.nodes[parent].children.as_slice()}else{children};
-        let projected_group=grouped.then_some((mutation_parent,children));
-        let group_options=|node|projected_group.filter(|(group,_)|*group==node).map_or(doc.nodes[node].children.as_slice(),|(_,children)|children);
+        let mut source_children=Vec::new();
+        if let Some(source)=source_parent {
+            source_children.try_reserve_exact(doc.nodes[source].children.len()).map_err(|_|"Cannot reserve SELECT source projection.")?;
+            source_children.extend(doc.nodes[source].children.iter().copied().filter(|n|*n!=child));
+        }
+        let roots=if grouped{if source_parent==Some(parent){source_children.as_slice()}else{doc.nodes[parent].children.as_slice()}}else{children};
+        let projected_groups=[(mutation_parent,children),(source_parent.unwrap_or(parent),source_children.as_slice())];
+        let group_options=|node|projected_groups.iter().find(|(group,_)|*group==node).map_or(doc.nodes[node].children.as_slice(),|(_,children)|*children);
         let inserting=children.len()==before.len()+1 && !before.contains(&child)
             && children.iter().copied().filter(|n|*n!=child).eq(before.iter().copied());
         let removing=children.len()+1==before.len() && before.contains(&child)
@@ -226,7 +246,7 @@ impl Forms {
         let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(count,|n,s|n.saturating_add(s.options.len()));
         if options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
         let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
-        let(mut selected,limited,_)=select_state_for_projection(doc,roots,projected_group);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
+        let(mut selected,limited,_)=select_state_for_projection(doc,roots,&projected_groups);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
         if let Some(old)=old {
             let mut last=None;
             for (index,next) in selected.options.iter_mut().enumerate() {
@@ -237,7 +257,7 @@ impl Forms {
             }
             // A move changes order, not selectedness, including an explicitly
             // empty selection. Insertion/removal retain their normalization.
-            selected.selected=if moving{last}else{last.or_else(||selected.options.iter().position(|o|!o.disabled))};
+            selected.selected=if moving||source_parent.is_some(){last}else{last.or_else(||selected.options.iter().position(|o|!o.disabled))};
             selected.initially_selected=selected.options.iter().rposition(|o|o.default_selected);
         }
         let backing=16usize.checked_mul(std::mem::size_of::<(usize,Control)>())
