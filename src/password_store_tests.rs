@@ -26,6 +26,8 @@ impl Fixture {
     fn new_store(&self) -> Store {
         Store {
             path: Some(self.path()), original: None,
+            #[cfg(windows)]
+            selected_parent: Some(fs::canonicalize(&self.root).unwrap()),
             wrapped_key: TEST_WRAPPED.to_vec(), key: Some(SecretKey(TEST_KEY)),
             next_id: 1, entries: Vec::new(),
         }
@@ -36,6 +38,8 @@ impl Fixture {
         let loaded = decode_file(&bytes, test_unprotect).unwrap();
         Store {
             path: Some(self.path()), original: Some(bytes),
+            #[cfg(windows)]
+            selected_parent: Some(fs::canonicalize(&self.root).unwrap()),
             wrapped_key: loaded.wrapped_key, key: Some(loaded.key),
             next_id: loaded.next_id, entries: loaded.entries,
         }
@@ -303,6 +307,74 @@ fn vault_final_link_swap_must_not_load_a_different_file() {
     fs::remove_file(&selected).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn redirected_vault_parent_must_not_receive_a_new_save() {
+    use std::os::windows::fs::symlink_dir;
+    let fixture = Fixture::new();
+    let selected_dir = fixture.root.join("selected");
+    let other_dir = fixture.root.join("other");
+    fs::create_dir(&selected_dir).unwrap();
+    fs::create_dir(&other_dir).unwrap();
+    let probe = fixture.root.join("probe");
+    if let Err(error) = symlink_dir(&other_dir, &probe) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+    fs::remove_dir(&probe).unwrap();
+    let selected = selected_dir.join("profile.txt.passwords.vault");
+    let other_vault = other_dir.join("profile.txt.passwords.vault");
+    let mut store = Store {
+        path: Some(selected), original: None,
+        selected_parent: Some(fs::canonicalize(&selected_dir).unwrap()),
+        wrapped_key: TEST_WRAPPED.to_vec(), key: Some(SecretKey(TEST_KEY)),
+        next_id: 1, entries: Vec::new(),
+    };
+    let result = store.commit_with(2, vec![entry(1, "https://example.com", "Ada", "secret")], || {
+        fs::rename(&selected_dir, fixture.root.join("selected-old")).unwrap();
+        symlink_dir(&other_dir, &selected_dir).unwrap();
+    });
+    assert!(result.is_err(), "redirected password-vault save succeeded");
+    assert!(!other_vault.exists(), "encrypted vault was installed outside selected folder");
+    assert!(store.records().is_empty(), "failed save changed the in-memory model");
+    fs::remove_dir(&selected_dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn redirected_vault_ancestor_must_not_receive_a_new_save() {
+    use std::os::windows::fs::symlink_dir;
+    let fixture = Fixture::new();
+    let selected_outer = fixture.root.join("selected-outer");
+    let other_outer = fixture.root.join("other-outer");
+    let selected_dir = selected_outer.join("inner");
+    let other_dir = other_outer.join("inner");
+    fs::create_dir_all(&selected_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+    let probe = fixture.root.join("probe");
+    if let Err(error) = symlink_dir(&other_outer, &probe) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        return;
+    }
+    fs::remove_dir(&probe).unwrap();
+    let selected = selected_dir.join("profile.txt.passwords.vault");
+    let other_vault = other_dir.join("profile.txt.passwords.vault");
+    let mut store = Store {
+        path: Some(selected), original: None,
+        selected_parent: Some(fs::canonicalize(&selected_dir).unwrap()),
+        wrapped_key: TEST_WRAPPED.to_vec(), key: Some(SecretKey(TEST_KEY)),
+        next_id: 1, entries: Vec::new(),
+    };
+    let result = store.commit_with(2, vec![entry(1, "https://example.com", "Ada", "secret")], || {
+        fs::rename(&selected_outer, fixture.root.join("selected-old")).unwrap();
+        symlink_dir(&other_outer, &selected_outer).unwrap();
+    });
+    assert!(result.is_err(), "redirected password-vault ancestor save succeeded");
+    assert!(!other_vault.exists(), "encrypted vault was installed outside selected folder");
+    assert!(store.records().is_empty(), "failed save changed the in-memory model");
+    fs::remove_dir(&selected_outer).unwrap();
+}
+
 #[test]
 fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects() {
     let fixture = Fixture::new();
@@ -313,6 +385,20 @@ fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects
     assert!(store.records().is_empty());
     assert!(store.ensure_current().is_ok());
     assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn fresh_profile_parent_opens_without_creating_it_and_first_save_succeeds() {
+    let fixture = Fixture::new();
+    let parent = fixture.root.join("new").join("nested");
+    let profile = parent.join("profile.txt");
+    let mut store = Store::open(&profile).unwrap();
+    assert!(!parent.exists(), "opening the vault created the profile folder");
+    store.wrapped_key = TEST_WRAPPED.to_vec();
+    store.key = Some(SecretKey(TEST_KEY));
+    store.commit_with(2, vec![entry(1, "https://example.com", "Ada", "secret")], || ()).unwrap();
+    assert!(parent.join("profile.txt.passwords.vault").exists());
 }
 
 #[cfg(not(target_os = "windows"))]
