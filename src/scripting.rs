@@ -1557,6 +1557,16 @@ impl Page {
         self.state.geometry.as_mut()?.take_scroll_request()
     }
 
+    pub fn take_nested_scroll_requests(&mut self) -> Vec<(usize, i32)> {
+        self.state.geometry.as_mut().map_or_else(Vec::new,
+            |geometry| geometry.take_nested_scroll_requests())
+    }
+
+    pub fn nested_scrolls(&self) -> Vec<(usize, i32)> {
+        self.state.geometry.as_ref().map_or_else(Vec::new,
+            |geometry| geometry.nested_scrolls().iter().map(|(&node, &offset)| (node, offset)).collect())
+    }
+
     pub fn update_geometry(
         &mut self,
         width: i32,

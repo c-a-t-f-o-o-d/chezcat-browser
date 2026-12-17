@@ -44,6 +44,7 @@ pub struct Geometry {
     scroll_heights:Vec<Option<i32>>,
     viewport_scroll_height:i32,
     viewport_scroll_unavailable:bool,
+    scene_items: usize,
     incomplete_grid_nodes: Vec<bool>,
     rects: Vec<Option<layout::BorderRect>>,
     visual_rects: Vec<Option<layout::VisualBorderRect>>,
@@ -52,6 +53,8 @@ pub struct Geometry {
     scroll: i32,
     viewport_max_scroll: i32,
     pending_scroll: Option<i32>,
+    nested_scrolls: HashMap<usize, i32>,
+    pending_nested_scrolls: Vec<(usize, i32)>,
     offset_unavailable: Vec<bool>,
     offset_parents: Vec<layout::OffsetParent>,
     remaining: usize,
@@ -84,6 +87,7 @@ impl Geometry {
             scroll_heights:Vec::new(),
             viewport_scroll_height:0,
             viewport_scroll_unavailable:false,
+            scene_items: 0,
             incomplete_grid_nodes: Vec::new(),
             rects: Vec::new(),
             visual_rects: Vec::new(),
@@ -92,6 +96,8 @@ impl Geometry {
             scroll: 0,
             viewport_max_scroll: 0,
             pending_scroll: None,
+            nested_scrolls: HashMap::new(),
+            pending_nested_scrolls: Vec::new(),
             offset_unavailable: Vec::new(),
             offset_parents: Vec::new(),
             remaining: Limits::default().layouts_per_job,
@@ -114,6 +120,12 @@ impl Geometry {
     pub fn set_scroll(&mut self, scroll: i32) { self.scroll = scroll.max(0); }
 
     pub(crate) fn take_scroll_request(&mut self) -> Option<i32> { self.pending_scroll.take() }
+
+    pub(crate) fn take_nested_scroll_requests(&mut self) -> Vec<(usize, i32)> {
+        std::mem::take(&mut self.pending_nested_scrolls)
+    }
+
+    pub(crate) fn nested_scrolls(&self) -> &HashMap<usize, i32> { &self.nested_scrolls }
 
     fn update_scroll_range(&mut self, layout_height: i32) {
         self.viewport_max_scroll = layout_height.saturating_sub(self.height).max(0);
@@ -184,12 +196,14 @@ impl Geometry {
     ) {
         self.update(width, height, zoom, images);
         self.update_scroll_range(layout.height);
+        self.nested_scrolls = layout.nested_scrolls().clone();
         self.boxes = Some(layout.client_boxes.clone());
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
         self.scroll_heights=layout.scroll_heights.clone();
         self.viewport_scroll_height=layout.viewport_scroll_height;
         self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
+        self.scene_items = layout.items.len();
         self.offset_unavailable = layout.offset_unavailable.clone();
         self.incomplete_grid_nodes.clone_from(&layout.incomplete_grid_nodes);
         self.offset_parents.clone_from(&layout.offset_parents);
@@ -227,6 +241,11 @@ impl Geometry {
                 &mut budget,
                 self.stylesheet_cache.as_ref(),
             )?;
+            let mut layout = layout;
+            for (&node, &offset) in &self.nested_scrolls {
+                if node < doc.nodes.len() { let _ = layout.set_nested_scroll(doc, node, offset); }
+            }
+            self.nested_scrolls = layout.nested_scrolls().clone();
             let (layout, stylesheet_cache) = layout.into_parts();
             self.remaining -= 1;
             self.update_scroll_range(layout.height);
@@ -236,6 +255,7 @@ impl Geometry {
             self.scroll_heights=layout.scroll_heights;
             self.viewport_scroll_height=layout.viewport_scroll_height;
             self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
+            self.scene_items = layout.items.len();
             self.offset_unavailable = layout.offset_unavailable;
             self.incomplete_grid_nodes = layout.incomplete_grid_nodes;
             self.offset_parents = layout.offset_parents;
@@ -245,6 +265,34 @@ impl Geometry {
             self.transform_translations = layout.transform_translations;
         }
         Ok(())
+    }
+
+    fn shift_nested_rects(&mut self, doc: &Document, node: usize, delta: i32) {
+        if self.visual_rects.is_empty() {
+            self.visual_rects = self.rects.iter().map(|raw| raw.map(|rect|
+                layout::VisualBorderRect {
+                    x: f64::from(rect.x), y: f64::from(rect.y),
+                    width: f64::from(rect.width), height: f64::from(rect.height),
+                    fixed: rect.fixed,
+                }
+            )).collect();
+            self.visual_unavailable = self.rects.iter().enumerate()
+                .map(|(index, raw)| raw.is_none() && self.offset_unavailable[index]).collect();
+        }
+        let mut descendants = vec![false; doc.nodes.len()];
+        let mut stack = doc.nodes[node].children.clone();
+        while let Some(child) = stack.pop() {
+            if child >= descendants.len() || descendants[child] { continue; }
+            descendants[child] = true;
+            stack.extend_from_slice(&doc.nodes[child].children);
+        }
+        for (index, rect) in self.visual_rects.iter_mut().enumerate() {
+            if descendants.get(index).copied().unwrap_or(false) {
+                if let Some(rect) = rect.as_mut() {
+                    if !rect.fixed { rect.y += f64::from(delta); }
+                }
+            }
+        }
     }
 
     pub(crate) fn computed_snapshot(

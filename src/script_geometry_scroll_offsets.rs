@@ -110,10 +110,32 @@ impl Geometry {
         ) {
             return Ok(0.0);
         }
-        if client.is_none() {
+        let Some(client) = client else {
             return Err("Scroll offsets require unmeasured layout fragments.".into());
+        };
+        if axis == Axis::X {
+            return Err("Horizontal nested scroll-container offsets are not implemented.".into());
         }
-        Err("Nested scroll-container offsets are not implemented.".into())
+        let height = self.scroll_heights.get(node).copied().flatten()
+            .ok_or("Nested scroll range requires measured forward-origin geometry.")?;
+        let maximum = height.saturating_sub(client.height).max(0);
+        let previous = self.nested_scrolls.get(&node).copied().unwrap_or(0);
+        let next = request.map_or(previous, |value| {
+            (value * f64::from(self.zoom)).round()
+                .clamp(0.0, f64::from(maximum)) as i32
+        });
+        if next != previous {
+            let mut budget = crate::css::CssBudget::new(host_work, copy_work);
+            budget.work(doc.nodes.len().saturating_add(self.scene_items.saturating_mul(3)))?;
+            budget.copies(doc.nodes.len().saturating_mul(
+                std::mem::size_of::<usize>() + std::mem::size_of::<bool>()
+                    + std::mem::size_of::<Option<crate::layout::VisualBorderRect>>()
+            ))?;
+            self.shift_nested_rects(doc, node, previous.saturating_sub(next));
+            self.nested_scrolls.insert(node, next);
+            self.pending_nested_scrolls.push((node, next));
+        }
+        Ok(f64::from(next) / f64::from(self.zoom))
     }
 }
 
@@ -346,18 +368,39 @@ mod tests {
         let (doc, forms, mut geometry) = fixture(
             "<div id=hidden style='overflow:hidden;width:40px;height:20px'><div style='width:200px;height:200px'></div></div><div id=fit style='overflow:auto;width:40px;height:20px'></div><div id=reverse style='overflow:auto;display:flex;flex-direction:column-reverse;height:20px'><div style='height:80px;flex:none'></div></div><input id=input value=editing><textarea id=textarea>Text</textarea><button id=button>Choose</button>", 1.0);
         for id in ["hidden", "fit", "reverse", "input", "textarea", "button"] {
-            for axis in [Axis::X, Axis::Y] {
-                assert!(
-                    access(&mut geometry, &doc, &forms, id, axis, None).is_err(),
-                    "{id} {axis:?}"
-                );
-                assert!(
-                    access(&mut geometry, &doc, &forms, id, axis, Some(3.0)).is_err(),
-                    "{id} {axis:?}"
-                );
-            }
+            assert!(access(&mut geometry, &doc, &forms, id, Axis::X, None).is_err(), "{id} X");
+            assert!(access(&mut geometry, &doc, &forms, id, Axis::X, Some(3.0)).is_err(), "{id} X write");
         }
+        assert_eq!(access(&mut geometry, &doc, &forms, "hidden", Axis::Y, None).unwrap(), 0.0);
+        assert_eq!(access(&mut geometry, &doc, &forms, "hidden", Axis::Y, Some(3.0)).unwrap(), 3.0);
+        assert_eq!(access(&mut geometry, &doc, &forms, "hidden", Axis::Y, None).unwrap(), 3.0);
+        assert_eq!(access(&mut geometry, &doc, &forms, "fit", Axis::Y, Some(3.0)).unwrap(), 0.0);
+        for id in ["reverse", "input", "textarea", "button"] {
+            assert!(access(&mut geometry, &doc, &forms, id, Axis::Y, None).is_err(), "{id} Y");
+            assert!(access(&mut geometry, &doc, &forms, id, Axis::Y, Some(3.0)).is_err(), "{id} Y write");
+        }
+        assert_eq!(geometry.take_nested_scroll_requests(), vec![(node(&doc, "hidden"), 3)]);
         assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
+    }
+
+    #[test]
+    fn nested_scroll_range_revalidates_after_style_change() {
+        let (doc, forms, mut geometry) = fixture(
+            "<link id=sheet rel=stylesheet href=theme.css><div id=panel><div id=content style='height:300px'></div></div>",
+            1.0,
+        );
+        let sheet = node(&doc, "sheet");
+        geometry.set_stylesheet(sheet, Some("#panel{width:40px;height:20px;overflow:auto}"));
+        assert_eq!(access(&mut geometry, &doc, &forms, "panel", Axis::Y, Some(50.0)).unwrap(), 50.0);
+        let child = node(&doc, "content");
+        let moved = geometry.bounding_rect(&doc, &forms, child, &mut 64_000_000, &mut 64_000_000).unwrap()[1];
+        geometry.set_stylesheet(sheet, Some("#panel{width:40px;height:280px;overflow:auto}"));
+        assert_eq!(access(&mut geometry, &doc, &forms, "panel", Axis::Y, None).unwrap(), 20.0);
+        geometry.set_stylesheet(sheet, Some("#panel{width:40px;height:20px;overflow:visible}"));
+        assert_eq!(access(&mut geometry, &doc, &forms, "panel", Axis::Y, None).unwrap(), 0.0);
+        assert!(geometry.nested_scrolls().is_empty());
+        let restored = geometry.bounding_rect(&doc, &forms, child, &mut 64_000_000, &mut 64_000_000).unwrap()[1];
+        assert_eq!(restored, moved + 50.0);
     }
 
     #[test]

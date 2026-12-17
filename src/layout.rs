@@ -534,6 +534,8 @@ pub struct ViewportLayout {
     targets: Vec<String>,
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
+    raw_hits: Vec<HitRegion>,
+    hit_clips: Vec<Option<ClipRect>>,
     hit_chunks: Vec<HitChunk>,
     paint_chunks: Vec<PaintChunk>,
     pub height: i32,
@@ -561,6 +563,7 @@ pub struct ViewportLayout {
     run_clips: Vec<Option<ClipRect>>,
     fixed: FixedGeometry,
     scroll: i32,
+    nested_scrolls: HashMap<usize, i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -721,6 +724,120 @@ impl ViewportLayout {
         for &index in &self.fixed.hits {
             self.hits[index].y += delta;
         }
+    }
+
+    /// Move one measured vertical scrollport's descendants in the same
+    /// retained scene used by paint, pointer hits and CSSOM visual geometry.
+    /// The clip stays at the panel padding box; raw hit bounds are re-clipped
+    /// after every move so previously hidden targets can become reachable.
+    pub(crate) fn nested_scrolls(&self) -> &HashMap<usize, i32> { &self.nested_scrolls }
+
+    pub(crate) fn set_nested_scroll(
+        &mut self, doc: &Document, node: usize, offset: i32,
+    ) -> Result<bool, String> {
+        if node >= doc.nodes.len() || self.border_rects.len() != doc.nodes.len() {
+            return Err("Nested scroll target no longer belongs to this layout.".into());
+        }
+        let Some(overflow) = self.computed_properties.read_overflow(node)
+            .map_err(|_| "Nested scroll requires complete overflow style.")? else {
+            return Ok(false);
+        };
+        if !overflow.y.scrollable() { return Ok(false); }
+        let client = self.client_boxes.get(node).copied().flatten()
+            .ok_or("Nested scroll requires a measured client box.")?;
+        let height = self.scroll_heights.get(node).copied().flatten()
+            .ok_or("Nested scroll requires measured forward-origin geometry.")?;
+        let offset = offset.clamp(0, height.saturating_sub(client.height).max(0));
+        let previous = self.nested_scrolls.get(&node).copied().unwrap_or(0);
+        let delta = previous.saturating_sub(offset);
+        if delta == 0 { return Ok(false); }
+        let mut descendants = vec![false; doc.nodes.len()];
+        let mut stack = doc.nodes[node].children.clone();
+        while let Some(child) = stack.pop() {
+            if child >= descendants.len() || descendants[child] { continue; }
+            descendants[child] = true;
+            stack.extend_from_slice(&doc.nodes[child].children);
+        }
+        for (index, run) in self.runs.iter_mut().enumerate() {
+            if !self.fixed_runs[index] && descendants.get(run.node).copied().unwrap_or(false) {
+                run.y = run.y.saturating_add(delta);
+            }
+        }
+        for (index, control) in self.controls.iter_mut().enumerate() {
+            if !self.fixed_controls[index] && descendants.get(control.node).copied().unwrap_or(false) {
+                control.y = control.y.saturating_add(delta);
+            }
+        }
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if self.fixed_items[index] { continue; }
+            let owner = match item {
+                PaintItem::Rect { node, .. } | PaintItem::RoundedRect { node, .. }
+                | PaintItem::Background { node, .. } | PaintItem::Image { node, .. }
+                | PaintItem::HitBox { node, .. } => *node,
+                PaintItem::Text(_) | PaintItem::Control(_) => continue,
+            };
+            if !descendants.get(owner).copied().unwrap_or(false) { continue; }
+            match item {
+                PaintItem::Rect { y, .. } | PaintItem::RoundedRect { y, .. }
+                | PaintItem::Background { y, .. } | PaintItem::Image { y, .. }
+                | PaintItem::HitBox { y, .. } => *y = y.saturating_add(delta),
+                PaintItem::Text(_) | PaintItem::Control(_) => {}
+            }
+        }
+        for (index, (_, y)) in self.anchors.iter_mut().enumerate() {
+            if !self.fixed_anchors[index]
+                && descendants.get(self.anchor_nodes[index]).copied().unwrap_or(false) {
+                *y = y.saturating_add(delta);
+            }
+        }
+        if self.visual_border_rects.is_empty() {
+            self.visual_border_rects = self.border_rects.iter().map(|raw| raw.map(|rect|
+                VisualBorderRect {
+                    x: f64::from(rect.x), y: f64::from(rect.y),
+                    width: f64::from(rect.width), height: f64::from(rect.height),
+                    fixed: rect.fixed,
+                }
+            )).collect();
+            self.visual_unavailable = self.border_rects.iter().enumerate()
+                .map(|(index, raw)| raw.is_none() && self.offset_unavailable[index]).collect();
+        }
+        for (index, rect) in self.visual_border_rects.iter_mut().enumerate() {
+            if descendants[index] {
+                if let Some(rect) = rect.as_mut() {
+                    if !rect.fixed { rect.y += f64::from(delta); }
+                }
+            }
+        }
+        if self.raw_hits.len() != self.hits.len() || self.hit_clips.len() != self.hits.len() {
+            return Err("Nested scrolling requires retained unclipped hit geometry.".into());
+        }
+        self.hits.clear();
+        for (index, source) in self.raw_hits.iter_mut().enumerate() {
+            if !self.fixed_hits[index] && descendants.get(source.node).copied().unwrap_or(false) {
+                source.y = source.y.saturating_add(delta);
+            }
+            let mut hit = source.clone();
+            if let Some(clip) = self.hit_clips[index] {
+                let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
+                hit.x = area.left; hit.y = area.top;
+                hit.width = area.right - area.left;
+                hit.height = area.bottom - area.top;
+            }
+            self.hits.push(hit);
+        }
+        self.hit_chunks = self.hits.chunks(HIT_CHUNK_SIZE)
+            .zip(self.fixed_hits.chunks(HIT_CHUNK_SIZE))
+            .map(|(hits, fixed)| HitChunk {
+                left: hits.iter().map(|hit| hit.x).min().unwrap_or(0),
+                top: hits.iter().map(|hit| hit.y).min().unwrap_or(0),
+                right: hits.iter().map(|hit| hit.x.saturating_add(hit.width)).max().unwrap_or(0),
+                bottom: hits.iter().map(|hit| hit.y.saturating_add(hit.height)).max().unwrap_or(0),
+                has_fixed: fixed.iter().any(|&value| value),
+            }).collect();
+        self.build_paint_chunks();
+        if offset == 0 { self.nested_scrolls.remove(&node); }
+        else { self.nested_scrolls.insert(node, offset); }
+        Ok(true)
     }
 
     pub fn run_is_fixed(&self, run_index: usize) -> bool {
@@ -1200,6 +1317,8 @@ fn format_viewport(
         targets: Vec::new(),
         target_nodes: Vec::new(),
         hits: Vec::new(),
+        raw_hits: Vec::new(),
+        hit_clips: Vec::new(),
         hit_chunks: Vec::new(),
         paint_chunks: Vec::new(),
         height: 0,
@@ -1224,6 +1343,7 @@ fn format_viewport(
         run_clips: Vec::new(),
         fixed: FixedGeometry::default(),
         scroll: 0,
+        nested_scrolls: HashMap::new(),
     };
     #[cfg(test)]
     if let Some(interrupt)=interrupt {
@@ -1471,6 +1591,13 @@ fn format_viewport(
     }
     engine.filter_visibility_paint(budget.as_deref_mut())?;
     engine.finish_opacity();
+    if engine.retain_nested_hits() {
+        if let Some(meter) = budget.as_deref_mut() {
+            meter.copies(engine.layout.items.len().saturating_mul(
+                std::mem::size_of::<HitRegion>() + std::mem::size_of::<Option<ClipRect>>()
+            ))?;
+        }
+    }
     engine.build_hits();
     engine.restore_source_order(budget.as_deref_mut())?;
     engine.finish_visibility_outputs(budget.as_deref_mut())?;
@@ -2215,7 +2342,17 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    fn retain_nested_hits(&self) -> bool {
+        self.styles.iter().enumerate().any(|(node, style)| {
+            style.overflow.y.scrollable()
+                && self.layout.client_boxes.get(node).copied().flatten()
+                    .zip(self.layout.scroll_heights.get(node).copied().flatten())
+                    .is_some_and(|(client, height)| height > client.height)
+        })
+    }
+
     fn build_hits(&mut self) {
+        let retain_raw = self.retain_nested_hits();
         let mut text_atoms = vec![None; self.layout.runs.len()];
         let mut control_atoms = vec![None; self.layout.controls.len()];
         let mut image_atoms = HashMap::new();
@@ -2233,6 +2370,8 @@ impl<'a> Engine<'a> {
         }
         let atom_fixed = std::mem::take(&mut self.layout.fixed_hits);
         self.layout.hits.clear();
+        self.layout.raw_hits.clear();
+        self.layout.hit_clips.clear();
         for (index, item) in self.layout.items.iter().enumerate() {
             let owner=self.paint_owner(item);
             if owner!=0&&!self.styles.get(owner).is_some_and(|s|s.visible&&s.pointer_events){continue;}
@@ -2315,6 +2454,10 @@ impl<'a> Engine<'a> {
                     self.layout.fixed_items[index],
                 ),
             };
+            if retain_raw {
+                self.layout.raw_hits.push(hit.clone());
+                self.layout.hit_clips.push(self.layout.item_clips[index]);
+            }
             if let Some(clip) = self.layout.item_clips[index] {
                 let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
                 hit.x = area.left;
