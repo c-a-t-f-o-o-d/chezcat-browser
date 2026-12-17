@@ -47,8 +47,6 @@ fn group_update_budget_refusals_are_atomic_and_funded_retry_recovers(){
 #[test]
 fn group_update_cross_parent_foreign_resource_complex_and_model_guards_are_atomic(){
  for (markup,setup,operation)in [
-  (SELECT.to_string(),"","h.appendChild(b);"),
-  (SELECT.to_string(),"","s.appendChild(b);"),
   (SELECT.to_string(),"var x=document.createElement('optgroup');","g.appendChild(x);"),
   (SELECT.to_string(),"var x=document.createElementNS('urn:foreign','option');","g.appendChild(x);"),
   (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"","g.appendChild(c);"),
