@@ -589,3 +589,100 @@ fn nested_vertical_panel_actual_app_click_reveals_painted_link() {
     assert_eq!(screen_pixel(&app.draw(), 430, top + 205), 0xcc3300);
     preserved_controls(&app);
 }
+
+#[test]
+fn nested_panel_wheel_actual_app_routes_and_chains_at_edge() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<div id=box><a id=subject",
+            "<div id=box><div style='height:420px'></div><a id=subject");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let panel = id(&app, "box");
+    let link = id(&app, "subject");
+    let top = app.content_top();
+    assert_eq!(app.scroll, 0);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 265), 0xcc3300);
+    assert!(app.page.scroll_heights[panel].unwrap() >= 420);
+    app.wheel_at(430, top + 225, -40, false, false);
+    assert_eq!(app.scroll, 0, "Wheel over panel must leave root still");
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&24));
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "var link=document.getElementById('subject');if(box.scrollTop!==24||link.getBoundingClientRect().y-box.getBoundingClientRect().y!==36)throw 'wheel panel CSSOM geometry';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.page.link_node_at(430, 241), Some(link));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 241), 0xcc3300);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 265), 0x336699);
+    let maximum = app.page.scroll_heights[panel].unwrap()
+        - app.page.client_boxes[panel].unwrap().height;
+    for _ in 0..20 {
+        if app.scroll != 0 { break; }
+        app.wheel_at(430, top + 225, -40, false, false);
+    }
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&maximum));
+    assert!(app.scroll > 0, "Remaining wheel movement must chain to root");
+    let root_before_outside = app.scroll;
+    app.wheel_at(100, top + 225, -40, false, false);
+    assert_eq!(app.scroll, root_before_outside + 24);
+    preserved_controls(&app);
+}
+
+#[test]
+fn nested_panel_wheel_actual_app_prefers_inner_then_outer_then_root() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<div id=box><a id=subject",
+            "<div id=box><div id=inner style='margin-left:10px;margin-top:10px;width:140px;height:100px;overflow:auto;background:#88aa44'><div style='height:300px'></div></div><div style='height:420px'></div><a id=subject");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let outer = id(&app, "box");
+    let inner = id(&app, "inner");
+    let top = app.content_top();
+    assert!(app.page.scroll_heights[inner].unwrap() >= 300);
+    app.wheel_at(430, top + 225, -40, false, false);
+    assert_eq!(app.page.nested_scrolls().get(&inner), Some(&24));
+    assert_eq!(app.page.nested_scrolls().get(&outer), None);
+    assert_eq!(app.scroll, 0);
+    for _ in 0..20 {
+        if app.page.nested_scrolls().contains_key(&outer) { break; }
+        app.wheel_at(430, top + 225, -40, false, false);
+    }
+    let inner_max = app.page.scroll_heights[inner].unwrap()
+        - app.page.client_boxes[inner].unwrap().height;
+    assert_eq!(app.page.nested_scrolls().get(&inner), Some(&inner_max));
+    assert!(app.page.nested_scrolls().get(&outer).copied().unwrap_or(0) > 0);
+    assert_eq!(app.scroll, 0);
+    for _ in 0..40 {
+        if app.scroll > 0 { break; }
+        app.wheel_at(430, top + 225, -40, false, false);
+    }
+    let outer_max = app.page.scroll_heights[outer].unwrap()
+        - app.page.client_boxes[outer].unwrap().height;
+    assert_eq!(app.page.nested_scrolls().get(&outer), Some(&outer_max));
+    assert!(app.scroll > 0);
+}
+
+#[test]
+fn nested_panel_wheel_without_script_survives_resize() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
+        .replace("<div id=box><a id=subject",
+            "<div id=box><div style='height:420px'></div><a id=subject");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = App::new();
+    app.resize(640, 480);
+    app.open(&fixture.0);
+    assert!(!app.failed && !app.is_loading(), "{}", app.status);
+    let panel = id(&app, "box");
+    let top = app.content_top();
+    app.wheel_at(430, top + 225, -40, false, false);
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&24));
+    assert_eq!(app.scroll, 0);
+    app.resize(641, 480);
+    assert_eq!(app.page.nested_scrolls().get(&panel), Some(&24));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 241), 0xcc3300);
+}

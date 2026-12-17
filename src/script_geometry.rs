@@ -127,6 +127,19 @@ impl Geometry {
 
     pub(crate) fn nested_scrolls(&self) -> &HashMap<usize, i32> { &self.nested_scrolls }
 
+    /// Native wheel movement already updated the retained App scene. Keep the
+    /// script-facing visual rectangle and offset in step without rebuilding it.
+    pub(crate) fn sync_nested_scroll(&mut self, doc: &Document, node: usize, offset: i32) {
+        if node >= doc.nodes.len() { return; }
+        let previous = self.nested_scrolls.get(&node).copied().unwrap_or(0);
+        if previous == offset { return; }
+        if self.boxes.is_some() {
+            self.shift_nested_rects(doc, node, previous.saturating_sub(offset));
+        }
+        if offset == 0 { self.nested_scrolls.remove(&node); }
+        else { self.nested_scrolls.insert(node, offset); }
+    }
+
     fn update_scroll_range(&mut self, layout_height: i32) {
         self.viewport_max_scroll = layout_height.saturating_sub(self.height).max(0);
         if self.scroll > self.viewport_max_scroll {
