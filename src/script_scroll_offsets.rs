@@ -164,3 +164,51 @@ impl Bridge<'_> {
     }
 
 }
+
+impl Bridge<'_> {
+    pub(super) fn element_scroll_method(
+        &mut self,
+        object: u32,
+        method: &str,
+        args: &[Value],
+        fields: Option<&[(&str, Value)]>,
+    ) -> Result<Value, String> {
+        self.validate_scroll_element(object).map_err(|(_, reason)| reason)?;
+        let (left, top) = if let Some([("behavior", behavior), ("left", left), ("top", top)]) = fields {
+            if !(matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
+                return Err("Smooth or invalid scroll method behavior is not supported.".into());
+            }
+            let number = |value: &Value| -> Result<Option<f64>, String> { match value {
+                Value::Undefined => Ok(None),
+                Value::Number(value) => Ok(Some(*value)),
+                _ => Err("Scroll method coordinates require numeric conversion.".into()),
+            }};
+            (number(left)?, number(top)?)
+        } else {
+            let [Value::Number(left), Value::Number(top), ..] = args else {
+                return Err("Scroll method requires a ScrollToOptions dictionary or two numbers.".into());
+            };
+            (Some(*left), Some(*top))
+        };
+        let relative = method == "scrollBy";
+        if let Some(left) = left {
+            let current = if relative {
+                match self.element_scroll_offset(object, Axis::X, None)? {
+                    Value::Number(value) => value,
+                    _ => unreachable!(),
+                }
+            } else { 0.0 };
+            self.element_scroll_offset(object, Axis::X, Some(current + left))?;
+        }
+        if let Some(top) = top {
+            let current = if relative {
+                match self.element_scroll_offset(object, Axis::Y, None)? {
+                    Value::Number(value) => value,
+                    _ => unreachable!(),
+                }
+            } else { 0.0 };
+            self.element_scroll_offset(object, Axis::Y, Some(current + top))?;
+        }
+        Ok(Value::Undefined)
+    }
+}
