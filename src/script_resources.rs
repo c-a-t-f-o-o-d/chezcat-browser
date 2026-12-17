@@ -42,6 +42,7 @@ impl std::fmt::Debug for BrowserRequests {
 pub struct ScriptRequest {
     pub node: usize,
     pub(crate) policy_node: usize,
+    pub(crate) insertion: crate::csp::ScriptInsertion,
     pub target: crate::navigation::Location,
     pub origin: crate::navigation::Location,
     pub nonce: Option<String>,
@@ -565,6 +566,15 @@ impl Bridge<'_> {
             .as_ref()
             .map(|l| l.source.clone())
             .unwrap_or_else(crate::navigation::Location::home);
+        // Async parser work shares this queue. Only an eligible script
+        // created by the document can carry non-parser request metadata.
+        let insertion = if parser_network.is_none() && self.post_connection_script(node)
+            && !self.state.dom.retriable_parser_scripts.contains(&node)
+        {
+            crate::csp::ScriptInsertion::Created
+        } else {
+            crate::csp::ScriptInsertion::Parser
+        };
         let nonce = crate::csp::nonce(self.doc, node).map(str::to_owned);
         let cors_mode = crate::http::CorsSettingsMode::from_attribute(self.doc.attr(node, "crossorigin"));
         let fallback_encoding = crate::loader::script_fallback(self.doc, node);
@@ -599,7 +609,7 @@ impl Bridge<'_> {
             self.state
                 .dynamic
                 .policy
-                .allows_external(policy_node, nonce.as_deref(), &target)?;
+                .allows_script_request(policy_node, nonce.as_deref(), &target, insertion)?;
             Ok(target)
         })();
         let (target, error) = match prepare {
@@ -649,7 +659,7 @@ impl Bridge<'_> {
         } else {
             limits.capacity.source_bytes
         };
-        let request=Arc::new(ScriptRequest{node,policy_node,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
+        let request=Arc::new(ScriptRequest{node,policy_node,insertion,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
             storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}

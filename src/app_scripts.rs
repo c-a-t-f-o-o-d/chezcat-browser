@@ -236,7 +236,7 @@ impl Drop for Worker {
 mod completion_tests {
     use super::*;
     fn request()->DynamicScript {
-        Arc::new(crate::scripting::ScriptRequest{node:1,policy_node:1,target:Location::home(),origin:Location::home(),nonce:None,
+        Arc::new(crate::scripting::ScriptRequest{node:1,policy_node:1,insertion:crate::csp::ScriptInsertion::Parser,target:Location::home(),origin:Location::home(),nonce:None,
             policy:Arc::new(crate::csp::PolicySet::default()),cors_mode:crate::http::CorsSettingsMode::NoCors,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
@@ -381,7 +381,7 @@ fn fetch(
         job.blocking.check(target)?;
         // Apply CSP to every redirected destination before any DNS or request,
         // not only after the final response has already been transmitted.
-        job.request.policy.allows_external(
+        job.request.policy.allows_script_request(
             job.request.policy_node,
             job.request.nonce.as_deref(),
             &Location {
@@ -390,6 +390,7 @@ fn fetch(
                 root: None,
                 fragment: None,
             },
+            job.request.insertion,
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)

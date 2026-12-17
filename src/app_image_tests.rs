@@ -73,6 +73,34 @@ impl Site {
                             headers = format!("Location: http://localhost:{}/forbidden.ppm\r\n", address.port());
                             Vec::new()
                         }
+                        "/strict-start" => {
+                            headers = "Content-Security-Policy: script-src 'nonce-Seed' 'strict-dynamic' 'self'\r\n".into();
+                            br#"<html><head><title>Pending</title></head><body>
+<script async src="/refused.js"></script>
+<script type="application/x-example">throw 'data block';</script>
+<script nonce="Seed">
+var dependency = document.createElement('script');
+dependency.onload = function () {
+    if (document.title !== 'Dependency ran' || this.readyState !== undefined || 'readyState' in this || !document.readyState)
+        throw 'script state';
+    var picture = new Image();
+    picture.onload = function () { document.title = 'Ready'; };
+    document.body.appendChild(picture);
+    picture.src = '/two.ppm';
+};
+dependency.src = '/dependency.js';
+document.head.appendChild(dependency);
+</script></body></html>"#.to_vec()
+                        }
+                        "/dependency.js" => {
+                            status = "302 Found";
+                            headers = "Location: /loaded.js\r\n".into();
+                            Vec::new()
+                        }
+                        "/loaded.js" => {
+                            mime = "text/javascript";
+                            b"document.title='Dependency ran';".to_vec()
+                        }
                         "/fresh" => b"<html><head><title>Fresh document</title></head><body><p>Fresh</p></body></html>".to_vec(),
                         _ => {
                             let source = if path == "/parser-held" { "/held.ppm" } else if path == "/start" { "/one.ppm" } else { "" };
@@ -385,6 +413,18 @@ fn connected_images_keep_detached_identity_and_cancel_on_stop_or_navigation() {
         assert_eq!(app.document.title, "Fresh document");
         assert!(app.images.is_empty() && app.pending_images.is_empty());
     }
+}
+
+#[test]
+fn resource_startup_strict_dynamic_keeps_parser_requests_separate_through_redirects() {
+    let site = Site::new();
+    let mut app = open(&site, "/strict-start");
+    wait(&mut app, |app| !app.is_loading());
+    assert!(site.requested("/dependency.js"), "{:?}", app.events);
+    assert!(site.requested("/loaded.js"));
+    assert!(site.requested("/two.ppm"));
+    assert!(!site.requested("/refused.js"));
+    assert_eq!(app.document.title, "Ready", "{}", app.scripting.as_ref().unwrap().report());
 }
 
 #[test]

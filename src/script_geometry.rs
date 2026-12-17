@@ -72,6 +72,13 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    // Screen queries use the document's existing viewport without forcing
+    // layout or disclosing physical display configuration.
+    pub(crate) fn viewport_css_size(&self) -> (f64, f64) {
+        let css = |pixels| (f64::from(pixels) / f64::from(self.zoom)).round();
+        (css(self.width), css(self.height))
+    }
+
     pub(super) fn stylesheet_sources(&self) -> &HashMap<usize, String> { &self.styles }
 
     pub fn new(
