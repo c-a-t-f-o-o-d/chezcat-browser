@@ -330,7 +330,7 @@ impl Page {
         request: &DynamicScript,
         result: Result<Script, String>,
     ) -> Outcome {
-        self.begin_job();
+        self.begin_page_job(result.is_ok() && self.state.dynamic.in_flight != 0);
         let before = self.state.errors;
         self.state.dynamic.in_flight = self.state.dynamic.in_flight.saturating_sub(1);
         let event = match result {
