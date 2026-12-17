@@ -532,3 +532,60 @@ if(!caught)throw 'invalid block must throw TypeError';
     assert_eq!(result.errors, 0, "{}", page.report());
     assert_eq!(app.scroll, end_scroll, "invalid option cannot change scroll");
 }
+
+#[test]
+fn nested_vertical_panel_actual_app_click_reveals_painted_link() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap();
+    assert!(html.contains("overflow:visible;background:#336699"));
+    assert!(html.contains("<div id=box><a id=subject"));
+    let html = html.replace("overflow:visible;background:#336699",
+        "overflow:auto;background:#336699");
+    let html = html.replace("<div id=box><a id=subject",
+        "<div id=box><div style='height:420px'></div><a id=subject");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let subject = id(&app, "subject");
+    let box_node = id(&app, "box");
+    let top = app.content_top();
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 265), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(){if(box.scrollHeight<400)throw 'panel extent';box.scrollTop=40;document.title='Panel_scrolled';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Panel_scrolled");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollTop!==40)throw 'panel readback';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.page.link_node_at(430, 225), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 225), 0xcc3300);
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 265), 0x336699);
+    assert_eq!(box_node, id(&app, "box"));
+    let (action, hit) = app.primary_anchor_down(430, top + 225, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Moved panel link must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, 430, top + 225, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput {
+        screen_x: 430.0, screen_y: f64::from(top + 225),
+        ..AnchorMouseInput::default()
+    };
+    assert!(matches!(
+        app.activate_anchor(hit, 430, top + 225, false, input).unwrap(),
+        AnchorDefault::Cancelled
+    ));
+    assert_eq!(app.document.title, "Trusted_link");
+    app.resize(641, 480);
+    assert_eq!(app.page.link_node_at(430, 225), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 225), 0xcc3300);
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(box.scrollTop!==40||linkClicks!==1)throw 'panel reflow or trusted click';");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    app.scroll_by(20);
+    assert_eq!(app.page.link_node_at(430, 225), Some(subject));
+    assert_eq!(screen_pixel(&app.draw(), 430, top + 205), 0xcc3300);
+    preserved_controls(&app);
+}
