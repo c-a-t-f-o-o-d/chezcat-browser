@@ -9,7 +9,6 @@ use crate::forms::{Forms, Kind, Submission};
 use crate::html::{Document, Namespace, NodeKind};
 use crate::navigation::{self, Location};
 use std::collections::BTreeSet;
-use std::sync::atomic::{compiler_fence, Ordering};
 
 /// No Debug/Clone: a pending save must not leak through diagnostics or copies.
 pub struct Candidate {
@@ -26,10 +25,7 @@ impl Candidate {
 
 impl Drop for Candidate {
     fn drop(&mut self) {
-        for byte in &mut self.secret {
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
-        compiler_fence(Ordering::SeqCst);
+        crate::password_store::erase_vec(&mut self.secret);
     }
 }
 
