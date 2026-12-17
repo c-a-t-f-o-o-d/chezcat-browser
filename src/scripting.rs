@@ -4031,6 +4031,7 @@ impl Bridge<'_> {
             | "gotpointercapture" | "lostpointercapture"
             | "touchstart" | "touchmove" | "touchend" | "touchcancel"
             | "copy" | "cut" | "paste" | "beforeinput" | "keypress"
+            | "scroll" | "scrollend"
             | "drag" | "dragstart" | "dragend" | "dragover" | "dragleave" | "dragenter" | "drop"
         ) && self.attr_element_receiver(handle)
             && node_index(handle).is_some_and(|node| self.doc.nodes.get(node)

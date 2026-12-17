@@ -772,3 +772,32 @@ if(!field.dispatchEvent(new Event('paste',{cancelable:true})))throw 'editing rem
 if(log!=='pastecopycutpastebeforeinputkeypress'||field.value!=='unchanged')throw 'editing effects';
 "#);
 }
+
+#[test]
+fn created_text_input_container_scroll_handlers_use_the_current_target() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var box=document.createElement('div'), field=document.createElement('input'), log='';
+if(!('onscroll' in box)||box.onscroll!==null||box.onscrollend!==null)throw 'scroll slots';
+box.onscroll=function(){log+='old';};
+box.addEventListener('scroll',function(){log+='second';});
+function onScroll(e){
+    if(this!==box||e.target!==box||e.currentTarget!==box||e.isTrusted)throw 'scroll target';
+    log+=e.type;
+}
+box.onscroll=onScroll;
+box.onscrollend=onScroll;
+box.appendChild(field);
+document.getElementById('host').appendChild(box);
+field.dispatchEvent(new Event('scroll'));
+if(log!==''||box.onscroll!==onScroll)throw 'unexpected scroll';
+box.dispatchEvent(new Event('scroll'));
+box.dispatchEvent(new Event('scrollend'));
+if(log!=='scrollsecondscrollend')throw 'scroll order';
+box.onscroll=null;
+box.onscrollend=false;
+box.dispatchEvent(new Event('scroll'));
+box.dispatchEvent(new Event('scrollend'));
+if(log!=='scrollsecondscrollendsecond'||box.onscrollend!==null)throw 'scroll removal';
+"#);
+}
