@@ -44,6 +44,59 @@ class DiagnosticControls(unittest.TestCase):
             (folder / '00-live.ppm').write_bytes(b'P6\n2 2\n255\n' + bytes(12))
             return scorecard.read_stage(folder, 'live')
 
+    def snapshot_stage(self, names, label):
+        """Synthetic paired snapshots; filenames follow the native input script."""
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            for name in names:
+                activity = (
+                    'ChezCat test activity report\nStatus: complete\nPage title: ' + name +
+                    '\nJavaScript enabled: true\nImages enabled: true\n\n'
+                    'Stage document=1 dom_commit=1\n'
+                    'Stage layout=1 layout_document=1 layout_dom=1 page_view=1\n'
+                    'Stage canvas=1 document=1 dom_commit=1 layout=1 layout_document=1 layout_dom=1 page_view=1 width=2 height=2\n'
+                    'Stage paired_ppm_written=1\n1 script(s), 0 active listener(s), 0 error(s).\n')
+                (folder / (name + '.activity.txt')).write_text(activity, encoding='utf-8')
+                (folder / (name + '.layout.txt')).write_text('', encoding='utf-8')
+                (folder / (name + '.source.html')).write_text('<title>Source</title>', encoding='utf-8')
+                (folder / (name + '.ppm')).write_bytes(b'P6\n2 2\n255\n' + bytes(12))
+            return scorecard.read_stage(folder, label)
+
+    def test_stage_label_does_not_collide_with_a_longer_suffix(self):
+        names = ['21-reset', '27-radio-reset', '108-form-radio-reset']
+        for label, expected in [('reset', names[0]), ('radio-reset', names[1]),
+                                ('form-radio-reset', names[2])]:
+            with self.subTest(label=label):
+                result = self.snapshot_stage(names, label)
+                self.assertTrue(result['present'])
+                self.assertTrue(result['paired'])
+                self.assertEqual(result['title'], expected)
+
+    def test_stage_with_only_a_longer_suffix_is_missing(self):
+        result = self.snapshot_stage(['27-radio-reset'], 'reset')
+        self.assertFalse(result['present'])
+
+    def test_missing_snapshot_folder_or_label_stays_missing(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            self.assertFalse(scorecard.read_stage(folder / 'not-created', 'reset')['present'])
+            self.assertFalse(scorecard.read_stage(folder, 'reset')['present'])
+
+    def test_stage_repeated_exact_label_is_ambiguous(self):
+        result = self.snapshot_stage(['21-reset', '27-reset'], 'reset')
+        self.assertFalse(result['present'])
+
+    def test_stage_name_requires_a_numeric_action_prefix(self):
+        result = self.snapshot_stage(['unrelated-reset', '21-reset'], 'reset')
+        self.assertTrue(result['present'])
+        self.assertEqual(result['title'], '21-reset')
+        self.assertFalse(self.snapshot_stage(['unrelated-reset'], 'reset')['present'])
+
+    def test_stage_label_is_literal_instead_of_a_filename_pattern(self):
+        result = self.snapshot_stage(['21-reset.a', '27-resetXa'], 'reset.a')
+        self.assertTrue(result['present'])
+        self.assertEqual(result['title'], '21-reset.a')
+
     def test_stage_title_uses_live_activity_and_keeps_literal_entities(self):
         result = self.title_stage('ChezCat test activity report\nStatus: complete\nPage title: Live &amp; title 雪\nJavaScript enabled: true\nImages enabled: true')
         self.assertTrue(result['paired'])
