@@ -186,8 +186,9 @@ impl Bridge<'_> {
         fields: Option<&[(&str, Value)]>,
     ) -> Result<Value, String> {
         self.validate_scroll_element(object).map_err(|(_, reason)| reason)?;
-        let (left, top) = if let Some([("behavior", behavior), ("left", left), ("top", top)]) = fields {
-            if !(matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
+        let (left, top, smooth) = if let Some([("behavior", behavior), ("left", left), ("top", top)]) = fields {
+            let smooth = matches!(behavior, Value::String(value) if value == "smooth");
+            if !(smooth || matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
                 return Err("Smooth or invalid scroll method behavior is not supported.".into());
             }
             let number = |value: &Value| -> Result<Option<f64>, String> { match value {
@@ -195,14 +196,26 @@ impl Bridge<'_> {
                 Value::Number(value) => Ok(Some(*value)),
                 _ => Err("Scroll method coordinates require numeric conversion.".into()),
             }};
-            (number(left)?, number(top)?)
+            (number(left)?, number(top)?, smooth)
         } else {
             let [Value::Number(left), Value::Number(top), ..] = args else {
                 return Err("Scroll method requires a ScrollToOptions dictionary or two numbers.".into());
             };
-            (Some(*left), Some(*top))
+            (Some(*left), Some(*top), false)
         };
         let relative = method == "scrollBy";
+        if smooth {
+            self.state.rebuild(self.doc)?;
+            let node = self.dom_node(object)?;
+            if self.state.tree.document_element != Some(node) {
+                return Err("Smooth nested scroll methods are not supported.".into());
+            }
+            let geometry = self.state.geometry.as_mut()
+                .ok_or("Scroll offsets require the document renderer.")?;
+            geometry.smooth_root_scroll_offsets(self.doc, self.forms, node, left, top, relative,
+                &mut self.state.host_work, &mut self.state.copy_work)?;
+            return Ok(Value::Undefined);
+        }
         if let Some(left) = left {
             let current = if relative {
                 match self.element_scroll_offset(object, Axis::X, None)? {
