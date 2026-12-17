@@ -31,6 +31,27 @@ A subsequent integration at
 has no later live acceptance result in this record. Original component fixtures
 and newly implemented interfaces do not establish that the live site works.
 
+## December 17 development measurements
+
+On [`9850ce8`](https://github.com/c-a-t-f-o-o-d/chezcat-browser/commit/9850ce8de4920ac72c1a7e2a27d6d5da4de5aa8d),
+the unchanged legacy jQuery 1.12.4 / Bootstrap 3.4.1 application completes
+initialization, trusted dropdown opening and selection, its asynchronous update
+and the real form GET/result journey at 1280×800 with zero script errors.
+The existing jQuery 4.0.0 input/async application and Bootstrap 5.3.9 dropdown
+also pass; the dropdown was checked at both 640 and 1280 px.
+
+A separate original application using the pinned React and ReactDOM 18.3.1
+production distributions mounts, accepts Unicode text in an independent native
+editor, and increments its React counter through a trusted click. All four
+captured stages have zero script errors and paired DOM/layout/paint evidence;
+the independent color control paints correctly. This application has no form
+submission or client-side navigation. The older React application below was not
+recovered or rerun. These selected application results do not establish whole
+framework or live-site compatibility.
+
+The [catalogue](compatibility.json) records the exact source, executable and
+input identities. Earlier measurements below keep their original revisions.
+
 <a id="current-scorecard"></a>
 
 ## Latest recorded workflow results
