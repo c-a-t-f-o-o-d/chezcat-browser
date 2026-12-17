@@ -449,6 +449,12 @@ impl<'a> Reader<'a> {
 }
 
 fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_snapshot_with(path, || {})
+}
+
+// The no-op production callback lets tests inject a deterministic change at
+// the existing pathname-check/open boundary without a timing-dependent race.
+fn read_snapshot_with(path: &Path, after_check: impl FnOnce()) -> Result<Option<Vec<u8>>, String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -467,10 +473,37 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
     if metadata.len() > MAX_FILE as u64 {
         return Err("The password vault exceeds the supported encrypted-file size.".into());
     }
-    let file = File::open(path).map_err(|error| format!("Cannot open the password vault: {error}"))?;
-    if !file.metadata().map_err(|error| format!("Cannot inspect the opened vault: {error}"))?.is_file() {
+    #[cfg(windows)]
+    let expected = fs::canonicalize(path)
+        .map_err(|error| format!("Cannot resolve the password vault: {error}"))?;
+    after_check();
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
+        options.read(true).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        options.open(path)
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path);
+    let file = file.map_err(|error| format!("Cannot open the password vault: {error}"))?;
+    let opened = file.metadata()
+        .map_err(|error| format!("Cannot inspect the opened vault: {error}"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if opened.file_attributes() & 0x400 != 0 {
+            return Err("The opened password vault is a reparse point.".into());
+        }
+    }
+    if opened.file_type().is_symlink() || !opened.is_file() {
         return Err("The opened password vault is not a regular file.".into());
     }
+    if opened.len() > MAX_FILE as u64 {
+        return Err("The password vault exceeds the supported encrypted-file size.".into());
+    }
+    #[cfg(windows)]
+    ensure_vault_identity(&file, &expected)?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)
         .map_err(|error| format!("Cannot read the password vault: {error}"))?;
@@ -478,6 +511,42 @@ fn read_snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("The password vault exceeds the supported encrypted-file size.".into());
     }
     Ok(Some(bytes))
+}
+
+#[cfg(windows)]
+fn ensure_vault_identity(file: &File, expected: &Path) -> Result<(), String> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        let length = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        if length == 0 {
+            return Err(format!("Cannot resolve the opened password vault: {}", std::io::Error::last_os_error()));
+        }
+        if length < path.len() {
+            let actual = PathBuf::from(OsString::from_wide(&path[..length]));
+            if actual != expected {
+                return Err("The opened password vault path changed before loading.".into());
+            }
+            return Ok(());
+        }
+        if length > 32768 {
+            return Err("The opened password vault path is too long.".into());
+        }
+        path.resize(length + 1, 0);
+    }
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
