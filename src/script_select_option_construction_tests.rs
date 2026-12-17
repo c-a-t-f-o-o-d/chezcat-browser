@@ -57,8 +57,8 @@ fn dynamic_options_fresh_text_leaf_uses_native_dom_hooks_and_refusal(){
  for mode in 0..4 {let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var o=document.createElement('option'),t=document.createTextNode('Gamma'),watch=new MutationObserver(function(){});watch.observe(o,{childList:true});");let dom=format!("{:?}",d.nodes);let before=p.state.retained;let limit=p.state.retained_limit;p.begin_job();match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>p.state.execution_deadline=Some(Instant::now())};assert!(p.runtime.execute("o.appendChild(t);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),dom);assert_eq!(p.state.retained,before);p.state.retained_limit=limit;p.state.execution_deadline=None;p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||o.firstChild!==null)throw 'text refusal';o.insertBefore(t,null);var r=watch.takeRecords();if(r.length!==1||r[0].addedNodes[0]!==t||t.parentNode!==o||o.textContent!=='Gamma')throw 'text recovery';");}
 }
 #[test]
-fn dynamic_options_unadmitted_moves_groups_and_existing_option_text_stay_atomic(){
- for code in ["s.appendChild(a);","s.insertBefore(b,a);","a.appendChild(document.createTextNode('more'));","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"] {
+fn dynamic_options_unadmitted_cross_parent_moves_groups_and_existing_option_text_stay_atomic(){
+ for code in ["document.getElementById('form').appendChild(a);","document.getElementById('form').insertBefore(b,s);","a.appendChild(document.createTextNode('more'));","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"] {
   let(mut d,mut f,mut p,_)=dynamic_options_fixture();let native=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(native_snapshot(&f),native);run(&mut d,&mut f,&mut p,"if(view.length!==2||s.value!=='a'||a.parentNode!==s||b.parentNode!==s)throw 'boundary mutation';");
  }
 }
@@ -92,8 +92,8 @@ fn formatted_options_resource_refusal_keeps_text_and_recovers(){
  }}
 }
 #[test]
-fn formatted_options_text_mutation_moves_and_groups_remain_refused(){
- for code in ["s.removeChild(gap);","s.appendChild(document.createTextNode('extra'));","s.appendChild(a);","s.insertBefore(b,gap);","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"]{
+fn formatted_options_text_mutation_cross_parent_moves_and_groups_remain_refused(){
+ for code in ["s.removeChild(gap);","s.appendChild(document.createTextNode('extra'));","document.getElementById('form').appendChild(a);","document.getElementById('form').insertBefore(b,s);","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"]{
   let(mut d,mut f,mut p,_)=formatted_options_fixture();let before=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(native_snapshot(&f),before);run(&mut d,&mut f,&mut p,"if(s.childNodes.length!==5||s.childNodes[2]!==gap||view.length!==2||s.value!=='a'||events)throw 'guard';");
  }
 }
@@ -127,8 +127,8 @@ fn comment_anchored_options_resource_refusal_keeps_text_and_recovers(){
  }}
 }
 #[test]
-fn comment_anchored_options_text_mutation_moves_and_groups_remain_refused(){
- for code in ["s.removeChild(gap);","s.appendChild(document.createComment('new'));","s.appendChild(document.createTextNode('extra'));","s.appendChild(a);","s.insertBefore(b,gap);","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"]{
+fn comment_anchored_options_text_mutation_cross_parent_moves_and_groups_remain_refused(){
+ for code in ["s.removeChild(gap);","s.appendChild(document.createComment('new'));","s.appendChild(document.createTextNode('extra'));","document.getElementById('form').appendChild(a);","document.getElementById('form').insertBefore(b,s);","s.appendChild(document.createElement('optgroup'));","s.appendChild(document.createElementNS('urn:foreign','option'));"]{
   let(mut d,mut f,mut p,_)=comment_anchored_options_fixture();let before=native_snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(native_snapshot(&f),before);run(&mut d,&mut f,&mut p,"if(s.childNodes.length!==5||s.childNodes[2]!==gap||view.length!==2||s.value!=='a'||events)throw 'guard';");
  }
 }

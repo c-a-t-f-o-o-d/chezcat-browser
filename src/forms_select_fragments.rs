@@ -162,7 +162,8 @@ impl Forms {
         Ok(plan)
     }
 
-    // Stage one direct OPTION insertion/removal; live state survives by identity.
+    // Stage one direct OPTION insertion/removal or same-parent relocation.
+    // Live selectedness and dirty/default state survive by native node identity.
     pub(crate) fn prepare_select_option_change(&self, doc:&Document, parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
         if self.limited || self.controls.contains_key(&child)
             || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
@@ -174,9 +175,12 @@ impl Forms {
             && children.iter().copied().filter(|n|*n!=child).eq(before.iter().copied());
         let removing=children.len()+1==before.len() && before.contains(&child)
             && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied());
+        let moving=children.len()==before.len() && before.iter().filter(|&&n|n==child).count()==1
+            && children.iter().filter(|&&n|n==child).count()==1
+            && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied().filter(|n|*n!=child));
         if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
             || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
-            || !inserting&&!removing || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option") {return Err("SELECT change requires one direct OPTION insertion or removal.".into());}
+            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option") {return Err("SELECT change requires one direct OPTION insertion, removal or same-parent relocation.".into());}
         for &option in before.iter().chain(children) {
             let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
             if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
@@ -204,7 +208,9 @@ impl Forms {
                     if old.selected==Some(at){last=Some(index);}
                 } else if inserting&&next.node==child&&next.default_selected {last=Some(index);}
             }
-            selected.selected=last.or_else(||selected.options.iter().position(|o|!o.disabled));
+            // A move changes order, not selectedness, including an explicitly
+            // empty selection. Insertion/removal retain their normalization.
+            selected.selected=if moving{last}else{last.or_else(||selected.options.iter().position(|o|!o.disabled))};
             selected.initially_selected=selected.options.iter().rposition(|o|o.default_selected);
         }
         let backing=16usize.checked_mul(std::mem::size_of::<(usize,Control)>())
