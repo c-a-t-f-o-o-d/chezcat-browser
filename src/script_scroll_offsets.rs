@@ -112,7 +112,8 @@ impl Bridge<'_> {
         let Some([("behavior", behavior), ("block", block), ("inline", inline), ("container", container)]) = fields else {
             return Err("scrollIntoView requires runtime ScrollIntoViewOptions conversion.".into());
         };
-        if !(matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
+        let smooth = matches!(behavior, Value::String(value) if value == "smooth");
+        if !(smooth || matches!(behavior, Value::Undefined) || matches!(behavior, Value::String(value) if value == "auto" || value == "instant")) {
             return Err("Smooth or invalid scrollIntoView behavior is not supported.".into());
         }
         let inline = match inline {
@@ -135,7 +136,7 @@ impl Bridge<'_> {
             _ => return Err("Invalid scrollIntoView block option.".into()),
         };
         let nearest_container = matches!(container, Value::String(value) if value == "nearest");
-        self.scroll_element_into_view_block(object, block, inline, nearest_container)
+        self.scroll_element_into_view_block_with_behavior(object, block, inline, nearest_container, smooth)
     }
 
     fn scroll_element_into_view_block(
@@ -144,6 +145,13 @@ impl Bridge<'_> {
         block: ScrollIntoViewBlock,
         inline: ScrollIntoViewBlock,
         nearest_container: bool,
+    ) -> Result<Value, String> {
+        self.scroll_element_into_view_block_with_behavior(object, block, inline, nearest_container, false)
+    }
+
+    fn scroll_element_into_view_block_with_behavior(
+        &mut self, object: u32, block: ScrollIntoViewBlock,
+        inline: ScrollIntoViewBlock, nearest_container: bool, smooth: bool,
     ) -> Result<Value, String> {
         let node = self.dom_node(object)?;
         self.state.rebuild(self.doc)?;
@@ -155,11 +163,15 @@ impl Bridge<'_> {
             .ok_or("scrollIntoView requires a document element.")?;
         let geometry = self.state.geometry.as_mut()
             .ok_or("scrollIntoView requires the document renderer.")?;
-        geometry.scroll_into_view(
-            self.doc, self.forms, node, root, &self.state.tree.parents,
-            block, inline, nearest_container,
-            &mut self.state.host_work, &mut self.state.copy_work,
-        )?;
+        if smooth {
+            geometry.smooth_scroll_into_view(self.doc, self.forms, node, root,
+                &self.state.tree.parents, block, inline, nearest_container,
+                &mut self.state.host_work, &mut self.state.copy_work)?;
+        } else {
+            geometry.scroll_into_view(self.doc, self.forms, node, root,
+                &self.state.tree.parents, block, inline, nearest_container,
+                &mut self.state.host_work, &mut self.state.copy_work)?;
+        }
         Ok(Value::Undefined)
     }
 
