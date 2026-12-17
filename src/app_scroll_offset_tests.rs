@@ -1341,6 +1341,44 @@ fn window_scroll_to_actual_app_reveals_trusted_viewport_link() {
 }
 
 #[test]
+fn smooth_window_horizontal_scroll_keeps_app_paint_and_hit_aligned() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1000px;width:1600px}")
+        .replace("left:420px;top:900px", "left:900px;top:200px")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "action.onclick=function(e){if(!e.isTrusted)throw 'trusted navigation required';window.scrollTo({left:600,behavior:'smooth'});document.title='Window_horizontal_started';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Window_horizontal_started");
+    assert_eq!(app.scroll_x, 0);
+    assert!(app.next_page_timer().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    assert!(app.poll_page_timer());
+    assert!(app.scroll_x > 0 && app.scroll_x < 600);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll_x, 600);
+    let marker = id(&app, "bottom-marker");
+    let rect = app.page.border_rects[marker].unwrap();
+    let (x, y) = (rect.x - app.scroll_x + 5, app.content_top() + rect.y + 5);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    assert!(app.anchor_hit(x, y, 0).is_some());
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "if(window.scrollX!==600||root.scrollLeft!==600)throw 'horizontal final CSSOM offset';window.scrollBy({left:-200,behavior:'smooth'});");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert!(app.apply_script_scroll());
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    assert!(app.poll_page_timer());
+    assert_eq!(app.scroll_x, 400);
+}
+
+#[test]
 fn smooth_window_scroll_actual_app_navigation_and_interruption() {
     let fixture = Fixture::new();
     let html = std::fs::read_to_string(&fixture.0).unwrap()
