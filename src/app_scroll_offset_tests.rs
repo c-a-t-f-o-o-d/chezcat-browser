@@ -1384,3 +1384,41 @@ action.onclick=function(){{
         AnchorDefault::Cancelled));
     assert_eq!(app.document.title, "Trusted_window_progress_link");
 }
+
+#[test]
+fn scroll_margin_fixed_header_app_reveals_section_link_below_header() {
+    let fixture = Fixture::new();
+    let html = std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("body{height:1000px}", "body{height:1600px}")
+        .replace("#action{display:block;position:fixed;left:220px;top:20px", "#action{display:block;position:fixed;left:220px;top:100px")
+        .replace("</style>", "#bottom-marker{scroll-margin-top:80px}</style>")
+        .replace("<div id=bottom-marker></div>", "<a id=bottom-marker href=#destination></a>")
+        .replace("</body>", "<div id=fixed-header style='position:fixed;left:0;top:0;width:628px;height:80px;background:#335577'></div></body>");
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = fixture.open();
+    let marker = id(&app, "bottom-marker");
+    let page = app.scripting.as_mut().unwrap();
+    let result = page.console_eval(&mut app.document, &mut app.forms,
+        "document.getElementById('bottom-marker').onclick=function(e){if(!e.isTrusted)throw 'trusted section link required';e.preventDefault();document.title='Trusted_margin_link';};action.onclick=function(){document.getElementById('bottom-marker').scrollIntoView({block:'start'});document.title='Margin_revealed';};");
+    assert_eq!(result.errors, 0, "{}", page.report());
+    assert_eq!(app.scroll, 0);
+    click_control(&mut app, "action");
+    assert_eq!(app.document.title, "Margin_revealed");
+    assert_eq!(app.scroll, 820, "80px scroll margin keeps the 900px section below the fixed header");
+    let rect = app.page.border_rects[marker].unwrap();
+    let x = rect.x + 5;
+    let y = app.content_top() + rect.y - app.scroll + 5;
+    assert_eq!(y, app.content_top() + 85);
+    assert_eq!(screen_pixel(&app.draw(), 450, app.content_top() + 40), 0x335577);
+    assert_eq!(screen_pixel(&app.draw(), x, y), 0x228844);
+    let (action, hit) = app.primary_anchor_down(x, y, false);
+    assert!(matches!(action, PlatformAction::None));
+    let hit = hit.expect("Section link below fixed header must be pointer reachable");
+    assert!(app.anchor_hit_valid(&hit, x, y, false, 0));
+    app.pointer_cancel();
+    let input = AnchorMouseInput { screen_x: f64::from(x), screen_y: f64::from(y),
+        ..AnchorMouseInput::default() };
+    assert!(matches!(app.activate_anchor(hit, x, y, false, input).unwrap(),
+        AnchorDefault::Cancelled));
+    assert_eq!(app.document.title, "Trusted_margin_link");
+}
