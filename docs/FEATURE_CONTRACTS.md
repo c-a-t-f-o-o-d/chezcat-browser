@@ -524,3 +524,15 @@ cell slots retain the table background. Group colors do not extend to rows
 outside that group. Hidden and empty groups contribute no color fragments. Existing cell geometry, content
 sequence, clipping and input ownership remain unchanged. Background images,
 spanning/collapsed table formatting and full table integration remain partial.
+
+### Table header and footer placement
+
+Within the admitted table subset, the first computed table-header-group is
+placed before other row groups and the first table-footer-group after them.
+Rows within each group keep their order, and additional header/footer groups
+remain in the body sequence. Empty first groups consume their roles; hidden
+groups and overridden display roles do not. Native document node identities
+remain unchanged. Local checks cover HTML and CSS roles, nested tables,
+anonymous rows, zoom, pixels, images, resize, scrolling and link/control input.
+Captions, spans, collapsed borders, repeated printing and full table formatting
+acceptance remain partial.
