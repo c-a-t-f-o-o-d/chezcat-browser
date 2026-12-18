@@ -22,8 +22,8 @@ impl Bridge<'_> {
             .map_err(|_| "Cannot reserve CSSOM declaration winners.")?;
         for (name, raw, important) in declarations {
             validate_css_value(&name, &raw, self.state.limits.host.string_bytes)?;
-            let value = if name == "transform" {
-                match script_transform::normalize(&raw, self.state)? {
+            let value = if matches!(name.as_str(), "transform" | "translate") {
+                match if name == "translate" { script_transform::normalize_property(&raw, self.state, &name)? } else { script_transform::normalize(&raw, self.state)? } {
                     Ok(value) => value,
                     Err(crate::css::TransformSyntax::Invalid) => continue,
                     Err(crate::css::TransformSyntax::Unsupported) => {
