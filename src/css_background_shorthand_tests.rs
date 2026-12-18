@@ -46,8 +46,8 @@ fn background_shorthand_omissions_reset_each_represented_longhand() {
 
 #[test]
 fn background_shorthand_invalid_literals_leave_the_entire_layer_unchanged() {
-    for invalid in ["url(New.ppm) red fixed", "url(New.ppm) local", "url(New.ppm) border-box",
-        "url(New.ppm) padding-box", "url(New.ppm),url(Other.ppm)", "linear-gradient(red,blue)",
+    for invalid in ["url(New.ppm) red fixed", "url(New.ppm) local", "url(New.ppm) border-box padding-box content-box",
+        "url(New.ppm) margin-box", "url(New.ppm),url(Other.ppm)", "linear-gradient(red,blue)",
         "red blue", "none url(New.ppm)", "repeat no-repeat repeat", "left red top", "left /",
         "/ cover", "left / cover / auto", "left / -1px", "left / 1px 2px 3px",
         "left / contain auto", "url('unterminated)", "url(a b.ppm)", "rgb(1,2,3) junk",
@@ -124,7 +124,7 @@ fn background_shorthand_clip_checkpoint_survives_inline_revert_layer() {
 #[test]
 fn background_shorthand_variable_resource_copy_refusal_stays_unavailable() {
     let variables=custom_properties::Variables::default();
-    let source="var(--missing, url(FallbackCase.ppm) center / cover no-repeat)";
+    let source="var(--missing, content-box url(FallbackCase.ppm) center / cover no-repeat border-box)";
     let mut probe=custom_properties::Budget::default();
     let substituted=variables.substitute(source,&mut probe).unwrap().unwrap();
     let copies=probe.usage().1;
@@ -136,7 +136,7 @@ fn background_shorthand_variable_resource_copy_refusal_stays_unavailable() {
     assert!(custom_properties::apply_box(&mut style,&Style::default(),&declaration,&variables,&mut budget));
     assert!(budget.usage().3);
     assert!(style.background_image.is_none());assert_eq!(style.background,None);
-    assert_eq!(style.background_clip,None);
+    assert_eq!(style.background_clip,None);assert_eq!(style.background_origin,None);
 }
 
 #[test]
@@ -169,5 +169,44 @@ fn background_repeat_axes_invalid_grouping_is_atomic_and_computed_failure_resets
         let variable=&values[node(&doc,"variable")];
         assert!(variable.background_image.is_none(),"{invalid}");assert_eq!(variable.background,None);
         assert_eq!(variable.background_repeat,[true;2]);assert_eq!(variable.background_size,BackgroundSize::Auto);
+    }
+}
+
+#[test]
+fn background_visual_boxes_single_and_pairs_match_full_longhand_layer() {
+    for first in ["border-box","padding-box","content-box"] {
+        for second in [None,Some("border-box"),Some("padding-box"),Some("content-box")] {
+            let clip=second.unwrap_or(first);
+            let boxes=second.map_or(first.to_string(),|next|format!("{first} {next}"));
+            let separated=second.map_or(format!("{first} url('BoxCase.PPM')"),|next|format!("{first} url('BoxCase.PPM') {next}"));
+            let (doc,values)=styles(&format!("#long{{background-image:url('BoxCase.PPM');background-position:right 2px bottom 3px;background-size:50% 100%;background-repeat:no-repeat;background-color:#123456;background-origin:{first};background-clip:{clip}}}#short{{background:url('BoxCase.PPM') right 2px bottom 3px / 50% 100% no-repeat #123456 {boxes}}}#separated{{background:{separated} right 2px bottom 3px / 50% 100% no-repeat #123456}}"),"<div id=long></div><div id=short></div><div id=separated></div>");
+            for id in ["short","separated"] {same_background(&values[node(&doc,"long")],&values[node(&doc,id)]);}
+        }
+    }
+    let (doc,values)=styles("#one{background:CoNtEnT-BoX}#two{background:padding-box border-box}","<div id=one></div><div id=two></div>");
+    assert_eq!(values[node(&doc,"one")].background_origin,Some(BackgroundOrigin::ContentBox));assert_eq!(values[node(&doc,"one")].background_clip,Some(BackgroundClip::ContentBox));
+    assert_eq!(values[node(&doc,"two")].background_origin,Some(BackgroundOrigin::PaddingBox));assert_eq!(values[node(&doc,"two")].background_clip,Some(BackgroundClip::BorderBox));
+}
+
+#[test]
+fn background_visual_boxes_priority_longhands_and_sheet_rollback() {
+    let (doc,values)=styles("#target{background:content-box url(Box.PPM) border-box!important;background-origin:padding-box;background-clip:padding-box!important}#reset{background-origin:content-box;background-clip:content-box;background:url(Box.PPM)}#rollback{background:content-box url(Box.PPM) border-box}","<div id=target style='background:border-box'></div><div id=reset></div><div id=rollback style='background:padding-box;background-origin:revert-layer;background-clip:revert-layer'></div>");
+    let target=&values[node(&doc,"target")];assert_eq!(target.background_origin,Some(BackgroundOrigin::ContentBox));assert_eq!(target.background_clip,Some(BackgroundClip::PaddingBox));assert_eq!(target.background_image.as_ref().unwrap().url,"Box.PPM");
+    let reset=&values[node(&doc,"reset")];assert_eq!(reset.background_origin,Some(BackgroundOrigin::PaddingBox));assert_eq!(reset.background_clip,Some(BackgroundClip::BorderBox));
+    let rollback=&values[node(&doc,"rollback")];assert_eq!(rollback.background_origin,Some(BackgroundOrigin::ContentBox));assert_eq!(rollback.background_clip,Some(BackgroundClip::BorderBox));
+}
+
+#[test]
+fn background_visual_boxes_variables_owner_inheritance_and_invalid_reset() {
+    let doc=crate::html::parse("<link id=external rel=stylesheet href=sheet><div id=parent><div id=child style='background:inherit'></div></div><div id=variable></div><div id=invalid></div><div id=cycle></div>");let owner=node(&doc,"external");
+    let css=HashMap::from([(owner,"div{--Box:content-box;--cycle:var(--cycle);background:url(Seed.PPM) border-box}#parent,#variable{background:var(--Box) URL('BoxCase.PPM') right / 50% auto no-repeat padding-box}#invalid{background:var(--missing,border-box padding-box content-box)}#cycle{background:var(--cycle)}".into())]);let values=compute(&doc,&css);
+    let parent=&values[node(&doc,"parent")];same_background(parent,&values[node(&doc,"child")]);same_background(parent,&values[node(&doc,"variable")]);assert_eq!(parent.background_image,Some(BackgroundImage{url:"BoxCase.PPM".into(),stylesheet:Some(owner)}));assert_eq!(parent.background_origin,Some(BackgroundOrigin::ContentBox));assert_eq!(parent.background_clip,Some(BackgroundClip::PaddingBox));
+    for id in ["invalid","cycle"] {let s=&values[node(&doc,id)];assert!(s.background_image.is_none());assert_eq!(s.background_origin,Some(BackgroundOrigin::PaddingBox));assert_eq!(s.background_clip,Some(BackgroundClip::BorderBox));assert_eq!(s.background,None);}
+}
+
+#[test]
+fn background_visual_boxes_bad_third_and_unsupported_components_preserve_entire_layer() {
+    for invalid in ["content-box border-box padding-box","content-box url(New.PPM) padding-box no-repeat border-box","text","content-box text","margin-box","padding-box fixed","border-box local","content-box, padding-box","padding-box / cover"] {
+        let (doc,values)=styles(&format!("div{{background:content-box url(Seed.PPM) padding-box center / 20px 30px no-repeat #123456}}#invalid{{background:{invalid}!important}}"),"<div id=reference></div><div id=invalid></div>");same_background(&values[node(&doc,"reference")],&values[node(&doc,"invalid")]);
     }
 }
