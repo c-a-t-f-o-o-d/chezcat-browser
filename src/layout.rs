@@ -3748,7 +3748,7 @@ impl<'a> Engine<'a> {
                 // Cumulative rounding preserves the exact available sum and
                 // leaves non-recipients unchanged, including zero-width tracks.
                 let next = if cumulative >= total { spare } else {
-                    ((f64::from(spare) * cumulative / total).floor() as i32)
+                    ((f64::from(spare) * cumulative / total).round() as i32)
                         .clamp(assigned, spare)
                 };
                 *used += next - assigned;
@@ -9109,3 +9109,19 @@ fn caption_minimum_visibility_and_out_of_flow_ownership() {
 #[cfg(test)]
 #[path = "layout_table_excess_tests.rs"]
 mod table_excess_tests;
+
+#[cfg(test)]
+#[test]
+fn table_excess_column_provenance_survives_rows_and_zoom() {
+    let d=crate::html::parse("<style>html,body{margin:0}table{width:400px;border-spacing:0;padding:0;border:0}td{padding:0;border:0;font-size:16px;line-height:20px}</style><table id=t><tr><td id=a>Label</td><td id=b>Data</td></tr><tr><td id=c style='width:100px'>Other</td><td id=e>Value</td></tr></table>");
+    let node=|id:&str|(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();
+    for zoom in [0.5,1.0,1.5,2.0] {
+        let p=build_viewport(&d,1000,600,zoom,&HashMap::new(),&HashMap::new());
+        let rect=|id:&str|p.border_rects[node(id)].unwrap();
+        assert_eq!(rect("a").width,(100.0*zoom)as i32);
+        assert_eq!(rect("c").width,rect("a").width);
+        assert_eq!(rect("b").width,rect("e").width);
+        assert_eq!(rect("a").width+rect("b").width,rect("t").width);
+        assert_eq!(rect("b").x,rect("a").x+rect("a").width);
+    }
+}
