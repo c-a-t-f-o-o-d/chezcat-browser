@@ -21,7 +21,7 @@ fn keyword(value: &str) -> Option<BackgroundOrigin> {
     }
 }
 
-/// Existing recognized literals, including unavailable text/layer winners.
+/// Existing recognized literals, including unavailable layer winners.
 /// CSS-wide keywords and variables are handled by the shared declaration path.
 pub(super) fn valid(value: &str) -> bool {
     keyword(value).is_some()
@@ -64,8 +64,8 @@ pub(super) fn apply(
         &declaration.value
     };
     let value = source.trim();
-    let clip = if let Some(clip) = keyword(value) {
-        Some(Some(clip))
+    let origin = if let Some(origin) = keyword(value) {
+        Some(Some(origin))
     } else if value.eq_ignore_ascii_case("inherit") {
         Some(parent.background_origin)
     } else if ["initial", "unset", "revert"]
@@ -89,10 +89,10 @@ pub(super) fn apply(
     } else {
         None
     };
-    if let Some(clip) = clip {
-        style.background_origin = clip;
+    if let Some(origin) = origin {
+        style.background_origin = origin;
         if !is_inline {
-            *sheet = clip;
+            *sheet = origin;
         }
     }
     true
