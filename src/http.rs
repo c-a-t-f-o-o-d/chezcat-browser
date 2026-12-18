@@ -794,6 +794,23 @@ pub(crate) fn comma_separated_field_members(value: &str) -> impl Iterator<Item =
     })
 }
 
+/// Select the last syntactically valid MIME member from the ordered response
+/// fields. Fetch MIME extraction does not use the first Content-Type field.
+/// Keep the original field member for document, script, and stylesheet charset decoding.
+pub(crate) fn response_content_type(headers: &[(String, String)]) -> Option<&str> {
+    let token = |value: &str| !value.is_empty() && value.bytes().all(|byte|
+        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
+    headers.iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .flat_map(|(_, value)| comma_separated_field_members(value))
+        .map(|member| member.trim_matches([' ', '\t']))
+        .filter(|member| {
+            let essence = member.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
+            essence.split_once('/').is_some_and(|(kind, subtype)| token(kind) && token(subtype))
+        })
+        .last()
+}
+
 fn append_request_field(request: &mut String, name: &str, value: &str) -> Result<(), String> {
     let field = name.len().checked_add(2).and_then(|size| size.checked_add(value.len()))
         .ok_or("HTTP request field length overflow.")?;
