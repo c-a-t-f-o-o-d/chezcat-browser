@@ -14,6 +14,7 @@ fn same_background(a: &Style, b: &Style) {
     assert_eq!(a.background_current_color, b.background_current_color);
     assert_eq!(a.background_image, b.background_image);
     assert_eq!(a.background_clip, b.background_clip);
+    assert_eq!(a.background_origin, b.background_origin);
     assert_eq!(a.background_repeat, b.background_repeat);
     assert_eq!(a.background_position, b.background_position);
     assert_eq!(a.background_size, b.background_size);
@@ -35,7 +36,7 @@ fn background_shorthand_matches_longhands_with_functions_and_computed_units() {
 fn background_shorthand_omissions_reset_each_represented_longhand() {
     for shorthand in ["url(NewCase.ppm)", "none", "transparent", "currentColor", "#123456", "left / cover"] {
         let (doc, values) = styles(&format!(r#"
-            #seed{{background-image:url(Seed.ppm);background-color:red;background-position:right bottom;background-size:42px 18px;background-repeat:no-repeat;background-clip:content-box}}
+            #seed{{background-image:url(Seed.ppm);background-color:red;background-position:right bottom;background-size:42px 18px;background-repeat:no-repeat;background-clip:content-box;background-origin:content-box}}
             #seed{{background:{shorthand}}}#reference{{background:{shorthand}}}
         "#), "<div id=seed></div><div id=reference></div>");
         same_background(&values[node(&doc,"seed")], &values[node(&doc,"reference")]);
