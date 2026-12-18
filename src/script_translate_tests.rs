@@ -346,3 +346,26 @@ if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'na
     run(&mut doc,&mut forms,&mut page,"if(target.style.translate!=='4px 5px')throw 'unsupported z changed prior declaration';");
     kept(&doc,&forms,&mut page);
 }
+
+
+#[test]
+fn individual_translate_whole_style_atomic_refusal_budget_and_percentage_transform_readback() {
+    let (mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.cssText='translate:25% 50%;transform:translate(10%,20%)';if(getComputedStyle(target).translate!=='25% 50%'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 10, 10.4)')throw 'separate percentage readback';var r=target.getBoundingClientRect();if(r.x!==75||Math.abs(r.y-66.4)>0.001)throw 'percentage visual composition';");
+    let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();let commits=page.dom_commit_generation();
+    let result=page.console_eval(&mut doc,&mut forms,"target.style.cssText='color:blue;translate:4px 5px 1px';");
+    assert_eq!(result.errors,1);assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
+    run(&mut doc,&mut forms,&mut page,"if(getComputedStyle(target).translate!=='25% 50%')throw 'whole style refusal recovery';");
+    for copies in [false,true] {
+        page.begin_job();let commits=page.dom_commit_generation();
+        let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
+        if copies {bridge.state.copy_work=0;}else{bridge.state.host_work=0;}
+        for _ in 0..2 {
+            assert!(bridge.set_style(target,"translate","11px 13px","").is_err());
+            assert_eq!(bridge.doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(bridge.state.dom_commits,commits);
+            assert_eq!(if copies{bridge.state.copy_work}else{bridge.state.host_work},0);
+        }
+    }
+    run(&mut doc,&mut forms,&mut page,"target.style.translate='7px';if(getComputedStyle(target).translate!=='7px')throw 'individual new job recovery';");
+    kept(&doc,&forms,&mut page);
+}
