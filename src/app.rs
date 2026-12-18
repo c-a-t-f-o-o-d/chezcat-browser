@@ -5351,6 +5351,43 @@ mod tests {
     }
 
     #[test]
+    fn constrained_images_app_layout_pixels_links_resize_scroll_and_measurement() {
+        let files = Fixture::new();
+        let mut ppm = b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..80*40 { ppm.extend_from_slice(&[0x22,0x88,0x44]); }
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("bounded-images.html","<!doctype html><title>Constrained photographs</title><style>html,body{margin:0;background:white}a{display:block;width:180px;height:90px}img{display:block;image-rendering:pixelated}#reference{width:40px;height:20px}#bounded{max-height:20px}#minimum{min-width:100px;max-height:20px}#responsive{max-width:50%;max-height:30px}.changed{max-height:10px!important}</style><a id=first href='next.html'><img id=reference src=Original.ppm alt='Reference photograph'></a><a id=second href='next.html'><img id=bounded src=Original.ppm alt='Bounded photograph'></a><a id=third href='next.html'><img id=minimum src=Original.ppm alt='Minimum photograph'></a><div style='width:100px'><img id=responsive src=Original.ppm alt='Responsive photograph'></div><div style='height:600px'></div>");
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let find=|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();
+        let nodes=["reference","bounded","minimum","responsive"].map(find);
+        let links=["first","second","third"].map(find);
+        assert!(nodes.iter().all(|n|app.images.contains_key(n)),"all original images decoded");
+        let dimensions=nodes.map(|n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)});
+        println!("image constraint App observed dimensions={dimensions:?}");
+        let first=app.draw();let r=app.page.border_rects[nodes[0]].unwrap();
+        assert_eq!((r.width,r.height),(40,20),"explicit-size positive control");
+        assert_eq!(first.pixels[(app.content_top()+r.y+10) as usize*first.width+20],0x228844);
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("constrained image App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions[1],(40,20),"max-height bounds both-auto intrinsic photograph");
+        assert_eq!(dimensions[2],(100,20),"opposing min-width and max-height both apply");
+        for width in [640,480]{app.resize(width,480);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&node) in nodes[..3].iter().enumerate(){let r=app.page.border_rects[node].unwrap();let expected=if i==2{(100,20)}else{(40,20)};assert_eq!((r.width,r.height),expected);
+                let y=r.y+10;if y<scroll{continue;}assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+20],0x228844);
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+expected.0 as usize],0xffffff,"exclusive image edge");
+                assert_eq!(app.page.link_node_at(20,y),Some(links[i]));
+            }
+            let r=app.page.border_rects[nodes[3]].unwrap();assert_eq!((r.width,r.height),(50,25),"percentage bound resolves against its containing block");
+        }}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('bounded').className='changed';");assert_eq!(result.errors,0);app.reflow();let r=app.page.border_rects[nodes[1]].unwrap();assert_eq!((r.width,r.height),(20,10),"class mutation changes constrained size");
+        let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y+5-app.scroll) as usize*frame.width+19],0x228844);assert_eq!(frame.pixels[(app.content_top()+r.y+5-app.scroll) as usize*frame.width+20],0xffffff);
+    }
+
+    #[test]
     fn responsive_density_and_object_fit_reach_layout_paint_links_and_image_controls() {
         let files = Fixture::new();
         let picture="data:image/x-portable-pixmap,P3%204%202%20255%20255%200%200%200%20255%200%200%200%20255%20255%20255%20255%200%200%200%20255%20255%200%20255%200%20255%200%20255%20255";
