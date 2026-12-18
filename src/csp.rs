@@ -76,6 +76,7 @@ struct Policy {
     forms: Option<Vec<Source>>,
     sandbox: bool,
     sandbox_allows_forms: bool,
+    sandbox_allows_same_origin: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -402,6 +403,14 @@ impl PolicySet {
         self.allows_form_action_redirected(target, false)
     }
 
+    /// A permitted POST from a sandbox without allow-same-origin has an opaque
+    /// document origin. Every enforced policy must grant the exception.
+    pub fn form_post_opaque_origin(&self) -> Result<bool, String> {
+        Ok(self.active(usize::MAX)?.any(|policy| {
+            policy.sandbox && !policy.sandbox_allows_same_origin
+        }))
+    }
+
     /// Recheck every destination, but apply a host-source path only to the
     /// initial form URL. Redirects still require matching scheme, host and port.
     pub fn allows_form_action_redirected(&self, target: &Location, redirected: bool) -> Result<(), String> {
@@ -686,6 +695,7 @@ fn parse_policy(
         forms: None,
         sandbox: false,
         sandbox_allows_forms: false,
+        sandbox_allows_same_origin: false,
     };
     let mut seen = std::collections::HashSet::new();
     let mut unknown_sources = 0;
@@ -725,7 +735,13 @@ fn parse_policy(
             "form-action" => &mut policy.forms,
             "sandbox" => {
                 policy.sandbox = !meta;
-                policy.sandbox_allows_forms = !meta && words.any(|word| word.eq_ignore_ascii_case("allow-forms"));
+                for word in words {
+                    if word.eq_ignore_ascii_case("allow-forms") {
+                        policy.sandbox_allows_forms = !meta;
+                    } else if word.eq_ignore_ascii_case("allow-same-origin") {
+                        policy.sandbox_allows_same_origin = !meta;
+                    }
+                }
                 continue;
             }
             _ => {
@@ -1303,6 +1319,22 @@ mod tests {
         let mut set = policy("form-action 'self'");
         set.add_meta("form-action 'none'", 10);
         assert!(set.allows_form_action(&same).is_err());
+    }
+
+    #[test]
+    fn sandbox_form_origin_is_opaque_without_exact_allow_same_origin() {
+        assert!(policy("sandbox allow-forms").form_post_opaque_origin().unwrap());
+        assert!(!policy("sandbox allow-forms allow-same-origin")
+            .form_post_opaque_origin().unwrap());
+        assert!(!policy("sandbox allow-forms ALLOW-SAME-ORIGIN")
+            .form_post_opaque_origin().unwrap());
+        assert!(policy("sandbox allow-forms allow-same-origin-extra")
+            .form_post_opaque_origin().unwrap());
+        assert!(policy("sandbox allow-forms allow-same-origin, sandbox allow-forms")
+            .form_post_opaque_origin().unwrap());
+        let mut meta = policy("form-action 'self'");
+        meta.add_meta("sandbox allow-forms", 1);
+        assert!(!meta.form_post_opaque_origin().unwrap());
     }
 
     #[test]
