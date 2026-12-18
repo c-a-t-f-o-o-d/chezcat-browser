@@ -75,6 +75,7 @@ struct Policy {
     base: Option<Vec<Source>>,
     forms: Option<Vec<Source>>,
     sandbox: bool,
+    sandbox_allows_forms: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,6 +406,9 @@ impl PolicySet {
     /// initial form URL. Redirects still require matching scheme, host and port.
     pub fn allows_form_action_redirected(&self, target: &Location, redirected: bool) -> Result<(), String> {
         for policy in self.active(usize::MAX)? {
+            if policy.sandbox && !policy.sandbox_allows_forms {
+                return Err("Content Security Policy sandbox blocked form submission.".into());
+            }
             if let Some(list) = &policy.forms {
                 if !list
                     .iter()
@@ -681,6 +685,7 @@ fn parse_policy(
         base: None,
         forms: None,
         sandbox: false,
+        sandbox_allows_forms: false,
     };
     let mut seen = std::collections::HashSet::new();
     let mut unknown_sources = 0;
@@ -720,6 +725,7 @@ fn parse_policy(
             "form-action" => &mut policy.forms,
             "sandbox" => {
                 policy.sandbox = !meta;
+                policy.sandbox_allows_forms = !meta && words.any(|word| word.eq_ignore_ascii_case("allow-forms"));
                 continue;
             }
             _ => {
@@ -1297,6 +1303,25 @@ mod tests {
         let mut set = policy("form-action 'self'");
         set.add_meta("form-action 'none'", 10);
         assert!(set.allows_form_action(&same).is_err());
+    }
+
+    #[test]
+    fn sandbox_form_permission_intersects_form_action_across_policies() {
+        let target = location("https://example.test/submit");
+        let mut denied = policy("sandbox; form-action 'self'");
+        assert!(denied.allows_form_action(&target).unwrap_err().contains("sandbox"));
+        denied.add_meta("sandbox allow-forms", 1);
+        assert!(denied.allows_form_action(&target).is_err());
+
+        let allowed = policy("sandbox allow-forms; form-action 'self'");
+        assert!(allowed.allows_form_action(&target).is_ok());
+        assert!(policy("sandbox allow-forms; form-action 'none'")
+            .allows_form_action(&target).is_err());
+        assert!(policy("sandbox allow-forms, sandbox")
+            .allows_form_action(&target).is_err());
+        let mut meta_only = policy("form-action 'self'");
+        meta_only.add_meta("sandbox", 1);
+        assert!(meta_only.allows_form_action(&target).is_ok());
     }
 
     #[test]

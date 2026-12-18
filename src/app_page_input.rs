@@ -2168,6 +2168,51 @@ form.onformdata = function(e) {
     }
 
     #[test]
+    fn native_form_submit_respects_csp_sandbox_allow_forms_and_form_action() {
+        let location = crate::navigation::address(
+            "https://example.test/start",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let origin = owner();
+        for (header, allowed) in [
+            ("sandbox; form-action 'self'", false),
+            ("sandbox allow-forms; form-action 'self'", true),
+            ("sandbox allow-forms; form-action 'none'", false),
+            ("sandbox allow-forms, sandbox", false),
+        ] {
+            let document = crate::html::parse_loaded_document_with_scripting(
+                "<form action='/send'><button id=go>Send</button></form>",
+                false, &|| Ok(())
+            ).unwrap();
+            let mut doc = PageDocument::new(document);
+            let go = (0..doc.document.nodes.len())
+                .find(|&node| doc.document.attr(node, "id") == Some("go")).unwrap();
+            doc.document.native_focus.set(Some(go));
+            let mut policy = crate::csp::PolicySet::new(&location);
+            policy.add_header(header);
+            let result = InputState::default().execute(
+                &mut doc,
+                InputId { origin, sequence: 1 },
+                PageInput::Key(KeyboardInput {
+                    down: true, key: "Enter".into(), key_code: 0x0d,
+                    ..Default::default()
+                }, None, Some(Box::new(FormContext {
+                    current: location.clone(), base: location.clone(), policy,
+                    home_search: false, generation: None, visible: None,
+                }))),
+            );
+            assert_eq!(result.outcome.errors, 0, "{header}");
+            if allowed {
+                assert!(matches!(result.effect, Some(Effect::Submit(_))), "{header}");
+            } else {
+                assert!(matches!(result.effect, Some(Effect::Message(ref message))
+                    if message.contains("sandbox") || message.contains("form-action")),
+                    "{header}");
+            }
+        }
+    }
+
+    #[test]
     fn native_page_form_without_scripting_builds_multipart_post_after_validation() {
         let html = "<form method='post' action='/send?keep=yes' enctype='multipart/form-data'>\
                     <input required name='q'><button name='go' value='yes'>Go</button></form>";
