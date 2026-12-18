@@ -3,7 +3,7 @@
 //! https://www.w3.org/TR/CSS22/tables.html#anonymous-boxes
 use super::*;
 
-const MAX_TABLE_VISITS: usize = 8_192;
+pub(super) const MAX_TABLE_VISITS: usize = 8_192;
 const MAX_TABLE_ROWS: usize = 2_048;
 const MAX_TABLE_CELLS: usize = 2_048;
 const MAX_TABLE_COLUMNS: usize = 128;
@@ -68,6 +68,8 @@ impl Engine<'_> {
             }
             match self.styles[node].display {
                 Display::TableRow | Display::TableCell => {}
+                Display::Block if row_parent == root
+                    && self.styles[node].display_alias == Some("table-caption") => {}
                 Display::TableRowGroup if row_parent == root && pending.len() < MAX_DEPTH => {
                     pending.push((node, 0));
                 }
@@ -115,6 +117,10 @@ impl Engine<'_> {
                     if pending.len() < MAX_DEPTH {
                         pending.push(Frame { parent: node, next: 0, cells: Vec::new() });
                     }
+                }
+                Display::Block if parent == root
+                    && self.styles[node].display_alias == Some("table-caption") => {
+                    flush(&mut rows, &mut pending[index]);
                 }
                 Display::TableCell if anonymous => {
                     if pending[index].cells.len() < MAX_TABLE_COLUMNS {
