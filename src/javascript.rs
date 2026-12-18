@@ -1320,6 +1320,7 @@ pub trait Host {
     }
     fn prepare_event_dispatch(&mut self)->Result<(),String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn begin_event_dispatch(&mut self,_object:u32,_args:&[Value])->Result<usize,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
+    fn begin_pending_blank_frame_load(&mut self)->Result<Option<usize>,String> {Ok(None)}
     fn next_event_callback(&mut self,_token:usize)->Result<Option<EventCallback>,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn event_callback_result(&mut self,_token:usize,_returned_false:bool) {}
     fn legacy_window_error_handler(&self, _token: usize) -> Option<u32> { None }
@@ -12175,6 +12176,11 @@ impl Runtime {
             result
         };
         self.finish_tree_observation(observation, host)?;
+        if result.is_ok() {
+            if let Some(token)=host.begin_pending_blank_frame_load().map_err(Fault::new)? {
+                self.dispatch_native_event(token,host)?;
+            }
+        }
         if let Ok(value)=&result {
             if history_graph_limit.is_some() && self.history_graph_cache.is_some()
                 && matches!(host.stored_history_graph(object, "state"), Ok(None))
