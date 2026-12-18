@@ -4898,6 +4898,65 @@ mod tests {
     }
 
     #[test]
+    fn native_background_app_repaint_and_scroll_measurement() {
+        let files = Fixture::new();
+        let mut bytes = b"P6\n32 32\n255\n".to_vec();
+        for y in 0..32 {
+            for x in 0..32 {
+                bytes.extend_from_slice(if (x / 16 + y / 16) % 2 == 0 {
+                    &[34, 136, 68]
+                } else {
+                    &[68, 102, 153]
+                });
+            }
+        }
+        std::fs::write(files.0.join("tile.ppm"), bytes).unwrap();
+        let path = files.write("wallpaper.html", "<!doctype html><title>Textured gallery</title><body style='margin:0;background:#ffffff'><div style='width:512px;height:1200px;background-image:url(tile.ppm);background-repeat:repeat;background-position:-5px -7px'><a href='next.html'>Open gallery</a></div></body>");
+        let mut app = App::new();
+        app.resize(640, 720);
+        app.set_javascript_enabled(true);
+        app.open(&path);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.is_loading() && std::time::Instant::now() < deadline {
+            app.poll_load();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        assert!(!app.backgrounds.is_empty());
+        assert!(app.page.link_node_at(10, 8).is_some());
+        let check = |app: &App, frame: &Canvas| {
+            for (x, y) in [(100, 100), (119, 113), (511, 511)] {
+                let color = if ((x + 5) / 16 + (y + app.scroll + 7) / 16) % 2 == 0 {
+                    0x228844
+                } else {
+                    0x446699
+                };
+                assert_eq!(frame.pixels[(app.content_top() + y) as usize * frame.width + x as usize], color);
+            }
+        };
+        check(&app, &app.draw());
+        app.scroll_by(120);
+        assert_eq!(app.scroll, 120);
+        let first = app.draw();
+        check(&app, &first);
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..10 {
+                let frame = std::hint::black_box(app.draw());
+                assert_eq!(frame.pixels, first.pixels);
+            }
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("native CSS background: median_us_per_10_draws={} samples={samples:?}", samples[3]);
+        app.scroll_by(-120);
+        assert_eq!(app.scroll, 0);
+        check(&app, &app.draw());
+        assert!(app.page.link_node_at(10, 8).is_some());
+    }
+
+    #[test]
     fn native_size_image_gallery_app_paint_measurement() {
         let files = Fixture::new();
         let image = files.0.join("gallery.ppm");
