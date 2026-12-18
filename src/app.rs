@@ -5070,6 +5070,33 @@ mod tests {
     }
 
     #[test]
+    fn rounded_colored_bitmap_app_pixels_gaps_missing_resize_scroll_and_measurement() {
+        let files=Fixture::new();std::fs::write(files.0.join("green.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path=files.write("colored-cards.html","<!doctype html><title>Rounded colored bitmap cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:48px;padding:8px;border:4px solid transparent;border-radius:24px;image-rendering:pixelated;background-origin:border-box;background-size:100% 100%;background-repeat:no-repeat}#plain,#full,#partial{background-image:url(green.ppm)}#full,#partial,#missing,#color{background-color:#3366cc}#partial{background-size:50% 100%}#missing{background-image:url(absent.ppm)}.zero{border-radius:0!important}</style><a id=plain href='next.html'></a><a id=full href='next.html'></a><a id=partial href='next.html'></a><a id=missing href='next.html'></a><a id=color href='next.html'></a><div style='height:300px'></div>");
+        let mut app=App::new();app.resize(640,520);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["plain","full","partial","missing","color"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert_eq!(nodes.map(|n|app.backgrounds.contains_key(&n)),[true,true,true,false,false],"native loaded/missing resource controls");
+        let first=app.draw();let pixel=|x:usize,y:i32|first.pixels[(app.content_top()+y)as usize*first.width+x];
+        assert_eq!(pixel(0,0),0xffffff,"existing rounded bitmap positive control");assert_eq!(pixel(30,36),0x228844);
+        assert_eq!(pixel(0,288),0xffffff,"existing rounded color positive control");assert_eq!(pixel(30,324),0x3366cc);
+        println!("colored bitmap observations: plain={:#x} full={:#x} partial={:#x} missing={:#x} color={:#x}",pixel(0,0),pixel(0,72),pixel(0,144),pixel(0,216),pixel(0,288));
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("colored bitmap cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(pixel(0,72),0xffffff,"colored bitmap must exclude the square outer corner");
+        for width in [640,480]{app.resize(width,520);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for(index,&node)in nodes.iter().enumerate(){let r=app.page.border_rects[node].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(0,index as i32*72,(width-12)/2+24,72));
+                if r.y>=scroll{for x in [0,r.width-1]{assert_eq!(frame.pixels[(app.content_top()+r.y-scroll)as usize*frame.width+x as usize],0xffffff,"corner/{width}/{scroll}/{index}/{x}");}}
+                let page_y=r.y+36;if page_y>=scroll{for(x,color)in [(r.width/4,if index<=2{0x228844}else{0x3366cc}),(r.width*3/4,if index<=1{0x228844}else{0x3366cc})]{assert_eq!(frame.pixels[(app.content_top()+page_y-scroll)as usize*frame.width+x as usize],color,"materials/{width}/{scroll}/{index}/{x}");assert_eq!(app.page.link_node_at(x,page_y),Some(node));}assert_eq!(app.page.link_node_at(r.width+1,page_y),None);}
+            }
+            for(a,b)in [(0,1),(3,4)]{let ar=app.page.border_rects[nodes[a]].unwrap();let br=app.page.border_rects[nodes[b]].unwrap();for y in 0..72{if ar.y+y<scroll{continue;}for x in 0..ar.width{assert_eq!(frame.pixels[(app.content_top()+ar.y+y-scroll)as usize*frame.width+x as usize],frame.pixels[(app.content_top()+br.y+y-scroll)as usize*frame.width+x as usize],"single edge composite/{width}/{scroll}/{a}/{b}/{x}/{y}");}}}
+        }}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('full').className='zero';");assert_eq!(result.errors,0);app.reflow();let r=app.page.border_rects[nodes[1]].unwrap();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll)as usize*frame.width],0x228844,"square class mutation");
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('full').className='';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll)as usize*frame.width],0xffffff,"restored curved edge");assert_eq!(app.page.link_node_at(30,r.y+36),Some(nodes[1]));
+    }
+
+    #[test]
     fn rounded_bitmap_background_app_pixels_resize_scroll_cssom_and_measurement() {
         let files=Fixture::new();
         std::fs::write(files.0.join("round.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
