@@ -5070,6 +5070,45 @@ mod tests {
     }
 
     #[test]
+    fn background_visual_boxes_app_pixels_resize_scroll_cssom_and_measurement() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("Boxes.PPM"),b"P6\n2 1\n255\n\x22\x88\x44\x33\x66\xcc").unwrap();
+        let path=files.write("box-cards.html","<!doctype html><title>Decorative shorthand cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:80px;padding:12px;border:4px solid transparent;image-rendering:pixelated}#reference{background-image:url(Boxes.PPM);background-size:50% 100%;background-repeat:no-repeat;background-origin:content-box;background-clip:content-box}#single{background:url(Boxes.PPM) left top / 50% 100% no-repeat content-box}#split{background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box}</style><a id=reference href='next.html'></a><a id=single href='next.html'></a><a id=split href='next.html'></a><div style='height:300px'></div>");
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["reference","single","split"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(app.backgrounds.contains_key(&nodes[0]),"native longhand bitmap positive control");
+        let first=app.draw();let pixel=|x,y|first.pixels[(app.content_top()+y) as usize*first.width+x];
+        assert_eq!(pixel(20,40),0x228844,"longhand positive image control");assert_eq!(pixel(8,40),0xffffff,"longhand content clip positive control");
+        println!("visual box observations: single={:#x} split={:#x} loaded={:?}",pixel(20,152),pixel(20,264),nodes.map(|n|app.backgrounds.contains_key(&n)));
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("visual box cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(pixel(20,152),0x228844,"one visual-box shorthand retains its bitmap");assert_eq!(pixel(20,264),0x228844,"two interspersed visual-box values retain bitmap");
+        assert!(nodes.iter().all(|n|app.backgrounds.contains_key(n)));
+        for width in [640,480]{app.resize(width,480);
+            for scroll in [0,75]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+                for(index,&node)in nodes.iter().enumerate(){let rect=app.page.border_rects[node].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(0,index as i32*112,(width-12)/2+32,112));
+                    let local_y=if index==0&&scroll==75{90}else{40};let page_y=rect.y+local_y;
+                    for(x,color)in [(2,0xffffff),(8,0xffffff),(20,0x228844),(rect.width/4+4,if index==2{0x3366cc}else{0x228844}),(rect.width/2+8,0xffffff),(rect.width-2,0xffffff)]{
+                        assert_eq!(frame.pixels[(app.content_top()+page_y-scroll) as usize*frame.width+x as usize],color,"{width}/{scroll}/{index}/{x}");assert_eq!(app.page.link_node_at(x,page_y),Some(node));
+                    }
+                    assert_eq!(app.page.link_node_at(rect.width+1,page_y),None);
+                }
+            }
+        }
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"var s=document.getElementById('single').style;s.backgroundOrigin='border-box';");
+        assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();let rect=app.page.border_rects[nodes[1]].unwrap();let frame=app.draw();let y=152-app.scroll;
+        for(x,color)in [(8,0xffffff),(20,0x228844),(rect.width/4+4,0x3366cc)]{assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+x as usize],color,"CSSOM longhand on shorthand image/{x}");assert_eq!(app.page.link_node_at(x,152),Some(nodes[1]));}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.backgroundOrigin='not-a-box';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"invalid longhand preserves shorthand image positioning");
+        let before=app.document.attr(nodes[1],"style").unwrap().to_owned();
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.cssText='background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box';");
+        assert_eq!(result.errors,1,"existing indexed full shorthand refusal retained");assert_eq!(app.document.attr(nodes[1],"style"),Some(before.as_str()));app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"refused full shorthand mutation preserves pixels");
+    }
+
+    #[test]
     fn background_image_shorthand_app_matches_longhands_resize_links_and_measurement() {
         let files=Fixture::new();
         std::fs::write(files.0.join("CardCase.ppm"),b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
