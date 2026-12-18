@@ -328,7 +328,7 @@ fn explicit_background_dimensions_resolve_auto_percent_zoom_repeat_position_and_
     ] {
         for repeat in [[false,false],[true,false],[false,true],[true,true]] {
             let mut canvas=Canvas::new(12,10);canvas.pixels.fill(0x123456);
-            let clip=ClipRect::new(3,2,10,8);canvas.set_clip(Some(clip));
+            let clip=ClipRect::new(3,2,7,6);canvas.set_clip(Some(clip));
             let mut style=presentation();style.size=BackgroundSize::Dimensions(dimensions);
             style.scale=scale;style.repeat=repeat;style.position=[(1.0,-1.0),(0.5,0.0)];
             canvas.background_image(ClipRect::new(1,1,11,9),ClipRect::new(2,2,8,6),&bitmap,style);
