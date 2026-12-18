@@ -29,6 +29,7 @@ pub(super) struct BlankFrame {
     base: crate::navigation::Location,
     policy: crate::csp::PolicySet,
     scripts_allowed: bool,
+    observable_load: bool,
 }
 
 impl State {
@@ -388,25 +389,26 @@ impl Bridge<'_> {
         let bytes = owners.len().saturating_mul(self.state.dynamic.policy.clone_work_bytes()
             .saturating_add(origin.display().len().saturating_add(base.display().len()).saturating_mul(4))
             .saturating_add(std::mem::size_of::<BlankFrame>() + 4 * std::mem::size_of::<Node>() + 64));
-        // No parent link, current-frame mapping or context identity changes
-        // before every validation and aggregate quota check has succeeded.
-        for &owner in &owners {
-            if self.state.listeners.iter().any(|listener| listener.event == "load" && listener.target == node_handle(owner)) {
-                return Err("Synchronous blank-frame load listener dispatch is not implemented.".into());
-            }
-            let mut ancestor = Some(parent);
-            while let Some(node) = ancestor {
-                self.state.work(1)?;
-                if self.state.listeners.iter().any(|listener| listener.event == "load"
-                    && listener.target == node_handle(node)
-                    && listener.options.capture)
-                { return Err("Synchronous blank-frame load listener dispatch is not implemented.".into()); }
-                ancestor = self.state.tree.parents[node];
-            }
+        // The initial blank load is dispatched before appendChild returns. A
+        // retained native Event is only needed when a listener on its path
+        // can observe the nonbubbling event.
+        let owner = owners[0];
+        let mut observable_load = self.state.listeners.iter().any(|listener|
+            listener.event == "load" && listener.target == node_handle(owner));
+        let mut ancestor = Some(parent);
+        while let Some(node) = ancestor {
+            self.state.work(1)?;
+            observable_load |= self.state.listeners.iter().any(|listener|
+                listener.event == "load" && listener.target == node_handle(node) && listener.options.capture);
+            ancestor = self.state.tree.parents[node];
         }
-        if self.state.listeners.iter().any(|listener| listener.event == "load" && listener.options.capture
-            && matches!(listener.target, WINDOW | DOCUMENT)) {
-            return Err("Synchronous blank-frame load capture dispatch is not implemented.".into());
+        observable_load |= self.state.listeners.iter().any(|listener|
+            listener.event == "load" && listener.options.capture && matches!(listener.target, WINDOW | DOCUMENT));
+        if self.state.pending_blank_frame_load.is_some() {
+            return Err("A previous initial blank load has not finished dispatching.".into());
+        }
+        if observable_load && self.state.created_event_limit_reached() {
+            return Err("Constructed Event allowance exceeded for initial blank load.".into());
         }
         self.state.work(owners.len() * 4)?;
         self.state.replace_bytes(0, bytes)?;
@@ -421,7 +423,7 @@ impl Bridge<'_> {
             document.mode=crate::html::DocumentMode::NoQuirks;
             document.scripting_enabled = self.doc.scripting_enabled && scripts_allowed;
             BlankFrame { clock_origin:Instant::now(),owner, connected: true, broadcast_connected: None, last_activation: None, document, origin: origin.clone(), serialized_origin: serialized_origin.clone(), base: base.clone(),
-                policy: self.state.dynamic.policy.clone(), scripts_allowed }
+                policy: self.state.dynamic.policy.clone(), scripts_allowed, observable_load }
         }).collect())
     }
 
@@ -444,10 +446,20 @@ impl Bridge<'_> {
         if broadcast_disconnected {
             self.schedule_disconnected_session_broadcasts();
         }
+        let pending_load = frames.iter().find(|frame| frame.observable_load).map(|frame| frame.owner);
         self.state.blank_frame_nodes += frames.iter().map(|frame| frame.document.nodes.len()).sum::<usize>();
         self.state.blank_frames.extend(frames);
-        // With no observable load listeners, the initial blank load has no
-        // callbacks. Never fabricate a resource request or a deferred load.
+        // Delivery is drained in the same interpreter job, before the host
+        // appendChild call returns to script. Never defer or fabricate a fetch.
+        if let Some(owner) = pending_load {
+            debug_assert!(self.state.pending_blank_frame_load.is_none());
+            self.state.pending_blank_frame_load = Some(owner);
+        }
+    }
+
+    pub(super) fn begin_pending_blank_frame_load(&mut self) -> Result<Option<usize>, String> {
+        let Some(owner) = self.state.pending_blank_frame_load.take() else { return Ok(None); };
+        self.begin_trusted_base_event(node_handle(owner), "load").map(Some)
     }
 
     pub(super) fn frame_attribute_guard(&mut self, node: usize, name: &str) -> Result<(), String> {
@@ -730,6 +742,53 @@ mod tests {
     }
 
     const CREATE: &str = "var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;";
+
+    #[test]
+    fn initial_blank_load_is_synchronous_and_captures_without_bubbling() {
+        let source = r#"
+var order=[];
+var f=document.createElement('iframe');f.hidden=true;f.src='about:blank';f.sandbox='allow-same-origin';
+function record(label){return function(e){
+  if(e.target!==f)return;
+  if(e.type!=='load'||e.target!==f||!e.isTrusted||e.bubbles||e.cancelable||!f.contentWindow||!f.contentDocument)throw 'load event identity';
+  order.push(label+':'+e.eventPhase);
+};}
+window.addEventListener('load',record('window'),true);
+document.addEventListener('load',record('document'),true);
+document.body.addEventListener('load',record('body'),true);
+f.addEventListener('load',record('target'));
+document.body.addEventListener('load',record('body-bubble'));
+document.body.appendChild(f);
+order.push('returned');
+if(order.join(',')!=='window:1,document:1,body:1,target:2,returned')throw 'synchronous load order '+order.join(',');
+"#;
+        let (_, _, page, outcome) = start(source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn initial_blank_load_reenters_without_aliasing_event_or_frame() {
+        let source = r#"
+var outer=document.createElement('iframe'), inner=document.createElement('iframe'), order=[];
+outer.hidden=true;inner.hidden=true;
+outer.addEventListener('load',function(e){
+  if(e.target!==outer||outer.contentWindow===null)throw 'outer load';
+  order.push('outer-start');
+  inner.addEventListener('load',function(other){
+    if(other===e||other.target!==inner||inner.contentWindow===outer.contentWindow)throw 'nested load';
+    order.push('inner');
+  });
+  document.body.appendChild(inner);
+  order.push('outer-end');
+});
+document.body.appendChild(outer);
+order.push('returned');
+if(order.join(',')!=='outer-start,inner,outer-end,returned')throw 'nested load order '+order.join(',');
+"#;
+        let (_, _, page, outcome) = start(source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(page.state.blank_frames.len(), 2);
+    }
 
     #[test]
     fn sandboxed_about_blank_initial_frame_from_signed_out_startup() {
@@ -2418,19 +2477,13 @@ document.title='call-order-ok';
     }
 
     #[test]
-    fn visible_frames_and_observable_loads_reject_before_connection() {
-        for source in [
-            "var f=document.createElement('iframe');document.body.appendChild(f);",
-            "var f=document.createElement('iframe');f.hidden=true;f.addEventListener('load',function(){document.title='false load';});document.body.appendChild(f);",
-            "var f=document.createElement('iframe');f.hidden=true;document.body.addEventListener('load',function(){document.title='false load';},true);document.body.appendChild(f);",
-        ] {
-            let (mut doc, mut forms, mut page, result) = start(source, &crate::csp::PolicySet::default());
-            assert_eq!(result.errors, 1, "{}", page.report());
-            assert!(page.state.blank_frames.is_empty());
-            assert_ne!(doc.title, "false load");
-            let result = page.console_eval(&mut doc, &mut forms, "if(f.parentNode!==null||f.contentWindow!==null)throw 'partial insertion';");
-            assert_eq!(result.errors, 0, "{}", page.report());
-        }
+    fn visible_frames_reject_before_connection() {
+        let source = "var f=document.createElement('iframe');document.body.appendChild(f);";
+        let (mut doc, mut forms, mut page, result) = start(source, &crate::csp::PolicySet::default());
+        assert_eq!(result.errors, 1, "{}", page.report());
+        assert!(page.state.blank_frames.is_empty());
+        let result = page.console_eval(&mut doc, &mut forms, "if(f.parentNode!==null||f.contentWindow!==null)throw 'partial insertion';");
+        assert_eq!(result.errors, 0, "{}", page.report());
     }
 
     #[test]
