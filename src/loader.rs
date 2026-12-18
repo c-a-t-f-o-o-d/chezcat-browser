@@ -1177,7 +1177,7 @@ fn load_request_progressively(
         if response.status == 304 {
             return Err("HTTP 304 requires a cached response, and this build has no HTTP cache; the current page is retained.".to_owned());
         }
-        let content_type = response.header("content-type").unwrap_or("");
+        let content_type = response_content_type(&response.headers).unwrap_or("");
         csp_headers.extend(
             response
                 .headers
@@ -1970,7 +1970,7 @@ fn load_critical_resources(
                     )?;
                 }
                 let encoding = if kind == "SCRIPT" {
-                    script_content_type(&response.headers)
+                    response_content_type(&response.headers)
                 } else {
                     response.header("content-type")
                 }.unwrap_or("").to_owned();
@@ -3078,8 +3078,8 @@ const JAVASCRIPT_MIME_TYPES: &[&str] = &[
 
 /// Select the last syntactically valid MIME member from the ordered response
 /// fields. Fetch MIME extraction does not use the first Content-Type field.
-/// Keep the original field member for script charset decoding.
-pub(crate) fn script_content_type(headers: &[(String, String)]) -> Option<&str> {
+/// Keep the original field member for document and script charset decoding.
+pub(crate) fn response_content_type(headers: &[(String, String)]) -> Option<&str> {
     let token = |value: &str| !value.is_empty() && value.bytes().all(|byte|
         byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
     headers.iter()
@@ -3992,6 +3992,8 @@ nested.textContent = 'failExternal();';
 document.head.appendChild(nested);
 throw new Error('hidden detail');
 "#.into() },
+                        "/document-html-then-text" => { mime="text/html"; extra="Content-Type: text/plain\r\n".into(); "<script>var html=1;</script>".into() },
+                        "/document-text-then-html" => { mime="text/plain"; extra="Content-Type: text/html\r\n".into(); "<script>var html=2;</script>".into() },
                         "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
                         "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=sha256-wrong src=/integrity-mismatch.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
                         "/integrity-page" => "<script src=/two-byte-script.gz integrity=sha256-8atrH6Pge+As3TgWrRwcD2pUDCYuTIBfIIqQGFDl3eA=></script><script src=/integrity-mismatch.js integrity=sha256-wrong></script><script defer src=/ok.js integrity=sha256-OajI3x92cNMDR3xMqBOOwsnZKvF19NuTr5jEW5lO4tc=></script><script>1;</script>".into(),
@@ -4423,6 +4425,17 @@ throw new Error('hidden detail');
         assert!(decode_module(b"\xff\xfea\0", 16, &|| Ok(())).is_err());
         assert!(decode_module(b"abcd", 3, &|| Ok(())).is_err());
         assert!(decode_module(b"x", 3, &|| Err("cancelled".into())).is_err());
+    }
+
+    #[test]
+    fn document_mime_uses_last_valid_content_type_field() {
+        let site = Site::new();
+        let plain = site.load("/document-html-then-text", http::FetchMode::Normal, true);
+        assert_eq!(plain.document.content_type, "text/plain");
+        assert!(plain.scripts.is_empty());
+        let html = site.load("/document-text-then-html", http::FetchMode::Normal, true);
+        assert_eq!(html.document.content_type, "text/html");
+        assert_eq!(html.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(), ["var html=2;"]);
     }
 
     #[test]
