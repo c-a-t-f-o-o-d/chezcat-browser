@@ -3225,17 +3225,37 @@ impl<'a> Engine<'a> {
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
-        let natural_width = if style.display == Display::Table {
-            let intrinsic = self.intrinsic(index, depth);
-            available
-                .max((intrinsic.minimum - horizontal).max(0))
-                .min((intrinsic.preferred - horizontal).max(0))
+        // Cells are already admitted at their column minima. Keep the outer
+        // table and its clip wide enough to contain those same columns.
+        let table_minimum = if style.display == Display::Table {
+            let rows = self.table_rows(index);
+            let columns = self.table_columns(&rows, depth);
+            if columns.is_empty() {
+                0
+            } else {
+                let spacing = self.length(style.border_spacing[0], 0, style)
+                    .unwrap_or(0).max(0);
+                let gaps = spacing.saturating_mul(
+                    columns.len().saturating_add(1).min(129) as i32);
+                columns.iter().fold(0i32, |width, column| {
+                    width.saturating_add(column.0)
+                }).saturating_add(gaps).min(MAX_WIDTH)
+            }
         } else {
-            available.saturating_sub(margin[1] + margin[3] + horizontal)
+            0
         };
         let width = self
             .dimension(style.width, Some(available), style, horizontal)
-            .unwrap_or(natural_width)
+            .unwrap_or_else(|| {
+                if style.display == Display::Table {
+                    let intrinsic = self.intrinsic(index, depth);
+                    available
+                        .max((intrinsic.minimum - horizontal).max(0))
+                        .min((intrinsic.preferred - horizontal).max(0))
+                } else {
+                    available.saturating_sub(margin[1] + margin[3] + horizontal)
+                }
+            })
             .clamp(0, MAX_WIDTH);
         let width = self
             .constrained(
@@ -3246,6 +3266,7 @@ impl<'a> Engine<'a> {
                 style,
                 horizontal,
             )
+            .max(table_minimum)
             .min(MAX_WIDTH);
         let spare = (available - width - horizontal - margin[1] - margin[3]).max(0);
         match (
@@ -8859,3 +8880,7 @@ mod positioned_measure_tests;
 #[cfg(test)]
 #[path = "layout_inline_measure_tests.rs"]
 mod inline_measure_tests;
+
+#[cfg(test)]
+#[path = "layout_table_measure_tests.rs"]
+mod table_measure_tests;
