@@ -1905,10 +1905,14 @@ fn load_critical_resources(
                     capacity.source_bytes
                 };
                 trace_attempted = true;
+                let seen_first_hop = AtomicBool::new(false);
+                let followed_redirect = AtomicBool::new(false);
                 let guard = |target: &crate::url::HttpUrl| {
                     if module && target != url {
                         return Err("Redirected JavaScript modules are not supported.".into());
                     }
+                    let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
+                    if redirected { followed_redirect.store(true, Ordering::Relaxed); }
                     let target = Location {
                         url: Some(target.clone()),
                         path: None,
@@ -1917,7 +1921,8 @@ fn load_critical_resources(
                     };
                     let nonce = csp::nonce(&loaded.document, node);
                     if kind == "SCRIPT" {
-                        loaded.csp.allows_external(node, nonce, &target)
+                        loaded.csp.allows_script_request_redirected(
+                            node, nonce, &target, csp::ScriptInsertion::Parser, redirected)
                     } else {
                         loaded.csp.allows_external_style(node, nonce, &target)
                     }
@@ -1963,10 +1968,12 @@ fn load_critical_resources(
                     fragment: None,
                 };
                 if kind == "SCRIPT" {
-                    loaded.csp.allows_external(
+                    loaded.csp.allows_script_request_redirected(
                         node,
                         csp::nonce(&loaded.document, node),
                         &final_location,
+                        csp::ScriptInsertion::Parser,
+                        followed_redirect.load(Ordering::Relaxed),
                     )?;
                 }
                 let encoding = http::response_content_type(&response.headers).unwrap_or("").to_owned();
@@ -3989,6 +3996,9 @@ throw new Error('hidden detail');
                         "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
                         "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=sha256-wrong src=/integrity-mismatch.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
                         "/integrity-page" => "<script src=/two-byte-script.gz integrity=sha256-8atrH6Pge+As3TgWrRwcD2pUDCYuTIBfIIqQGFDl3eA=></script><script src=/integrity-mismatch.js integrity=sha256-wrong></script><script defer src=/ok.js integrity=sha256-OajI3x92cNMDR3xMqBOOwsnZKvF19NuTr5jEW5lO4tc=></script><script>1;</script>".into(),
+                        "/csp-script-path-redirect" => { extra=format!("Content-Security-Policy: script-src http://localhost:{port}/assets/entry.js\r\n"); "<script src=/assets/entry.js></script>".into() },
+                        "/assets/entry.js" => { status=302; extra="Location: /other/actual.js\r\n".into(); String::new() },
+                        "/other/actual.js" => { mime="text/javascript"; "var redirected=1;".into() },
                         "/ok.js" | "/last.js" | "/integrity-mismatch.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
                         "/first-js-last-html.js" => { mime="text/javascript"; extra="Content-Type: text/html\r\n".into(); "var first=1;".into() },
                         "/first-html-last-js.js" => { mime="text/html"; extra="Content-Type: text/javascript\r\n".into(); "var last=2;".into() },
@@ -4449,6 +4459,21 @@ throw new Error('hidden detail');
         let site = Site::new();
         let loaded = site.load("/mime-conflicts", http::FetchMode::Normal, true);
         assert_eq!(loaded.scripts.iter().map(|s| s.source.as_str()).collect::<Vec<_>>(), ["var last=2;"]);
+    }
+
+    #[test]
+    fn parser_classic_script_csp_path_applies_only_before_redirect() {
+        let mut site = Site::new();
+        let port = site.location.url.as_ref().unwrap().port;
+        site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
+        let loaded = site.load("/csp-script-path-redirect", http::FetchMode::Normal, true);
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/csp-script-path-redirect", "/assets/entry.js", "/other/actual.js"],
+            "events={:?}", loaded.events);
+        assert_eq!(loaded.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(),
+            ["var redirected=1;"], "events={:?}", loaded.events);
     }
 
     #[test]
