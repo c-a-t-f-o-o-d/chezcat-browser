@@ -623,3 +623,13 @@ priorities remain. This bounded distribution uses the existing originating-cell
 measures; complete percentage provenance, column boxes, spans, fixed layout,
 collapsed borders, baselines and fragmentation remain partial. Offline App
 checks do not establish live-site acceptance or a general performance gain.
+
+Translation-only transform function lists now compose through the author cascade,
+specified CSSOM serialization, computed matrix readback and the existing visual
+layout, painting and hit-testing paths. Admitted translate, translateX, translateY
+and zero-z translate3d functions retain percentage reference-box dependence and
+resolve em/rem lengths from the element's computed fonts. Explicit cancelling
+lists still establish a transform containing block. Raw layout offsets and native
+form ownership are preserved. General rotation, scaling, skew, perspective,
+nonzero-z transforms, SVG transforms and transform animation remain partial or
+unsupported; this does not establish general affine rendering compatibility.
