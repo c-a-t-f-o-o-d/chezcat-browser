@@ -485,11 +485,17 @@ impl PolicySet {
     }
 
     pub fn allows_font(&self, node: usize, target: &Location) -> Result<(), String> {
+        self.allows_font_redirected(node, target, false)
+    }
+
+    pub(crate) fn allows_font_redirected(
+        &self, node: usize, target: &Location, redirected: bool,
+    ) -> Result<(), String> {
         for policy in self.active(node)? {
             if let Some(list) = policy.fonts.as_ref().or(policy.default.as_ref()) {
                 if !list
                     .iter()
-                    .any(|source| self.resource_matches(source, target))
+                    .any(|source| self.resource_matches_redirected(source, target, redirected))
                 {
                     return Err(
                         "Content Security Policy font-src/default-src blocked this font source."
@@ -1448,6 +1454,26 @@ mod tests {
         set.add_meta("style-src 'none'", 10);
         assert!(set.allows_external_style(9, None, &same).is_ok());
         assert!(set.allows_external_style(usize::MAX, None, &same).is_err());
+    }
+
+    #[test]
+    fn font_redirect_ignores_only_host_path_and_intersects_policies() {
+        let p = policy("font-src https://example.test/assets/entry.ttf");
+        let entry = location("https://example.test/assets/entry.ttf");
+        let final_target = location("https://example.test/other/actual.ttf");
+        assert!(p.allows_font(1, &entry).is_ok());
+        assert!(p.allows_font(1, &final_target).is_err());
+        assert!(p.allows_font_redirected(1, &final_target, true).is_ok());
+        for denied in [
+            "http://example.test/other/actual.ttf",
+            "https://example.test:8443/other/actual.ttf",
+            "https://other.test/other/actual.ttf",
+        ] {
+            assert!(p.allows_font_redirected(1, &location(denied), true).is_err(), "{denied}");
+        }
+        let mut intersected = p.clone();
+        intersected.add_header("font-src 'none'");
+        assert!(intersected.allows_font_redirected(1, &final_target, true).is_err());
     }
 
     #[test]
