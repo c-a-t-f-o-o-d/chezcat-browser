@@ -514,3 +514,13 @@ Positioned layout requests intrinsic width measurements only when the used width
 Inline-block layout requests intrinsic width measurements only for automatic shrink-to-fit. Definite widths retain their existing containing-block resolution, bounds, edges and line placement without an unused subtree measurement. Local checks preserve original text, geometry and painting through resizing, scrolling, class changes and link/control activation; broader inline, flex/grid and formatting-context acceptance remains partial.
 
 Normal-flow separate-border tables keep their border geometry and overflow clip wide enough for the column minima already admitted by cell layout, including cell edges and horizontal border spacing. Narrow declared widths no longer clip those admitted columns solely because the outer table stayed narrower. Empty tables retain their previous behavior and finite layout bounds remain in force. Span resolution, collapsed borders, captions and broader table formatting acceptance remain partial.
+
+### Table internal color layers
+
+For the admitted separate-border, non-spanning table subset, row-group and
+row background colors paint behind their originating cells. Cell backgrounds
+remain above both layers. Horizontal and vertical border spacing, missing
+cell slots and rows outside a group retain the table background. Hidden and
+empty groups contribute no color fragments. Existing cell geometry, content
+sequence, clipping and input ownership remain unchanged. Background images,
+spanning/collapsed table formatting and full table integration remain partial.
