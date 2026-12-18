@@ -28,6 +28,18 @@ fn host_only_and_domain_cookies_have_distinct_identity_and_deletion() {
 }
 
 #[test]
+fn sibling_domain_cookie_cannot_replace_or_delete_host_only_cookie() {
+    let jar = Session::default();
+    let owner = url("https://example.com/");
+    let sibling = url("https://www.example.com/");
+    jar.set_at(&owner, "session=owner; Path=/; Secure; HttpOnly", true, NOW).unwrap();
+    jar.set_at(&sibling, "session=sibling; Domain=example.com; Path=/; Secure", true, NOW).unwrap();
+    assert_eq!(header(&jar, "https://example.com/"), "session=owner; session=sibling");
+    jar.set_at(&sibling, "session=; Domain=example.com; Path=/; Max-Age=0", true, NOW).unwrap();
+    assert_eq!(header(&jar, "https://example.com/"), "session=owner");
+    assert_eq!(header(&jar, "https://www.example.com/"), "");
+}
+#[test]
 fn public_suffix_and_private_tenant_scope_are_rejected_atomically() {
     for (origin, forbidden) in [
         ("https://www.example.com/", "com"),
