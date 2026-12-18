@@ -179,7 +179,7 @@ fn background_visual_boxes_single_and_pairs_match_full_longhand_layer() {
             let clip=second.unwrap_or(first);
             let boxes=second.map_or(first.to_string(),|next|format!("{first} {next}"));
             let separated=second.map_or(format!("{first} url('BoxCase.PPM')"),|next|format!("{first} url('BoxCase.PPM') {next}"));
-            let (doc,values)=styles(&format!("#long{{background-image:url('BoxCase.PPM');background-position:right 2px bottom 3px;background-size:50% 100%;background-repeat:no-repeat;background-color:#123456;background-origin:{first};background-clip:{clip}}}#short{{background:url('BoxCase.PPM') right 2px bottom 3px / 50% 100% no-repeat #123456 {boxes}}}#separated{{background:{separated} right 2px bottom 3px / 50% 100% no-repeat #123456}}}"),"<div id=long></div><div id=short></div><div id=separated></div>");
+            let (doc,values)=styles(&format!("#long{{background-image:url('BoxCase.PPM');background-position:right 2px bottom 3px;background-size:50% 100%;background-repeat:no-repeat;background-color:#123456;background-origin:{first};background-clip:{clip}}}#short{{background:url('BoxCase.PPM') right 2px bottom 3px / 50% 100% no-repeat #123456 {boxes}}}#separated{{background:{separated} right 2px bottom 3px / 50% 100% no-repeat #123456}}"),"<div id=long></div><div id=short></div><div id=separated></div>");
             for id in ["short","separated"] {same_background(&values[node(&doc,"long")],&values[node(&doc,id)]);}
         }
     }
