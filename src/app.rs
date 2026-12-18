@@ -5518,6 +5518,30 @@ mod tests {
     }
 
     #[test]
+    fn canvas_ratio_app_paint_resize_scroll_links_and_measurement() {
+        let files=Fixture::new();let path=files.write("canvas-ratio.html",r#"<!doctype html><html><head><title>Canvas ratio page</title><style>html,body{margin:0;background:white}header{height:30px}section{height:100px}canvas{display:block;padding:0;border:0;background:white}#photo{max-height:20px}#enlarged{min-height:80px}#tight{max-width:60px;max-height:20px}.roomy #photo{max-height:40px}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><a id=canvaslink href='#anchor' onclick="document.title='Canvas activated';event.preventDefault()"><canvas id=photo width=80 height=40></canvas></a></section><section><canvas id=enlarged width=80 height=40></canvas></section><section><canvas id=tight width=80 height=40></canvas></section><footer id=anchor style='height:600px'></footer><script>for(var i=0;i<3;i++){var c=document.getElementById(['photo','enlarged','tight'][i]);var x=c.getContext('2d');x.fillStyle='#228844';x.fillRect(0,0,40,40);x.fillStyle='#224488';x.fillRect(40,0,40,40);}</script></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+        let nodes=["photo","enlarged","tight","reference","canvaslink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("canvas ratio App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35) as usize*first.width+5],0x228844,"positive canvas bitmap over white background");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("canvas ratio App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(40,20),(160,80),(40,20)],"intrinsic ratio under minimum/maximum constraints");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for &n in &nodes[..3] {let r=app.page.border_rects[n].unwrap();let y=r.y+5;if y<scroll{continue;}let row=(app.content_top()+y-scroll) as usize;
+                assert_eq!(frame.pixels[row*frame.width+(r.width/4) as usize],0x228844);assert_eq!(frame.pixels[row*frame.width+(r.width*3/4) as usize],0x224488,"right bitmap half");assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive canvas edge");
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(80,40));let frame=app.draw();let y=app.content_top()+r.y+5-app.scroll;assert_eq!(frame.pixels[y as usize*frame.width+60],0x224488);assert_eq!(app.page.link_at(10,r.y+5),Some("#anchor"));
+        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Canvas activated","actual resized/scrolled canvas link click");
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.title=document.getElementById('photo').width+':'+document.getElementById('photo').height;");assert_eq!(outcome.errors,0);assert_eq!(app.document.title,"80:40","CSS constraints preserve natural backing dimensions");
+    }
+
+    #[test]
     fn responsive_density_and_object_fit_reach_layout_paint_links_and_image_controls() {
         let files = Fixture::new();
         let picture="data:image/x-portable-pixmap,P3%204%202%20255%20255%200%200%200%20255%200%200%200%20255%20255%20255%20255%200%200%200%20255%20255%200%20255%200%20255%200%20255%20255";
