@@ -272,8 +272,8 @@ fn bitmap_radius_retains_outer_value_through_zoom_final_size_and_scroll() {
 }
 
 #[test]
-fn bitmap_radius_preserves_unsupported_color_border_and_inner_curve_fallbacks() {
-    for extra in ["background-color:red","border-color:red","padding:2px 8px;background-clip:content-box","border-radius:50%","border-top-left-radius:2px"] {
+fn bitmap_radius_preserves_unsupported_border_and_inner_curve_fallbacks() {
+    for extra in ["border-color:red","padding:2px 8px;background-clip:content-box","border-radius:50%","border-top-left-radius:2px"] {
         let doc=parse(&format!("<body style='margin:0'><div id=target style='width:60px;height:24px;padding:8px;border:4px solid transparent;border-radius:12px;background-image:url(Tile.ppm);{extra}'></div></body>"));
         let page=layout(&doc,400);let(index,_,_,_)=background(&page,node(&doc,"target"));
         match page.items[index] {PaintItem::Background{radius,..}=>assert_eq!(radius,0.0,"{extra}"),_=>unreachable!()}
@@ -282,4 +282,26 @@ fn bitmap_radius_preserves_unsupported_color_border_and_inner_curve_fallbacks() 
     let page=layout(&doc,400);let(index,rect,_,_)=background(&page,node(&doc,"target"));
     assert_eq!(rect.bottom-rect.top,80,"flex stretch updates final image geometry");
     match page.items[index] {PaintItem::Background{radius,..}=>assert_eq!(radius,1000.0),_=>unreachable!()}
+}
+
+#[test]
+fn colored_bitmap_material_moves_only_to_admitted_circular_image_item() {
+    for zoom in [1.0,2.0] {for clip in ["border-box","padding-box","content-box"] {
+        let doc=parse(&format!("<body style='margin:0'><a id=target href=next style='position:fixed;left:10px;top:20px;display:block;width:60px;height:24px;padding:8px;border:4px solid transparent;border-radius:1000px;background-color:blue;background-image:url(Tile.ppm);background-clip:{clip}'></a></body>"));
+        let mut page=build_viewport(&doc,400,300,zoom,&HashMap::new(),&HashMap::new());let target=node(&doc,"target");
+        let(index,start,_,_)=background(&page,target);
+        match page.items[index] {PaintItem::Background{radius,backing_color,..}=>{
+            assert_eq!(radius,1000.0*zoom);assert_eq!(backing_color,Some(0x0000ff));
+        },_=>unreachable!()}
+        match page.items[index-1]{PaintItem::Rect{alpha,..}|PaintItem::RoundedRect{alpha,..}=>assert_eq!(alpha,0),_=>panic!("missing original geometry")}
+        for scroll in [33,0]{page.set_scroll(scroll);assert_eq!(background(&page,target).1,start.translate_y(scroll));}
+    }}
+    for extra in ["background-image:none","border-color:red","border-radius:50%","padding:2px 8px;background-clip:content-box"] {
+        let doc=parse(&format!("<body style='margin:0'><div id=target style='width:60px;height:24px;padding:8px;border:4px solid transparent;border-radius:12px;background-color:blue;background-image:url(Tile.ppm);{extra}'></div></body>"));
+        let page=layout(&doc,400);let target=node(&doc,"target");
+        let colors:Vec<_>=page.items.iter().filter_map(|item|match item{
+            PaintItem::Rect{node,color,alpha,..}|PaintItem::RoundedRect{node,color,alpha,..} if *node==target&&*color==0x0000ff=>Some(*alpha),_=>None}).collect();
+        assert!(colors.contains(&255),"unsupported or absent image keeps its color: {extra}");
+        for item in &page.items{if let PaintItem::Background{node,backing_color,..}=item{if *node==target{assert_eq!(*backing_color,None);}}}
+    }
 }

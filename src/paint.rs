@@ -667,19 +667,24 @@ fn image_source_over(pixel: u32, background: u32) -> u32 {
 
 // Apply geometric coverage to premultiplied samples before the single
 // destination composite. Coverage255 retains existing sampling arithmetic.
-fn image_mix_coverage(samples: [u32; 4], x: u32, y: u32, background: u32, coverage: u32) -> u32 {
-    if coverage == 255 { return image_mix(samples, x, y, background); }
+fn image_mix_coverage(samples: [u32; 4], x: u32, y: u32, background: u32, coverage: u32, backing: Option<u32>) -> u32 {
+    if coverage == 255 { return image_mix(samples, x, y, backing.unwrap_or(background)); }
     if coverage == 0 { return background; }
     let weights = [(256-x)*(256-y), x*(256-y), (256-x)*y, x*y];
     let alpha: u64 = samples.iter().zip(weights)
-        .map(|(pixel, weight)| u64::from(pixel >> 24) * u64::from(weight)).sum::<u64>() * u64::from(coverage);
-    let denominator = 255u64 * 255 * 65_536;
+        .map(|(pixel, weight)| u64::from(pixel >> 24) * u64::from(weight)).sum();
+    let material_denominator = 255u64 * 65_536;
+    let denominator = 255 * material_denominator;
+    let covered_alpha = if backing.is_some() { material_denominator } else { alpha } * u64::from(coverage);
     let mut output = 0;
     for shift in [0, 8, 16] {
         let source: u64 = samples.iter().zip(weights).map(|(pixel, weight)|
             u64::from((pixel >> shift) & 255) * u64::from(pixel >> 24) * u64::from(weight))
-            .sum::<u64>() * u64::from(coverage);
-        output |= (((source + u64::from((background >> shift) & 255) * (denominator-alpha)
+            .sum::<u64>();
+        let material = source + backing.map_or(0, |color|
+            u64::from((color >> shift) & 255) * (material_denominator-alpha));
+        output |= (((material * u64::from(coverage)
+            + u64::from((background >> shift) & 255) * (denominator-covered_alpha)
             + denominator/2) / denominator) as u32) << shift;
     }
     output
@@ -726,21 +731,48 @@ impl Canvas {
         &mut self, rect: ClipRect, origin: ClipRect,
         bitmap: &crate::image::Bitmap, presentation: BackgroundPresentation, radius: f32,
     ) {
+        self.background_layer(rect, origin, bitmap, presentation, radius, None);
+    }
+
+    /// Flatten the existing opaque color and image material before applying
+    /// curved coverage. Missing/invalid image data never hides the color.
+    pub(crate) fn colored_background_image(
+        &mut self, rect: ClipRect, origin: ClipRect, bitmap: Option<&crate::image::Bitmap>,
+        presentation: BackgroundPresentation, radius: f32, color: u32,
+    ) {
+        if let Some(bitmap) = bitmap {
+            self.background_layer(rect, origin, bitmap, presentation, radius, Some(color));
+        } else {
+            self.fill_rounded_rect_alpha(rect.left, rect.top, rect.right.saturating_sub(rect.left),
+                rect.bottom.saturating_sub(rect.top), radius, color, 255);
+        }
+    }
+
+    fn background_layer(
+        &mut self, rect: ClipRect, origin: ClipRect, bitmap: &crate::image::Bitmap,
+        presentation: BackgroundPresentation, radius: f32, backing: Option<u32>,
+    ) {
         if !radius.is_finite() { return; }
         let radius = f64::from(radius.max(0.0)).min(
             f64::from(rect.right.saturating_sub(rect.left).min(rect.bottom.saturating_sub(rect.top)).max(0)) * 0.5);
+        let reject = |canvas: &mut Self| {
+            if let Some(color) = backing {
+                canvas.fill_rounded_rect_alpha(rect.left, rect.top, rect.right.saturating_sub(rect.left),
+                    rect.bottom.saturating_sub(rect.top), radius as f32, color, 255);
+            }
+        };
         if bitmap.width == 0 || bitmap.height == 0 || self.pixels.is_empty()
             || bitmap.width > 16_384 || bitmap.height > 16_384
             || !presentation.scale.is_finite() || presentation.scale <= 0.0
             || presentation.position.iter().any(|&(fraction, offset)| !fraction.is_finite() || !offset.is_finite())
         {
-            return;
+            return reject(self);
         }
-        let Some(count) = bitmap.width.checked_mul(bitmap.height) else { return; };
-        if count > bitmap.pixels.len() || count > crate::image::MAX_PIXELS { return; }
+        let Some(count) = bitmap.width.checked_mul(bitmap.height) else { return reject(self); };
+        if count > bitmap.pixels.len() || count > crate::image::MAX_PIXELS { return reject(self); }
         let ow = i64::from(origin.right) - i64::from(origin.left);
         let oh = i64::from(origin.bottom) - i64::from(origin.top);
-        if ow <= 0 || oh <= 0 { return; }
+        if ow <= 0 || oh <= 0 { return reject(self); }
         let (sw, sh) = (bitmap.width as f64, bitmap.height as f64);
         let (dw, dh) = match presentation.size {
             crate::css::BackgroundSize::Auto => (sw * f64::from(presentation.scale), sh * f64::from(presentation.scale)),
@@ -759,7 +791,7 @@ impl Canvas {
                     if !matches!(dimensions[axis], crate::css::Length::Auto) {
                         // Lengths are already computed by CSS. Percentages use
                         // the unzoomed positioning area, then zoom exactly once.
-                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return; };
+                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return reject(self); };
                         resolved[axis] = Some(f64::from(value) * scale);
                     }
                 }
@@ -773,7 +805,7 @@ impl Canvas {
         };
         if !dw.is_finite() || !dh.is_finite() || dw <= 0.0 || dh <= 0.0
             || dw.round() > f64::from(i32::MAX) || dh.round() > f64::from(i32::MAX)
-        { return; }
+        { return reject(self); }
         let (width, height) = (dw.round().max(1.0) as u64, dh.round().max(1.0) as u64);
         let x = (f64::from(origin.left) + (ow as f64 - width as f64) * f64::from(presentation.position[0].0)
             + f64::from(presentation.position[0].1)).round();
@@ -782,23 +814,23 @@ impl Canvas {
         if !x.is_finite() || !y.is_finite()
             || x < f64::from(i32::MIN) || x > f64::from(i32::MAX)
             || y < f64::from(i32::MIN) || y > f64::from(i32::MAX)
-        { return; }
+        { return reject(self); }
         let (x, y) = (x as i64, y as i64);
         let mut visible = rect.intersect(self.clip).intersect(ClipRect::new(0, 0, self.width as i32, self.height as i32));
         // A nonrepeating image cannot contribute outside its destination. In
         // particular, a small decorative image must not scan a whole page.
-        if !presentation.repeat[0] {
+        if backing.is_none() && !presentation.repeat[0] {
             visible.left = i64::from(visible.left).max(x).min(i64::from(visible.right)) as i32;
             visible.right = i64::from(visible.right).min(x + width as i64).max(i64::from(visible.left)) as i32;
         }
-        if !presentation.repeat[1] {
+        if backing.is_none() && !presentation.repeat[1] {
             visible.top = i64::from(visible.top).max(y).min(i64::from(visible.bottom)) as i32;
             visible.bottom = i64::from(visible.bottom).min(y + height as i64).max(i64::from(visible.top)) as i32;
         }
         if visible.left >= visible.right || visible.top >= visible.bottom { return; }
         // Exact-size tiles have no interpolation weights. Composite contiguous
         // source spans, wrapping only at tile edges, without a sampling table.
-        if radius == 0.0 && width as usize == bitmap.width && height as usize == bitmap.height {
+        if backing.is_none() && radius == 0.0 && width as usize == bitmap.width && height as usize == bitmap.height {
             let Some(initial_x) = background_axis(i64::from(visible.left), x, width, presentation.repeat[0]) else { return; };
             for py in visible.top as usize..visible.bottom as usize {
                 let Some(source_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
@@ -843,8 +875,9 @@ impl Canvas {
             columns.extend((left..right).map(column));
         }
         for py in visible.top as usize..visible.bottom as usize {
-            let Some(offset_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
-            let vertical = image_axis(offset_y, height, bitmap.height, presentation.rendering);
+            let vertical = background_axis(py as i64, y, height, presentation.repeat[1])
+                .map(|offset| image_axis(offset, height, bitmap.height, presentation.rendering));
+            if vertical.is_none() && backing.is_none() { continue; }
             for px in left..right {
                 let coverage = if radius == 0.0 { 255 } else {
                     radius::rounded_coverage((px as i64-i64::from(rect.left)) as f64+0.5,
@@ -853,20 +886,29 @@ impl Canvas {
                         (i64::from(rect.bottom)-i64::from(rect.top)) as f64, radius)
                 };
                 if coverage == 0 { continue; }
-                let Some(horizontal) = columns.get(px - left).copied().unwrap_or_else(|| column(px)) else { continue; };
+                let horizontal = columns.get(px - left).copied().unwrap_or_else(|| column(px));
                 let Some(index) = py.checked_mul(self.width).and_then(|row| row.checked_add(px)) else { return; };
                 let Some(dst) = self.pixels.get_mut(index) else { return; };
                 // Integer pixelated expansions and nearest-neighbor sampling
                 // often select one texel on both axes. Their four weights sum
                 // to one, so composite that texel once, including its alpha.
-                if coverage != 255 {
+                let (Some(horizontal), Some(vertical)) = (horizontal, vertical) else {
+                    if let Some(color) = backing {
+                        *dst = image_source_over((coverage << 24) | color, *dst);
+                    }
+                    continue;
+                };
+                if coverage == 255 && horizontal.first == horizontal.second && vertical.first == vertical.second {
+                    let pixel = bitmap.pixels[vertical.first * bitmap.width + horizontal.first];
+                    *dst = image_source_over(pixel, backing.unwrap_or(*dst));
+                } else if backing.is_some() || coverage != 255 {
                     let samples = [
                         bitmap.pixels[vertical.first * bitmap.width + horizontal.first],
                         bitmap.pixels[vertical.first * bitmap.width + horizontal.second],
                         bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
                         bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
                     ];
-                    *dst = image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, coverage);
+                    *dst = image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, coverage, backing);
                 } else if horizontal.first == horizontal.second && vertical.first == vertical.second {
                     *dst = image_source_over(bitmap.pixels[vertical.first * bitmap.width + horizontal.first], *dst);
                 } else {
