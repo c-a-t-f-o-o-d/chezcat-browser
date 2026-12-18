@@ -48,7 +48,7 @@ impl PolicySet {
             for sources in [&policy.default,&policy.scripts,&policy.elements,&policy.attributes,&policy.styles,&policy.style_elements,&policy.fonts,&policy.images,&policy.media,&policy.connect,&policy.base,&policy.forms].into_iter().flatten() {
                 bytes=bytes.saturating_add(sources.capacity()*std::mem::size_of::<Source>());
                 for source in sources {
-                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::BareHost{host,..}|Source::WildcardHost{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
+                    bytes=bytes.saturating_add(match source {Source::Origin{host,path,..}|Source::BareHost{host,path,..}|Source::WildcardHost{host,path,..}=>host.capacity()+path.as_ref().map_or(0,String::capacity),Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
                 }
             }
         }
@@ -84,17 +84,20 @@ enum Source {
         secure: bool,
         host: String,
         port: HostPort,
+        path: Option<String>,
     },
     // Supported resource destinations inherit the protected document scheme.
     BareHost {
         host: String,
         port: HostPort,
+        path: Option<String>,
     },
     WildcardHost {
         // None inherits the protected document scheme.
         secure: Option<bool>,
         host: String,
         port: HostPort,
+        path: Option<String>,
     },
     Nonce(String),
     Hash(Hash, String),
@@ -164,7 +167,7 @@ impl PolicySet {
             for sources in [&policy.default, &policy.scripts, &policy.elements, &policy.attributes,
                 &policy.styles, &policy.style_elements, &policy.fonts, &policy.images, &policy.media, &policy.connect, &policy.base, &policy.forms].into_iter().flatten() {
                 bytes += sources.iter().map(|source| std::mem::size_of::<Source>() + match source {
-                    Source::Origin { host, .. } | Source::BareHost { host, .. } | Source::WildcardHost { host, .. } => host.len(),
+                    Source::Origin { host, path, .. } | Source::BareHost { host, path, .. } | Source::WildcardHost { host, path, .. } => host.len() + path.as_ref().map_or(0, String::len),
                     Source::Nonce(text) | Source::Hash(_, text) => text.len(),
                     _ => 0,
                 }).sum::<usize>();
@@ -411,12 +414,14 @@ impl PolicySet {
     // for an explicit host without a scheme.
     fn resource_matches(&self, source: &Source, target: &Location) -> bool {
         match source {
-            Source::BareHost { host, port } => self.origin.as_ref()
+            Source::BareHost { host, port, path } => self.origin.as_ref()
                 .and_then(|location| location.url.as_ref())
-                .is_some_and(|page| host_matches(page.secure, host, *port, target)),
-            Source::WildcardHost { secure, host, port } => secure.or_else(|| self.origin.as_ref()
+                .is_some_and(|page| host_matches(page.secure, host, *port, target))
+                && path_matches(path.as_deref(), target),
+            Source::WildcardHost { secure, host, port, path } => secure.or_else(|| self.origin.as_ref()
                 .and_then(|location| location.url.as_ref()).map(|page| page.secure))
-                .is_some_and(|scheme| wildcard_host_matches(scheme, host, *port, target)),
+                .is_some_and(|scheme| wildcard_host_matches(scheme, host, *port, target))
+                && path_matches(path.as_deref(), target),
             _ => url_matches(source, self.origin.as_ref(), target),
         }
     }
@@ -668,6 +673,22 @@ fn parse_policy(
     Ok((policy, unknown_sources, other_directives))
 }
 
+// The currently supported path subset is unescaped ASCII. A source path is
+// never discarded to widen a host grant. Encoded and dot-segment paths remain
+// denied until their URL normalization boundary is implemented end to end.
+fn host_source_parts(rest: &str) -> Option<(&str, Option<String>)> {
+    let Some(at) = rest.find('/') else { return Some((rest, None)); };
+    let authority = &rest[..at];
+    let path = &rest[at..];
+    if !path.bytes().all(|byte| byte.is_ascii_alphanumeric()
+        || b"-._~!$&'()*+,;=:@/".contains(&byte))
+        || path.split('/').any(|segment| matches!(segment, "." | ".."))
+    {
+        return None;
+    }
+    Some((authority, Some(path.to_owned())))
+}
+
 fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
     let lower = value.to_ascii_lowercase();
     match lower.as_str() {
@@ -708,7 +729,7 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
     } else {
         (None, value)
     };
-    let wildcard_authority = wildcard_rest.strip_suffix('/').unwrap_or(wildcard_rest);
+    let (wildcard_authority, wildcard_path) = host_source_parts(wildcard_rest)?;
     if bare_hosts && wildcard_authority.starts_with("*.") {
         let (named, any_port) = split_any_port(&wildcard_authority[2..]);
         if named.is_empty() || named.contains(['/', '?', '#', '*', '@', '[', ']']) {
@@ -722,7 +743,7 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
         {
             return None;
         }
-        return Some(Source::WildcardHost { secure: wildcard_scheme, host: parsed.host, port });
+        return Some(Source::WildcardHost { secure: wildcard_scheme, host: parsed.host, port, path: wildcard_path });
     }
     let secure = if lower.starts_with("https://") {
         true
@@ -732,7 +753,7 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
         // Reuse the URL parser's DNS and port validation. The temporary
         // scheme is never stored. Reject anything requiring normalization
         // beyond ASCII case, and never drop a path to admit an entire host.
-        let authority = value.strip_suffix('/').unwrap_or(value);
+        let (authority, path) = host_source_parts(value)?;
         let (authority, any_port) = split_any_port(authority);
         if authority.is_empty() || authority.contains(['/', '?', '#', '*', '@', '[', ']']) {
             return None;
@@ -745,15 +766,15 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
         {
             return None;
         }
-        return Some(Source::BareHost { host: parsed.host, port });
+        return Some(Source::BareHost { host: parsed.host, port, path });
     } else {
         return None;
     };
     let rest = &value[if secure { 8 } else { 7 }..];
-    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (authority, path) = host_source_parts(rest)?;
     let (authority, any_port) = split_any_port(authority);
-    // Unsupported path and host wildcard expressions grant nothing;
-    // never turn a path-limited source into permission for an entire host.
+    // Reject malformed authority; never turn a path-limited source into
+    // permission for the entire host.
     if authority.is_empty() || authority.contains(['/', '?', '#', '*', '@', '[', ']']) {
         return None;
     }
@@ -770,6 +791,7 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
         secure,
         host: parsed.host,
         port,
+        path,
     })
 }
 
@@ -817,6 +839,13 @@ fn port_matches(port: HostPort, url: &HttpUrl) -> bool {
     }
 }
 
+fn path_matches(path: Option<&str>, target: &Location) -> bool {
+    path.is_none_or(|path| target.url.as_ref().is_some_and(|url| {
+        !url.path.contains('%')
+            && if path.ends_with('/') { url.path.starts_with(path) } else { url.path == path }
+    }))
+}
+
 fn host_matches(secure: bool, host: &str, port: HostPort, target: &Location) -> bool {
     target.url.as_ref().is_some_and(|url| {
         (!secure || url.secure)
@@ -850,7 +879,8 @@ fn url_matches(source: &Source, origin: Option<&Location>, target: &Location) ->
         },
         Source::AnyHttp => target.url.is_some(),
         Source::Scheme(secure) => target.url.as_ref().is_some_and(|url| !secure || url.secure),
-        Source::Origin { secure, host, port } => host_matches(*secure, host, *port, target),
+        Source::Origin { secure, host, port, path } => host_matches(*secure, host, *port, target)
+            && path_matches(path.as_deref(), target),
         _ => false,
     }
 }
@@ -940,6 +970,58 @@ mod tests {
         let mut policy = PolicySet::new(&location("https://example.test/page"));
         policy.add_header(text);
         policy
+    }
+
+    #[test]
+    fn path_limited_host_source_allows_only_its_named_resource_path() {
+        let directory = policy("script-src https://cdn.example.test/assets/");
+        assert!(directory.allows_external(1, None,
+            &location("https://cdn.example.test/assets/app.js")).is_ok());
+        for denied in ["https://cdn.example.test/private/app.js",
+                       "https://cdn.example.test/assets-private/app.js",
+                       "https://cdn.example.test.evil/assets/app.js"] {
+            assert!(directory.allows_external(1, None, &location(denied)).is_err(), "{denied}");
+        }
+        let exact = policy("script-src https://cdn.example.test/assets/app.js");
+        assert!(exact.allows_external(1, None,
+            &location("https://cdn.example.test/assets/app.js")).is_ok());
+        assert!(exact.allows_external(1, None,
+            &location("https://cdn.example.test/assets/app.js.map")).is_err());
+    }
+
+    #[test]
+    fn path_limited_host_sources_keep_authority_and_encoding_guards() {
+        let child = location("https://cdn.example.test/assets/app.js");
+        let explicit = policy("script-src https://cdn.example.test:443/assets/");
+        assert!(explicit.allows_external(1, None, &child).is_ok());
+        for denied in ["http://cdn.example.test/assets/app.js",
+                       "https://cdn.example.test:8443/assets/app.js",
+                       "https://cdn.example.test.evil/assets/app.js",
+                       "https://cdn.example.test/assets/%61pp.js"] {
+            assert!(explicit.allows_external(1, None, &location(denied)).is_err(), "{denied}");
+        }
+        let wildcard = policy("script-src https://*.example.test/assets/");
+        assert!(wildcard.allows_external(1, None, &child).is_ok());
+        assert!(wildcard.allows_external(1, None,
+            &location("https://example.test/assets/app.js")).is_err());
+        let bare = policy("script-src cdn.example.test/assets/");
+        assert!(bare.allows_external(1, None, &child).is_ok());
+        assert!(bare.allows_external(1, None,
+            &location("http://cdn.example.test/assets/app.js")).is_err());
+        let image = policy("img-src https://cdn.example.test/assets/");
+        assert!(image.allows_image(1, &child).is_ok());
+        assert!(image.allows_image(1,
+            &location("https://cdn.example.test/private/app.js")).is_err());
+        for source in ["https://cdn.example.test/assets/%61pp.js",
+                       "https://cdn.example.test/assets/../private/",
+                       "https://cdn.example.test/assets/?query",
+                       "https://cdn.example.test/assets/#fragment"] {
+            assert!(policy(&format!("script-src {source}"))
+                .allows_external(1, None, &child).is_err(), "{source}");
+        }
+        let mut intersection = policy("script-src https://cdn.example.test/assets/");
+        intersection.add_header("script-src 'none'");
+        assert!(intersection.allows_external(1, None, &child).is_err());
     }
 
     #[test]
