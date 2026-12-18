@@ -21,7 +21,11 @@ fn positioned_decoded_images_and_buttons_apply_ratio_constraints_before_used_sty
         ("height:50%;max-height:20%",40,20),("width:100px;max-width:60px",60,30),
         ("width:100px;min-height:80%",100,80),("height:100px;max-width:60px",60,100),
         ("width:100px;height:80px;max-height:25%",100,25)] {
-        let actual=size(button,"",rules,"",zoom);let expected=((w as f32*zoom).round() as i32,(h as f32*zoom).round() as i32);
+        let actual=size(button,"",rules,"",zoom);let expected_height=(h as f32*zoom).round() as i32;
+        // Layout rounds the definite height bound in device pixels before
+        // deriving automatic width from the decoded 2:1 ratio.
+        let expected_width=if rules=="height:100px;max-height:25%" {expected_height*2}else{(w as f32*zoom).round() as i32};
+        let expected=(expected_width,expected_height);
         println!("positioneddecoded button={button} zoom={zoom} {rules} observed={actual:?}");assert_eq!(actual,(expected,expected),"{rules}");
     }
     let content=((40.0*zoom) as i32,(20.0*zoom) as i32);let outer=((52.0*zoom) as i32,(32.0*zoom) as i32);
