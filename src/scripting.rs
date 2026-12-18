@@ -605,6 +605,7 @@ struct State {
     background_tracking: bool,
     initial_background_scan: Option<bool>,
     blank_frames: Vec<script_blank_frames::BlankFrame>,
+    pending_blank_frame_load: Option<usize>,
     inert_documents: script_inert_documents::Arena,
     text_split_plan:Option<script_inert_documents::text_split::Plan>,
     normalize_plan:Option<script_inert_documents::shared_normalize::Plan>,
@@ -728,6 +729,7 @@ impl State {
     fn new() -> Self {
         Self {
             blank_frames: Vec::new(),
+            pending_blank_frame_load: None,
             inert_documents: script_inert_documents::Arena::default(),
             text_split_plan:None,
             normalize_plan:None,
@@ -8520,6 +8522,7 @@ impl Host for Bridge<'_> {
     }
     fn prepare_event_dispatch(&mut self)->Result<(),String>{self.state.work(self.state.event_lookup_work(5))}
     fn begin_event_dispatch(&mut self,object:u32,args:&[Value])->Result<usize,String>{self.begin_synthetic_dispatch(object,args)}
+    fn begin_pending_blank_frame_load(&mut self)->Result<Option<usize>,String>{self.begin_pending_blank_frame_load()}
     fn next_event_callback(&mut self,token:usize)->Result<Option<crate::javascript::EventCallback>,String>{self.next_synthetic_callback(token)}
     fn event_callback_result(&mut self,token:usize,cancel:bool){self.synthetic_callback_result(token,cancel);}
     fn legacy_window_error_handler(&self, token: usize) -> Option<u32> {
