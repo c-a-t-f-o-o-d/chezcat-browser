@@ -160,7 +160,7 @@ impl Manager {
             &location,
             None,
             response.header("content-disposition"),
-            response.header("content-type"),
+            http::response_content_type(&response.headers),
         );
         let retry = (!response.request_is_post).then_some(Retry {
             location,
@@ -623,7 +623,7 @@ fn save_response(
         &location,
         suggested,
         response.header("content-disposition"),
-        response.header("content-type"),
+        http::response_content_type(&response.headers),
     );
     let _ = send.try_send(Update::Ready {
         name: name.clone(),
