@@ -11,6 +11,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "script_site_startup_tests.rs"]
+mod site_startup_tests;
+
 #[cfg(all(test, windows))]
 pub(crate) static TEST_LOG_OBSERVER: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
 
