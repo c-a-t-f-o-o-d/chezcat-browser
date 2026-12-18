@@ -37,7 +37,9 @@ impl Context {
     }
     /// MIME chooses exactly one known decoder after the same bounded full fetch.
     pub(crate) fn load_resource(&self, source: &HttpUrl, limit: usize, cancel: &AtomicBool) -> Result<Resource, String> {
-        let guard = |target: &HttpUrl| {
+        let seen_first_hop = AtomicBool::new(false);
+        let followed_redirect = AtomicBool::new(false);
+        let check = |target: &HttpUrl, redirected: bool| {
             if cancel.load(Ordering::Acquire) || self.retired.load(Ordering::Acquire) {
                 return Err("Network media source cancelled.".into());
             }
@@ -48,9 +50,14 @@ impl Context {
                 return Err("Cross-origin media navigation or redirect was blocked.".into());
             }
             self.blocking.check(target)?;
-            self.policy.allows_media(self.policy_scope, &Location {
+            self.policy.allows_media_redirected(self.policy_scope, &Location {
                 url: Some(target.clone()), path: None, root: None, fragment: None,
-            })
+            }, redirected)
+        };
+        let guard = |target: &HttpUrl| {
+            let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
+            if redirected { followed_redirect.store(true, Ordering::Relaxed); }
+            check(target, redirected)
         };
         let pool = http::Pool::new(cancel, &self.trust)
             .with_cookie_session(self.cookies.clone(), Some(self.origin.clone()))
@@ -63,7 +70,7 @@ impl Context {
         // Job cancellation is checked inside HTTP framing/decompression. The
         // immutable retirement token also gates each redirect and this final
         // return; retirement alone does not wake an in-progress socket read.
-        guard(&response.url)?;
+        check(&response.url, followed_redirect.load(Ordering::Relaxed))?;
         if response.status != 200 {
             return Err(format!("Network media requires HTTP 200, received {}.", response.status));
         }
@@ -191,6 +198,28 @@ mod tests {
         let server=Server::new(vec![("/redirect",response(302,"Location: /final.ivf\r\nSet-Cookie: redirect_fixture=1; Path=/; SameSite=Strict\r\n",b"")),("/final.ivf",response(200,"Content-Type: video/x-ivf\r\n",IVF))]);
         let context=server.context();let bytes=context.load(&server.url("/redirect"),IVF.len(),&AtomicBool::new(false)).unwrap();assert_eq!(bytes,IVF);
         let requests=server.requests();assert_eq!(requests.len(),2);assert!(requests[0].starts_with("GET /redirect "));assert!(requests[1].starts_with("GET /final.ivf "));assert!(requests[1].contains("Cookie: redirect_fixture=1\r\n"));
+    }
+
+    #[test]
+    fn network_media_csp_path_applies_only_before_redirect() {
+        let server=Server::new(vec![
+            ("/assets/entry.ivf",response(302,"Location: /other/final.ivf\r\n",b"")),
+            ("/other/final.ivf",response(200,"Content-Type: video/x-ivf\r\n",IVF)),
+        ]);
+        let mut context=server.context();
+        context.origin.host="localhost".into();
+        let location=Location {url:Some(context.origin.clone()),path:None,root:None,fragment:None};
+        context.policy=csp::PolicySet::new(&location);
+        context.policy.add_header(&format!("media-src http://localhost:{}/assets/entry.ivf",context.origin.port));
+        let mut entry=server.url("/assets/entry.ivf");
+        entry.host="localhost".into();
+        let result=context.load(&entry,IVF.len(),&AtomicBool::new(false));
+        let requests=server.requests();
+        assert_eq!(requests.len(),2,"requests={requests:?}; result={result:?}");
+        let bytes=result.unwrap();
+        assert_eq!(bytes,IVF);
+        assert!(requests[0].starts_with("GET /assets/entry.ivf "));
+        assert!(requests[1].starts_with("GET /other/final.ivf "));
     }
 
     #[test]
