@@ -2288,6 +2288,10 @@ impl<'a> Engine<'a> {
                     &original,
                 )
             });
+            let decoded_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                    || self.loaded_image_control(node))
+                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0);
             let hint = |name| {
                 if image && !self.canvas(node) {
                     self.doc
@@ -2297,7 +2301,7 @@ impl<'a> Engine<'a> {
                         .map(|value| {
                             let value =
                                 (value * self.zoom).round().clamp(0.0, MAX_WIDTH as f32) as i32;
-                            if control && original.border_box {
+                            if (control || decoded_image) && original.border_box {
                                 (value - edges[usize::from(name == "height")]).max(0)
                             } else {
                                 value
@@ -2309,10 +2313,6 @@ impl<'a> Engine<'a> {
             };
             // Positioning has resolved the containing padding-box height,
             // including an auto-height ancestor or the fixed viewport.
-            let decoded_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
-                    || self.loaded_image_control(node))
-                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0);
             // Constrain a definite axis before deriving the automatic other
             // axis, and resolve paired automatic constraints before fixing either.
             let replaced_size = (image && (self.canvas(node) || decoded_image))
@@ -8829,3 +8829,7 @@ mod canvas_positioned_height_tests;
 #[cfg(test)]
 #[path = "layout_positioned_image_constraint_tests.rs"]
 mod positioned_image_constraint_tests;
+
+#[cfg(test)]
+#[path = "layout_positioned_image_hint_tests.rs"]
+mod positioned_image_hint_tests;
