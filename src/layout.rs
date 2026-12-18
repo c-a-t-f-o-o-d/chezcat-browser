@@ -3255,6 +3255,9 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
+        let caption_minimum = if style.display == Display::Table {
+            self.table_caption_minimum(index, depth)
+        } else { 0 };
         let width = self
             .dimension(style.width, Some(available), style, horizontal)
             .unwrap_or_else(|| {
@@ -3278,6 +3281,10 @@ impl<'a> Engine<'a> {
                 horizontal,
             )
             .max(table_minimum)
+            // Caption contributions include their own edges and margins.
+            // The grid border edge is the wrapper width: subtract grid edges
+            // here because block sizing adds them once to its content width.
+            .max(caption_minimum.saturating_sub(horizontal).max(0))
             .min(MAX_WIDTH);
         let spare = (available - width - horizontal - margin[1] - margin[3]).max(0);
         match (
@@ -3591,6 +3598,26 @@ impl<'a> Engine<'a> {
         self.flow.x = self.flow.left;
         self.flow.space_pending = false;
         self.separate("\n");
+    }
+
+    fn table_caption_minimum(&mut self, index: usize, depth: usize) -> i32 {
+        let captions: Vec<_> = self.layout_children(index).iter().copied()
+            .take(table_rows::MAX_TABLE_VISITS)
+            .filter(|&node| self.styles[node].display_alias == Some("table-caption")
+                && self.styles[node].display != Display::None
+                && !matches!(self.styles[node].position, Position::Absolute | Position::Fixed))
+            .collect();
+        let mut minimum = 0;
+        for node in captions {
+            let style = self.styles[node].clone();
+            // Intrinsic percentage margins have no definite reference here.
+            let margin = self.edges(style.margin, 0, &style, true);
+            let width = self.intrinsic(node, depth + 1).minimum
+                .saturating_add(margin[1]).saturating_add(margin[3])
+                .clamp(0, MAX_WIDTH);
+            minimum = minimum.max(width);
+        }
+        minimum
     }
 
     fn caption_grid_parent(&self, node: usize) -> Option<usize> {
@@ -4784,6 +4811,12 @@ impl<'a> Engine<'a> {
                     value.minimum = value.minimum.min(value.preferred);
                 }
             }
+        }
+        if style.display == Display::Table {
+            // A definite table width or max-width cannot reduce CAPMIN. This
+            // final border-edge floor also reaches shrink-to-fit ancestors.
+            value.minimum = value.minimum.max(self.table_caption_minimum(node, depth));
+            value.preferred = value.preferred.max(value.minimum);
         }
         if !self.grid_budget.measuring || self.grid_budget.measurement_complete {
             self.intrinsics[node] = Some(value);
@@ -9012,3 +9045,7 @@ fn caption_bottom_keeps_grid_scroll_extent_and_parent_flow() {
     assert_eq!(p.runs.iter().find(|r|r.text=="RowOne").unwrap().y,row-40);
     assert_eq!(p.link_at(x,y),Some("#caption"));
 }
+
+#[cfg(test)]
+#[path = "layout_table_caption_width_tests.rs"]
+mod table_caption_width_tests;
