@@ -6742,20 +6742,62 @@ impl<'a> Engine<'a> {
         let zoom = f64::from(self.zoom);
         let natural_width_px = natural_width.bounded_value(f64::from(MAX_HEIGHT) / zoom) * zoom;
         let natural_height_px = natural_height.bounded_value(f64::from(MAX_HEIGHT) / zoom) * zoom;
-        let unconstrained_width = explicit_width.map(f64::from).unwrap_or_else(|| {
-            explicit_height.and_then(|height| natural_width.scaled_ratio(natural_height, f64::from(height)))
-                .unwrap_or(natural_width_px)
-        }).round().clamp(0.0, f64::from(MAX_HEIGHT)) as i32;
-        let width = self.constrained(unconstrained_width, style.min_width, style.max_width, Some(available), style, horizontal)
-            .clamp(0, MAX_HEIGHT);
-        let height = explicit_height.map(f64::from).unwrap_or_else(|| {
-            if explicit_width.is_some() || width != unconstrained_width {
-                natural_height.scaled_ratio(natural_width, f64::from(width)).unwrap_or(natural_height_px)
-            } else { natural_height_px }
-        }).round().clamp(0.0, f64::from(MAX_HEIGHT)) as i32;
-        let height = self.constrained(height, style.min_height, style.max_height, height_reference, style, vertical)
-            .clamp(0, MAX_WIDTH);
-        (width.min(MAX_WIDTH), height)
+        let bounded = |value: f64| value.round().clamp(0.0, f64::from(MAX_HEIGHT)) as i32;
+        let low = [
+            self.dimension(style.min_width, Some(available), style, horizontal).unwrap_or(0).clamp(0, MAX_HEIGHT),
+            self.dimension(style.min_height, height_reference, style, vertical).unwrap_or(0).clamp(0, MAX_HEIGHT),
+        ];
+        let high = [
+            style.max_width.and_then(|n| self.dimension(n, Some(available), style, horizontal))
+                .unwrap_or(MAX_HEIGHT).clamp(low[0], MAX_HEIGHT),
+            style.max_height.and_then(|n| self.dimension(n, height_reference, style, vertical))
+                .unwrap_or(MAX_HEIGHT).clamp(low[1], MAX_HEIGHT),
+        ];
+        // Keep ratios in the admitted raw natural dimensions, even when their
+        // individual magnitudes exceed the finite layout coordinate range.
+        let ratio_width = |height| natural_width.scaled_ratio(natural_height, f64::from(height));
+        let ratio_height = |width| natural_height.scaled_ratio(natural_width, f64::from(width));
+        let (width, height) = if explicit_width.is_none() && explicit_height.is_none()
+            && !natural_width.is_zero() && !natural_height.is_zero()
+        {
+            let (w, h) = (bounded(natural_width_px), bounded(natural_height_px));
+            let by_width = |width| (width, bounded(ratio_height(width).unwrap()).clamp(low[1], high[1]));
+            let by_height = |height| (bounded(ratio_width(height).unwrap()).clamp(low[0], high[0]), height);
+            // CSS 2's replaced-element constraint table. Opposing bounds may
+            // distort the ratio; minimums take precedence over maximums.
+            match (w < low[0], w > high[0], h < low[1], h > high[1]) {
+                (true, _, _, true) => (low[0], high[1]),
+                (_, true, true, _) => (high[0], low[1]),
+                (_, true, _, true) => {
+                    if ratio_height(high[0]).unwrap() <= f64::from(high[1]) { by_width(high[0]) }
+                    else { by_height(high[1]) }
+                }
+                (true, _, true, _) => {
+                    if ratio_height(low[0]).unwrap() > f64::from(low[1]) { by_width(low[0]) }
+                    else { by_height(low[1]) }
+                }
+                (_, true, _, _) => by_width(high[0]),
+                (true, _, _, _) => by_width(low[0]),
+                (_, _, _, true) => by_height(high[1]),
+                (_, _, true, _) => by_height(low[1]),
+                _ => (w, h),
+            }
+        } else {
+            // Constrain definite axes before they supply an automatic size.
+            // A bound on an auto axis does not rewrite a definite other axis.
+            let width = explicit_width.map(|n| n.clamp(low[0], high[0]));
+            let height = explicit_height.map(|n| n.clamp(low[1], high[1]));
+            let tentative_width = width.map(f64::from).unwrap_or_else(||
+                height.and_then(ratio_width).unwrap_or(natural_width_px));
+            let w = bounded(tentative_width).clamp(low[0], high[0]);
+            let h = height.map(f64::from).unwrap_or_else(|| {
+                if width.is_some() || w != bounded(tentative_width) {
+                    ratio_height(w).unwrap_or(natural_height_px)
+                } else { natural_height_px }
+            });
+            (w, bounded(h).clamp(low[1], high[1]))
+        };
+        (width.min(MAX_WIDTH), height.min(MAX_WIDTH))
     }
 
     fn image(&mut self, node: usize, style: &Style, link: Option<usize>, depth: usize) {
@@ -8766,3 +8808,7 @@ mod root_percentage_height_tests;
 #[cfg(test)]
 #[path = "layout_canvas_percentage_height_tests.rs"]
 mod canvas_percentage_height_tests;
+
+#[cfg(test)]
+#[path = "layout_canvas_ratio_constraint_tests.rs"]
+mod canvas_ratio_constraint_tests;
