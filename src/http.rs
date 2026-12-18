@@ -794,6 +794,23 @@ pub(crate) fn comma_separated_field_members(value: &str) -> impl Iterator<Item =
     })
 }
 
+/// Select the last syntactically valid MIME member from the ordered response
+/// fields. Fetch MIME extraction does not use the first Content-Type field.
+/// Keep the original field member for document, script, and stylesheet charset decoding.
+pub(crate) fn response_content_type(headers: &[(String, String)]) -> Option<&str> {
+    let token = |value: &str| !value.is_empty() && value.bytes().all(|byte|
+        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
+    headers.iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .flat_map(|(_, value)| comma_separated_field_members(value))
+        .map(|member| member.trim_matches([' ', '\t']))
+        .filter(|member| {
+            let essence = member.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
+            essence.split_once('/').is_some_and(|(kind, subtype)| token(kind) && token(subtype))
+        })
+        .last()
+}
+
 fn append_request_field(request: &mut String, name: &str, value: &str) -> Result<(), String> {
     let field = name.len().checked_add(2).and_then(|size| size.checked_add(value.len()))
         .ok_or("HTTP request field length overflow.")?;
@@ -824,8 +841,33 @@ pub(crate) fn check_classic_script_origin(
 
 /// Check no-CORS response restrictions on each guarded exchange,
 /// including redirects, before following another URL or accepting cookies.
-/// same-site is conservative: exact scheme/host only; no guessed registrable
-/// domains or public-suffix data are used. Ordinary resource origins are unchanged.
+/// Site equality uses checked-in public and private suffix boundaries; IPs and
+/// hosts without a registrable domain retain exact-host scope.
+fn corp_same_site(origin: &HttpUrl, target: &HttpUrl) -> bool {
+    // A secure response never grants a non-secure initiator same-site access.
+    if !origin.secure && target.secure {
+        return false;
+    }
+    if origin.host.eq_ignore_ascii_case(&target.host) {
+        return true;
+    }
+    if origin.host.parse::<IpAddr>().is_ok() || target.host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    // URL validation permits one DNS root dot; remove it before PSL lookup.
+    // Otherwise unrelated private-suffix tenants can collapse to the same
+    // apparent trailing label.
+    let origin_host = origin.host.strip_suffix('.').unwrap_or(&origin.host).to_ascii_lowercase();
+    let target_host = target.host.strip_suffix('.').unwrap_or(&target.host).to_ascii_lowercase();
+    match (
+        crate::public_suffix::registrable_domain(&origin_host),
+        crate::public_suffix::registrable_domain(&target_host),
+    ) {
+        (Some(origin_site), Some(target_site)) => origin_site == target_site,
+        _ => false,
+    }
+}
+
 fn check_resource_corp(
     origin: &HttpUrl,
     target: &HttpUrl,
@@ -847,8 +889,8 @@ fn check_resource_corp(
     }
     match value.trim() {
         "same-origin" => Err("Cross-Origin-Resource-Policy same-origin blocked this resource response.".into()),
-        "same-site" if origin.secure != target.secure || origin.host != target.host => {
-            Err("Cross-Origin-Resource-Policy same-site requires the exact scheme and host in this build.".into())
+        "same-site" if !corp_same_site(origin, target) => {
+            Err("Cross-Origin-Resource-Policy same-site blocked this resource response.".into())
         }
         // The defined header values are case-sensitive. Invalid single values
         // are ignored, while ambiguous repeated fields fail conservatively.
@@ -859,19 +901,36 @@ fn check_resource_corp(
 fn failure_with_activity(error: String, events: &[String]) -> String {
     // Keep the authenticated protocol/peer details even when a later response
     // fails. Raw headers, response bodies and form bodies never enter this
-    // trace. Redact URL queries as they may contain GET form values.
+    // trace. URL paths and queries may carry credentials or reset tokens.
     const LIMIT: usize = 16 * 1024;
     const OMITTED: &str = "\n[additional activity omitted]";
     let mut output = error;
     output.push_str("\nConnection activity:");
     for event in events {
         output.push_str("\n  ");
-        let url_event = event.starts_with("GET ")
-            || event.starts_with("POST ")
-            || (event.starts_with("HTTP ") && event.contains(" redirect to "));
-        if let Some((prefix, _)) = event.split_once('?').filter(|_| url_event) {
-            output.push_str(prefix);
-            output.push_str("?[query omitted]");
+        // Request events start with a method; redirect events have a fixed
+        // marker. Recognize the URL itself so added script methods cannot
+        // accidentally bypass diagnostic redaction.
+        let request_url = event.split_once(' ').and_then(|(_, address)| {
+            (address.starts_with("http://") || address.starts_with("https://"))
+                .then_some(event.len() - address.len())
+        });
+        let redirect_url = event.starts_with("HTTP ").then(|| {
+            event.find(" redirect to ").map(|at| at + " redirect to ".len())
+        }).flatten();
+        if let Some(start) = redirect_url.or(request_url) {
+            let address = &event[start..];
+            let scheme_len = if address.starts_with("https://") { 8 } else if address.starts_with("http://") { 7 } else { 0 };
+            let authority = &address[scheme_len..];
+            let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+            output.push_str(&event[..start]);
+            if scheme_len != 0 && end != 0 {
+                output.push_str(&address[..scheme_len + end]);
+                output.push_str("/[path omitted]");
+                if address.contains('?') { output.push_str("?[query omitted]"); }
+            } else {
+                output.push_str("[address omitted]");
+            }
         } else {
             output.push_str(event);
         }
@@ -2299,9 +2358,14 @@ fn read_response_observed<'a, R: Read>(
                     codings = content_codings(&headers)?;
                 }
                 input.codings = codings.clone();
-                let attachment = header(&headers, "content-disposition")
-                    .and_then(|value| value.split(';').next())
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("attachment"));
+                // Only one disposition field may lift the document body budget.
+                // Navigation also ignores repeated ambiguous dispositions.
+                let mut dispositions = headers.iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-disposition"));
+                let attachment = dispositions.next()
+                    .and_then(|(_, value)| value.split(';').next())
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("attachment"))
+                    && dispositions.next().is_none();
                 let response_limits = if status == 205 {
                     BodyLimits::uniform(0)
                 } else if document && !attachment {
@@ -2568,20 +2632,25 @@ fn unique_header<'a>(
 }
 
 fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Result<Framing, String> {
-    // These statuses end at the header terminator, even if representation
-    // metadata such as a 304 Content-Length describes a nonempty resource.
-    if matches!(status, 204 | 304) {
-        return Ok(Framing::Empty);
-    }
     let transfer = header(headers, "transfer-encoding").is_some();
     let length = header(headers, "content-length").is_some();
+    // A 204 ends at the header boundary and cannot carry body framing fields.
+    // Refusing them also keeps an ambiguous connection out of the reuse pool.
+    if status == 204 && (length || transfer) {
+        return Err("HTTP 204 response cannot declare body framing.".into());
+    }
     if transfer && length {
         return Err("HTTP response has both Transfer-Encoding and Content-Length.".into());
     }
+    if transfer && version_10 {
+        return Err("HTTP/1.0 cannot use Transfer-Encoding.".into());
+    }
+    // A 304 may describe the representation's Content-Length or transfer
+    // coding without a body, but still obeys cross-message framing guards.
+    if matches!(status, 204 | 304) {
+        return Ok(Framing::Empty);
+    }
     if transfer {
-        if version_10 {
-            return Err("HTTP/1.0 cannot use Transfer-Encoding.".into());
-        }
         let mut codings = headers
             .iter()
             .filter(|(name, _)| name == "transfer-encoding")
@@ -2853,13 +2922,34 @@ mod tests {
         assert!(check_resource_corp(&origin, &same, &headers("same-origin")).is_ok());
         assert!(check_resource_corp(&origin, &port, &headers("same-origin")).is_err());
         assert!(check_resource_corp(&origin, &port, &headers("same-site")).is_ok());
-        assert!(check_resource_corp(&origin, &other, &headers("same-site")).is_err());
+        assert!(check_resource_corp(&origin, &other, &headers("same-site")).is_ok());
         assert!(check_resource_corp(&origin, &other, &headers("cross-origin")).is_ok());
         assert!(check_resource_corp(&origin, &other, &[]).is_ok());
         assert!(check_resource_corp(&origin, &other, &headers("SAME-ORIGIN")).is_ok());
         let mut duplicate = headers("cross-origin");
         duplicate.extend(headers("same-origin"));
         assert!(check_resource_corp(&origin, &other, &duplicate).is_err());
+    }
+
+    #[test]
+    fn corp_same_site_uses_registrable_site_and_secure_response_guard() {
+        let url = |text| crate::url::parse(text).unwrap().0;
+        let field = vec![("cross-origin-resource-policy".into(), "same-site".into())];
+        for (initiator, resource, accepted) in [
+            ("https://app.example.com/", "https://cdn.example.com/script.js", true),
+            ("https://app.example.co.uk/", "https://cdn.example.co.uk/script.js", true),
+            ("https://a.user.github.io/", "https://b.user.github.io/script.js", true),
+            ("https://a.user.github.io/", "https://b.other.github.io/script.js", false),
+            ("https://a.user.github.io./", "https://b.other.github.io./script.js", false),
+            ("https://app.example.com./", "https://cdn.example.com./script.js", true),
+            ("https://a.example.com/", "https://b.other.com/script.js", false),
+            ("https://127.0.0.1/", "https://127.0.0.2/script.js", false),
+            ("http://app.example.com/", "https://cdn.example.com/script.js", false),
+            ("https://app.example.com/", "http://cdn.example.com/script.js", true),
+        ] {
+            assert_eq!(check_resource_corp(&url(initiator), &url(resource), &field).is_ok(), accepted,
+                "{initiator} -> {resource}");
+        }
     }
 
     // Exercise parser boundaries independently of the socket's read sizes.
@@ -2897,6 +2987,27 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_attachment_does_not_lift_document_body_limit() {
+        let body = vec![b'x'; 2 * 1024 * 1024 + 1];
+        for (fields, accepted) in [
+            ("Content-Disposition: attachment; filename=one.bin\r\n", true),
+            ("Content-Disposition: attachment; filename=one.bin\r\nContent-Disposition: inline\r\n", false),
+            ("Content-Disposition: inline\r\nContent-Disposition: attachment; filename=one.bin\r\n", false),
+        ] {
+            let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{fields}\r\n", body.len()).into_bytes();
+            wire.extend_from_slice(&body);
+            let response = read_response_traced(
+                wire.as_slice(), BodyLimits::uniform(MAX_BODY_BYTES), &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(3), false, None, true, false,
+            );
+            assert_eq!(response.is_ok(), accepted, "{fields:?}");
+            if !accepted {
+                assert!(response.err().unwrap().text.contains("2097152-byte limit"));
+            }
+        }
+    }
+
+    #[test]
     fn persistence_requires_complete_unambiguous_http11() {
         let parse = |wire: &[u8], skip_redirect| {
             read_response(
@@ -2921,7 +3032,6 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\nConnection: close\r\n\r\nbody",
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: bad value\r\n\r\nbody",
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbodyEXTRA",
-            b"HTTP/1.1 204 No Content\r\nContent-Length: 4\r\n\r\n",
             b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
             b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
             b"HTTP/1.1 100 Continue\r\nConnection: close\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
@@ -2946,6 +3056,29 @@ mod tests {
             .unwrap();
             assert_eq!(error.http_bytes, wire.len());
         }
+    }
+
+    #[test]
+    fn no_content_rejects_forbidden_framing_without_rejecting_304_metadata() {
+        for field in ["Content-Length: 0", "Content-Length: 1", "Transfer-Encoding: chunked"] {
+            let wire = format!("HTTP/1.1 204 No Content\r\n{field}\r\n\r\n");
+            assert!(parse(wire.as_bytes(), 0).is_err(), "accepted forbidden 204 field: {field}");
+        }
+        assert_eq!(parse(b"HTTP/1.1 204 No Content\r\n\r\n", 0).unwrap().status, 204);
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
+    }
+
+    #[test]
+    fn not_modified_rejects_ambiguous_or_legacy_transfer_framing() {
+        for (wire, reason) in [
+            (b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\nContent-Length: 42\r\n\r\n".as_slice(), "both Transfer-Encoding and Content-Length"),
+            (b"HTTP/1.0 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(), "HTTP/1.0 cannot use Transfer-Encoding"),
+        ] {
+            let error = parse(wire, 0).expect_err("unsafe 304 framing was accepted");
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", 0).unwrap().status, 304);
     }
 
     #[test]
@@ -3048,6 +3181,23 @@ mod tests {
                 assert!(error.contains("content coding=gzip."), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn failure_activity_hides_url_paths_and_queries_for_every_request_method() {
+        let mut events: Vec<String> = [
+            "GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS", "EXTENSION",
+        ].iter().map(|method| format!(
+            "{method} https://example.test/reset/path-token?query-token=private"
+        )).collect();
+        events.push("HTTP 302 redirect to https://example.test/redirect/path-token?query-token=private".into());
+        events.push("TLS 1.2: certificate chain verified".into());
+        let output = failure_with_activity("HTTP body is truncated.".into(), &events);
+        assert!(!output.contains("query-token") && !output.contains("private"), "{output}");
+        assert!(!output.contains("path-token"), "{output}");
+        assert_eq!(output.matches("[path omitted]").count(), 9);
+        assert_eq!(output.matches("?[query omitted]").count(), 9);
+        assert!(output.contains("TLS 1.2: certificate chain verified"));
     }
 
     #[test]

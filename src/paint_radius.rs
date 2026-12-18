@@ -9,7 +9,7 @@ pub struct UniformBorder {
     pub alpha: u8,
 }
 
-fn rounded_coverage(px: f64, py: f64, width: f64, height: f64, radius: f64) -> u32 {
+pub(super) fn rounded_coverage(px: f64, py: f64, width: f64, height: f64, radius: f64) -> u32 {
     if px < 0.0 || py < 0.0 || px >= width || py >= height {
         return 0;
     }

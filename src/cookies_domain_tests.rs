@@ -306,3 +306,42 @@ fn private_suffix_cannot_be_skipped_by_choosing_a_still_higher_parent() {
     assert_eq!(header(&jar, "https://kawasaki.jp/"), "base=yes");
     assert_eq!(header(&jar, "https://a.kawasaki.jp/"), "");
 }
+
+#[test]
+fn terminal_root_dot_cookie_scope_matches_canonical_dns_site() {
+    let jar = Session::default();
+    let dotted = url("https://a.example.com./account");
+    let plain = url("https://a.example.com/account");
+    assert_eq!(dotted.host, "a.example.com.");
+    jar.set_at(&dotted, "host=one; Path=/; Secure; HttpOnly; SameSite=Strict", true, NOW).unwrap();
+    assert_eq!(header(&jar, "https://a.example.com./account"), "host=one");
+    assert_eq!(header(&jar, "https://a.example.com/account"), "host=one");
+    assert_eq!(header(&jar, "https://b.example.com/account"), "");
+    jar.set_at(&dotted, "site=two; Domain=example.com; Path=/; Secure; SameSite=Strict", true, NOW).unwrap();
+    assert_eq!(header(&jar, "https://b.example.com/account"), "site=two");
+    assert!(jar.set_at(&dotted, "bad=no; Domain=example.com.; Path=/", true, NOW).is_err());
+    assert!(same_site(&dotted, &plain));
+    assert!(same_site(&plain, &dotted));
+    let other_tenant = url("https://bob.github.io./");
+    let alice = url("https://alice.github.io/");
+    assert!(!same_site(&other_tenant, &alice));
+    let partition = Partition::new(&dotted);
+    assert!(partition.matches(&plain));
+    assert!(partition.matches(&url("https://b.example.com/")));
+    assert!(!partition.matches(&url("https://other.example.net/")));
+    let tenant_partition = Partition::new(&url("https://alice.github.io./"));
+    assert!(tenant_partition.matches(&url("https://a.alice.github.io/")));
+    assert!(!tenant_partition.matches(&other_tenant));
+    assert!(jar.set_at(&url("https://alice.github.io./"),
+        "tenant=bad; Domain=github.io; Path=/", true, NOW).is_err());
+    let third_party = url("https://widget.other.test/resource");
+    let dotted_access = Access::new(Some(&dotted), &third_party);
+    jar.set_at_with_access(&third_party,
+        "part=kept; Secure; Partitioned; SameSite=None; Path=/",
+        dotted_access, true, false, NOW).unwrap();
+    assert_eq!(jar.get_at_with_access(&third_party,
+        Access::new(Some(&plain), &third_party), false, false, false, NOW), "part=kept");
+    assert_eq!(jar.get_at_with_access(&third_party,
+        Access::new(Some(&url("https://other.example.net/")), &third_party),
+        false, false, false, NOW), "");
+}

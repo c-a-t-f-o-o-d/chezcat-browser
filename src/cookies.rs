@@ -56,6 +56,7 @@ impl Partition {
 }
 
 fn partition_site(host: &str) -> &str {
+    let host = canonical_cookie_host(host).unwrap_or(host);
     if host.parse::<IpAddr>().is_ok() {
         host
     } else {
@@ -72,7 +73,7 @@ pub(crate) struct Access<'a> {
 
 impl<'a> Access<'a> {
     pub(crate) fn new(top_level: Option<&'a HttpUrl>, target: &HttpUrl) -> Self {
-        let top_level = top_level.filter(|origin| valid_host(&origin.host));
+        let top_level = top_level.filter(|origin| canonical_cookie_host(&origin.host).is_some());
         Self {
             unpartitioned: top_level.is_some_and(|origin| same_site(origin, target)),
             top_level,
@@ -242,7 +243,8 @@ impl Session {
                 && old.name == cookie.name
                 && (domain_matches(&old.domain, &cookie.domain)
                     || domain_matches(&cookie.domain, &old.domain))
-                && path_matches(&cookie.path, &old.path)
+                && (path_matches(&cookie.path, &old.path)
+                    || path_matches(&old.path, &cookie.path))
         }) {
             return Err("Document scripts cannot shadow an HttpOnly cookie.".into());
         }
@@ -298,6 +300,9 @@ impl Session {
         &self, url: &HttpUrl, access: Access<'_>, document: bool, same_site: bool,
         top_level_safe: bool, now: i64,
     ) -> String {
+        let Some(host) = canonical_cookie_host(&url.host) else {
+            return String::new();
+        };
         let Ok(mut store) = self.store.lock() else {
             return String::new();
         };
@@ -307,9 +312,9 @@ impl Session {
             .iter()
             .filter(|cookie| {
                 access.allows(cookie) && (if cookie.host_only {
-                    cookie.domain.eq_ignore_ascii_case(&url.host)
+                    cookie.domain.eq_ignore_ascii_case(host)
                 } else {
-                    domain_matches(&url.host, &cookie.domain)
+                    domain_matches(host, &cookie.domain)
                         && !crate::public_suffix::is_public_suffix(&cookie.domain)
                 })
                     && path_matches(&url.path, &cookie.path)
@@ -362,7 +367,9 @@ fn parse_cookie(url: &HttpUrl, text: &str, access: Access<'_>, http: bool, now: 
     {
         return Err("Cookie input must use ASCII without control characters.".into());
     }
-    if !valid_host(&url.host) || url.path.len() > 16 * 1024 {
+    let host = canonical_cookie_host(&url.host)
+        .ok_or("Cookie origin is outside the supported URL subset.")?;
+    if url.path.len() > 16 * 1024 {
         return Err("Cookie origin is outside the supported URL subset.".into());
     }
     let mut fields = text.split(';');
@@ -420,7 +427,7 @@ fn parse_cookie(url: &HttpUrl, text: &str, access: Access<'_>, http: bool, now: 
             }
         }
     }
-    let host = url.host.to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
     let mut scope = host.clone();
     let mut host_only = true;
     // An empty attribute is ignored. Keep its presence for the stricter
@@ -531,6 +538,16 @@ fn valid_value(value: &str) -> bool {
         .all(|byte| matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e))
 }
 
+/// Cookie DNS identity omits one terminal root marker. Keep the URL origin's
+/// own spelling separate, and keep Domain attribute validation strict.
+fn canonical_cookie_host(host: &str) -> Option<&str> {
+    let bare = host.strip_suffix('.').unwrap_or(host);
+    if host.ends_with('.') && bare.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+    valid_host(bare).then_some(bare)
+}
+
 fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 253
@@ -561,17 +578,22 @@ fn domain_matches(host: &str, domain: &str) -> bool {
 /// but HTTP and HTTPS remain separate. IPs/public-suffix hosts match exactly.
 /// Never use this to loosen CSP, CORS, script or resource credential checks.
 pub(crate) fn same_site(left: &HttpUrl, right: &HttpUrl) -> bool {
-    if left.secure != right.secure || !valid_host(&left.host) || !valid_host(&right.host) {
+    if left.secure != right.secure {
         return false;
     }
-    if left.host.eq_ignore_ascii_case(&right.host) {
+    let (Some(left_host), Some(right_host)) =
+        (canonical_cookie_host(&left.host), canonical_cookie_host(&right.host))
+    else {
+        return false;
+    };
+    if left_host.eq_ignore_ascii_case(right_host) {
         return true;
     }
-    if left.host.parse::<IpAddr>().is_ok() || right.host.parse::<IpAddr>().is_ok() {
+    if left_host.parse::<IpAddr>().is_ok() || right_host.parse::<IpAddr>().is_ok() {
         return false;
     }
-    let left = left.host.to_ascii_lowercase();
-    let right = right.host.to_ascii_lowercase();
+    let left = left_host.to_ascii_lowercase();
+    let right = right_host.to_ascii_lowercase();
     match (
         crate::public_suffix::registrable_domain(&left),
         crate::public_suffix::registrable_domain(&right),
@@ -1071,6 +1093,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(request(&session, &https), "auth=replaced");
+    }
+
+    #[test]
+    fn script_cannot_shadow_deeper_http_only_cookie_from_broader_path() {
+        let session = Session::default();
+        let target = url("https://example.test/login/page");
+        session.set_at(&target, "auth=private; Secure; HttpOnly; Path=/login", true, NOW).unwrap();
+        assert!(session.set_at(&target, "auth=shadow; Secure; Path=/", false, NOW).is_err());
+        assert!(session.set_at(&target, "auth=; Secure; Path=/; Max-Age=0", false, NOW).is_err());
+        assert!(session.set_at(&target,
+            "auth=shadow; Secure; Domain=example.test; Path=/", false, NOW).is_err());
+        session.set_at(&target, "auth=elsewhere; Secure; Path=/other", false, NOW).unwrap();
+        session.set_at(&target, "other=visible; Secure; Path=/", false, NOW).unwrap();
+        assert_eq!(request(&session, &target), "auth=private; other=visible");
+        assert_eq!(session.get_at(&target, true, true, false, NOW), "other=visible");
+        session.set_at(&target, "auth=server; Secure; HttpOnly; Path=/", true, NOW).unwrap();
+        assert_eq!(request(&session, &target), "auth=private; other=visible; auth=server");
     }
 
     #[test]
