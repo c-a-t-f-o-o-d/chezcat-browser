@@ -5099,10 +5099,13 @@ mod tests {
                 }
             }
         }
-        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"var s=document.getElementById('single').style;s.cssText='background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box';");
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"var s=document.getElementById('single').style;s.backgroundOrigin='border-box';");
         assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();let rect=app.page.border_rects[nodes[1]].unwrap();let frame=app.draw();let y=152-app.scroll;
-        for(x,color)in [(8,0xffffff),(20,0x228844),(rect.width/4+4,0x3366cc)]{assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+x as usize],color,"CSSOM shorthand/{x}");assert_eq!(app.page.link_node_at(x,152),Some(nodes[1]));}
-        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.cssText+=';background:content-box url(Boxes.PPM) padding-box border-box';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"invalid three-box declaration preserves earlier full layer");
+        for(x,color)in [(8,0xffffff),(20,0x228844),(rect.width/4+4,0x3366cc)]{assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+x as usize],color,"CSSOM longhand on shorthand image/{x}");assert_eq!(app.page.link_node_at(x,152),Some(nodes[1]));}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.backgroundOrigin='not-a-box';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"invalid longhand preserves shorthand image positioning");
+        let before=app.document.attr(nodes[1],"style").unwrap().to_owned();
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.cssText='background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box';");
+        assert_eq!(result.errors,1,"existing indexed full shorthand refusal retained");assert_eq!(app.document.attr(nodes[1],"style"),Some(before.as_str()));app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"refused full shorthand mutation preserves pixels");
     }
 
     #[test]
