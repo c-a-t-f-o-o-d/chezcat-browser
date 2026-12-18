@@ -5064,6 +5064,39 @@ throw new Error('hidden detail');
     }
 
     #[test]
+    fn form_action_path_admits_same_authority_redirected_result() {
+        let mut site = Site::new();
+        let port = site.location.url.as_ref().unwrap().port;
+        site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
+        let mut policy = csp::PolicySet::new(&site.location);
+        policy.add_header(&format!("form-action http://localhost:{port}/post-303"));
+        let origin = site.location.url.clone();
+        let request = http::Request::FormPost {
+            encoding: http::FormPostEncoding::UrlEncoded,
+            body: b"field=value".to_vec(),
+            origin: origin.clone(),
+        };
+        let target = navigation::resolve("/post-303", &site.location).unwrap();
+        policy.allows_form_action(&target).unwrap();
+        let loaded = load_request_with_options(
+            &target, &request, &AtomicBool::new(false), &|_| {},
+            &trust::Store::unconfigured(), http::FetchMode::Normal,
+            LoadOptions {
+                form_policy: Some(Arc::new(policy)),
+                script_origin: origin.clone(), cookie_origin: origin,
+                javascript: false, images: false,
+                ..LoadOptions::default()
+            },
+        );
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let loaded = loaded.unwrap_or_else(|error| panic!("{error}; paths={paths:?}"));
+        assert_eq!(loaded.document.title, "Form result");
+        assert!(paths.starts_with(&["/post-303".into(), "/post-result".into()]), "{paths:?}");
+    }
+
+    #[test]
     fn post_document_metadata_tracks_redirects_while_assets_always_use_get() {
         let site = Site::new();
         let request = http::Request::FormPost {
