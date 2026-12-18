@@ -537,6 +537,9 @@ fn fetch_in_pool(
             // Navigation selects the destination's partition at each hop.
             // Subresources retain the owning top-level site across redirects.
             let top_level = if document { Some(&current) } else { resource_document };
+            // Freeze the clear generation before constructing/sending this hop.
+            let cookie_clear_generation = pool.cookies.as_deref()
+                .map(crate::cookies::Session::clear_generation).transpose()?;
             let cookie_access = crate::cookies::Access::new(top_level, &current);
             if let Some(cookies) = pool.cookies.as_ref().filter(|_| resource_credentials_allowed) {
                 let value = cookies.request_header_with_access(
@@ -581,7 +584,8 @@ fn fetch_in_pool(
                     }
                 };
                 cookie_counts = Some(store_response_cookies(
-                    cookie_store, &current, cookie_access, document || cookie_same_site, headers,
+                    cookie_store, &current, cookie_access, document || cookie_same_site,
+                    cookie_clear_generation, headers,
                 ));
                 // An ineligible response must never enter the script queue.
                 // The completed exchange reports its network error normally.
@@ -656,7 +660,8 @@ fn fetch_in_pool(
                 check_resource_corp(origin, &current, &message.headers)?;
             }
             let (accepted, declined) = cookie_counts.unwrap_or_else(|| store_response_cookies(
-                cookie_store, &current, cookie_access, document || cookie_same_site, &message.headers,
+                cookie_store, &current, cookie_access, document || cookie_same_site,
+                cookie_clear_generation, &message.headers,
             ));
             if accepted + declined > 0 {
                 events.push(format!("Set-Cookie headers: {accepted} processed by the bounded session store; {declined} declined. Cookie values are omitted from this report."));
@@ -758,6 +763,7 @@ fn store_response_cookies(
     url: &HttpUrl,
     access: crate::cookies::Access<'_>,
     same_site: bool,
+    clear_generation: Option<u64>,
     headers: &[(String, String)],
 ) -> (usize, usize) {
     let mut accepted = 0;
@@ -766,7 +772,8 @@ fn store_response_cookies(
         if !name.eq_ignore_ascii_case("set-cookie") {
             continue;
         }
-        if store.is_some_and(|cookies| cookies.set_http_with_access(url, value, access, same_site).is_ok()) {
+        if store.zip(clear_generation).is_some_and(|(cookies, generation)|
+            cookies.set_http_with_access_at_generation(url, value, access, same_site, generation).is_ok()) {
             accepted += 1;
         } else {
             declined += 1;
