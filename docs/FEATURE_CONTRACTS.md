@@ -536,3 +536,16 @@ remain unchanged. Local checks cover HTML and CSS roles, nested tables,
 anonymous rows, zoom, pixels, images, resize, scrolling and link/control input.
 Captions, spans, collapsed borders, repeated printing and full table formatting
 acceptance remain partial.
+
+### Default top table captions
+
+HTML captions and computed table-caption boxes retain their text, images and
+links above the admitted table grid, including captions occurring after rows.
+Caption boxes use the grid border-edge width while the grid background, border
+and overflow clip remain below them. Multiple captions keep source order;
+hidden captions are omitted, caption-only tables do not duplicate content,
+and nested tables retain their own captions. Grid scrolling leaves captions
+outside that scrollport. Native node identities remain unchanged. Local checks
+cover pixels, resource retention, resize, scrolling, class changes and input.
+Caption-side bottom, full intrinsic caption/wrapper sizing, spans, collapsed
+borders, fragmentation and full table formatting acceptance remain partial.

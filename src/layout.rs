@@ -1002,6 +1002,9 @@ impl ViewportLayout {
         let mut stack = doc.nodes[node].children.clone();
         while let Some(child) = stack.pop() {
             if child >= descendants.len() || descendants[child] { continue; }
+            if let Some(parent) = self.scroll_parents.get(child).copied().flatten() {
+                if parent != node && !descendants[parent] { continue; }
+            }
             descendants[child] = true;
             stack.extend_from_slice(&doc.nodes[child].children);
         }
@@ -1953,6 +1956,13 @@ fn format_viewport(
     if !engine.layout.raw_hits.is_empty() {
         engine.layout.clip_parents = (0..doc.nodes.len())
             .map(|node| engine.clip_parent(node)).collect();
+        // A caption is a wrapper child, outside its grid scrollport. Retain
+        // source parents during layout, then publish these formatting edges.
+        for node in 0..doc.nodes.len() {
+            if let Some(grid) = engine.caption_grid_parent(node) {
+                engine.parents[node] = engine.parents[grid];
+            }
+        }
         engine.layout.scroll_parents = std::mem::take(&mut engine.parents);
     }
     Ok(Layout { viewport: engine.layout, stylesheet_cache })
@@ -2527,7 +2537,8 @@ impl<'a> Engine<'a> {
                 }
                 None
             }
-            _ => self.parents[node],
+            _ => self.caption_grid_parent(node)
+                .map_or(self.parents[node], |grid| self.parents[grid]),
         }
     }
 
@@ -3297,6 +3308,10 @@ impl<'a> Engine<'a> {
             .saturating_add(margin[0])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
         let outer_width = (width + horizontal).max(0);
+        // Captions belong to the table wrapper, before the decorated grid.
+        let y = if style.display == Display::Table {
+            self.table_captions(index, style, link, depth, x, y, outer_width)
+        } else { y };
         let top = y + border[0] + padding[0];
         let left = x + border[3] + padding[3];
         let colors = style.border_color.map(|color| color.unwrap_or(style.color));
@@ -3574,6 +3589,35 @@ impl<'a> Engine<'a> {
         self.separate("\n");
     }
 
+    fn caption_grid_parent(&self, node: usize) -> Option<usize> {
+        if self.styles[node].display_alias != Some("table-caption") { return None; }
+        self.parents[node].filter(|&parent| self.styles[parent].display == Display::Table)
+    }
+
+    fn table_captions(
+        &mut self, index: usize, style: &Style, link: Option<usize>, depth: usize,
+        x: i32, y: i32, width: i32,
+    ) -> i32 {
+        // Reuse the row collector's visit bound. Keep all admitted captions in
+        // source order, including ones occurring after rows, without DOM edits.
+        let captions: Vec<_> = self.layout_children(index).iter().copied()
+            .take(table_rows::MAX_TABLE_VISITS)
+            .filter(|&node| self.styles[node].display_alias == Some("table-caption"))
+            .collect();
+        if captions.is_empty() { return y; }
+        let metrics = self.line_metrics(style);
+        let previous = std::mem::replace(&mut self.flow,
+            Flow::new(x, x.saturating_add(width), y, style.align, style.white_space, metrics));
+        for node in captions {
+            if self.finished() { break; }
+            self.walk(node, link, depth + 1);
+            self.finish_line(false, 0);
+        }
+        let bottom = self.flow.y;
+        self.flow = previous;
+        bottom
+    }
+
     fn table_columns(&mut self, rows: &[TableRow], depth: usize) -> Vec<(i32, i32, f32)> {
         let mut columns =
             vec![(0, 0, 0.0f32); rows.iter().map(|row| row.cells.len()).max().unwrap_or(0)];
@@ -3605,7 +3649,9 @@ impl<'a> Engine<'a> {
         let rows = self.table_rows(index);
         if rows.is_empty() {
             for &child in self.layout_children(index) {
-                self.walk(child, link, depth + 1);
+                if self.styles[child].display_alias != Some("table-caption") {
+                    self.walk(child, link, depth + 1);
+                }
             }
             return;
         }
@@ -8913,3 +8959,22 @@ mod table_background_tests;
 #[cfg(test)]
 #[path = "layout_table_order_tests.rs"]
 mod table_order_tests;
+
+#[cfg(test)]
+#[path = "layout_table_caption_tests.rs"]
+mod table_caption_tests;
+
+// Grid scrolling preserves the separate caption box and its link geometry.
+#[cfg(test)]
+#[test]
+fn caption_stays_outside_the_grid_when_its_rows_scroll() {
+    let d=crate::html::parse("<style>html,body{margin:0}table{width:240px;height:40px;border-spacing:0;overflow:auto}caption{height:20px}td{height:40px;padding:0;border:0}</style><table id=t><caption><a href='#caption'>Caption</a></caption><tr><td>RowOne</td></tr><tr><td>RowTwo</td></tr><tr><td>RowThree</td></tr><tr><td>RowFour</td></tr></table>");
+    let t=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("t")).unwrap();
+    let mut p=build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());
+    let caption=p.runs.iter().find(|r|r.text=="Caption").unwrap();
+    let (x,y)=(caption.x+1,caption.y+1);let row=p.runs.iter().find(|r|r.text=="RowOne").unwrap().y;
+    assert!(p.set_nested_scroll(&d,t,40).unwrap());
+    assert_eq!(p.runs.iter().find(|r|r.text=="Caption").unwrap().y+1,y);
+    assert_eq!(p.runs.iter().find(|r|r.text=="RowOne").unwrap().y,row-40);
+    assert_eq!(p.link_at(x,y),Some("#caption"));
+}

@@ -1883,6 +1883,7 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
             style.legacy_align = Some(Align::Center);
         }
         "table" => style.display = Display::Table,
+        "caption" => {style.display=Display::Block;style.display_alias=Some("table-caption");},
         "thead" | "tbody" | "tfoot" => {style.display=Display::TableRowGroup;style.display_alias=match tag{"thead"=>Some("table-header-group"),"tfoot"=>Some("table-footer-group"),_=>None};},
         "tr" => style.display = Display::TableRow,
         "td" | "th" => {
@@ -4155,7 +4156,7 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
 }
 
 fn display_value(value:&str)->Option<Display>{Some(match value{
-    "none"=>Display::None,"block"|"list-item"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
+    "none"=>Display::None,"block"|"list-item"|"table-caption"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
 })}
 fn list_style_type_value(value: &str) -> Option<ListStyle> {
     Some(match value {
@@ -4296,7 +4297,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         return;
     }
     match declaration.name.as_str() {
-        "display" => {if let Some(parsed)=display_value(&value){style.display=parsed;style.display_alias=match value.as_str(){"list-item"=>Some("list-item"),"table-header-group"=>Some("table-header-group"),"table-footer-group"=>Some("table-footer-group"),_=>None};}},
+        "display" => {if let Some(parsed)=display_value(&value){style.display=parsed;style.display_alias=match value.as_str(){"list-item"=>Some("list-item"),"table-caption"=>Some("table-caption"),"table-header-group"=>Some("table-header-group"),"table-footer-group"=>Some("table-footer-group"),_=>None};}},
         "overflow" | "overflow-x" | "overflow-y" => { overflow::apply(style, parent, &declaration.name, &value); }
         "inset" => {
             if let Some(values) = inset_values(&value) {
