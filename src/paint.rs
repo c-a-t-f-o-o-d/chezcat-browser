@@ -30,6 +30,10 @@ mod resample_tests;
 #[path = "paint_background_tests.rs"]
 mod background_tests;
 
+#[cfg(test)]
+#[path = "paint_tests.rs"]
+mod rounded_background_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipRect {
     pub left: i32,
@@ -599,7 +603,11 @@ fn image_axis(
 }
 
 fn image_mix(samples: [u32; 4], x: u32, y: u32, background: u32) -> u32 {
-    if x == 0 && y == 0 {
+    // Identical texels have no interpolation variation. Composite once with
+    // the existing exact alpha rounding instead of mixing four equal values.
+    if (x == 0 && y == 0)
+        || (samples[0] == samples[1] && samples[0] == samples[2] && samples[0] == samples[3])
+    {
         return image_source_over(samples[0], background);
     }
     let weights = [(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y];
@@ -661,6 +669,31 @@ fn image_source_over(pixel: u32, background: u32) -> u32 {
     output
 }
 
+// Apply geometric coverage to premultiplied samples before the single
+// destination composite. Coverage255 retains existing sampling arithmetic.
+fn image_mix_coverage(samples: [u32; 4], x: u32, y: u32, background: u32, coverage: u32, backing: Option<u32>) -> u32 {
+    if coverage == 255 { return image_mix(samples, x, y, backing.unwrap_or(background)); }
+    if coverage == 0 { return background; }
+    let weights = [(256-x)*(256-y), x*(256-y), (256-x)*y, x*y];
+    let alpha: u64 = samples.iter().zip(weights)
+        .map(|(pixel, weight)| u64::from(pixel >> 24) * u64::from(weight)).sum();
+    let material_denominator = 255u64 * 65_536;
+    let denominator = 255 * material_denominator;
+    let covered_alpha = if backing.is_some() { material_denominator } else { alpha } * u64::from(coverage);
+    let mut output = 0;
+    for shift in [0, 8, 16] {
+        let source: u64 = samples.iter().zip(weights).map(|(pixel, weight)|
+            u64::from((pixel >> shift) & 255) * u64::from(pixel >> 24) * u64::from(weight))
+            .sum::<u64>();
+        let material = source + backing.map_or(0, |color|
+            u64::from((color >> shift) & 255) * (material_denominator-alpha));
+        output |= (((material * u64::from(coverage)
+            + u64::from((background >> shift) & 255) * (denominator-covered_alpha)
+            + denominator/2) / denominator) as u32) << shift;
+    }
+    output
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BackgroundPresentation {
     pub size: crate::css::BackgroundSize,
@@ -683,9 +716,9 @@ fn background_axis(pixel: i64, start: i64, extent: u64, repeat: bool) -> Option<
 }
 
 impl Canvas {
-    /// Paint one background layer. `rect` is the border-box clip and `origin`
-    /// the padding-box positioning area. Work is proportional only to visible
-    /// surface pixels: no expanded bitmap, tile list or tile-count allocation.
+    /// Paint one rectangular layer, independently positioned within origin.
+    /// Work is bounded by visible pixels, without expanded bitmaps or tiles.
+    /// Native controls retain this rectangular entry.
     pub fn background_image(
         &mut self,
         rect: ClipRect,
@@ -693,18 +726,58 @@ impl Canvas {
         bitmap: &crate::image::Bitmap,
         presentation: BackgroundPresentation,
     ) {
+        self.rounded_background_image(rect, origin, bitmap, presentation, 0.0);
+    }
+
+    /// Equal circular painting corners. The caller resolves the inner radius
+    /// from final outer geometry; zero retains the rectangular fast paths.
+    pub(crate) fn rounded_background_image(
+        &mut self, rect: ClipRect, origin: ClipRect,
+        bitmap: &crate::image::Bitmap, presentation: BackgroundPresentation, radius: f32,
+    ) {
+        self.background_layer(rect, origin, bitmap, presentation, radius, None);
+    }
+
+    /// Flatten the existing opaque color and image material before applying
+    /// curved coverage. Missing/invalid image data never hides the color.
+    pub(crate) fn colored_background_image(
+        &mut self, rect: ClipRect, origin: ClipRect, bitmap: Option<&crate::image::Bitmap>,
+        presentation: BackgroundPresentation, radius: f32, color: u32,
+    ) {
+        if let Some(bitmap) = bitmap {
+            self.background_layer(rect, origin, bitmap, presentation, radius, Some(color));
+        } else {
+            self.fill_rounded_rect_alpha(rect.left, rect.top, rect.right.saturating_sub(rect.left),
+                rect.bottom.saturating_sub(rect.top), radius, color, 255);
+        }
+    }
+
+    fn background_layer(
+        &mut self, rect: ClipRect, origin: ClipRect, bitmap: &crate::image::Bitmap,
+        presentation: BackgroundPresentation, radius: f32, backing: Option<u32>,
+    ) {
+        if !radius.is_finite() { return; }
+        let authored_radius = radius;
+        let radius = f64::from(radius.max(0.0)).min(
+            f64::from(rect.right.saturating_sub(rect.left).min(rect.bottom.saturating_sub(rect.top)).max(0)) * 0.5);
+        let reject = |canvas: &mut Self| {
+            if let Some(color) = backing {
+                canvas.fill_rounded_rect_alpha(rect.left, rect.top, rect.right.saturating_sub(rect.left),
+                    rect.bottom.saturating_sub(rect.top), radius as f32, color, 255);
+            }
+        };
         if bitmap.width == 0 || bitmap.height == 0 || self.pixels.is_empty()
             || bitmap.width > 16_384 || bitmap.height > 16_384
             || !presentation.scale.is_finite() || presentation.scale <= 0.0
             || presentation.position.iter().any(|&(fraction, offset)| !fraction.is_finite() || !offset.is_finite())
         {
-            return;
+            return reject(self);
         }
-        let Some(count) = bitmap.width.checked_mul(bitmap.height) else { return; };
-        if count > bitmap.pixels.len() || count > crate::image::MAX_PIXELS { return; }
+        let Some(count) = bitmap.width.checked_mul(bitmap.height) else { return reject(self); };
+        if count > bitmap.pixels.len() || count > crate::image::MAX_PIXELS { return reject(self); }
         let ow = i64::from(origin.right) - i64::from(origin.left);
         let oh = i64::from(origin.bottom) - i64::from(origin.top);
-        if ow <= 0 || oh <= 0 { return; }
+        if ow <= 0 || oh <= 0 { return reject(self); }
         let (sw, sh) = (bitmap.width as f64, bitmap.height as f64);
         let (dw, dh) = match presentation.size {
             crate::css::BackgroundSize::Auto => (sw * f64::from(presentation.scale), sh * f64::from(presentation.scale)),
@@ -723,7 +796,7 @@ impl Canvas {
                     if !matches!(dimensions[axis], crate::css::Length::Auto) {
                         // Lengths are already computed by CSS. Percentages use
                         // the unzoomed positioning area, then zoom exactly once.
-                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return; };
+                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return reject(self); };
                         resolved[axis] = Some(f64::from(value) * scale);
                     }
                 }
@@ -737,7 +810,7 @@ impl Canvas {
         };
         if !dw.is_finite() || !dh.is_finite() || dw <= 0.0 || dh <= 0.0
             || dw.round() > f64::from(i32::MAX) || dh.round() > f64::from(i32::MAX)
-        { return; }
+        { return reject(self); }
         let (width, height) = (dw.round().max(1.0) as u64, dh.round().max(1.0) as u64);
         let x = (f64::from(origin.left) + (ow as f64 - width as f64) * f64::from(presentation.position[0].0)
             + f64::from(presentation.position[0].1)).round();
@@ -746,23 +819,38 @@ impl Canvas {
         if !x.is_finite() || !y.is_finite()
             || x < f64::from(i32::MIN) || x > f64::from(i32::MAX)
             || y < f64::from(i32::MIN) || y > f64::from(i32::MAX)
-        { return; }
+        { return reject(self); }
         let (x, y) = (x as i64, y as i64);
         let mut visible = rect.intersect(self.clip).intersect(ClipRect::new(0, 0, self.width as i32, self.height as i32));
         // A nonrepeating image cannot contribute outside its destination. In
         // particular, a small decorative image must not scan a whole page.
-        if !presentation.repeat[0] {
+        if backing.is_none() && !presentation.repeat[0] {
             visible.left = i64::from(visible.left).max(x).min(i64::from(visible.right)) as i32;
             visible.right = i64::from(visible.right).min(x + width as i64).max(i64::from(visible.left)) as i32;
         }
-        if !presentation.repeat[1] {
+        if backing.is_none() && !presentation.repeat[1] {
             visible.top = i64::from(visible.top).max(y).min(i64::from(visible.bottom)) as i32;
             visible.bottom = i64::from(visible.bottom).min(y + height as i64).max(i64::from(visible.top)) as i32;
         }
         if visible.left >= visible.right || visible.top >= visible.bottom { return; }
+        // A validated opaque one-texel image is spatially constant. When its
+        // tiles cover the complete painting box, use the existing rounded
+        // color spans instead of resampling and evaluating every interior
+        // pixel. Keep partial coverage, source alpha and invalid data below.
+        if radius > 0.0 && bitmap.width == 1 && bitmap.height == 1
+            && rect.right.checked_sub(rect.left).is_some()
+            && rect.bottom.checked_sub(rect.top).is_some()
+            && bitmap.pixels[0] >> 24 == 255
+            && (presentation.repeat[0] || (x <= i64::from(rect.left) && x + width as i64 >= i64::from(rect.right)))
+            && (presentation.repeat[1] || (y <= i64::from(rect.top) && y + height as i64 >= i64::from(rect.bottom)))
+        {
+            self.fill_rounded_rect_alpha(rect.left, rect.top, rect.right.saturating_sub(rect.left),
+                rect.bottom.saturating_sub(rect.top), authored_radius, bitmap.pixels[0] & 0xffffff, 255);
+            return;
+        }
         // Exact-size tiles have no interpolation weights. Composite contiguous
         // source spans, wrapping only at tile edges, without a sampling table.
-        if width as usize == bitmap.width && height as usize == bitmap.height {
+        if backing.is_none() && radius == 0.0 && width as usize == bitmap.width && height as usize == bitmap.height {
             let Some(initial_x) = background_axis(i64::from(visible.left), x, width, presentation.repeat[0]) else { return; };
             for py in visible.top as usize..visible.bottom as usize {
                 let Some(source_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
@@ -807,16 +895,41 @@ impl Canvas {
             columns.extend((left..right).map(column));
         }
         for py in visible.top as usize..visible.bottom as usize {
-            let Some(offset_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
-            let vertical = image_axis(offset_y, height, bitmap.height, presentation.rendering);
+            let vertical = background_axis(py as i64, y, height, presentation.repeat[1])
+                .map(|offset| image_axis(offset, height, bitmap.height, presentation.rendering));
+            if vertical.is_none() && backing.is_none() { continue; }
             for px in left..right {
-                let Some(horizontal) = columns.get(px - left).copied().unwrap_or_else(|| column(px)) else { continue; };
+                let coverage = if radius == 0.0 { 255 } else {
+                    radius::rounded_coverage((px as i64-i64::from(rect.left)) as f64+0.5,
+                        (py as i64-i64::from(rect.top)) as f64+0.5,
+                        (i64::from(rect.right)-i64::from(rect.left)) as f64,
+                        (i64::from(rect.bottom)-i64::from(rect.top)) as f64, radius)
+                };
+                if coverage == 0 { continue; }
+                let horizontal = columns.get(px - left).copied().unwrap_or_else(|| column(px));
                 let Some(index) = py.checked_mul(self.width).and_then(|row| row.checked_add(px)) else { return; };
                 let Some(dst) = self.pixels.get_mut(index) else { return; };
                 // Integer pixelated expansions and nearest-neighbor sampling
                 // often select one texel on both axes. Their four weights sum
                 // to one, so composite that texel once, including its alpha.
-                if horizontal.first == horizontal.second && vertical.first == vertical.second {
+                let (Some(horizontal), Some(vertical)) = (horizontal, vertical) else {
+                    if let Some(color) = backing {
+                        *dst = image_source_over((coverage << 24) | color, *dst);
+                    }
+                    continue;
+                };
+                if coverage == 255 && horizontal.first == horizontal.second && vertical.first == vertical.second {
+                    let pixel = bitmap.pixels[vertical.first * bitmap.width + horizontal.first];
+                    *dst = image_source_over(pixel, backing.unwrap_or(*dst));
+                } else if backing.is_some() || coverage != 255 {
+                    let samples = [
+                        bitmap.pixels[vertical.first * bitmap.width + horizontal.first],
+                        bitmap.pixels[vertical.first * bitmap.width + horizontal.second],
+                        bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
+                        bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
+                    ];
+                    *dst = image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, coverage, backing);
+                } else if horizontal.first == horizontal.second && vertical.first == vertical.second {
                     *dst = image_source_over(bitmap.pixels[vertical.first * bitmap.width + horizontal.first], *dst);
                 } else {
                     let samples = [
@@ -1363,6 +1476,38 @@ fn accented_glyph(character: char) -> Option<[u8; 7]> {
 #[cfg(test)]
 mod tests {
     use super::{glyph, Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT, GLYPH_WIDTH, MISSING_GLYPH};
+
+    #[test]
+    fn uniform_bitmap_preserves_wide_clip_rect_geometry() {
+        use super::{BackgroundPresentation,ClipRect};
+        use crate::css::{BackgroundSize,ImageRendering};
+        use crate::image::Bitmap;
+        let single=Bitmap{width:1,height:1,pixels:vec![0xff228844]};
+        let uniform=Bitmap{width:2,height:2,pixels:vec![0xff228844;4]};
+        let presentation=BackgroundPresentation{size:BackgroundSize::Auto,repeat:[true;2],
+            position:[(0.0,0.0);2],scale:1.0,rendering:ImageRendering::Auto};
+        let origin=ClipRect::new(0,0,40,30);
+        for rect in [ClipRect{left:i32::MIN,top:0,right:30,bottom:20},
+            ClipRect{left:0,top:i32::MIN,right:30,bottom:20},
+            ClipRect{left:i32::MIN,top:i32::MIN,right:30,bottom:20}]
+        {
+            for radius in [3.0,8.0,1_000_000_000.0] {for backing in [None,Some(0x3366cc)] {
+                for clip in [None,Some(ClipRect::new(5,4,15,13))] {
+                    let mut image=Canvas::new(40,30);image.pixels.fill(0xbbaadd);image.set_clip(clip);
+                    let mut expected=Canvas::new(40,30);expected.pixels.fill(0xbbaadd);expected.set_clip(clip);
+                    if let Some(color)=backing {
+                        image.colored_background_image(rect,origin,Some(&single),presentation,radius,color);
+                        expected.colored_background_image(rect,origin,Some(&uniform),presentation,radius,color);
+                    } else {
+                        image.rounded_background_image(rect,origin,&single,presentation,radius);
+                        expected.rounded_background_image(rect,origin,&uniform,presentation,radius);
+                    }
+                    assert_eq!(image.pixels,expected.pixels,"{rect:?}/{radius}/{backing:?}/{clip:?}");
+                    if radius==3.0 {assert!(expected.pixels.contains(&0x228844),"nonempty positive control");}
+                }
+            }}
+        }
+    }
 
     #[test]
     fn native_size_images_preserve_clipping_and_every_alpha_value() {

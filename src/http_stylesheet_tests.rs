@@ -290,6 +290,7 @@ fn stylesheet_native_foreign_mime_is_unambiguous_and_taint_survives_return_home(
     second.put("/missing.css", 200, "", CSS);
     second.put("/wrong.css", 200, "Content-Type: text/html\r\n", b"<p>not CSS</p>");
     second.put("/duplicate.css", 200, "Content-Type: text/css\r\nContent-Type: text/plain\r\n", CSS);
+    second.put("/final-valid.css", 200, "Content-Type: text/plain\r\nContent-Type: text/css; charset=utf-8\r\n", CSS);
     second.put("/mixedcase.css", 200, "Content-Type: TeXt/CsS; charset=utf-8\r\n", CSS);
     first.jump("/out", &second.url("/back"), "");
     second.jump("/back", &first.url("/missing.css"), "");
@@ -300,6 +301,7 @@ fn stylesheet_native_foreign_mime_is_unambiguous_and_taint_survives_return_home(
         assert!(error.message.contains("Content-Type") || error.message.contains("content-type"), "{error}");
     }
     assert_eq!(pool.fetch_stylesheet(&second.url("/mixedcase.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
+    assert_eq!(pool.fetch_stylesheet(&second.url("/final-valid.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
     let error = pool.fetch_stylesheet(&first.url("/out"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
     assert!(error.message.contains("Cross-origin stylesheets require"), "return-home must retain foreign taint: {error}");
 }

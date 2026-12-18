@@ -143,9 +143,10 @@ impl<'a> State<'a> {
         if response.status == 206 || response.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-range")) {
             return Err("Stylesheets require a complete response; unsolicited partial content is not supported.".into());
         }
-        let content_type = unique_header(&response.headers, "content-type")?.unwrap_or("");
+        let has_content_type = response.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+        let content_type = response_content_type(&response.headers).unwrap_or("");
         let mime = content_type.split(';').next().unwrap_or("").trim();
-        if !mime.eq_ignore_ascii_case("text/css") && (self.cross_origin || !mime.is_empty()) {
+        if !mime.eq_ignore_ascii_case("text/css") && (self.cross_origin || has_content_type) {
             return Err(if mime.is_empty() {
                 "Cross-origin stylesheets require an unambiguous text/css Content-Type.".into()
             } else {

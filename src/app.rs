@@ -5070,6 +5070,105 @@ mod tests {
     }
 
     #[test]
+    fn rounded_colored_bitmap_app_pixels_gaps_missing_resize_scroll_and_measurement() {
+        let files=Fixture::new();std::fs::write(files.0.join("green.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path=files.write("colored-cards.html","<!doctype html><title>Rounded colored bitmap cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:48px;padding:8px;border:4px solid transparent;border-radius:24px;image-rendering:pixelated;background-origin:border-box;background-size:100% 100%;background-repeat:no-repeat}#plain,#full,#partial{background-image:url(green.ppm)}#full,#partial,#missing,#color{background-color:#3366cc}#partial{background-size:50% 100%}#missing{background-image:url(absent.ppm)}.zero{border-radius:0!important}</style><a id=plain href='next.html'></a><a id=full href='next.html'></a><a id=partial href='next.html'></a><a id=missing href='next.html'></a><a id=color href='next.html'></a><div style='height:300px'></div>");
+        let mut app=App::new();app.resize(640,520);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["plain","full","partial","missing","color"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert_eq!(nodes.map(|n|app.backgrounds.contains_key(&n)),[true,true,true,false,false],"native loaded/missing resource controls");
+        let first=app.draw();let pixel=|x:usize,y:i32|first.pixels[(app.content_top()+y)as usize*first.width+x];
+        assert_eq!(pixel(0,0),0xffffff,"existing rounded bitmap positive control");assert_eq!(pixel(30,36),0x228844);
+        assert_eq!(pixel(0,288),0xffffff,"existing rounded color positive control");assert_eq!(pixel(30,324),0x3366cc);
+        println!("colored bitmap observations: plain={:#x} full={:#x} partial={:#x} missing={:#x} color={:#x}",pixel(0,0),pixel(0,72),pixel(0,144),pixel(0,216),pixel(0,288));
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("colored bitmap cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(pixel(0,72),0xffffff,"colored bitmap must exclude the square outer corner");
+        for width in [640,480]{app.resize(width,520);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for(index,&node)in nodes.iter().enumerate(){let r=app.page.border_rects[node].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(0,index as i32*72,(width-12)/2+24,72));
+                if r.y>=scroll{for x in [0,r.width-1]{assert_eq!(frame.pixels[(app.content_top()+r.y-scroll)as usize*frame.width+x as usize],0xffffff,"corner/{width}/{scroll}/{index}/{x}");}}
+                let page_y=r.y+36;if page_y>=scroll{for(x,color)in [(r.width/4,if index<=2{0x228844}else{0x3366cc}),(r.width*3/4,if index<=1{0x228844}else{0x3366cc})]{assert_eq!(frame.pixels[(app.content_top()+page_y-scroll)as usize*frame.width+x as usize],color,"materials/{width}/{scroll}/{index}/{x}");assert_eq!(app.page.link_node_at(x,page_y),Some(node));}assert_eq!(app.page.link_node_at(r.width+1,page_y),None);}
+            }
+            for(a,b)in [(0,1),(3,4)]{let ar=app.page.border_rects[nodes[a]].unwrap();let br=app.page.border_rects[nodes[b]].unwrap();for y in 0..72{if ar.y+y<scroll{continue;}for x in 0..ar.width{assert_eq!(frame.pixels[(app.content_top()+ar.y+y-scroll)as usize*frame.width+x as usize],frame.pixels[(app.content_top()+br.y+y-scroll)as usize*frame.width+x as usize],"single edge composite/{width}/{scroll}/{a}/{b}/{x}/{y}");}}}
+        }}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('full').className='zero';");assert_eq!(result.errors,0);app.reflow();let r=app.page.border_rects[nodes[1]].unwrap();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll)as usize*frame.width],0x228844,"square class mutation");
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('full').className='';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll)as usize*frame.width],0xffffff,"restored curved edge");assert_eq!(app.page.link_node_at(30,r.y+36),Some(nodes[1]));
+    }
+
+    #[test]
+    fn rounded_bitmap_background_app_pixels_resize_scroll_cssom_and_measurement() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("round.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path=files.write("rounded-cards.html","<!doctype html><title>Rounded decorative cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:48px;padding:8px;border:4px solid transparent;image-rendering:pixelated;background-origin:border-box;background-size:100% 100%;background-repeat:no-repeat}#square,#image,#padding,#content{background-image:url(round.ppm)}#color{background-color:#228844}#color,#image,#padding,#content{border-radius:24px}#padding{background-clip:padding-box}#content{background-clip:content-box}.zero{border-radius:0!important}</style><a id=square href='next.html'></a><a id=color href='next.html'></a><a id=image href='next.html'></a><a id=padding href='next.html'></a><a id=content href='next.html'></a><div style='height:300px'></div>");
+        let mut app=App::new();app.resize(640,520);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["square","color","image","padding","content"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!([0,2,3,4].iter().all(|&i|app.backgrounds.contains_key(&nodes[i])),"All bitmap resources loaded before drawing");
+        let first=app.draw();let pixel=|x:usize,y:i32|first.pixels[(app.content_top()+y) as usize*first.width+x];
+        assert_eq!(pixel(0,0),0x228844,"square bitmap positive control");
+        assert_eq!(pixel(0,72),0xffffff,"rounded color positive control");
+        assert_eq!(pixel(30,108),0x228844,"rounded color interior positive control");
+        println!("rounded bitmap observations: color={:#x} image={:#x} padding={:#x} content={:#x}",pixel(0,72),pixel(0,144),pixel(4,220),pixel(12,300));
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("rounded bitmap cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(pixel(0,144),0xffffff,"rounded bitmap must exclude the square outer corner");
+        for width in [640,480]{app.resize(width,520);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for(index,&node)in nodes.iter().enumerate(){let r=app.page.border_rects[node].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(0,index as i32*72,(width-12)/2+24,72));
+                let inset=if index==3{4}else if index==4{12}else{0};
+                if r.y+inset>=scroll{for x in [inset,r.width-inset-1]{let value=frame.pixels[(app.content_top()+r.y+inset-scroll) as usize*frame.width+x as usize];assert_eq!(value,if index==0{0x228844}else{0xffffff},"corner width{width}/scroll{scroll}/card{index}/x{x}");}}
+                let page_y=r.y+36;if page_y>=scroll{assert_eq!(frame.pixels[(app.content_top()+page_y-scroll) as usize*frame.width+30],0x228844,"interior/{index}");assert_eq!(app.page.link_node_at(30,page_y),Some(node));assert_eq!(app.page.link_node_at(r.width+1,page_y),None);}
+            }
+            let color=app.page.border_rects[nodes[1]].unwrap();let image=app.page.border_rects[nodes[2]].unwrap();
+            for y in 0..72{if color.y+y<scroll{continue;}for x in 0..color.width{assert_eq!(frame.pixels[(app.content_top()+color.y+y-scroll) as usize*frame.width+x as usize],frame.pixels[(app.content_top()+image.y+y-scroll) as usize*frame.width+x as usize],"image/color coverage/{width}/{scroll}/{x}/{y}");}}
+        }}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('image').className='zero';");assert_eq!(result.errors,0);app.reflow();let r=app.page.border_rects[nodes[2]].unwrap();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll) as usize*frame.width],0x228844,"supported class mutation restores square corner");
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('image').className='';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll) as usize*frame.width],0xffffff,"restored radius clips image again");
+        assert_eq!(app.page.link_node_at(30,r.y+36),Some(nodes[2]));
+    }
+
+    #[test]
+    fn background_visual_boxes_app_pixels_resize_scroll_cssom_and_measurement() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("Boxes.PPM"),b"P6\n2 1\n255\n\x22\x88\x44\x33\x66\xcc").unwrap();
+        let path=files.write("box-cards.html","<!doctype html><title>Decorative shorthand cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:80px;padding:12px;border:4px solid transparent;image-rendering:pixelated}#reference{background-image:url(Boxes.PPM);background-size:50% 100%;background-repeat:no-repeat;background-origin:content-box;background-clip:content-box}#single{background:url(Boxes.PPM) left top / 50% 100% no-repeat content-box}#split{background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box}</style><a id=reference href='next.html'></a><a id=single href='next.html'></a><a id=split href='next.html'></a><div style='height:300px'></div>");
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["reference","single","split"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(app.backgrounds.contains_key(&nodes[0]),"native longhand bitmap positive control");
+        let first=app.draw();let pixel=|x,y|first.pixels[(app.content_top()+y) as usize*first.width+x];
+        assert_eq!(pixel(20,40),0x228844,"longhand positive image control");assert_eq!(pixel(8,40),0xffffff,"longhand content clip positive control");
+        println!("visual box observations: single={:#x} split={:#x} loaded={:?}",pixel(20,152),pixel(20,264),nodes.map(|n|app.backgrounds.contains_key(&n)));
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("visual box cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(pixel(20,152),0x228844,"one visual-box shorthand retains its bitmap");assert_eq!(pixel(20,264),0x228844,"two interspersed visual-box values retain bitmap");
+        assert!(nodes.iter().all(|n|app.backgrounds.contains_key(n)));
+        for width in [640,480]{app.resize(width,480);
+            for scroll in [0,75]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+                for(index,&node)in nodes.iter().enumerate(){let rect=app.page.border_rects[node].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(0,index as i32*112,(width-12)/2+32,112));
+                    let local_y=if index==0&&scroll==75{90}else{40};let page_y=rect.y+local_y;
+                    for(x,color)in [(2,0xffffff),(8,0xffffff),(20,0x228844),(rect.width/4+4,if index==2{0x3366cc}else{0x228844}),(rect.width/2+8,0xffffff),(rect.width-2,0xffffff)]{
+                        assert_eq!(frame.pixels[(app.content_top()+page_y-scroll) as usize*frame.width+x as usize],color,"{width}/{scroll}/{index}/{x}");assert_eq!(app.page.link_node_at(x,page_y),Some(node));
+                    }
+                    assert_eq!(app.page.link_node_at(rect.width+1,page_y),None);
+                }
+            }
+        }
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"var s=document.getElementById('single').style;s.backgroundOrigin='border-box';");
+        assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();let rect=app.page.border_rects[nodes[1]].unwrap();let frame=app.draw();let y=152-app.scroll;
+        for(x,color)in [(8,0xffffff),(20,0x228844),(rect.width/4+4,0x3366cc)]{assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+x as usize],color,"CSSOM longhand on shorthand image/{x}");assert_eq!(app.page.link_node_at(x,152),Some(nodes[1]));}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.backgroundOrigin='not-a-box';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"invalid longhand preserves shorthand image positioning");
+        let before=app.document.attr(nodes[1],"style").unwrap().to_owned();
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.cssText='background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box';");
+        assert_eq!(result.errors,1,"existing indexed full shorthand refusal retained");assert_eq!(app.document.attr(nodes[1],"style"),Some(before.as_str()));app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"refused full shorthand mutation preserves pixels");
+    }
+
+    #[test]
     fn background_image_shorthand_app_matches_longhands_resize_links_and_measurement() {
         let files=Fixture::new();
         std::fs::write(files.0.join("CardCase.ppm"),b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
@@ -5249,6 +5348,376 @@ mod tests {
         }
         samples.sort_unstable();
         println!("native image gallery: median_us_per_10_draws={} samples={samples:?}", samples[3]);
+    }
+
+    #[test]
+    fn constrained_images_app_layout_pixels_links_resize_scroll_and_measurement() {
+        let files = Fixture::new();
+        let mut ppm = b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..80*40 { ppm.extend_from_slice(&[0x22,0x88,0x44]); }
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("bounded-images.html","<!doctype html><title>Constrained photographs</title><style>html,body{margin:0;background:white}a{display:block;width:180px;height:90px}img{display:block;image-rendering:pixelated}#reference{width:40px;height:20px}#bounded{max-height:20px}#minimum{min-width:100px;max-height:20px}#responsive{max-width:50%;max-height:30px}.changed{max-height:10px!important}</style><a id=first href='next.html'><img id=reference src=Original.ppm alt='Reference photograph'></a><a id=second href='next.html'><img id=bounded src=Original.ppm alt='Bounded photograph'></a><a id=third href='next.html'><img id=minimum src=Original.ppm alt='Minimum photograph'></a><div style='width:100px'><img id=responsive src=Original.ppm alt='Responsive photograph'></div><div style='height:600px'></div>");
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let find=|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();
+        let nodes=["reference","bounded","minimum","responsive"].map(find);
+        let links=["first","second","third"].map(find);
+        assert!(nodes.iter().all(|n|app.images.contains_key(n)),"all original images decoded");
+        let dimensions=nodes.map(|n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)});
+        println!("image constraint App observed dimensions={dimensions:?}");
+        let first=app.draw();let r=app.page.border_rects[nodes[0]].unwrap();
+        assert_eq!((r.width,r.height),(40,20),"explicit-size positive control");
+        assert_eq!(first.pixels[(app.content_top()+r.y+10) as usize*first.width+20],0x228844);
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("constrained image App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions[1],(40,20),"max-height bounds both-auto intrinsic photograph");
+        assert_eq!(dimensions[2],(100,20),"opposing min-width and max-height both apply");
+        for width in [640,480]{app.resize(width,480);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&node) in nodes[..3].iter().enumerate(){let r=app.page.border_rects[node].unwrap();let expected=if i==2{(100,20)}else{(40,20)};assert_eq!((r.width,r.height),expected);
+                let y=r.y+10;if y<scroll{continue;}assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+20],0x228844);
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+expected.0 as usize],0xffffff,"exclusive image edge");
+                assert_eq!(app.page.link_node_at(20,y),Some(links[i]));
+            }
+            let r=app.page.border_rects[nodes[3]].unwrap();assert_eq!((r.width,r.height),(50,25),"percentage bound resolves against its containing block");
+        }}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('bounded').className='changed';");assert_eq!(result.errors,0);app.reflow();let r=app.page.border_rects[nodes[1]].unwrap();assert_eq!((r.width,r.height),(20,10),"class mutation changes constrained size");
+        let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y+5-app.scroll) as usize*frame.width+19],0x228844);assert_eq!(frame.pixels[(app.content_top()+r.y+5-app.scroll) as usize*frame.width+20],0xffffff);
+    }
+
+    #[test]
+    fn constrained_image_buttons_app_pixels_hit_click_resize_scroll_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..80*40 {ppm.extend_from_slice(&[0x22,0x88,0x44]);}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("image-buttons.html",r#"<!doctype html><title>Constrained image buttons</title><style>html,body{margin:0;background:white}div{height:90px}input{display:block;padding:0;border:0;margin:0;image-rendering:pixelated}#reference{width:40px;height:20px}#bounded{max-height:20px}#minimum{min-width:100px;max-height:20px}#boxed{box-sizing:border-box;max-height:32px;padding:4px;border:2px solid red}.changed{max-height:10px!important}</style><div><input type=image id=reference src=Original.ppm alt='Reference action' onclick="document.title='Reference activated'"></div><div><input type=image id=bounded src=Original.ppm alt='Continue action' onclick="document.title='Bounded activated'"></div><div><input type=image id=minimum src=Original.ppm alt='Minimum action'></div><div><input type=image id=boxed src=Original.ppm alt='Boxed action'></div><div style='height:600px'></div>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["reference","bounded","minimum","boxed"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes.iter().all(|n|app.images.contains_key(n)),"all four authored images decoded");
+        let dimensions:Vec<_>=nodes.iter().map(|n|{let c=app.page.controls.iter().find(|c|c.node==*n).unwrap();let i=c.image.as_ref().unwrap();(i.width,i.height,c.width,c.height)}).collect();
+        println!("image button App observed content/outer dimensions={dimensions:?}");
+        assert_eq!(dimensions[0],(40,20,40,20),"explicit-size positive control");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);
+        assert_eq!(app.document.title,"Reference activated","positive original click lifecycle");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+5) as usize*first.width+10],0x228844);
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("image button App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions[1],(40,20,40,20),"max-height constrains intrinsic button");
+        assert_eq!(dimensions[2],(100,20,100,20),"opposing button bounds apply");
+        assert_eq!(dimensions[3],(40,20,52,32),"border-box bound includes edges");
+        for width in [640,480]{app.resize(width,480);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&node) in nodes.iter().enumerate(){let c=app.page.controls.iter().find(|c|c.node==node).unwrap();let image=c.image.as_ref().unwrap();let y=c.y+image.y+5;
+                if y<scroll{continue;}
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+(c.x+image.x+10) as usize],0x228844);
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+(c.x+image.x+image.width) as usize],0xffffff,"exclusive content edge/{i}");
+                assert_eq!(app.page.control_at(c.x+10,c.y+5),Some(node));
+                assert_eq!(app.image_point_at(node,c.x+image.x+10,app.content_top()+y-scroll),Some((10,5)));
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('bounded').className='changed';");assert_eq!(outcome.errors,0);app.reflow();
+        let c=app.page.controls.iter().find(|c|c.node==nodes[1]).unwrap();let i=c.image.as_ref().unwrap();assert_eq!((i.width,i.height),(20,10));let y=app.content_top()+c.y+5-app.scroll;
+        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Bounded activated","actual resized/scrolled image control click");
+    }
+
+    #[test]
+    fn percentage_replaced_app_pixels_hit_click_resize_scroll_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..80*40 {ppm.extend_from_slice(&[0x22,0x88,0x44]);}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("percentage-images.html",r#"<!doctype html><title>Percentage images</title><style>html,body{margin:0;background:white}div{height:100px}img,input{display:block;padding:0;border:0;margin:0;image-rendering:pixelated}#reference{width:40px;height:20px}#fraction,#action{height:50%}#bounded{max-height:20%}.changed{height:25%!important}</style><div><input type=image id=reference src=Original.ppm alt='Reference action' onclick="document.title='Reference activated'"></div><div><img id=fraction src=Original.ppm alt='Photograph'></div><div><img id=bounded src=Original.ppm alt='Bounded photograph'></div><div><input type=image id=action src=Original.ppm alt='Continue action' onclick="document.title='Percentage activated'"></div><div style='height:600px'></div>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["reference","fraction","bounded","action"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes.iter().all(|n|app.images.contains_key(n)),"all four authored images decoded");
+        let dimensions:Vec<_>=nodes.iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();
+        println!("percentage replaced App observed dimensions={dimensions:?}");
+        assert_eq!(dimensions[0],(40,20),"explicit-size positive control");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);
+        assert_eq!(app.document.title,"Reference activated","positive original click lifecycle");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+5) as usize*first.width+10],0x228844);
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("percentage replaced App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,[(40,20),(100,50),(40,20),(100,50)],"definite parent percentage height and bounds");
+        for width in [640,480]{app.resize(width,480);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&node) in nodes.iter().enumerate(){let r=app.page.border_rects[node].unwrap();assert_eq!((r.width,r.height),dimensions[i]);let y=r.y+5;
+                if y<scroll{continue;}
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+10],0x228844);
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+r.width as usize],0xffffff,"exclusive content edge/{i}");
+                if i==0||i==3{assert_eq!(app.page.control_at(r.x+10,y),Some(node));assert_eq!(app.image_point_at(node,r.x+10,app.content_top()+y-scroll),Some((10,5)));}
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('action').className='changed';");assert_eq!(outcome.errors,0);app.reflow();
+        let c=app.page.controls.iter().find(|c|c.node==nodes[3]).unwrap();let i=c.image.as_ref().unwrap();assert_eq!((i.width,i.height),(50,25));let y=app.content_top()+c.y+5-app.scroll;
+        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Percentage activated","actual resized/scrolled image control click");
+    }
+
+    #[test]
+    fn root_percentage_app_sections_images_actions_resize_scroll_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();for _ in 0..80*40{ppm.extend_from_slice(&[0x22,0x88,0x44]);}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("root-percentage.html",r#"<!doctype html><html id=root><head><title>Root percentage page</title><style>html,body{height:100%;margin:0;background:white}header{height:30px}section{height:50%}img,input{display:block;padding:0;border:0;margin:0;image-rendering:pixelated}#reference{width:40px;height:20px}#photo,#action{height:25%}.half{height:50%!important}</style></head><body><header><input type=image id=reference src=Original.ppm alt='Reference action' onclick="document.title='Reference activated'"></header><section id=section><img id=photo src=Original.ppm alt=Photograph><input type=image id=action src=Original.ppm alt='Continue action' onclick="document.title='Root action activated'"></section><footer style='height:600px'></footer></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["root","section","reference","photo","action"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes[2..].iter().all(|n|app.images.contains_key(n)),"all three original images decoded");
+        let dimensions:Vec<_>=nodes.iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("root percentage App observed dimensions={dimensions:?} viewport={}",app.viewport_height());
+        assert_eq!(dimensions[2],(40,20));app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+5) as usize*first.width+10],0x228844);
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("root percentage App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions[0].1,app.viewport_height(),"root percentage follows browsing viewport");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);let viewport=app.viewport_height();let section=(viewport as f32*0.5).round() as i32;let h=(section as f32*0.25).round() as i32;
+            assert_eq!(app.page.border_rects[nodes[0]].unwrap().height,viewport);assert_eq!(app.page.border_rects[nodes[1]].unwrap().height,section);
+            for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+                for &n in &nodes[3..] {let r=app.page.border_rects[n].unwrap();assert_eq!((r.width,r.height),(h*2,h));let y=r.y+5;if y<scroll{continue;}
+                    assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+10],0x228844);
+                    assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+r.width as usize],0xffffff,"exclusive image edge");
+                    if n==nodes[4] {assert_eq!(app.page.control_at(10,y),Some(n));assert_eq!(app.image_point_at(n,10,app.content_top()+y-scroll),Some((10,5)));}
+                }
+            }
+        }
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('root').className='half';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let root=(app.viewport_height() as f32*0.5).round() as i32;let section=(root as f32*0.5).round() as i32;let h=(section as f32*0.25).round() as i32;assert_eq!(app.page.border_rects[nodes[0]].unwrap().height,root);
+        let c=app.page.controls.iter().find(|c|c.node==nodes[4]).unwrap();let i=c.image.as_ref().unwrap();assert_eq!((i.width,i.height),(h*2,h));let y=app.content_top()+c.y+5-app.scroll;
+        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Root action activated","resized/scrolled action after root class mutation");
+    }
+
+    #[test]
+    fn canvas_percentage_app_paint_resize_scroll_actions_and_measurement() {
+        let files=Fixture::new();let path=files.write("canvas-percentage.html",r#"<!doctype html><html><head><title>Canvas page</title><style>html,body{margin:0;background:white}header{height:30px}section{height:100px}canvas{display:block;padding:0;border:0;background:#228844}#photo{height:50%}#bounded{width:120px;height:100px;max-height:25%}#minimum{width:80px;height:10px;min-height:50%}.tall{height:200px}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><canvas id=photo width=80 height=40></canvas></section><section><canvas id=bounded width=80 height=40></canvas></section><section><canvas id=minimum width=80 height=40></canvas></section><footer style='height:600px'></footer><script>for(var i=0;i<3;i++){var c=document.getElementById(['photo','bounded','minimum'][i]);var x=c.getContext('2d');x.fillStyle='#228844';x.fillRect(0,0,80,40);}</script></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+        let nodes=["photo","bounded","minimum","reference"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("canvas percentage App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35) as usize*first.width+10],0x228844,"positive canvas content");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("canvas percentage App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(100,50),(120,25),(80,50)],"canvas percentage geometry in definite containers");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for &n in &nodes[..3] {let r=app.page.border_rects[n].unwrap();let y=r.y+5;if y<scroll{continue;}
+                let row=(app.content_top()+y-scroll) as usize;assert_eq!(frame.pixels[row*frame.width+10],0x228844);
+                assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive canvas edge");
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='tall';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(200,100));let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y+95-app.scroll) as usize*frame.width+195],0x228844,"resized canvas lower corner");
+        app.set_scroll(0);app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.title=document.getElementById('photo').width+':'+document.getElementById('photo').height;");assert_eq!(outcome.errors,0);assert_eq!(app.document.title,"80:40","CSS resize preserves natural backing dimensions");
+    }
+
+    #[test]
+    fn canvas_ratio_app_paint_resize_scroll_links_and_measurement() {
+        let files=Fixture::new();let path=files.write("canvas-ratio.html",r#"<!doctype html><html><head><title>Canvas ratio page</title><style>html,body{margin:0;background:white}header{height:30px}section{height:100px}canvas{display:block;padding:0;border:0;background:white}#photo{max-height:20px}#enlarged{min-height:80px}#tight{max-width:60px;max-height:20px}.roomy #photo{max-height:40px}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><a id=canvaslink href='#anchor' onclick="document.title='Canvas activated';event.preventDefault()"><canvas id=photo width=80 height=40></canvas></a></section><section><canvas id=enlarged width=80 height=40></canvas></section><section><canvas id=tight width=80 height=40></canvas></section><footer id=anchor style='height:600px'></footer><script>for(var i=0;i<3;i++){var c=document.getElementById(['photo','enlarged','tight'][i]);var x=c.getContext('2d');x.fillStyle='#228844';x.fillRect(0,0,40,40);x.fillStyle='#224488';x.fillRect(40,0,40,40);}</script></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+        let nodes=["photo","enlarged","tight","reference","canvaslink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("canvas ratio App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35) as usize*first.width+5],0x228844,"positive canvas bitmap over white background");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("canvas ratio App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(40,20),(160,80),(40,20)],"intrinsic ratio under minimum/maximum constraints");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for &n in &nodes[..3] {let r=app.page.border_rects[n].unwrap();let y=r.y+5;if y<scroll{continue;}let row=(app.content_top()+y-scroll) as usize;
+                assert_eq!(frame.pixels[row*frame.width+(r.width/4) as usize],0x228844);assert_eq!(frame.pixels[row*frame.width+(r.width*3/4) as usize],0x224488,"right bitmap half");assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive canvas edge");
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(80,40));let frame=app.draw();let y=app.content_top()+r.y+5-app.scroll;assert_eq!(frame.pixels[y as usize*frame.width+60],0x224488);assert_eq!(app.page.link_at(10,r.y+5),Some("#anchor"));
+        let (_,hit)=app.primary_anchor_down(10,y,false);assert!(hit.is_some(),"actual canvas anchor press");let (_,default)=app.release_anchor_pointer(hit,10,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)),"author cancels actual anchor default");assert_eq!(app.document.title,"Canvas activated","actual resized/scrolled canvas link click");
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.title=document.getElementById('photo').width+':'+document.getElementById('photo').height;");assert_eq!(outcome.errors,0);assert_eq!(app.document.title,"80:40","CSS constraints preserve natural backing dimensions");
+    }
+
+    #[test]
+    fn canvas_positioned_app_paint_resize_scroll_links_and_measurement() {
+        let files=Fixture::new();let path=files.write("canvas-positioned.html",r#"<!doctype html><html><head><title>Positioned canvas page</title><style>html,body{margin:0;background:white}header{height:30px}section{position:relative;height:100px}canvas{position:absolute;left:0;top:0;display:block;padding:0;border:0;background:white}#photo{height:50%}#enlarged{min-height:80%}#tight{max-height:20%}section.roomy{height:200px}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><a id=canvaslink href='#anchor' onclick="document.title='Canvas activated';event.preventDefault()"><canvas id=photo width=80 height=40></canvas></a></section><section><canvas id=enlarged width=80 height=40></canvas></section><section><canvas id=tight width=80 height=40></canvas></section><footer id=anchor style='height:600px'></footer><script>for(var i=0;i<3;i++){var c=document.getElementById(['photo','enlarged','tight'][i]);var x=c.getContext('2d');x.fillStyle='#228844';x.fillRect(0,0,40,40);x.fillStyle='#224488';x.fillRect(40,0,40,40);}</script></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+        let nodes=["photo","enlarged","tight","reference","canvaslink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("positioned canvas App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35) as usize*first.width+5],0x228844,"positive canvas bitmap over white background");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("positioned canvas App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(100,50),(160,80),(40,20)],"positioned percentage basis reaches automatic width");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for &n in &nodes[..3] {let r=app.page.border_rects[n].unwrap();let y=r.y+5;if y<scroll{continue;}let row=(app.content_top()+y-scroll) as usize;
+                assert_eq!(frame.pixels[row*frame.width+(r.width/4) as usize],0x228844);assert_eq!(frame.pixels[row*frame.width+(r.width*3/4) as usize],0x224488,"right bitmap half");assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive canvas edge");
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(200,100));let frame=app.draw();let y=app.content_top()+r.y+5-app.scroll;assert_eq!(frame.pixels[y as usize*frame.width+150],0x224488);assert_eq!(app.page.link_at(10,r.y+5),Some("#anchor"));
+        let (_,hit)=app.primary_anchor_down(10,y,false);assert!(hit.is_some(),"actual canvas anchor press");let (_,default)=app.release_anchor_pointer(hit,10,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)),"author cancels actual anchor default");assert_eq!(app.document.title,"Canvas activated","actual resized/scrolled canvas link click");
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.title=document.getElementById('photo').width+':'+document.getElementById('photo').height;");assert_eq!(outcome.errors,0);assert_eq!(app.document.title,"80:40","CSS constraints preserve natural backing dimensions");
+    }
+
+    #[test]
+    fn table_column_minimum_app_pixels_scroll_links_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();for _ in 0..40{for x in 0..80{ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let mut html=String::from(r#"<!doctype html><html><head><title>Table columns</title><style>html,body{margin:0;background:white}header{height:30px}button{width:100px;height:25px;padding:0;border:0;margin:0}#tables{margin-left:20px;padding-top:50px}.card{display:table;width:100px;border-spacing:0;padding:0;border:2px solid red;box-sizing:border-box;overflow:hidden;background:white;font-size:16px;line-height:20px}.row{display:table-row}.first{display:table-cell;min-width:120px;padding:0;border:0}.second{display:table-cell;min-width:140px;padding:0;border:0}.photo{display:block;width:80px;height:40px;padding:0;border:0;image-rendering:pixelated}.wide .card{width:360px}#action{position:fixed;right:20px;top:34px;width:100px;height:25px;padding:0;border:0;margin:0}</style></head><body><header><button onclick="document.title='Reference activated'">Continue</button></header><input type=button id=action value=Continue onclick="document.title='Action activated'"><section id=tables>"#);
+        for i in 0..32{html.push_str(&format!(r#"<div class=card id=table{i}><div class=row><div class=first><a id=link{i} href='#anchor' onclick="document.title='Link activated';event.preventDefault()">First column</a></div><div class=second><a href='#anchor'>Image column</a><img class=photo id=photo{i} src=Original.ppm alt='Original split photograph'></div></div></div>"#));}html.push_str("</section><footer id=anchor style='height:4000px'></footer></body></html>");
+        let path=files.write("table-columns.html",&html);let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let node=|app:&App,id:&str|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();let table=node(&app,"table0");let photo=node(&app,"photo0");let action=node(&app,"action");assert!(app.images.contains_key(&photo));let original=app.images[&photo].pixels.clone();
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let signature=|app:&App|format!("{:?}|{:?}|{:?}",app.page.border_rects,app.page.runs.iter().map(|r|(&r.text,r.x,r.y,r.width(),r.height(),r.link)).collect::<Vec<_>>(),app.page.controls.iter().map(|c|(c.node,c.x,c.y,c.width,c.height)).collect::<Vec<_>>());
+        let geometry=signature(&app);let first=app.draw();let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..3{app.reflow();}samples.push(start.elapsed().as_micros());assert_eq!(signature(&app),geometry,"reflow preserves geometry and reading order");assert_eq!(app.draw().pixels,first.pixels);}samples.sort_unstable();println!("table column App: median_us_per_3_reflows={} samples={samples:?}",samples[3]);
+        let r=app.page.border_rects[table].unwrap();let p=app.page.border_rects[photo].unwrap();let green=first.pixels[(app.content_top()+p.y+5)as usize*first.width+(p.x+5)as usize];let blue=first.pixels[(app.content_top()+p.y+5)as usize*first.width+(p.x+55)as usize];println!("table column observed table={r:?} photo={p:?} halves={green:06x}/{blue:06x}");
+        assert_eq!(r.width,264,"table border and clip must contain admitted120+140 cell minima plus4 border pixels");assert_eq!(green,0x228844,"first image half must remain visible");assert_eq!(blue,0x224488,"second image half must remain visible");assert!(p.x+p.width<=r.x+r.width-2);
+        for(width,height)in[(640,480),(480,600)]{app.resize(width,height);for scroll in[0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();let r=app.page.border_rects[table].unwrap();assert_eq!((r.x,r.y,r.width),(20,80,264));let y=app.content_top()+r.y+3-scroll;assert_eq!(frame.pixels[y as usize*frame.width+r.x as usize],0xff0000);let p=app.page.border_rects[photo].unwrap();let y=app.content_top()+p.y+5-scroll;assert_eq!(frame.pixels[y as usize*frame.width+(p.x+5)as usize],0x228844);assert_eq!(frame.pixels[y as usize*frame.width+(p.x+55)as usize],0x224488);}}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.body.className='wide';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(60);assert_eq!(app.page.border_rects[table].unwrap().width,360);
+        let run=app.page.runs.iter().find(|r|r.link.is_some()&&r.text.contains("First")).unwrap();let(x,document_y)=(run.x+2,run.y+2);assert_eq!(app.page.link_at(x,document_y),Some("#anchor"));let y=app.content_top()+document_y-app.scroll;let(_,hit)=app.primary_anchor_down(x,y,false);assert!(hit.is_some());let(_,default)=app.release_anchor_pointer(hit,x,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Link activated");
+        assert!(app.page.control_is_fixed(action));let c=app.page.controls.iter().find(|c|c.node==action).unwrap();let(x,y)=(c.x+5,app.content_top()+c.y+5-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Action activated");assert_eq!(app.images[&photo].pixels,original);
+    }
+
+    #[test]
+    fn inline_reflow_app_geometry_paint_scroll_links_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();for _ in 0..40{for x in 0..80{ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let mut html=String::from(r#"<!doctype html><html><head><title>Inline content</title><style>html,body{margin:0;background:white}header{height:30px}button{width:100px;height:25px;padding:0;border:0;margin:0}.card{display:inline-block;vertical-align:top;width:300px;height:60px;padding:4px;border:2px solid red;box-sizing:border-box;font-size:16px;line-height:20px;white-space:pre;overflow:hidden;color:#112233;background:white}.wide .card{width:320px}#cards{margin-left:20px;padding-top:60px}.card a{color:#112233}#photo{position:absolute;left:350px;top:34px;width:80px;height:40px;padding:0;border:0;image-rendering:pixelated}#action{position:fixed;right:20px;top:34px;width:100px;height:25px;padding:0;border:0;margin:0}</style></head><body><header><button onclick="document.title='Reference activated'">Continue</button></header><img id=photo src=Original.ppm alt='Original photograph'><input type=button id=action value=Continue onclick="document.title='Action activated'">"#);
+        html.push_str("<section id=cards>");for i in 0..48{html.push_str(&format!(r#"<div class=card id=card{i}><a id=link{i} href='#anchor' onclick="document.title='Link activated';event.preventDefault()">Original inline card{i}: {}</a></div>"#,"alpha beta gamma delta epsilon ".repeat(12)));}html.push_str("</section><footer id=anchor style='height:4000px'></footer></body></html>");
+        let path=files.write("inline-reflow.html",&html);let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let node=|app:&App,id:&str|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();let card=node(&app,"card0");let photo=node(&app,"photo");let action=node(&app,"action");assert!(app.images.contains_key(&photo));let original=app.images[&photo].pixels.clone();
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let signature=|app:&App|format!("{:?}|{:?}|{:?}",app.page.border_rects,app.page.runs.iter().map(|r|(&r.text,r.x,r.y,r.width(),r.height(),r.link)).collect::<Vec<_>>(),app.page.controls.iter().map(|c|(c.node,c.x,c.y,c.width,c.height)).collect::<Vec<_>>());
+        let hash=|bytes:&[u8]|bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(*b)).wrapping_mul(0x100000001b3));
+        let geometry=signature(&app);let first=app.draw();assert_eq!(first.pixels[(app.content_top()+39)as usize*first.width+360],0x228844);assert_eq!(first.pixels[(app.content_top()+39)as usize*first.width+410],0x224488);
+        let pixels=first.pixels.iter().fold(0xcbf29ce484222325u64,|h,p|(h^u64::from(*p)).wrapping_mul(0x100000001b3));println!("inline reflow fixture geometry_hash={:016x} pixels_hash={pixels:016x} shaped_runs={}",hash(geometry.as_bytes()),app.page.runs.iter().filter(|r|r.shaped.is_some()).count());
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..3{app.reflow();}samples.push(start.elapsed().as_micros());assert_eq!(signature(&app),geometry,"reflow preserves geometry and reading order");assert_eq!(app.draw().pixels,first.pixels);}samples.sort_unstable();println!("inline reflow App: median_us_per_3_reflows={} samples={samples:?}",samples[3]);
+        for(width,height)in[(640,480),(480,600)]{app.resize(width,height);for scroll in[0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();let r=app.page.border_rects[card].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(20,90,300,60));let y=app.content_top()+r.y+3-scroll;assert_eq!(frame.pixels[y as usize*frame.width+r.x as usize],0xff0000,"inline border retained");let c=app.page.controls.iter().find(|c|c.node==action).unwrap();assert_eq!(c.width,100);}}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.body.className='wide';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(60);let r=app.page.border_rects[card].unwrap();assert_eq!((r.width,r.height),(320,60));
+        let run=app.page.runs.iter().find(|r|r.link.is_some()&&r.text.contains("Original inline card0")).unwrap();let (x,document_y)=(run.x+2,run.y+2);assert_eq!(app.page.link_at(x,document_y),Some("#anchor"));let y=app.content_top()+document_y-app.scroll;let(_,hit)=app.primary_anchor_down(x,y,false);assert!(hit.is_some());let(_,default)=app.release_anchor_pointer(hit,x,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Link activated");
+        assert!(app.page.control_is_fixed(action));let c=app.page.controls.iter().find(|c|c.node==action).unwrap();assert_eq!(app.page.control_at(c.x+5,c.y+5),Some(action));let(x,y)=(c.x+5,app.content_top()+c.y+5-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Action activated","fixed button remains interactive after scroll");assert_eq!(app.images[&photo].pixels,original);
+    }
+
+
+    #[test]
+    fn positioned_reflow_app_geometry_paint_scroll_links_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();for _ in 0..40{for x in 0..80{ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let mut html=String::from(r#"<!doctype html><html><head><title>Positioned content</title><style>html,body{margin:0;background:white}header{height:30px}button{width:100px;height:25px;padding:0;border:0;margin:0}.card{position:absolute;left:20px;width:300px;height:60px;padding:4px;border:2px solid red;box-sizing:border-box;font-size:16px;line-height:20px;white-space:pre;overflow:hidden;color:#112233;background:white}.wide .card{width:320px}.card a{color:#112233}#photo{position:absolute;left:350px;top:80px;width:80px;height:40px;padding:0;border:0;image-rendering:pixelated}#action{position:fixed;right:20px;top:34px;width:100px;height:25px;padding:0;border:0;margin:0}</style></head><body><header><button onclick="document.title='Reference activated'">Continue</button></header><img id=photo src=Original.ppm alt='Original photograph'><input type=button id=action value=Continue onclick="document.title='Action activated'">"#);
+        for i in 0..48{html.push_str(&format!(r#"<div class=card id=card{i} style='top:{}px'><a id=link{i} href='#anchor' onclick="document.title='Link activated';event.preventDefault()">Original positioned card{i}: {}</a></div>"#,80+i*72,"alpha beta gamma delta epsilon ".repeat(12)));}html.push_str("<footer id=anchor style='height:4000px'></footer></body></html>");
+        let path=files.write("positioned-reflow.html",&html);let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let node=|app:&App,id:&str|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap();let card=node(&app,"card0");let photo=node(&app,"photo");let action=node(&app,"action");assert!(app.images.contains_key(&photo));let original=app.images[&photo].pixels.clone();
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let signature=|app:&App|format!("{:?}|{:?}|{:?}",app.page.border_rects,app.page.runs.iter().map(|r|(&r.text,r.x,r.y,r.width(),r.height(),r.link)).collect::<Vec<_>>(),app.page.controls.iter().map(|c|(c.node,c.x,c.y,c.width,c.height)).collect::<Vec<_>>());
+        let hash=|bytes:&[u8]|bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(*b)).wrapping_mul(0x100000001b3));
+        let geometry=signature(&app);let first=app.draw();assert_eq!(first.pixels[(app.content_top()+85)as usize*first.width+360],0x228844);assert_eq!(first.pixels[(app.content_top()+85)as usize*first.width+410],0x224488);
+        let pixels=first.pixels.iter().fold(0xcbf29ce484222325u64,|h,p|(h^u64::from(*p)).wrapping_mul(0x100000001b3));println!("positioned reflow fixture geometry_hash={:016x} pixels_hash={pixels:016x} shaped_runs={}",hash(geometry.as_bytes()),app.page.runs.iter().filter(|r|r.shaped.is_some()).count());
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..3{app.reflow();}samples.push(start.elapsed().as_micros());assert_eq!(signature(&app),geometry,"reflow preserves geometry and reading order");assert_eq!(app.draw().pixels,first.pixels);}samples.sort_unstable();println!("positioned reflow App: median_us_per_3_reflows={} samples={samples:?}",samples[3]);
+        for(width,height)in[(640,480),(480,600)]{app.resize(width,height);for scroll in[0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();let r=app.page.border_rects[card].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(20,80,300,60));let y=app.content_top()+r.y+3-scroll;assert_eq!(frame.pixels[y as usize*frame.width+r.x as usize],0xff0000,"positioned border retained");let c=app.page.controls.iter().find(|c|c.node==action).unwrap();assert_eq!(c.width,100);}}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.body.className='wide';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(60);let r=app.page.border_rects[card].unwrap();assert_eq!((r.width,r.height),(320,60));
+        let run=app.page.runs.iter().find(|r|r.link.is_some()&&r.text.contains("Original positioned card0")).unwrap();let (x,document_y)=(run.x+2,run.y+2);assert_eq!(app.page.link_at(x,document_y),Some("#anchor"));let y=app.content_top()+document_y-app.scroll;let(_,hit)=app.primary_anchor_down(x,y,false);assert!(hit.is_some());let(_,default)=app.release_anchor_pointer(hit,x,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Link activated");
+        assert!(app.page.control_is_fixed(action));let c=app.page.controls.iter().find(|c|c.node==action).unwrap();assert_eq!(app.page.control_at(c.x+5,c.y+5),Some(action));let(x,y)=(c.x+5,app.content_top()+c.y+5-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Action activated","fixed button remains interactive after scroll");assert_eq!(app.images[&photo].pixels,original);
+    }
+
+    #[test]
+    fn empty_image_outer_box_app_paint_flow_scroll_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..40 {for x in 0..80 {ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("empty-image-boxes.html",r#"<!doctype html><html><head><title>Empty image boxes</title><style>html,body{margin:0;background:white}header{height:30px}section{height:100px}img,input{display:block;padding:4px;border:2px solid red;box-sizing:border-box;margin:0;background:white;image-rendering:pixelated}#positive{width:80px;height:40px;padding:0;border:0}#thin{width:8px;height:40px}.roomy #photo{width:40px;height:20px}button{width:100px;height:25px;margin:0;padding:0;border:0}#after{width:20px;height:5px;background:blue}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section><img id=positive src=Original.ppm alt='Original photograph'></section><section id=box><a id=photolink href='#anchor' onclick="document.title='Image link activated';event.preventDefault()"><img id=photo width=8 height=8 src=Original.ppm alt='Photograph'></a><div id=after></div></section><section><img id=thin src=Original.ppm alt='Thin photograph'></section><section><input type=image id=action width=8 height=8 src=Original.ppm alt='Continue image' onclick="document.title='Image activated'"></section><footer id=anchor style='height:600px'></footer></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let nodes=["positive","photo","thin","action","after","photolink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes[..4].iter().all(|n|app.images.contains_key(n)),"all original images decoded");
+        let originals:Vec<_>=nodes[..4].iter().map(|n|{let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));b.pixels.clone()}).collect();
+        let dimensions:Vec<_>=nodes[1..4].iter().map(|&n|app.page.border_rects[n].map(|r|(r.width,r.height))).collect();println!("empty image App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35)as usize*first.width+10],0x228844,"positive original decoded pixels");assert_eq!(first.pixels[(app.content_top()+35)as usize*first.width+60],0x224488);
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("empty image App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![Some((12,12)),Some((12,40)),Some((12,12))],"empty content retains nonempty borders and padding");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&n) in nodes[1..4].iter().enumerate(){let r=app.page.border_rects[n].unwrap();assert_eq!(Some((r.width,r.height)),dimensions[i]);let row=(app.content_top()+r.y+3-scroll)as usize;
+                assert_eq!(frame.pixels[row*frame.width+r.x as usize],0xff0000,"visible left border");assert_eq!(frame.pixels[row*frame.width+(r.x+3)as usize],0xffffff,"padding does not paint decoded content");assert_eq!(frame.pixels[row*frame.width+(r.x+r.width)as usize],0xffffff,"exclusive outer edge");
+                if i==2{assert_eq!(app.page.control_at(r.x+3,r.y+3),Some(n));assert_eq!(app.page.control_at(r.x+r.width,r.y+3),None);assert_eq!(app.image_point_at(n,r.x+3,app.content_top()+r.y+3-scroll),Some((-3,-3)));}
+            }
+            let r=app.page.border_rects[nodes[1]].unwrap();let after=app.page.border_rects[nodes[4]].unwrap();assert_eq!(after.y,r.y+r.height,"next block follows retained outer height");
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(60);
+        let r=app.page.border_rects[nodes[1]].unwrap();assert_eq!((r.width,r.height),(40,20));let frame=app.draw();let (x,y)=(r.x+10,app.content_top()+r.y+8-app.scroll);assert_eq!(frame.pixels[y as usize*frame.width+x as usize],0x228844);assert_eq!(app.page.link_at(x,r.y+8),Some("#anchor"));
+        let (_,hit)=app.primary_anchor_down(x,y,false);assert!(hit.is_some());let (_,default)=app.release_anchor_pointer(hit,x,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Image link activated");
+        let c=app.page.controls.iter().find(|c|c.node==nodes[3]).unwrap();let (x,y)=(c.x+3,app.content_top()+c.y+3-app.scroll);assert_eq!(app.image_point_at(nodes[3],x,y),Some((-3,-3)));app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Image activated","actual resized/scrolled empty-content image action");
+        for (i,n) in nodes[..4].iter().enumerate(){let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));assert_eq!(b.pixels,originals[i],"CSS empty sizing preserves decoded resource pixels");}
+    }
+
+    #[test]
+    fn positioned_image_hint_app_pixels_resize_scroll_links_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..40 {for x in 0..80 {ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("positioned-image-hints.html",r#"<!doctype html><html><head><title>Positioned image hints</title><style>html,body{margin:0;background:white}header{height:30px}section{position:relative;height:100px}img,input{position:absolute;left:0;top:0;display:block;padding:4px;border:2px solid red;box-sizing:border-box;margin:0;background:white;image-rendering:pixelated}.roomy #photo{box-sizing:content-box}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><a id=photolink href='#anchor' onclick="document.title='Image link activated';event.preventDefault()"><img id=photo width=100 height=60 src=Original.ppm alt='Photograph'></a></section><section><img id=enlarged width=100 src=Original.ppm alt='Large photograph'></section><section><input type=image id=action width=100 height=60 src=Original.ppm alt='Continue image' onclick="document.title='Image activated'"></section><footer id=anchor style='height:600px'></footer></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let nodes=["photo","enlarged","action","reference","photolink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes[..3].iter().all(|n|app.images.contains_key(n)),"all original images decoded");
+        let originals:Vec<_>=nodes[..3].iter().map(|n|{let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));b.pixels.clone()}).collect();
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("positioned hint App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+41) as usize*first.width+11],0x228844,"positive decoded pixels over white background");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("positioned hint App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(100,60),(100,56),(100,60)],"HTML dimension hints define positioned border-box dimensions");
+        let image_sizes:Vec<_>=nodes[..3].iter().map(|&n|if n==nodes[2]{let i=app.page.controls.iter().find(|c|c.node==n).unwrap().image.as_ref().unwrap();(i.width,i.height)}else{app.page.items.iter().find_map(|i|match i{crate::layout::PaintItem::Image{node,width,height,..}if *node==n=>Some((*width,*height)),_=>None}).unwrap()}).collect();assert_eq!(image_sizes,vec![(88,48),(88,44),(88,48)]);
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&n) in nodes[..3].iter().enumerate() {let r=app.page.border_rects[n].unwrap();assert_eq!((r.width,r.height),dimensions[i]);let y=r.y+11;if y<scroll{continue;}let row=(app.content_top()+y-scroll) as usize;
+                assert_eq!(frame.pixels[row*frame.width+(r.width/4) as usize],0x228844);assert_eq!(frame.pixels[row*frame.width+(r.width*3/4) as usize],0x224488,"right image half");assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive image edge");assert_eq!(frame.pixels[row*frame.width],0xff0000,"painted border");assert_eq!(frame.pixels[row*frame.width+(r.width-6) as usize],0xffffff,"exclusive content image edge before padding");
+                if i==2{assert_eq!(app.page.control_at(r.x+16,y),Some(n));assert_eq!(app.image_point_at(n,r.x+16,app.content_top()+y-scroll),Some((10,5)));}
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(112,72));let frame=app.draw();let y=app.content_top()+r.y+11-app.scroll;assert_eq!(frame.pixels[y as usize*frame.width+75],0x224488);assert_eq!(app.page.link_at(16,r.y+11),Some("#anchor"));
+        let (_,hit)=app.primary_anchor_down(16,y,false);assert!(hit.is_some());let (_,default)=app.release_anchor_pointer(hit,16,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Image link activated");
+        let c=app.page.controls.iter().find(|c|c.node==nodes[2]).unwrap();let (x,y)=(c.x+16,app.content_top()+c.y+11-app.scroll);assert_eq!(app.image_point_at(nodes[2],x,y),Some((10,5)));app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Image activated","actual positioned resized/scrolled image action");
+        for (i,n) in nodes[..3].iter().enumerate(){let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));assert_eq!(b.pixels,originals[i],"CSS sizing preserves decoded resource pixels");}
+    }
+
+    #[test]
+    fn positioned_decoded_image_app_pixels_resize_scroll_links_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..40 {for x in 0..80 {ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("positioned-images.html",r#"<!doctype html><html><head><title>Positioned images</title><style>html,body{margin:0;background:white}header{height:30px}section{position:relative;height:100px}img,input{position:absolute;left:0;top:0;display:block;padding:0;border:0;margin:0;background:white;image-rendering:pixelated}#photo{max-height:20%}#enlarged{min-height:80%}#action{height:100px;max-height:25%}.roomy #photo{max-height:40%}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><a id=photolink href='#anchor' onclick="document.title='Image link activated';event.preventDefault()"><img id=photo src=Original.ppm alt='Photograph'></a></section><section><img id=enlarged src=Original.ppm alt='Large photograph'></section><section><input type=image id=action src=Original.ppm alt='Continue image' onclick="document.title='Image activated'"></section><footer id=anchor style='height:600px'></footer></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let nodes=["photo","enlarged","action","reference","photolink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes[..3].iter().all(|n|app.images.contains_key(n)),"all original images decoded");
+        let originals:Vec<_>=nodes[..3].iter().map(|n|{let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));b.pixels.clone()}).collect();
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("positioned decoded App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35) as usize*first.width+5],0x228844,"positive decoded pixels over white background");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("positioned decoded App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(40,20),(160,80),(50,25)],"positioned decoded intrinsic constraints before automatic-axis derivation");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&n) in nodes[..3].iter().enumerate() {let r=app.page.border_rects[n].unwrap();assert_eq!((r.width,r.height),dimensions[i]);let y=r.y+5;if y<scroll{continue;}let row=(app.content_top()+y-scroll) as usize;
+                assert_eq!(frame.pixels[row*frame.width+(r.width/4) as usize],0x228844);assert_eq!(frame.pixels[row*frame.width+(r.width*3/4) as usize],0x224488,"right image half");assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive image edge");
+                if i==2{assert_eq!(app.page.control_at(r.x+10,y),Some(n));assert_eq!(app.image_point_at(n,r.x+10,app.content_top()+y-scroll),Some((10,5)));}
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(80,40));let frame=app.draw();let y=app.content_top()+r.y+5-app.scroll;assert_eq!(frame.pixels[y as usize*frame.width+60],0x224488);assert_eq!(app.page.link_at(10,r.y+5),Some("#anchor"));
+        let (_,hit)=app.primary_anchor_down(10,y,false);assert!(hit.is_some());let (_,default)=app.release_anchor_pointer(hit,10,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Image link activated");
+        let c=app.page.controls.iter().find(|c|c.node==nodes[2]).unwrap();let (x,y)=(c.x+10,app.content_top()+c.y+5-app.scroll);assert_eq!(app.image_point_at(nodes[2],x,y),Some((10,5)));app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Image activated","actual positioned resized/scrolled image action");
+        for (i,n) in nodes[..3].iter().enumerate(){let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));assert_eq!(b.pixels,originals[i],"CSS sizing preserves decoded resource pixels");}
     }
 
     #[test]

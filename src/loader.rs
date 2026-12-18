@@ -1155,7 +1155,7 @@ fn load_request_progressively(
         document_redirected = response.redirected;
         response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
         final_cookie_same_site = response.cookie_same_site;
-        if document_attachment(response.header("content-disposition"), cross_origin_location)? {
+        if document_attachment(crate::downloads::unambiguous_disposition(&response.headers), cross_origin_location)? {
             let events = response.events.clone();
             deliver(Delivery::Download(Box::new(response)))?;
             return Ok(LoadEnd {
@@ -1177,7 +1177,7 @@ fn load_request_progressively(
         if response.status == 304 {
             return Err("HTTP 304 requires a cached response, and this build has no HTTP cache; the current page is retained.".to_owned());
         }
-        let content_type = response_content_type(&response.headers).unwrap_or("");
+        let content_type = http::response_content_type(&response.headers).unwrap_or("");
         csp_headers.extend(
             response
                 .headers
@@ -1969,11 +1969,7 @@ fn load_critical_resources(
                         &final_location,
                     )?;
                 }
-                let encoding = if kind == "SCRIPT" {
-                    response_content_type(&response.headers)
-                } else {
-                    response.header("content-type")
-                }.unwrap_or("").to_owned();
+                let encoding = http::response_content_type(&response.headers).unwrap_or("").to_owned();
                 loaded.events.extend(response.events);
                 if response.status < 200 || response.status >= 300 {
                     return Err(format!("HTTP {}", response.status));
@@ -2353,20 +2349,21 @@ fn load_fonts(
                                     if !(200..300).contains(&response.status) {
                                         return Err(format!("HTTP {}", response.status));
                                     }
-                                    let mime =
-                                        media_type(response.header("content-type").unwrap_or(""));
-                                    if !mime.is_empty()
-                                        && !mime.starts_with("font/")
-                                        && !matches!(
-                                            mime.as_str(),
-                                            "application/octet-stream"
-                                                | "application/font-woff"
-                                                | "application/x-font-woff"
-                                                | "application/x-font-ttf"
-                                                | "application/x-font-opentype"
-                                                | "application/vnd.ms-opentype"
-                                        )
-                                    {
+                                    let has_content_type = response.headers.iter().any(|(name, _)|
+                                        name.eq_ignore_ascii_case("content-type"));
+                                    let mime = media_type(
+                                        http::response_content_type(&response.headers).unwrap_or("")
+                                    );
+                                    let supported_mime = mime.starts_with("font/") || matches!(
+                                        mime.as_str(),
+                                        "application/octet-stream"
+                                            | "application/font-woff"
+                                            | "application/x-font-woff"
+                                            | "application/x-font-ttf"
+                                            | "application/x-font-opentype"
+                                            | "application/vnd.ms-opentype"
+                                    );
+                                    if has_content_type && !supported_mime {
                                         return Err(format!(
                                             "Font source has unsupported media type {mime}."
                                         ));
@@ -3075,23 +3072,6 @@ const JAVASCRIPT_MIME_TYPES: &[&str] = &[
     "text/x-ecmascript",
     "text/x-javascript",
 ];
-
-/// Select the last syntactically valid MIME member from the ordered response
-/// fields. Fetch MIME extraction does not use the first Content-Type field.
-/// Keep the original field member for document and script charset decoding.
-pub(crate) fn response_content_type(headers: &[(String, String)]) -> Option<&str> {
-    let token = |value: &str| !value.is_empty() && value.bytes().all(|byte|
-        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
-    headers.iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .flat_map(|(_, value)| crate::http::comma_separated_field_members(value))
-        .map(|member| member.trim_matches([' ', '\t']))
-        .filter(|member| {
-            let essence = member.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
-            essence.split_once('/').is_some_and(|(kind, subtype)| token(kind) && token(subtype))
-        })
-        .last()
-}
 
 pub(crate) fn media_type(content_type: &str) -> String {
     content_type
@@ -3902,9 +3882,16 @@ mod tests {
                         let _ = stream.write_all(bytes);
                         continue;
                     }
-                    if path == "/assets/page-font.ttf" {
+                    if path == "/assets/page-font.ttf" || path == "/assets/first-html-last-font.ttf"
+                        || path == "/assets/first-font-last-html.ttf" || path == "/assets/invalid-font-type.ttf" {
                         let bytes = crate::font::tests::fixture_font();
-                        let _ = write!(stream,"HTTP/1.1 200 Test\r\nContent-Type: font/ttf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len());
+                        let types = match path.as_str() {
+                            "/assets/first-html-last-font.ttf" => "Content-Type: text/html\r\nContent-Type: font/ttf\r\n",
+                            "/assets/first-font-last-html.ttf" => "Content-Type: font/ttf\r\nContent-Type: text/html\r\n",
+                            "/assets/invalid-font-type.ttf" => "Content-Type: bogus\r\n",
+                            _ => "Content-Type: font/ttf\r\n",
+                        };
+                        let _ = write!(stream,"HTTP/1.1 200 Test\r\n{types}Content-Length: {}\r\nConnection: close\r\n\r\n",bytes.len());
                         let _ = stream.write_all(&bytes);
                         continue;
                     }
@@ -3923,6 +3910,9 @@ mod tests {
                         "/stylesheet-budget-corp" => { mime="text/css"; extra="Cross-Origin-Resource-Policy: same-origin\r\n".into(); "x".repeat(60) },
                         "/stylesheet-budget-good" => { mime="text/css"; "#budget{width:73px}".into() },
                         "/font-page" => "<link rel=stylesheet href=/font-redirect.css><link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p><p style='font-family:Other'>A</p>".into(),
+                        "/font-mime-valid" => "<style>@font-face{font-family:Valid;src:url(/assets/first-html-last-font.ttf) format(truetype)}p{font-family:Valid}</style><p>A</p>".into(),
+                        "/font-mime-invalid" => "<style>@font-face{font-family:Invalid;src:url(/assets/first-font-last-html.ttf) format(truetype)}p{font-family:Invalid}</style><p>A</p>".into(),
+                        "/font-mime-malformed" => "<style>@font-face{font-family:Malformed;src:url(/assets/invalid-font-type.ttf) format(truetype)}p{font-family:Malformed}</style><p>A</p>".into(),
                         "/image-csp-cdn" => {
                             extra=format!("Content-Security-Policy: img-src localhost:{port}\r\n");
                             let url=format!("http://localhost:{port}/public.ppm");
@@ -3992,6 +3982,8 @@ nested.textContent = 'failExternal();';
 document.head.appendChild(nested);
 throw new Error('hidden detail');
 "#.into() },
+                        "/document-disposition-conflict" => { extra="Content-Disposition: attachment; filename=forced.html\r\nContent-Disposition: inline\r\n".into(); "<title>Ordinary document</title>".into() },
+                        "/document-disposition-duplicate-parameter" => { extra="Content-Disposition: attachment; filename=one.html; FILENAME=two.html\r\n".into(); "<title>Valid document despite invalid disposition</title>".into() },
                         "/document-html-then-text" => { mime="text/html"; extra="Content-Type: text/plain\r\n".into(); "<script>var html=1;</script>".into() },
                         "/document-text-then-html" => { mime="text/plain"; extra="Content-Type: text/html\r\n".into(); "<script>var html=2;</script>".into() },
                         "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
@@ -4428,6 +4420,20 @@ throw new Error('hidden detail');
     }
 
     #[test]
+    fn repeated_disposition_does_not_force_a_document_download() {
+        let site = Site::new();
+        let loaded = site.load("/document-disposition-conflict", http::FetchMode::Normal, true);
+        assert_eq!(loaded.document.title, "Ordinary document");
+    }
+
+    #[test]
+    fn invalid_disposition_does_not_force_a_document_download() {
+        let site = Site::new();
+        let loaded = site.load("/document-disposition-duplicate-parameter", http::FetchMode::Normal, true);
+        assert_eq!(loaded.document.title, "Valid document despite invalid disposition");
+    }
+
+    #[test]
     fn document_mime_uses_last_valid_content_type_field() {
         let site = Site::new();
         let plain = site.load("/document-html-then-text", http::FetchMode::Normal, true);
@@ -4550,6 +4556,18 @@ throw new Error('hidden detail');
             .events
             .iter()
             .any(|event| event.contains("font-src/default-src blocked")));
+    }
+
+    #[test]
+    fn font_mime_uses_last_valid_content_type_field() {
+        let site = Site::new();
+        let valid = site.load("/font-mime-valid", http::FetchMode::Normal, true);
+        assert_eq!(valid.fonts.len(), 1, "final font/ttf should admit the real font bytes");
+        let invalid = site.load("/font-mime-invalid", http::FetchMode::Normal, true);
+        assert_eq!(invalid.fonts.len(), 0, "final text/html must not pass the font MIME guard");
+        assert!(invalid.events.iter().any(|event| event.contains("unsupported media type text/html")));
+        let malformed = site.load("/font-mime-malformed", http::FetchMode::Normal, true);
+        assert_eq!(malformed.fonts.len(), 0, "malformed MIME must remain refused");
     }
 
     #[test]

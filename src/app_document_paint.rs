@@ -218,14 +218,15 @@ impl DocumentPainter<'_> {
                             }));
                     }
                 }
-                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, presentation, .. } => {
+                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, presentation, radius, backing_color, .. } => {
                     let y = y + top - self.scroll;
                     let visible = x < self.width && x.saturating_add(width) > 0
                         && y < bottom && y.saturating_add(height) > top;
                     #[cfg(test)]
                     let visible = visible || PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed);
                     if self.view == View::Page && visible {
-                        if let Some(bitmap) = self.backgrounds.get(&node) {
+                        {
+                            let bitmap = self.backgrounds.get(&node).map(|bitmap| bitmap.as_ref());
                             let rect = crate::paint::ClipRect::new(x, y, width, height);
                             let origin = crate::paint::ClipRect::new(rect.left.saturating_add(origin_insets[3]),
                                 rect.top.saturating_add(origin_insets[0]), width.saturating_sub(origin_insets[1]).saturating_sub(origin_insets[3]),
@@ -235,7 +236,14 @@ impl DocumentPainter<'_> {
                             let painting = crate::paint::ClipRect::new(rect.left.saturating_add(clip_insets[3]),
                                 rect.top.saturating_add(clip_insets[0]), width.saturating_sub(clip_insets[1]).saturating_sub(clip_insets[3]),
                                 height.saturating_sub(clip_insets[0]).saturating_sub(clip_insets[2]));
-                            canvas.background_image(painting, origin, bitmap, presentation);
+                            let radius = (radius.min(width.min(height).max(0) as f32 * 0.5)
+                                - clip_insets[0].max(0) as f32).max(0.0);
+                            if let Some(color) = backing_color {
+                                canvas.colored_background_image(painting, origin, bitmap, presentation,
+                                    radius, (self.background_color)(color));
+                            } else if let Some(bitmap) = bitmap {
+                                canvas.rounded_background_image(painting, origin, bitmap, presentation, radius);
+                            }
                         }
                     }
                 }

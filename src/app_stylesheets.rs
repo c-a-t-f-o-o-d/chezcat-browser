@@ -260,7 +260,7 @@ fn fetch(
         &filter,
     ).map_err(|failure| failure.message)?;
     let response = fetched.response;
-    let content_type = response.header("content-type").unwrap_or("").to_owned();
+    let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
         return Err(format!(
@@ -537,12 +537,14 @@ mod tests {
                         let mut status = "200 OK";
                         let mut headers = String::new();
                         let body = match path.as_str() {
-                            "/linked-host" | "/linked-host-denied" => {
+                            "/linked-host" | "/linked-host-denied" | "/linked-any-port" => {
                                 let port = address.port();
                                 let extra = if path == "/linked-host-denied" {
                                     "Content-Security-Policy: style-src-elem 'self'\r\n"
                                 } else { "" };
-                                headers = format!("Content-Security-Policy: default-src 'none'; style-src localhost:{port}\r\n{extra}");
+                                let source = if path == "/linked-any-port" { "localhost:*".to_owned() }
+                                    else { format!("localhost:{port}") };
+                                headers = format!("Content-Security-Policy: default-src 'none'; style-src {source}\r\n{extra}");
                                 format!("<html><head><link rel=stylesheet href='http://localhost:{port}/foreign/theme.css'></head><body><div id=target>Visible target</div></body></html>")
                             }
                             "/initial-meta" => "<head><link rel=stylesheet href=/sheet.css><meta http-equiv=Content-Security-Policy content=\"style-src 'none'\"></head><body><div id=target>Original target</div></body>".into(),
@@ -570,6 +572,8 @@ mod tests {
                                 status="302 Found"; headers="Location: /assets/theme.css\r\n".into(); String::new()
                             }
                             "/assets/theme.css" => { mime="text/css"; "#target{display:block;width:131px;height:21px}".to_owned() }
+                            "/first-plain-last-css.css" => { mime="text/plain"; headers="Content-Type: text/css\r\n".into(); "#target{display:block;width:157px}".into() }
+                            "/first-css-last-plain.css" => { mime="text/css"; headers="Content-Type: text/plain\r\n".into(); "#target{display:block;width:157px}".into() }
                             "/bad.css" => "<p>This is HTML, not CSS</p>".to_owned(),
                             "/redirect.css" => {
                                 status="302 Found";
@@ -628,6 +632,10 @@ link.onload = function() {
 };
 document.head.appendChild(link);
 </script>"#.to_owned(),
+                            "/dynamic-mime-valid" | "/dynamic-mime-invalid" => {
+                                let href = if path == "/dynamic-mime-valid" { "/first-plain-last-css.css" } else { "/first-css-last-plain.css" };
+                                format!("<title>Waiting</title><div id=target>Target</div><script>var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='{href}';sheet.onload=function(){{document.title=document.getElementById('target').clientWidth===157?'Applied':'Wrong geometry';}};sheet.onerror=function(){{document.title='Refused';}};document.head.appendChild(sheet);</script>")
+                            }
                             "/blocked" | "/cross" | "/mime" | "/redirect" | "/integrity" => {
                                 let href = match path.as_str() {
                                     "/cross" => format!("http://localhost:{}/cors-missing.css", address.port()),
@@ -881,6 +889,20 @@ document.head.appendChild(sheet);
         assert_eq!(app.styles.len(), 1);
         eval(&mut app, "document.head.removeChild(sheet);");
         assert!(app.styles.is_empty());
+    }
+
+    #[test]
+    fn dynamic_stylesheet_uses_final_valid_content_type_without_accepting_final_non_css() {
+        for (path, expected, loaded) in [
+            ("/dynamic-mime-valid", "Applied", true),
+            ("/dynamic-mime-invalid", "Refused", false),
+        ] {
+            let site = Site::new();
+            let mut app = open(&site, path);
+            wait(&mut app, |app| !app.is_loading());
+            assert_eq!(app.document.title, expected, "{path}: {:?}", app.events);
+            assert_eq!(!app.styles.is_empty(), loaded, "{path}: {:?}", app.events);
+        }
     }
 
     #[test]
@@ -1229,6 +1251,17 @@ ORIGINAL_TRIGGER
             let requests = site.requests.lock().unwrap();
             assert_eq!(requests.iter().filter(|url| *url == "/foreign/theme.css").count(), usize::from(allowed));
         }
+    }
+
+    #[test]
+    fn stylesheet_csp_any_port_loads_and_paints_linked_sheet() {
+        let site = Site::new();
+        let mut app = open(&site, "/linked-any-port");
+        wait(&mut app, |app| !app.is_loading());
+        assert!(app.draw().pixels.contains(&0x4521cd), "{:?}", app.events);
+        assert_eq!(app.styles.len(), 1);
+        assert_eq!(site.requests.lock().unwrap().iter()
+            .filter(|url| *url == "/foreign/theme.css").count(), 1);
     }
 
     #[test]

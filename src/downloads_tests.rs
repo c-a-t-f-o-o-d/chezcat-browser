@@ -139,7 +139,14 @@ fn extended_names_prefer_utf8_and_preserve_literal_percent_in_plain_names() {
         None
     );
     assert!(is_attachment(" Attachment ; filename=a.txt"));
+    assert!(is_attachment("attachment"));
+    assert!(is_attachment("attachment; filename=fallback.txt; filename*=UTF-8''%FF"));
+    assert!(!is_attachment("attachment; filename=one.html; FILENAME=two.html"));
+    assert!(!is_attachment("attachment; filename=\"unfinished"));
+    assert!(!is_attachment("attachment; size=1; SIZE=2"));
+    assert!(!is_attachment("attachment bogus; filename=name.txt"));
     assert!(!is_attachment("inline; filename=attachment"));
+    assert_eq!(disposition_filename("attachment; size=1; SIZE=2; filename=name.txt"), None);
 }
 
 #[test]
@@ -232,6 +239,95 @@ fn received_post_response_is_saved_without_replaying_it_or_offering_retry() {
         fs::read(entry.path.as_ref().unwrap()).unwrap(),
         b"already received"
     );
+}
+
+#[test]
+fn fallback_download_extension_uses_final_valid_content_type() {
+    for (types, expected) in [
+        (["text/html", "image/png"], "download.png"),
+        (["image/png", "text/html"], "download.html"),
+    ] {
+        let temp = Temp::new();
+        let mut received = response(b"download bytes", "");
+        received.url = crate::url::parse("https://download.invalid/").unwrap().0;
+        received.headers = types
+            .into_iter()
+            .map(|kind| ("Content-Type".into(), kind.into()))
+            .collect();
+        let mut fetched_response = response(b"download bytes", "");
+        fetched_response.url = received.url.clone();
+        fetched_response.headers = received.headers.clone();
+        let mut manager = Manager::default();
+        manager
+            .start_received(received, &temp.folder(), trust(), wake())
+            .unwrap();
+        assert_eq!(manager.entries()[0].name, expected);
+        complete(&mut manager);
+        assert_eq!(manager.entries()[0].status, Status::Complete);
+        assert_eq!(fs::read(temp.folder().join(expected)).unwrap(), b"download bytes");
+
+        let fetched = Temp::new();
+        let folder = prepare_folder(&fetched.folder()).unwrap();
+        #[cfg(windows)]
+        let guard = Some(guard_folder(&folder).unwrap());
+        #[cfg(not(windows))]
+        let guard: Option<File> = None;
+        let (send, _receive) = mpsc::sync_channel(4);
+        let saved = save_response(
+            fetched_response,
+            None,
+            &folder,
+            guard.as_ref(),
+            &AtomicBool::new(false),
+            &send,
+            &wake(),
+        )
+        .unwrap();
+        assert_eq!(saved.path, folder.join(expected));
+        assert_eq!(fs::read(saved.path).unwrap(), b"download bytes");
+    }
+}
+
+#[test]
+fn repeated_disposition_does_not_choose_an_advisory_download_name() {
+    for (first, second) in [
+        ("attachment; filename=first.html", "inline; filename=second.txt"),
+        ("inline; filename=first.html", "attachment; filename=second.txt"),
+    ] {
+        let temp = Temp::new();
+        let mut received = response(b"download bytes", first);
+        received.headers.push(("Content-Disposition".into(), second.into()));
+        let mut fetched_response = response(b"download bytes", first);
+        fetched_response.headers = received.headers.clone();
+        let mut manager = Manager::default();
+        manager
+            .start_received(received, &temp.folder(), trust(), wake())
+            .unwrap();
+        assert_eq!(manager.entries()[0].name, "payload");
+        complete(&mut manager);
+        assert_eq!(manager.entries()[0].status, Status::Complete);
+        assert_eq!(fs::read(temp.folder().join("payload")).unwrap(), b"download bytes");
+
+        let fetched = Temp::new();
+        let folder = prepare_folder(&fetched.folder()).unwrap();
+        #[cfg(windows)]
+        let guard = Some(guard_folder(&folder).unwrap());
+        #[cfg(not(windows))]
+        let guard: Option<File> = None;
+        let (send, _receive) = mpsc::sync_channel(4);
+        let saved = save_response(
+            fetched_response,
+            None,
+            &folder,
+            guard.as_ref(),
+            &AtomicBool::new(false),
+            &send,
+            &wake(),
+        )
+        .unwrap();
+        assert_eq!(saved.path, folder.join("payload"));
+        assert_eq!(fs::read(saved.path).unwrap(), b"download bytes");
+    }
 }
 
 #[test]
