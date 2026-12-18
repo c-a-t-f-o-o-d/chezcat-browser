@@ -268,6 +268,38 @@ mod completion_tests {
         Job{epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
     }
     #[test]
+    fn dynamic_script_mime_uses_last_valid_content_type_field() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = crate::url::parse(&format!("http://{}/source.js", listener.local_addr().unwrap())).unwrap().0;
+        let server = std::thread::spawn(move || {
+            for types in [
+                "Content-Type: text/javascript\r\nContent-Type: text/html\r\n",
+                "Content-Type: text/html\r\nContent-Type: text/javascript\r\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut head = Vec::new(); let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                    head.push(byte[0]); assert!(head.len() < 16384);
+                }
+                let response = format!("HTTP/1.1 200 OK\r\n{types}Content-Length: 2\r\nConnection: close\r\n\r\n1;");
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let mut request = request();
+        let location = Location { url: Some(url), path: None, root: None, fragment: None };
+        { let request = Arc::get_mut(&mut request).unwrap(); request.target = location.clone(); request.origin = location; }
+        let trust = crate::trust::Store::unconfigured();
+        let cookies = Arc::new(crate::cookies::Session::default());
+        assert!(fetch(&job(request.clone(), 1), 1024, &trust, cookies.clone(), &mut Vec::new()).is_err());
+        assert_eq!(fetch(&job(request, 1), 1024, &trust, cookies, &mut Vec::new()).unwrap().source, "1;");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn dynamic_script_encoded_input_can_exceed_decoded_allowance_and_refusal_recovers() {
         use std::io::{Read,Write};
         use std::net::TcpListener;
@@ -417,7 +449,7 @@ fn fetch(
     drop(reservation);
     let fetched = fetched.map_err(|failure| failure.message)?;
     let response = fetched.response;
-    let content_type = response.header("content-type").unwrap_or("").to_owned();
+    let content_type = loader::script_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
         return Err(format!(

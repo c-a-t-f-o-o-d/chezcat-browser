@@ -1969,7 +1969,11 @@ fn load_critical_resources(
                         &final_location,
                     )?;
                 }
-                let encoding = response.header("content-type").unwrap_or("").to_owned();
+                let encoding = if kind == "SCRIPT" {
+                    script_content_type(&response.headers)
+                } else {
+                    response.header("content-type")
+                }.unwrap_or("").to_owned();
                 loaded.events.extend(response.events);
                 if response.status < 200 || response.status >= 300 {
                     return Err(format!("HTTP {}", response.status));
@@ -3072,6 +3076,23 @@ const JAVASCRIPT_MIME_TYPES: &[&str] = &[
     "text/x-javascript",
 ];
 
+/// Select the last syntactically valid MIME member from the ordered response
+/// fields. Fetch MIME extraction does not use the first Content-Type field.
+/// Keep the original field member for script charset decoding.
+pub(crate) fn script_content_type(headers: &[(String, String)]) -> Option<&str> {
+    let token = |value: &str| !value.is_empty() && value.bytes().all(|byte|
+        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
+    headers.iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .flat_map(|(_, value)| crate::http::comma_separated_field_members(value))
+        .map(|member| member.trim_matches([' ', '\t']))
+        .filter(|member| {
+            let essence = member.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
+            essence.split_once('/').is_some_and(|(kind, subtype)| token(kind) && token(subtype))
+        })
+        .last()
+}
+
 pub(crate) fn media_type(content_type: &str) -> String {
     content_type
         .split(';')
@@ -3971,9 +3992,12 @@ nested.textContent = 'failExternal();';
 document.head.appendChild(nested);
 throw new Error('hidden detail');
 "#.into() },
+                        "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
                         "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=sha256-wrong src=/integrity-mismatch.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
                         "/integrity-page" => "<script src=/two-byte-script.gz integrity=sha256-8atrH6Pge+As3TgWrRwcD2pUDCYuTIBfIIqQGFDl3eA=></script><script src=/integrity-mismatch.js integrity=sha256-wrong></script><script defer src=/ok.js integrity=sha256-OajI3x92cNMDR3xMqBOOwsnZKvF19NuTr5jEW5lO4tc=></script><script>1;</script>".into(),
                         "/ok.js" | "/last.js" | "/integrity-mismatch.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
+                        "/first-js-last-html.js" => { mime="text/javascript"; extra="Content-Type: text/html\r\n".into(); "var first=1;".into() },
+                        "/first-html-last-js.js" => { mime="text/html"; extra="Content-Type: text/javascript\r\n".into(); "var last=2;".into() },
                         "/redirect.js" => { status=302; extra="Location: /last.js\r\n".into(); String::new() },
                         "/foreign-redirect.js" => { status=302; extra=format!("Location: http://localhost:{port}/unfetched.js\r\n"); String::new() },
                         "/module-order" => r#"
@@ -4399,6 +4423,13 @@ throw new Error('hidden detail');
         assert!(decode_module(b"\xff\xfea\0", 16, &|| Ok(())).is_err());
         assert!(decode_module(b"abcd", 3, &|| Ok(())).is_err());
         assert!(decode_module(b"x", 3, &|| Err("cancelled".into())).is_err());
+    }
+
+    #[test]
+    fn script_mime_uses_last_valid_content_type_field() {
+        let site = Site::new();
+        let loaded = site.load("/mime-conflicts", http::FetchMode::Normal, true);
+        assert_eq!(loaded.scripts.iter().map(|s| s.source.as_str()).collect::<Vec<_>>(), ["var last=2;"]);
     }
 
     #[test]
