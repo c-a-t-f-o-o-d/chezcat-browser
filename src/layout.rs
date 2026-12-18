@@ -6375,7 +6375,9 @@ impl<'a> Engine<'a> {
     }
 
     fn image_control_dimensions(&self, node: usize, style: &Style, available: i32) -> (i32, i32) {
-        if !style.border_box {
+        // The decoded constraint solver converts every bound and definite size
+        // from border-box once; retain the old fallback conversion otherwise.
+        if !style.border_box || self.image_sizes.get(&node).is_some_and(|&(w,h)|w>0 && h>0) {
             return self.image_dimensions(node, style, available);
         }
         let padding = self.edges(style.padding, available, style, false);
@@ -6607,13 +6609,14 @@ impl<'a> Engine<'a> {
                     content_height + 12,
                 )
             });
-        // Decoded ordinary HTML images share used-size constraint rules.
-        // Keep separate canvas, image-button, video, SVG and placeholder paths.
+        // Decoded HTML images and image buttons share used-size constraints.
+        // Keep separate canvas, video, SVG and placeholder paths.
         if self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+            && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                || self.loaded_image_control(node))
             && natural.is_some_and(|(w, h)| w > 0 && h > 0)
         {
-            return self.ordinary_image_dimensions(style, available, explicit_width, explicit_height,
+            return self.decoded_image_dimensions(style, available, explicit_width, explicit_height,
                 (natural_width, natural_height));
         }
         let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);
@@ -6646,7 +6649,7 @@ impl<'a> Engine<'a> {
         (width, height)
     }
 
-    fn ordinary_image_dimensions(
+    fn decoded_image_dimensions(
         &self, style: &Style, available: i32, width: Option<i32>, height: Option<i32>,
         natural: (i32, i32),
     ) -> (i32, i32) {
@@ -8728,3 +8731,7 @@ mod hit_chunk_tests {
             observed, started.elapsed().as_nanos());
     }
 }
+
+#[cfg(test)]
+#[path = "layout_image_control_constraint_tests.rs"]
+mod image_control_constraint_tests;
