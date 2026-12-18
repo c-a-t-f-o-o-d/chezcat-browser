@@ -588,3 +588,15 @@ width provenance across its originating cells. Cumulative pixel rounding keeps
 the admitted total width exact. Earlier sizing guesses, fixed layout, column
 boxes, spans and full percentage sizing remain partial. Offline App coverage
 does not establish live-site acceptance or general performance improvement.
+
+
+For admitted finite-width cells in non-spanning separate-border automatic
+tables, the preferred column contribution uses the specified content width
+with the actual unbreakable content minimum as a floor. Wrappable text can
+wrap within that contribution; natural cell height still determines the row
+minimum. Inherited text styles do not create definite-width element boxes or
+promote a text fragment's unwrapped width to its minimum. Physical padding and borders are added once, including border-box
+sizing. Automatic and percentage cell contributions retain their existing
+paths. Complete minimum/maximum constraint interactions, column boxes, spans,
+fixed layout and percentage sizing remain partial. Offline App coverage does
+not establish live-site acceptance or general performance improvement.
