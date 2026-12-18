@@ -2615,8 +2615,13 @@ fn unique_header<'a>(
 }
 
 fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Result<Framing, String> {
-    // These statuses end at the header terminator, even if representation
-    // metadata such as a 304 Content-Length describes a nonempty resource.
+    // A 204 ends at the header boundary and cannot carry body framing fields.
+    // Refusing them also keeps an ambiguous connection out of the reuse pool.
+    if status == 204 && (header(headers, "content-length").is_some()
+        || header(headers, "transfer-encoding").is_some()) {
+        return Err("HTTP 204 response cannot declare body framing.".into());
+    }
+    // A 304 may describe the representation's Content-Length without a body.
     if matches!(status, 204 | 304) {
         return Ok(Framing::Empty);
     }
@@ -3010,7 +3015,6 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\nConnection: close\r\n\r\nbody",
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: bad value\r\n\r\nbody",
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbodyEXTRA",
-            b"HTTP/1.1 204 No Content\r\nContent-Length: 4\r\n\r\n",
             b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
             b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
             b"HTTP/1.1 100 Continue\r\nConnection: close\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
@@ -3035,6 +3039,16 @@ mod tests {
             .unwrap();
             assert_eq!(error.http_bytes, wire.len());
         }
+    }
+
+    #[test]
+    fn no_content_rejects_forbidden_framing_without_rejecting_304_metadata() {
+        for field in ["Content-Length: 0", "Content-Length: 1", "Transfer-Encoding: chunked"] {
+            let wire = format!("HTTP/1.1 204 No Content\r\n{field}\r\n\r\n");
+            assert!(parse(wire.as_bytes(), 0).is_err(), "accepted forbidden 204 field: {field}");
+        }
+        assert_eq!(parse(b"HTTP/1.1 204 No Content\r\n\r\n", 0).unwrap().status, 204);
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
     }
 
     #[test]
