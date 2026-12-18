@@ -26,6 +26,36 @@ enum AttributeOperation {
 mod document_property_limits_tests;
 
 impl Runtime {
+    pub(crate) fn define_history_interface(&mut self, window: u32) -> Result<(), String> {
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            let allocation = self.allocate_host_function_with_length(window, "History", 0).map_err(Fault::new)?;
+            if let Some(Function::Host { constructible, illegal_interface_constructor, .. }) = self.functions.get_mut(allocation.id) {
+                *constructible = true;
+                *illegal_interface_constructor = true;
+            }
+            let prototype = self.new_object(None)?;
+            let constructor = Value::Function(allocation.id);
+            self.store_property(self.function_properties[allocation.id], "prototype".into(),
+                Value::Object(prototype), Some((false, false, false)))?;
+            self.store_property(prototype, "constructor".into(), constructor.clone(),
+                Some((false, true, true)))?;
+            self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(),
+                Value::String("History".into()), Some((false, false, true)))?;
+            for method in ["replaceState", "pushState", "go", "back", "forward"] {
+                self.deferred_host_method(prototype, window, method, method,
+                    if matches!(method,"replaceState"|"pushState") {2} else {0})?;
+            }
+            self.native_constructor_prototypes.insert((window, "History"), prototype);
+            self.put_binding(self.global_environment, "History".into(), Some(constructor),
+                super::Declaration::Var, false)?;
+            self.global_attributes.insert("History".into(), (false, true, true));
+            Ok(())
+        })();
+        self.restore_transient_marker(marker);
+        result.map_err(Fault::display)
+    }
+
     pub(crate) fn define_inert_document_interfaces(
         &mut self, window: u32,
     ) -> Result<(), String> {
