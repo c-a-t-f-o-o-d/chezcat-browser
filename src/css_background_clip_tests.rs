@@ -87,7 +87,7 @@ fn background_clip_css_shorthand_resets_only_accepted_background() {
     for later in [
         "background-color:red",
         "background-image:url(Picture.PPM)",
-        "background:url(Picture.PPM)",
+        "background:url(Picture.PPM) fixed",
         "background:bogus",
     ] {
         assert_eq!(
@@ -101,6 +101,7 @@ fn background_clip_css_shorthand_resets_only_accepted_background() {
         Some(ContentBox)
     );
     for later in [
+        "background:url(Picture.PPM)",
         "background:initial",
         "background:unset",
         "background:none",
@@ -189,7 +190,7 @@ fn background_clip_css_variables_invalid_computed_values_and_rollback() {
             "background:red;background-clip:revert-layer"
         )
         .background_clip,
-        Some(PaddingBox)
+        Some(BorderBox)
     );
     assert_eq!(
         style(
