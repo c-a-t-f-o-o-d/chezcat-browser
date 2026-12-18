@@ -6568,7 +6568,7 @@ impl<'a> Engine<'a> {
     }
 
     fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
-        if self.canvas(node) { return self.canvas_dimensions(node, style, available); }
+        if self.canvas(node) { return self.canvas_dimensions(node, style, available, height_reference); }
         let natural = self.image_sizes.get(&node).copied();
         let attribute = |name| {
             self.doc
@@ -6730,7 +6730,7 @@ impl<'a> Engine<'a> {
         (w, h)
     }
 
-    fn canvas_dimensions(&self, node: usize, style: &Style, available: i32) -> (i32, i32) {
+    fn canvas_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         let &(natural_width, natural_height) = self.canvas_sizes.get(&node)
             .expect("Every genuine context-none canvas has preflighted natural dimensions.");
         let padding = self.edges(style.padding, available, style, false);
@@ -6738,7 +6738,7 @@ impl<'a> Engine<'a> {
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let vertical = padding[0] + padding[2] + border[0] + border[2];
         let explicit_width = self.dimension(style.width, Some(available), style, horizontal);
-        let explicit_height = self.dimension(style.height, None, style, vertical);
+        let explicit_height = self.dimension(style.height, height_reference, style, vertical);
         let zoom = f64::from(self.zoom);
         let natural_width_px = natural_width.bounded_value(f64::from(MAX_HEIGHT) / zoom) * zoom;
         let natural_height_px = natural_height.bounded_value(f64::from(MAX_HEIGHT) / zoom) * zoom;
@@ -6753,7 +6753,7 @@ impl<'a> Engine<'a> {
                 natural_height.scaled_ratio(natural_width, f64::from(width)).unwrap_or(natural_height_px)
             } else { natural_height_px }
         }).round().clamp(0.0, f64::from(MAX_HEIGHT)) as i32;
-        let height = self.constrained(height, style.min_height, style.max_height, None, style, vertical)
+        let height = self.constrained(height, style.min_height, style.max_height, height_reference, style, vertical)
             .clamp(0, MAX_WIDTH);
         (width.min(MAX_WIDTH), height)
     }
@@ -8762,3 +8762,7 @@ mod replaced_percentage_height_tests;
 #[cfg(test)]
 #[path = "layout_root_percentage_height_tests.rs"]
 mod root_percentage_height_tests;
+
+#[cfg(test)]
+#[path = "layout_canvas_percentage_height_tests.rs"]
+mod canvas_percentage_height_tests;

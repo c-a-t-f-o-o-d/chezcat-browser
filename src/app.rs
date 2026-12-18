@@ -5493,6 +5493,31 @@ mod tests {
     }
 
     #[test]
+    fn canvas_percentage_app_paint_resize_scroll_actions_and_measurement() {
+        let files=Fixture::new();let path=files.write("canvas-percentage.html",r#"<!doctype html><html><head><title>Canvas page</title><style>html,body{margin:0;background:white}header{height:30px}section{height:100px}canvas{display:block;padding:0;border:0;background:#228844}#photo{height:50%}#bounded{width:120px;height:100px;max-height:25%}#minimum{width:80px;height:10px;min-height:50%}.tall{height:200px}button{width:100px;height:25px;margin:0;padding:0;border:0}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section id=box><canvas id=photo width=80 height=40></canvas></section><section><canvas id=bounded width=80 height=40></canvas></section><section><canvas id=minimum width=80 height=40></canvas></section><footer style='height:600px'></footer><script>for(var i=0;i<3;i++){var c=document.getElementById(['photo','bounded','minimum'][i]);var x=c.getContext('2d');x.fillStyle='#228844';x.fillRect(0,0,80,40);}</script></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+        let nodes=["photo","bounded","minimum","reference"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        let dimensions:Vec<_>=nodes[..3].iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("canvas percentage App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35) as usize*first.width+10],0x228844,"positive canvas content");
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("canvas percentage App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![(100,50),(120,25),(80,50)],"canvas percentage geometry in definite containers");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for &n in &nodes[..3] {let r=app.page.border_rects[n].unwrap();let y=r.y+5;if y<scroll{continue;}
+                let row=(app.content_top()+y-scroll) as usize;assert_eq!(frame.pixels[row*frame.width+10],0x228844);
+                assert_eq!(frame.pixels[row*frame.width+r.width as usize],0xffffff,"exclusive canvas edge");
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='tall';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(200,100));let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y+95-app.scroll) as usize*frame.width+195],0x228844,"resized canvas lower corner");
+        app.set_scroll(0);app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.title=document.getElementById('photo').width+':'+document.getElementById('photo').height;");assert_eq!(outcome.errors,0);assert_eq!(app.document.title,"80:40","CSS resize preserves natural backing dimensions");
+    }
+
+    #[test]
     fn responsive_density_and_object_fit_reach_layout_paint_links_and_image_controls() {
         let files = Fixture::new();
         let picture="data:image/x-portable-pixmap,P3%204%202%20255%20255%200%200%200%20255%200%200%200%20255%20255%20255%20255%200%200%200%20255%20255%200%20255%200%20255%200%20255%20255";
