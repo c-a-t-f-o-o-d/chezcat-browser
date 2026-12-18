@@ -1124,3 +1124,66 @@ fn script_request_referrer_follows_admitted_hops_with_decreasing_detail() {
         assert_eq!(field(head, "Origin"), None);
     }
 }
+
+#[test]
+fn forced_safelisted_preflight_without_allow_methods_reuses_successful_grant() {
+    let owner = Site::new();
+    let server = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\n", owner.serialized());
+    server.respond(Some("OPTIONS"), "/forced", 204,
+        &format!("{cors}Access-Control-Max-Age: 120\r\n"), b"");
+    server.respond(Some("GET"), "/forced", 200, &cors, b"accepted");
+    let trust = trust::Store::unconfigured();
+    let cancel = AtomicBool::new(false);
+    let cache = PreflightCache::default();
+    let policies = policy(&owner.origin, "connect-src *");
+    let pool = Pool::new(&cancel, &trust).with_script_preflight_cache(&cache);
+    let target = server.url("/forced");
+    let request = req(ScriptMethod::Get, &[], b"");
+    for _ in 0..2 {
+        let (response, kind) = pool.fetch_script_request_observed(
+            &target, &request, 1024, &owner.origin, ScriptCredentials::Omit,
+            &policies, &allow, true, false, ScriptRedirect::Follow,
+            ScriptOriginHeader::Owner, None, None, None,
+        ).unwrap();
+        assert_eq!(kind, ScriptResponseKind::Cors);
+        assert_eq!(response.body, b"accepted");
+    }
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "a successful forced preflight should be cached");
+    assert!(seen[0].0.starts_with("OPTIONS "));
+    assert!(seen[1].0.starts_with("GET "));
+    assert!(seen[2].0.starts_with("GET "));
+}
+
+#[test]
+fn forced_safelisted_preflight_does_not_infer_method_from_explicit_grant() {
+    let owner = Site::new();
+    let server = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\n", owner.serialized());
+    server.respond(Some("OPTIONS"), "/explicit", 204,
+        &format!("{cors}Access-Control-Allow-Methods: POST\r\nAccess-Control-Max-Age: 120\r\n"), b"");
+    server.respond(Some("GET"), "/explicit", 200, &cors, b"accepted");
+    let trust = trust::Store::unconfigured();
+    let cancel = AtomicBool::new(false);
+    let cache = PreflightCache::default();
+    let policies = policy(&owner.origin, "connect-src *");
+    let pool = Pool::new(&cancel, &trust).with_script_preflight_cache(&cache);
+    let target = server.url("/explicit");
+    let request = req(ScriptMethod::Get, &[], b"");
+    for _ in 0..2 {
+        let (response, kind) = pool.fetch_script_request_observed(
+            &target, &request, 1024, &owner.origin, ScriptCredentials::Omit,
+            &policies, &allow, true, false, ScriptRedirect::Follow,
+            ScriptOriginHeader::Owner, None, None, None,
+        ).unwrap();
+        assert_eq!(kind, ScriptResponseKind::Cors);
+        assert_eq!(response.body, b"accepted");
+    }
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.len(), 4, "explicit grants must remain narrow");
+    assert!(seen[0].0.starts_with("OPTIONS "));
+    assert!(seen[1].0.starts_with("GET "));
+    assert!(seen[2].0.starts_with("OPTIONS "));
+    assert!(seen[3].0.starts_with("GET "));
+}

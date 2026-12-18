@@ -4898,6 +4898,67 @@ mod tests {
     }
 
     #[test]
+    fn explicit_background_size_app_coverage_resize_and_measurement() {
+        let files = Fixture::new();
+        std::fs::write(files.0.join("card.ppm"), b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
+        let path = files.write("card.html", "<!doctype html><title>Decorative card</title><body style='margin:0;background:#fff'><a id=card href='next.html' style='display:block;width:50%;height:200px;background-image:url(card.ppm);background-repeat:no-repeat;background-size:100% 100%;image-rendering:pixelated'></a></body>");
+        let mut app = App::new();
+        app.resize(640, 480);
+        app.set_javascript_enabled(true);
+        app.open(&path);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.is_loading() && std::time::Instant::now() < deadline {
+            app.poll_load();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        assert!(!app.backgrounds.is_empty());
+        let first = app.draw();
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..10 {
+                let frame = std::hint::black_box(app.draw());
+                assert_eq!(frame.pixels, first.pixels);
+            }
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("explicit background card: median_us_per_10_draws={} samples={samples:?}", samples[3]);
+        let card = (0..app.document.nodes.len()).find(|&n| app.document.attr(n, "id") == Some("card")).unwrap();
+        for width in [640, 480] {
+            app.resize(width, 480);
+            let frame = app.draw();
+            let rect = app.page.border_rects[card].unwrap();
+            assert_eq!((rect.x, rect.y, rect.width, rect.height), (0, 0, (width - 12) / 2, 200));
+            for (x, color) in [(10, 0x228844), (rect.width - 10, 0x446699)] {
+                assert_eq!(frame.pixels[(app.content_top() + 100) as usize * frame.width + x as usize], color, "card width={width} x={x}");
+                assert_eq!(app.page.link_node_at(x, 100), Some(card));
+            }
+            assert_eq!(frame.pixels[(app.content_top() + 200) as usize * frame.width + 10], 0xffffff);
+            assert_eq!(app.page.link_node_at(rect.width + 1, 100), None);
+        }
+    }
+
+    #[test]
+    fn explicit_background_size_cssom_mutation_reaches_painted_card() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("solid.ppm"), b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path=files.write("size-mutation.html", "<!doctype html><body style='margin:0;background:white'><a id=target href='next.html' style='display:block;width:100px;height:80px;background-image:url(solid.ppm);background-repeat:no-repeat'></a></body>");
+        let mut app=App::new();app.resize(320,300);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline {app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading());
+        for (size,expected) in [("100% 100%",0x228844),("0 100%",0xffffff),("auto 40px",0xffffff)] {
+            let script=format!("var s=document.getElementById('target').style;s.setProperty('background-size','{size}','important');if(s.backgroundSize!=='{size}'||s.getPropertyPriority('background-size')!=='important')throw 'size admission';var before=s.cssText;s.backgroundSize='-1px 20px';if(s.cssText!==before)throw 'invalid mutation';");
+            let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,&script);
+            assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();
+            let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+60) as usize*frame.width+60],expected,"{size}");
+            assert!(app.page.link_node_at(60,60).is_some());
+        }
+    }
+
+    #[test]
     fn native_background_app_repaint_and_scroll_measurement() {
         let files = Fixture::new();
         let mut bytes = b"P6\n32 32\n255\n".to_vec();
