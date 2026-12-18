@@ -585,8 +585,8 @@ specified columns with positive content width, percentage columns, then the
 remaining originating columns. Positive content and percentage classes grow
 proportionally; zero-content classes share equally. A column retains specified
 width provenance across its originating cells. Cumulative pixel rounding keeps
-the admitted total width exact. Earlier sizing guesses, fixed layout, column
-boxes, spans and full percentage sizing remain partial. Offline App coverage
+the admitted total width exact. Fixed layout, column boxes, spans and full
+percentage sizing remain partial. Offline App coverage
 does not establish live-site acceptance or general performance improvement.
 
 
@@ -611,3 +611,15 @@ precedence retain their existing behavior. Ordinary block constraints are
 unchanged. Full cell constraint interactions and table sizing remain partial;
 offline App coverage does not establish live-site acceptance or a general
 performance improvement.
+
+For admitted non-spanning separate-border automatic tables, column growth now
+passes through minimum, percentage, specified and maximum sizing guesses.
+Percentage columns reach their admitted percentage target before specified
+non-percentage columns grow to preferred width; automatic preferred content
+follows. Available space between adjacent guesses uses a common interpolation
+weight with cumulative pixel rounding to preserve the exact assigned sum.
+Existing cell minimum floors, physical edges, spacing and final excess-column
+priorities remain. This bounded distribution uses the existing originating-cell
+measures; complete percentage provenance, column boxes, spans, fixed layout,
+collapsed borders, baselines and fragmentation remain partial. Offline App
+checks do not establish live-site acceptance or a general performance gain.
