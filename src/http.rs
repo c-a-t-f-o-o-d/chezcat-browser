@@ -2334,8 +2334,7 @@ fn read_response_observed<'a, R: Read>(
                     return Err("Cross-origin image requires a public wildcard response.".into());
                 }
             }
-            let framing = framing(status, version_10, &headers)?;
-            let framing=if head_response {Framing::Empty}else{framing};
+            let framing = framing(status, version_10, &headers, head_response)?;
             input.framing = Some(framing);
             let redirect_body_skipped = if !is_redirect(status) {
                 false
@@ -2650,7 +2649,7 @@ fn content_length_value<'a>(headers: &'a [(String, String)]) -> Result<Option<&'
     Ok(size)
 }
 
-fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Result<Framing, String> {
+fn framing(status: u16, version_10: bool, headers: &[(String, String)], head_response: bool) -> Result<Framing, String> {
     let transfer = header(headers, "transfer-encoding").is_some();
     let length = header(headers, "content-length").is_some();
     // A 204 ends at the header boundary and cannot carry body framing fields.
@@ -2664,15 +2663,6 @@ fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Resul
     if transfer && version_10 {
         return Err("HTTP/1.0 cannot use Transfer-Encoding.".into());
     }
-    // A 304 can describe an arbitrarily large representation without sending
-    // a body; still validate its decimal Content-Length metadata and duplicates.
-    if status == 304 {
-        content_length_value(headers)?;
-        return Ok(Framing::Empty);
-    }
-    if status == 204 {
-        return Ok(Framing::Empty);
-    }
     if transfer {
         let mut codings = headers
             .iter()
@@ -2683,7 +2673,17 @@ fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Resul
             || codings.next().is_some() {
             return Err("Only a single chunked HTTP transfer coding is supported.".into());
         }
-        return Ok(Framing::Chunked);
+        // HEAD and 304 can advertise coding without sending a coded body.
+        return Ok(if head_response || status == 304 { Framing::Empty } else { Framing::Chunked });
+    }
+    // HEAD and 304 Content-Length describes the selected representation, not
+    // bytes to read. Validate its decimal metadata without converting to usize.
+    if head_response || status == 304 {
+        content_length_value(headers)?;
+        return Ok(Framing::Empty);
+    }
+    if status == 204 {
+        return Ok(Framing::Empty);
     }
     let size = content_length_value(headers)?
         .map(|item| item.bytes().try_fold(0usize, |value, byte| {
@@ -3087,6 +3087,42 @@ mod tests {
         }
         assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
         assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", 0).unwrap().status, 304);
+    }
+
+    #[test]
+    fn bodyless_head_accepts_large_representation_length() {
+        let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999999999999999999\r\n\r\n";
+        let response = read_response_traced(
+            Cursor::new(wire.as_slice()), BodyLimits::uniform(1024), &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(2), false, None, false, true,
+        );
+        assert_eq!(response.unwrap().status, 200);
+    }
+
+    #[test]
+    fn bodyless_304_rejects_unsupported_transfer_metadata() {
+        for field in ["Transfer-Encoding: gzip", "Transfer-Encoding: chunked, chunked", "Transfer-Encoding: "] {
+            let wire = format!("HTTP/1.1 304 Not Modified\r\n{field}\r\n\r\n");
+            assert!(parse(wire.as_bytes(), 0).is_err(), "accepted unsupported 304 transfer metadata: {field}");
+        }
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", 0).unwrap().status, 304);
+    }
+
+    #[test]
+    fn bodyless_metadata_keeps_framing_safety_guards() {
+        let head = |field: &str| {
+            let wire = format!("HTTP/1.1 200 OK\r\n{field}\r\n\r\n");
+            read_response_traced(
+                Cursor::new(wire.into_bytes()), BodyLimits::uniform(1024), &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(2), false, None, false, true,
+            )
+        };
+        assert!(head("Content-Length: twelve").is_err());
+        assert!(head("Content-Length: 12, 13").is_err());
+        assert!(head("Transfer-Encoding: chunked\r\nContent-Length: 12").is_err());
+        assert!(head("Transfer-Encoding: gzip").is_err());
+        assert!(parse(b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999999999999999999\r\n\r\n", 0)
+            .unwrap_err().contains("Content-Length is too large"));
     }
 
     #[test]
