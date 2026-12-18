@@ -113,4 +113,5 @@ pub(super) fn apply(style: &mut Style, value: Background, stylesheet: Option<usi
     style.background_position = value.position;
     style.background_size = value.size;
     style.background_clip = Some(BackgroundClip::BorderBox);
+    style.background_origin = Some(BackgroundOrigin::PaddingBox);
 }
