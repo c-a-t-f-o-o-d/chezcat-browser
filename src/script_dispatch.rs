@@ -456,7 +456,11 @@ impl Bridge<'_> {
             }
             if self.state.dom.connected.get(node).copied().unwrap_or(false) {
                 self.state.push_dispatch_temporary(&mut path,DOCUMENT,name.capacity())?;
-                if name!="load"{self.state.push_dispatch_temporary(&mut path,WINDOW,name.capacity())?;}
+                // Document's own load has a legacy Window target override;
+                // an iframe element's load still reaches Window capture.
+                if name!="load" || tag(self.doc,node)=="iframe" {
+                    self.state.push_dispatch_temporary(&mut path,WINDOW,name.capacity())?;
+                }
             }
         }
         let visit_count=path.len().checked_add(1).and_then(|count|count.checked_add(if bubbles{path.len()-1}else{0})).ok_or("Event phase count overflow.")?;
