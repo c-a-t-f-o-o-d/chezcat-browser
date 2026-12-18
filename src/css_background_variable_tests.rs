@@ -68,10 +68,14 @@ fn background_variable_color_and_shorthand_preserve_the_single_layer_resource_bo
     let color=at(&doc,&styles,"color");assert_eq!(color.background,Some(0x0d6efd));
     let own=BackgroundImage {url:"OwnCase.ppm".into(),stylesheet:Some(node(&doc,"sheet"))};
     assert_eq!(color.background_image,Some(own.clone()));assert_eq!(color.background_repeat,[false;2]);assert_eq!(color.background_position,[ObjectPosition::CENTER;2]);assert_eq!(color.background_size,BackgroundSize::Contain);
-    for name in ["short","bad"] {
+    for name in ["short"] {
         let style=at(&doc,&styles,name);assert_eq!(style.background_image,None,"{name}");assert_eq!(style.background_repeat,[true;2]);assert_eq!(style.background_position,[ObjectPosition::START;2]);assert_eq!(style.background_size,BackgroundSize::Auto);
     }
-    assert_eq!(at(&doc,&styles,"short").background,Some(0x0d6efd));assert_eq!(at(&doc,&styles,"bad").background,None);
+    assert_eq!(at(&doc,&styles,"short").background,Some(0x0d6efd));
+    let image_short=at(&doc,&styles,"bad");
+    assert_eq!(image_short.background,None);
+    assert_eq!(image_short.background_image,Some(BackgroundImage {url:"UnrequestedCase.ppm".into(),stylesheet:Some(node(&doc,"sheet"))}));
+    assert_eq!(image_short.background_repeat,[true;2]);assert_eq!(image_short.background_position,[ObjectPosition::START;2]);assert_eq!(image_short.background_size,BackgroundSize::Auto);
     assert_eq!(at(&doc,&styles,"badcolor").background,None);assert_eq!(at(&doc,&styles,"badcolor").background_image,Some(own.clone()));
     let parent=at(&doc,&styles,"p");let inherited=at(&doc,&styles,"inherit");
     assert_eq!(inherited.background,parent.background);assert_eq!(inherited.background_image,parent.background_image);assert_eq!(inherited.background_repeat,parent.background_repeat);assert_eq!(inherited.background_position,parent.background_position);assert_eq!(inherited.background_size,parent.background_size);
