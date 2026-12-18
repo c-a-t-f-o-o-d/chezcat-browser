@@ -742,6 +742,41 @@ impl Canvas {
             visible.bottom = i64::from(visible.bottom).min(y + height as i64).max(i64::from(visible.top)) as i32;
         }
         if visible.left >= visible.right || visible.top >= visible.bottom { return; }
+        // Exact-size tiles have no interpolation weights. Composite contiguous
+        // source spans, wrapping only at tile edges, without a sampling table.
+        if width as usize == bitmap.width && height as usize == bitmap.height {
+            let Some(initial_x) = background_axis(i64::from(visible.left), x, width, presentation.repeat[0]) else { return; };
+            for py in visible.top as usize..visible.bottom as usize {
+                let Some(source_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
+                let Some(start) = py.checked_mul(self.width).and_then(|row| row.checked_add(visible.left as usize)) else { return; };
+                let Some(end) = start.checked_add((visible.right - visible.left) as usize) else { return; };
+                let Some(destination) = self.pixels.get_mut(start..end) else { return; };
+                let source_row = source_y as usize * bitmap.width;
+                if bitmap.width == 1 {
+                    let pixel = bitmap.pixels[source_row];
+                    if pixel >> 24 == 255 {
+                        destination.fill(pixel & 0xffffff);
+                    } else {
+                        for dst in destination {
+                            *dst = image_source_over(pixel, *dst);
+                        }
+                    }
+                    continue;
+                }
+                let mut source_x = initial_x as usize;
+                let mut painted = 0;
+                while painted < destination.len() {
+                    let count = (bitmap.width - source_x).min(destination.len() - painted);
+                    let source = &bitmap.pixels[source_row + source_x..source_row + source_x + count];
+                    for (dst, &pixel) in destination[painted..painted + count].iter_mut().zip(source) {
+                        *dst = image_source_over(pixel, *dst);
+                    }
+                    painted += count;
+                    source_x = 0;
+                }
+            }
+            return;
+        }
         // Horizontal sampling is identical on every row. Reuse it, as the
         // replaced-image painter does, instead of repeating integer division
         // for every background pixel. Allocation failure keeps the same output.
