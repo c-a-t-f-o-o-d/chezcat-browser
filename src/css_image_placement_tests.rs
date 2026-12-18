@@ -171,10 +171,10 @@ fn image_placement_background_repeat_keeps_the_supported_keyword_range() {
 }
 
 #[test]
-fn image_placement_background_size_keeps_the_supported_keyword_range() {
+fn image_placement_background_size_keywords_survive_invalid_negative_dimensions() {
     for (value, expected) in [("auto", BackgroundSize::Auto), ("contain", BackgroundSize::Contain), ("cover", BackgroundSize::Cover)] {
         for declaration in [value.to_owned(), "var(--value)".to_owned()] {
-            let doc = document(&format!("#target{{--value:{value};background-size:{declaration};background-size:32px 24px}}"), "<div id=target></div>");
+            let doc = document(&format!("#target{{--value:{value};background-size:{declaration};background-size:-32px 24px}}"), "<div id=target></div>");
             assert_eq!(at(&doc, &compute(&doc, &HashMap::new()), "target").background_size, expected, "{value}/{declaration}");
         }
     }
@@ -650,10 +650,11 @@ fn image_placement_inline_names_use_the_same_property_specific_position_and_keyw
         }
     }
     assert_names("background-position:top 4px right", &["background-position"]);
+    assert_names("background-size:32px auto", &["background-size"]);
     for (property, invalid) in [
         ("object-position", "top 4px right"), ("background-position", "left center 4px"),
         ("object-fit", "cover none"), ("image-rendering", "nearest-neighbor"),
-        ("background-repeat", "repeat no-repeat"), ("background-size", "32px auto"),
+        ("background-repeat", "repeat no-repeat"), ("background-size", "-32px auto"),
     ] { assert_names(&format!("{property}:{invalid}"), &[]); }
     for property in POSITIONS {
         for invalid in ["2", "1.px", "1.e2px", "2 px", "NaNpx", "calc(1px * 2px)", "calc(20px / 0)"] {
@@ -666,7 +667,7 @@ fn image_placement_inline_names_use_the_same_property_specific_position_and_keyw
 
 #[test]
 fn image_placement_inline_text_and_name_apis_preserve_valid_entries_and_refuse_exhausted_budgets() {
-    let source = "object-position:calc(25% + 3px) bottom;background-position:top 4px right;background-repeat:var(--r,repeat-x);background-size:cover;object-fit:scale-down;image-rendering:optimizespeed;object-position:1.px;background-position:left center 4px;object-fit:cover none;image-rendering:nearest-neighbor;background-repeat:round;background-size:32px auto";
+    let source = "object-position:calc(25% + 3px) bottom;background-position:top 4px right;background-repeat:var(--r,repeat-x);background-size:cover;object-fit:scale-down;image-rendering:optimizespeed;object-position:1.px;background-position:left center 4px;object-fit:cover none;image-rendering:nearest-neighbor;background-repeat:round;background-size:-32px auto";
     for names in [true, false] {
         for (mut work, mut copies) in [(0, 1_000_000), (1_000_000, 0)] {
             let mut budget = CssBudget::new(&mut work, &mut copies);

@@ -311,3 +311,40 @@ fn background_extreme_clip_only_visits_the_small_surface() {
     );
     assert_eq!(canvas.pixels, [0xff0000, 0x00ff00, 0x0000ff, 0xffffff]);
 }
+
+#[test]
+fn explicit_background_dimensions_resolve_auto_percent_zoom_repeat_position_and_clip() {
+    use crate::css::Length::{Auto, Percent, Px};
+    let bitmap = Bitmap {width:2,height:1,pixels:vec![0xffff0000,0xff00ff00]};
+    // Independent destination geometry. Source is nearest-neighbor 2:1.
+    for (dimensions,scale,width,height) in [
+        ([Percent(100.0),Percent(100.0)],1.0,8i32,6i32),
+        ([Percent(50.0),Auto],1.0,4,2),
+        ([Auto,Px(2.0)],1.0,4,2),
+        ([Px(2.0),Px(1.0)],2.0,4,2),
+        ([Percent(50.0),Auto],2.0,4,2),
+        ([Px(0.0),Auto],1.0,0,0),
+        ([Px(4.0),Px(0.0)],1.0,4,0),
+    ] {
+        for repeat in [[false,false],[true,false],[false,true],[true,true]] {
+            let mut canvas=Canvas::new(12,10);canvas.pixels.fill(0x123456);
+            let clip=ClipRect::new(3,2,10,8);canvas.set_clip(Some(clip));
+            let mut style=presentation();style.size=BackgroundSize::Dimensions(dimensions);
+            style.scale=scale;style.repeat=repeat;style.position=[(1.0,-1.0),(0.5,0.0)];
+            canvas.background_image(ClipRect::new(1,1,11,9),ClipRect::new(2,2,8,6),&bitmap,style);
+            let start_x=2+(8-width)-1;let start_y=(2.0+(6-height) as f32*0.5).round() as i32;
+            for y in 0..10i32 {for x in 0..12i32 {
+                let mut expected=0x123456;
+                if width>0 && height>0 && clip.contains(x,y) {
+                    let (dx,dy)=(x-start_x,y-start_y);
+                    if (repeat[0]||(0..width).contains(&dx)) && (repeat[1]||(0..height).contains(&dy)) {
+                        let source=(dx.rem_euclid(width)*2/width) as usize;
+                        expected=bitmap.pixels[source]&0xffffff;
+                    }
+                }
+                assert_eq!(canvas.pixels[y as usize*12+x as usize],expected,"{dimensions:?}/{scale}/{repeat:?}/{x},{y}");
+            }}
+            assert_eq!(canvas.clip(),clip);
+        }
+    }
+}
