@@ -753,6 +753,7 @@ impl Canvas {
         presentation: BackgroundPresentation, radius: f32, backing: Option<u32>,
     ) {
         if !radius.is_finite() { return; }
+        let authored_radius = radius;
         let radius = f64::from(radius.max(0.0)).min(
             f64::from(rect.right.saturating_sub(rect.left).min(rect.bottom.saturating_sub(rect.top)).max(0)) * 0.5);
         let reject = |canvas: &mut Self| {
@@ -828,6 +829,21 @@ impl Canvas {
             visible.bottom = i64::from(visible.bottom).min(y + height as i64).max(i64::from(visible.top)) as i32;
         }
         if visible.left >= visible.right || visible.top >= visible.bottom { return; }
+        // A validated opaque one-texel image is spatially constant. When its
+        // tiles cover the complete painting box, use the existing rounded
+        // color spans instead of resampling and evaluating every interior
+        // pixel. Keep partial coverage, source alpha and invalid data below.
+        if radius > 0.0 && bitmap.width == 1 && bitmap.height == 1
+            && rect.right.checked_sub(rect.left).is_some()
+            && rect.bottom.checked_sub(rect.top).is_some()
+            && bitmap.pixels[0] >> 24 == 255
+            && (presentation.repeat[0] || (x <= i64::from(rect.left) && x + width as i64 >= i64::from(rect.right)))
+            && (presentation.repeat[1] || (y <= i64::from(rect.top) && y + height as i64 >= i64::from(rect.bottom)))
+        {
+            self.fill_rounded_rect_alpha(rect.left, rect.top, rect.right.saturating_sub(rect.left),
+                rect.bottom.saturating_sub(rect.top), authored_radius, bitmap.pixels[0] & 0xffffff, 255);
+            return;
+        }
         // Exact-size tiles have no interpolation weights. Composite contiguous
         // source spans, wrapping only at tile edges, without a sampling table.
         if backing.is_none() && radius == 0.0 && width as usize == bitmap.width && height as usize == bitmap.height {
@@ -1456,6 +1472,38 @@ fn accented_glyph(character: char) -> Option<[u8; 7]> {
 #[cfg(test)]
 mod tests {
     use super::{glyph, Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT, GLYPH_WIDTH, MISSING_GLYPH};
+
+    #[test]
+    fn uniform_bitmap_preserves_wide_clip_rect_geometry() {
+        use super::{BackgroundPresentation,ClipRect};
+        use crate::css::{BackgroundSize,ImageRendering};
+        use crate::image::Bitmap;
+        let single=Bitmap{width:1,height:1,pixels:vec![0xff228844]};
+        let uniform=Bitmap{width:2,height:2,pixels:vec![0xff228844;4]};
+        let presentation=BackgroundPresentation{size:BackgroundSize::Auto,repeat:[true;2],
+            position:[(0.0,0.0);2],scale:1.0,rendering:ImageRendering::Auto};
+        let origin=ClipRect::new(0,0,40,30);
+        for rect in [ClipRect{left:i32::MIN,top:0,right:30,bottom:20},
+            ClipRect{left:0,top:i32::MIN,right:30,bottom:20},
+            ClipRect{left:i32::MIN,top:i32::MIN,right:30,bottom:20}]
+        {
+            for radius in [3.0,8.0,1_000_000_000.0] {for backing in [None,Some(0x3366cc)] {
+                for clip in [None,Some(ClipRect::new(5,4,15,13))] {
+                    let mut image=Canvas::new(40,30);image.pixels.fill(0xbbaadd);image.set_clip(clip);
+                    let mut expected=Canvas::new(40,30);expected.pixels.fill(0xbbaadd);expected.set_clip(clip);
+                    if let Some(color)=backing {
+                        image.colored_background_image(rect,origin,Some(&single),presentation,radius,color);
+                        expected.colored_background_image(rect,origin,Some(&uniform),presentation,radius,color);
+                    } else {
+                        image.rounded_background_image(rect,origin,&single,presentation,radius);
+                        expected.rounded_background_image(rect,origin,&uniform,presentation,radius);
+                    }
+                    assert_eq!(image.pixels,expected.pixels,"{rect:?}/{radius}/{backing:?}/{clip:?}");
+                    if radius==3.0 {assert!(expected.pixels.contains(&0x228844),"nonempty positive control");}
+                }
+            }}
+        }
+    }
 
     #[test]
     fn native_size_images_preserve_clipping_and_every_alpha_value() {
