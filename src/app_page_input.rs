@@ -568,7 +568,7 @@ fn submit(
                 return Ok(Some(Effect::HomeSearch { current: context.current.clone(), input }));
             }
         }
-        let submission = if let Some(page) = &mut doc.scripting {
+        let mut submission = if let Some(page) = &mut doc.scripting {
             let (outcome, submission) = page.prepare_user_form_submission(
                 &mut doc.document, &mut doc.forms, owner, submitter, &context.current, &context.base,
             );
@@ -583,6 +583,11 @@ fn submit(
             )?
         };
         context.policy.allows_form_action(&submission.location)?;
+        if context.policy.form_post_opaque_origin()? {
+            if let crate::http::Request::FormPost { origin, .. } = &mut submission.request {
+                *origin = None;
+            }
+        }
         let generation_matches = doc
             .scripting
             .as_ref()
@@ -2164,6 +2169,47 @@ form.onformdata = function(e) {
                 }
                 (i, effect) => panic!("Unexpected submission outcome for attempt {i}: {effect:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn native_sandbox_form_post_origin_is_opaque_without_allow_same_origin() {
+        let location = crate::navigation::address(
+            "https://example.test/start", &crate::navigation::Location::home(),
+        ).unwrap();
+        for (headers, opaque) in [
+            (&["sandbox allow-forms; form-action 'self'"][..], true),
+            (&["sandbox allow-forms allow-same-origin; form-action 'self'"][..], false),
+            (&["form-action 'self'"][..], false),
+            (&["sandbox allow-forms allow-same-origin", "sandbox allow-forms"][..], true),
+        ] {
+            let document = crate::html::parse_loaded_document_with_scripting(
+                "<form method='post' action='/send'><button id=go>Send</button></form>",
+                false, &|| Ok(())
+            ).unwrap();
+            let mut doc = PageDocument::new(document);
+            let go = (0..doc.document.nodes.len())
+                .find(|&node| doc.document.attr(node, "id") == Some("go")).unwrap();
+            doc.document.native_focus.set(Some(go));
+            let mut policy = crate::csp::PolicySet::new(&location);
+            for header in headers { policy.add_header(header); }
+            let result = InputState::default().execute(
+                &mut doc, InputId { origin: owner(), sequence: 1 },
+                PageInput::Key(KeyboardInput {
+                    down: true, key: "Enter".into(), key_code: 0x0d,
+                    ..Default::default()
+                }, None, Some(Box::new(FormContext {
+                    current: location.clone(), base: location.clone(), policy,
+                    home_search: false, generation: None, visible: None,
+                }))),
+            );
+            let Some(Effect::Submit(form)) = result.effect else {
+                panic!("Expected a form POST: {headers:?}");
+            };
+            let crate::http::Request::FormPost { origin, .. } = form.submission.request else {
+                panic!("Expected a form POST: {headers:?}");
+            };
+            assert_eq!(origin.is_none(), opaque, "{headers:?}");
         }
     }
 
