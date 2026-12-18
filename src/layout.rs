@@ -3700,26 +3700,30 @@ impl<'a> Engine<'a> {
         let minimum = columns.iter().map(|col| col.0).sum::<i32>();
         let mut widths: Vec<_> = columns.iter().map(|col| col.0).collect();
         let mut spare = (room - minimum).max(0);
-        let desired: Vec<_> = columns
-            .iter()
-            .map(|&(minimum, preferred, percent, _)| {
-                preferred
-                    .max((room as f32 * percent).round() as i32)
-                    .saturating_sub(minimum)
-                    .max(0)
-            })
-            .collect();
-        let total = desired.iter().map(|&n| i64::from(n)).sum::<i64>();
-        let mut assigned = 0i32;
-        if total > 0 {
+        // Grow through the admitted minimum, percentage, specified and
+        // maximum guesses in order. Only adjacent guesses interpolate;
+        // automatic preferred content cannot compete with an earlier stage.
+        let mut desired = vec![0; columns.len()];
+        for stage in 0..3 {
+            if spare == 0 { break; }
+            for ((want, &(minimum, preferred, percent, constrained)), &used)
+                in desired.iter_mut().zip(&columns).zip(&widths)
+            {
+                let target = if percent > 0.0 {
+                    minimum.max((room as f32 * percent).round() as i32)
+                } else if stage == 2 || (stage == 1 && constrained) {
+                    minimum.max(preferred)
+                } else { minimum };
+                *want = target.saturating_sub(used).max(0);
+            }
+            let total = desired.iter().map(|&n| i64::from(n)).sum::<i64>();
+            if total == 0 { continue; }
             let allot = spare.min(total.min(i64::from(MAX_HEIGHT)) as i32);
-            let mut cumulative = 0i64;
+            let (mut cumulative, mut assigned) = (0i64, 0i32);
             for (&want, used) in desired.iter().zip(&mut widths) {
                 cumulative += i64::from(want);
                 let next = (i64::from(allot) * cumulative / total) as i32;
-                if want > 0 {
-                    *used += next - assigned;
-                }
+                if want > 0 { *used += next - assigned; }
                 assigned = next;
             }
             spare -= assigned;
@@ -9142,3 +9146,7 @@ mod table_cell_width_tests;
 #[cfg(test)]
 #[path = "layout_table_cell_minimum_tests.rs"]
 mod table_cell_minimum_tests;
+
+#[cfg(test)]
+#[path = "layout_table_guess_tests.rs"]
+mod table_guess_tests;
