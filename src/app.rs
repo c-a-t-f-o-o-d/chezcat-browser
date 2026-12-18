@@ -5537,7 +5537,7 @@ mod tests {
         }}
         let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
         let r=app.page.border_rects[nodes[0]].unwrap();assert_eq!((r.width,r.height),(80,40));let frame=app.draw();let y=app.content_top()+r.y+5-app.scroll;assert_eq!(frame.pixels[y as usize*frame.width+60],0x224488);assert_eq!(app.page.link_at(10,r.y+5),Some("#anchor"));
-        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Canvas activated","actual resized/scrolled canvas link click");
+        let (_,hit)=app.primary_anchor_down(10,y,false);assert!(hit.is_some(),"actual canvas anchor press");let (_,default)=app.release_anchor_pointer(hit,10,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)),"author cancels actual anchor default");assert_eq!(app.document.title,"Canvas activated","actual resized/scrolled canvas link click");
         let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.title=document.getElementById('photo').width+':'+document.getElementById('photo').height;");assert_eq!(outcome.errors,0);assert_eq!(app.document.title,"80:40","CSS constraints preserve natural backing dimensions");
     }
 
