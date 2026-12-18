@@ -452,6 +452,16 @@ impl PolicySet {
         nonce: Option<&str>,
         target: &Location,
     ) -> Result<(), String> {
+        self.allows_external_style_redirected(node, nonce, target, false)
+    }
+
+    pub(crate) fn allows_external_style_redirected(
+        &self,
+        node: usize,
+        nonce: Option<&str>,
+        target: &Location,
+        redirected: bool,
+    ) -> Result<(), String> {
         if self.restrict_cross_origin_resources
             && self.origin.as_ref().is_none_or(|origin| match (&origin.url, &target.url) {
                 (Some(origin), Some(target)) => !origin.same_origin(target),
@@ -465,7 +475,7 @@ impl PolicySet {
                 if !nonce_matches(list, nonce)
                     && !list
                         .iter()
-                        .any(|source| self.resource_matches(source, target))
+                        .any(|source| self.resource_matches_redirected(source, target, redirected))
                 {
                     return Err("Content Security Policy style-src-elem/style-src/default-src blocked this stylesheet source.".into());
                 }
@@ -1113,6 +1123,30 @@ mod tests {
             assert!(policy(&format!("script-src {source}"))
                 .allows_external(1, None, &location("https://cdn.example.test/assets/app.js"))
                 .is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn stylesheet_redirect_skips_only_host_source_path() {
+        let initial = location("https://cdn.example.test/assets/style-entry.css");
+        let redirected = location("https://cdn.example.test/other/style-actual.css");
+        for source in [
+            "https://cdn.example.test/assets/style-entry.css",
+            "cdn.example.test/assets/style-entry.css",
+            "https://*.example.test/assets/style-entry.css",
+        ] {
+            let p = policy(&format!("style-src-elem {source}"));
+            assert!(p.allows_external_style(1, None, &initial).is_ok());
+            assert!(p.allows_external_style(1, None, &redirected).is_err());
+            assert!(p.allows_external_style_redirected(1, None, &redirected, true).is_ok(), "{source}");
+            for denied in [
+                "http://cdn.example.test/other/style-actual.css",
+                "https://cdn.example.test:8443/other/style-actual.css",
+                "https://cdn.example.test.evil/other/style-actual.css",
+            ] {
+                assert!(p.allows_external_style_redirected(1, None, &location(denied), true).is_err(),
+                    "{source}: {denied}");
+            }
         }
     }
 
