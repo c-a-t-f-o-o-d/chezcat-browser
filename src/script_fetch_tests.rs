@@ -1230,6 +1230,32 @@ fn window_fetch_body_read_post_terminal_result_and_failure_wait_for_networking()
 }
 
 #[test]
+fn window_fetch_uses_default_referrer_policy_for_secure_document_reads() {
+    let (mut page, mut doc, mut forms) = fixture_at("https://fetch.test/document?private=1", "");
+    assert!(doc.response_referrer_policy.is_none());
+    assert!(doc.meta_referrer_policy.is_none());
+    inspect(&mut page, &mut doc, &mut forms, r#"
+        var denied = 0;
+        function reject(error) { if (error instanceof TypeError) denied++; }
+        fetch('/default-local');
+        fetch('https://foreign.test/default-cors');
+        fetch('https://foreign.test/default-opaque', {mode:'no-cors'});
+        fetch('https://foreign.test/blocked-same-origin', {mode:'same-origin'}).catch(reject);
+    "#);
+    for (path, scope) in [
+        ("/default-local", network::TargetScope::Cors),
+        ("/default-cors", network::TargetScope::Cors),
+        ("/default-opaque", network::TargetScope::NoCors),
+    ] {
+        let request = page.take_native_request().expect("default policy should admit the read");
+        assert_eq!(request.target.path, path);
+        assert_eq!(request.target_scope, scope);
+    }
+    assert!(page.take_native_request().is_none());
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 1) throw 'same-origin authority changed';");
+}
+
+#[test]
 fn window_fetch_referrer_inherits_committed_suppression_for_read_modes() {
     use crate::http::script_referrer::Policy;
     let (mut page, mut doc, mut forms) = fixture("");
@@ -1354,15 +1380,15 @@ fn window_fetch_referrer_copies_explicit_policy_for_one_document_and_rejects_sta
         fetch(clone);
         fetch(new Request(request));
         fetch('https://foreign.test/direct', {mode:'no-cors', method:'HEAD', referrerPolicy:'origin'});
-        fetch(request, {credentials:'omit'}).catch(reject);
-        fetch(new Request(request, {referrerPolicy:''})).catch(reject);
+        fetch(request, {credentials:'omit'});
+        fetch(new Request(request, {referrerPolicy:''}));
         fetch('http://localhost/downgrade', {referrerPolicy:'unsafe-url'}).catch(reject);
     "#);
-    for path in ["/copied", "/copied", "/direct"] {
+    for path in ["/copied", "/copied", "/direct", "/copied", "/copied"] {
         assert_eq!(page.take_native_request().unwrap().target.path, path);
     }
     assert!(page.take_native_request().is_none());
-    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 3) throw denied;");
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 1) throw denied;");
 
     page.state.history.document = 18;
     inspect(&mut page, &mut doc, &mut forms, "fetch(request).catch(reject);");
@@ -1373,7 +1399,7 @@ fn window_fetch_referrer_copies_explicit_policy_for_one_document_and_rejects_sta
     page.set_location(&changed);
     inspect(&mut page, &mut doc, &mut forms, "fetch(clone).catch(reject);");
     assert!(page.take_native_request().is_none());
-    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 5) throw denied;");
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 3) throw denied;");
 }
 
 #[test]
