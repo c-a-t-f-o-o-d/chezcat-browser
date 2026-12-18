@@ -308,3 +308,31 @@ fn layout_translate_unboxed_reference_and_capped_translation_flag_visual_fallbac
     assert!(!page.visual_unavailable[node(&doc, "neighbor")]);
     assert_eq!(rectangle(&page, 0xff0000), rectangle(&baseline, 0xff0000));
 }
+
+
+#[test]
+fn translation_lists_reference_pixels_links_controls_and_zoom() {
+    let doc=document("<div id=parent style='width:100px;height:80px;transform:translateX(10px) translateY(20px)'><a id=link href=one style='display:block;width:40px;height:20px;font-size:10px;background:red;transform:translate(25%,50%) translateX(2em) translateY(1rem)'></a><input id=control type=button value=Push style='width:60px;height:20px'></div><div id=sibling style='width:20px;height:10px;background:blue'></div>","html{font-size:16px}");
+    for zoom in [1.0,2.0] {
+        let page=build_viewport(&doc,640,400,zoom,&HashMap::new(),&HashMap::new());
+        let s=f64::from(zoom);let v=visual(&page,&doc,"link");
+        assert_eq!((v.x,v.y,v.width,v.height),(40.0*s,46.0*s,40.0*s,20.0*s));
+        let raw=page.border_rects[node(&doc,"link")].unwrap();assert_eq!((raw.x,raw.y),(0,0));
+        assert_eq!(rectangle(&page,0xff0000),((40.0*zoom)as i32,(46.0*zoom)as i32,(40.0*zoom)as i32,(20.0*zoom)as i32));
+        assert_eq!(page.link_node_at((75.0*zoom)as i32,(62.0*zoom)as i32),Some(node(&doc,"link")));
+        assert_eq!(page.link_node_at(1,1),None);
+        let control=page.controls.iter().find(|c|c.node==node(&doc,"control")).unwrap();
+        let raw=page.border_rects[control.node].unwrap();assert_eq!((control.x,control.y),(raw.x+(10.0*zoom)as i32,raw.y+(20.0*zoom)as i32));
+        assert_eq!(page.control_at(control.x+2,control.y+2),Some(control.node));
+        assert_eq!(visual(&page,&doc,"sibling").y,80.0*s);
+    }
+}
+
+#[test]
+fn translation_lists_cancelled_identity_keeps_fixed_containing_block() {
+    let doc=document("<div id=parent style='margin:40px 50px;width:100px;height:80px;border:4px solid;padding:6px;transform:translateX(7px) translateX(-7px)'><div id=captured style='position:fixed;left:11px;top:13px;width:10px;height:10px;background:blue'></div></div><div style='height:800px'></div>","");
+    let mut page=measure(&doc);let n=node(&doc,"captured");
+    assert_eq!(page.offset_parents[n],OffsetParent::Element(node(&doc,"parent")));
+    let rect=visual(&page,&doc,"captured");assert_eq!((rect.x,rect.y),(65.0,57.0));assert!(!rect.fixed);
+    page.set_scroll(100);assert_eq!(rectangle(&page,0x0000ff),(65,57,10,10));
+}

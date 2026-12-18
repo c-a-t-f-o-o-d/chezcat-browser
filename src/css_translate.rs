@@ -20,6 +20,9 @@ pub(crate) fn source_cost(bytes: usize) -> (usize, usize) {
 pub enum Transform {
     None,
     Translate { x: Length, y: Length },
+    // Keep percentages until the actual reference box is measured. Translation
+    // matrices compose by adding offsets; no affine operation is admitted here.
+    TranslateSum { pixels: [f64; 2], percentages: [f64; 2] },
 }
 
 impl Transform {
@@ -53,9 +56,9 @@ struct Translation {
     y: Length,
 }
 
-#[derive(Clone, Copy)]
 enum Value {
     Translation(Translation),
+    Translations(Vec<Translation>),
     None,
     Initial,
     Inherit,
@@ -465,6 +468,7 @@ fn value(source: &str) -> Result<Value, TransformSyntax> {
     let mut remaining = source;
     let mut count = 0;
     let mut first = None;
+    let mut translations = Vec::new();
     let mut unsupported = false;
     while !remaining.is_empty() {
         if count == MAX_FUNCTIONS {
@@ -472,7 +476,20 @@ fn value(source: &str) -> Result<Value, TransformSyntax> {
         }
         let (name, arguments, rest) = function(remaining)?;
         match translation(name, arguments) {
-            Ok(parsed) => first = Some(parsed),
+            Ok(parsed) => {
+                if let Some(first) = first {
+                    // Allocate only for a real list. The existing bounded CSS
+                    // source preflight covers these at most 32 parsed terms.
+                    if count == 1 {
+                        translations.try_reserve(2).map_err(|_| TransformSyntax::Unsupported)?;
+                        translations.push(first);
+                    }
+                    translations.try_reserve(1).map_err(|_| TransformSyntax::Unsupported)?;
+                    translations.push(parsed);
+                } else {
+                    first = Some(parsed);
+                }
+            },
             Err(TransformSyntax::Unsupported) => unsupported = true,
             Err(error) => return Err(error),
         }
@@ -482,6 +499,7 @@ fn value(source: &str) -> Result<Value, TransformSyntax> {
     match (count, unsupported, first) {
         (1, false, Some(parsed)) => Ok(Value::Translation(parsed)),
         (0, _, _) => Err(TransformSyntax::Invalid),
+        (_, false, Some(_)) => Ok(Value::Translations(translations)),
         _ => Ok(Value::Unsupported),
     }
 }
@@ -500,6 +518,18 @@ fn length_text(length: Length) -> String {
         Length::Calc(value)=>return value.text(),
     };
     format!("{}{unit}", if number == 0.0 { 0.0 } else { number })
+}
+
+fn translation_text(parsed: Translation) -> String {
+    let x = length_text(parsed.x);
+    let y = length_text(parsed.y);
+    match parsed.function {
+        Function::Translate(false) => format!("translate({x})"),
+        Function::Translate(true) => format!("translate({x}, {y})"),
+        Function::X => format!("translateX({x})"),
+        Function::Y => format!("translateY({y})"),
+        Function::Three => format!("translate3d({x}, {y}, 0px)"),
+    }
 }
 
 fn single_value(source: &str) -> bool {
@@ -558,16 +588,15 @@ pub(crate) fn normalize_transform(source: &str) -> Result<String, TransformSynta
     }
     let parsed = value(&cleaned)?;
     Ok(match parsed {
-        Value::Translation(parsed) => {
-            let x = length_text(parsed.x);
-            let y = length_text(parsed.y);
-            match parsed.function {
-                Function::Translate(false) => format!("translate({x})"),
-                Function::Translate(true) => format!("translate({x}, {y})"),
-                Function::X => format!("translateX({x})"),
-                Function::Y => format!("translateY({y})"),
-                Function::Three => format!("translate3d({x}, {y}, 0px)"),
+        Value::Translation(parsed) => translation_text(parsed),
+        Value::Translations(list) => {
+            let mut text = String::new();
+            text.try_reserve(cleaned.len()).map_err(|_| TransformSyntax::Unsupported)?;
+            for parsed in list {
+                if !text.is_empty() { text.push(' '); }
+                text.push_str(&translation_text(parsed));
             }
+            text
         }
         Value::None => "none".into(),
         Value::Initial => if trim(&cleaned).eq_ignore_ascii_case("unset") {
@@ -606,6 +635,25 @@ fn computed(parsed: Translation, font: f32, root: f32) -> Option<Transform> {
     })
 }
 
+fn computed_list(list: Vec<Translation>, font: f32, root: f32) -> Option<Transform> {
+    let (mut pixels, mut percentages) = ([0.0f64; 2], [0.0f64; 2]);
+    for parsed in list {
+        // Resolve every original term under the existing finite length guards
+        // before adding. Cancellation must not conceal an unsupported term.
+        let Transform::Translate { x, y } = computed(parsed, font, root)? else { return None; };
+        for (axis, length) in [x, y].into_iter().enumerate() {
+            match length {
+                Length::Px(value) => pixels[axis] += f64::from(value),
+                Length::Percent(value) => percentages[axis] += f64::from(value),
+                _ => return None,
+            }
+        }
+    }
+    if !pixels.iter().chain(&percentages).all(|value| value.is_finite()) { return None; }
+    // An explicit identity still establishes a containing block and context.
+    Some(Transform::TranslateSum { pixels, percentages })
+}
+
 /// Highest-priority-first traversal of the existing selector cascade. Invalid
 /// literals are excluded at parse time; unsupported winners remain unknown.
 pub(super) fn cascade<'a>(
@@ -635,6 +683,10 @@ pub(super) fn cascade<'a>(
         match parsed {
             Ok(Value::Translation(parsed)) => {
                 return computed(parsed, font, root)
+                    .map_or((Transform::None, false), |value| (value, true));
+            }
+            Ok(Value::Translations(list)) => {
+                return computed_list(list, font, root)
                     .map_or((Transform::None, false), |value| (value, true));
             }
             Ok(Value::None | Value::Initial | Value::Revert) => return (Transform::None, true),
