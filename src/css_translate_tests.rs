@@ -140,7 +140,7 @@ fn css_translate_invalid_literals_do_not_win_and_unsupported_values_never_become
         "translate3d(1px,2px,3px)",
         "rotate(10deg)",
         "scale(2)",
-        "matrix(1,0,0,1,2,3)",
+        "matrix(2,0,0,1,2,3)",
         "translate(1vw)",
         "translate(calc(1px + 2px))",
         "translate(10001px)",
@@ -524,5 +524,34 @@ fn translation_lists_invalid_tail_and_affine_winners_remain_unknown() {
         assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
         let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
         assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable));
+    }
+}
+
+
+#[test]
+fn translation_matrices_specified_and_actual_cascade_identity_and_composition() {
+    for(source,expected,x,y)in[
+        ("MaTrIx(1,0,0,1,+11,-13)","matrix(1, 0, 0, 1, 11, -13)",11.0,-13.0),
+        ("matrix(1,-0,0,1,0,0)","matrix(1, 0, 0, 1, 0, 0)",0.0,0.0),
+        ("matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,11,-13,0,1)","matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 11, -13, 0, 1)",11.0,-13.0),
+    ] {
+        assert_eq!(normalize_transform(source),Ok(expected.to_owned()),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
+        expect(&doc,&out,"target",translated(x,y));
+        assert!(out.styles[node(&doc,"target")].transform.establishes_containing_block());
+    }
+    let(doc,out)=cascade("", "<div id=target style='--move:matrix(1,0,0,1,10,20) translate(25%,2px);transform:var(--move)'></div>");
+    expect(&doc,&out,"target",Transform::TranslateSum{pixels:[10.0,22.0],percentages:[25.0,0.0]});
+}
+
+#[test]
+fn translation_matrices_invalid_tail_and_nontranslation_planes_stay_refused() {
+    for source in ["matrix(1,0,0,1,2)","matrix(1,0,0,1,2px,3)","matrix(1,0,0,1,2,3) potato(1)","matrix3d(1,0,0)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Invalid),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:translateX(7px);transform:{source}'></div>"));expect(&doc,&out,"target",translated(7.0,0.0));
+    }
+    for source in ["matrix(2,0,0,1,2,3)","matrix(1,1,0,1,2,3)","matrix(1.0000000001,0,0,1,2,3)","matrix(1,0,0,1,10001,3)","matrix(1,0,0,1,1e999,3)","matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,2,3,1,1)","matrix3d(1,0,0,0.1,0,1,0,0,0,0,1,0,2,3,0,1)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable));
     }
 }

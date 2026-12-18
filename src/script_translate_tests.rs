@@ -298,3 +298,24 @@ fn translate_style_budgets_refuse_before_publication_and_cached_reads_do_not_ref
             "if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 11, 13)')throw 'cached read refusal poisoned next job';");
     }
 }
+
+
+#[test]
+fn translation_matrices_genuine_computed_cssom_roundtrip_and_declaration_paths() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.transform='translate(11px,13px)';var saved=getComputedStyle(target).transform;
+if(saved!=='matrix(1, 0, 0, 1, 11, 13)')throw 'real computed matrix producer';
+s.transform='none';s.transform=saved;
+if(s.transform!==saved||getComputedStyle(target).transform!==saved)throw 'computed matrix restoration';
+s.setProperty('transform','MaTrIx(1,0,0,1,20,30)','important');
+if(s.transform!=='matrix(1, 0, 0, 1, 20, 30)'||s.getPropertyPriority('transform')!=='important')throw 'matrix method normalization or priority';
+Object.assign(s,{transform:'matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,10,20,0,1) translate(1px,2px)'});
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 11, 22)')throw 'matrix3d list actual composition';
+s.cssText='color:red;transform:matrix(1,0,0,1,4,5)';
+if(s.transform!=='matrix(1, 0, 0, 1, 4, 5)'||getComputedStyle(target).transform!==s.transform)throw 'matrix cssText path';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'native style ownership';
+"#);
+    kept(&doc,&forms,&mut page);
+}
