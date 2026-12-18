@@ -3308,9 +3308,9 @@ impl<'a> Engine<'a> {
             .saturating_add(margin[0])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
         let outer_width = (width + horizontal).max(0);
-        // Captions belong to the table wrapper, before the decorated grid.
+        // Top captions precede the decorated grid in the table wrapper.
         let y = if style.display == Display::Table {
-            self.table_captions(index, style, link, depth, x, y, outer_width)
+            self.table_captions(index, style, link, depth, x, y, outer_width, false)
         } else { y };
         let top = y + border[0] + padding[0];
         let left = x + border[3] + padding[3];
@@ -3580,8 +3580,12 @@ impl<'a> Engine<'a> {
         self.flow = previous;
         if self.flow.first_empty_line.is_none() { self.flow.first_empty_line=first_empty_line; }
         if let Some(line)=last_empty_line { self.flow.last_empty_line=Some(line); }
-        self.flow.y = y
-            .saturating_add(outer_height)
+        // Bottom captions extend wrapper flow, never the grid border/scroll box.
+        let bottom = y.saturating_add(outer_height).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        let bottom = if style.display == Display::Table {
+            self.table_captions(index, style, link, depth, x, bottom, outer_width, true)
+        } else { bottom };
+        self.flow.y = bottom
             .saturating_add(margin[2])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
         self.flow.x = self.flow.left;
@@ -3596,13 +3600,14 @@ impl<'a> Engine<'a> {
 
     fn table_captions(
         &mut self, index: usize, style: &Style, link: Option<usize>, depth: usize,
-        x: i32, y: i32, width: i32,
+        x: i32, y: i32, width: i32, bottom: bool,
     ) -> i32 {
         // Reuse the row collector's visit bound. Keep all admitted captions in
         // source order, including ones occurring after rows, without DOM edits.
         let captions: Vec<_> = self.layout_children(index).iter().copied()
             .take(table_rows::MAX_TABLE_VISITS)
-            .filter(|&node| self.styles[node].display_alias == Some("table-caption"))
+            .filter(|&node| self.styles[node].display_alias == Some("table-caption")
+                && self.styles[node].caption_bottom == bottom)
             .collect();
         if captions.is_empty() { return y; }
         let metrics = self.line_metrics(style);
@@ -3792,7 +3797,12 @@ impl<'a> Engine<'a> {
                 self.styles[node] = std::rc::Rc::new(used);
                 self.walk(node, link, depth + 2);
                 self.finish_line(false, 0);
-                let cell_height = (self.flow.y - top).max(0);
+                // Cell height is a content minimum, not a clipping block height.
+                // Include nested table wrappers (and their bottom captions) in
+                // the shared row before stretching cell decorations.
+                let natural = self.boxes[node].as_ref()
+                    .map_or(0, |b| b.natural_height.saturating_add(vertical));
+                let cell_height = (self.flow.y - top).max(natural).max(0);
                 self.styles[node] = original;
                 self.flow = prior;
                 height = height.max(cell_height);
@@ -8975,6 +8985,30 @@ fn caption_stays_outside_the_grid_when_its_rows_scroll() {
     let (x,y)=(caption.x+1,caption.y+1);let row=p.runs.iter().find(|r|r.text=="RowOne").unwrap().y;
     assert!(p.set_nested_scroll(&d,t,40).unwrap());
     assert_eq!(p.runs.iter().find(|r|r.text=="Caption").unwrap().y+1,y);
+    assert_eq!(p.runs.iter().find(|r|r.text=="RowOne").unwrap().y,row-40);
+    assert_eq!(p.link_at(x,y),Some("#caption"));
+}
+
+#[cfg(test)]
+#[path = "layout_table_caption_side_tests.rs"]
+mod table_caption_side_tests;
+
+// Caption placement must preserve independent grid scrolling and wrapper flow.
+#[cfg(test)]
+#[test]
+fn caption_bottom_keeps_grid_scroll_extent_and_parent_flow() {
+    let d=crate::html::parse("<style>html,body{margin:0}table{width:240px;height:40px;border-spacing:0;overflow:auto;caption-side:bottom}caption{height:20px}td{height:40px;padding:0;border:0}#after{height:20px}</style><table id=t><caption id=k><a href='#caption'>Caption</a></caption><tr><td>RowOne</td></tr><tr><td>RowTwo</td></tr><tr><td>RowThree</td></tr><tr><td>RowFour</td></tr></table><div id=after>After</div>");
+    let id=|name| (0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();
+    let (t,k,after)=(id("t"),id("k"),id("after"));
+    let mut p=build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());
+    let caption=p.border_rects[k].unwrap();let grid=p.border_rects[t].unwrap();
+    assert_eq!((grid.y,grid.height,caption.y,caption.height),(0,40,40,20));
+    assert_eq!(p.border_rects[after].unwrap().y,60);
+    assert_eq!(p.scroll_heights[t],Some(160));
+    let r=p.runs.iter().find(|r|r.text=="Caption").unwrap();let (x,y)=(r.x+1,r.y+1);
+    let row=p.runs.iter().find(|r|r.text=="RowOne").unwrap().y;
+    assert!(p.set_nested_scroll(&d,t,40).unwrap());
+    assert_eq!(p.border_rects[k].unwrap().y,caption.y);
     assert_eq!(p.runs.iter().find(|r|r.text=="RowOne").unwrap().y,row-40);
     assert_eq!(p.link_at(x,y),Some("#caption"));
 }
