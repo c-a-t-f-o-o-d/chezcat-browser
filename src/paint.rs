@@ -716,6 +716,24 @@ impl Canvas {
                 let factor = (ow as f64 / sw).max(oh as f64 / sh);
                 (sw * factor, sh * factor)
             }
+            crate::css::BackgroundSize::Dimensions(dimensions) => {
+                let scale = f64::from(presentation.scale);
+                let mut resolved = [None; 2];
+                for (axis, reference) in [ow, oh].into_iter().enumerate() {
+                    if !matches!(dimensions[axis], crate::css::Length::Auto) {
+                        // Lengths are already computed by CSS. Percentages use
+                        // the unzoomed positioning area, then zoom exactly once.
+                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return; };
+                        resolved[axis] = Some(f64::from(value) * scale);
+                    }
+                }
+                match resolved {
+                    [Some(width), Some(height)] => (width, height),
+                    [Some(width), None] => (width, width * sh / sw),
+                    [None, Some(height)] => (height * sw / sh, height),
+                    [None, None] => (sw * scale, sh * scale),
+                }
+            }
         };
         if !dw.is_finite() || !dh.is_finite() || dw <= 0.0 || dh <= 0.0
             || dw.round() > f64::from(i32::MAX) || dh.round() > f64::from(i32::MAX)
