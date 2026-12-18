@@ -97,9 +97,11 @@ impl Site {
         self.respond(None, path, status, headers, body);
     }
     fn respond(&self, method: Option<&'static str>, path: &str, status: u16, headers: &str, body: &[u8]) {
+        // A 204 preflight has no content and must not declare body framing.
+        assert!(status != 204 || body.is_empty());
+        let length = if status == 204 { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
         let mut wire = format!(
-            "HTTP/1.1 {status} Fixture\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            "HTTP/1.1 {status} Fixture\r\n{headers}{length}Connection: close\r\n\r\n"
         )
         .into_bytes();
         wire.extend_from_slice(body);
