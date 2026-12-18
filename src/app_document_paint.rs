@@ -218,7 +218,7 @@ impl DocumentPainter<'_> {
                             }));
                     }
                 }
-                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, presentation, .. } => {
+                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, presentation, radius, .. } => {
                     let y = y + top - self.scroll;
                     let visible = x < self.width && x.saturating_add(width) > 0
                         && y < bottom && y.saturating_add(height) > top;
@@ -235,7 +235,9 @@ impl DocumentPainter<'_> {
                             let painting = crate::paint::ClipRect::new(rect.left.saturating_add(clip_insets[3]),
                                 rect.top.saturating_add(clip_insets[0]), width.saturating_sub(clip_insets[1]).saturating_sub(clip_insets[3]),
                                 height.saturating_sub(clip_insets[0]).saturating_sub(clip_insets[2]));
-                            canvas.background_image(painting, origin, bitmap, presentation);
+                            let radius = (radius.min(width.min(height).max(0) as f32 * 0.5)
+                                - clip_insets[0].max(0) as f32).max(0.0);
+                            canvas.rounded_background_image(painting, origin, bitmap, presentation, radius);
                         }
                     }
                 }
