@@ -1277,6 +1277,12 @@ impl Bridge<'_> {
         Ok(token)
     }
 
+    pub(super) fn begin_trusted_base_event(&mut self, target: u32, name: &'static str) -> Result<usize, String> {
+        let event = self.construct_event_record(WINDOW, &[Value::String(name.into())], None, None, None, None, None)?;
+        let Value::Host(handle) = event else { unreachable!() };
+        self.begin_trusted_event(target, handle)
+    }
+
     pub(super) fn begin_trusted_window_event(&mut self, event: u32, legacy_target: bool) -> Result<usize, String> {
         let token = self.begin_trusted_event(WINDOW, event)?;
         // The legacy target override changes the visible target while the
