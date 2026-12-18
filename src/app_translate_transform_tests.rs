@@ -241,3 +241,23 @@ fn translation_lists_actual_app_pixels_scroll_styles_input_and_measurement() {
     let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(menu.style.removeProperty('transform')!=='translateX(20px) translateY(10px) translate(5px, 5px)')throw 'list removal';menu.className='sheet';");assert_eq!(outcome.errors,0);app.reflow();scene(&app,(250,180),(267,193));
     assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);app.set_scroll(0);native_controls(&app);clean(&app);
 }
+
+
+#[test]
+fn translation_matrices_actual_app_restore_pixels_input_scroll_and_measurement() {
+    let fixture=Fixture::new();let source=std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("#menu.sheet{","#menu{transform:translate(100px,40px)}#menu.sheet{")
+        .replace("<div id=destination></div>","<div id=destination style='height:2000px'></div>");
+    std::fs::write(&fixture.0,source).unwrap();let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);clean(&app);native_controls(&app);
+    let before=scene(&app,(320,200),(330,210));let ids=[id(&app,"menu"),id(&app,"subject"),id(&app,"choice")];
+    let signature=|app:&App|format!("{:?}|{:?}",app.page.border_rects,app.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3{app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}
+    times.sort_unstable();println!("translation matrices App: median_us_per_3_reflows={} samples={times:?}",times[3]);
+    click_link(&mut app,before);click_control(&mut app,"choice");click_control(&mut app,"neighbor");app.paste("matrix kept");let preserved=editor(&app);
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"var savedMatrix=getComputedStyle(menu).transform;if(savedMatrix!=='matrix(1, 0, 0, 1, 100, 40)')throw 'actual matrix snapshot';menu.style.transform='none';");assert_eq!(result.errors,0);app.reflow();scene(&app,(220,160),(230,170));
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"Object.assign(menu.style,{transform:savedMatrix});if(menu.style.transform!==savedMatrix||getComputedStyle(menu).transform!==savedMatrix)throw 'actual matrix restoration';");
+    println!("translation matrices restoration errors={} report={}",result.errors,app.scripting.as_ref().unwrap().report());assert_eq!(result.errors,0);app.reflow();scene(&app,(320,200),(330,210));
+    for(width,height)in[(640,480),(480,600)]{app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);let hit=scene(&app,(320,200),(330,210));click_link(&mut app,hit);assert_eq!(editor(&app),preserved);}
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"menu.style.transform='matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,30,20,0,1) translateX(0px)';");assert_eq!(result.errors,0);app.reflow();scene(&app,(250,180),(260,190));
+    assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);app.set_scroll(0);native_controls(&app);clean(&app);
+}
