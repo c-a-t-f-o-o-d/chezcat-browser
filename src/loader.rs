@@ -2349,20 +2349,21 @@ fn load_fonts(
                                     if !(200..300).contains(&response.status) {
                                         return Err(format!("HTTP {}", response.status));
                                     }
-                                    let mime =
-                                        media_type(response.header("content-type").unwrap_or(""));
-                                    if !mime.is_empty()
-                                        && !mime.starts_with("font/")
-                                        && !matches!(
-                                            mime.as_str(),
-                                            "application/octet-stream"
-                                                | "application/font-woff"
-                                                | "application/x-font-woff"
-                                                | "application/x-font-ttf"
-                                                | "application/x-font-opentype"
-                                                | "application/vnd.ms-opentype"
-                                        )
-                                    {
+                                    let has_content_type = response.headers.iter().any(|(name, _)|
+                                        name.eq_ignore_ascii_case("content-type"));
+                                    let mime = media_type(
+                                        http::response_content_type(&response.headers).unwrap_or("")
+                                    );
+                                    let supported_mime = mime.starts_with("font/") || matches!(
+                                        mime.as_str(),
+                                        "application/octet-stream"
+                                            | "application/font-woff"
+                                            | "application/x-font-woff"
+                                            | "application/x-font-ttf"
+                                            | "application/x-font-opentype"
+                                            | "application/vnd.ms-opentype"
+                                    );
+                                    if has_content_type && !supported_mime {
                                         return Err(format!(
                                             "Font source has unsupported media type {mime}."
                                         ));
@@ -3881,9 +3882,16 @@ mod tests {
                         let _ = stream.write_all(bytes);
                         continue;
                     }
-                    if path == "/assets/page-font.ttf" {
+                    if path == "/assets/page-font.ttf" || path == "/assets/first-html-last-font.ttf"
+                        || path == "/assets/first-font-last-html.ttf" || path == "/assets/invalid-font-type.ttf" {
                         let bytes = crate::font::tests::fixture_font();
-                        let _ = write!(stream,"HTTP/1.1 200 Test\r\nContent-Type: font/ttf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len());
+                        let types = match path.as_str() {
+                            "/assets/first-html-last-font.ttf" => "Content-Type: text/html\r\nContent-Type: font/ttf\r\n",
+                            "/assets/first-font-last-html.ttf" => "Content-Type: font/ttf\r\nContent-Type: text/html\r\n",
+                            "/assets/invalid-font-type.ttf" => "Content-Type: bogus\r\n",
+                            _ => "Content-Type: font/ttf\r\n",
+                        };
+                        let _ = write!(stream,"HTTP/1.1 200 Test\r\n{types}Content-Length: {}\r\nConnection: close\r\n\r\n",bytes.len());
                         let _ = stream.write_all(&bytes);
                         continue;
                     }
@@ -3902,6 +3910,9 @@ mod tests {
                         "/stylesheet-budget-corp" => { mime="text/css"; extra="Cross-Origin-Resource-Policy: same-origin\r\n".into(); "x".repeat(60) },
                         "/stylesheet-budget-good" => { mime="text/css"; "#budget{width:73px}".into() },
                         "/font-page" => "<link rel=stylesheet href=/font-redirect.css><link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p><p style='font-family:Other'>A</p>".into(),
+                        "/font-mime-valid" => "<style>@font-face{font-family:Valid;src:url(/assets/first-html-last-font.ttf) format(truetype)}p{font-family:Valid}</style><p>A</p>".into(),
+                        "/font-mime-invalid" => "<style>@font-face{font-family:Invalid;src:url(/assets/first-font-last-html.ttf) format(truetype)}p{font-family:Invalid}</style><p>A</p>".into(),
+                        "/font-mime-malformed" => "<style>@font-face{font-family:Malformed;src:url(/assets/invalid-font-type.ttf) format(truetype)}p{font-family:Malformed}</style><p>A</p>".into(),
                         "/image-csp-cdn" => {
                             extra=format!("Content-Security-Policy: img-src localhost:{port}\r\n");
                             let url=format!("http://localhost:{port}/public.ppm");
@@ -4529,6 +4540,18 @@ throw new Error('hidden detail');
             .events
             .iter()
             .any(|event| event.contains("font-src/default-src blocked")));
+    }
+
+    #[test]
+    fn font_mime_uses_last_valid_content_type_field() {
+        let site = Site::new();
+        let valid = site.load("/font-mime-valid", http::FetchMode::Normal, true);
+        assert_eq!(valid.fonts.len(), 1, "final font/ttf should admit the real font bytes");
+        let invalid = site.load("/font-mime-invalid", http::FetchMode::Normal, true);
+        assert_eq!(invalid.fonts.len(), 0, "final text/html must not pass the font MIME guard");
+        assert!(invalid.events.iter().any(|event| event.contains("unsupported media type text/html")));
+        let malformed = site.load("/font-mime-malformed", http::FetchMode::Normal, true);
+        assert_eq!(malformed.fonts.len(), 0, "malformed MIME must remain refused");
     }
 
     #[test]
