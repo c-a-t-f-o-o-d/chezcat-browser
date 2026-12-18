@@ -505,7 +505,13 @@ impl<'a> Pool<'a> {
         if !(200..=299).contains(&message.status) {
             return Err("CORS preflight response status was not successful.".into());
         }
-        let methods = cors_grant_tokens(&message.headers, "Access-Control-Allow-Methods")?;
+        let mut methods = cors_grant_tokens(&message.headers, "Access-Control-Allow-Methods")?;
+        // Fetch grants the requested method when a mandatory preflight has no
+        // Allow-Methods field. Keep an explicitly present list authoritative.
+        if force && !message.headers.iter().any(|(name, _)|
+            name.eq_ignore_ascii_case("Access-Control-Allow-Methods")) {
+            methods.push(actual.method.name());
+        }
         let headers = cors_grant_tokens(&message.headers, "Access-Control-Allow-Headers")?;
         if !actual.method.cors_safelisted() && !method_granted(&actual.method, &methods, wildcard) {
             return Err("CORS preflight did not grant the request method.".into());
