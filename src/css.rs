@@ -1398,7 +1398,11 @@ fn compute_cascade(
         }
         if let Some(meter) = meter.as_deref_mut() { meter.source(doc.attr(index, "style").map_or(0, |text| prefix(text, 16_384).len()))?; }
         let inline = if let Some(text) = doc.attr(index, "style") {
-            parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,transform_meter.as_deref_mut())?
+            if let Some(meter) = transform_meter.as_deref_mut() {
+                parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,Some(meter))?
+            } else {
+                parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,meter.as_deref_mut())?
+            }
         } else { Vec::new() };
         for (order, declaration) in inline.iter().enumerate() {
             if matches!(declaration.name.as_str(), "transform" | "translate") {
@@ -2074,7 +2078,12 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
                 }
             }
             if let Some(selectors)=parse_selector_list(prelude, true) {
-                let declarations=match parse_declarations_inner(body,MAX_DECLARATIONS,true,transform_meter.as_deref_mut()) {
+                let parsed = if let Some(meter) = transform_meter.as_deref_mut() {
+                    parse_declarations_inner(body,MAX_DECLARATIONS,true,Some(meter))
+                } else {
+                    parse_declarations_inner(body,MAX_DECLARATIONS,true,selector_meter.as_deref_mut())
+                };
+                let declarations=match parsed {
                     Ok(declarations)=>declarations,
                     Err(error)=>{budget_failure=Some(error);return false;}
                 };
@@ -3861,7 +3870,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
                 && (!(custom || value.to_ascii_lowercase().contains("var(")) || custom_properties::valid_syntax(&value)) {
                 if matches!(name.as_str(), "transform" | "translate") && validate_values {
                     if let Some(meter) = transform_meter.as_deref_mut() {
-                        meter.source(name.len().saturating_add(value.len()))?;
+                        translate::preflight(meter, name.len().saturating_add(value.len()))?;
                     }
                     if !(if name == "translate" { translate::valid_individual_declaration(value) } else { translate::valid_declaration(value) }) {continue;}
                 }

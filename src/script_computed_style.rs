@@ -670,9 +670,11 @@ impl Bridge<'_> {
         }
         if matches!(property, ComputedProperty::Translate) {
             let value = snapshot.read_translate(node).map_err(|_| "Computed translate unavailable within CSS cascade limits.")?;
-            self.state.work(128)?;
-            // Bound the finite pair serialization before allocating any text.
-            self.state.copies(256)?;
+            let calculated = matches!(value, Some(crate::css::Transform::Translate { x, y })
+                if matches!(x, crate::css::Length::Calc(_)) || matches!(y, crate::css::Length::Calc(_)));
+            self.state.work(if calculated { 256 } else { 128 })?;
+            // Prepay the computed pair's bounded px/percentage serialization.
+            self.state.copies(if calculated { 512 } else { 256 })?;
             let text = match value {
                 None => String::new(),
                 Some(crate::css::Transform::None) => "none".to_owned(),

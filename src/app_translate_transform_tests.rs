@@ -280,3 +280,22 @@ fn individual_translate_actual_app_pixels_input_scroll_resize_and_measurement() 
     let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"menu.style.transform='none';if(getComputedStyle(menu).translate!=='10px 20px')throw 'transform clearing changed translate';");assert_eq!(result.errors,0);app.reflow();scene(&app,(230,180),(240,190));
     assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);app.set_scroll(0);native_controls(&app);clean(&app);
 }
+
+
+#[test]
+fn calculated_translate_actual_app_pixels_input_scroll_resize_and_measurement() {
+    let fixture=Fixture::new();let source=std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("#menu.sheet{","#menu{translate:calc(5% + 10px) calc(5px + 0%);transform:translate(calc(25% + 10px),calc(50% - 5px))}#menu.sheet{")
+        .replace("<div id=destination></div>","<div id=destination style='height:2000px'></div>");
+    std::fs::write(&fixture.0,source).unwrap();let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);clean(&app);native_controls(&app);
+    let signature=|app:&App|format!("{:?}|{:?}",app.page.border_rects,app.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3{app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}
+    times.sort_unstable();println!("calculated translate App: median_us_per_3_reflows={} samples={times:?}",times[3]);
+    let m=id(&app,"menu");println!("calculated translate observed raw={:?} visual={:?}",app.page.border_rects[m],app.page.visual_border_rects.get(m));
+    let before=scene(&app,(294,200),(304,210));let ids=[m,id(&app,"subject"),id(&app,"choice")];click_link(&mut app,before);click_control(&mut app,"choice");click_control(&mut app,"neighbor");app.paste("calculated kept");let preserved=editor(&app);
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(getComputedStyle(menu).transform!=='matrix(1, 0, 0, 1, 55, 35)')throw 'calculated own transform';Object.assign(menu.style,{translate:'calc(10px + 0%) calc(20px + 0%)'});");
+    assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();scene(&app,(285,215),(295,225));
+    for(width,height)in[(640,480),(480,600)]{app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);let hit=scene(&app,(285,215),(295,225));click_link(&mut app,hit);assert_eq!(editor(&app),preserved);}
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"menu.style.transform='none';");assert_eq!(result.errors,0);app.reflow();scene(&app,(230,180),(240,190));
+    assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);app.set_scroll(0);native_controls(&app);clean(&app);
+}
