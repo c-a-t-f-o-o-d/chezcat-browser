@@ -3660,11 +3660,38 @@ impl<'a> Engine<'a> {
             let top = self.flow.y;
             let start = self.mark();
             let row_style = row.node.map(|node| self.styles[node].clone());
-            let row_background = row.node.and_then(|node| {
-                self.styles[node].background.and_then(|color| {
-                    self.rect_for(node, left + gaps[0], top, row_width, 0, color)
-                })
-            });
+            // Internal backgrounds cover originating cells, not the spacing
+            // or missing-cell slots. Emit lower layers before any cell paint,
+            // then give each fragment the final shared row height.
+            let mut layers = Vec::new();
+            let mut ancestor = Some(row.parent);
+            for _ in 0..MAX_DEPTH {
+                let Some(parent) = ancestor else { break };
+                if parent == index { break; }
+                if self.styles[parent].display == Display::TableRowGroup {
+                    if let Some(color) = self.styles[parent].background {
+                        layers.push((parent, color));
+                    }
+                }
+                ancestor = self.parents[parent];
+            }
+            layers.reverse();
+            if let Some(node) = row.node {
+                if let Some(color) = self.styles[node].background {
+                    layers.push((node, color));
+                }
+            }
+            let mut backgrounds = Vec::new();
+            for (node, color) in layers {
+                let mut x = left + gaps[0];
+                for &cell_width in widths.iter().take(row.cells.len()) {
+                    if let Some(item) = self.rect_for(node, x, top, cell_width, 0, color) {
+                        backgrounds.push((item, x, cell_width));
+                    }
+                    x = x.saturating_add(cell_width + gaps[0])
+                        .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                }
+            }
             if let Some(node) = row.node {
                 if let Some(id) = self.anchor_label(node) {
                     self.anchor(node, id, top);
@@ -3760,14 +3787,8 @@ impl<'a> Engine<'a> {
                     self.resize_box(node, (height - vertical).max(0), depth + 1);
                 }
             }
-            if let Some(background) = row_background {
-                self.set_rect(
-                    background,
-                    left + gaps[0],
-                    top,
-                    (width - 2 * gaps[0]).max(0),
-                    height,
-                );
+            for (item, x, cell_width) in backgrounds {
+                self.set_rect(item, x, top, cell_width, height);
             }
             if let Some(node) = row.node {
                 self.spans[node] = Some(Span {
@@ -3787,8 +3808,8 @@ impl<'a> Engine<'a> {
                     padding: [0; 4],
                 });
             }
-            // Row groups have no separate paint pass. Their rendered extent
-            // spans their rows, including spacing between those rows but not
+            // Group geometry spans its rows, independently of the cell-area
+            // background fragments. Include spacing between those rows but not
             // the gaps to adjacent groups. Stop at this table so nested tables
             // cannot contribute their own rows to an outer group's bounds.
             let mut ancestor = Some(row.parent);
@@ -8884,3 +8905,7 @@ mod inline_measure_tests;
 #[cfg(test)]
 #[path = "layout_table_measure_tests.rs"]
 mod table_measure_tests;
+
+#[cfg(test)]
+#[path = "layout_table_background_tests.rs"]
+mod table_background_tests;
