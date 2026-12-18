@@ -482,7 +482,10 @@ impl Geometry {
             Ok(Some(crate::css::Transform::Translate {
                 x: crate::css::Length::Px(x), y: crate::css::Length::Px(y),
             })) => return Ok(Some([f64::from(x), f64::from(y)])),
-            Ok(Some(crate::css::Transform::Translate { .. })) => {}
+            Ok(Some(crate::css::Transform::TranslateSum { pixels, percentages }))
+                if percentages == [0.0; 2] => return Ok(Some(pixels)),
+            Ok(Some(crate::css::Transform::Translate { .. }
+                | crate::css::Transform::TranslateSum { .. })) => {}
             _ => return Err("Computed transform unavailable within the CSS cascade limits.".into()),
         }
         self.ensure_layout(doc, forms, host_work, copy_work)?;

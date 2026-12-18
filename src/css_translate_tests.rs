@@ -137,7 +137,6 @@ fn css_translate_invalid_literals_do_not_win_and_unsupported_values_never_become
         assert_eq!(normalize_transform(source), Err(TransformSyntax::Invalid));
     }
     for source in [
-        "translateX(1px) translateY(2px)",
         "translate3d(1px,2px,3px)",
         "rotate(10deg)",
         "scale(2)",
@@ -190,12 +189,9 @@ fn css_translate_variables_preserve_case_tokens_fallbacks_and_iacvt() {
     for id in ["missing", "cycle", "invalid", "boundary"] {
         expect(&doc, &output, id, Transform::None);
     }
-    assert_eq!(
-        output
-            .computed_properties
-            .read_transform(node(&doc, "unsupported")),
-        Err(ComputedStyleUnavailable)
-    );
+    expect(&doc, &output, "unsupported", Transform::TranslateSum {
+        pixels: [1.0, 2.0], percentages: [0.0, 0.0],
+    });
 }
 
 #[test]
@@ -498,4 +494,35 @@ fn css_translate_rejected_sheet_remains_omitted_in_unbudgeted_and_transform_budg
     )
     .unwrap();
     expect(&doc, &output, "target", translated(3.0, 0.0));
+}
+
+
+#[test]
+fn translation_lists_specified_functions_and_actual_cascade() {
+    for (source, expected) in [
+        ("TrAnSlAtEX(1PX) translateY(2px)","translateX(1px) translateY(2px)"),
+        ("translate(2em, 3rem) translateX(25%)","translate(2em, 3rem) translateX(25%)"),
+        ("translate3d(1px,2px,0) translate(-1px,-2px)","translate3d(1px, 2px, 0px) translate(-1px, -2px)"),
+    ] {
+        assert_eq!(normalize_transform(source),Ok(expected.to_owned()),"{source}");
+        let (doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
+        let value=out.computed_properties.read_transform(node(&doc,"target"));
+        assert!(matches!(value,Ok(Some(t)) if !t.is_none()),"known explicit transform required: {value:?}");
+    }
+    let(doc,out)=cascade("html{font-size:16px}","<div id=target style='font-size:10px;--move:translateX(2em) translateY(1rem);transform:var(--move)'></div>");
+    assert!(matches!(out.computed_properties.read_transform(node(&doc,"target")),Ok(Some(t)) if !t.is_none()));
+}
+
+#[test]
+fn translation_lists_invalid_tail_and_affine_winners_remain_unknown() {
+    for source in ["translateX(1px) potato(2px)","translateX(1px) translateY(2)","translateX(1px) translateY()"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Invalid),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:translateX(7px);transform:{source}'></div>"));
+        expect(&doc,&out,"target",translated(7.0,0.0));
+    }
+    for source in ["translateX(1px) rotate(10deg)","translateX(1px) scale(2)","translate3d(1px,2px,3px) translateX(1px)","translateX(10001px) translateY(2px)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
+        assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable));
+    }
 }
