@@ -4898,6 +4898,36 @@ mod tests {
     }
 
     #[test]
+    fn native_size_image_gallery_app_paint_measurement() {
+        let files = Fixture::new();
+        let image = files.0.join("gallery.ppm");
+        let mut bytes = b"P6\n512 256\n255\n".to_vec();
+        bytes.extend(std::iter::repeat_n([34, 136, 68], 512 * 256).flatten());
+        std::fs::write(&image, bytes).unwrap();
+        let path = files.write("gallery.html", "<!doctype html><title>Image gallery</title><body style='margin:0;background:#ffffff'><a href='next.html'><img src='gallery.ppm' style='display:block;width:512px;height:256px'></a><img src='gallery.ppm' style='display:block;width:512px;height:256px'></body>");
+        let mut app = App::new();
+        app.resize(640, 720);
+        app.open(&path);
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        let first = app.draw();
+        for (x, y) in [(0, 0), (511, 255), (0, 256), (511, 511)] {
+            assert_eq!(first.pixels[(app.content_top() + y) as usize * first.width + x], 0x228844);
+        }
+        assert!(app.page.link_node_at(20, 20).is_some());
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..10 {
+                let frame = std::hint::black_box(app.draw());
+                assert_eq!(frame.pixels, first.pixels);
+            }
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("native image gallery: median_us_per_10_draws={} samples={samples:?}", samples[3]);
+    }
+
+    #[test]
     fn responsive_density_and_object_fit_reach_layout_paint_links_and_image_controls() {
         let files = Fixture::new();
         let picture="data:image/x-portable-pixmap,P3%204%202%20255%20255%200%200%200%20255%200%200%200%20255%20255%20255%20255%200%200%200%20255%20255%200%20255%200%20255%200%20255%20255";
