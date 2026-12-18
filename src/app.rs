@@ -5461,6 +5461,38 @@ mod tests {
     }
 
     #[test]
+    fn root_percentage_app_sections_images_actions_resize_scroll_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();for _ in 0..80*40{ppm.extend_from_slice(&[0x22,0x88,0x44]);}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("root-percentage.html",r#"<!doctype html><html id=root><head><title>Root percentage page</title><style>html,body{height:100%;margin:0;background:white}header{height:30px}section{height:50%}img,input{display:block;padding:0;border:0;margin:0;image-rendering:pixelated}#reference{width:40px;height:20px}#photo,#action{height:25%}.half{height:50%!important}</style></head><body><header><input type=image id=reference src=Original.ppm alt='Reference action' onclick="document.title='Reference activated'"></header><section id=section><img id=photo src=Original.ppm alt=Photograph><input type=image id=action src=Original.ppm alt='Continue action' onclick="document.title='Root action activated'"></section><footer style='height:600px'></footer></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["root","section","reference","photo","action"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes[2..].iter().all(|n|app.images.contains_key(n)),"all three original images decoded");
+        let dimensions:Vec<_>=nodes.iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();println!("root percentage App observed dimensions={dimensions:?} viewport={}",app.viewport_height());
+        assert_eq!(dimensions[2],(40,20));app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+5) as usize*first.width+10],0x228844);
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("root percentage App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions[0].1,app.viewport_height(),"root percentage follows browsing viewport");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);let viewport=app.viewport_height();let section=(viewport as f32*0.5).round() as i32;let h=(section as f32*0.25).round() as i32;
+            assert_eq!(app.page.border_rects[nodes[0]].unwrap().height,viewport);assert_eq!(app.page.border_rects[nodes[1]].unwrap().height,section);
+            for scroll in [0,60] {app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+                for &n in &nodes[3..] {let r=app.page.border_rects[n].unwrap();assert_eq!((r.width,r.height),(h*2,h));let y=r.y+5;if y<scroll{continue;}
+                    assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+10],0x228844);
+                    assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+r.width as usize],0xffffff,"exclusive image edge");
+                    if n==nodes[4] {assert_eq!(app.page.control_at(10,y),Some(n));assert_eq!(app.image_point_at(n,10,app.content_top()+y-scroll),Some((10,5)));}
+                }
+            }
+        }
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('root').className='half';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(20);
+        let root=(app.viewport_height() as f32*0.5).round() as i32;let section=(root as f32*0.5).round() as i32;let h=(section as f32*0.25).round() as i32;assert_eq!(app.page.border_rects[nodes[0]].unwrap().height,root);
+        let c=app.page.controls.iter().find(|c|c.node==nodes[4]).unwrap();let i=c.image.as_ref().unwrap();assert_eq!((i.width,i.height),(h*2,h));let y=app.content_top()+c.y+5-app.scroll;
+        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Root action activated","resized/scrolled action after root class mutation");
+    }
+
+    #[test]
     fn responsive_density_and_object_fit_reach_layout_paint_links_and_image_controls() {
         let files = Fixture::new();
         let picture="data:image/x-portable-pixmap,P3%204%202%20255%20255%200%200%200%20255%200%200%200%20255%20255%20255%20255%200%200%200%20255%20255%200%20255%200%20255%200%20255%20255";

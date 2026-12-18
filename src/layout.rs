@@ -3426,7 +3426,18 @@ impl<'a> Engine<'a> {
         // An earlier descendant flow must keep its first-baseline priority.
         let first_line_completion = self.line_completions;
         let vertical = border[0] + padding[0] + padding[2] + border[2];
-        let reference = previous.definite_height;
+        // The actual HTML document element uses the initial containing block.
+        // An auto-height root still leaves its descendants' basis unresolved.
+        let reference = if self.doc.kind == crate::html::DocumentKind::Html
+            && self.parents[index] == Some(0)
+            && self.doc.nodes[index].namespace == crate::html::Namespace::Html
+            && matches!(&self.doc.nodes[index].kind, NodeKind::Element { tag, .. } if tag == "html")
+            && matches!(&self.doc.nodes[0].kind, NodeKind::Element { tag, .. } if tag == "#document")
+        {
+            Some(self.viewport.height)
+        } else {
+            previous.definite_height
+        };
         let specified_height = self.dimension(style.height, reference, style, vertical)
             .map(|height| self.constrained(height, style.min_height, style.max_height,
                 reference, style, vertical));
@@ -8747,3 +8758,7 @@ mod image_control_constraint_tests;
 #[cfg(test)]
 #[path = "layout_replaced_percentage_height_tests.rs"]
 mod replaced_percentage_height_tests;
+
+#[cfg(test)]
+#[path = "layout_root_percentage_height_tests.rs"]
+mod root_percentage_height_tests;
