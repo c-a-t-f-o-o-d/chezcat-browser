@@ -21,6 +21,62 @@ fn corners() -> Bitmap {
 }
 
 #[test]
+fn native_background_spans_match_independent_repeat_clip_and_alpha_reference() {
+    let mut bitmaps = vec![corners(), Bitmap {
+        width: 16,
+        height: 16,
+        pixels: (0..256).map(|alpha| (alpha << 24) | 0x23ac79).collect(),
+    }];
+    for alpha in [0, 128, 255] {
+        bitmaps.push(Bitmap { width: 1, height: 1, pixels: vec![(alpha << 24) | 0x23ac79] });
+    }
+    for bitmap in &bitmaps {
+        for rendering in [ImageRendering::Auto, ImageRendering::Smooth, ImageRendering::HighQuality,
+            ImageRendering::CrispEdges, ImageRendering::Pixelated] {
+            for repeat in [[false, false], [false, true], [true, false], [true, true]] {
+                for (ox, oy) in [(0, 0), (-5, -7), (3, 4)] {
+                    for clip in [None, Some(ClipRect::new(4, 5, 11, 9))] {
+                        let mut canvas = Canvas::new(21, 22);
+                        canvas.pixels.fill(0x971ad3);
+                        canvas.set_clip(clip);
+                        let rect = ClipRect::new(0, 0, 21, 22);
+                        let mut style = presentation();
+                        style.rendering = rendering;
+                        style.repeat = repeat;
+                        style.position = [(0.0, ox as f32), (0.0, oy as f32)];
+                        canvas.background_image(rect, rect, bitmap, style);
+                        assert_eq!(canvas.clip(), clip.unwrap_or(rect));
+                        for py in 0..22 {
+                            for px in 0..21 {
+                                let (sx, sy) = (px as i32 - ox, py as i32 - oy);
+                                let inside = (repeat[0] || (0..bitmap.width as i32).contains(&sx))
+                                    && (repeat[1] || (0..bitmap.height as i32).contains(&sy))
+                                    && clip.is_none_or(|c| c.contains(px as i32, py as i32));
+                                let mut expected = 0x971ad3;
+                                if inside {
+                                    let sx = sx.rem_euclid(bitmap.width as i32) as usize;
+                                    let sy = sy.rem_euclid(bitmap.height as i32) as usize;
+                                    let pixel = bitmap.pixels[sy * bitmap.width + sx];
+                                    let alpha = pixel >> 24;
+                                    expected = 0;
+                                    for shift in [0, 8, 16] {
+                                        let source = (pixel >> shift) & 255;
+                                        let destination = (0x971ad3 >> shift) & 255;
+                                        expected |= ((source * alpha + destination * (255 - alpha) + 127) / 255) << shift;
+                                    }
+                                }
+                                assert_eq!(canvas.pixels[py * 21 + px], expected,
+                                    "{rendering:?}/{repeat:?}/{ox},{oy}/{px},{py}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn background_repeats_original_pixels_and_negative_offsets_wrap_euclidean() {
     let bitmap = corners();
     for offset in [0.0, -1.0, -5.0] {
