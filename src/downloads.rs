@@ -1211,12 +1211,10 @@ pub(crate) fn unambiguous_disposition(headers: &[(String, String)]) -> Option<&s
     fields.next().is_none().then_some(value.as_str())
 }
 
-/// Attachment detection does not treat an inline filename as a download order.
+/// A malformed or ambiguous disposition cannot order an automatic download.
+/// Explicit user saves still work and use only a validated advisory name.
 pub fn is_attachment(value: &str) -> bool {
-    value
-        .split(';')
-        .next()
-        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+    parse_disposition(value).is_some_and(|parsed| parsed.attachment)
 }
 
 fn proposed_filename(
@@ -1274,19 +1272,36 @@ fn proposed_filename(
     format!("download.{extension}")
 }
 
-/// Original small RFC 6266/8187 parser. Duplicate filename parameters invalidate
-/// the advisory name; valid filename* takes precedence over filename. Extended
-/// values support UTF-8 and the older ISO-8859-1 form from RFC 5987.
+/// Original small RFC 6266/8187 parser. Both automatic attachment routing
+/// and advisory filename selection use the same structural validity decision.
+/// A malformed extended filename may still recover to a valid plain filename.
+/// Extended values support UTF-8 and the older ISO-8859-1 form from RFC 5987.
+struct ParsedDisposition {
+    attachment: bool,
+    filename: Option<String>,
+}
+
 pub fn disposition_filename(value: &str) -> Option<String> {
+    parse_disposition(value)?.filename
+}
+
+fn parse_disposition(value: &str) -> Option<ParsedDisposition> {
     if value.len() > MAX_HEADER_BYTES || value.bytes().any(|b| b < 0x20 && b != b'\t') {
         return None;
     }
     let bytes = value.as_bytes();
-    let mut i = bytes.iter().position(|b| *b == b';')?;
+    let first_parameter = bytes.iter().position(|b| *b == b';');
+    let kind = value[..first_parameter.unwrap_or(value.len())].trim_matches([' ', '\t']);
+    if kind.is_empty() || !kind.bytes().all(token) {
+        return None;
+    }
+    let attachment = kind.eq_ignore_ascii_case("attachment");
+    let Some(mut i) = first_parameter else {
+        return Some(ParsedDisposition { attachment, filename: None });
+    };
     let mut plain = None;
     let mut extended = None;
-    let mut seen_plain = false;
-    let mut seen_extended = false;
+    let mut seen = std::collections::HashSet::new();
     while i < bytes.len() {
         if bytes[i] != b';' {
             return None;
@@ -1303,6 +1318,9 @@ pub fn disposition_filename(value: &str) -> Option<String> {
             return None;
         }
         let key = &value[start..i];
+        if !seen.insert(key.to_ascii_lowercase()) {
+            return None;
+        }
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -1360,22 +1378,15 @@ pub fn disposition_filename(value: &str) -> Option<String> {
             return None;
         }
         if key.eq_ignore_ascii_case("filename") {
-            if seen_plain {
-                return None;
-            }
-            seen_plain = true;
             plain = Some(parameter);
-        } else if key.eq_ignore_ascii_case("filename*") {
-            if seen_extended {
-                return None;
-            }
-            seen_extended = true;
-            if !quoted {
-                extended = extended_filename(&parameter);
-            }
+        } else if key.eq_ignore_ascii_case("filename*") && !quoted {
+            extended = extended_filename(&parameter);
         }
     }
-    extended.or(plain).filter(|name| !name.trim().is_empty())
+    Some(ParsedDisposition {
+        attachment,
+        filename: extended.or(plain).filter(|name| !name.trim().is_empty()),
+    })
 }
 
 fn token(byte: u8) -> bool {
