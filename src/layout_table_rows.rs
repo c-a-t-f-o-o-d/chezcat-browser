@@ -130,6 +130,43 @@ impl Engine<'_> {
         if let Some(frame) = pending.last_mut() {
             flush(&mut rows, frame);
         }
+        self.table_order_groups(root, &mut rows);
         rows
+    }
+
+    fn table_order_groups(&self, root: usize, rows: &mut [TableRow]) {
+        // Select roles from groups, including empty ones, rather than from
+        // collected rows: an empty first group still consumes its role.
+        let (mut header, mut footer) = (None, None);
+        for &node in self.layout_children(root).iter().take(MAX_TABLE_VISITS) {
+            if self.table_ignores_child(node)
+                || self.styles[node].display != Display::TableRowGroup
+            {
+                continue;
+            }
+            match self.styles[node].display_alias {
+                Some("table-header-group") if header.is_none() => header = Some(node),
+                Some("table-footer-group") if footer.is_none() => footer = Some(node),
+                _ => {}
+            }
+            if header.is_some() && footer.is_some() { break; }
+        }
+        if header.is_none() && footer.is_none() { return; }
+        // Cache one bounded ancestry lookup per admitted row. Stable ordering
+        // keeps rows within each group and all additional groups in sequence.
+        // Nested tables are laid out separately; never reorder document nodes.
+        rows.sort_by_cached_key(|row| {
+            let mut ancestor = Some(row.parent);
+            for _ in 0..MAX_DEPTH {
+                let Some(node) = ancestor else { break };
+                if node == root { break; }
+                if self.parents[node] == Some(root) {
+                    return if Some(node) == header { 0u8 }
+                        else if Some(node) == footer { 2 } else { 1 };
+                }
+                ancestor = self.parents[node];
+            }
+            1
+        });
     }
 }
