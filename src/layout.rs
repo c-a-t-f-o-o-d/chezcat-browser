@@ -6454,8 +6454,7 @@ impl<'a> Engine<'a> {
         let width = content_width + padding[1] + padding[3] + border[1] + border[3];
         let height = content_height + padding[0] + padding[2] + border[0] + border[2];
         if (content_width == 0 || content_height == 0)
-            && !(self.positioning == Some(node)
-                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && !(self.doc.nodes[node].namespace == crate::html::Namespace::Html
                 && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
                 && width > 0 && height > 0)
         {
@@ -6541,7 +6540,7 @@ impl<'a> Engine<'a> {
         self.flow.space_pending = false;
         self.separate(" ");
         // A completed loaded image control owns this admitted outer atom.
-        // Resource and zero-content refusal paths cannot export a witness.
+        // Resource and empty-outer-box refusal paths cannot export a witness.
         self.last_inline_unforced = (!style.display.block_level() && !style.skip_contents
             && !self.finished()).then_some((node, false));
     }
@@ -6824,15 +6823,14 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let (width, height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         if !self.canvas(node) && (width == 0 || height == 0) {
-            // A positioned decoded image can have empty content while its
-            // padding and border still establish a visible outer box.
-            let positioned_box = self.positioning == Some(node)
-                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            // Decoded images retain their padding and border box even
+            // when either content dimension reaches zero.
+            let decoded_box = self.doc.nodes[node].namespace == crate::html::Namespace::Html
                 && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
                 && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
                 && width + padding[1] + padding[3] + border[1] + border[3] > 0
                 && height + padding[0] + padding[2] + border[0] + border[2] > 0;
-            if !positioned_box { return; }
+            if !decoded_box { return; }
         }
         let horizontal = padding[3] + border[3] + padding[1] + border[1];
         if style.display.block_level() {
@@ -8846,3 +8844,7 @@ mod positioned_image_constraint_tests;
 #[cfg(test)]
 #[path = "layout_positioned_image_hint_tests.rs"]
 mod positioned_image_hint_tests;
+
+#[cfg(test)]
+#[path = "layout_empty_image_box_tests.rs"]
+mod empty_image_box_tests;
