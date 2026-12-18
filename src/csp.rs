@@ -673,16 +673,48 @@ fn parse_policy(
     Ok((policy, unknown_sources, other_directives))
 }
 
-// The currently supported path subset is unescaped ASCII. A source path is
-// never discarded to widen a host grant. Encoded and dot-segment paths remain
-// denied until their URL normalization boundary is implemented end to end.
+// Decode within one already split path segment. An encoded separator must
+// never create a new path boundary; dot traversal must stay with the URL
+// parser's normalized path. The source expression itself remains bounded by
+// MAX_TOKEN_BYTES and is stored without expanding percent escapes.
+fn decoded_path_segment(segment: &str) -> Option<Vec<u8>> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = if bytes[at] == b'%' {
+            let digits = bytes.get(at + 1..at + 3)?;
+            let hex = |digit: u8| match digit {
+                b'0'..=b'9' => Some(digit - b'0'),
+                b'a'..=b'f' => Some(digit - b'a' + 10),
+                b'A'..=b'F' => Some(digit - b'A' + 10),
+                _ => None,
+            };
+            let value = hex(digits[0])? * 16 + hex(digits[1])?;
+            at += 3;
+            value
+        } else {
+            let value = bytes[at];
+            at += 1;
+            value
+        };
+        if byte.is_ascii_control() || matches!(byte, b'/' | b'\\') {
+            return None;
+        }
+        decoded.push(byte);
+    }
+    (!matches!(decoded.as_slice(), b"." | b"..")).then_some(decoded)
+}
+
+// A source path is never discarded to widen a host grant. Validate escapes
+// before keeping the source, including dot segments after decoding.
 fn host_source_parts(rest: &str) -> Option<(&str, Option<String>)> {
     let Some(at) = rest.find('/') else { return Some((rest, None)); };
     let authority = &rest[..at];
     let path = &rest[at..];
     if !path.bytes().all(|byte| byte.is_ascii_alphanumeric()
-        || b"-._~!$&'()*+,;=:@/".contains(&byte))
-        || path.split('/').any(|segment| matches!(segment, "." | ".."))
+        || b"-._~!$&'()*+,;=:@/%".contains(&byte))
+        || path.split('/').any(|segment| decoded_path_segment(segment).is_none())
     {
         return None;
     }
@@ -841,8 +873,18 @@ fn port_matches(port: HostPort, url: &HttpUrl) -> bool {
 
 fn path_matches(path: Option<&str>, target: &Location) -> bool {
     path.is_none_or(|path| target.url.as_ref().is_some_and(|url| {
-        !url.path.contains('%')
-            && if path.ends_with('/') { url.path.starts_with(path) } else { url.path == path }
+        let directory = path.ends_with('/');
+        let source = if directory { &path[..path.len() - 1] } else { path };
+        let mut target_segments = url.path.split('/');
+        for source_segment in source.split('/') {
+            let Some(target_segment) = target_segments.next() else { return false; };
+            match (decoded_path_segment(source_segment), decoded_path_segment(target_segment)) {
+                (Some(source), Some(target)) if source == target => {}
+                _ => return false,
+            }
+        }
+        if directory { target_segments.next().is_some() }
+        else { target_segments.next().is_none() }
     }))
 }
 
@@ -996,8 +1038,7 @@ mod tests {
         assert!(explicit.allows_external(1, None, &child).is_ok());
         for denied in ["http://cdn.example.test/assets/app.js",
                        "https://cdn.example.test:8443/assets/app.js",
-                       "https://cdn.example.test.evil/assets/app.js",
-                       "https://cdn.example.test/assets/%61pp.js"] {
+                       "https://cdn.example.test.evil/assets/app.js"] {
             assert!(explicit.allows_external(1, None, &location(denied)).is_err(), "{denied}");
         }
         let wildcard = policy("script-src https://*.example.test/assets/");
@@ -1012,8 +1053,7 @@ mod tests {
         assert!(image.allows_image(1, &child).is_ok());
         assert!(image.allows_image(1,
             &location("https://cdn.example.test/private/app.js")).is_err());
-        for source in ["https://cdn.example.test/assets/%61pp.js",
-                       "https://cdn.example.test/assets/../private/",
+        for source in ["https://cdn.example.test/assets/../private/",
                        "https://cdn.example.test/assets/?query",
                        "https://cdn.example.test/assets/#fragment"] {
             assert!(policy(&format!("script-src {source}"))
@@ -1022,6 +1062,41 @@ mod tests {
         let mut intersection = policy("script-src https://cdn.example.test/assets/");
         intersection.add_header("script-src 'none'");
         assert!(intersection.allows_external(1, None, &child).is_err());
+    }
+
+    #[test]
+    fn path_limited_host_source_matches_safe_percent_encoded_segment() {
+        let exact = policy("script-src https://cdn.example.test/assets/app.js");
+        assert!(exact.allows_external(1, None,
+            &location("https://cdn.example.test/assets/%61pp.js")).is_ok());
+        let encoded_source = policy("script-src https://cdn.example.test/assets/%61pp.js");
+        assert!(encoded_source.allows_external(1, None,
+            &location("https://cdn.example.test/assets/app.js")).is_ok());
+        let directory = policy("script-src https://cdn.example.test/%61ssets/");
+        assert!(directory.allows_external(1, None,
+            &location("https://cdn.example.test/assets/app.js")).is_ok());
+        for denied in [
+            "https://cdn.example.test/assets/%2Fapp.js",
+            "https://cdn.example.test/assets/%2E%2E/private/app.js",
+            "https://cdn.example.test/assets/%61pp.js.map",
+            "https://cdn.example.test/assets-private/%61pp.js",
+            "https://cdn.example.test.evil/assets/%61pp.js",
+            "http://cdn.example.test/assets/%61pp.js",
+            "https://cdn.example.test:8443/assets/%61pp.js",
+        ] {
+            assert!(exact.allows_external(1, None, &location(denied)).is_err(), "{denied}");
+        }
+        for source in [
+            "https://cdn.example.test/assets/%2Fapp.js",
+            "https://cdn.example.test/assets/%5Capp.js",
+            "https://cdn.example.test/assets/%2E%2E/private/app.js",
+            "https://cdn.example.test/assets/%2E/",
+            "https://cdn.example.test/assets/%GGapp.js",
+        ] {
+            assert!(policy(&format!("script-src {source}"))
+                .allows_external(1, None, &location("https://cdn.example.test/assets/app.js"))
+                .is_err(), "{source}");
+        }
     }
 
     #[test]
