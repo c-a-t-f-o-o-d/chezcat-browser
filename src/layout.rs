@@ -6607,6 +6607,15 @@ impl<'a> Engine<'a> {
                     content_height + 12,
                 )
             });
+        // Decoded ordinary HTML images share used-size constraint rules.
+        // Keep separate canvas, image-button, video, SVG and placeholder paths.
+        if self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+            && natural.is_some_and(|(w, h)| w > 0 && h > 0)
+        {
+            return self.ordinary_image_dimensions(style, available, explicit_width, explicit_height,
+                (natural_width, natural_height));
+        }
         let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);
         let mut height = explicit_height
             .unwrap_or_else(|| {
@@ -6635,6 +6644,68 @@ impl<'a> Engine<'a> {
             }
         }
         (width, height)
+    }
+
+    fn ordinary_image_dimensions(
+        &self, style: &Style, available: i32, width: Option<i32>, height: Option<i32>,
+        natural: (i32, i32),
+    ) -> (i32, i32) {
+        let padding = self.edges(style.padding, available, style, false);
+        let border = self.border(style, available);
+        let edges = [padding[1] + padding[3] + border[1] + border[3],
+            padding[0] + padding[2] + border[0] + border[2]];
+        let definite = |value: Option<i32>, axis: usize| value.map(|value|
+            (value - if style.border_box { edges[axis] } else { 0 }).clamp(0, MAX_WIDTH));
+        let (width, height) = (definite(width, 0), definite(height, 1));
+        let bound = |value, reference, edge| self.dimension(value, reference, style, edge)
+            .unwrap_or(0).clamp(0, MAX_WIDTH);
+        let low = [bound(style.min_width, Some(available), edges[0]),
+            bound(style.min_height, None, edges[1])];
+        let high = [style.max_width.and_then(|value| self.dimension(value, Some(available), style, edges[0]))
+                .unwrap_or(MAX_WIDTH).clamp(low[0], MAX_WIDTH),
+            style.max_height.and_then(|value| self.dimension(value, None, style, edges[1]))
+                .unwrap_or(MAX_WIDTH).clamp(low[1], MAX_WIDTH)];
+        let (nw, nh) = natural;
+        let proportional = |value: i32, numerator: i32, denominator: i32| {
+            (i64::from(value) * i64::from(numerator) / i64::from(denominator.max(1)))
+                .clamp(0, i64::from(MAX_WIDTH)) as i32
+        };
+        if width.is_none() && height.is_none() && nw > 0 && nh > 0 {
+            // CSS 2 replaced-element constraint table: scale both auto axes
+            // together when possible. Opposing bounds may require distortion;
+            // minimums take precedence over conflicting authored maximums.
+            let (w, h) = (nw.clamp(0, MAX_WIDTH), nh.clamp(0, MAX_WIDTH));
+            let by_width = |target| (target, proportional(target, h, w).clamp(low[1], high[1]));
+            let by_height = |target| (proportional(target, w, h).clamp(low[0], high[0]), target);
+            return match (w < low[0], w > high[0], h < low[1], h > high[1]) {
+                (true, _, _, true) => (low[0], high[1]),
+                (_, true, true, _) => (high[0], low[1]),
+                (_, true, _, true) => {
+                    if i64::from(high[0]) * i64::from(h) <= i64::from(high[1]) * i64::from(w) {
+                        by_width(high[0])
+                    } else { by_height(high[1]) }
+                }
+                (true, _, true, _) => {
+                    if i64::from(low[0]) * i64::from(h) > i64::from(low[1]) * i64::from(w) {
+                        by_width(low[0])
+                    } else { by_height(low[1]) }
+                }
+                (_, true, _, _) => by_width(high[0]),
+                (true, _, _, _) => by_width(low[0]),
+                (_, _, _, true) => by_height(high[1]),
+                (_, _, true, _) => by_height(low[1]),
+                _ => (w, h),
+            };
+        }
+        // Constrain a definite axis before it supplies an automatic dimension.
+        // A bound on the auto dimension does not rewrite the definite axis.
+        let width = width.map(|v| v.clamp(low[0], high[0]));
+        let height = height.map(|v| v.clamp(low[1], high[1]));
+        let w = width.unwrap_or_else(|| height.filter(|_| nh > 0)
+            .map_or(nw, |h| proportional(h, nw, nh))).clamp(low[0], high[0]);
+        let h = height.unwrap_or_else(|| if nw > 0 { proportional(w, nh, nw) }
+            else { nh }).clamp(low[1], high[1]);
+        (w, h)
     }
 
     fn canvas_dimensions(&self, node: usize, style: &Style, available: i32) -> (i32, i32) {
@@ -8518,6 +8589,10 @@ mod visual_id_exact_tests;
 #[cfg(test)]
 #[path="layout_image_ratio_tests.rs"]
 mod image_ratio_tests;
+
+#[cfg(test)]
+#[path = "layout_image_constraint_tests.rs"]
+mod image_constraint_tests;
 
 #[cfg(test)]
 #[path = "layout_table_anonymous_tests.rs"]
