@@ -292,6 +292,17 @@ impl PolicySet {
         target: &Location,
         insertion: ScriptInsertion,
     ) -> Result<(), String> {
+        self.allows_script_request_redirected(node, nonce, target, insertion, false)
+    }
+
+    pub(crate) fn allows_script_request_redirected(
+        &self,
+        node: usize,
+        nonce: Option<&str>,
+        target: &Location,
+        insertion: ScriptInsertion,
+        redirected: bool,
+    ) -> Result<(), String> {
         if self.restrict_cross_origin_resources
             && self
                 .origin
@@ -316,7 +327,7 @@ impl PolicySet {
                 let allowed = if list.iter().any(|s| matches!(s, Source::StrictDynamic)) {
                     insertion == ScriptInsertion::Created
                 } else {
-                    list.iter().any(|s| self.resource_matches(s, target))
+                    list.iter().any(|s| self.resource_matches_redirected(s, target, redirected))
                 };
                 if !allowed {
                     return Err("Content Security Policy blocked an external script source.".into());
@@ -413,16 +424,22 @@ impl PolicySet {
     // CSP3 host-source matching inherits the protected document's scheme
     // for an explicit host without a scheme.
     fn resource_matches(&self, source: &Source, target: &Location) -> bool {
+        self.resource_matches_redirected(source, target, false)
+    }
+
+    // CSP3 ignores only a host-source path after an admitted redirect. The
+    // scheme, host, port, sandbox and all other policy checks still run.
+    fn resource_matches_redirected(&self, source: &Source, target: &Location, redirected: bool) -> bool {
         match source {
             Source::BareHost { host, port, path } => self.origin.as_ref()
                 .and_then(|location| location.url.as_ref())
                 .is_some_and(|page| host_matches(page.secure, host, *port, target))
-                && path_matches(path.as_deref(), target),
+                && (redirected || path_matches(path.as_deref(), target)),
             Source::WildcardHost { secure, host, port, path } => secure.or_else(|| self.origin.as_ref()
                 .and_then(|location| location.url.as_ref()).map(|page| page.secure))
                 .is_some_and(|scheme| wildcard_host_matches(scheme, host, *port, target))
-                && path_matches(path.as_deref(), target),
-            _ => url_matches(source, self.origin.as_ref(), target),
+                && (redirected || path_matches(path.as_deref(), target)),
+            _ => url_matches(source, self.origin.as_ref(), target, redirected),
         }
     }
 
@@ -904,7 +921,7 @@ fn wildcard_host_matches(secure: bool, host: &str, port: HostPort, target: &Loca
     })
 }
 
-fn url_matches(source: &Source, origin: Option<&Location>, target: &Location) -> bool {
+fn url_matches(source: &Source, origin: Option<&Location>, target: &Location, redirected: bool) -> bool {
     match source {
         Source::SelfOrigin => match (origin, &target.url) {
             (Some(origin), Some(target)) => origin
@@ -922,7 +939,7 @@ fn url_matches(source: &Source, origin: Option<&Location>, target: &Location) ->
         Source::AnyHttp => target.url.is_some(),
         Source::Scheme(secure) => target.url.as_ref().is_some_and(|url| !secure || url.secure),
         Source::Origin { secure, host, port, path } => host_matches(*secure, host, *port, target)
-            && path_matches(path.as_deref(), target),
+            && (redirected || path_matches(path.as_deref(), target)),
         _ => false,
     }
 }
@@ -1096,6 +1113,31 @@ mod tests {
             assert!(policy(&format!("script-src {source}"))
                 .allows_external(1, None, &location("https://cdn.example.test/assets/app.js"))
                 .is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn classic_script_redirect_skips_only_host_source_path() {
+        let initial = location("https://cdn.example.test/assets/entry.js");
+        let redirected = location("https://cdn.example.test/other/actual.js");
+        for source in [
+            "https://cdn.example.test/assets/entry.js",
+            "cdn.example.test/assets/entry.js",
+            "https://*.example.test/assets/entry.js",
+        ] {
+            let p = policy(&format!("script-src {source}"));
+            assert!(p.allows_script_request(1, None, &initial, ScriptInsertion::Parser).is_ok());
+            assert!(p.allows_script_request(1, None, &redirected, ScriptInsertion::Parser).is_err());
+            assert!(p.allows_script_request_redirected(1, None, &redirected,
+                ScriptInsertion::Parser, true).is_ok(), "{source}");
+            for denied in [
+                "http://cdn.example.test/other/actual.js",
+                "https://cdn.example.test:8443/other/actual.js",
+                "https://cdn.example.test.evil/other/actual.js",
+            ] {
+                assert!(p.allows_script_request_redirected(1, None, &location(denied),
+                    ScriptInsertion::Parser, true).is_err(), "{source}: {denied}");
+            }
         }
     }
 
