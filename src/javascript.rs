@@ -916,6 +916,8 @@ pub(crate) const SVG_STYLE_SET:&str="\0SVGElement.set.style";
 pub(crate) const MEDIA_QUERY_LIST: &str = "MediaQueryList";
 pub(crate) const MEDIA_QUERY_MATCHES: &str = "\0MediaQueryList.get.matches";
 pub(crate) const MEDIA_QUERY_MEDIA: &str = "\0MediaQueryList.get.media";
+pub(crate) const MEDIA_QUERY_ADD_LISTENER: &str = "\0MediaQueryList.addListener";
+pub(crate) const MEDIA_QUERY_REMOVE_LISTENER: &str = "\0MediaQueryList.removeListener";
 pub(crate) const DOCUMENT_ENCODING_GETTERS: [(&str, &str); 3] = [
     ("characterSet", "\0Document.get.characterSet"),
     ("charset", "\0Document.get.charset"),
