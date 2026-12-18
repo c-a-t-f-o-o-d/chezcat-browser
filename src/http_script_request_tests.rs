@@ -845,6 +845,29 @@ fn script_preflight_uses_redirected_method_headers_and_null_origin() {
 }
 
 #[test]
+fn script_request_connect_path_applies_only_before_redirect() {
+    let mut site = Site::new();
+    site.origin.host = "localhost".into();
+    site.put("/assets/entry", 302, "Location: /other/final\r\n", b"");
+    site.put("/other/final", 200, "Content-Type: text/plain\r\n", b"redirected script body");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policy = policy(&site.origin, &format!(
+        "connect-src http://localhost:{}/assets/entry", site.origin.port,
+    ));
+    let result = pool.fetch_script_request(
+        &site.url("/assets/entry"), &req(ScriptMethod::Get, &[], b""), 4096,
+        &site.origin, ScriptCredentials::SameOrigin, &policy, &allow,
+    );
+    let seen = site.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "result={result:?}");
+    assert!(seen[0].0.starts_with("GET /assets/entry "));
+    assert!(seen[1].0.starts_with("GET /other/final "));
+    assert_eq!(result.unwrap().body, b"redirected script body");
+}
+
+#[test]
 fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cancel_precede_bytes() {
     let a = Site::new();
     let b = Site::new();

@@ -571,9 +571,15 @@ impl PolicySet {
     /// Script networking applies all active document policies, including meta
     /// policies added after parsing; nonces do not confer network permission.
     pub(crate) fn allows_connect(&self,target:&Location)->Result<(),String> {
+        self.allows_connect_redirected(target, false)
+    }
+
+    pub(crate) fn allows_connect_redirected(
+        &self, target: &Location, redirected: bool,
+    ) -> Result<(), String> {
         for policy in self.active(usize::MAX)? {
             if let Some(list)=policy.connect.as_ref().or(policy.default.as_ref()) {
-                if !list.iter().any(|source| self.resource_matches(source, target)) {
+                if !list.iter().any(|source| self.resource_matches_redirected(source, target, redirected)) {
                     return Err("Content Security Policy connect-src/default-src blocked this script request.".into());
                 }
             }
@@ -582,6 +588,12 @@ impl PolicySet {
     }
 
     pub(crate) fn allows_no_cors_connect(&self, target: &Location) -> Result<(), String> {
+        self.allows_no_cors_connect_redirected(target, false)
+    }
+
+    pub(crate) fn allows_no_cors_connect_redirected(
+        &self, target: &Location, redirected: bool,
+    ) -> Result<(), String> {
         if self.restrict_cross_origin_resources
             && self.origin.as_ref().is_none_or(|origin| match (&origin.url, &target.url) {
                 (Some(origin), Some(target)) => !origin.same_origin(target),
@@ -590,7 +602,7 @@ impl PolicySet {
         {
             return Err("Cross-Origin-Embedder-Policy blocked this foreign no-cors request.".into());
         }
-        self.allows_connect(target)
+        self.allows_connect_redirected(target, redirected)
     }
 
     pub fn allows_media(&self, node: usize, target: &Location) -> Result<(), String> {
@@ -1460,6 +1472,32 @@ mod tests {
         set.add_meta("style-src 'none'", 10);
         assert!(set.allows_external_style(9, None, &same).is_ok());
         assert!(set.allows_external_style(usize::MAX, None, &same).is_err());
+    }
+
+    #[test]
+    fn connect_redirect_ignores_only_host_path_and_intersects_policies() {
+        let p = policy("connect-src https://example.test/assets/entry");
+        let entry = location("https://example.test/assets/entry");
+        let final_target = location("https://example.test/other/actual");
+        assert!(p.allows_connect(&entry).is_ok());
+        assert!(p.allows_connect(&final_target).is_err());
+        assert!(p.allows_connect_redirected(&final_target, true).is_ok());
+        assert!(p.allows_no_cors_connect_redirected(&final_target, true).is_ok());
+        for denied in [
+            "http://example.test/other/actual",
+            "https://example.test:8443/other/actual",
+            "https://other.test/other/actual",
+        ] {
+            assert!(p.allows_connect_redirected(&location(denied), true).is_err(), "{denied}");
+        }
+        let mut intersected = p.clone();
+        intersected.add_header("connect-src 'none'");
+        assert!(intersected.allows_connect_redirected(&final_target, true).is_err());
+        let mut embedded = p.clone();
+        embedded.add_embedder_header("require-corp");
+        assert!(embedded.allows_no_cors_connect_redirected(
+            &location("https://other.test/other/actual"), true,
+        ).is_err());
     }
 
     #[test]
