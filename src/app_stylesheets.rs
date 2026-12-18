@@ -260,7 +260,7 @@ fn fetch(
         &filter,
     ).map_err(|failure| failure.message)?;
     let response = fetched.response;
-    let content_type = response.header("content-type").unwrap_or("").to_owned();
+    let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
         return Err(format!(
@@ -570,6 +570,8 @@ mod tests {
                                 status="302 Found"; headers="Location: /assets/theme.css\r\n".into(); String::new()
                             }
                             "/assets/theme.css" => { mime="text/css"; "#target{display:block;width:131px;height:21px}".to_owned() }
+                            "/first-plain-last-css.css" => { mime="text/plain"; headers="Content-Type: text/css\r\n".into(); "#target{display:block;width:157px}".into() }
+                            "/first-css-last-plain.css" => { mime="text/css"; headers="Content-Type: text/plain\r\n".into(); "#target{display:block;width:157px}".into() }
                             "/bad.css" => "<p>This is HTML, not CSS</p>".to_owned(),
                             "/redirect.css" => {
                                 status="302 Found";
@@ -628,6 +630,10 @@ link.onload = function() {
 };
 document.head.appendChild(link);
 </script>"#.to_owned(),
+                            "/dynamic-mime-valid" | "/dynamic-mime-invalid" => {
+                                let href = if path == "/dynamic-mime-valid" { "/first-plain-last-css.css" } else { "/first-css-last-plain.css" };
+                                format!("<title>Waiting</title><div id=target>Target</div><script>var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='{href}';sheet.onload=function(){{document.title=document.getElementById('target').clientWidth===157?'Applied':'Wrong geometry';}};sheet.onerror=function(){{document.title='Refused';}};document.head.appendChild(sheet);</script>")
+                            }
                             "/blocked" | "/cross" | "/mime" | "/redirect" | "/integrity" => {
                                 let href = match path.as_str() {
                                     "/cross" => format!("http://localhost:{}/cors-missing.css", address.port()),
@@ -881,6 +887,20 @@ document.head.appendChild(sheet);
         assert_eq!(app.styles.len(), 1);
         eval(&mut app, "document.head.removeChild(sheet);");
         assert!(app.styles.is_empty());
+    }
+
+    #[test]
+    fn dynamic_stylesheet_uses_final_valid_content_type_without_accepting_final_non_css() {
+        for (path, expected, loaded) in [
+            ("/dynamic-mime-valid", "Applied", true),
+            ("/dynamic-mime-invalid", "Refused", false),
+        ] {
+            let site = Site::new();
+            let mut app = open(&site, path);
+            wait(&mut app, |app| !app.is_loading());
+            assert_eq!(app.document.title, expected, "{path}: {:?}", app.events);
+            assert_eq!(!app.styles.is_empty(), loaded, "{path}: {:?}", app.events);
+        }
     }
 
     #[test]
