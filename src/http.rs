@@ -2631,6 +2631,25 @@ fn unique_header<'a>(
     Ok(value)
 }
 
+fn content_length_value<'a>(headers: &'a [(String, String)]) -> Result<Option<&'a str>, String> {
+    let mut size = None;
+    for (_, value) in headers.iter().filter(|(name, _)| name == "content-length") {
+        for item in value.split(',') {
+            let item = item.trim_matches([' ', '\t']);
+            if item.is_empty() || !item.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err("Invalid HTTP Content-Length.".into());
+            }
+            let normalized = item.trim_start_matches('0');
+            let normalized = if normalized.is_empty() { "0" } else { normalized };
+            if size.is_some_and(|previous| previous != normalized) {
+                return Err("Conflicting HTTP Content-Length values.".into());
+            }
+            size = Some(normalized);
+        }
+    }
+    Ok(size)
+}
+
 fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Result<Framing, String> {
     let transfer = header(headers, "transfer-encoding").is_some();
     let length = header(headers, "content-length").is_some();
@@ -2645,9 +2664,13 @@ fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Resul
     if transfer && version_10 {
         return Err("HTTP/1.0 cannot use Transfer-Encoding.".into());
     }
-    // A 304 may describe the representation's Content-Length or transfer
-    // coding without a body, but still obeys cross-message framing guards.
-    if matches!(status, 204 | 304) {
+    // A 304 can describe an arbitrarily large representation without sending
+    // a body; still validate its decimal Content-Length metadata and duplicates.
+    if status == 304 {
+        content_length_value(headers)?;
+        return Ok(Framing::Empty);
+    }
+    if status == 204 {
         return Ok(Framing::Empty);
     }
     if transfer {
@@ -2662,27 +2685,12 @@ fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Resul
         }
         return Ok(Framing::Chunked);
     }
-    let mut size = None;
-    for (_, value) in headers.iter().filter(|(name, _)| name == "content-length") {
-        for item in value.split(',') {
-            let item = item.trim_matches([' ', '\t']);
-            if item.is_empty() || !item.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err("Invalid HTTP Content-Length.".into());
-            }
-            let count = item
-                .bytes()
-                .try_fold(0usize, |value, byte| {
-                    value
-                        .checked_mul(10)
-                        .and_then(|value| value.checked_add((byte - b'0') as usize))
-                })
-                .ok_or("HTTP Content-Length is too large.")?;
-            if size.is_some_and(|previous| previous != count) {
-                return Err("Conflicting HTTP Content-Length values.".into());
-            }
-            size = Some(count);
-        }
-    }
+    let size = content_length_value(headers)?
+        .map(|item| item.bytes().try_fold(0usize, |value, byte| {
+            value.checked_mul(10)
+                .and_then(|value| value.checked_add((byte - b'0') as usize))
+        }).ok_or("HTTP Content-Length is too large."))
+        .transpose()?;
     Ok(size.map_or(Framing::Close, Framing::Length))
 }
 
@@ -3079,6 +3087,25 @@ mod tests {
         }
         assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
         assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", 0).unwrap().status, 304);
+    }
+
+    #[test]
+    fn not_modified_rejects_invalid_content_length_metadata() {
+        for field in [
+            "Content-Length: twelve",
+            "Content-Length: 12, 13",
+            "Content-Length: 12\r\nContent-Length: 13",
+            "Content-Length: +12",
+        ] {
+            let wire = format!("HTTP/1.1 304 Not Modified\r\n{field}\r\n\r\n");
+            assert!(parse(wire.as_bytes(), 0).is_err(), "accepted invalid 304 metadata: {field}");
+        }
+        for field in ["Content-Length: 12", "Content-Length: 12, 012", "Content-Length: 999999999999999999999999999999999999999"] {
+            let wire = format!("HTTP/1.1 304 Not Modified\r\n{field}\r\n\r\n");
+            assert_eq!(parse(wire.as_bytes(), 0).unwrap().status, 304, "{field}");
+        }
+        assert!(parse(b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999999999999999999\r\n\r\n", 0)
+            .unwrap_err().contains("Content-Length is too large"));
     }
 
     #[test]
