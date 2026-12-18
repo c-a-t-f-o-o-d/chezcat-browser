@@ -60,7 +60,15 @@ pub(super) fn parse(value: &str) -> Option<Background> {
             image = true;
         } else if let Some(value) = image_placement::repeat(&lower) {
             if repeat { return None; }
-            result.repeat = value; repeat = true;
+            // A two-axis repeat style is one contiguous component. Consume
+            // both keywords together; a later repeat group remains invalid.
+            result.repeat = if matches!(lower.as_str(), "repeat" | "no-repeat")
+                && tokens.get(index + 1).is_some_and(|word|
+                    word.eq_ignore_ascii_case("repeat") || word.eq_ignore_ascii_case("no-repeat")) {
+                index += 1;
+                image_placement::repeat(&format!("{} {}", lower, tokens[index].to_ascii_lowercase()))?
+            } else { value };
+            repeat = true;
         } else if matches!(lower.as_str(), "transparent" | "currentcolor")
             || opaque_background_color(&lower).is_some() {
             if color { return None; }

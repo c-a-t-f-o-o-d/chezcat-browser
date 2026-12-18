@@ -162,12 +162,34 @@ fn image_placement_background_repeat_keeps_the_supported_keyword_range() {
     for (value, expected) in [
         ("repeat", [true, true]), ("no-repeat", [false, false]),
         ("repeat-x", [true, false]), ("repeat-y", [false, true]),
+        ("repeat no-repeat", [true, false]), ("no-repeat repeat", [false, true]),
+        ("repeat repeat", [true; 2]), ("no-repeat no-repeat", [false; 2]),
+        ("RePeAt \t No-RePeAt", [true, false]),
     ] {
         for declaration in [value.to_owned(), "var(--value)".to_owned()] {
             let doc = document(&format!("#target{{--value:{value};background-repeat:{declaration};background-repeat:round}}"), "<div id=target></div>");
             assert_eq!(at(&doc, &compute(&doc, &HashMap::new()), "target").background_repeat, expected, "{value}/{declaration}");
         }
     }
+}
+
+#[test]
+fn image_placement_background_repeat_axes_keep_inline_and_inheritance_boundaries() {
+    for (value, expected) in [("repeat no-repeat",[true,false]),("no-repeat repeat",[false,true]),
+        ("repeat repeat",[true;2]),("no-repeat no-repeat",[false;2])] {
+        assert_names(&format!("background-repeat:{value}"), &["background-repeat"]);
+        let doc=document(&format!("#parent{{background-repeat:{value}}}#child{{background-repeat:inherit}}"),
+            "<div id=parent><div id=child></div></div>");
+        let values=compute(&doc,&HashMap::new());
+        assert_eq!(at(&doc,&values,"child").background_repeat,expected,"{value}");
+    }
+    for invalid in ["repeat-x no-repeat","repeat repeat-y","repeat no-repeat repeat","space repeat","repeat round","repeat,no-repeat"] {
+        assert_names(&format!("background-repeat:{invalid}"), &[]);
+        let doc=document(&format!("#target{{--bad:{invalid};background-repeat:no-repeat;background-repeat:var(--bad)!important}}"),
+            "<div id=target></div>");
+        assert_eq!(at(&doc,&compute(&doc,&HashMap::new()),"target").background_repeat,[true;2],"{invalid}");
+    }
+    assert!(!image_placement::valid("background-repeat",&format!("repeat{}no-repeat"," ".repeat(MAX_GROUPED_BOX_BYTES))));
 }
 
 #[test]
@@ -231,7 +253,7 @@ fn image_placement_invalid_literals_do_not_displace_valid_property_winners() {
     for (property, invalid) in [
         ("object-position", "left right"), ("background-position", "left left"),
         ("object-fit", "cover none"), ("image-rendering", "smooth pixelated"),
-        ("background-repeat", "repeat no-repeat"), ("background-size", "contain,cover"),
+        ("background-repeat", "repeat no-repeat repeat"), ("background-size", "contain,cover"),
     ] {
         let doc = document(&format!("#child{{{CHILD};{property}:{invalid}!important;width:17px}}"), "<div id=child></div>");
         let styles = compute(&doc, &HashMap::new());
@@ -654,7 +676,7 @@ fn image_placement_inline_names_use_the_same_property_specific_position_and_keyw
     for (property, invalid) in [
         ("object-position", "top 4px right"), ("background-position", "left center 4px"),
         ("object-fit", "cover none"), ("image-rendering", "nearest-neighbor"),
-        ("background-repeat", "repeat no-repeat"), ("background-size", "-32px auto"),
+        ("background-repeat", "repeat no-repeat repeat"), ("background-size", "-32px auto"),
     ] { assert_names(&format!("{property}:{invalid}"), &[]); }
     for property in POSITIONS {
         for invalid in ["2", "1.px", "1.e2px", "2 px", "NaNpx", "calc(1px * 2px)", "calc(20px / 0)"] {

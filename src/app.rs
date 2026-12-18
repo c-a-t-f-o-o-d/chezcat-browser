@@ -4898,6 +4898,53 @@ mod tests {
     }
 
     #[test]
+    fn background_repeat_axes_app_pixels_resize_cssom_links_and_measurement() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("TileCase.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path=files.write("repeat-cards.html", "<!doctype html><title>Decorative strips</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:80px;image-rendering:pixelated}#control,#long{background-image:url(TileCase.ppm);background-size:30px 20px}#control{background-repeat:repeat-x}#long{background-repeat:repeat no-repeat}#short{background:url(TileCase.ppm) left top / 30px 20px repeat no-repeat}</style><a id=control href='next.html'></a><a id=long href='next.html'></a><a id=short href='next.html'></a>");
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline {app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let node=|name| (0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(name)).unwrap();
+        let (control,long,short)=(node("control"),node("long"),node("short"));
+        assert!(app.backgrounds.contains_key(&control));
+        let first=app.draw();
+        let pixel=|y| first.pixels[(app.content_top()+y) as usize*first.width+10];
+        assert_eq!(pixel(10),0x228844,"repeat-x control painted");assert_eq!(pixel(40),0xffffff,"repeat-x control stops vertically");
+        println!("repeat axes observations: long_below_tile={:#x} short_inside_tile={:#x}",pixel(120),pixel(170));
+        let mut samples=Vec::new();
+        for _ in 0..7 {
+            let start=std::time::Instant::now();
+            for _ in 0..10 {let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();println!("background repeat axes cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        for width in [640,480] {
+            app.resize(width,480);let frame=app.draw();
+            for (node,y) in [(control,0),(long,80),(short,160)] {
+                let rect=app.page.border_rects[node].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(0,y,(width-12)/2,80));
+                for x in [10,45,rect.width-10] {
+                    for (dy,color) in [(10,0x228844),(40,0xffffff)] {
+                        assert_eq!(frame.pixels[(app.content_top()+y+dy) as usize*frame.width+x as usize],color,"node={node} width={width} x={x} dy={dy}");
+                        assert_eq!(app.page.link_node_at(x,y+dy),Some(node));
+                    }
+                }
+                assert_eq!(app.page.link_node_at(rect.width+1,y+40),None);
+            }
+        }
+        for (repeat,horizontal,vertical) in [("no-repeat repeat",0xffffff,0x228844),("repeat no-repeat",0x228844,0xffffff),("no-repeat no-repeat",0xffffff,0xffffff),("repeat repeat",0x228844,0x228844)] {
+            let script=format!("var s=document.getElementById('long').style;s.setProperty('background-repeat','{repeat}','important');if(s.backgroundRepeat!=='{repeat}'||s.getPropertyPriority('background-repeat')!=='important')throw 'repeat admission';var before=s.cssText;s.backgroundRepeat='repeat-x no-repeat';if(s.cssText!==before)throw 'invalid repeat mutation';");
+            let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,&script);
+            assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();
+            let frame=app.draw();
+            assert_eq!(frame.pixels[(app.content_top()+90) as usize*frame.width+45],horizontal,"{repeat} horizontal");
+            assert_eq!(frame.pixels[(app.content_top()+120) as usize*frame.width+10],vertical,"{repeat} vertical");
+            assert_eq!(app.page.link_node_at(45,120),Some(long));
+        }
+    }
+
+    #[test]
     fn background_image_shorthand_app_matches_longhands_resize_links_and_measurement() {
         let files=Fixture::new();
         std::fs::write(files.0.join("CardCase.ppm"),b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
