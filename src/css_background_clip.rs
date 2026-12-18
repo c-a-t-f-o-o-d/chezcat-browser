@@ -30,13 +30,10 @@ pub(super) fn valid(value: &str) -> bool {
             && value.split(',').all(|part| keyword(part.trim()).is_some())
 }
 
-/// Only accepted forms of the existing color-only background shorthand reset
-/// clip. In particular, an unsupported literal URL shorthand is not a reset.
+/// Use the same atomic grammar as application, retaining raw URL spelling.
 pub(super) fn resets_background(value: &str) -> bool {
-    matches!(
-        value,
-        "inherit" | "initial" | "unset" | "transparent" | "none" | "currentcolor"
-    ) || opaque_background_color(value).is_some()
+    matches!(value.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset")
+        || background_shorthand::parse(value).is_some()
 }
 
 /// The sheet checkpoint excludes element-attached declarations. This supports
