@@ -504,9 +504,15 @@ impl PolicySet {
     /// Images use img-src, then default-src; script/style nonces confer no image
     /// permission. Dynamic mutations pass usize::MAX to apply every meta policy.
     pub fn allows_image(&self, node: usize, target: &Location) -> Result<(), String> {
+        self.allows_image_redirected(node, target, false)
+    }
+
+    fn allows_image_redirected(
+        &self, node: usize, target: &Location, redirected: bool,
+    ) -> Result<(), String> {
         for policy in self.active(node)? {
             if let Some(list) = policy.images.as_ref().or(policy.default.as_ref()) {
-                if !list.iter().any(|source| self.resource_matches(source, target)) {
+                if !list.iter().any(|source| self.resource_matches_redirected(source, target, redirected)) {
                     return Err("Content Security Policy img-src/default-src blocked this image source.".into());
                 }
             }
@@ -520,8 +526,14 @@ impl PolicySet {
     pub(crate) fn check_network_image(
         &self, node: usize, origin: &HttpUrl, target: &HttpUrl, unmarked: bool,
     ) -> Result<(), String> {
+        self.check_network_image_redirected(node, origin, target, unmarked, false)
+    }
+
+    pub(crate) fn check_network_image_redirected(
+        &self, node: usize, origin: &HttpUrl, target: &HttpUrl, unmarked: bool, redirected: bool,
+    ) -> Result<(), String> {
         let location = Location { url: Some(target.clone()), path: None, root: None, fragment: None };
-        self.allows_image(node, &location)?;
+        self.allows_image_redirected(node, &location, redirected)?;
         if origin.same_origin(target) { return Ok(()); }
         if !unmarked || self.restrict_cross_origin_resources || origin.secure && !target.secure
             || !self.origin.as_ref().and_then(|p| p.url.as_ref()).is_some_and(|p| origin.same_origin(p))
@@ -532,7 +544,7 @@ impl PolicySet {
             sources.iter().any(|s| matches!(s,
                 Source::Origin { port: HostPort::Default | HostPort::Exact(_), .. }
                 | Source::BareHost { port: HostPort::Default | HostPort::Exact(_), .. })
-                && self.resource_matches(s, &location))))
+                && self.resource_matches_redirected(s, &location, redirected))))
         {
             return Ok(());
         }
@@ -1436,6 +1448,36 @@ mod tests {
         set.add_meta("style-src 'none'", 10);
         assert!(set.allows_external_style(9, None, &same).is_ok());
         assert!(set.allows_external_style(usize::MAX, None, &same).is_err());
+    }
+
+    #[test]
+    fn image_redirect_ignores_only_host_path_and_preserves_public_origin_checks() {
+        let origin = location("https://example.test/");
+        let origin = origin.url.as_ref().unwrap();
+        let first = location("https://cdn.example.test/assets/entry.ppm");
+        let final_target = location("https://cdn.example.test/other/actual.ppm");
+        let exact = policy("img-src https://cdn.example.test/assets/entry.ppm");
+        assert!(exact.check_network_image(1, origin, first.url.as_ref().unwrap(), true).is_ok());
+        assert!(exact.check_network_image(1, origin, final_target.url.as_ref().unwrap(), true).is_err());
+        assert!(exact.check_network_image_redirected(
+            1, origin, final_target.url.as_ref().unwrap(), true, true).is_ok());
+        for denied in [
+            "http://cdn.example.test/other/actual.ppm",
+            "https://cdn.example.test:8443/other/actual.ppm",
+            "https://other.example.test/other/actual.ppm",
+        ] {
+            assert!(exact.check_network_image_redirected(
+                1, origin, location(denied).url.as_ref().unwrap(), true, true).is_err(), "{denied}");
+        }
+        assert!(exact.check_network_image_redirected(
+            1, origin, final_target.url.as_ref().unwrap(), false, true).is_err());
+        let wildcard = policy("img-src https://*.example.test/assets/entry.ppm");
+        assert!(wildcard.check_network_image_redirected(
+            1, origin, final_target.url.as_ref().unwrap(), true, true).is_err());
+        let mut intersected = exact.clone();
+        intersected.add_header("img-src 'self'");
+        assert!(intersected.check_network_image_redirected(
+            1, origin, final_target.url.as_ref().unwrap(), true, true).is_err());
     }
 
     #[test]
