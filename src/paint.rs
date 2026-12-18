@@ -811,15 +811,22 @@ impl Canvas {
             let vertical = image_axis(offset_y, height, bitmap.height, presentation.rendering);
             for px in left..right {
                 let Some(horizontal) = columns.get(px - left).copied().unwrap_or_else(|| column(px)) else { continue; };
-                let samples = [
-                    bitmap.pixels[vertical.first * bitmap.width + horizontal.first],
-                    bitmap.pixels[vertical.first * bitmap.width + horizontal.second],
-                    bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
-                    bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
-                ];
                 let Some(index) = py.checked_mul(self.width).and_then(|row| row.checked_add(px)) else { return; };
                 let Some(dst) = self.pixels.get_mut(index) else { return; };
-                *dst = image_mix(samples, horizontal.weight, vertical.weight, *dst);
+                // Integer pixelated expansions and nearest-neighbor sampling
+                // often select one texel on both axes. Their four weights sum
+                // to one, so composite that texel once, including its alpha.
+                if horizontal.first == horizontal.second && vertical.first == vertical.second {
+                    *dst = image_source_over(bitmap.pixels[vertical.first * bitmap.width + horizontal.first], *dst);
+                } else {
+                    let samples = [
+                        bitmap.pixels[vertical.first * bitmap.width + horizontal.first],
+                        bitmap.pixels[vertical.first * bitmap.width + horizontal.second],
+                        bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
+                        bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
+                    ];
+                    *dst = image_mix(samples, horizontal.weight, vertical.weight, *dst);
+                }
             }
         }
     }
