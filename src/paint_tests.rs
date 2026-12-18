@@ -178,3 +178,68 @@ fn uniform_bitmap_material_full_frames_preserve_coverage_phase_and_alpha() {
     assert_eq!(cases,5184);
     println!("uniform bitmap surfaces: cases={cases} fingerprint={fingerprint:016x}");
 }
+
+// Frozen original weighted sampler, retained as a pixel oracle for all alpha values.
+fn original_weighted_image_mix(samples: [u32; 4], x: u32, y: u32, background: u32) -> u32 {
+    if x == 0 && y == 0 {
+        return image_source_over(samples[0], background);
+    }
+    let weights = [(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y];
+    if samples.iter().all(|pixel| pixel >> 24 == 255) {
+        let mut output = 0;
+        for shift in [0, 8, 16] {
+            let mixed: u32 = samples
+                .iter()
+                .zip(weights)
+                .map(|(pixel, weight)| ((pixel >> shift) & 255) * weight)
+                .sum();
+            output |= ((mixed + 32_768) >> 16) << shift;
+        }
+        return output;
+    }
+    let alpha: u64 = samples
+        .iter()
+        .zip(weights)
+        .map(|(pixel, weight)| u64::from(pixel >> 24) * u64::from(weight))
+        .sum();
+    if alpha == 0 {
+        return background;
+    }
+    let denominator = 255u64 * 65_536;
+    let remaining = denominator - alpha;
+    let mut output = 0;
+    for shift in [0, 8, 16] {
+        let premultiplied: u64 = samples
+            .iter()
+            .zip(weights)
+            .map(|(pixel, weight)| {
+                u64::from((pixel >> shift) & 255) * u64::from(pixel >> 24) * u64::from(weight)
+            })
+            .sum();
+        let channel =
+            (premultiplied + u64::from((background >> shift) & 255) * remaining + denominator / 2)
+                / denominator;
+        output |= (channel as u32) << shift;
+    }
+    output
+}
+
+
+#[test]
+fn identical_samples_match_original_weighted_pixels_and_nonuniform_controls() {
+    let fractions=[0,1,31,73,127,128,149,255,256];
+    let backgrounds=[0,0xffffff,0x971ad3,0x010203];
+    let mut cases=0u64;let mut fingerprint=0xcbf29ce484222325u64;
+    for alpha in 0..=255u32 { for rgb in [0,0xffffff,0x228844,0x010203] {
+        let pixel=(alpha<<24)|rgb;
+        for x in fractions {for y in fractions {for background in backgrounds {
+            for samples in [[pixel;4],[pixel,pixel^0x010001,pixel,pixel],
+                [pixel,pixel,pixel^0x01000000,pixel],[pixel,pixel,pixel,pixel^0x000100]] {
+                let expected=original_weighted_image_mix(samples,x,y,background);
+                assert_eq!(image_mix(samples,x,y,background),expected,"samples={samples:x?} x={x} y={y} background={background:x}");
+                fingerprint^=u64::from(expected);fingerprint=fingerprint.wrapping_mul(0x100000001b3);cases+=1;
+            }
+        }}}
+    }}
+    println!("original weighted image comparisons: cases={cases} fingerprint={fingerprint:016x}");
+}
