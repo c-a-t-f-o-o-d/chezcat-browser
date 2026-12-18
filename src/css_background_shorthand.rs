@@ -1,0 +1,108 @@
+//! Atomic single-layer background shorthand for the represented image fields.
+//! https://www.w3.org/TR/css-backgrounds-3/#background
+use super::*;
+
+pub(super) struct Background {
+    color: Option<u32>,
+    current_color: bool,
+    image: Option<String>,
+    repeat: [bool; 2],
+    position: [ObjectPosition; 2],
+    size: BackgroundSize,
+}
+
+// Keep URL strings, escapes and function arguments intact. Only top-level
+// whitespace and the size slash separate components. The shared declaration
+// byte allowance and existing function nesting allowance bound this scanner.
+fn parts(value: &str) -> Option<Vec<&str>> {
+    if value.len() > MAX_GROUPED_BOX_BYTES { return None; }
+    let mut result = Vec::new();
+    let (mut start, mut depth, mut quote, mut escaped) = (None, 0usize, None, false);
+    for (index, ch) in value.char_indices() {
+        if escaped { escaped = false; continue; }
+        if ch == '\\' { escaped = true; start.get_or_insert(index); continue; }
+        if let Some(delimiter) = quote {
+            if ch == delimiter { quote = None; }
+            continue;
+        }
+        if depth == 0 && (ch.is_ascii_whitespace() || ch == '/') {
+            if let Some(begin) = start.take() { result.push(&value[begin..index]); }
+            if ch == '/' { result.push(&value[index..index + 1]); }
+            continue;
+        }
+        start.get_or_insert(index);
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' => { depth += 1; if depth > 8 { return None; } },
+            ')' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => return None,
+            '[' | ']' | '{' | '}' => return None,
+            _ => {},
+        }
+    }
+    if escaped || quote.is_some() || depth != 0 { return None; }
+    if let Some(begin) = start { result.push(&value[begin..]); }
+    (!result.is_empty()).then_some(result)
+}
+
+pub(super) fn parse(value: &str) -> Option<Background> {
+    let tokens = parts(value)?;
+    let mut result = Background { color: None, current_color: false, image: None,
+        repeat: [true; 2], position: [ObjectPosition::START; 2], size: BackgroundSize::Auto };
+    let (mut image, mut color, mut repeat, mut position) = (false, false, false, false);
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        let lower = token.to_ascii_lowercase();
+        if lower == "none" || lower.starts_with("url(") {
+            if image { return None; }
+            result.image = if lower == "none" { None } else { Some(background_image_url(token)?) };
+            image = true;
+        } else if let Some(value) = image_placement::repeat(&lower) {
+            if repeat { return None; }
+            result.repeat = value; repeat = true;
+        } else if matches!(lower.as_str(), "transparent" | "currentcolor")
+            || opaque_background_color(&lower).is_some() {
+            if color { return None; }
+            result.color = opaque_background_color(&lower);
+            result.current_color = lower == "currentcolor";
+            color = true;
+        } else {
+            if position { return None; }
+            let mut found = None;
+            for count in (1..=4.min(tokens.len() - index)).rev() {
+                let value = tokens[index..index + count].join(" ").to_ascii_lowercase();
+                if let Some(value) = image_placement::position(&value, true) {
+                    found = Some((count, value)); break;
+                }
+            }
+            let (count, value) = found?;
+            result.position = value; position = true; index += count;
+            if tokens.get(index) == Some(&"/") {
+                index += 1;
+                let mut size = None;
+                for count in (1..=2.min(tokens.len() - index)).rev() {
+                    let value = tokens[index..index + count].join(" ").to_ascii_lowercase();
+                    if let Some(value) = image_placement::size(&value) {
+                        size = Some((count, value)); break;
+                    }
+                }
+                let (count, value) = size?;
+                result.size = value; index += count;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    Some(result)
+}
+
+pub(super) fn apply(style: &mut Style, value: Background, stylesheet: Option<usize>) {
+    style.background = if value.current_color { Some(style.color) } else { value.color };
+    style.background_current_color = value.current_color;
+    style.background_image = value.image.map(|url| BackgroundImage { url, stylesheet });
+    style.background_repeat = value.repeat;
+    style.background_position = value.position;
+    style.background_size = value.size;
+    style.background_clip = Some(BackgroundClip::BorderBox);
+}

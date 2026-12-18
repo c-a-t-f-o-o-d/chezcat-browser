@@ -4898,6 +4898,38 @@ mod tests {
     }
 
     #[test]
+    fn background_image_shorthand_app_matches_longhands_resize_links_and_measurement() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("CardCase.ppm"),b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
+        let path=files.write("shorthand-card.html", "<!doctype html><title>Decorative cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:80px;image-rendering:pixelated}#short{background:#112233 url('CardCase.ppm') left top / 100% 100% no-repeat}#long{background-color:#112233;background-image:url('CardCase.ppm');background-position:left top;background-size:100% 100%;background-repeat:no-repeat}</style><a id=short href='next.html'></a><a id=long href='next.html'></a>");
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline {app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let node=|name| (0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(name)).unwrap();
+        let (short,long)=(node("short"),node("long"));assert!(app.backgrounds.contains_key(&long));
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+120) as usize*first.width+10],0x228844,"longhand control");
+        let mut samples=Vec::new();
+        for _ in 0..7 {
+            let start=std::time::Instant::now();
+            for _ in 0..10 {let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();println!("background shorthand cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        for width in [640,480] {
+            app.resize(width,480);let frame=app.draw();
+            for (node,y) in [(long,80),(short,0)] {
+                let rect=app.page.border_rects[node].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(0,y,(width-12)/2,80));
+                for (x,color) in [(10,0x228844),(rect.width-10,0x446699)] {
+                    assert_eq!(frame.pixels[(app.content_top()+y+40) as usize*frame.width+x as usize],color,"node={node} width={width} x={x}");
+                    assert_eq!(app.page.link_node_at(x,y+40),Some(node));
+                }
+                assert_eq!(app.page.link_node_at(rect.width+1,y+40),None);
+            }
+        }
+    }
+
+    #[test]
     fn explicit_background_size_app_coverage_resize_and_measurement() {
         let files = Fixture::new();
         std::fs::write(files.0.join("card.ppm"), b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
