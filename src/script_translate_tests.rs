@@ -319,3 +319,30 @@ if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'na
 "#);
     kept(&doc,&forms,&mut page);
 }
+
+
+#[test]
+fn individual_translate_genuine_cssom_independent_properties_and_atomic_recovery() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.translate='25% 50%';
+if(s.translate!=='25% 50%'||getComputedStyle(target).translate!=='25% 50%')throw 'individual specified/computed translate';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 5, 0)')throw 'translate polluted transform readback';
+var r=target.getBoundingClientRect();if(r.x!==70||r.y!==56)throw 'individual border reference composition';
+s.setProperty('translate','+12PX 0px 0em','important');
+if(s.translate!=='12px'||s.getPropertyPriority('translate')!=='important')throw 'individual normalization or priority';
+s.translate='12px, 3px';if(s.translate!=='12px')throw 'invalid assignment changed translate';
+// Unsupported host refusals are checked in a separate native job below.
+Object.assign(s,{translate:'2em 10%'});
+if(getComputedStyle(target).translate!=='32px 10%')throw 'individual computed font/percentage';
+if(s.removeProperty('translate')!=='2em 10%'||getComputedStyle(target).translate!=='none')throw 'individual removal';
+s.cssText='color:red;translate:4px 5px;transform:translateX(7px)';
+if(s.getPropertyValue('translate')!=='4px 5px'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 7, 0)')throw 'individual cssText path';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'native style ownership';
+"#);
+    let denied=page.console_eval(&mut doc,&mut forms,"target.style.translate='12px 3px 1px';");
+    assert_eq!(denied.errors,1,"nonzero z must preserve the existing fatal host refusal");
+    run(&mut doc,&mut forms,&mut page,"if(target.style.translate!=='4px 5px')throw 'unsupported z changed prior declaration';");
+    kept(&doc,&forms,&mut page);
+}

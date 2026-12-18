@@ -122,6 +122,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "top",
     "touch-action",
     "transform",
+    "translate",
     "vertical-align",
     "visibility",
     "white-space",

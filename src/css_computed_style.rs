@@ -20,6 +20,7 @@ struct Snapshot {
     overflows: Vec<Option<Overflow>>,
     positions: Vec<Option<Position>>,
     transforms: Vec<Option<Transform>>,
+    individual_translates: HashMap<usize, Option<Transform>>,
     has_transform_geometry: bool,
     canvas_foregrounds: HashMap<usize, u32>,
     opacities: HashMap<usize, Option<f64>>,
@@ -57,6 +58,7 @@ impl ComputedProperties {
             overflows,
             positions,
             transforms,
+            individual_translates: HashMap::new(),
             has_transform_geometry,
             canvas_foregrounds,
             opacities,
@@ -121,6 +123,17 @@ impl ComputedProperties {
             .flatten()
             .map(Some)
             .ok_or(ComputedStyleUnavailable)
+    }
+    pub(super) fn with_individual_translates(mut self, values: HashMap<usize, Option<Transform>>) -> Self {
+        // The cascade has just constructed this unique snapshot; no readback
+        // handle exists yet. Move the already funded sparse backing into it.
+        Arc::get_mut(&mut self.0).expect("new cascade snapshot is unique").individual_translates = values;
+        self
+    }
+    pub(crate) fn read_translate(&self, node: usize) -> Result<Option<Transform>, ComputedStyleUnavailable> {
+        if !*self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)? { return Ok(None); }
+        if !self.0.complete { return Err(ComputedStyleUnavailable); }
+        self.0.individual_translates.get(&node).copied().unwrap_or(Some(Transform::None)).map(Some).ok_or(ComputedStyleUnavailable)
     }
     pub(crate) fn read_transform(
         &self,
