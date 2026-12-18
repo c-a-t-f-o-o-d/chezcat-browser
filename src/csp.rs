@@ -85,7 +85,7 @@ enum Source {
         host: String,
         port: Option<u16>,
     },
-    // Only stylesheets and images consume this form, even via default-src.
+    // Supported resource destinations inherit the protected document scheme.
     BareHost {
         host: String,
         port: Option<u16>,
@@ -290,7 +290,7 @@ impl PolicySet {
                 let allowed = if list.iter().any(|s| matches!(s, Source::StrictDynamic)) {
                     insertion == ScriptInsertion::Created
                 } else {
-                    list.iter().any(|s| url_matches(s, self.origin.as_ref(), target))
+                    list.iter().any(|s| self.resource_matches(s, target))
                 };
                 if !allowed {
                     return Err("Content Security Policy blocked an external script source.".into());
@@ -384,10 +384,9 @@ impl PolicySet {
         Ok(())
     }
 
-    // CSP3 6.7.2.8: a host without a scheme uses the protected document's
-    // scheme. Keep this subset scoped to these two resource destinations,
-    // including when their source list comes from default-src.
-    fn style_or_image_matches(&self, source: &Source, target: &Location) -> bool {
+    // CSP3 host-source matching inherits the protected document's scheme
+    // for an explicit host without a scheme.
+    fn resource_matches(&self, source: &Source, target: &Location) -> bool {
         match source {
             Source::BareHost { host, port } => self.origin.as_ref()
                 .and_then(|location| location.url.as_ref())
@@ -418,7 +417,7 @@ impl PolicySet {
                 if !nonce_matches(list, nonce)
                     && !list
                         .iter()
-                        .any(|source| self.style_or_image_matches(source, target))
+                        .any(|source| self.resource_matches(source, target))
                 {
                     return Err("Content Security Policy style-src-elem/style-src/default-src blocked this stylesheet source.".into());
                 }
@@ -449,7 +448,7 @@ impl PolicySet {
     pub fn allows_image(&self, node: usize, target: &Location) -> Result<(), String> {
         for policy in self.active(node)? {
             if let Some(list) = policy.images.as_ref().or(policy.default.as_ref()) {
-                if !list.iter().any(|source| self.style_or_image_matches(source, target)) {
+                if !list.iter().any(|source| self.resource_matches(source, target)) {
                     return Err("Content Security Policy img-src/default-src blocked this image source.".into());
                 }
             }
@@ -473,7 +472,7 @@ impl PolicySet {
         }
         if self.active(node)?.any(|policy| policy.images.as_ref().is_some_and(|sources|
             sources.iter().any(|s| matches!(s, Source::Origin { .. } | Source::BareHost { .. })
-                && self.style_or_image_matches(s, &location))))
+                && self.resource_matches(s, &location))))
         {
             return Ok(());
         }
@@ -620,7 +619,7 @@ fn parse_policy(
                 continue;
             }
         };
-        let bare_hosts = matches!(name.as_str(), "style-src" | "style-src-elem" | "img-src" | "default-src");
+        let bare_hosts = matches!(name.as_str(), "script-src" | "script-src-elem" | "style-src" | "style-src-elem" | "img-src" | "default-src");
         let mut sources = Vec::new();
         for word in words {
             if sources.len() == MAX_SOURCES {
@@ -1008,6 +1007,43 @@ mod tests {
     }
 
     #[test]
+    fn script_csp_bare_host_inherits_document_scheme_exactly() {
+        let script = location("https://cdn.example.test/app.js");
+        for directive in ["script-src", "script-src-elem", "default-src"] {
+            let p = policy(&format!("{directive} CDN.Example.Test"));
+            assert!(p.allows_external(1, None, &script).is_ok(), "{directive}");
+            for denied in [
+                "http://cdn.example.test/app.js",
+                "https://cdn.example.test:8443/app.js",
+                "https://sub.cdn.example.test/app.js",
+                "https://cdn.example.test.invalid/app.js",
+            ] {
+                assert!(p.allows_external(1, None, &location(denied)).is_err(), "{directive}: {denied}");
+            }
+            assert!(p.allows_inline(1, None, "1;").is_err());
+        }
+        let mut p = policy("script-src cdn.example.test");
+        p.add_header("script-src 'self'");
+        assert!(p.allows_external(1, None, &script).is_err());
+        let mut p = policy("script-src cdn.example.test");
+        p.add_embedder_header("require-corp");
+        assert!(p.allows_external(1, None, &script).is_err());
+        let strict = policy("script-src cdn.example.test 'strict-dynamic'");
+        assert!(strict.allows_external(1, None, &script).is_err());
+        assert!(strict.allows_script_request(1, None, &script, ScriptInsertion::Created).is_ok());
+        let mut http = PolicySet::new(&location("http://example.test/page"));
+        http.add_header("script-src cdn.example.test:443");
+        assert!(http.allows_external(1, None, &script).is_ok());
+        assert!(http.allows_external(1, None, &location("http://cdn.example.test/app.js")).is_err());
+        let mut local = PolicySet::new(&Location::home());
+        local.add_header("script-src cdn.example.test");
+        assert!(local.allows_external(1, None, &script).is_err());
+        for source in ["*.example.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
+            assert!(policy(&format!("script-src {source}")).allows_external(1, None, &script).is_err(), "{source}");
+        }
+    }
+
+    #[test]
     fn stylesheet_csp_bare_host_uses_document_scheme_and_destination_port() {
         let other = location("https://assets.example.test/site.css");
         for field in ["style-src", "style-src-elem", "default-src"] {
@@ -1037,7 +1073,7 @@ mod tests {
         let target = location("https://assets.example.test/site.css");
         let mut p = policy("default-src assets.example.test:443");
         assert!(p.allows_external_style(1, None, &target).is_ok());
-        assert!(p.allows_external(1, None, &target).is_err());
+        assert!(p.allows_external(1, None, &target).is_ok());
         assert!(p.allows_image(1, &target).is_ok());
         assert!(p.allows_font(1, &target).is_err());
         assert!(p.allows_media(1, &target).is_err());
@@ -1354,7 +1390,6 @@ mod tests {
             "https://example.test/path",
             "https://example.test?query",
             "https://*.example.test",
-            "example.test",
             "data:",
             "https://user@example.test",
             "https://example.test/#fragment",
