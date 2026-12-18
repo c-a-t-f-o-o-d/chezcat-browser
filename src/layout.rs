@@ -4789,10 +4789,16 @@ impl<'a> Engine<'a> {
                 &style,
                 edges,
             );
+            // A cell's unbreakable content minimum survives max-width;
+            // the preferred contribution above still observes that bound.
             value.minimum = self.constrained(
                 value.minimum,
                 style.min_width,
-                style.max_width,
+                if style.display == Display::TableCell {
+                    None
+                } else {
+                    style.max_width
+                },
                 None,
                 &style,
                 edges,
@@ -9132,3 +9138,7 @@ fn table_excess_column_provenance_survives_rows_and_zoom() {
 #[cfg(test)]
 #[path = "layout_table_cell_width_tests.rs"]
 mod table_cell_width_tests;
+
+#[cfg(test)]
+#[path = "layout_table_cell_minimum_tests.rs"]
+mod table_cell_minimum_tests;

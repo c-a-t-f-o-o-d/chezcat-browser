@@ -600,3 +600,14 @@ sizing. Automatic and percentage cell contributions retain their existing
 paths. Complete minimum/maximum constraint interactions, column boxes, spans,
 fixed layout and percentage sizing remain partial. Offline App coverage does
 not establish live-site acceptance or general performance improvement.
+
+For admitted cells in non-spanning separate-border automatic tables, a
+max-width below the unbreakable content minimum no longer reduces that
+minimum. Preferred contributions still observe max-width before the minimum
+floor is applied, and physical padding and borders are added once. This
+keeps words within their assigned cell while retaining wrapped content height
+and neighboring automatic content. Finite specified-width floors and min-width
+precedence retain their existing behavior. Ordinary block constraints are
+unchanged. Full cell constraint interactions and table sizing remain partial;
+offline App coverage does not establish live-site acceptance or a general
+performance improvement.
