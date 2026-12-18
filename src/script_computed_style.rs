@@ -360,6 +360,7 @@ enum ComputedProperty {
     Opacity,
     Position,
     Transform,
+    Translate,
     Overflow,
     OverflowX,
     OverflowY,
@@ -385,6 +386,7 @@ impl ComputedProperty {
             "opacity" => Some(Self::Opacity),
             "position" => Some(Self::Position),
             "transform" => Some(Self::Transform),
+            "translate" => Some(Self::Translate),
             "overflow" => Some(Self::Overflow),
             "overflowX" | "overflow-x" => Some(Self::OverflowX),
             "overflowY" | "overflow-y" => Some(Self::OverflowY),
@@ -407,6 +409,8 @@ impl ComputedProperty {
             Some(Self::Opacity)
         } else if name.eq_ignore_ascii_case("position") {
             Some(Self::Position)
+        } else if name.eq_ignore_ascii_case("translate") {
+            Some(Self::Translate)
         } else if name.eq_ignore_ascii_case("transform") {
             Some(Self::Transform)
         } else if name.eq_ignore_ascii_case("overflow") {
@@ -664,6 +668,19 @@ impl Bridge<'_> {
             std::fmt::write(&mut text,format_args!("rgb({}, {}, {})",(color>>16)&255,(color>>8)&255,color&255)).map_err(|_|"Computed color serialization overflow.")?;
             self.state.copies(text.text().len())?;let mut result=String::new();result.try_reserve_exact(text.text().len()).map_err(|_|"Computed color serialization reservation failed.")?;result.push_str(text.text());return Ok(Value::String(result));
         }
+        if matches!(property, ComputedProperty::Translate) {
+            let value = snapshot.read_translate(node).map_err(|_| "Computed translate unavailable within CSS cascade limits.")?;
+            self.state.work(128)?;
+            // Bound the finite pair serialization before allocating any text.
+            self.state.copies(256)?;
+            let text = match value {
+                None => String::new(),
+                Some(crate::css::Transform::None) => "none".to_owned(),
+                Some(crate::css::Transform::Translate { x, y }) => crate::css::individual_translate_text(x, y),
+                Some(crate::css::Transform::TranslateSum { .. }) => return Err("Individual translate cannot be a transform list.".into()),
+            };
+            return Ok(Value::String(text));
+        }
         if matches!(property, ComputedProperty::FontSize) {
             let Some(size)=snapshot.read_font_size(node).map_err(|_|"Computed font-size unavailable within CSS cascade limits.")? else {return Ok(Value::String(String::new()));};
             if !size.is_finite() {return Err("Computed font-size is not finite.".into());}
@@ -694,6 +711,7 @@ impl Bridge<'_> {
                 (value.map_or("",|value|value.as_str()),None)
             }
             ComputedProperty::Opacity => unreachable!("opacity uses number serialization"),
+            ComputedProperty::Translate => unreachable!("translate retains computed lengths and percentages"),
             ComputedProperty::Transform => unreachable!("transform serialization uses actual resolved geometry"),
             ComputedProperty::Position => {
                 let position = snapshot.read_position(node)

@@ -644,3 +644,14 @@ general affine, perspective and nonzero-z matrices remain unsupported. Existing
 finite coordinate and source budgets remain. Offline App restoration, scrolling,
 resize and native state checks do not establish live-site or general performance
 acceptance.
+
+
+The individual CSS `translate` property admits bounded one- or two-axis
+length-percentage values and an optional zero third length. Its noninherited
+cascade, explicit inheritance, variables and native style declaration paths
+retain independent specified and computed values. Computed percentages remain
+percentages; `transform` readback excludes the individual translation. The two
+properties compose against the actual border reference box for visual geometry,
+painting and input. Explicit zero translation still establishes a containing
+block and stacking context. Nonzero z, unsupported length math and general
+affine or projective transforms remain unavailable under the existing guards.

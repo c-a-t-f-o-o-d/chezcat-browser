@@ -555,3 +555,27 @@ fn translation_matrices_invalid_tail_and_nontranslation_planes_stay_refused() {
         let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable));
     }
 }
+
+
+#[test]
+fn individual_translate_grammar_cascade_snapshot_and_funded_failure() {
+    for (source, expected) in [("+12PX 0px 0em","12px"),("2em -5%","2em -5%"),("0 0 0","0px"),("NoNe","none"),("1px/**/2px","1px 2px")] {
+        assert_eq!(normalize_individual_translate(source), Ok(expected.to_owned()), "{source}");
+    }
+    for source in ["1px,2px","1px 2px 0%","1px 2px 0px 4px","1px calc(1px + 2px) potato","potato","translateX(3px)"] {
+        assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Invalid), "{source}");
+    }
+    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1px + 2px)"] {
+        assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Unsupported), "{source}");
+    }
+    let (doc,out)=cascade("#parent{font-size:20px;translate:2em 25%}#inherited{font-size:10px;translate:inherit}","<div id=parent><div id=inherited></div><div id=normal></div></div><div id=variable style='--move:3px 5%;translate:var(--move)'></div><div id=bad style='translate:7px;translate:1px,2px'></div><div id=unknown style='translate:1px 2px 1px'></div>");
+    for id in ["parent","inherited"] { assert_eq!(out.computed_properties.read_translate(node(&doc,id)),Ok(Some(Transform::Translate{x:Length::Px(40.0),y:Length::Percent(25.0)}))); }
+    assert_eq!(out.computed_properties.read_translate(node(&doc,"normal")),Ok(Some(Transform::None)));
+    assert_eq!(out.computed_properties.read_translate(node(&doc,"variable")),Ok(Some(Transform::Translate{x:Length::Px(3.0),y:Length::Percent(5.0)})));
+    assert_eq!(out.computed_properties.read_translate(node(&doc,"bad")),Ok(Some(translated(7.0,0.0))));
+    assert_eq!(out.computed_properties.read_translate(node(&doc,"unknown")),Err(ComputedStyleUnavailable));
+    assert_eq!(out.computed_properties.read_translate(doc.nodes.len()),Err(ComputedStyleUnavailable));
+    for (mut work,mut copies) in [(0,1_000_000),(1_000_000,0)] {
+        assert!(compute_with_environment_and_properties_transform_budgeted(&doc,&HashMap::new(),None,None,&mut CssBudget::new(&mut work,&mut copies)).is_err());
+    }
+}

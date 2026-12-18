@@ -130,7 +130,7 @@ pub(crate) use easing::{normalize as normalize_easing, specified as specified_ea
 pub(crate) use easing::valid as inline_easing_value;
 pub(crate) use easing::{priority as easing_priority, trim as easing_trim};
 pub use translate::Transform;
-pub(crate) use translate::{normalize_transform, TransformSyntax};
+pub(crate) use translate::{individual_text as individual_translate_text, normalize_individual_translate, normalize_transform, TransformSyntax};
 pub(crate) use translate::source_cost as transform_source_cost;
 
 use crate::html::{Document, NodeKind};
@@ -544,6 +544,7 @@ pub struct Style {
     pub position: Position,
     /// A non-none identity translation still establishes a containing block.
     pub transform: Transform,
+    pub(crate) translate: Transform,
     /// Computed physical axes; scrollbars and scroll APIs are separate.
     pub overflow: Overflow,
     pub visible:bool,
@@ -635,6 +636,7 @@ impl Default for Style {
             skip_contents: false,
             position: Position::Static,
             transform: Transform::None,
+            translate: Transform::None,
             overflow: Overflow::default(),
             visible:true,pointer_events:true,z_index:None,
             order: order::Value::default(),
@@ -1168,6 +1170,7 @@ fn compute_cascade(
     // Default opacity 1 requires no retained per-node allocation. A None entry
     // records an indeterminate winner rather than fabricating that default.
     let mut opacities: HashMap<usize, Option<f64>> = HashMap::new();
+    let mut individual_translates: HashMap<usize, Option<Transform>> = HashMap::new();
     let mut transform_known = Vec::new();
     if has_transform_rules {
         if transform_meter.is_some() {
@@ -1230,6 +1233,7 @@ fn compute_cascade(
         let NodeKind::Element { tag, .. } = &node.kind else {
             let mut inherited = parent;
             inherited.transform = Transform::None;
+            inherited.translate = Transform::None;
             inherited.opacity = 1.0;
             computed[index] = inherited;
             continue;
@@ -1378,7 +1382,7 @@ fn compute_cascade(
                     meter.copies(rule.declarations.len().saturating_mul(128))?;
                 }
                 for (declaration_order, declaration) in rule.declarations.iter().enumerate() {
-                    has_transform |= declaration.name == "transform";
+                    has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
                     applicable.push((
                         (
                             declaration.important,
@@ -1397,7 +1401,7 @@ fn compute_cascade(
             parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,transform_meter.as_deref_mut())?
         } else { Vec::new() };
         for (order, declaration) in inline.iter().enumerate() {
-            if declaration.name == "transform" {
+            if matches!(declaration.name.as_str(), "transform" | "translate") {
                 has_transform = true;
                 if transform_meter.is_some() {
                     reserve_transform_storage(doc.nodes.len(), &mut transform_known, transform_meter.as_deref_mut())?;
@@ -1424,14 +1428,14 @@ fn compute_cascade(
             // Source preflight and reverse winner lookups inspect the list
             // for each independently computed position/transform consumer.
             meter.work(applicable.len().saturating_mul(if has_transform { 4 } else { 2 }))?;
-            for (_, declaration) in applicable.iter().filter(|(_, declaration)| matches!(declaration.name.as_str(), "position" | "transform")) {
+            for (_, declaration) in applicable.iter().filter(|(_, declaration)| matches!(declaration.name.as_str(), "position" | "transform" | "translate")) {
                 meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
             }
         }
         if has_transform {
             if let Some(meter) = transform_meter.as_deref_mut() {
                 meter.work(applicable.len().saturating_mul(2))?;
-                for (_, declaration) in applicable.iter().filter(|(_, declaration)| declaration.name == "transform") {
+                for (_, declaration) in applicable.iter().filter(|(_, declaration)| matches!(declaration.name.as_str(), "transform" | "translate")) {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
                 }
             }
@@ -1476,7 +1480,7 @@ fn compute_cascade(
         let mut sheet_opacity = (1.0, true);
         let mut opacity_known = true;
         for (priority, declaration) in &applicable {
-            if declaration.name == "transform" {
+            if matches!(declaration.name.as_str(), "transform" | "translate") {
                 continue;
             }
             if declaration.name == "position" { continue; }
@@ -1748,6 +1752,33 @@ fn compute_cascade(
             resolve_transform(&mut variable_budget)
         };
         style.transform = computed_transform;
+        if has_transform {
+            if let Some(meter) = transform_meter.as_deref_mut() { meter.work(applicable.len())?; }
+            else if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
+        }
+        if has_transform && applicable.iter().any(|(_, d)| d.name == "translate") {
+            let parent_known = parents[index].and_then(|p| individual_translates.get(&p)).is_none_or(Option::is_some);
+            let resolve = |budget: &mut custom_properties::Budget| {
+                translate::cascade_property(parent.translate, parent_known, style.font_size, style.root_font_size,
+                    applicable.iter().rev().filter(|(_, d)| d.name == "translate").map(|(p, d)| (*d, p.1)),
+                    &variables[index], budget, true)
+            };
+            let (value, known) = if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.variables(&mut variable_budget, resolve)?
+            } else if let Some(meter) = meter.as_deref_mut() {
+                meter.variables(&mut variable_budget, resolve)?
+            } else { resolve(&mut variable_budget) };
+            style.translate = value;
+            let first = individual_translates.is_empty();
+            let copies = (if first { 6 } else { 3 }) * std::mem::size_of::<(usize, Option<Transform>)>();
+            if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len().saturating_add(1))?; meter.copies(copies)?;
+            } else if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len().saturating_add(1))?; meter.copies(copies)?;
+            }
+            individual_translates.try_reserve(1).map_err(|_| "Individual translate snapshot reservation failed.")?;
+            individual_translates.insert(index, known.then_some(value));
+        }
         if !transform_known.is_empty() { transform_known[index] = known; }
         if style.display==Display::InlineFlex && (parent.display.flex_container() || parent.display==Display::Grid || matches!(style.position,Position::Absolute|Position::Fixed)) {style.display=Display::Flex;}
         // Grid children establish independent formatting contexts. Retain the
@@ -1790,9 +1821,10 @@ fn compute_cascade(
     let mut has_transform_geometry = false;
     let has_transform_declarations = !transform_known.is_empty();
     let transforms = computed.iter().zip(transform_known).zip(&eligible).map(|((style, known), eligible)| {
-        has_transform_geometry |= *eligible && (!known || !style.transform.is_none());
+        has_transform_geometry |= *eligible && (!known || !style.transform.is_none() || !style.translate.is_none());
         known.then_some(style.transform)
     }).collect();
+    has_transform_geometry |= individual_translates.values().any(|value| value.is_none());
     if has_transform_declarations {
         has_transform_geometry |= !complete;
     }
@@ -1808,7 +1840,7 @@ fn compute_cascade(
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
         presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,tab_size:style.tab_size_known.then_some(style.tab_size),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry), stylesheet_cache:prepared.cache })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
 
 fn prefix(text: &str, maximum: usize) -> &str {
@@ -3827,11 +3859,11 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
                 && (name != "position" || position::valid_declaration(value))
                 && (name != "touch-action" || touch_action::specified(value).is_some())
                 && (!(custom || value.to_ascii_lowercase().contains("var(")) || custom_properties::valid_syntax(&value)) {
-                if name == "transform" && validate_values {
+                if matches!(name.as_str(), "transform" | "translate") && validate_values {
                     if let Some(meter) = transform_meter.as_deref_mut() {
                         meter.source(name.len().saturating_add(value.len()))?;
                     }
-                    if !translate::valid_declaration(value) {continue;}
+                    if !(if name == "translate" { translate::valid_individual_declaration(value) } else { translate::valid_declaration(value) }) {continue;}
                 }
                 if name == "opacity" && validate_values {
                     if let Some(meter) = transform_meter.as_deref_mut() {

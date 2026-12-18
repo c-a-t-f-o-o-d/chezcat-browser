@@ -336,3 +336,25 @@ fn translation_lists_cancelled_identity_keeps_fixed_containing_block() {
     let rect=visual(&page,&doc,"captured");assert_eq!((rect.x,rect.y),(65.0,57.0));assert!(!rect.fixed);
     page.set_scroll(100);assert_eq!(rectangle(&page,0x0000ff),(65,57,10,10));
 }
+
+
+#[test]
+fn individual_translate_reference_composition_identity_and_containing_block() {
+    let doc=document("<div id=parent style='width:100px;height:40px;translate:25% 50%;transform:translate(5px,3px)'><div id=child style='position:fixed;left:2px;top:4px;width:20px;height:10px;background:red'></div></div><div id=sibling style='width:10px;height:10px'></div>","");
+    let page=measure(&doc);let p=visual(&page,&doc,"parent");
+    assert_eq!((p.x,p.y),(30.0,23.0));
+    let child=visual(&page,&doc,"child");assert_eq!((child.x,child.y),(32.0,27.0));
+    assert_eq!(page.transform_translations[node(&doc,"parent")],Some([5.0,3.0]));
+    assert_eq!(page.border_rects[node(&doc,"sibling")].unwrap().y,40);
+    let identity=document("<div id=parent style='margin:10px;width:100px;height:40px;translate:0px'><div id=child style='position:fixed;left:2px;top:4px;width:20px;height:10px'></div></div>","");
+    let page=measure(&identity);let child=visual(&page,&identity,"child");assert_eq!((child.x,child.y),(12.0,14.0));
+}
+
+
+#[test]
+fn individual_translate_atomic_context_clip_and_fixed_descendant() {
+    let doc=document("<div id=parent style='width:80px;height:40px;overflow:clip;translate:10px 20px'><div style='width:10px;height:10px;overflow:hidden'><a id=link href=one style='position:fixed;left:30px;top:5px;display:block;width:40px;height:10px;background:red'>Go</a></div></div>","");
+    let page=measure(&doc);assert_eq!(rectangle(&page,0xff0000),(40,25,40,10));assert_eq!(page.link_node_at(45,27),Some(node(&doc,"link")));assert_eq!(page.link_node_at(95,27),None);
+    let doc=document("<div style='width:20px;height:20px;translate:0px'><a id=inside href=one style='position:absolute;left:0;top:0;z-index:9;display:block;width:20px;height:20px;background:red'>A</a></div><a id=later href=two style='position:absolute;left:0;top:0;display:block;width:20px;height:20px;background:blue'>B</a>","");
+    let page=measure(&doc);assert_eq!(page.link_node_at(5,5),Some(node(&doc,"later")));
+}

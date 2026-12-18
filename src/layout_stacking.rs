@@ -164,7 +164,7 @@ impl Engine<'_> {
                     .and_then(|p| self.opacity_nodes.get(p).copied())
                     .unwrap_or(0)
             });
-            let transform = self.transformable(node) && style.transform != css::Transform::None;
+            let transform = self.transform_establishes_cb(node);
             let explicit = self.z_eligible(node) && style.z_index.is_some();
             let creates = node != 0
                 && element

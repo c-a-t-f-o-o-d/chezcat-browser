@@ -9,36 +9,39 @@ pub(super) enum Declaration {
     Unsupported,
 }
 
-pub(super) fn normalize(
-    value: &str,
-    state: &mut State,
-) -> Result<Result<String, TransformSyntax>, String> {
+pub(super) fn normalize(value: &str, state: &mut State) -> Result<Result<String, TransformSyntax>, String> {
+    normalize_property(value, state, "transform")
+}
+
+pub(super) fn normalize_property(value: &str, state: &mut State, name: &str) -> Result<Result<String, TransformSyntax>, String> {
     let (work, copies) = crate::css::transform_source_cost(value.len());
     state.work(work)?;
     state.copies(copies)?;
-    Ok(crate::css::normalize_transform(value))
+    Ok(if name == "translate" { crate::css::normalize_individual_translate(value) } else { crate::css::normalize_transform(value) })
 }
 
 /// Retain an unsupported winning declaration so a later removal can still
 /// distinguish it from an absent declaration.
-pub(super) fn declaration(
-    style: &str,
-    state: &mut State,
-) -> Result<Declaration, String> {
+#[cfg(test)]
+fn declaration(style: &str, state: &mut State) -> Result<Declaration, String> {
+    declaration_property(style, state, "transform")
+}
+
+pub(super) fn declaration_property(style: &str, state: &mut State, property: &str) -> Result<Declaration, String> {
     let mut winner = Declaration::Absent;
     let mut important = false;
     for item in crate::css::declaration_items(style) {
         let Some((name, raw)) = script_inline_style::declaration(item) else {
             continue;
         };
-        if !name.eq_ignore_ascii_case("transform") {
+        if !name.eq_ignore_ascii_case(property) {
             continue;
         }
         let (value, priority) = crate::css::declaration_priority(raw);
         if value.trim().is_empty() || important && !priority {
             continue;
         }
-        winner = match normalize(value, state)? {
+        winner = match normalize_property(value, state, property)? {
             Ok(value) => Declaration::Value(value),
             Err(TransformSyntax::Unsupported) => Declaration::Unsupported,
             Err(TransformSyntax::Invalid) => continue,
@@ -48,8 +51,8 @@ pub(super) fn declaration(
     Ok(winner)
 }
 
-pub(super) fn specified(style: &str, state: &mut State) -> Result<String, String> {
-    match declaration(style, state)? {
+pub(super) fn specified_property(style: &str, state: &mut State, name: &str) -> Result<String, String> {
+    match declaration_property(style, state, name)? {
         Declaration::Value(value) => Ok(value),
         Declaration::Unsupported => {
             Err("The specified transform exceeds the supported translation grammar.".into())

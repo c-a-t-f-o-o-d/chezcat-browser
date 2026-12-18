@@ -204,7 +204,7 @@ fn parse_sources<C>(
             has_hover|=rule.selectors.iter().any(Selector::depends_on_hover);
             for declaration in &mut rule.declarations {
                 declaration.stylesheet = Some(*owner);
-                has_transform |= declaration.name == "transform";
+                has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
             }
         }
     }
