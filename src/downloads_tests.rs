@@ -235,6 +235,53 @@ fn received_post_response_is_saved_without_replaying_it_or_offering_retry() {
 }
 
 #[test]
+fn fallback_download_extension_uses_final_valid_content_type() {
+    for (types, expected) in [
+        (["text/html", "image/png"], "download.png"),
+        (["image/png", "text/html"], "download.html"),
+    ] {
+        let temp = Temp::new();
+        let mut received = response(b"download bytes", "");
+        received.url = crate::url::parse("https://download.invalid/").unwrap().0;
+        received.headers = types
+            .into_iter()
+            .map(|kind| ("Content-Type".into(), kind.into()))
+            .collect();
+        let mut fetched_response = response(b"download bytes", "");
+        fetched_response.url = received.url.clone();
+        fetched_response.headers = received.headers.clone();
+        let mut manager = Manager::default();
+        manager
+            .start_received(received, &temp.folder(), trust(), wake())
+            .unwrap();
+        assert_eq!(manager.entries()[0].name, expected);
+        complete(&mut manager);
+        assert_eq!(manager.entries()[0].status, Status::Complete);
+        assert_eq!(fs::read(temp.folder().join(expected)).unwrap(), b"download bytes");
+
+        let fetched = Temp::new();
+        let folder = prepare_folder(&fetched.folder()).unwrap();
+        #[cfg(windows)]
+        let guard = Some(guard_folder(&folder).unwrap());
+        #[cfg(not(windows))]
+        let guard: Option<File> = None;
+        let (send, _receive) = mpsc::sync_channel(4);
+        let saved = save_response(
+            fetched_response,
+            None,
+            &folder,
+            guard.as_ref(),
+            &AtomicBool::new(false),
+            &send,
+            &wake(),
+        )
+        .unwrap();
+        assert_eq!(saved.path, folder.join(expected));
+        assert_eq!(fs::read(saved.path).unwrap(), b"download bytes");
+    }
+}
+
+#[test]
 fn http_status_and_partial_responses_do_not_become_downloaded_files() {
     let temp = Temp::new();
     let mut manager = Manager::default();
