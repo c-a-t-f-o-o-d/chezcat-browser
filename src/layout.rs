@@ -2288,6 +2288,10 @@ impl<'a> Engine<'a> {
                     &original,
                 )
             });
+            let decoded_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                    || self.loaded_image_control(node))
+                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0);
             let hint = |name| {
                 if image && !self.canvas(node) {
                     self.doc
@@ -2297,7 +2301,7 @@ impl<'a> Engine<'a> {
                         .map(|value| {
                             let value =
                                 (value * self.zoom).round().clamp(0.0, MAX_WIDTH as f32) as i32;
-                            if control && original.border_box {
+                            if (control || decoded_image) && original.border_box {
                                 (value - edges[usize::from(name == "height")]).max(0)
                             } else {
                                 value
@@ -2309,10 +2313,6 @@ impl<'a> Engine<'a> {
             };
             // Positioning has resolved the containing padding-box height,
             // including an auto-height ancestor or the fixed viewport.
-            let decoded_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
-                    || self.loaded_image_control(node))
-                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0);
             // Constrain a definite axis before deriving the automatic other
             // axis, and resolve paired automatic constraints before fixing either.
             let replaced_size = (image && (self.canvas(node) || decoded_image))
@@ -6451,11 +6451,16 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let mut margin = self.edges(style.margin, available, style, true);
         let (content_width, content_height) = self.image_control_dimensions(node, style, available, self.flow.definite_height);
-        if content_width == 0 || content_height == 0 {
-            return;
-        }
         let width = content_width + padding[1] + padding[3] + border[1] + border[3];
         let height = content_height + padding[0] + padding[2] + border[0] + border[2];
+        if (content_width == 0 || content_height == 0)
+            && !(self.positioning == Some(node)
+                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
+                && width > 0 && height > 0)
+        {
+            return;
+        }
         if style.display.block_level() {
             let spare = (available - width - margin[1] - margin[3]).max(0);
             match (
@@ -6819,7 +6824,15 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let (width, height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         if !self.canvas(node) && (width == 0 || height == 0) {
-            return;
+            // A positioned decoded image can have empty content while its
+            // padding and border still establish a visible outer box.
+            let positioned_box = self.positioning == Some(node)
+                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
+                && width + padding[1] + padding[3] + border[1] + border[3] > 0
+                && height + padding[0] + padding[2] + border[0] + border[2] > 0;
+            if !positioned_box { return; }
         }
         let horizontal = padding[3] + border[3] + padding[1] + border[1];
         if style.display.block_level() {
@@ -8829,3 +8842,7 @@ mod canvas_positioned_height_tests;
 #[cfg(test)]
 #[path = "layout_positioned_image_constraint_tests.rs"]
 mod positioned_image_constraint_tests;
+
+#[cfg(test)]
+#[path = "layout_positioned_image_hint_tests.rs"]
+mod positioned_image_hint_tests;
