@@ -30,6 +30,10 @@ mod resample_tests;
 #[path = "paint_background_tests.rs"]
 mod background_tests;
 
+#[cfg(test)]
+#[path = "paint_tests.rs"]
+mod rounded_background_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipRect {
     pub left: i32,
@@ -661,6 +665,26 @@ fn image_source_over(pixel: u32, background: u32) -> u32 {
     output
 }
 
+// Apply geometric coverage to premultiplied samples before the single
+// destination composite. Coverage255 retains existing sampling arithmetic.
+fn image_mix_coverage(samples: [u32; 4], x: u32, y: u32, background: u32, coverage: u32) -> u32 {
+    if coverage == 255 { return image_mix(samples, x, y, background); }
+    if coverage == 0 { return background; }
+    let weights = [(256-x)*(256-y), x*(256-y), (256-x)*y, x*y];
+    let alpha: u64 = samples.iter().zip(weights)
+        .map(|(pixel, weight)| u64::from(pixel >> 24) * u64::from(weight)).sum::<u64>() * u64::from(coverage);
+    let denominator = 255u64 * 255 * 65_536;
+    let mut output = 0;
+    for shift in [0, 8, 16] {
+        let source: u64 = samples.iter().zip(weights).map(|(pixel, weight)|
+            u64::from((pixel >> shift) & 255) * u64::from(pixel >> 24) * u64::from(weight))
+            .sum::<u64>() * u64::from(coverage);
+        output |= (((source + u64::from((background >> shift) & 255) * (denominator-alpha)
+            + denominator/2) / denominator) as u32) << shift;
+    }
+    output
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BackgroundPresentation {
     pub size: crate::css::BackgroundSize,
@@ -683,9 +707,9 @@ fn background_axis(pixel: i64, start: i64, extent: u64, repeat: bool) -> Option<
 }
 
 impl Canvas {
-    /// Paint one background layer. `rect` is the border-box clip and `origin`
-    /// the padding-box positioning area. Work is proportional only to visible
-    /// surface pixels: no expanded bitmap, tile list or tile-count allocation.
+    /// Paint one rectangular layer, independently positioned within origin.
+    /// Work is bounded by visible pixels, without expanded bitmaps or tiles.
+    /// Native controls retain this rectangular entry.
     pub fn background_image(
         &mut self,
         rect: ClipRect,
@@ -693,6 +717,18 @@ impl Canvas {
         bitmap: &crate::image::Bitmap,
         presentation: BackgroundPresentation,
     ) {
+        self.rounded_background_image(rect, origin, bitmap, presentation, 0.0);
+    }
+
+    /// Equal circular painting corners. The caller resolves the inner radius
+    /// from final outer geometry; zero retains the rectangular fast paths.
+    pub(crate) fn rounded_background_image(
+        &mut self, rect: ClipRect, origin: ClipRect,
+        bitmap: &crate::image::Bitmap, presentation: BackgroundPresentation, radius: f32,
+    ) {
+        if !radius.is_finite() { return; }
+        let radius = f64::from(radius.max(0.0)).min(
+            f64::from(rect.right.saturating_sub(rect.left).min(rect.bottom.saturating_sub(rect.top)).max(0)) * 0.5);
         if bitmap.width == 0 || bitmap.height == 0 || self.pixels.is_empty()
             || bitmap.width > 16_384 || bitmap.height > 16_384
             || !presentation.scale.is_finite() || presentation.scale <= 0.0
@@ -762,7 +798,7 @@ impl Canvas {
         if visible.left >= visible.right || visible.top >= visible.bottom { return; }
         // Exact-size tiles have no interpolation weights. Composite contiguous
         // source spans, wrapping only at tile edges, without a sampling table.
-        if width as usize == bitmap.width && height as usize == bitmap.height {
+        if radius == 0.0 && width as usize == bitmap.width && height as usize == bitmap.height {
             let Some(initial_x) = background_axis(i64::from(visible.left), x, width, presentation.repeat[0]) else { return; };
             for py in visible.top as usize..visible.bottom as usize {
                 let Some(source_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
@@ -810,13 +846,28 @@ impl Canvas {
             let Some(offset_y) = background_axis(py as i64, y, height, presentation.repeat[1]) else { continue; };
             let vertical = image_axis(offset_y, height, bitmap.height, presentation.rendering);
             for px in left..right {
+                let coverage = if radius == 0.0 { 255 } else {
+                    radius::rounded_coverage((px as i64-i64::from(rect.left)) as f64+0.5,
+                        (py as i64-i64::from(rect.top)) as f64+0.5,
+                        (i64::from(rect.right)-i64::from(rect.left)) as f64,
+                        (i64::from(rect.bottom)-i64::from(rect.top)) as f64, radius)
+                };
+                if coverage == 0 { continue; }
                 let Some(horizontal) = columns.get(px - left).copied().unwrap_or_else(|| column(px)) else { continue; };
                 let Some(index) = py.checked_mul(self.width).and_then(|row| row.checked_add(px)) else { return; };
                 let Some(dst) = self.pixels.get_mut(index) else { return; };
                 // Integer pixelated expansions and nearest-neighbor sampling
                 // often select one texel on both axes. Their four weights sum
                 // to one, so composite that texel once, including its alpha.
-                if horizontal.first == horizontal.second && vertical.first == vertical.second {
+                if coverage != 255 {
+                    let samples = [
+                        bitmap.pixels[vertical.first * bitmap.width + horizontal.first],
+                        bitmap.pixels[vertical.first * bitmap.width + horizontal.second],
+                        bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
+                        bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
+                    ];
+                    *dst = image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, coverage);
+                } else if horizontal.first == horizontal.second && vertical.first == vertical.second {
                     *dst = image_source_over(bitmap.pixels[vertical.first * bitmap.width + horizontal.first], *dst);
                 } else {
                     let samples = [
