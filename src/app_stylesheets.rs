@@ -537,12 +537,14 @@ mod tests {
                         let mut status = "200 OK";
                         let mut headers = String::new();
                         let body = match path.as_str() {
-                            "/linked-host" | "/linked-host-denied" => {
+                            "/linked-host" | "/linked-host-denied" | "/linked-any-port" => {
                                 let port = address.port();
                                 let extra = if path == "/linked-host-denied" {
                                     "Content-Security-Policy: style-src-elem 'self'\r\n"
                                 } else { "" };
-                                headers = format!("Content-Security-Policy: default-src 'none'; style-src localhost:{port}\r\n{extra}");
+                                let source = if path == "/linked-any-port" { "localhost:*".to_owned() }
+                                    else { format!("localhost:{port}") };
+                                headers = format!("Content-Security-Policy: default-src 'none'; style-src {source}\r\n{extra}");
                                 format!("<html><head><link rel=stylesheet href='http://localhost:{port}/foreign/theme.css'></head><body><div id=target>Visible target</div></body></html>")
                             }
                             "/initial-meta" => "<head><link rel=stylesheet href=/sheet.css><meta http-equiv=Content-Security-Policy content=\"style-src 'none'\"></head><body><div id=target>Original target</div></body>".into(),
@@ -1249,6 +1251,17 @@ ORIGINAL_TRIGGER
             let requests = site.requests.lock().unwrap();
             assert_eq!(requests.iter().filter(|url| *url == "/foreign/theme.css").count(), usize::from(allowed));
         }
+    }
+
+    #[test]
+    fn stylesheet_csp_any_port_loads_and_paints_linked_sheet() {
+        let site = Site::new();
+        let mut app = open(&site, "/linked-any-port");
+        wait(&mut app, |app| !app.is_loading());
+        assert!(app.draw().pixels.contains(&0x4521cd), "{:?}", app.events);
+        assert_eq!(app.styles.len(), 1);
+        assert_eq!(site.requests.lock().unwrap().iter()
+            .filter(|url| *url == "/foreign/theme.css").count(), 1);
     }
 
     #[test]
