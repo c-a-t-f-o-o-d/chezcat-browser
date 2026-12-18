@@ -841,8 +841,33 @@ pub(crate) fn check_classic_script_origin(
 
 /// Check no-CORS response restrictions on each guarded exchange,
 /// including redirects, before following another URL or accepting cookies.
-/// same-site is conservative: exact scheme/host only; no guessed registrable
-/// domains or public-suffix data are used. Ordinary resource origins are unchanged.
+/// Site equality uses checked-in public and private suffix boundaries; IPs and
+/// hosts without a registrable domain retain exact-host scope.
+fn corp_same_site(origin: &HttpUrl, target: &HttpUrl) -> bool {
+    // A secure response never grants a non-secure initiator same-site access.
+    if !origin.secure && target.secure {
+        return false;
+    }
+    if origin.host.eq_ignore_ascii_case(&target.host) {
+        return true;
+    }
+    if origin.host.parse::<IpAddr>().is_ok() || target.host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    // URL validation permits one DNS root dot; remove it before PSL lookup.
+    // Otherwise unrelated private-suffix tenants can collapse to the same
+    // apparent trailing label.
+    let origin_host = origin.host.strip_suffix('.').unwrap_or(&origin.host).to_ascii_lowercase();
+    let target_host = target.host.strip_suffix('.').unwrap_or(&target.host).to_ascii_lowercase();
+    match (
+        crate::public_suffix::registrable_domain(&origin_host),
+        crate::public_suffix::registrable_domain(&target_host),
+    ) {
+        (Some(origin_site), Some(target_site)) => origin_site == target_site,
+        _ => false,
+    }
+}
+
 fn check_resource_corp(
     origin: &HttpUrl,
     target: &HttpUrl,
@@ -864,8 +889,8 @@ fn check_resource_corp(
     }
     match value.trim() {
         "same-origin" => Err("Cross-Origin-Resource-Policy same-origin blocked this resource response.".into()),
-        "same-site" if origin.secure != target.secure || origin.host != target.host => {
-            Err("Cross-Origin-Resource-Policy same-site requires the exact scheme and host in this build.".into())
+        "same-site" if !corp_same_site(origin, target) => {
+            Err("Cross-Origin-Resource-Policy same-site blocked this resource response.".into())
         }
         // The defined header values are case-sensitive. Invalid single values
         // are ignored, while ambiguous repeated fields fail conservatively.
@@ -2875,13 +2900,34 @@ mod tests {
         assert!(check_resource_corp(&origin, &same, &headers("same-origin")).is_ok());
         assert!(check_resource_corp(&origin, &port, &headers("same-origin")).is_err());
         assert!(check_resource_corp(&origin, &port, &headers("same-site")).is_ok());
-        assert!(check_resource_corp(&origin, &other, &headers("same-site")).is_err());
+        assert!(check_resource_corp(&origin, &other, &headers("same-site")).is_ok());
         assert!(check_resource_corp(&origin, &other, &headers("cross-origin")).is_ok());
         assert!(check_resource_corp(&origin, &other, &[]).is_ok());
         assert!(check_resource_corp(&origin, &other, &headers("SAME-ORIGIN")).is_ok());
         let mut duplicate = headers("cross-origin");
         duplicate.extend(headers("same-origin"));
         assert!(check_resource_corp(&origin, &other, &duplicate).is_err());
+    }
+
+    #[test]
+    fn corp_same_site_uses_registrable_site_and_secure_response_guard() {
+        let url = |text| crate::url::parse(text).unwrap().0;
+        let field = vec![("cross-origin-resource-policy".into(), "same-site".into())];
+        for (initiator, resource, accepted) in [
+            ("https://app.example.com/", "https://cdn.example.com/script.js", true),
+            ("https://app.example.co.uk/", "https://cdn.example.co.uk/script.js", true),
+            ("https://a.user.github.io/", "https://b.user.github.io/script.js", true),
+            ("https://a.user.github.io/", "https://b.other.github.io/script.js", false),
+            ("https://a.user.github.io./", "https://b.other.github.io./script.js", false),
+            ("https://app.example.com./", "https://cdn.example.com./script.js", true),
+            ("https://a.example.com/", "https://b.other.com/script.js", false),
+            ("https://127.0.0.1/", "https://127.0.0.2/script.js", false),
+            ("http://app.example.com/", "https://cdn.example.com/script.js", false),
+            ("https://app.example.com/", "http://cdn.example.com/script.js", true),
+        ] {
+            assert_eq!(check_resource_corp(&url(initiator), &url(resource), &field).is_ok(), accepted,
+                "{initiator} -> {resource}");
+        }
     }
 
     // Exercise parser boundaries independently of the socket's read sizes.
