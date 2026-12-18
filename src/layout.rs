@@ -9056,3 +9056,23 @@ fn caption_bottom_keeps_grid_scroll_extent_and_parent_flow() {
 #[cfg(test)]
 #[path = "layout_table_caption_width_tests.rs"]
 mod table_caption_width_tests;
+
+// Invisible normal-flow boxes keep their width; positioned captions do not.
+#[cfg(test)]
+#[test]
+fn caption_minimum_visibility_and_out_of_flow_ownership() {
+    const WORD:&str="CaptionCaptionCaptionCaption";
+    let page=|extra:&str|{
+        let d=crate::html::parse(&format!("<style>html,body{{margin:0}}table{{width:40px;padding:0;border:0;border-spacing:0}}caption{{padding:0;margin:0;border:0}}td{{width:10px;padding:0;border:0}}</style><table id=t><caption>Short</caption><caption style='{extra}'>{WORD}</caption><tr><td>Data</td></tr></table>"));
+        let t=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("t")).unwrap();
+        let p=build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());(d,p,t)
+    };
+    for extra in ["position:absolute","position:fixed","display:none"] {
+        let(_,p,t)=page(extra);let short=p.runs.iter().find(|r|r.text=="Short").unwrap();
+        assert_eq!(p.border_rects[t].unwrap().width,short.width(),"{extra}");
+    }
+    let(_,visible,t)=page("");let width=visible.border_rects[t].unwrap().width;
+    assert_eq!(width,visible.runs.iter().find(|r|r.text==WORD).unwrap().width());
+    let(_,hidden,t)=page("visibility:hidden");assert_eq!(hidden.border_rects[t].unwrap().width,width);
+    assert!(!hidden.runs.iter().any(|r|r.text==WORD));
+}
