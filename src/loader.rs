@@ -2338,12 +2338,26 @@ fn load_fonts(
                                     }
                                     progress(format!("Loading font {label}"));
                                     trace_attempted = true;
-                                    let response = pool.fetch_kind(
+                                    let seen_first_hop = AtomicBool::new(false);
+                                    let followed_redirect = AtomicBool::new(false);
+                                    let guard = |target: &crate::url::HttpUrl| {
+                                        let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
+                                        if redirected { followed_redirect.store(true, Ordering::Relaxed); }
+                                        let location = Location {
+                                            url: Some(target.clone()),
+                                            path: None,
+                                            root: None,
+                                            fragment: None,
+                                        };
+                                        loaded.csp.allows_font_redirected(usize::MAX, &location, redirected)
+                                    };
+                                    let response = pool.fetch_kind_checked(
                                         url,
                                         limit.min(remaining),
-                                        Some(origin),
+                                        origin,
                                         mode,
                                         "font",
+                                        &guard,
                                     )?;
                                     stats.network_bytes += response.body.len();
                                     let final_location = Location {
@@ -2352,7 +2366,7 @@ fn load_fonts(
                                         root: None,
                                         fragment: None,
                                     };
-                                    loaded.csp.allows_font(usize::MAX, &final_location)?;
+                                    loaded.csp.allows_font_redirected(usize::MAX, &final_location, followed_redirect.load(Ordering::Relaxed))?;
                                     if !(200..300).contains(&response.status) {
                                         return Err(format!("HTTP {}", response.status));
                                     }
@@ -3889,7 +3903,7 @@ mod tests {
                         let _ = stream.write_all(bytes);
                         continue;
                     }
-                    if path == "/assets/page-font.ttf" || path == "/assets/first-html-last-font.ttf"
+                    if path == "/other/font-actual.ttf" || path == "/assets/page-font.ttf" || path == "/assets/first-html-last-font.ttf"
                         || path == "/assets/first-font-last-html.ttf" || path == "/assets/invalid-font-type.ttf" {
                         let bytes = crate::font::tests::fixture_font();
                         let types = match path.as_str() {
@@ -3921,6 +3935,8 @@ mod tests {
                         "/stylesheet-budget-corp" => { mime="text/css"; extra="Cross-Origin-Resource-Policy: same-origin\r\n".into(); "x".repeat(60) },
                         "/stylesheet-budget-good" => { mime="text/css"; "#budget{width:73px}".into() },
                         "/font-page" => "<link rel=stylesheet href=/font-redirect.css><link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p><p style='font-family:Other'>A</p>".into(),
+                        "/font-csp-path-redirect" => { extra=format!("Content-Security-Policy: font-src http://localhost:{port}/assets/font-entry.ttf\r\n"); "<style>@font-face{font-family:Target;src:url(/assets/font-entry.ttf) format(truetype)}p{font-family:Target}</style><p>A</p>".into() },
+                        "/assets/font-entry.ttf" => { status=302; extra="Location: /other/font-actual.ttf\r\n".into(); String::new() },
                         "/font-mime-valid" => "<style>@font-face{font-family:Valid;src:url(/assets/first-html-last-font.ttf) format(truetype)}p{font-family:Valid}</style><p>A</p>".into(),
                         "/font-mime-invalid" => "<style>@font-face{font-family:Invalid;src:url(/assets/first-font-last-html.ttf) format(truetype)}p{font-family:Invalid}</style><p>A</p>".into(),
                         "/font-mime-malformed" => "<style>@font-face{font-family:Malformed;src:url(/assets/invalid-font-type.ttf) format(truetype)}p{font-family:Malformed}</style><p>A</p>".into(),
@@ -4585,6 +4601,21 @@ throw new Error('hidden detail');
         assert_eq!(paths, ["/csp-style-path-redirect", "/assets/style-entry.css", "/other/style-actual.css"],
             "events={:?}", loaded.events);
         assert_eq!(loaded.style_bases.len(), 1, "events={:?}", loaded.events);
+    }
+
+    #[test]
+    fn font_csp_path_applies_only_before_redirect() {
+        let mut site = Site::new();
+        let port = site.location.url.as_ref().unwrap().port;
+        site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
+        let loaded = site.load("/font-csp-path-redirect", http::FetchMode::Normal, true);
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/font-csp-path-redirect", "/assets/font-entry.ttf", "/other/font-actual.ttf"],
+            "events={:?}", loaded.events);
+        assert_eq!(loaded.fonts.len(), 1, "events={:?}", loaded.events);
+        assert!(loaded.fonts.resolve(&["Target".into()], 400, false, 'A').is_some());
     }
 
     #[test]
