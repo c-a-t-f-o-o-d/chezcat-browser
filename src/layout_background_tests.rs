@@ -185,3 +185,44 @@ fn background_reuses_inline_block_box_but_defers_inline_fragments_and_replaced_d
         border(&page, node(&doc, "box"))
     );
 }
+
+#[test]
+fn bitmap_and_backing_color_share_used_box_clip_without_changing_image_phase_or_hits() {
+    for display in ["block","inline-block","flex","grid"] {
+        for zoom in [1.0,2.0] {
+            for (clip,expected) in [("border-box",[0;4]),("padding-box",[2;4]),("content-box",[5,7,9,13]),("text",[0;4])] {
+                let doc=parse(&format!("<body style='margin:0'><a id=target href=next style='display:{display};width:60px;height:40px;padding:3px 5px 7px 11px;border:2px solid transparent;background-color:red;background-image:url(Tile.ppm);background-clip:{clip};background-position:right 2px bottom 3px;background-repeat:repeat-x;background-size:contain'></a></body>"));
+                let page=build_viewport(&doc,400,300,zoom,&HashMap::new(),&HashMap::new());
+                let target=node(&doc,"target");let (index,rect,edges,presentation)=background(&page,target);
+                let insets=expected.map(|n|(n as f32*zoom) as i32);
+                assert_eq!(rect,border(&page,target));
+                assert_eq!((rect.right-rect.left,rect.bottom-rect.top),((80.0*zoom) as i32,(54.0*zoom) as i32));
+                assert_eq!(edges,[(2.0*zoom) as i32;4]);
+                match page.items[index] {PaintItem::Background {clip_insets,..}=>assert_eq!(clip_insets,insets),_=>unreachable!()}
+                match page.items[index-1] {
+                    PaintItem::RoundedRect {background_insets,radius,border,color,..}=>{
+                        assert_eq!(background_insets,insets);assert_eq!(radius,0.0);assert!(border.is_none());assert_eq!(color,0xff0000);
+                    }
+                    PaintItem::Rect {color,..}=>{assert_eq!(insets,[0;4]);assert_eq!(color,0xff0000);}
+                    _=>panic!("missing paired background color"),
+                }
+                assert_eq!(presentation.position,[(1.0,-2.0*zoom),(1.0,-3.0*zoom)]);
+                assert_eq!(presentation.size,css::BackgroundSize::Contain);assert_eq!(presentation.repeat,[true,false]);
+                // Transparent padding and border remain part of the link box.
+                assert_eq!(page.link_node_at(rect.left+1,rect.top+1),Some(target));
+                assert_eq!(page.link_node_at(rect.right,rect.top+1),None);
+            }
+        }
+    }
+}
+
+#[test]
+fn bitmap_clip_insets_survive_fixed_scroll_and_empty_content_geometry() {
+    let doc=parse("<body style='margin:0'><a id=target href=next style='position:fixed;left:10px;top:20px;display:block;width:0;height:0;padding:3px 5px;border:2px solid red;background-color:blue;background-image:url(Tile.ppm);background-clip:content-box'></a></body>");
+    let mut page=build_viewport(&doc,400,200,1.0,&HashMap::new(),&HashMap::new());let target=node(&doc,"target");
+    let (index,start,edges,_)=background(&page,target);assert_eq!(edges,[2;4]);assert_eq!((start.right-start.left,start.bottom-start.top),(14,10));
+    for scroll in [123,0] {
+        page.set_scroll(scroll);let (_,rect,_,_)=background(&page,target);assert_eq!(rect,start.translate_y(scroll));
+        match page.items[index] {PaintItem::Background {clip_insets,..}=>assert_eq!(clip_insets,[5,7,5,7]),_=>unreachable!()}
+    }
+}
