@@ -2316,9 +2316,14 @@ fn read_response_observed<'a, R: Read>(
                     codings = content_codings(&headers)?;
                 }
                 input.codings = codings.clone();
-                let attachment = header(&headers, "content-disposition")
-                    .and_then(|value| value.split(';').next())
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("attachment"));
+                // Only one disposition field may lift the document body budget.
+                // Navigation also ignores repeated ambiguous dispositions.
+                let mut dispositions = headers.iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-disposition"));
+                let attachment = dispositions.next()
+                    .and_then(|(_, value)| value.split(';').next())
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("attachment"))
+                    && dispositions.next().is_none();
                 let response_limits = if status == 205 {
                     BodyLimits::uniform(0)
                 } else if document && !attachment {
@@ -2911,6 +2916,27 @@ mod tests {
             false,
         )
         .map_err(|error| error.text)
+    }
+
+    #[test]
+    fn ambiguous_attachment_does_not_lift_document_body_limit() {
+        let body = vec![b'x'; 2 * 1024 * 1024 + 1];
+        for (fields, accepted) in [
+            ("Content-Disposition: attachment; filename=one.bin\r\n", true),
+            ("Content-Disposition: attachment; filename=one.bin\r\nContent-Disposition: inline\r\n", false),
+            ("Content-Disposition: inline\r\nContent-Disposition: attachment; filename=one.bin\r\n", false),
+        ] {
+            let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{fields}\r\n", body.len()).into_bytes();
+            wire.extend_from_slice(&body);
+            let response = read_response_traced(
+                wire.as_slice(), BodyLimits::uniform(MAX_BODY_BYTES), &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(3), false, None, true, false,
+            );
+            assert_eq!(response.is_ok(), accepted, "{fields:?}");
+            if !accepted {
+                assert!(response.err().unwrap().text.contains("2097152-byte limit"));
+            }
+        }
     }
 
     #[test]
