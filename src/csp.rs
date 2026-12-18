@@ -83,18 +83,18 @@ enum Source {
     Origin {
         secure: bool,
         host: String,
-        port: Option<u16>,
+        port: HostPort,
     },
     // Supported resource destinations inherit the protected document scheme.
     BareHost {
         host: String,
-        port: Option<u16>,
+        port: HostPort,
     },
     WildcardHost {
         // None inherits the protected document scheme.
         secure: Option<bool>,
         host: String,
-        port: Option<u16>,
+        port: HostPort,
     },
     Nonce(String),
     Hash(Hash, String),
@@ -103,6 +103,23 @@ enum Source {
     UnsafeHashes,
     StrictDynamic,
     Deny,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostPort {
+    Default,
+    Exact(u16),
+    Any,
+}
+
+fn split_any_port(authority: &str) -> (&str, bool) {
+    authority.strip_suffix(":*").map_or((authority, false), |host| (host, true))
+}
+
+fn source_port(authority: &str, parsed: &HttpUrl, any: bool) -> HostPort {
+    if any { HostPort::Any }
+    else if authority.contains(':') { HostPort::Exact(parsed.port) }
+    else { HostPort::Default }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -480,7 +497,9 @@ impl PolicySet {
             return Err("Cross-origin image request is outside the public image profile.".into());
         }
         if self.active(node)?.any(|policy| policy.images.as_ref().is_some_and(|sources|
-            sources.iter().any(|s| matches!(s, Source::Origin { .. } | Source::BareHost { .. })
+            sources.iter().any(|s| matches!(s,
+                Source::Origin { port: HostPort::Default | HostPort::Exact(_), .. }
+                | Source::BareHost { port: HostPort::Default | HostPort::Exact(_), .. })
                 && self.resource_matches(s, &location))))
         {
             return Ok(());
@@ -691,13 +710,13 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
     };
     let wildcard_authority = wildcard_rest.strip_suffix('/').unwrap_or(wildcard_rest);
     if bare_hosts && wildcard_authority.starts_with("*.") {
-        let named = &wildcard_authority[2..];
+        let (named, any_port) = split_any_port(&wildcard_authority[2..]);
         if named.is_empty() || named.contains(['/', '?', '#', '*', '@', '[', ']']) {
             return None;
         }
         let (parsed, _) = url::parse(&format!("https://{named}")).ok()?;
-        let (name, port) = named.rsplit_once(':')
-            .map_or((named, None), |(name, _)| (name, Some(parsed.port)));
+        let name = named.rsplit_once(':').map_or(named, |(name, _)| name);
+        let port = source_port(named, &parsed, any_port);
         if name.ends_with('.') || !name.eq_ignore_ascii_case(&parsed.host)
             || parsed.host.parse::<std::net::IpAddr>().is_ok()
         {
@@ -714,12 +733,13 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
         // scheme is never stored. Reject anything requiring normalization
         // beyond ASCII case, and never drop a path to admit an entire host.
         let authority = value.strip_suffix('/').unwrap_or(value);
+        let (authority, any_port) = split_any_port(authority);
         if authority.is_empty() || authority.contains(['/', '?', '#', '*', '@', '[', ']']) {
             return None;
         }
         let (parsed, _) = url::parse(&format!("https://{authority}")).ok()?;
-        let (name, port) = authority.rsplit_once(':')
-            .map_or((authority, None), |(name, _)| (name, Some(parsed.port)));
+        let name = authority.rsplit_once(':').map_or(authority, |(name, _)| name);
+        let port = source_port(authority, &parsed, any_port);
         if name.ends_with('.') || !name.eq_ignore_ascii_case(&parsed.host)
             || parsed.host.parse::<std::net::IpAddr>().is_ok()
         {
@@ -731,12 +751,13 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
     };
     let rest = &value[if secure { 8 } else { 7 }..];
     let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (authority, any_port) = split_any_port(authority);
     // Unsupported path and host wildcard expressions grant nothing;
     // never turn a path-limited source into permission for an entire host.
     if authority.is_empty() || authority.contains(['/', '?', '#', '*', '@', '[', ']']) {
         return None;
     }
-    let (parsed, fragment) = url::parse(value).ok()?;
+    let (parsed, fragment) = url::parse(&format!("{}://{authority}", if secure { "https" } else { "http" })).ok()?;
     if parsed.path != "/"
         || parsed.query.is_some()
         || fragment.is_some()
@@ -744,7 +765,7 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
     {
         return None;
     }
-    let port = authority.rsplit_once(':').map(|_| parsed.port);
+    let port = source_port(authority, &parsed, any_port);
     Some(Source::Origin {
         secure,
         host: parsed.host,
@@ -788,19 +809,27 @@ fn inline_matches(
     false
 }
 
-fn host_matches(secure: bool, host: &str, port: Option<u16>, target: &Location) -> bool {
+fn port_matches(port: HostPort, url: &HttpUrl) -> bool {
+    match port {
+        HostPort::Any => true,
+        HostPort::Exact(expected) => url.port == expected,
+        HostPort::Default => url.port == if url.secure { 443 } else { 80 },
+    }
+}
+
+fn host_matches(secure: bool, host: &str, port: HostPort, target: &Location) -> bool {
     target.url.as_ref().is_some_and(|url| {
         (!secure || url.secure)
             && host == url.host
-            && url.port == port.unwrap_or(if url.secure { 443 } else { 80 })
+            && port_matches(port, url)
     })
 }
 
-fn wildcard_host_matches(secure: bool, host: &str, port: Option<u16>, target: &Location) -> bool {
+fn wildcard_host_matches(secure: bool, host: &str, port: HostPort, target: &Location) -> bool {
     target.url.as_ref().is_some_and(|url| {
         (!secure || url.secure)
             && url.host.strip_suffix(host).is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
-            && url.port == port.unwrap_or(if url.secure { 443 } else { 80 })
+            && port_matches(port, url)
     })
 }
 
@@ -1081,7 +1110,7 @@ mod tests {
         let mut local = PolicySet::new(&Location::home());
         local.add_header("script-src cdn.example.test");
         assert!(local.allows_external(1, None, &script).is_err());
-        for source in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
+        for source in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:**", "cdn.example.test.", "//cdn.example.test"] {
             assert!(policy(&format!("script-src {source}")).allows_external(1, None, &script).is_err(), "{source}");
         }
     }
@@ -1125,7 +1154,7 @@ mod tests {
         p.add_embedder_header("require-corp");
         assert!(p.allows_external_style(1, None, &target).is_err());
         for source in [
-            "assets.example.test:80", "assets.example.test:*", "assets.example.test:0",
+            "assets.example.test:80", "assets.example.test:**", "assets.example.test:0",
             "assets.example.test:65536", "assets.example.test.", "assets.example.test://",
             "*.other.test", "assets.example.test/scoped/", "assets.example.test?x",
             "assets.example.test#fragment", "a@assets.example.test", "//assets.example.test",
@@ -1200,7 +1229,7 @@ mod tests {
         let mut local = PolicySet::new(&Location::home());
         local.add_header("img-src cdn.example.test");
         assert!(local.allows_image(1, &target).is_err());
-        for source in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:*",
+        for source in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:**",
             "cdn.example.test:", "cdn.example.test.", "a@cdn.example.test", "//cdn.example.test"] {
             assert!(policy(&format!("img-src {source}")).allows_image(1, &target).is_err(), "{source}");
         }
@@ -1267,7 +1296,7 @@ mod tests {
             };
             assert!(allowed.is_ok(), "{field}");
         }
-        for source in ["*.example.test/private/", "*.*.example.test", "*.example.test:*",
+        for source in ["*.example.test/private/", "*.*.example.test", "*.example.test:**",
                        "*.example.test:0", "*.example.test:65536", "*.127.0.0.1",
                        "*.example.test.", "*.example.test?x", "*.example.test#x",
                        "*.example.test@evil.test"] {
@@ -1300,6 +1329,57 @@ mod tests {
     }
 
     #[test]
+    fn any_port_source_keeps_scheme_host_and_image_network_boundaries() {
+        let target = location("https://cdn.example.test:8443/resource");
+        for source in ["cdn.example.test:*", "https://cdn.example.test:*",
+                       "*.example.test:*", "https://*.example.test:*"] {
+            let p = policy(&format!("script-src {source}"));
+            assert!(p.allows_external(1, None, &target).is_ok(), "{source}");
+            for denied in ["http://cdn.example.test:8443/resource",
+                           "https://cdn.example.test.evil:8443/resource"] {
+                assert!(p.allows_external(1, None, &location(denied)).is_err(), "{source}: {denied}");
+            }
+        }
+        for field in ["style-src", "style-src-elem", "font-src", "img-src", "media-src",
+                      "connect-src", "base-uri", "form-action", "default-src"] {
+            let p = policy(&format!("{field} cdn.example.test:*"));
+            let allowed = match field {
+                "style-src" | "style-src-elem" => p.allows_external_style(1, None, &target),
+                "font-src" => p.allows_font(1, &target),
+                "img-src" => p.allows_image(1, &target),
+                "media-src" => p.allows_media(1, &target),
+                "connect-src" => p.allows_connect(&target),
+                "base-uri" => p.allows_base(1, &target),
+                "form-action" => p.allows_form_action(&target),
+                "default-src" => p.allows_external(1, None, &target),
+                _ => unreachable!(),
+            };
+            assert!(allowed.is_ok(), "{field}");
+        }
+        let mut http = PolicySet::new(&location("http://example.test/page"));
+        http.add_header("script-src cdn.example.test:*");
+        assert!(http.allows_external(1, None, &location("http://cdn.example.test:8080/resource")).is_ok());
+        assert!(http.allows_external(1, None, &target).is_ok());
+        assert!(policy("script-src *.example.test:*")
+            .allows_external(1, None, &location("https://example.test:8443/resource")).is_err());
+        let mut intersected = policy("script-src cdn.example.test:*");
+        intersected.add_header("script-src 'self'");
+        assert!(intersected.allows_external(1, None, &target).is_err());
+        let mut local = PolicySet::new(&Location::home());
+        local.add_header("script-src cdn.example.test:*");
+        assert!(local.allows_external(1, None, &target).is_err());
+        let image = policy("img-src cdn.example.test:*");
+        assert!(image.allows_image(1, &target).is_ok());
+        assert!(image.check_network_image(1, &location("https://example.test/").url.unwrap(),
+            target.url.as_ref().unwrap(), true).is_err());
+        for malformed in ["cdn.example.test:**", "*.example.test:**",
+                          "cdn.example.test:*/path", "https://cdn.example.test:*?q"] {
+            assert!(policy(&format!("script-src {malformed}"))
+                .allows_external(1, None, &target).is_err(), "{malformed}");
+        }
+    }
+
+    #[test]
     fn remaining_csp_url_directives_match_explicit_bare_host() {
         let target = location("https://cdn.example.test/resource");
         let allows = |field: &str, host: &str, target: &Location| {
@@ -1324,7 +1404,7 @@ mod tests {
             ] {
                 assert!(allows(field, "cdn.example.test", &location(denied)).is_err(), "{field}: {denied}");
             }
-            for malformed in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
+            for malformed in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:**", "cdn.example.test.", "//cdn.example.test"] {
                 assert!(allows(field, malformed, &target).is_err(), "{field}: {malformed}");
             }
             let mut intersected = policy(&format!("{field} cdn.example.test"));
