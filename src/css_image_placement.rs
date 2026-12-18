@@ -36,7 +36,7 @@ fn rendering(value: &str) -> Option<ImageRendering> {
     })
 }
 
-fn repeat(value: &str) -> Option<[bool; 2]> {
+pub(super) fn repeat(value: &str) -> Option<[bool; 2]> {
     Some(match value {
         "repeat" => [true, true],
         "no-repeat" => [false, false],
@@ -46,7 +46,7 @@ fn repeat(value: &str) -> Option<[bool; 2]> {
     })
 }
 
-fn size(value: &str) -> Option<BackgroundSize> {
+pub(super) fn size(value: &str) -> Option<BackgroundSize> {
     match value {
         "auto" => return Some(BackgroundSize::Auto),
         "contain" => return Some(BackgroundSize::Contain),

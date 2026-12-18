@@ -1,6 +1,7 @@
 //! Finite unregistered custom properties for boxes, opaque colors and font-size.
 //! https://www.w3.org/TR/css-variables-1/
-//! Values inherit after substitution. This adds neither CSSOM nor URL loads.
+//! Values inherit after substitution. Supported background shorthand URLs use
+//! the existing image resource path; this adds no CSSOM expansion.
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -368,7 +369,7 @@ fn valid_box(name:&str,value:&str)->bool {
     if matches!(name,"row-gap"|"column-gap"){return value=="normal"||max_sizing_value(value).is_some_and(|value|value.is_some());}
     if name=="font-size" {return font_size_value(value,INITIAL_FONT_SIZE,INITIAL_FONT_SIZE).is_some();}
     if name=="color" {return value=="currentcolor" || color(value).is_some();}
-    if matches!(name,"background-color"|"background") {
+    if name=="background-color" {
         return matches!(value,"transparent"|"none"|"currentcolor") || opaque_background_color(value).is_some();
     }
     if matches!(name,"margin"|"padding") {return box_spacing::shorthand(value,name=="margin").is_some();}
@@ -490,7 +491,7 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     if value.contains("calc("){let (work,copies)=sizing_math::cost(&value);if budget.work(work).and_then(|_|budget.copy(copies)).is_err(){reset_box(style,parent,&declaration.name,inherited);return true;}}
     if matches!(value.as_str(),"inherit"|"initial"|"unset") {
         // The finite background shorthand can inherit an existing single image
-        // layer. Charge its URL copy; substitution does not introduce URL syntax.
+        // layer. Charge its URL copy independently of substituted token storage.
         if value=="inherit" && declaration.name=="background"
             && budget.copy(parent.background_image.as_ref().map_or(0,|image|image.url.len())).is_err() {
             reset_box(style,parent,&declaration.name,false);
@@ -500,6 +501,18 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
         let inherit=(value=="inherit" || (inherited && value=="unset"))
             && (!(border_property(&declaration.name) || inset_property(&declaration.name) || image_placement::property(&declaration.name) || flex_alignment_property(&declaration.name)) || has_element_parent);
         reset_box(style,parent,&declaration.name,inherit);
+    } else if declaration.name=="background" {
+        // Charge the new decoded resource backing before parsing. Preserve the
+        // substituted spelling, including URL case, rather than the keyword copy.
+        let raw=result.as_deref().unwrap_or("").trim();
+        if budget.copy(raw.len()).is_err() {
+            reset_box(style,parent,"background",false);
+            style.background_clip=None;
+            return true;
+        }
+        if let Some(background)=background_shorthand::parse(raw) {
+            background_shorthand::apply(style,background,declaration.stylesheet);
+        } else {reset_box(style,parent,"background",false);}
     } else if valid_box(&declaration.name,&value) {
         apply(style,parent,&Declaration {name:declaration.name.clone(),value,important:declaration.important,stylesheet:declaration.stylesheet},has_element_parent);
     } else {reset_box(style,parent,&declaration.name,inherited);}

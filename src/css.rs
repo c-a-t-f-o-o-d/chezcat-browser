@@ -80,6 +80,11 @@ mod spacing_default_tests;
 mod radius;
 #[path="css_background_clip.rs"]
 mod background_clip;
+#[path="css_background_shorthand.rs"]
+mod background_shorthand;
+#[cfg(test)]
+#[path="css_background_shorthand_tests.rs"]
+mod background_shorthand_tests;
 pub use background_clip::BackgroundClip;
 #[path="css_line_height.rs"]
 mod line_height;
@@ -1627,7 +1632,7 @@ fn compute_cascade(
             if !priority.1 && declaration.name == "align-items" { sheet_align_items = style.align_items; }
             if !priority.1 && declaration.name == "align-self" { sheet_align_self = style.align_self; }
             if !priority.1 && declaration.name == "background"
-                && (applied || background_clip::resets_background(&declaration.value.trim().to_ascii_lowercase())) {
+                && (applied || background_clip::resets_background(declaration.value.trim())) {
                 sheet_background_clip = style.background_clip;
             }
         }
@@ -4345,26 +4350,10 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.background_repeat = parent.background_repeat;
                 style.background_position = parent.background_position;
                 style.background_size = parent.background_size;
-            } else {
-                // Only the existing color/none shorthand subset is supported.
-                // A valid shorthand resets all the other background longhands;
-                // unsupported compound syntax must not partially reset them.
-                let background = if matches!(value.as_str(), "transparent" | "none" | "initial" | "unset") {
-                    Some(None)
-                } else if value == "currentcolor" {
-                    Some(Some(style.color))
-                } else {
-                    opaque_background_color(&value).map(Some)
-                };
-                if let Some(background) = background {
-                    style.background = background;
-                    style.background_current_color = value == "currentcolor";
-                    style.background_clip = Some(BackgroundClip::BorderBox);
-                    style.background_image = None;
-                    style.background_repeat = [true; 2];
-                    style.background_position = [ObjectPosition::START; 2];
-                    style.background_size = BackgroundSize::Auto;
-                }
+            } else if matches!(value.as_str(), "initial" | "unset") {
+                custom_properties::reset_box(style, parent, "background", false);
+            } else if let Some(background) = background_shorthand::parse(&declaration.value) {
+                background_shorthand::apply(style, background, declaration.stylesheet);
             }
         }
         "font" => {
@@ -5014,7 +5003,7 @@ mod background_tests {
             <div id=none class=seed style="background:none"></div>
             <div id=initial class=seed style="background:initial"></div>
             <div id=unset class=seed style="background:unset"></div>
-            <div id=invalid class=seed style="background:url(Other.ppm) red"></div>
+            <div id=invalid class=seed style="background:url(Other.ppm) red fixed"></div>
             <div id=image-none class=seed style="background-image:none"></div>
         "#);
         let styles = compute(&doc, &HashMap::new());
