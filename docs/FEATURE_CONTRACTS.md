@@ -520,7 +520,7 @@ Normal-flow separate-border tables keep their border geometry and overflow clip 
 For the admitted separate-border, non-spanning table subset, row-group and
 row background colors paint behind their originating cells. Cell backgrounds
 remain above both layers. Horizontal and vertical border spacing, missing
-cell slots and rows outside a group retain the table background. Hidden and
-empty groups contribute no color fragments. Existing cell geometry, content
+cell slots retain the table background. Group colors do not extend to rows
+outside that group. Hidden and empty groups contribute no color fragments. Existing cell geometry, content
 sequence, clipping and input ownership remain unchanged. Background images,
 spanning/collapsed table formatting and full table integration remain partial.
