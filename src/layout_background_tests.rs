@@ -250,3 +250,36 @@ fn bitmap_background_origin_fixed_empty_content_and_default_preserve_geometry() 
         for scroll in [123,0] {page.set_scroll(scroll);let(_,rect,_,_)=background(&page,target);assert_eq!(rect,start.translate_y(scroll));match page.items[index]{PaintItem::Background{origin_insets,..}=>assert_eq!(origin_insets,expected),_=>unreachable!()}}
     }
 }
+
+#[test]
+fn bitmap_radius_retains_outer_value_through_zoom_final_size_and_scroll() {
+    for display in ["block","flex","grid","inline-block"] {for zoom in [1.0,2.0] {
+        for (clip,inset) in [("border-box",0),("padding-box",4),("content-box",12)] {
+            let doc=parse(&format!("<body style='margin:0'><a id=target href=next style='display:{display};width:60px;height:24px;padding:8px;border:4px solid transparent;border-radius:1000px;background-image:url(Tile.ppm);background-origin:content-box;background-clip:{clip}'></a></body>"));
+            let mut page=build_viewport(&doc,400,300,zoom,&HashMap::new(),&HashMap::new());let target=node(&doc,"target");
+            let(index,start,_,_)=background(&page,target);
+            match page.items[index] {PaintItem::Background{radius,clip_insets,origin_insets,..}=>{
+                assert_eq!(radius,1000.0*zoom,"keep authored radius until final sizing");
+                assert_eq!(clip_insets,[(inset as f32*zoom) as i32;4]);assert_eq!(origin_insets,[(12.0*zoom)as i32;4]);
+            },_=>unreachable!()}
+            for scroll in [33,0] {page.set_scroll(scroll);let(_,rect,_,_)=background(&page,target);
+                assert_eq!(rect,start); // Ordinary box coordinates do not change with viewport scroll.
+                match page.items[index] {PaintItem::Background{radius,..}=>assert_eq!(radius,1000.0*zoom),_=>unreachable!()}
+            }
+            assert_eq!(page.link_node_at(20,20),Some(target));
+        }
+    }}
+}
+
+#[test]
+fn bitmap_radius_preserves_unsupported_color_border_and_inner_curve_fallbacks() {
+    for extra in ["background-color:red","border-color:red","padding:2px 8px;background-clip:content-box","border-radius:50%","border-top-left-radius:2px"] {
+        let doc=parse(&format!("<body style='margin:0'><div id=target style='width:60px;height:24px;padding:8px;border:4px solid transparent;border-radius:12px;background-image:url(Tile.ppm);{extra}'></div></body>"));
+        let page=layout(&doc,400);let(index,_,_,_)=background(&page,node(&doc,"target"));
+        match page.items[index] {PaintItem::Background{radius,..}=>assert_eq!(radius,0.0,"{extra}"),_=>unreachable!()}
+    }
+    let doc=parse("<body style='margin:0'><div style='display:flex;height:80px'><div id=target style='width:50px;border-radius:1000px;background-image:url(Tile.ppm)'></div></div></body>");
+    let page=layout(&doc,400);let(index,rect,_,_)=background(&page,node(&doc,"target"));
+    assert_eq!(rect.bottom-rect.top,80,"flex stretch updates final image geometry");
+    match page.items[index] {PaintItem::Background{radius,..}=>assert_eq!(radius,1000.0),_=>unreachable!()}
+}

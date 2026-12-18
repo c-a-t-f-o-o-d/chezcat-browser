@@ -1,0 +1,73 @@
+//! Original rounded bitmap comparisons against existing color coverage and
+//! rectangular image phase. Native controls keep the rectangular entry.
+use super::*;
+use crate::css::{BackgroundSize, ImageRendering};
+use crate::image::Bitmap;
+
+fn style() -> BackgroundPresentation {
+    BackgroundPresentation { size: BackgroundSize::Auto, repeat: [true; 2],
+        position: [(0.0, 0.0); 2], scale: 1.0, rendering: ImageRendering::CrispEdges }
+}
+
+#[test]
+fn rounded_bitmap_solid_coverage_matches_color_at_sizes_clips_and_translations() {
+    let bitmap = Bitmap { width: 1, height: 1, pixels: vec![0xff228844] };
+    for (x,y,w,h) in [(2,3,30,20),(-4,-3,23,17),(1,2,7,4)] {
+        for radius in [0.0, 3.0, 8.0, 1000.0] {
+            for clip in [None, Some(ClipRect::new(5,4,15,13))] {
+                let mut image=Canvas::new(40,30); image.pixels.fill(0xbbaadd); image.set_clip(clip);
+                let mut color=Canvas::new(40,30); color.pixels.fill(0xbbaadd); color.set_clip(clip);
+                let rect=ClipRect::new(x,y,w,h);
+                image.rounded_background_image(rect,rect,&bitmap,style(),radius);
+                color.fill_rounded_rect_alpha(x,y,w,h,radius,0x228844,255);
+                assert_eq!(image.pixels,color.pixels,"{x}/{y}/{w}/{h}/{radius}/{clip:?}");
+                assert_eq!(image.clip(),color.clip());
+            }
+        }
+    }
+}
+
+#[test]
+fn rounded_bitmap_preserves_scaled_repeat_phase_and_square_output() {
+    let bitmap=Bitmap {width:2,height:2,pixels:vec![0x80228844,0xff3366cc,0x00ff0000,0xffffffff]};
+    let rect=ClipRect::new(2,2,30,24);let origin=ClipRect::new(-3,-2,27,19);
+    for rendering in [ImageRendering::Auto,ImageRendering::Pixelated,ImageRendering::CrispEdges] {
+        for repeat in [[false,false],[true,false],[false,true],[true,true]] {
+            for size in [BackgroundSize::Auto,BackgroundSize::Contain,BackgroundSize::Cover] {
+                let mut p=style();p.rendering=rendering;p.repeat=repeat;p.size=size;p.position=[(0.5,-2.0),(1.0,3.0)];
+                let mut square=Canvas::new(36,30);square.pixels.fill(0x971ad3);
+                let mut zero=Canvas::new(36,30);zero.pixels.fill(0x971ad3);
+                let mut rounded=Canvas::new(36,30);rounded.pixels.fill(0x971ad3);
+                square.background_image(rect,origin,&bitmap,p);
+                zero.rounded_background_image(rect,origin,&bitmap,p,0.0);
+                rounded.rounded_background_image(rect,origin,&bitmap,p,8.0);
+                assert_eq!(square.pixels,zero.pixels,"zero radius must preserve every byte");
+                for y in 0..30 {for x in 0..36 {
+                    if !rect.contains(x,y) || [(2,2),(31,2),(2,25),(31,25)].contains(&(x,y)) {
+                        assert_eq!(rounded.pixels[y as usize*36+x as usize],0x971ad3);
+                    } else if (10..24).contains(&x) || (10..18).contains(&y) {
+                        assert_eq!(rounded.pixels[y as usize*36+x as usize],square.pixels[y as usize*36+x as usize],"phase/{rendering:?}/{repeat:?}/{size:?}/{x}/{y}");
+                    }
+                }}
+            }
+        }
+    }
+}
+
+#[test]
+fn rounded_bitmap_partial_alpha_is_composited_once_and_refusals_preserve_destination() {
+    let mut canvas=Canvas::new(30,20);canvas.pixels.fill(0xffffff);
+    let bitmap=Bitmap{width:1,height:1,pixels:vec![0x80000000]};let rect=ClipRect::new(0,0,30,20);
+    canvas.rounded_background_image(rect,rect,&bitmap,style(),8.0);
+    assert_eq!(canvas.pixels[10*30+15],0x7f7f7f);
+    assert_eq!(canvas.pixels[0],0xffffff);
+    assert!(canvas.pixels.iter().all(|&p|p&255>=127),"coverage must not compound alpha");
+    let before=canvas.pixels.clone();
+    for r in [f32::NAN,f32::INFINITY] {canvas.rounded_background_image(rect,rect,&bitmap,style(),r);}
+    for rect in [ClipRect::new(i32::MIN,i32::MIN,10,10),ClipRect::new(i32::MAX,i32::MAX,10,10),ClipRect::new(1,1,0,0)] {
+        canvas.rounded_background_image(rect,rect,&bitmap,style(),8.0);
+    }
+    let malformed=Bitmap{width:16_385,height:1,pixels:vec![0xffffffff]};
+    canvas.rounded_background_image(rect,rect,&malformed,style(),8.0);
+    assert_eq!(canvas.pixels,before);
+}
