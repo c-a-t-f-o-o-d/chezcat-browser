@@ -214,3 +214,30 @@ fn translate_transform_actual_app_assign_clear_stylesheet_nested_pixels_hits_and
     assert_eq!((app.history_index, app.history.len()), history);
     clean(&app);
 }
+
+
+#[test]
+fn translation_lists_actual_app_pixels_scroll_styles_input_and_measurement() {
+    let fixture=Fixture::new();
+    let source=std::fs::read_to_string(&fixture.0).unwrap();
+    let source=source.replace("#menu.sheet{", "#menu{transform:translateX(25%) translateY(50%) translate(55px,0px)}#menu.sheet{")
+        .replace("#menu.sheet{transform:translate(30px, 20px)}", "#menu.sheet{transform:translateX(10px) translateY(20px) translateX(20px)}")
+        .replace("#menu.sheet #subject{transform:translate(7px, 3px)}", "#menu.sheet #subject{transform:translateX(1px) translate(10%,15%)}")
+        .replace("<div id=destination></div>","<div id=destination style='height:2000px'></div>");
+    std::fs::write(&fixture.0,source).unwrap();
+    let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);clean(&app);
+    assert_eq!(app.document.title,"Translate_ready");native_controls(&app);
+    let ids=[id(&app,"menu"),id(&app,"subject"),id(&app,"choice")];
+    let signature=|app:&App|format!("{:?}|{:?}",app.page.border_rects,app.page.items);
+    let before=signature(&app);let frame=app.draw();let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3 {app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),before);assert_eq!(app.draw().pixels,frame.pixels);}
+    times.sort_unstable();println!("translation lists App: median_us_per_3_reflows={} samples={times:?}",times[3]);
+    let m=ids[0];println!("translation lists observed raw={:?} visual={:?} unavailable={:?}",app.page.border_rects[m],app.page.visual_border_rects.get(m),app.page.visual_unavailable.get(m));
+    let moved=scene(&app,(320,200),(330,210));click_link(&mut app,moved);assert_eq!(app.document.title,"Link1");click_control(&mut app,"choice");assert_eq!(app.document.title,"Choice1");
+    click_control(&mut app,"neighbor");app.paste("neighbor kept");let preserved=editor(&app);
+    let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"menu.style.transform='translateX(20px) translateY(10px) translate(5px, 5px)';if(menu.style.transform!=='translateX(20px) translateY(10px) translate(5px, 5px)'||getComputedStyle(menu).transform!=='matrix(1, 0, 0, 1, 25, 15)')throw 'list CSSOM';");
+    assert_eq!(outcome.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();scene(&app,(245,175),(255,185));
+    for(width,height)in[(640,480),(480,600)]{app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);let hit=scene(&app,(245,175),(255,185));click_link(&mut app,hit);assert_eq!(editor(&app),preserved);}
+    let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"if(menu.style.removeProperty('transform')!=='translateX(20px) translateY(10px) translate(5px, 5px)')throw 'list removal';menu.className='sheet';");assert_eq!(outcome.errors,0);app.reflow();scene(&app,(250,180),(267,193));
+    assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);app.set_scroll(0);native_controls(&app);clean(&app);
+}

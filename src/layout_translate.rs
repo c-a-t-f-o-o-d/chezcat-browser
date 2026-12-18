@@ -103,10 +103,26 @@ impl Engine<'_> {
     }
 
     fn resolve_translation(&self, node: usize, value: css::Transform) -> Option<[f64; 2]> {
-        let css::Transform::Translate { x, y } = value else {
-            return Some([0.0; 2]);
-        };
         let rect = self.layout.border_rects.get(node).copied().flatten();
+        let (x, y) = match value {
+            css::Transform::None => return Some([0.0; 2]),
+            css::Transform::Translate { x, y } => (x, y),
+            css::Transform::TranslateSum { pixels, percentages } => {
+                let mut delta = [0.0; 2];
+                for axis in 0..2 {
+                    let reference = if percentages[axis] == 0.0 { 0 } else {
+                        let rect = rect?;
+                        if axis == 0 { rect.width } else { rect.height }
+                    };
+                    delta[axis] = pixels[axis] * f64::from(self.zoom)
+                        + percentages[axis] * f64::from(reference) / 100.0;
+                    if !delta[axis].is_finite() || delta[axis].abs() > f64::from(MAX_HEIGHT) {
+                        return None;
+                    }
+                }
+                return Some(delta);
+            }
+        };
         let resolve = |length: Length, horizontal: bool| -> Option<f64> {
             let style = &self.styles[node];
             let value = match length {
