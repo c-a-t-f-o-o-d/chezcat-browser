@@ -1818,14 +1818,14 @@ fn load_critical_resources(
                 // A cached redirect chain belongs to this element's complete
                 // authorization, not just its URL or a previous owner's nonce.
                 if let ResourceOutcome::Css(_, _, hops) = &outcome {
-                    for target in hops {
+                    for (hop_index, target) in hops.iter().enumerate() {
                         check_cancel(cancel)?;
                         let origin = loaded.location.url.as_ref().ok_or("Cached network stylesheet has no document origin.")?;
                         http::check_stylesheet_request(origin, target)?;
                         pool.check_resource(target)?;
-                        loaded.csp.allows_external_style(node, csp::nonce(&loaded.document, node), &Location {
+                        loaded.csp.allows_external_style_redirected(node, csp::nonce(&loaded.document, node), &Location {
                             url: Some(target.clone()), path: None, root: None, fragment: None,
-                        })?;
+                        }, hop_index > 0)?;
                     }
                 }
                 was_reused = true;
@@ -1924,7 +1924,7 @@ fn load_critical_resources(
                         loaded.csp.allows_script_request_redirected(
                             node, nonce, &target, csp::ScriptInsertion::Parser, redirected)
                     } else {
-                        loaded.csp.allows_external_style(node, nonce, &target)
+                        loaded.csp.allows_external_style_redirected(node, nonce, &target, redirected)
                     }
                 };
                 let (response, muted_errors, integrity_eligible) = if kind == "SCRIPT" {
@@ -3913,6 +3913,10 @@ mod tests {
                         (200, "text/html;charset=utf-8", String::new());
                     let body = match path.as_str() {
                         "/script-source-remainder" => "<script>12;</script><script src=/two-byte-script.gz></script><script>1</script>".into(),
+                        "/csp-style-path-reuse" => { extra=format!("Content-Security-Policy: style-src-elem http://localhost:{port}/assets/style-entry.css\r\n"); "<link rel=stylesheet href=/assets/style-entry.css><link rel=stylesheet href=/assets/style-entry.css><p id=target>ok</p>".into() },
+                        "/csp-style-path-redirect" => { extra=format!("Content-Security-Policy: style-src-elem http://localhost:{port}/assets/style-entry.css\r\n"); "<link rel=stylesheet href=/assets/style-entry.css><p id=target>ok</p>".into() },
+                        "/assets/style-entry.css" => { status=302; extra="Location: /other/style-actual.css\r\n".into(); String::new() },
+                        "/other/style-actual.css" => { mime="text/css"; "#target{width:163px}".into() },
                         "/stylesheet-budget-mime" => "x".repeat(60),
                         "/stylesheet-budget-corp" => { mime="text/css"; extra="Cross-Origin-Resource-Policy: same-origin\r\n".into(); "x".repeat(60) },
                         "/stylesheet-budget-good" => { mime="text/css"; "#budget{width:73px}".into() },
@@ -4536,6 +4540,34 @@ throw new Error('hidden detail');
         let report = site.load("/report", http::FetchMode::Normal, true);
         assert!(report.scripting_blocked.is_none());
         assert_eq!(report.scripts.len(), 1);
+    }
+
+    #[test]
+    fn cached_stylesheet_redirect_rechecks_each_hop_with_its_own_policy() {
+        let mut site = Site::new();
+        let port = site.location.url.as_ref().unwrap().port;
+        site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
+        let loaded = site.load("/csp-style-path-reuse", http::FetchMode::Normal, true);
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/csp-style-path-reuse", "/assets/style-entry.css", "/other/style-actual.css"],
+            "events={:?}", loaded.events);
+        assert_eq!(loaded.style_bases.len(), 2, "events={:?}", loaded.events);
+    }
+
+    #[test]
+    fn stylesheet_csp_path_applies_only_before_redirect() {
+        let mut site = Site::new();
+        let port = site.location.url.as_ref().unwrap().port;
+        site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
+        let loaded = site.load("/csp-style-path-redirect", http::FetchMode::Normal, true);
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/csp-style-path-redirect", "/assets/style-entry.css", "/other/style-actual.css"],
+            "events={:?}", loaded.events);
+        assert_eq!(loaded.style_bases.len(), 1, "events={:?}", loaded.events);
     }
 
     #[test]
