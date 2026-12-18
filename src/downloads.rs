@@ -159,7 +159,7 @@ impl Manager {
         let name = proposed_filename(
             &location,
             None,
-            response.header("content-disposition"),
+            unambiguous_disposition(&response.headers),
             http::response_content_type(&response.headers),
         );
         let retry = (!response.request_is_post).then_some(Retry {
@@ -622,7 +622,7 @@ fn save_response(
     let name = proposed_filename(
         &location,
         suggested,
-        response.header("content-disposition"),
+        unambiguous_disposition(&response.headers),
         http::response_content_type(&response.headers),
     );
     let _ = send.try_send(Update::Ready {
@@ -1199,6 +1199,16 @@ fn windows_downloads_folder() -> Option<PathBuf> {
     let length = (0..32768).find(|&index| unsafe { *path.0.add(index) == 0 })?;
     let units = unsafe { std::slice::from_raw_parts(path.0, length) };
     Some(PathBuf::from(OsString::from_wide(units)))
+}
+
+/// A repeated Content-Disposition has no unambiguous download order or name.
+/// Ignore its advisory value rather than trusting whichever field arrived first.
+pub(crate) fn unambiguous_disposition(headers: &[(String, String)]) -> Option<&str> {
+    let mut fields = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-disposition"));
+    let (_, value) = fields.next()?;
+    fields.next().is_none().then_some(value.as_str())
 }
 
 /// Attachment detection does not treat an inline filename as a download order.
