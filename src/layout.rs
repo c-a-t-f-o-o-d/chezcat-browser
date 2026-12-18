@@ -356,6 +356,8 @@ pub enum PaintItem {
         presentation: crate::paint::BackgroundPresentation,
         clip_insets: [i32; 4],
         origin_insets: [i32; 4],
+        /// Equal outer radius, normalized at final painted size.
+        radius: f32,
     },
     Image {
         node: usize,
@@ -3305,7 +3307,13 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let background_image = self.background_image(index, style, x, y, outer_width, 0, clip_insets, origin_insets);
+        // Backing colors need a joint edge composite; opaque/unequal borders
+        // and elliptical inner curves also retain their
+        // prior fallback. No border stroke can cover these admitted images.
+        let image_radius = if style.background.is_none() && (border == [0; 4] || style.border_alpha == [0; 4])
+            && clip_insets == [clip_insets[0]; 4]
+        { style.circular_radius().unwrap_or(0.0) * self.zoom } else { 0.0 };
+        let background_image = self.background_image(index, style, x, y, outer_width, 0, clip_insets, origin_insets, image_radius);
         let borders: [Option<usize>; 4] = std::array::from_fn(|side| {
             if border[side] > 0 && !rounded_border {
                 let item=self.rect(x, y, 0, 0, colors[side]);
@@ -6906,6 +6914,7 @@ impl<'a> Engine<'a> {
         height: i32,
         clip_insets: [i32; 4],
         origin_insets: [i32; 4],
+        radius: f32,
     ) -> Option<usize> {
         if self.layout.items.len() >= MAX_ITEMS {
             return None;
@@ -6915,7 +6924,7 @@ impl<'a> Engine<'a> {
         self.layout.items.push(PaintItem::Background {
             node, x, y, width, height, image,
             presentation: self.background_presentation(style),
-            clip_insets, origin_insets,
+            clip_insets, origin_insets, radius,
         });
         Some(index)
     }

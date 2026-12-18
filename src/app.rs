@@ -5070,6 +5070,39 @@ mod tests {
     }
 
     #[test]
+    fn rounded_bitmap_background_app_pixels_resize_scroll_cssom_and_measurement() {
+        let files=Fixture::new();
+        std::fs::write(files.0.join("round.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path=files.write("rounded-cards.html","<!doctype html><title>Rounded decorative cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:48px;padding:8px;border:4px solid transparent;image-rendering:pixelated;background-origin:border-box;background-size:100% 100%;background-repeat:no-repeat}#square,#image,#padding,#content{background-image:url(round.ppm)}#color{background-color:#228844}#color,#image,#padding,#content{border-radius:24px}#padding{background-clip:padding-box}#content{background-clip:content-box}.zero{border-radius:0!important}</style><a id=square href='next.html'></a><a id=color href='next.html'></a><a id=image href='next.html'></a><a id=padding href='next.html'></a><a id=content href='next.html'></a><div style='height:300px'></div>");
+        let mut app=App::new();app.resize(640,520);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["square","color","image","padding","content"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!([0,2,3,4].iter().all(|&i|app.backgrounds.contains_key(&nodes[i])),"All bitmap resources loaded before drawing");
+        let first=app.draw();let pixel=|x:usize,y:i32|first.pixels[(app.content_top()+y) as usize*first.width+x];
+        assert_eq!(pixel(0,0),0x228844,"square bitmap positive control");
+        assert_eq!(pixel(0,72),0xffffff,"rounded color positive control");
+        assert_eq!(pixel(30,108),0x228844,"rounded color interior positive control");
+        println!("rounded bitmap observations: color={:#x} image={:#x} padding={:#x} content={:#x}",pixel(0,72),pixel(0,144),pixel(4,220),pixel(12,300));
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("rounded bitmap cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(pixel(0,144),0xffffff,"rounded bitmap must exclude the square outer corner");
+        for width in [640,480]{app.resize(width,520);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for(index,&node)in nodes.iter().enumerate(){let r=app.page.border_rects[node].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(0,index as i32*72,(width-12)/2+24,72));
+                let inset=if index==3{4}else if index==4{12}else{0};
+                if r.y+inset>=scroll{for x in [inset,r.width-inset-1]{let value=frame.pixels[(app.content_top()+r.y+inset-scroll) as usize*frame.width+x as usize];assert_eq!(value,if index==0{0x228844}else{0xffffff},"corner width{width}/scroll{scroll}/card{index}/x{x}");}}
+                let page_y=r.y+36;if page_y>=scroll{assert_eq!(frame.pixels[(app.content_top()+page_y-scroll) as usize*frame.width+30],0x228844,"interior/{index}");assert_eq!(app.page.link_node_at(30,page_y),Some(node));assert_eq!(app.page.link_node_at(r.width+1,page_y),None);}
+            }
+            let color=app.page.border_rects[nodes[1]].unwrap();let image=app.page.border_rects[nodes[2]].unwrap();
+            for y in 0..72{if color.y+y<scroll{continue;}for x in 0..color.width{assert_eq!(frame.pixels[(app.content_top()+color.y+y-scroll) as usize*frame.width+x as usize],frame.pixels[(app.content_top()+image.y+y-scroll) as usize*frame.width+x as usize],"image/color coverage/{width}/{scroll}/{x}/{y}");}}
+        }}
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('image').className='zero';");assert_eq!(result.errors,0);app.reflow();let r=app.page.border_rects[nodes[2]].unwrap();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll) as usize*frame.width],0x228844,"supported class mutation restores square corner");
+        let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('image').className='';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+r.y-app.scroll) as usize*frame.width],0xffffff,"restored radius clips image again");
+        assert_eq!(app.page.link_node_at(30,r.y+36),Some(nodes[2]));
+    }
+
+    #[test]
     fn background_visual_boxes_app_pixels_resize_scroll_cssom_and_measurement() {
         let files=Fixture::new();
         std::fs::write(files.0.join("Boxes.PPM"),b"P6\n2 1\n255\n\x22\x88\x44\x33\x66\xcc").unwrap();
