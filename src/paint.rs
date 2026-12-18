@@ -603,7 +603,11 @@ fn image_axis(
 }
 
 fn image_mix(samples: [u32; 4], x: u32, y: u32, background: u32) -> u32 {
-    if x == 0 && y == 0 {
+    // Identical texels have no interpolation variation. Composite once with
+    // the existing exact alpha rounding instead of mixing four equal values.
+    if (x == 0 && y == 0)
+        || (samples[0] == samples[1] && samples[0] == samples[2] && samples[0] == samples[3])
+    {
         return image_source_over(samples[0], background);
     }
     let weights = [(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y];
