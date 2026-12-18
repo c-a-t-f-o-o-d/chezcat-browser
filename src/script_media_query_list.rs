@@ -55,11 +55,96 @@ impl Bridge<'_> {
             _ => Err(format!("{MEDIA_QUERY_LIST} operation is unavailable.")),
         }
     }
+
+    pub(super) fn validate_media_query_listener(&self, object: u32, args: &[Value]) -> Result<(), (&'static str, String)> {
+        if self.media_query_index(object).is_none() {
+            return Err(("TypeError", "MediaQueryList requires a genuine receiver.".into()));
+        }
+        match args.first() {
+            Some(Value::Null | Value::Undefined | Value::Object(_) | Value::Function(_) | Value::Host(_)) => Ok(()),
+            _ => Err(("TypeError", "MediaQueryList listeners require an EventListener object or null.".into())),
+        }
+    }
+
+    pub(super) fn media_query_listener(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        self.validate_media_query_listener(object, args).map_err(|(_, message)| message)?;
+        // The legacy spellings share the ordinary change listener record,
+        // including capture=false, duplicate identity and callback delivery.
+        // Registration does not manufacture a native change event producer.
+        let method = if method == MEDIA_QUERY_ADD_LISTENER { "addEventListener" } else { "removeEventListener" };
+        self.event_listener(object, method, &[Value::String("change".into()), args[0].clone()], None)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy_fixture(source: &str) {
+        let mut doc = crate::html::parse("<html><body>Original listener fixture</body></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        let result = page.start(&mut doc, &mut forms, &[Script {
+            node: 0, label: "original legacy media listener fixture".into(), source: source.into(),
+        }]);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn media_query_legacy_listener_registry_interoperability() {
+        legacy_fixture(r#"
+var list=matchMedia('all'), other=matchMedia('all'), trace='', original=new Event('change');
+function callback(e){if(e!==original||this!==list||e.target!==list||e.currentTarget!==list)throw 'delivery';trace+='N';}
+function capture(e){if(e!==original)throw 'original event';trace+='C';}
+if(list.addListener(callback)!==undefined)throw 'return';
+list.addEventListener('change',callback);
+list.addListener(callback);
+list.addEventListener('change',capture,true);
+other.addListener(function(){throw 'other target';});
+list.dispatchEvent(original);if(trace!=='CN')throw 'capture and deduplication';
+trace='';list.removeEventListener('change',callback);list.dispatchEvent(original);
+if(trace!=='C')throw 'remove standard spelling';
+trace='';list.addEventListener('change',callback);list.removeListener(callback);list.dispatchEvent(original);
+if(trace!=='C')throw 'remove legacy spelling';
+trace='';list.addEventListener('change',callback,true);list.removeListener(callback);list.dispatchEvent(original);
+if(trace!=='CN')throw 'capture registration preserved';
+list.removeEventListener('change',callback,true);list.removeEventListener('change',capture,true);
+trace='';list.dispatchEvent(original);if(trace!=='')throw 'final removal';
+document.title='legacy registry delivered';
+"#);
+    }
+
+    #[test]
+    fn media_query_legacy_listener_callback_and_receiver_contract() {
+        legacy_fixture(r#"
+var list=matchMedia('all'), add=MediaQueryList.prototype.addListener, remove=MediaQueryList.prototype.removeListener;
+for(var name of ['addListener','removeListener']){var d=Object.getOwnPropertyDescriptor(MediaQueryList.prototype,name), f=d.value;
+if(!d.enumerable||!d.writable||!d.configurable||f.length!==1||f.name!==name||Object.hasOwn(list,name))throw 'canonical descriptor';}
+if(add===remove||add!==list.addListener)throw 'canonical identity';
+for(var value of [null,undefined]){list.addListener(value);list.removeListener(value);}
+var invalid=0;
+for(var run of [function(){add.call({});},function(){add.call({matches:true},null);},function(){remove.call(new EventTarget(),null);},function(){list.addListener();},function(){list.removeListener();},function(){list.addListener(1);},function(){list.removeListener('x');},function(){new add(null);}]){
+try{run();}catch(e){if(e instanceof TypeError){invalid++;continue;}throw e;}}
+if(invalid!==8)throw 'required callback or receiver';
+var count=0, listener={handleEvent:function(e){if(this!==listener||e.type!=='change')throw 'callback interface';count++;}};
+list.addListener(listener);list.dispatchEvent(new Event('change'));list.removeListener(listener);
+list.dispatchEvent(new Event('change'));if(count!==1)throw 'object callback identity';
+"#);
+    }
+
+    #[test]
+    fn media_query_legacy_listener_once_signal_and_mutation() {
+        legacy_fixture(r#"
+var list=matchMedia('all'), count=0, controller=new AbortController();
+function once(e){count++;}list.addEventListener('change',once,{once:true});list.addListener(once);
+list.dispatchEvent(new Event('change'));list.dispatchEvent(new Event('change'));if(count!==1)throw 'once deduplication';
+function aborted(e){throw 'aborted';}list.addEventListener('change',aborted,{signal:controller.signal});list.addListener(aborted);controller.abort();list.dispatchEvent(new Event('change'));
+var order='';function removed(e){throw 'removed during dispatch';}function first(e){order+='first';list.removeListener(removed);}
+list.addListener(first);list.addListener(removed);list.dispatchEvent(new Event('change'));
+if(order!=='first')throw 'live removal';list.removeListener(first);
+"#);
+    }
 
     #[test]
     fn media_query_list_uses_the_current_document_viewport_and_palette() {
