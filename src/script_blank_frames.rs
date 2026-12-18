@@ -1,5 +1,5 @@
 //! Real, bounded initial blank contexts. No child navigation, DOM writes or
-//! painting is claimed. Only authored-hidden, created, src-absent frames enter.
+//! painting is claimed. Only authored-hidden, created frames without navigation enter.
 //! https://html.spec.whatwg.org/multipage/iframe-embed-object.html
 use super::*;
 
@@ -28,6 +28,7 @@ pub(super) struct BlankFrame {
     serialized_origin: String,
     base: crate::navigation::Location,
     policy: crate::csp::PolicySet,
+    scripts_allowed: bool,
 }
 
 impl State {
@@ -327,7 +328,7 @@ impl Bridge<'_> {
         let (index, offset) = frame_handle(handle)?;
         Some(if offset != 0 { Err("String compilation requires a Window context.".into()) }
         else { self.state.blank_frames.get(index).ok_or_else(|| "Unknown blank Window.".into())
-            .map(|frame| frame.policy.allows_eval().is_ok()) })
+            .map(|frame| frame.scripts_allowed && frame.policy.allows_eval().is_ok()) })
     }
 
     pub(super) fn frame_native_property(&self, handle: u32, name: &str) -> bool {
@@ -349,9 +350,19 @@ impl Bridge<'_> {
 
     pub(super) fn validate_blank_frame(&mut self, node: usize) -> Result<(), String> {
         if !self.state.dom.created.contains(&node) || !self.doc.nodes[node].children.is_empty()
-            || self.doc.attr(node, "src").is_some() || self.doc.attr(node, "srcdoc").is_some()
-            || self.doc.attr(node, "sandbox").is_some()
-        { return Err("Only created, src-absent initial blank iframes without srcdoc, sandbox or children are implemented.".into()); }
+            || self.doc.attr(node, "src").is_some_and(|src| !src.eq_ignore_ascii_case("about:blank"))
+            || self.doc.attr(node, "srcdoc").is_some()
+        { return Err("Only created initial blank iframes without child navigation, srcdoc or children are implemented.".into()); }
+        if let Some(sandbox) = self.doc.attr(node, "sandbox") {
+            // An opaque sandbox origin cannot borrow the parent's Window and
+            // Document. Keep script-enabled sandbox combinations outside this
+            // bounded child lifecycle until their full policy is represented.
+            let same_origin = sandbox.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("allow-same-origin"));
+            let scripts = sandbox.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("allow-scripts"));
+            if !same_origin || scripts {
+                return Err("Sandboxed initial blank frames require same-origin without scripts.".into());
+            }
+        }
         if self.doc.attr(node, "hidden").is_none()
             && !matches!(self.get_style(node, "display")?, Value::String(display) if display.eq_ignore_ascii_case("none"))
         { return Err("Blank iframe painting is unavailable; an authored hidden attribute or inline display:none is required.".into()); }
@@ -404,11 +415,13 @@ impl Bridge<'_> {
         let url = origin.url.as_ref().unwrap();
         let serialized_origin = format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header());
         Ok(owners.into_iter().map(|owner| {
+            let scripts_allowed = self.doc.attr(owner, "sandbox").is_none_or(|sandbox|
+                sandbox.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("allow-scripts")));
             let mut document = crate::html::parse("<html><head></head><body></body></html>");
             document.mode=crate::html::DocumentMode::NoQuirks;
-            document.scripting_enabled = self.doc.scripting_enabled;
+            document.scripting_enabled = self.doc.scripting_enabled && scripts_allowed;
             BlankFrame { clock_origin:Instant::now(),owner, connected: true, broadcast_connected: None, last_activation: None, document, origin: origin.clone(), serialized_origin: serialized_origin.clone(), base: base.clone(),
-                policy: self.state.dynamic.policy.clone() }
+                policy: self.state.dynamic.policy.clone(), scripts_allowed }
         }).collect())
     }
 
@@ -717,6 +730,34 @@ mod tests {
     }
 
     const CREATE: &str = "var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;";
+
+    #[test]
+    fn sandboxed_about_blank_initial_frame_from_signed_out_startup() {
+        let source = "var f=document.createElement('iframe');f.hidden=true;f.src='about:blank';f.sandbox='allow-same-origin';document.body.appendChild(f);var w=f.contentWindow;if(w===null||f.contentDocument===null)throw 'missing initial blank context';var denied=0;try{w.eval('parent.changed=1');}catch(e){denied++}try{w.Function('parent.changed=1');}catch(e){denied++}if(denied!==2||window.changed!==undefined)throw 'sandbox script permission';";
+        let (doc, _, page, outcome) = start(source, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(page.state.blank_frames.len(), 1);
+        assert!(!page.state.blank_frames[0].document.scripting_enabled);
+        assert_eq!(doc.attr(page.state.blank_frames[0].owner, "src"), Some("about:blank"));
+        assert_eq!(doc.attr(page.state.blank_frames[0].owner, "sandbox"), Some("allow-same-origin"));
+    }
+
+    #[test]
+    fn opaque_or_navigating_sandboxed_frames_do_not_borrow_parent_origin() {
+        for (src, sandbox) in [
+            ("about:blank", ""),
+            ("about:blank", "allow-scripts"),
+            ("about:blank", "allow-scripts allow-same-origin"),
+            ("https://other.test/", "allow-same-origin"),
+        ] {
+            let source = format!("var f=document.createElement('iframe');f.hidden=true;f.src={src:?};f.sandbox={sandbox:?};document.body.appendChild(f);");
+            let (doc, _, page, outcome) = start(&source, &crate::csp::PolicySet::default());
+            assert_eq!(outcome.errors, 1, "{src:?} {sandbox:?}: {}", page.report());
+            assert!(page.state.blank_frames.is_empty());
+            let owner = page.state.dom.created.iter().find(|&node| tag(&doc, node) == "iframe").unwrap();
+            assert!(!page.state.dom.connected[owner]);
+        }
+    }
 
     #[test]
     fn response_redirect_factory_uses_its_window_settings_and_immutable_location() {
