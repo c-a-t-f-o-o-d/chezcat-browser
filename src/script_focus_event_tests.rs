@@ -40,6 +40,18 @@ fn run(doc: &mut Document, forms: &mut Forms, page: &mut Page, source: &str) {
     );
 }
 #[test]
+fn focused_control_blur_method_original_site_refusal() {
+    let (mut doc, mut forms, mut page) = fixture("var a=document.getElementById('a');");
+    let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("a")).unwrap();
+    page.begin_job();
+    assert_eq!(page.focus_transition(&mut doc, &mut forms, None, Some(node)).errors, 0);
+    doc.native_focus.set(Some(node));
+    let outcome = page.console_eval(&mut doc, &mut forms, "if(a.blur()!==undefined)throw 'blur return';");
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert_eq!(page.take_blur_request(), Some(node));
+    assert_eq!(page.focus_transition(&mut doc, &mut forms, Some(node), None).errors, 0);
+}
+#[test]
 fn focus_event_constructor_real_slots_descriptors_and_ordinary_prototypes() {
     fixture(
         r#"
