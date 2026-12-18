@@ -10,10 +10,19 @@ fn trim(source: &str) -> &str {
 }
 
 pub(crate) fn source_cost(bytes: usize) -> (usize, usize) {
+    // Prepay the typed arithmetic stacks and scan before parsing or allocating.
+    // Across a list, total coordinate bytes are bounded by declaration bytes.
+    let (math_work, math_copies) = sizing_math::cost_bytes(bytes);
     (
-        bytes.max(1).div_ceil(64).saturating_mul(512),
-        bytes.saturating_mul(64),
+        bytes.max(1).div_ceil(64).saturating_mul(512).saturating_add(math_work),
+        bytes.saturating_mul(64).saturating_add(math_copies),
     )
+}
+
+pub(super) fn preflight(meter: &mut CssBudget<'_>, bytes: usize) -> Result<(), String> {
+    let (work, copies) = source_cost(bytes);
+    meter.work(work)?;
+    meter.copies(copies)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,6 +120,11 @@ pub(super) fn length(source: &str, percentage: bool) -> Result<Length, Transform
     let source = trim(source);
     if source.contains('(') {
         math_value(source)?;
+        // X/Y have length-percentage consumers. Math in the third coordinate
+        // stays refused, preserving the exact zero-z capability boundary.
+        if percentage {
+            if let Some(value) = sizing_math::transform_length(source) { return Ok(value); }
+        }
         return Err(TransformSyntax::Unsupported);
     }
     if !source.is_ascii() || source.bytes().any(|byte| byte.is_ascii_whitespace()) {
@@ -253,8 +267,8 @@ fn arguments(source: &str) -> Result<Arguments<'_>, TransformSyntax> {
     Ok(result)
 }
 
-// Arithmetic grammar remains unsupported; admit only a balanced known math
-// function boundary, never an arbitrary nested function as a length/number.
+// Admit only a balanced known math function boundary. The typed X/Y length
+// consumer evaluates calc; other consumers retain their capability refusal.
 pub(super) fn math_value(source: &str) -> Result<(), TransformSyntax> {
     let (name, body, rest) = function(source)?;
     if !trim(rest).is_empty()
@@ -553,7 +567,7 @@ fn length_text(length: Length) -> String {
         Length::Em(number) => (number, "em"),
         Length::Rem(number) => (number, "rem"),
         Length::Auto => unreachable!("transform grammar never admits auto"),
-        Length::Calc(value)=>return value.text(),
+        Length::Calc(value)=>return value.transform_text(),
     };
     format!("{}{unit}", if number == 0.0 { 0.0 } else { number })
 }
@@ -687,7 +701,8 @@ fn computed(parsed: Translation, font: f32, root: f32) -> Option<Transform> {
             let pixels = value * basis;
             (pixels.is_finite() && pixels.abs() <= 100_000.0).then_some(Length::Px(pixels))
         }
-        Length::Auto|Length::Calc(_) => None,
+        Length::Calc(value) => value.transform_computed(font, root),
+        Length::Auto => None,
     };
     Some(Transform::Translate {
         x: resolve(parsed.x)?,
@@ -705,6 +720,10 @@ fn computed_list(list: Vec<Translation>, font: f32, root: f32) -> Option<Transfo
             match length {
                 Length::Px(value) => pixels[axis] += f64::from(value),
                 Length::Percent(value) => percentages[axis] += f64::from(value),
+                Length::Calc(value) => {
+                    pixels[axis] += f64::from(value.coefficients[0]);
+                    percentages[axis] += f64::from(value.coefficients[1]);
+                }
                 _ => return None,
             }
         }
@@ -743,11 +762,25 @@ pub(super) fn cascade_property<'a>(
         let substituted = custom_properties::has_var(&declaration.value);
         let parsed = if substituted {
             match variables.substitute(&declaration.value, budget) {
-                Ok(Some(text)) => value_for(&text, individual),
+                Ok(Some(text)) => {
+                    if text.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+                        let (work, copies) = sizing_math::cost(&text);
+                        if budget.work(work).and_then(|()| budget.copy(copies)).is_err() {
+                            return (Transform::None, false);
+                        }
+                    }
+                    value_for(&text, individual)
+                },
                 Ok(None) => return (Transform::None, true),
                 Err(()) => return (Transform::None, false),
             }
         } else {
+            if declaration.value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+                let (work, copies) = sizing_math::cost(&declaration.value);
+                if budget.work(work).and_then(|()| budget.copy(copies)).is_err() {
+                    return (Transform::None, false);
+                }
+            }
             value_for(&declaration.value, individual)
         };
         match parsed {
