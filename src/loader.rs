@@ -1177,7 +1177,7 @@ fn load_request_progressively(
         if response.status == 304 {
             return Err("HTTP 304 requires a cached response, and this build has no HTTP cache; the current page is retained.".to_owned());
         }
-        let content_type = response_content_type(&response.headers).unwrap_or("");
+        let content_type = http::response_content_type(&response.headers).unwrap_or("");
         csp_headers.extend(
             response
                 .headers
@@ -1969,11 +1969,7 @@ fn load_critical_resources(
                         &final_location,
                     )?;
                 }
-                let encoding = if kind == "SCRIPT" {
-                    response_content_type(&response.headers)
-                } else {
-                    response.header("content-type")
-                }.unwrap_or("").to_owned();
+                let encoding = http::response_content_type(&response.headers).unwrap_or("").to_owned();
                 loaded.events.extend(response.events);
                 if response.status < 200 || response.status >= 300 {
                     return Err(format!("HTTP {}", response.status));
@@ -3075,23 +3071,6 @@ const JAVASCRIPT_MIME_TYPES: &[&str] = &[
     "text/x-ecmascript",
     "text/x-javascript",
 ];
-
-/// Select the last syntactically valid MIME member from the ordered response
-/// fields. Fetch MIME extraction does not use the first Content-Type field.
-/// Keep the original field member for document and script charset decoding.
-pub(crate) fn response_content_type(headers: &[(String, String)]) -> Option<&str> {
-    let token = |value: &str| !value.is_empty() && value.bytes().all(|byte|
-        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
-    headers.iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .flat_map(|(_, value)| crate::http::comma_separated_field_members(value))
-        .map(|member| member.trim_matches([' ', '\t']))
-        .filter(|member| {
-            let essence = member.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
-            essence.split_once('/').is_some_and(|(kind, subtype)| token(kind) && token(subtype))
-        })
-        .last()
-}
 
 pub(crate) fn media_type(content_type: &str) -> String {
     content_type
