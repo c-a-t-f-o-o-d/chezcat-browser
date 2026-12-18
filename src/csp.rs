@@ -48,7 +48,7 @@ impl PolicySet {
             for sources in [&policy.default,&policy.scripts,&policy.elements,&policy.attributes,&policy.styles,&policy.style_elements,&policy.fonts,&policy.images,&policy.media,&policy.connect,&policy.base,&policy.forms].into_iter().flatten() {
                 bytes=bytes.saturating_add(sources.capacity()*std::mem::size_of::<Source>());
                 for source in sources {
-                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::BareHost{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
+                    bytes=bytes.saturating_add(match source {Source::Origin{host,..}|Source::BareHost{host,..}|Source::WildcardHost{host,..}|Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
                 }
             }
         }
@@ -87,6 +87,12 @@ enum Source {
     },
     // Supported resource destinations inherit the protected document scheme.
     BareHost {
+        host: String,
+        port: Option<u16>,
+    },
+    WildcardHost {
+        // None inherits the protected document scheme.
+        secure: Option<bool>,
         host: String,
         port: Option<u16>,
     },
@@ -141,7 +147,7 @@ impl PolicySet {
             for sources in [&policy.default, &policy.scripts, &policy.elements, &policy.attributes,
                 &policy.styles, &policy.style_elements, &policy.fonts, &policy.images, &policy.media, &policy.connect, &policy.base, &policy.forms].into_iter().flatten() {
                 bytes += sources.iter().map(|source| std::mem::size_of::<Source>() + match source {
-                    Source::Origin { host, .. } | Source::BareHost { host, .. } => host.len(),
+                    Source::Origin { host, .. } | Source::BareHost { host, .. } | Source::WildcardHost { host, .. } => host.len(),
                     Source::Nonce(text) | Source::Hash(_, text) => text.len(),
                     _ => 0,
                 }).sum::<usize>();
@@ -391,6 +397,9 @@ impl PolicySet {
             Source::BareHost { host, port } => self.origin.as_ref()
                 .and_then(|location| location.url.as_ref())
                 .is_some_and(|page| host_matches(page.secure, host, *port, target)),
+            Source::WildcardHost { secure, host, port } => secure.or_else(|| self.origin.as_ref()
+                .and_then(|location| location.url.as_ref()).map(|page| page.secure))
+                .is_some_and(|scheme| wildcard_host_matches(scheme, host, *port, target)),
             _ => url_matches(source, self.origin.as_ref(), target),
         }
     }
@@ -670,6 +679,32 @@ fn parse_source(value: &str, bare_hosts: bool) -> Option<Source> {
                 .then(|| Source::Hash(algorithm, digest.replace('-', "+").replace('_', "/")));
         }
     }
+    // CSP host-part wildcard matches subdomains only. Validate the named DNS
+    // suffix with the URL parser; never treat a path or a second wildcard as
+    // authority for an entire host.
+    let (wildcard_scheme, wildcard_rest) = if lower.starts_with("https://") {
+        (Some(true), &value[8..])
+    } else if lower.starts_with("http://") {
+        (Some(false), &value[7..])
+    } else {
+        (None, value)
+    };
+    let wildcard_authority = wildcard_rest.strip_suffix('/').unwrap_or(wildcard_rest);
+    if bare_hosts && wildcard_authority.starts_with("*.") {
+        let named = &wildcard_authority[2..];
+        if named.is_empty() || named.contains(['/', '?', '#', '*', '@', '[', ']']) {
+            return None;
+        }
+        let (parsed, _) = url::parse(&format!("https://{named}")).ok()?;
+        let (name, port) = named.rsplit_once(':')
+            .map_or((named, None), |(name, _)| (name, Some(parsed.port)));
+        if name.ends_with('.') || !name.eq_ignore_ascii_case(&parsed.host)
+            || parsed.host.parse::<std::net::IpAddr>().is_ok()
+        {
+            return None;
+        }
+        return Some(Source::WildcardHost { secure: wildcard_scheme, host: parsed.host, port });
+    }
     let secure = if lower.starts_with("https://") {
         true
     } else if lower.starts_with("http://") {
@@ -757,6 +792,14 @@ fn host_matches(secure: bool, host: &str, port: Option<u16>, target: &Location) 
     target.url.as_ref().is_some_and(|url| {
         (!secure || url.secure)
             && host == url.host
+            && url.port == port.unwrap_or(if url.secure { 443 } else { 80 })
+    })
+}
+
+fn wildcard_host_matches(secure: bool, host: &str, port: Option<u16>, target: &Location) -> bool {
+    target.url.as_ref().is_some_and(|url| {
+        (!secure || url.secure)
+            && url.host.strip_suffix(host).is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
             && url.port == port.unwrap_or(if url.secure { 443 } else { 80 })
     })
 }
@@ -1038,7 +1081,7 @@ mod tests {
         let mut local = PolicySet::new(&Location::home());
         local.add_header("script-src cdn.example.test");
         assert!(local.allows_external(1, None, &script).is_err());
-        for source in ["*.example.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
+        for source in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
             assert!(policy(&format!("script-src {source}")).allows_external(1, None, &script).is_err(), "{source}");
         }
     }
@@ -1084,7 +1127,7 @@ mod tests {
         for source in [
             "assets.example.test:80", "assets.example.test:*", "assets.example.test:0",
             "assets.example.test:65536", "assets.example.test.", "assets.example.test://",
-            "*.example.test", "assets.example.test/scoped/", "assets.example.test?x",
+            "*.other.test", "assets.example.test/scoped/", "assets.example.test?x",
             "assets.example.test#fragment", "a@assets.example.test", "//assets.example.test",
         ] {
             assert!(policy(&format!("style-src {source}")).allows_external_style(1, None, &target).is_err(), "{source}");
@@ -1157,7 +1200,7 @@ mod tests {
         let mut local = PolicySet::new(&Location::home());
         local.add_header("img-src cdn.example.test");
         assert!(local.allows_image(1, &target).is_err());
-        for source in ["*.example.test", "cdn.example.test/private/", "cdn.example.test:*",
+        for source in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:*",
             "cdn.example.test:", "cdn.example.test.", "a@cdn.example.test", "//cdn.example.test"] {
             assert!(policy(&format!("img-src {source}")).allows_image(1, &target).is_err(), "{source}");
         }
@@ -1193,6 +1236,70 @@ mod tests {
     }
 
     #[test]
+    fn wildcard_host_source_allows_only_named_subdomains() {
+        let child = location("https://cdn.example.test/app.js");
+        let p = policy("script-src *.example.test");
+        assert!(p.allows_external(1, None, &child).is_ok());
+        for denied in ["https://example.test/app.js", "https://badexample.test/app.js",
+                       "https://cdn.example.test.evil/app.js", "http://cdn.example.test/app.js",
+                       "https://cdn.example.test:8443/app.js"] {
+            assert!(p.allows_external(1, None, &location(denied)).is_err(), "{denied}");
+        }
+    }
+
+    #[test]
+    fn wildcard_host_source_respects_directives_and_other_guards() {
+        let target = location("https://a.b.example.test/resource");
+        for field in ["script-src", "script-src-elem", "style-src", "style-src-elem",
+                      "font-src", "img-src", "media-src", "connect-src", "base-uri",
+                      "form-action", "default-src"] {
+            let p = policy(&format!("{field} *.example.test"));
+            let allowed = match field {
+                "script-src" | "script-src-elem" | "default-src" => p.allows_external(1, None, &target),
+                "style-src" | "style-src-elem" => p.allows_external_style(1, None, &target),
+                "font-src" => p.allows_font(1, &target),
+                "img-src" => p.allows_image(1, &target),
+                "media-src" => p.allows_media(1, &target),
+                "connect-src" => p.allows_connect(&target),
+                "base-uri" => p.allows_base(1, &target),
+                "form-action" => p.allows_form_action(&target),
+                _ => unreachable!(),
+            };
+            assert!(allowed.is_ok(), "{field}");
+        }
+        for source in ["*.example.test/private/", "*.*.example.test", "*.example.test:*",
+                       "*.example.test:0", "*.example.test:65536", "*.127.0.0.1",
+                       "*.example.test.", "*.example.test?x", "*.example.test#x",
+                       "*.example.test@evil.test"] {
+            assert!(policy(&format!("script-src {source}"))
+                .allows_external(1, None, &target).is_err(), "{source}");
+        }
+        assert!(policy("script-src https://*.example.test:443/")
+            .allows_external(1, None, &target).is_ok());
+        assert!(policy("script-src https://*.example.test:8443")
+            .allows_external(1, None, &target).is_err());
+        assert!(policy("script-src http://*.example.test")
+            .allows_external(1, None, &target).is_ok());
+        let mut http = PolicySet::new(&location("http://example.test/page"));
+        http.add_header("script-src *.example.test");
+        assert!(http.allows_external(1, None, &location("http://cdn.example.test/app.js")).is_ok());
+        assert!(http.allows_external(1, None, &target).is_ok());
+        let mut local = PolicySet::new(&Location::home());
+        local.add_header("script-src *.example.test");
+        assert!(local.allows_external(1, None, &target).is_err());
+        let mut intersection = policy("script-src *.example.test");
+        intersection.add_header("script-src 'self'");
+        assert!(intersection.allows_external(1, None, &target).is_err());
+        let mut embedder = policy("script-src *.example.test");
+        embedder.add_embedder_header("require-corp");
+        assert!(embedder.allows_external(1, None, &target).is_err());
+        let p = policy("img-src *.example.test");
+        assert!(p.allows_image(1, &target).is_ok());
+        assert!(p.check_network_image(1, &location("https://example.test/").url.unwrap(),
+            &target.url.unwrap(), true).is_err());
+    }
+
+    #[test]
     fn remaining_csp_url_directives_match_explicit_bare_host() {
         let target = location("https://cdn.example.test/resource");
         let allows = |field: &str, host: &str, target: &Location| {
@@ -1217,7 +1324,7 @@ mod tests {
             ] {
                 assert!(allows(field, "cdn.example.test", &location(denied)).is_err(), "{field}: {denied}");
             }
-            for malformed in ["*.example.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
+            for malformed in ["*.other.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
                 assert!(allows(field, malformed, &target).is_err(), "{field}: {malformed}");
             }
             let mut intersected = policy(&format!("{field} cdn.example.test"));
