@@ -71,3 +71,76 @@ fn rounded_bitmap_partial_alpha_is_composited_once_and_refusals_preserve_destina
     canvas.rounded_background_image(rect,rect,&malformed,style(),8.0);
     assert_eq!(canvas.pixels,before);
 }
+
+#[test]
+fn colored_bitmap_single_coverage_matches_flat_material_and_missing_color() {
+    for (x,y,w,h) in [(2,3,30,20),(-4,-3,23,17),(1,2,7,4)] {
+        for radius in [0.0,3.0,8.0,1000.0] {for clip in [None,Some(ClipRect::new(5,4,15,13))] {
+            let rect=ClipRect::new(x,y,w,h);
+            for (pixel,material) in [(0xff228844,0x228844),(0x00228844,0x3366cc),(0x80000000,0x193366)] {
+                let bitmap=Bitmap{width:1,height:1,pixels:vec![pixel]};
+                let mut joint=Canvas::new(40,30);joint.pixels.fill(0xbbaadd);joint.set_clip(clip);
+                let mut expected=Canvas::new(40,30);expected.pixels.fill(0xbbaadd);expected.set_clip(clip);
+                joint.colored_background_image(rect,rect,Some(&bitmap),style(),radius,0x3366cc);
+                expected.fill_rounded_rect_alpha(x,y,w,h,radius,material,255);
+                // Alpha128 over blue has sub-byte material precision; one final
+                // rounding can differ from pre-rounded opaque material by one.
+                if pixel>>24==128 {
+                    for(a,b)in joint.pixels.iter().zip(&expected.pixels){for shift in [0,8,16]{
+                        assert!((((a>>shift)&255)as i32-((b>>shift)&255)as i32).abs()<=1);
+                    }}
+                } else {assert_eq!(joint.pixels,expected.pixels,"{x}/{y}/{radius}/{pixel:x}");}
+                assert_eq!(joint.clip(),clip.unwrap_or(ClipRect::new(0,0,40,30)));
+            }
+            for bitmap in [None,Some(Bitmap{width:0,height:1,pixels:vec![]}),Some(Bitmap{width:2,height:2,pixels:vec![0xffffffff]})] {
+                let mut joint=Canvas::new(40,30);joint.pixels.fill(0xbbaadd);joint.set_clip(clip);
+                let mut expected=Canvas::new(40,30);expected.pixels.fill(0xbbaadd);expected.set_clip(clip);
+                joint.colored_background_image(rect,rect,bitmap.as_ref(),style(),radius,0x3366cc);
+                expected.fill_rounded_rect_alpha(x,y,w,h,radius,0x3366cc,255);
+                assert_eq!(joint.pixels,expected.pixels,"missing/invalid bitmap must retain color");
+            }
+        }}
+    }
+}
+
+#[test]
+fn colored_bitmap_fractional_sampling_and_no_repeat_gaps_preserve_phase() {
+    let bitmap=Bitmap{width:2,height:2,pixels:vec![0x80228844,0xff3366cc,0x00ff0000,0xffffffff]};
+    let rect=ClipRect::new(2,2,30,24);let origin=ClipRect::new(-3,-2,27,19);
+    for rendering in [ImageRendering::Auto,ImageRendering::Pixelated,ImageRendering::CrispEdges] {
+        for repeat in [[false,false],[true,false],[false,true],[true,true]] {
+            for size in [BackgroundSize::Auto,BackgroundSize::Contain,BackgroundSize::Cover] {
+                let mut p=style();p.rendering=rendering;p.repeat=repeat;p.size=size;p.position=[(0.5,-2.0),(1.0,3.0)];
+                let mut square=Canvas::new(36,30);square.pixels.fill(0x971ad3);
+                square.fill_rect(2,2,30,24,0x3366cc);square.background_image(rect,origin,&bitmap,p);
+                let mut joint=Canvas::new(36,30);joint.pixels.fill(0x971ad3);
+                joint.colored_background_image(rect,origin,Some(&bitmap),p,8.0,0x3366cc);
+                for y in 0..30 {for x in 0..36 {
+                    let index=y as usize*36+x as usize;
+                    if !rect.contains(x,y)||[(2,2),(31,2),(2,25),(31,25)].contains(&(x,y)) {
+                        assert_eq!(joint.pixels[index],0x971ad3);
+                    } else if (10..24).contains(&x)||(10..18).contains(&y) {
+                        assert_eq!(joint.pixels[index],square.pixels[index],"{rendering:?}/{repeat:?}/{size:?}/{x}/{y}");
+                    }
+                }}
+            }
+        }
+    }
+    // Independent exact integer oracle for a fractional premultiplied sample.
+    let samples=[0x80000000,0xff00ff00,0x00ff0000,0xff0000ff];
+    for coverage in [0u32,1,64,128,254,255] {
+        let weights: [u32;4]=[(256-73)*(256-149),73*(256-149),(256-73)*149,73*149];
+        let mut expected=0;
+        for shift in [0,8,16] {
+            let mut material=0u64;
+            for(pixel,weight)in samples.into_iter().zip(weights){
+                let a=u64::from(pixel>>24);
+                material+=(u64::from((pixel>>shift)&255)*a+u64::from((0x3366ccu32>>shift)&255)*(255-a))*u64::from(weight);
+            }
+            let den=255u64*255*65536;
+            let n=material*u64::from(coverage)+u64::from((0x971ad3u32>>shift)&255)*(255-u64::from(coverage))*255*65536;
+            expected|=(((n+den/2)/den)as u32)<<shift;
+        }
+        assert_eq!(image_mix_coverage(samples,73,149,0x971ad3,coverage,Some(0x3366cc)),expected);
+    }
+}
