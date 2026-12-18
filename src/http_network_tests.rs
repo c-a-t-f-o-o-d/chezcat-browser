@@ -18,6 +18,46 @@ fn request_head(stream: &mut TcpStream) -> String {
 }
 
 #[test]
+fn cookie_clear_does_not_restore_an_in_flight_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = crate::url::parse(&format!("http://127.0.0.1:{}/cookie", listener.local_addr().unwrap().port())).unwrap().0;
+    let (requested_tx, requested_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let peer = std::thread::spawn(move || {
+        let (mut old, _) = listener.accept().unwrap();
+        assert!(request_head(&mut old).starts_with("GET /cookie "));
+        requested_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        old.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: stale=one; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        drop(old);
+        let (mut fresh, _) = listener.accept().unwrap();
+        assert!(request_head(&mut fresh).starts_with("GET /cookie "));
+        fresh.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: fresh=two; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let cookies = Arc::new(crate::cookies::Session::default());
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), None);
+            pool.fetch_document(&url, &Request::Get, FetchMode::Normal).unwrap()
+        });
+        requested_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(cookies.clear().unwrap(), 0);
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap().status, 200);
+    });
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), None);
+    assert_eq!(pool.fetch_document(&url, &Request::Get, FetchMode::Normal).unwrap().status, 200);
+    peer.join().unwrap();
+    let visible = cookies.document(&url);
+    assert!(visible.contains("fresh=two"), "{visible}");
+    assert!(!visible.contains("stale=one"), "{visible}");
+    cookies.set_document(&url, "script=three; Path=/").unwrap();
+    assert!(cookies.document(&url).contains("script=three"));
+}
+
+#[test]
 fn hsts_policy_upgrades_direct_and_redirect_targets_before_plain_http_bytes() {
     fn rejecting_tls_peer() -> (u16, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

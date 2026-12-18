@@ -37,6 +37,7 @@ pub struct Session {
 struct Store {
     cookies: Vec<Cookie>,
     next_creation: u64,
+    clear_generation: u64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -136,15 +137,23 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    /// Clear every cookie in this in-memory browser session. The shared lock
-    /// makes the action atomic across tabs and network workers. A later
-    /// response may establish a new cookie; no names or values are returned.
+    /// Clear every cookie in this in-memory browser session. Responses from
+    /// exchanges started before this clear cannot restore the removed state.
+    /// Later exchanges and document writes may establish new cookies.
     pub fn clear(&self) -> Result<usize, String> {
         let mut store = self.store.lock()
             .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        let next = store.clear_generation.checked_add(1)
+            .ok_or("Cookie clear generation is exhausted.")?;
         let removed = store.cookies.len();
         store.cookies.clear();
+        store.clear_generation = next;
         Ok(removed)
+    }
+
+    pub(crate) fn clear_generation(&self) -> Result<u64, String> {
+        self.store.lock().map(|store| store.clear_generation)
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())
     }
 
     /// Process one Set-Cookie field value, not a comma-joined header list.
@@ -160,10 +169,19 @@ impl Session {
 
     /// Process a credential-eligible HTTP Set-Cookie in the authorized storage
     /// scope. SameSite context includes redirect history for subresources.
+    #[cfg(test)]
     pub(crate) fn set_http_with_access(
         &self, url: &HttpUrl, header: &str, access: Access<'_>, same_site: bool,
     ) -> Result<(), String> {
         self.set_at_with_access(url, header, access, true, same_site, now_seconds())
+    }
+
+    pub(crate) fn set_http_with_access_at_generation(
+        &self, url: &HttpUrl, header: &str, access: Access<'_>, same_site: bool,
+        expected_clear_generation: u64,
+    ) -> Result<(), String> {
+        self.set_at_with_access_checked(url, header, access, true, same_site, now_seconds(),
+            Some(expected_clear_generation))
     }
 
     /// Process a document.cookie assignment. Invalid/protected writes return
@@ -204,7 +222,15 @@ impl Session {
     }
 
     fn set_at_with_access(
-        &self, url: &HttpUrl, text: &str, access: Access<'_>, http: bool, same_site: bool, now: i64,
+        &self, url: &HttpUrl, text: &str, access: Access<'_>, http: bool, same_site: bool,
+        now: i64,
+    ) -> Result<(), String> {
+        self.set_at_with_access_checked(url, text, access, http, same_site, now, None)
+    }
+
+    fn set_at_with_access_checked(
+        &self, url: &HttpUrl, text: &str, access: Access<'_>, http: bool, same_site: bool,
+        now: i64, expected_clear_generation: Option<u64>,
     ) -> Result<(), String> {
         let mut cookie = parse_cookie(url, text, access, http, now)?;
         if !same_site && cookie.same_site != SameSite::None {
@@ -214,6 +240,9 @@ impl Session {
             .store
             .lock()
             .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        if expected_clear_generation.is_some_and(|expected| expected != store.clear_generation) {
+            return Err("Cookie session was cleared during the HTTP exchange.".into());
+        }
         store.cookies.retain(|old| !old.expired(now));
 
         // A non-secure response cannot overlay a Secure cookie at its path or
