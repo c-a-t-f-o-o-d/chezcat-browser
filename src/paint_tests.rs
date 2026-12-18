@@ -144,3 +144,37 @@ fn colored_bitmap_fractional_sampling_and_no_repeat_gaps_preserve_phase() {
         assert_eq!(image_mix_coverage(samples,73,149,0x971ad3,coverage,Some(0x3366cc)),expected);
     }
 }
+
+#[test]
+fn uniform_bitmap_material_full_frames_preserve_coverage_phase_and_alpha() {
+    let mut fingerprint=0xcbf29ce484222325u64;
+    let mut cases=0;
+    for (x,y,w,h) in [(2,3,30,20),(-4,-3,23,17),(1,2,7,4)] {
+        let rect=ClipRect::new(x,y,w,h);
+        let origin=ClipRect::new(x-3,y-2,w+7,h+5);
+        for radius in [0.0,3.0,8.0,1000.0] {
+            for clip in [None,Some(ClipRect::new(5,4,15,13))] {
+                for repeat in [[false,false],[true,false],[false,true],[true,true]] {
+                    for position in [[(0.0,0.0);2],[(1.0,-3.0);2],[(0.5,2.0),(0.5,-2.0)]] {
+                        for size in [BackgroundSize::Auto,BackgroundSize::Contain,BackgroundSize::Cover] {
+                            for alpha in [0u32,128,255] {for backing in [None,Some(0x3366cc)] {
+                                let bitmap=Bitmap{width:1,height:1,pixels:vec![(alpha<<24)|0x228844]};
+                                let mut p=style();p.scale=1.25;p.repeat=repeat;p.position=position;p.size=size;
+                                let mut canvas=Canvas::new(40,30);canvas.pixels.fill(0xbbaadd);canvas.set_clip(clip);
+                                if let Some(color)=backing {
+                                    canvas.colored_background_image(rect,origin,Some(&bitmap),p,radius,color);
+                                } else {canvas.rounded_background_image(rect,origin,&bitmap,p,radius);}
+                                for pixel in canvas.pixels {for byte in pixel.to_le_bytes(){
+                                    fingerprint^=u64::from(byte);fingerprint=fingerprint.wrapping_mul(0x100000001b3);
+                                }}
+                                cases+=1;
+                            }}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases,5184);
+    println!("uniform bitmap surfaces: cases={cases} fingerprint={fingerprint:016x}");
+}
