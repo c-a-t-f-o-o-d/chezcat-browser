@@ -409,6 +409,7 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
         style.background_current_color=source.background_current_color;
         if name=="background" {
             style.background_clip=source.background_clip;
+            style.background_origin=source.background_origin;
             style.background_image=source.background_image.clone();
             style.background_repeat=source.background_repeat;
             style.background_position=source.background_position;
@@ -495,7 +496,7 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
         if value=="inherit" && declaration.name=="background"
             && budget.copy(parent.background_image.as_ref().map_or(0,|image|image.url.len())).is_err() {
             reset_box(style,parent,&declaration.name,false);
-            style.background_clip=None;
+            style.background_clip=None;style.background_origin=None;
             return true;
         }
         let inherit=(value=="inherit" || (inherited && value=="unset"))
@@ -507,7 +508,7 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
         let raw=result.as_deref().unwrap_or("").trim();
         if budget.copy(raw.len()).is_err() {
             reset_box(style,parent,"background",false);
-            style.background_clip=None;
+            style.background_clip=None;style.background_origin=None;
             return true;
         }
         if let Some(background)=background_shorthand::parse(raw) {
@@ -516,7 +517,7 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     } else if valid_box(&declaration.name,&value) {
         apply(style,parent,&Declaration {name:declaration.name.clone(),value,important:declaration.important,stylesheet:declaration.stylesheet},has_element_parent);
     } else {reset_box(style,parent,&declaration.name,inherited);}
-    if !available && declaration.name=="background" {style.background_clip=None;}
+    if !available && declaration.name=="background" {style.background_clip=None;style.background_origin=None;}
     true
 }
 
