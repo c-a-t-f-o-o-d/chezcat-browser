@@ -218,7 +218,7 @@ impl DocumentPainter<'_> {
                             }));
                     }
                 }
-                PaintItem::Background { node, x, y, width, height, border, clip_insets, presentation, .. } => {
+                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, presentation, .. } => {
                     let y = y + top - self.scroll;
                     let visible = x < self.width && x.saturating_add(width) > 0
                         && y < bottom && y.saturating_add(height) > top;
@@ -227,11 +227,11 @@ impl DocumentPainter<'_> {
                     if self.view == View::Page && visible {
                         if let Some(bitmap) = self.backgrounds.get(&node) {
                             let rect = crate::paint::ClipRect::new(x, y, width, height);
-                            let origin = crate::paint::ClipRect::new(rect.left.saturating_add(border[3]),
-                                rect.top.saturating_add(border[0]), width.saturating_sub(border[1]).saturating_sub(border[3]),
-                                height.saturating_sub(border[0]).saturating_sub(border[2]));
-                            // Clipping changes coverage, not the padding-box
-                            // origin used for image size, position and tile phase.
+                            let origin = crate::paint::ClipRect::new(rect.left.saturating_add(origin_insets[3]),
+                                rect.top.saturating_add(origin_insets[0]), width.saturating_sub(origin_insets[1]).saturating_sub(origin_insets[3]),
+                                height.saturating_sub(origin_insets[0]).saturating_sub(origin_insets[2]));
+                            // Painting and positioning boxes remain independent;
+                            // the selected origin controls size, position and tile phase.
                             let painting = crate::paint::ClipRect::new(rect.left.saturating_add(clip_insets[3]),
                                 rect.top.saturating_add(clip_insets[0]), width.saturating_sub(clip_insets[1]).saturating_sub(clip_insets[3]),
                                 height.saturating_sub(clip_insets[0]).saturating_sub(clip_insets[2]));
