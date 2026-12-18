@@ -5049,7 +5049,7 @@ mod background_tests {
             let doc = crate::html::parse(&format!("<div id=target style='background-size:{size};background-size:-32px 24px'>T</div>"));
             assert_eq!(compute(&doc, &HashMap::new())[node(&doc, "target")].background_size, expected);
         }
-        let doc = crate::html::parse("<div id=target style='background-position:right 2px bottom 25%;background-position:top 4px right;background-repeat:repeat-y;background-repeat:repeat no-repeat;background-size:contain;background-size:contain,cover'>T</div>");
+        let doc = crate::html::parse("<div id=target style='background-position:right 2px bottom 25%;background-position:top 4px right;background-repeat:repeat-y;background-repeat:repeat no-repeat repeat;background-size:contain;background-size:contain,cover'>T</div>");
         let styles = compute(&doc, &HashMap::new());
         let style = &styles[node(&doc, "target")];
         assert_eq!(style.background_position, [

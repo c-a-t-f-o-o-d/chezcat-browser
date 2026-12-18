@@ -37,13 +37,20 @@ fn rendering(value: &str) -> Option<ImageRendering> {
 }
 
 pub(super) fn repeat(value: &str) -> Option<[bool; 2]> {
-    Some(match value {
-        "repeat" => [true, true],
-        "no-repeat" => [false, false],
-        "repeat-x" => [true, false],
-        "repeat-y" => [false, true],
-        _ => return None,
-    })
+    if value.len() > MAX_GROUPED_BOX_BYTES { return None; }
+    let axis = |word| match word { "repeat" => Some(true), "no-repeat" => Some(false), _ => None };
+    let mut words = value.split_ascii_whitespace();
+    let first = words.next()?;
+    let result = if let Some(second) = words.next() {
+        [axis(first)?, axis(second)?]
+    } else {
+        match first {
+            "repeat-x" => [true, false],
+            "repeat-y" => [false, true],
+            _ => [axis(first)?; 2],
+        }
+    };
+    words.next().is_none().then_some(result)
 }
 
 pub(super) fn size(value: &str) -> Option<BackgroundSize> {
