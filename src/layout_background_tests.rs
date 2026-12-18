@@ -28,13 +28,13 @@ fn background(
                 y,
                 width,
                 height,
-                border,
+                origin_insets,
                 presentation,
                 ..
             } if *owner == node => Some((
                 index,
                 ClipRect::new(*x, *y, *width, *height),
-                *border,
+                *origin_insets,
                 *presentation,
             )),
             _ => None,
@@ -224,5 +224,29 @@ fn bitmap_clip_insets_survive_fixed_scroll_and_empty_content_geometry() {
     for scroll in [123,0] {
         page.set_scroll(scroll);let (_,rect,_,_)=background(&page,target);assert_eq!(rect,start.translate_y(scroll));
         match page.items[index] {PaintItem::Background {clip_insets,..}=>assert_eq!(clip_insets,[5,7,5,7]),_=>unreachable!()}
+    }
+}
+
+#[test]
+fn bitmap_background_origin_and_clip_use_independent_resolved_boxes_with_zoom() {
+    for display in ["block","inline-block","flex","grid"] {for zoom in [1.0,2.0] {
+        for(origin,want_origin)in [("border-box",[0;4]),("padding-box",[2;4]),("content-box",[5,7,9,13])] {
+            for(clip,want_clip)in [("border-box",[0;4]),("padding-box",[2;4]),("content-box",[5,7,9,13])] {
+                let doc=parse(&format!("<body style='margin:0'><a id=target href=next style='display:{display};width:60px;height:40px;padding:3px 5px 7px 11px;border:2px solid transparent;background-image:url(Tile.ppm);background-origin:{origin};background-clip:{clip};background-size:50% auto;background-position:right 2px bottom 3px;background-repeat:no-repeat'></a></body>"));
+                let page=build_viewport(&doc,400,300,zoom,&HashMap::new(),&HashMap::new());let target=node(&doc,"target");let(index,rect,_,presentation)=background(&page,target);
+                assert_eq!((rect.right-rect.left,rect.bottom-rect.top),((80.0*zoom) as i32,(54.0*zoom) as i32));
+                match page.items[index] {PaintItem::Background {origin_insets,clip_insets,..}=>{assert_eq!(origin_insets,want_origin.map(|n|(n as f32*zoom)as i32));assert_eq!(clip_insets,want_clip.map(|n|(n as f32*zoom)as i32));},_=>unreachable!()}
+                assert_eq!(presentation.position,[(1.0,-2.0*zoom),(1.0,-3.0*zoom)]);assert_eq!(presentation.repeat,[false;2]);
+                assert_eq!(page.link_node_at(rect.left+1,rect.top+1),Some(target));
+            }
+        }
+    }}
+}
+#[test]
+fn bitmap_background_origin_fixed_empty_content_and_default_preserve_geometry() {
+    for(origin,expected)in [("content-box",[5,7,5,7]),("padding-box",[2;4]),("border-box",[0;4])] {
+        let doc=parse(&format!("<body style='margin:0'><a id=target href=next style='position:fixed;left:10px;top:20px;display:block;width:0;height:0;padding:3px 5px;border:2px solid red;background-image:url(Tile.ppm);background-origin:{origin}'></a></body>"));
+        let mut page=build_viewport(&doc,400,200,1.0,&HashMap::new(),&HashMap::new());let target=node(&doc,"target");let(index,start,_,_)=background(&page,target);
+        for scroll in [123,0] {page.set_scroll(scroll);let(_,rect,_,_)=background(&page,target);assert_eq!(rect,start.translate_y(scroll));match page.items[index]{PaintItem::Background{origin_insets,..}=>assert_eq!(origin_insets,expected),_=>unreachable!()}}
     }
 }

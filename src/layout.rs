@@ -354,8 +354,8 @@ pub enum PaintItem {
         height: i32,
         image: css::BackgroundImage,
         presentation: crate::paint::BackgroundPresentation,
-        border: [i32; 4],
         clip_insets: [i32; 4],
+        origin_insets: [i32; 4],
     },
     Image {
         node: usize,
@@ -3280,6 +3280,11 @@ impl<'a> Engine<'a> {
             Some(css::BackgroundClip::ContentBox) => std::array::from_fn(|side| border[side].saturating_add(padding[side])),
             _ => [0; 4],
         };
+        let origin_insets = match style.background_origin {
+            Some(css::BackgroundOrigin::BorderBox) => [0; 4],
+            Some(css::BackgroundOrigin::ContentBox) => std::array::from_fn(|side| border[side].saturating_add(padding[side])),
+            _ => border,
+        };
         let mut rounded_border = false;
         if style.background_image.is_some() || matches!(style.display, Display::Block | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineBlock) {
             let circular = if style.background_image.is_none() && (border == [0; 4] || uniform.is_some()) { style.circular_radius() } else { None };
@@ -3300,7 +3305,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let background_image = self.background_image(index, style, x, y, outer_width, 0, border, clip_insets);
+        let background_image = self.background_image(index, style, x, y, outer_width, 0, clip_insets, origin_insets);
         let borders: [Option<usize>; 4] = std::array::from_fn(|side| {
             if border[side] > 0 && !rounded_border {
                 let item=self.rect(x, y, 0, 0, colors[side]);
@@ -6899,8 +6904,8 @@ impl<'a> Engine<'a> {
         y: i32,
         width: i32,
         height: i32,
-        border: [i32; 4],
         clip_insets: [i32; 4],
+        origin_insets: [i32; 4],
     ) -> Option<usize> {
         if self.layout.items.len() >= MAX_ITEMS {
             return None;
@@ -6910,7 +6915,7 @@ impl<'a> Engine<'a> {
         self.layout.items.push(PaintItem::Background {
             node, x, y, width, height, image,
             presentation: self.background_presentation(style),
-            border, clip_insets,
+            clip_insets, origin_insets,
         });
         Some(index)
     }
