@@ -392,11 +392,17 @@ impl PolicySet {
     /// Form navigation uses every installed policy and has no default-src
     /// fallback. Script form submissions carry this snapshot through redirects.
     pub fn allows_form_action(&self, target: &Location) -> Result<(), String> {
+        self.allows_form_action_redirected(target, false)
+    }
+
+    /// Recheck every destination, but apply a host-source path only to the
+    /// initial form URL. Redirects still require matching scheme, host and port.
+    pub fn allows_form_action_redirected(&self, target: &Location, redirected: bool) -> Result<(), String> {
         for policy in self.active(usize::MAX)? {
             if let Some(list) = &policy.forms {
                 if !list
                     .iter()
-                    .any(|source| self.resource_matches(source, target))
+                    .any(|source| self.resource_matches_redirected(source, target, redirected))
                 {
                     return Err(
                         "Content Security Policy form-action blocked this form destination.".into(),
@@ -1285,6 +1291,22 @@ mod tests {
         let mut set = policy("form-action 'self'");
         set.add_meta("form-action 'none'", 10);
         assert!(set.allows_form_action(&same).is_err());
+    }
+
+    #[test]
+    fn form_action_redirect_skips_only_host_source_path() {
+        let mut set = policy("form-action https://example.test/start");
+        let start = location("https://example.test/start");
+        let final_path = location("https://example.test/result");
+        let foreign = location("https://other.test/result");
+        let downgraded = location("http://example.test/result");
+        assert!(set.allows_form_action(&start).is_ok());
+        assert!(set.allows_form_action(&final_path).is_err());
+        assert!(set.allows_form_action_redirected(&final_path, true).is_ok());
+        assert!(set.allows_form_action_redirected(&foreign, true).is_err());
+        assert!(set.allows_form_action_redirected(&downgraded, true).is_err());
+        set.add_meta("form-action 'none'", 1);
+        assert!(set.allows_form_action_redirected(&final_path, true).is_err());
     }
 
     #[test]
