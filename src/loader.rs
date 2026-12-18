@@ -1155,7 +1155,7 @@ fn load_request_progressively(
         document_redirected = response.redirected;
         response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
         final_cookie_same_site = response.cookie_same_site;
-        if document_attachment(response.header("content-disposition"), cross_origin_location)? {
+        if document_attachment(crate::downloads::unambiguous_disposition(&response.headers), cross_origin_location)? {
             let events = response.events.clone();
             deliver(Delivery::Download(Box::new(response)))?;
             return Ok(LoadEnd {
@@ -3982,6 +3982,7 @@ nested.textContent = 'failExternal();';
 document.head.appendChild(nested);
 throw new Error('hidden detail');
 "#.into() },
+                        "/document-disposition-conflict" => { extra="Content-Disposition: attachment; filename=forced.html\r\nContent-Disposition: inline\r\n".into(); "<title>Ordinary document</title>".into() },
                         "/document-html-then-text" => { mime="text/html"; extra="Content-Type: text/plain\r\n".into(); "<script>var html=1;</script>".into() },
                         "/document-text-then-html" => { mime="text/plain"; extra="Content-Type: text/html\r\n".into(); "<script>var html=2;</script>".into() },
                         "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
@@ -4415,6 +4416,13 @@ throw new Error('hidden detail');
         assert!(decode_module(b"\xff\xfea\0", 16, &|| Ok(())).is_err());
         assert!(decode_module(b"abcd", 3, &|| Ok(())).is_err());
         assert!(decode_module(b"x", 3, &|| Err("cancelled".into())).is_err());
+    }
+
+    #[test]
+    fn repeated_disposition_does_not_force_a_document_download() {
+        let site = Site::new();
+        let loaded = site.load("/document-disposition-conflict", http::FetchMode::Normal, true);
+        assert_eq!(loaded.document.title, "Ordinary document");
     }
 
     #[test]
