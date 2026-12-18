@@ -323,7 +323,7 @@ impl Bridge<'_> {
             return Ok(Value::Null);
         };
 
-        let response_mime = mime::parse(response.head.header("content-type").unwrap_or(""))?;
+        let response_mime = mime::parse(crate::http::response_content_type(&response.head.headers).unwrap_or(""))?;
         let override_mime = mime::parse(&record.mime)?;
         let final_mime = override_mime.as_ref().or(response_mime.as_ref());
         if final_mime.is_none_or(|mime| mime.essence != "text/html") {
@@ -558,7 +558,7 @@ impl Bridge<'_> {
         if (name == "responseXML" || name == "response" && record.response_type == "document")
             && record.document_response().is_some_and(|response| {
                 let mime = if record.mime.is_empty() {
-                    response.head.header("content-type").unwrap_or("")
+                    crate::http::response_content_type(&response.head.headers).unwrap_or("")
                 } else {
                     &record.mime
                 };
@@ -1340,7 +1340,7 @@ impl State {
     }
 }
 fn response_encoding(runtime: &mut Runtime, record: &Record, response: &core::Reply) -> Result<&'static str, String> {
-    let response_mime = mime::parse(response.head.header("content-type").unwrap_or(""))?;
+    let response_mime = mime::parse(crate::http::response_content_type(&response.head.headers).unwrap_or(""))?;
     let override_mime = mime::parse(&record.mime)?;
     // Charset selection is separate from the final MIME type: an override
     // without a charset preserves the response's charset parameter.

@@ -683,6 +683,51 @@ fn xhr_actual_app_mime_override_before_open_decodes_native_bytes() {
 }
 
 #[test]
+fn xhr_final_valid_response_mime_controls_text_charset_and_document_type() {
+    let site = Site::new();
+    site.put("/mime-charset", 200,
+        "Content-Type: text/plain;charset=windows-1252\r\nContent-Type: text/plain;charset=utf-8\r\n",
+        b"caf\xc3\xa9");
+    site.put("/mime-final-plain", 200,
+        "Content-Type: text/html;charset=utf-8\r\nContent-Type: text/plain;charset=utf-8\r\n",
+        b"<title>Should not parse</title>");
+    site.put("/mime-final-html", 200,
+        "Content-Type: text/plain;charset=utf-8\r\nContent-Type: text/html;charset=utf-8\r\n",
+        b"<title>Selected HTML</title>");
+    site.page("/mime-home", r#"
+        var text = new XMLHttpRequest();
+        text.open('GET', '/mime-charset'); text.responseType = 'text';
+        text.onload = function() {
+            if (text.responseText !== 'caf\u00e9') throw 'first charset selected';
+            var plain = new XMLHttpRequest();
+            plain.open('GET', '/mime-final-plain'); plain.responseType = 'document';
+            plain.onload = function() {
+                if (plain.response !== null || plain.responseXML !== null) throw 'first HTML selected';
+                var html = new XMLHttpRequest();
+                html.open('GET', '/mime-final-html'); html.responseType = 'document';
+                html.onload = function() {
+                    if (!(html.response instanceof Document) || html.response.title !== 'Selected HTML') throw 'final HTML refused';
+                    document.title = 'Final XHR MIME applied';
+                };
+                html.send();
+            };
+            plain.send();
+        };
+        text.send();
+    "#, "Content-Security-Policy: connect-src 'self'\r\n");
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    site.open(&mut app, "/mime-home");
+    until(&mut app, |app| app.document.title == "Final XHR MIME applied"
+        || app.scripting.as_ref().is_some_and(|page| page.error_count() != 0));
+    clean(&app);
+    assert_eq!(app.document.title, "Final XHR MIME applied");
+    for path in ["/mime-charset", "/mime-final-plain", "/mime-final-html"] {
+        assert_eq!(site.count(path), 1);
+    }
+}
+
+#[test]
 fn xhr_actual_app_charset_selection_fallback_replacement_and_bom_use_network_bytes() {
     let site = Site::new();
     // These requests explicitly use responseType text; default XML sniffing is separate.
