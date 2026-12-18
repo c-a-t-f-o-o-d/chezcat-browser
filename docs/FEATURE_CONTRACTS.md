@@ -562,3 +562,17 @@ declared cell height. Existing authored offline App coverage checks caption text
 images, pixels, links, resize, scrolling and dynamic style changes. Intrinsic
 wrapper sizing, spans, collapsed borders, fragmentation and full table formatting
 acceptance remain partial; this coverage does not establish live-site acceptance.
+
+
+Normal-flow separate-border table sizing includes the largest admitted caption
+min-content contribution in both its used minimum width and intrinsic table
+width. Caption padding, borders and horizontal margins contribute once; grid
+edges remain separate. A smaller declared cell width retains its measured
+content minimum, allowing a nested caption-sized table to contribute to the
+containing columns. Narrow declared or maximum table widths no longer make
+an admitted unbreakable caption overflow solely because captions were omitted
+from table sizing. Captions with display:none or out-of-flow positioning do not contribute;
+invisible normal-flow captions retain their layout contribution. Full automatic/fixed
+table widths, percentages, spans, baselines, collapsed borders and fragmentation
+remain partial. Authored offline fixture coverage does not establish live-site
+acceptance or a general performance improvement.
