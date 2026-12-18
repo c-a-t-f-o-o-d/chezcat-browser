@@ -633,3 +633,14 @@ lists still establish a transform containing block. Raw layout offsets and nativ
 form ownership are preserved. General rotation, scaling, skew, perspective,
 nonzero-z transforms, SVG transforms and transform animation remain partial or
 unsupported; this does not establish general affine rendering compatibility.
+
+Genuine translation-only matrix values can round-trip from computed style back
+through the author style declaration, including direct assignment, setProperty,
+Object.assign and cssText. The admitted matrix and zero-z, 2D-compatible matrix3d
+forms retain canonical numeric serialization, explicit identity and translation
+list composition through the existing geometry, painting and input consumers.
+All nontranslation coefficients must match identity before numeric narrowing;
+general affine, perspective and nonzero-z matrices remain unsupported. Existing
+finite coordinate and source budgets remain. Offline App restoration, scrolling,
+resize and native state checks do not establish live-site or general performance
+acceptance.

@@ -1,4 +1,4 @@
-//! Bounded translations from the real author cascade, without matrix shims.
+//! Bounded translation functions and matrices from the real author cascade.
 //! https://www.w3.org/TR/css-transforms-1/#transform-property
 use super::*;
 
@@ -47,6 +47,7 @@ enum Function {
     X,
     Y,
     Three,
+    Matrix(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -365,8 +366,43 @@ fn unsupported_function(name: &str, arguments: &Arguments<'_>) -> Result<(), Tra
     Ok(())
 }
 
+fn translation_matrix(name: &str, arguments: &Arguments<'_>) -> Result<Translation, TransformSyntax> {
+    // Validate every argument first, including invalid tokens after an otherwise
+    // unsupported number. Keep the original arity and invalid-tail precedence.
+    unsupported_function(name, arguments)?;
+    let three = name.eq_ignore_ascii_case("matrix3d");
+    let mut values = [0.0f64; 16];
+    for (index, value) in values.iter_mut().enumerate().take(arguments.count) {
+        *value = numeric(arguments.get(index), false)?;
+    }
+    // Classify before narrowing to the existing f32 length representation. A
+    // nearly-identity affine matrix must not silently become a translation.
+    let (x, y) = if three {
+        for (index, value) in values.iter().copied().enumerate() {
+            if matches!(index, 12 | 13) { continue; }
+            let expected = if matches!(index, 0 | 5 | 10 | 15) { 1.0 } else { 0.0 };
+            if value != expected { return Err(TransformSyntax::Unsupported); }
+        }
+        (values[12], values[13])
+    } else {
+        if values[..4] != [1.0, 0.0, 0.0, 1.0] {
+            return Err(TransformSyntax::Unsupported);
+        }
+        (values[4], values[5])
+    };
+    // Matrix translation coordinates are CSS pixels. Preserve the same finite
+    // admitted coordinate range as the original translation function parser.
+    if x.abs() > 10_000.0 || y.abs() > 10_000.0 {
+        return Err(TransformSyntax::Unsupported);
+    }
+    Ok(Translation { function: Function::Matrix(three), x: Length::Px(x as f32), y: Length::Px(y as f32) })
+}
+
 fn translation(name: &str, arguments: &str) -> Result<Translation, TransformSyntax> {
     let arguments = self::arguments(arguments)?;
+    if name.eq_ignore_ascii_case("matrix") || name.eq_ignore_ascii_case("matrix3d") {
+        return translation_matrix(name, &arguments);
+    }
     let function = if name.eq_ignore_ascii_case("translate") {
         Function::Translate(false)
     } else if name.eq_ignore_ascii_case("translateX") {
@@ -376,8 +412,6 @@ fn translation(name: &str, arguments: &str) -> Result<Translation, TransformSynt
     } else if name.eq_ignore_ascii_case("translate3d") {
         Function::Three
     } else if [
-        "matrix",
-        "matrix3d",
         "translateZ",
         "scale",
         "scaleX",
@@ -521,14 +555,31 @@ fn length_text(length: Length) -> String {
 }
 
 fn translation_text(parsed: Translation) -> String {
-    let x = length_text(parsed.x);
-    let y = length_text(parsed.y);
     match parsed.function {
-        Function::Translate(false) => format!("translate({x})"),
-        Function::Translate(true) => format!("translate({x}, {y})"),
-        Function::X => format!("translateX({x})"),
-        Function::Y => format!("translateY({y})"),
-        Function::Three => format!("translate3d({x}, {y}, 0px)"),
+        Function::Matrix(three) => {
+            let coordinate = |length| {
+                let Length::Px(value) = length else { unreachable!("matrix coordinates are pixels") };
+                if value == 0.0 { 0.0 } else { value }
+            };
+            let (x, y) = (coordinate(parsed.x), coordinate(parsed.y));
+            if three {
+                format!("matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, {x}, {y}, 0, 1)")
+            } else {
+                format!("matrix(1, 0, 0, 1, {x}, {y})")
+            }
+        }
+        function => {
+            let x = length_text(parsed.x);
+            let y = length_text(parsed.y);
+            match function {
+                Function::Translate(false) => format!("translate({x})"),
+                Function::Translate(true) => format!("translate({x}, {y})"),
+                Function::X => format!("translateX({x})"),
+                Function::Y => format!("translateY({y})"),
+                Function::Three => format!("translate3d({x}, {y}, 0px)"),
+                Function::Matrix(_) => unreachable!("matrix serialization handled above"),
+            }
+        }
     }
 }
 
