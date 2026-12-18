@@ -3244,17 +3244,18 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        let natural_width = if style.display == Display::Table {
-            let intrinsic = self.intrinsic(index, depth);
-            available
-                .max((intrinsic.minimum - horizontal).max(0))
-                .min((intrinsic.preferred - horizontal).max(0))
-        } else {
-            available.saturating_sub(margin[1] + margin[3] + horizontal)
-        };
         let width = self
             .dimension(style.width, Some(available), style, horizontal)
-            .unwrap_or(natural_width)
+            .unwrap_or_else(|| {
+                if style.display == Display::Table {
+                    let intrinsic = self.intrinsic(index, depth);
+                    available
+                        .max((intrinsic.minimum - horizontal).max(0))
+                        .min((intrinsic.preferred - horizontal).max(0))
+                } else {
+                    available.saturating_sub(margin[1] + margin[3] + horizontal)
+                }
+            })
             .clamp(0, MAX_WIDTH);
         let width = self
             .constrained(
