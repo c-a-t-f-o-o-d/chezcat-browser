@@ -369,3 +369,56 @@ fn individual_translate_whole_style_atomic_refusal_budget_and_percentage_transfo
     run(&mut doc,&mut forms,&mut page,"target.style.translate='7px';if(getComputedStyle(target).translate!=='7px')throw 'individual new job recovery';");
     kept(&doc,&forms,&mut page);
 }
+
+
+#[test]
+fn calculated_translate_genuine_cssom_computed_geometry_and_native_ownership() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.transform='translate(calc(25% + 10px), calc(50% - 5px))';
+s.translate='calc(5% + 10px) calc(5px + 0%)';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 35, 21)')throw 'calculated own transform';
+var translated=getComputedStyle(target).translate;
+if(translated.indexOf('%')<0||translated.indexOf('em')>=0)throw 'computed mixed percentage retained';
+var r=target.getBoundingClientRect();if(r.x!==90||r.y!==56)throw 'calculated own reference composition';
+s.setProperty('transform','translateX(calc(2 * (10px + 5%))) translateY(calc(2em - 4px))','important');
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 30, 28)'||s.getPropertyPriority('transform')!=='important')throw 'calculated list and font';
+s.cssText='translate:calc(10px + 5%) 5px;transform:translate(calc(25% + 10px),calc(50% - 5px));color:red';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 35, 21)')throw 'calculated whole style';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'calculated native attribute ownership';
+"#);
+    kept(&doc,&forms,&mut page);
+}
+
+
+#[test]
+fn calculated_translate_atomic_refusal_prepaid_budgets_and_job_recovery() {
+    let (mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.cssText='color:red;translate:calc(5% + 10px) calc(2em - 4px);transform:translate(calc(25% + 10px),calc(50% - 5px))';if(getComputedStyle(target).translate!=='calc(5% + 10px) 28px')throw 'calculated computed values';");
+    let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();
+    for source in [
+        "target.style.cssText='color:blue;translate:calc(1vw + 2px)'",
+        "target.style.translate='1px 2px calc(0px)'",
+        "target.style.transform='translate(calc(2px / 0))'",
+    ] {
+        let commits=page.dom_commit_generation();
+        let result=page.console_eval(&mut doc,&mut forms,source);
+        assert_eq!(result.errors,1);assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));
+        assert_eq!(page.dom_commit_generation(),commits);
+        run(&mut doc,&mut forms,&mut page,"if(getComputedStyle(target).translate!=='calc(5% + 10px) 28px')throw 'calculated refusal changed state';");
+    }
+    for copies in [false,true] {
+        page.begin_job();let commits=page.dom_commit_generation();
+        let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
+        if copies {bridge.state.copy_work=0;} else {bridge.state.host_work=0;}
+        for _ in 0..2 {
+            assert!(bridge.set_style(target,"translate","calc(10px + 5%) calc(4px + 2%)","").is_err());
+            assert_eq!(bridge.doc.attr(target,"style"),Some(raw.as_str()));
+            assert_eq!(bridge.state.dom_commits,commits);
+            assert_eq!(if copies {bridge.state.copy_work} else {bridge.state.host_work},0);
+        }
+    }
+    run(&mut doc,&mut forms,&mut page,"target.style.translate='calc(20px + 0%)';if(getComputedStyle(target).translate!=='calc(0% + 20px)')throw 'calculated new job recovery';");
+    kept(&doc,&forms,&mut page);
+}
