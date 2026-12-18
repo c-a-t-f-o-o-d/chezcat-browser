@@ -189,6 +189,11 @@ impl App {
     }
 
     pub fn download_link(&mut self, href: &str, suggested: Option<String>) {
+        if let Err(error) = self.document_policy.allows_link_download() {
+            self.show_downloads();
+            self.download_error(error);
+            return;
+        }
         match navigation::resolve(href, &self.base_location) {
             Ok(location) => self.download_location(location, suggested),
             Err(error) => {
@@ -1044,6 +1049,53 @@ mod tests {
                     "downloads-light.ppm"
                 },
             );
+        }
+    }
+
+    #[test]
+    fn sandboxed_native_link_download_requires_allow_downloads() {
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let mut nonce = [0u8; 8];
+        crate::random::fill(&mut nonce).unwrap();
+        let token: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let scratch = Scratch(std::env::temp_dir().join(format!("chezcat-sandbox-download-{token}")));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let source = scratch.0.join("page.html");
+        std::fs::write(&source, b"<a href=payload.bin download>Save file</a>").unwrap();
+        std::fs::write(scratch.0.join("payload.bin"), b"fixture payload").unwrap();
+        for (header, allowed) in [
+            ("sandbox", false),
+            ("sandbox allow-downloads", true),
+            ("sandbox allow-downloads, sandbox", false),
+        ] {
+            let mut app = App::new();
+            let mut settings = app.profile.data().clone();
+            settings.settings.download_folder =
+                Some(scratch.0.join("Downloads").to_string_lossy().into_owned());
+            app.profile.save(settings).unwrap();
+            app.open(&source);
+            app.wait_for_load();
+            assert!(!app.failed, "{}", app.status);
+            app.document_policy.add_header(header);
+            let run = app.page.runs.iter().find(|run| run.link.is_some()).unwrap();
+            let (x, y) = (run.x + 2, run.y + app.content_top() + 2);
+            assert!(app.download_at(x, y));
+            if allowed {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while app.downloads_active() {
+                    app.poll_load();
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                assert_eq!(app.downloads.entries()[0].status, Status::Complete, "{header}");
+            } else {
+                assert!(!app.downloads_active(), "{header}");
+                assert!(app.downloads.entries().is_empty(), "{header}");
+                assert!(app.status.contains("sandbox"), "{header}: {}", app.status);
+            }
         }
     }
 
