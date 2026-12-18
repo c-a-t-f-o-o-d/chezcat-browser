@@ -2307,7 +2307,7 @@ impl<'a> Engine<'a> {
                     None
                 }
             };
-            let canvas_size = (image && self.canvas(node)).then(|| self.image_dimensions(node, &original, cb.width));
+            let canvas_size = (image && self.canvas(node)).then(|| self.image_dimensions(node, &original, cb.width, None));
             let mut specified_width = self
                 .dimension(original.width, Some(cb.width), &original, edges[0])
                 .or_else(|| hint("width"))
@@ -4114,7 +4114,7 @@ impl<'a> Engine<'a> {
                     if intrinsic_style.width.has_percentage() {
                         intrinsic_style.width = Length::Auto;
                     }
-                    self.image_dimensions(node, &intrinsic_style, 0).0
+                    self.image_dimensions(node, &intrinsic_style, 0, None).0
                 } else if tag != "img" && !self.video(node) && !self.inline_svg(node) {
                     let mut intrinsic_style = (*style).clone();
                     if intrinsic_style.width.has_percentage() {
@@ -4123,7 +4123,7 @@ impl<'a> Engine<'a> {
                     if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
                         intrinsic_style.max_width = None;
                     }
-                    self.image_control_dimensions(node, &intrinsic_style, 0).0
+                    self.image_control_dimensions(node, &intrinsic_style, 0, None).0
                 } else if tag == "img" && self.image_sizes.contains_key(&node)
                     && (style.width == Length::Auto || style.width.has_percentage())
                     && !style.height.has_percentage()
@@ -4136,7 +4136,7 @@ impl<'a> Engine<'a> {
                     if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
                         intrinsic_style.max_width = None;
                     }
-                    self.image_dimensions(node, &intrinsic_style, 0).0
+                    self.image_dimensions(node, &intrinsic_style, 0, None).0
                 } else {
                     self.doc
                         .attr(node, "width")
@@ -6374,11 +6374,11 @@ impl<'a> Engine<'a> {
             && !self.finished()).then_some((node, false));
     }
 
-    fn image_control_dimensions(&self, node: usize, style: &Style, available: i32) -> (i32, i32) {
+    fn image_control_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         // The decoded constraint solver converts every bound and definite size
         // from border-box once; retain the old fallback conversion otherwise.
         if !style.border_box || self.image_sizes.get(&node).is_some_and(|&(w,h)|w>0 && h>0) {
-            return self.image_dimensions(node, style, available);
+            return self.image_dimensions(node, style, available, height_reference);
         }
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
@@ -6418,7 +6418,7 @@ impl<'a> Engine<'a> {
                 .map(pixels)
         });
         used.border_box = false;
-        self.image_dimensions(node, &used, available)
+        self.image_dimensions(node, &used, available, None)
     }
 
     fn image_control(&mut self, node: usize, style: &Style) {
@@ -6430,7 +6430,7 @@ impl<'a> Engine<'a> {
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
         let mut margin = self.edges(style.margin, available, style, true);
-        let (content_width, content_height) = self.image_control_dimensions(node, style, available);
+        let (content_width, content_height) = self.image_control_dimensions(node, style, available, self.flow.definite_height);
         if content_width == 0 || content_height == 0 {
             return;
         }
@@ -6556,7 +6556,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn image_dimensions(&self, node: usize, style: &Style, available: i32) -> (i32, i32) {
+    fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         if self.canvas(node) { return self.canvas_dimensions(node, style, available); }
         let natural = self.image_sizes.get(&node).copied();
         let attribute = |name| {
@@ -6616,8 +6616,16 @@ impl<'a> Engine<'a> {
                 || self.loaded_image_control(node))
             && natural.is_some_and(|(w, h)| w > 0 && h > 0)
         {
+            // Intrinsic measurement supplies no basis. Actual placement uses
+            // only a specified containing content height, never natural height.
+            let explicit_height = if style.height.has_percentage() {
+                height_reference.and_then(|reference| self.length(style.height, reference, style))
+                    .or_else(|| attribute("height"))
+            } else {
+                explicit_height
+            };
             return self.decoded_image_dimensions(style, available, explicit_width, explicit_height,
-                (natural_width, natural_height));
+                (natural_width, natural_height), height_reference);
         }
         let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);
         let mut height = explicit_height
@@ -6651,7 +6659,7 @@ impl<'a> Engine<'a> {
 
     fn decoded_image_dimensions(
         &self, style: &Style, available: i32, width: Option<i32>, height: Option<i32>,
-        natural: (i32, i32),
+        natural: (i32, i32), height_reference: Option<i32>,
     ) -> (i32, i32) {
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
@@ -6663,10 +6671,10 @@ impl<'a> Engine<'a> {
         let bound = |value, reference, edge| self.dimension(value, reference, style, edge)
             .unwrap_or(0).clamp(0, MAX_WIDTH);
         let low = [bound(style.min_width, Some(available), edges[0]),
-            bound(style.min_height, None, edges[1])];
+            bound(style.min_height, height_reference, edges[1])];
         let high = [style.max_width.and_then(|value| self.dimension(value, Some(available), style, edges[0]))
                 .unwrap_or(MAX_WIDTH).clamp(low[0], MAX_WIDTH),
-            style.max_height.and_then(|value| self.dimension(value, None, style, edges[1]))
+            style.max_height.and_then(|value| self.dimension(value, height_reference, style, edges[1]))
                 .unwrap_or(MAX_WIDTH).clamp(low[1], MAX_WIDTH)];
         let (nw, nh) = natural;
         let proportional = |value: i32, numerator: i32, denominator: i32| {
@@ -6747,7 +6755,7 @@ impl<'a> Engine<'a> {
         let mut margin = self.edges(style.margin, available, style, true);
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
-        let (width, height) = self.image_dimensions(node, style, available);
+        let (width, height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         if !self.canvas(node) && (width == 0 || height == 0) {
             return;
         }
@@ -8735,3 +8743,7 @@ mod hit_chunk_tests {
 #[cfg(test)]
 #[path = "layout_image_control_constraint_tests.rs"]
 mod image_control_constraint_tests;
+
+#[cfg(test)]
+#[path = "layout_replaced_percentage_height_tests.rs"]
+mod replaced_percentage_height_tests;
