@@ -1,0 +1,11 @@
+//! Original table background layer ownership and cell-area coverage controls.
+use super::*;
+fn fixture(z:f32)->(Document,Layout){
+ let d=crate::html::parse("<!doctype html><style>html,body{margin:0}.t{display:table;width:240px;background:#eeddaa;border-spacing:6px 8px}.g{display:table-row-group;background:#228844}.r{display:table-row}.c{display:table-cell;width:100px;height:40px;padding:0;border:0}.override{background:#884422}</style><div class=t><div class=g id=group><div class=r><div class=c id=a>A</div><div class=c id=b>B</div></div><div class='r override' id=row><div class=c id=c>C</div><div class=c id=d>D</div></div></div><div class=r><div class=c id=tail>Tail</div></div><div class=g id=hidden style='display:none'><div class=r><div class=c>Hidden</div></div></div><div class=g id=empty></div></div>");
+ let p=build_viewport(&d,640,480,z,&HashMap::new(),&HashMap::new());(d,p)
+}
+fn node(d:&Document,id:&str)->usize{(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap()}
+fn rects(p:&Layout,n:usize)->Vec<(i32,i32,i32,i32,u32)>{p.items.iter().filter_map(|i|if let PaintItem::Rect{node,x,y,width,height,color,..}=i{(*node==n).then_some((*x,*y,*width,*height,*color))}else{None}).collect()}
+#[test]fn table_group_colors_cover_only_originating_cell_border_boxes(){for z in[0.5,1.0,1.5,2.0]{let(d,p)=fixture(z);let actual=rects(&p,node(&d,"group"));let expected:Vec<_>=["a","b","c","d"].iter().map(|id|{let r=p.border_rects[node(&d,id)].unwrap();(r.x,r.y,r.width,r.height,0x228844)}).collect();assert_eq!(actual,expected);}}
+#[test]fn table_row_colors_do_not_cover_separate_border_spacing(){for z in[0.5,1.0,1.5,2.0]{let(d,p)=fixture(z);let actual=rects(&p,node(&d,"row"));let expected:Vec<_>=["c","d"].iter().map(|id|{let r=p.border_rects[node(&d,id)].unwrap();(r.x,r.y,r.width,r.height,0x884422)}).collect();assert_eq!(actual,expected);}}
+#[test]fn table_hidden_empty_and_tail_rows_retain_original_geometry(){for z in[0.5,1.0,1.5,2.0]{let(d,p)=fixture(z);assert!(rects(&p,node(&d,"hidden")).is_empty());assert!(rects(&p,node(&d,"empty")).is_empty());assert!(!p.runs.iter().any(|r|r.text=="Hidden"));let a=p.border_rects[node(&d,"a")].unwrap();let tail=p.border_rects[node(&d,"tail")].unwrap();assert_eq!(tail.x,a.x);assert!(tail.y>a.y+a.height);assert_eq!(p.client_boxes[node(&d,"group")].unwrap().height,(88.0*z).round()as i32);}}
