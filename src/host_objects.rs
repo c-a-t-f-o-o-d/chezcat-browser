@@ -176,7 +176,7 @@ impl Runtime {
     }
 
     pub(crate) fn define_media_query_interface(&mut self, window: u32) -> Result<(), String> {
-        use super::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA};
+        use super::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA, MEDIA_QUERY_ADD_LISTENER, MEDIA_QUERY_REMOVE_LISTENER};
         let marker = self.inhibit_transient_collection();
         let result = (|| {
             let allocation = self.allocate_host_function_with_length(window, MEDIA_QUERY_LIST, 0).map_err(Fault::new)?;
@@ -193,6 +193,8 @@ impl Runtime {
             self.objects[prototype].prototype = Some(Ordinary::Object(parent));
             self.define_readonly_node_getter(prototype, window, "matches", MEDIA_QUERY_MATCHES)?;
             self.define_readonly_node_getter(prototype, window, "media", MEDIA_QUERY_MEDIA)?;
+            self.deferred_host_method(prototype, window, "addListener", MEDIA_QUERY_ADD_LISTENER, 1)?;
+            self.deferred_host_method(prototype, window, "removeListener", MEDIA_QUERY_REMOVE_LISTENER, 1)?;
             self.store_property(properties, "prototype".into(), Value::Object(prototype), Some((false, false, false)))?;
             self.store_property(prototype, "constructor".into(), constructor.clone(), Some((false, true, true)))?;
             self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String(MEDIA_QUERY_LIST.into()), Some((false, false, true)))?;
