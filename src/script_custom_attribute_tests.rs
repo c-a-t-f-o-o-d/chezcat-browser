@@ -88,3 +88,59 @@ item.setAttribute('orientation','horizontal');label.setAttribute('placement','en
 if(item.getAttribute('orientation')!=='horizontal'||label.getAttribute('placement')!=='end')throw 'state';
 "#);
 }
+
+#[test]
+fn custom_html_component_metadata_uses_real_attribute_consumers() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var component=document.createElement('state-panel');document.body.appendChild(component);
+var observer=new MutationObserver(function(){throw 'undrained metadata';});
+observer.observe(component,{attributes:true,attributeOldValue:true});
+component.setAttribute('RAIL','seed');
+var attribute=component.getAttributeNode('rail'), attributes=component.attributes;
+attribute.value='ready';
+component.setAttribute('density','compact');component.setAttribute('frameworkstate','initialized');
+if(component.getAttribute('rail')!=='ready'||attributes.getNamedItem('rail')!==attribute||
+   attribute.ownerElement!==component||component.getAttributeNames().join(',')!=='rail,density,frameworkstate')throw 'metadata storage';
+if(!component.matches('[rail="ready"][density="compact"]')||
+   document.querySelector('state-panel[frameworkstate="initialized"]')!==component)throw 'metadata selectors';
+var clone=component.cloneNode(true);
+if(clone.getAttribute('rail')!=='ready'||clone.getAttributeNode('rail')===attribute||
+   clone.outerHTML.indexOf('density="compact"')<0)throw 'metadata clone';
+component.removeAttribute('rail');
+if(attribute.ownerElement!==null||attribute.value!=='ready'||attributes.getNamedItem('rail')!==null)throw 'metadata removal';
+if(!component.toggleAttribute('ready')||component.toggleAttribute('ready'))throw 'metadata toggle';
+var records=observer.takeRecords();observer.disconnect();
+if(records.length!==7||records[0].oldValue!==null||records[1].oldValue!=='seed'||records[4].oldValue!=='ready')throw 'metadata records';
+for(var record of records){if(record.target!==component||record.type!=='attributes'||record.attributeNamespace!==null)throw 'metadata record ownership';}
+"#);
+}
+
+#[test]
+fn custom_html_component_metadata_preserves_exact_dom_string_values() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var component=document.createElement('state-panel'), units=String.fromCharCode(0xd800,65,0xdfff);
+component.setAttribute('frameworkstate',units);
+var attribute=component.getAttributeNode('frameworkstate');
+if(component.getAttribute('frameworkstate')!==units||attribute.value!==units)throw 'exact metadata units';
+var observer=new MutationObserver(function(){throw 'undrained units';});observer.observe(component,{attributes:true,attributeOldValue:true});
+attribute.value='changed';var records=observer.takeRecords();observer.disconnect();
+if(records.length!==1||records[0].oldValue!==units||component.getAttribute('frameworkstate')!=='changed')throw 'metadata old units';
+"#);
+}
+
+#[test]
+fn custom_html_component_metadata_keeps_native_sink_refusals_atomic() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc,&mut forms,&mut page,"var component=document.createElement('state-panel');component.id='component';document.body.appendChild(component);");
+    let node=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{id:Some(id),..}if id=="component")).unwrap();
+    let snapshot=format!("{:?}",doc.nodes);
+    let retained=page.state.retained;let commits=page.state.dom_commits;
+    for name in ["src","href","srcdoc","onclick","is","http-equiv","accept-charset"] {
+        let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
+        assert!(bridge.public_attribute(node,AttributeName::unqualified(name.into()),Some("refused".into())).is_err(),"{name}");
+        assert_eq!(format!("{:?}",bridge.doc.nodes),snapshot);
+        assert_eq!(bridge.state.retained,retained);assert_eq!(bridge.state.dom_commits,commits);
+    }
+}
