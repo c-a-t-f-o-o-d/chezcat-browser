@@ -173,6 +173,7 @@ impl Bridge<'_> {
 
     pub(super) fn frame_node_interface(&self,handle:u32)->Option<&'static str> {
         let(index,offset)=frame_handle(handle)?;let frame=self.state.blank_frames.get(index)?;
+        if offset==7 {return frame.connected.then_some("History");}
         if offset==1 {return Some(if frame.connected {"Document"}else{"Node"});}
         if !matches!(offset,4..=6) {return None;}
         let node=frame.document.nodes.get((offset-3) as usize)?;
@@ -187,7 +188,8 @@ impl Bridge<'_> {
     pub(super) fn frame_instance_window(&self, handle:u32) -> Option<u32> {
         let (index,offset)=frame_handle(handle)?;
         let frame=self.state.blank_frames.get(index)?;
-        (matches!(offset,0..=2) || matches!(offset,4..=6) && (offset-3) < frame.document.nodes.len() as u32)
+        (matches!(offset,0..=2) || offset==7 && frame.connected
+            || matches!(offset,4..=6) && (offset-3) < frame.document.nodes.len() as u32)
             .then(||window(index))
     }
 
@@ -596,6 +598,10 @@ impl Bridge<'_> {
                     "window" | "self" | "globalThis" => Value::Host(handle),
                     "document" => Value::Host(window(index) + 1),
                     "location" => Value::Host(window(index) + 2),
+                    "history" => {
+                        if !frame.connected { return Err("Retained child History browsing context is retired.".into()); }
+                        Value::Host(window(index) + 7)
+                    },
                     "parent" | "top" => Value::Host(WINDOW),
                     "frameElement" => if frame.connected { Value::Host(node_handle(frame.owner)) } else { Value::Null },
                     "closed" => Value::Bool(!frame.connected),
@@ -614,6 +620,16 @@ impl Bridge<'_> {
                     "origin" => Value::String("null".into()),
                     "host" | "hostname" | "port" | "search" | "hash" => Value::String(String::new()),
                     _ => return Err(format!("Blank child Location property {property:?} is not implemented.")),
+                },
+                7 => {
+                    if !frame.connected { return Err("Retained child History browsing context is retired.".into()); }
+                    match property {
+                        "length" => Value::Number(1.0),
+                        "state" => Value::Null,
+                        "scrollRestoration" => Value::String("auto".into()),
+                        "prototype" => Value::Undefined,
+                        _ => return Err(format!("Blank child History property {property:?} is not implemented.")),
+                    }
                 },
                 1 | 4..=6 => {
                     let node = if offset == 1 { 0 } else { (offset - 3) as usize };
@@ -742,6 +758,25 @@ mod tests {
     }
 
     const CREATE: &str = "var f=document.createElement('iframe');f.hidden=true;document.body.appendChild(f);var w=f.contentWindow;";
+
+    #[test]
+    fn original_child_history_read_fixture() {
+        let source = format!("{CREATE}{}", r#"
+var h=w.history;
+if(h!==w.history||h===history||h.length!==1||h.state!==null)throw 'child History identity or initial state';
+if(w.Function('return history;')()!==h||w.Function('h','return h.state;')(h)!==null)throw 'child History realm';
+if(Object.getPrototypeOf(h)!==w.History.prototype||Object.getPrototypeOf(h)===History.prototype||!(h instanceof w.History))throw 'child History prototype';
+if(typeof h.replaceState!=='function'||h.replaceState!==w.History.prototype.replaceState||h.replaceState===history.replaceState)throw 'child History methods';
+"#);
+        let (mut doc,mut forms,mut page,outcome)=start(&source,&crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors,0,"{}",page.report());
+        page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None });
+        for expression in ["w.history;", "h.length;", "w.Function('h','return h.state;')(h);"] {
+            let result=page.console_eval(&mut doc,&mut forms,expression);
+            assert_eq!(result.errors,1,"{expression}: {}",page.report());
+            assert!(page.report().contains("same-origin"),"{}",page.report());
+        }
+    }
 
     #[test]
     fn initial_blank_load_is_synchronous_and_captures_without_bubbling() {
@@ -1972,7 +2007,7 @@ w.eval("Object.defineProperty(Object.prototype,'prototype',{get:function(){throw
         let outcome=page.console_eval(&mut doc,&mut forms,"if(location.prototype!==undefined||childLocation.prototype!==undefined||location.href!=='https://example.test/parent/page'||childLocation.href!=='about:blank')throw 'denied mutation changed receiver';");
         assert_eq!(outcome.errors,0,"{}",page.report());
         let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};
-        for handle in [window(0)+3,window(0)+7,window(MAX_BLANK_FRAMES-1)+2] {
+        for handle in [window(0)+3,window(0)+8,window(MAX_BLANK_FRAMES-1)+2] {
             assert_eq!(bridge.location_instance_owner(handle),None);
             assert!(!bridge.ordinary_lookup_tail_property(handle,"prototype"));
             assert!(bridge.get(handle,"prototype").is_err());
@@ -1998,7 +2033,7 @@ w.eval("Object.defineProperty(Object.prototype,'prototype',{get:function(){throw
     fn history_replace_state_uses_canonical_main_method_and_checks_saved_child_callers() {
         let source = format!("{CREATE}{}", r#"
 var historyRead=w.Function('h','return h.state;'),lengthRead=w.Function('h','return h.length;'),methodRead=w.Function('h','return h.replaceState;');
-var method=methodRead(history);
+var method=methodRead(history),childMethod=w.history.replaceState;
 if(Object.getPrototypeOf(method)!==Function.prototype||Object.getPrototypeOf(method)===w.Function.prototype||method.length!==2||method!==history.replaceState)throw 'History method owner';
 var forward=w.Function('f','h','url','return f.call(h,null,"",url);'),coercions=0,url={toString:function(){coercions++;return '/next';}};
 document.title='history-owner-ready';
@@ -2008,14 +2043,17 @@ document.title='history-owner-ready';
         page.set_history_context(HistoryData::Null, false, 7);
         let outcome = page.console_eval(&mut doc, &mut forms, "if(historyRead(history)!==null||lengthRead(history)!==7)throw 'same-origin state/count';forward(method,history,url);if(coercions!==1)throw 'conversion';");
         assert_eq!(outcome.errors, 0, "{}", page.report());
+        let outcome = page.console_eval(&mut doc, &mut forms, "childMethod.bind(history)(null,'','/borrowed');");
+        assert_eq!(outcome.errors,0,"{}",page.report());
+        assert!(page.state.history.active.as_ref().unwrap().borrow().current().unwrap().location.display().ends_with("/borrowed"));
         let pending = page.state.history.active.as_ref().unwrap().borrow().current().unwrap().location.clone();
-        for source in ["w.history;", "w.Function('return history;')();"] {
+        for source in ["if(w.history===history||w.history.length!==1||w.history.state!==null)throw 'child history';", "if(w.Function('return history;')()!==w.history)throw 'child History realm';"] {
             let outcome = page.console_eval(&mut doc, &mut forms, source);
-            assert_eq!(outcome.errors, 1, "{}", page.report());
+            assert_eq!(outcome.errors, 0, "{}", page.report());
             assert_eq!(page.state.history.active.as_ref().unwrap().borrow().current().unwrap().location, pending);
         }
         page.set_location(&crate::navigation::Location { url: Some(crate::url::parse("https://other.test/").unwrap().0), path: None, fragment: None, root: None });
-        for source in ["historyRead(history);", "lengthRead(history);", "methodRead(history);", "forward(method,history,url);"] {
+        for source in ["historyRead(history);", "lengthRead(history);", "methodRead(history);", "forward(method,history,url);", "childMethod.call(history,null,'','/denied');"] {
             let outcome = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(outcome.errors, 1, "{}", page.report());
             assert!(page.report().contains("same-origin"), "{}", page.report());
@@ -2202,7 +2240,8 @@ document.title='native-child-instanceof-ok';
         assert_eq!(doc.title,"native-child-instanceof-ok");
         {
             let bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};
-            for handle in [window(0)+3,window(0)+7,window(1)+1,node_handle(bridge.doc.nodes.len()+99)] {
+            assert_eq!(bridge.instance_ancestry(window(0)+7).and_then(|a|a.constructor),Some((window(0),"History")));
+            for handle in [window(0)+3,window(0)+8,window(1)+1,node_handle(bridge.doc.nodes.len()+99)] {
                 assert!(bridge.instance_ancestry(handle).is_none());
             }
         }

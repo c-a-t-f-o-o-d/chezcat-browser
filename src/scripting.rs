@@ -1508,6 +1508,7 @@ impl Page {
             .expect("fixed image constructor");
         state.native_functions.insert("Image", image);
         runtime.define_event_target_interface(WINDOW).expect("fixed EventTarget interface");
+        runtime.define_history_interface(WINDOW).expect("fixed History interface");
         runtime.define_file_reader_interface(WINDOW).expect("fixed FileReader interface");
         runtime.define_media_query_interface(WINDOW).expect("fixed MediaQueryList interface");
         runtime.define_abort_interfaces(WINDOW).expect("fixed abort interfaces");
@@ -4993,6 +4994,9 @@ impl Host for Bridge<'_> {
         ((DATASET_BASE..EVENT_BASE).contains(&object) && self.attr_element_receiver(node_handle((object-DATASET_BASE) as usize))).then_some(WINDOW)
     }
     fn expando_owner(&self,object:u32)->Option<u32> {
+        if self.frame_node_interface(object)==Some("History") {
+            return self.frame_instance_window(object);
+        }
         if script_inline_style::handle(object) {
             return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize)).then_some(WINDOW);
         }
@@ -5025,7 +5029,8 @@ impl Host for Bridge<'_> {
     fn exposed_native_prototype(&self,object:u32)->bool {
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
         if self.validity_receiver(object){return true;}
-        self.attr_receiver(object) || self.range_owner(object).is_some() || self.event_target_interface(object) || self.inert_interface(object).is_some() || self.document_interface_receiver(object)
+        self.attr_receiver(object) || object==HISTORY || self.frame_node_interface(object)==Some("History")
+            || self.range_owner(object).is_some() || self.event_target_interface(object) || self.inert_interface(object).is_some() || self.document_interface_receiver(object)
             || self.ordinary_event_owner(object).is_some() || self.standalone_target_owner(object).is_some()
             || self.abort_instance(object).is_some() || self.message_instance(object).is_some()
             || self.canvas_context_receiver(object) || self.class_list_receiver(object)
@@ -5054,6 +5059,7 @@ impl Host for Bridge<'_> {
     fn event_target_interface(&self,window:u32)->bool {window==WINDOW || self.frame_context(window).is_some()}
     fn node_interface_constants(&self,window:u32)->Option<&'static [(&'static str,u16)]> {self.event_target_interface(window).then_some(dom_tree::NODE_CONSTANTS)}
     fn instance_ancestry(&self, object:u32) -> Option<crate::javascript::NativeAncestry> {
+        if object==HISTORY {return Some(crate::javascript::NativeAncestry {window:WINDOW,constructor:Some((WINDOW,"History"))});}
         if (DATASET_BASE..EVENT_BASE).contains(&object){
             return self.attr_element_receiver(node_handle((object-DATASET_BASE) as usize)).then_some(crate::javascript::NativeAncestry{window:WINDOW,constructor:Some((WINDOW,"DOMStringMap"))});
         }
@@ -5260,6 +5266,12 @@ impl Host for Bridge<'_> {
     }
 
     fn owns_property(&self, object: u32, property: &str) -> bool {
+        if self.frame_node_interface(object) == Some("History")
+            && (script_history::history_method_length(property).is_some()
+                || matches!(property, "constructor" | "__proto__"))
+        {
+            return false;
+        }
         if script_inline_style::handle(object) {
             // CSSOM declaration names and indices are live. Other script keys
             // use ordinary per-wrapper storage and never write the style attribute.
@@ -6451,6 +6463,9 @@ impl Host for Bridge<'_> {
     }
 
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
+        if self.event_target_interface(object) && script_history::history_method_length(method).is_some() {
+            return Some(object);
+        }
         if self.event_target_interface(object) && (node_traversal_property(method).is_some() || parent_children::operation(method).is_some()
             || matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName" | NODE_TEXT_CONTENT_GET | NODE_TEXT_CONTENT_SET))
         {
@@ -7752,6 +7767,9 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if self.event_target_interface(object) && script_history::history_method_length(method).is_some() {
+            return receiver==HISTORY || self.frame_node_interface(receiver)==Some("History");
+        }
         if self.event_target_interface(object) && matches!(method,"\0Node.get.ownerDocument"|"\0Node.get.isConnected"|"\0Node.get.baseURI") {
             return self.text_content_receiver(receiver);
         }
@@ -8896,6 +8914,9 @@ impl Host for Bridge<'_> {
         if let Some(result) = self.created_event_has(object, property) { return result; }
         if script_attr::index(object).is_some() { return self.attr_has(object, property); }
         if self.is_frame_handle(object) {
+            if self.frame_node_interface(object)==Some("History")
+                && (script_history::history_method_length(property).is_some()
+                    || matches!(property,"constructor"|"__proto__")) { return Ok(false); }
             if self.message_handler_event(object, property).is_some() { return Ok(true); }
             if property=="prototype"&&self.frame_location_owner(object).is_some(){return self.frame_get(object,property).unwrap().map(|value|!matches!(value,Value::Undefined));}
             if matches!(property,"localName"|"prefix"|"namespaceURI") {return self.frame_get(object,property).unwrap().map(|value|!matches!(value,Value::Undefined));}
