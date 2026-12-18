@@ -505,11 +505,13 @@ pub struct BackgroundImage {
     pub stylesheet: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BackgroundSize {
     Auto,
     Contain,
     Cover,
+    /// Computed lengths, retained percentages and intrinsic auto axes.
+    Dimensions([Length; 2]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5055,7 +5057,7 @@ mod background_tests {
             ("auto", BackgroundSize::Auto), ("contain", BackgroundSize::Contain),
             ("cover", BackgroundSize::Cover),
         ] {
-            let doc = crate::html::parse(&format!("<div id=target style='background-size:{size};background-size:32px 24px'>T</div>"));
+            let doc = crate::html::parse(&format!("<div id=target style='background-size:{size};background-size:-32px 24px'>T</div>"));
             assert_eq!(compute(&doc, &HashMap::new())[node(&doc, "target")].background_size, expected);
         }
         let doc = crate::html::parse("<div id=target style='background-position:right 2px bottom 25%;background-position:top 4px right;background-repeat:repeat-y;background-repeat:repeat no-repeat;background-size:contain;background-size:contain,cover'>T</div>");
@@ -6034,6 +6036,10 @@ mod border_default_tests;
 #[cfg(test)]
 #[path = "css_inset_value_tests.rs"]
 mod inset_value_tests;
+
+#[cfg(test)]
+#[path = "css_background_size_tests.rs"]
+mod background_size_tests;
 
 #[cfg(test)]
 #[path = "css_image_placement_tests.rs"]
