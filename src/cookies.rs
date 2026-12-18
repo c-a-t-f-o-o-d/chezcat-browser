@@ -231,11 +231,20 @@ impl Session {
         }
         let previous = store.cookies.iter().position(|old| {
             old.partition == cookie.partition && old.domain == cookie.domain
-                && old.path == cookie.path
+                && old.host_only == cookie.host_only && old.path == cookie.path
                 && old.name == cookie.name
         });
-        if !http && previous.is_some_and(|index| store.cookies[index].http_only) {
-            return Err("Document scripts cannot replace an HttpOnly cookie.".into());
+        // A script must not shadow an HttpOnly cookie through another identity
+        // that would be sent to the same host and path. Host-only and Domain
+        // cookies remain separate for server assignments and deletion.
+        if !http && store.cookies.iter().any(|old| {
+            old.http_only && old.partition == cookie.partition
+                && old.name == cookie.name
+                && (domain_matches(&old.domain, &cookie.domain)
+                    || domain_matches(&cookie.domain, &old.domain))
+                && path_matches(&cookie.path, &old.path)
+        }) {
+            return Err("Document scripts cannot shadow an HttpOnly cookie.".into());
         }
         // Protection checks also apply to deletion attempts.
         if cookie.expired(now) {
@@ -1078,11 +1087,11 @@ mod tests {
         let sibling = url("https://sub.example.test/login");
         session.set_at(&target,
             "auth=domain; Secure; HttpOnly; Domain=example.test; Path=/login", true, NOW).unwrap();
-        assert_eq!(request(&session, &target), "auth=domain");
+        assert_eq!(request(&session, &target), "auth=private; auth=domain");
         assert_eq!(request(&session, &sibling), "auth=domain");
         session.set_at(&target, "auth=host; Secure; HttpOnly; Path=/login", true, NOW).unwrap();
-        assert_eq!(request(&session, &target), "auth=host");
-        assert_eq!(request(&session, &sibling), "");
+        assert_eq!(request(&session, &target), "auth=host; auth=domain");
+        assert_eq!(request(&session, &sibling), "auth=domain");
     }
 
     #[test]
