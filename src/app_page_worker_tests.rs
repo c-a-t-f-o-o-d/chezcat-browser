@@ -1479,3 +1479,59 @@ fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_
     assert_eq!(original.current().unwrap().location, address);
     assert!(matches!(original.current().unwrap().data, Data::Number(n) if n == 23.0));
 }
+
+
+#[test]
+fn native_page_worker_runs_finite_calls_with_desktop_stack_contract() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Before", Some(r#"
+function descend(n){return n===0?1:descend(n-1)+1;}
+document.title='calls '+descend(64);
+"#)));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, installed);
+    assert!(matches!(event.completion, Completion::Installed(Some(Outcome { errors: 0, .. }))),
+        "{:?}", event.completion);
+    assert_eq!(worker.take_presentation().unwrap().value, "calls 65");
+    submit(&mut worker, Command::ObserveDocument(installed.origin, Box::new(|doc| {
+        assert_eq!(doc.document.title, "calls 65");
+    })));
+    next(&mut worker, &wake);
+}
+
+#[test]
+fn native_page_worker_keeps_finite_calls_through_startup_and_timer_turns() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let pool = PageWorkers::new(1).unwrap();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(1, "Before", Some(r#"
+function descend(n){return n===0?1:descend(n-1)+1;}
+queueMicrotask(function(){document.title='micro '+descend(64);});
+document.addEventListener('DOMContentLoaded',function(){document.title='ready '+descend(64);});
+setTimeout(function(){document.title='timer '+descend(64);},0);
+"#)));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "micro 65");
+    submit(&mut worker, Command::FinishLoading(installed.origin));
+    next(&mut worker, &wake);
+    worker.take_presentation();
+    submit(&mut worker, Command::Startup(installed.origin));
+    let content = next(&mut worker, &wake);
+    assert!(matches!(content.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(content.startup_task_pending);
+    assert_eq!(worker.take_presentation().unwrap().value, "ready 65");
+    submit(&mut worker, Command::Startup(installed.origin));
+    let load = next(&mut worker, &wake);
+    assert!(matches!(load.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(!load.startup_task_pending);
+    assert_eq!(worker.take_presentation().unwrap().value, "ready 65");
+    submit(&mut worker, Command::Timer(installed.origin));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert_eq!(worker.take_presentation().unwrap().value, "timer 65");
+}

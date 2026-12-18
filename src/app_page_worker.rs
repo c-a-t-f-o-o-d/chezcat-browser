@@ -488,7 +488,12 @@ impl PageWorkers {
         let active_turn = executing.clone();
         let interrupted_turn = interrupted.clone();
         let skip_paints_through = obsolete_paints.clone();
-        thread::Builder::new().name("chezcat-page".into()).spawn(move || {
+        // Page scripts moved off the executable entry thread. Match its already
+        // qualified eight-MiB reservation instead of Rust's smaller default.
+        // Native measured headroom, work/cancellation guards and the bounded
+        // worker pool still apply; reserve is virtual, committed on demand.
+        thread::Builder::new().name("chezcat-page".into())
+            .stack_size(8 * 1024 * 1024).spawn(move || {
             let _permit = permit;
             let Some((mut configure, mut present, history)) = initialize() else { return };
             let mut live: Option<(u64, PageDocument)> = None;
