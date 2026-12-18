@@ -5566,6 +5566,38 @@ mod tests {
     }
 
     #[test]
+    fn empty_image_outer_box_app_paint_flow_scroll_actions_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..40 {for x in 0..80 {ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("empty-image-boxes.html",r#"<!doctype html><html><head><title>Empty image boxes</title><style>html,body{margin:0;background:white}header{height:30px}section{height:100px}img,input{display:block;padding:4px;border:2px solid red;box-sizing:border-box;margin:0;background:white;image-rendering:pixelated}#positive{width:80px;height:40px;padding:0;border:0}#thin{width:8px;height:40px}.roomy #photo{width:40px;height:20px}button{width:100px;height:25px;margin:0;padding:0;border:0}#after{width:20px;height:5px;background:blue}</style></head><body><header><button id=reference onclick="document.title='Reference activated'">Continue</button></header><section><img id=positive src=Original.ppm alt='Original photograph'></section><section id=box><a id=photolink href='#anchor' onclick="document.title='Image link activated';event.preventDefault()"><img id=photo width=8 height=8 src=Original.ppm alt='Photograph'></a><div id=after></div></section><section><img id=thin src=Original.ppm alt='Thin photograph'></section><section><input type=image id=action width=8 height=8 src=Original.ppm alt='Continue image' onclick="document.title='Image activated'"></section><footer id=anchor style='height:600px'></footer></body></html>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+        let nodes=["positive","photo","thin","action","after","photolink"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes[..4].iter().all(|n|app.images.contains_key(n)),"all original images decoded");
+        let originals:Vec<_>=nodes[..4].iter().map(|n|{let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));b.pixels.clone()}).collect();
+        let dimensions:Vec<_>=nodes[1..4].iter().map(|&n|app.page.border_rects[n].map(|r|(r.width,r.height))).collect();println!("empty image App observed dimensions={dimensions:?}");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);assert_eq!(app.document.title,"Reference activated");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+35)as usize*first.width+10],0x228844,"positive original decoded pixels");assert_eq!(first.pixels[(app.content_top()+35)as usize*first.width+60],0x224488);
+        let mut samples=Vec::new();for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}samples.sort_unstable();println!("empty image App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,vec![Some((12,12)),Some((12,40)),Some((12,12))],"empty content retains nonempty borders and padding");
+        for (width,height) in [(640,480),(480,600)] {app.resize(width,height);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&n) in nodes[1..4].iter().enumerate(){let r=app.page.border_rects[n].unwrap();assert_eq!(Some((r.width,r.height)),dimensions[i]);let row=(app.content_top()+r.y+3-scroll)as usize;
+                assert_eq!(frame.pixels[row*frame.width+r.x as usize],0xff0000,"visible left border");assert_eq!(frame.pixels[row*frame.width+(r.x+3)as usize],0xffffff,"padding does not paint decoded content");assert_eq!(frame.pixels[row*frame.width+(r.x+r.width)as usize],0xffffff,"exclusive outer edge");
+                if i==2{assert_eq!(app.page.control_at(r.x+3,r.y+3),Some(n));assert_eq!(app.page.control_at(r.x+r.width,r.y+3),None);assert_eq!(app.image_point_at(n,r.x+3,app.content_top()+r.y+3-scroll),Some((-3,-3)));}
+            }
+            let r=app.page.border_rects[nodes[1]].unwrap();let after=app.page.border_rects[nodes[4]].unwrap();assert_eq!(after.y,r.y+r.height,"next block follows retained outer height");
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('box').className='roomy';");assert_eq!(outcome.errors,0);app.reflow();app.set_scroll(60);
+        let r=app.page.border_rects[nodes[1]].unwrap();assert_eq!((r.width,r.height),(40,20));let frame=app.draw();let (x,y)=(r.x+10,app.content_top()+r.y+8-app.scroll);assert_eq!(frame.pixels[y as usize*frame.width+x as usize],0x228844);assert_eq!(app.page.link_at(x,r.y+8),Some("#anchor"));
+        let (_,hit)=app.primary_anchor_down(x,y,false);assert!(hit.is_some());let (_,default)=app.release_anchor_pointer(hit,x,y,false,crate::scripting::AnchorMouseInput::default());assert!(matches!(default,Some(crate::app::anchor::AnchorDefault::Cancelled)));assert_eq!(app.document.title,"Image link activated");
+        let c=app.page.controls.iter().find(|c|c.node==nodes[3]).unwrap();let (x,y)=(c.x+3,app.content_top()+c.y+3-app.scroll);assert_eq!(app.image_point_at(nodes[3],x,y),Some((-3,-3)));app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.document.title,"Image activated","actual resized/scrolled empty-content image action");
+        for (i,n) in nodes[..4].iter().enumerate(){let b=&app.images[n];assert_eq!((b.width,b.height),(80,40));assert_eq!(b.pixels,originals[i],"CSS empty sizing preserves decoded resource pixels");}
+    }
+
+    #[test]
     fn positioned_image_hint_app_pixels_resize_scroll_links_actions_and_measurement() {
         let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
         for _ in 0..40 {for x in 0..80 {ppm.extend_from_slice(if x<40{&[0x22,0x88,0x44]}else{&[0x22,0x44,0x88]});}}
