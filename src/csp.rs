@@ -77,6 +77,7 @@ struct Policy {
     sandbox: bool,
     sandbox_allows_forms: bool,
     sandbox_allows_same_origin: bool,
+    sandbox_allows_downloads: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,6 +412,17 @@ impl PolicySet {
         }))
     }
 
+    /// Document-initiated downloads require every enforced sandbox to grant
+    /// the exact allow-downloads token. Browser-owned Save Page is separate.
+    pub fn allows_link_download(&self) -> Result<(), String> {
+        for policy in self.active(usize::MAX)? {
+            if policy.sandbox && !policy.sandbox_allows_downloads {
+                return Err("Content Security Policy sandbox blocked this download.".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Recheck every destination, but apply a host-source path only to the
     /// initial form URL. Redirects still require matching scheme, host and port.
     pub fn allows_form_action_redirected(&self, target: &Location, redirected: bool) -> Result<(), String> {
@@ -696,6 +708,7 @@ fn parse_policy(
         sandbox: false,
         sandbox_allows_forms: false,
         sandbox_allows_same_origin: false,
+        sandbox_allows_downloads: false,
     };
     let mut seen = std::collections::HashSet::new();
     let mut unknown_sources = 0;
@@ -740,6 +753,8 @@ fn parse_policy(
                         policy.sandbox_allows_forms = !meta;
                     } else if word.eq_ignore_ascii_case("allow-same-origin") {
                         policy.sandbox_allows_same_origin = !meta;
+                    } else if word.eq_ignore_ascii_case("allow-downloads") {
+                        policy.sandbox_allows_downloads = !meta;
                     }
                 }
                 continue;
@@ -1319,6 +1334,19 @@ mod tests {
         let mut set = policy("form-action 'self'");
         set.add_meta("form-action 'none'", 10);
         assert!(set.allows_form_action(&same).is_err());
+    }
+
+    #[test]
+    fn sandbox_link_download_requires_exact_allow_downloads_in_all_policies() {
+        assert!(policy("sandbox").allows_link_download().is_err());
+        assert!(policy("sandbox allow-downloads-extra").allows_link_download().is_err());
+        assert!(policy("sandbox allow-forms").allows_link_download().is_err());
+        assert!(policy("sandbox allow-downloads").allows_link_download().is_ok());
+        assert!(policy("sandbox ALLOW-DOWNLOADS").allows_link_download().is_ok());
+        assert!(policy("sandbox allow-downloads, sandbox").allows_link_download().is_err());
+        let mut meta = policy("default-src 'self'");
+        meta.add_meta("sandbox", 1);
+        assert!(meta.allows_link_download().is_ok());
     }
 
     #[test]
