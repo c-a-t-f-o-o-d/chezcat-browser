@@ -2632,25 +2632,25 @@ fn unique_header<'a>(
 }
 
 fn framing(status: u16, version_10: bool, headers: &[(String, String)]) -> Result<Framing, String> {
-    // A 204 ends at the header boundary and cannot carry body framing fields.
-    // Refusing them also keeps an ambiguous connection out of the reuse pool.
-    if status == 204 && (header(headers, "content-length").is_some()
-        || header(headers, "transfer-encoding").is_some()) {
-        return Err("HTTP 204 response cannot declare body framing.".into());
-    }
-    // A 304 may describe the representation's Content-Length without a body.
-    if matches!(status, 204 | 304) {
-        return Ok(Framing::Empty);
-    }
     let transfer = header(headers, "transfer-encoding").is_some();
     let length = header(headers, "content-length").is_some();
+    // A 204 ends at the header boundary and cannot carry body framing fields.
+    // Refusing them also keeps an ambiguous connection out of the reuse pool.
+    if status == 204 && (length || transfer) {
+        return Err("HTTP 204 response cannot declare body framing.".into());
+    }
     if transfer && length {
         return Err("HTTP response has both Transfer-Encoding and Content-Length.".into());
     }
+    if transfer && version_10 {
+        return Err("HTTP/1.0 cannot use Transfer-Encoding.".into());
+    }
+    // A 304 may describe the representation's Content-Length or transfer
+    // coding without a body, but still obeys cross-message framing guards.
+    if matches!(status, 204 | 304) {
+        return Ok(Framing::Empty);
+    }
     if transfer {
-        if version_10 {
-            return Err("HTTP/1.0 cannot use Transfer-Encoding.".into());
-        }
         let mut codings = headers
             .iter()
             .filter(|(name, _)| name == "transfer-encoding")
@@ -3066,6 +3066,19 @@ mod tests {
         }
         assert_eq!(parse(b"HTTP/1.1 204 No Content\r\n\r\n", 0).unwrap().status, 204);
         assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
+    }
+
+    #[test]
+    fn not_modified_rejects_ambiguous_or_legacy_transfer_framing() {
+        for (wire, reason) in [
+            (b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\nContent-Length: 42\r\n\r\n".as_slice(), "both Transfer-Encoding and Content-Length"),
+            (b"HTTP/1.0 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(), "HTTP/1.0 cannot use Transfer-Encoding"),
+        ] {
+            let error = parse(wire, 0).expect_err("unsafe 304 framing was accepted");
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 0).unwrap().status, 304);
+        assert_eq!(parse(b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", 0).unwrap().status, 304);
     }
 
     #[test]
