@@ -1753,7 +1753,8 @@ fn compute_cascade(
         };
         style.transform = computed_transform;
         if has_transform {
-            if let Some(meter) = transform_meter.as_deref_mut().or(meter.as_deref_mut()) { meter.work(applicable.len())?; }
+            if let Some(meter) = transform_meter.as_deref_mut() { meter.work(applicable.len())?; }
+            else if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
         }
         if has_transform && applicable.iter().any(|(_, d)| d.name == "translate") {
             let parent_known = parents[index].and_then(|p| individual_translates.get(&p)).is_none_or(Option::is_some);
@@ -1769,9 +1770,11 @@ fn compute_cascade(
             } else { resolve(&mut variable_budget) };
             style.translate = value;
             let first = individual_translates.is_empty();
-            if let Some(meter) = transform_meter.as_deref_mut().or(meter.as_deref_mut()) {
-                meter.work(applicable.len().saturating_add(1))?;
-                meter.copies((if first { 6 } else { 3 }) * std::mem::size_of::<(usize, Option<Transform>)>())?;
+            let copies = (if first { 6 } else { 3 }) * std::mem::size_of::<(usize, Option<Transform>)>();
+            if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len().saturating_add(1))?; meter.copies(copies)?;
+            } else if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len().saturating_add(1))?; meter.copies(copies)?;
             }
             individual_translates.try_reserve(1).map_err(|_| "Individual translate snapshot reservation failed.")?;
             individual_translates.insert(index, known.then_some(value));

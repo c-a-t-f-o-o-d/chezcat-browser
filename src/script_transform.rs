@@ -9,13 +9,6 @@ pub(super) enum Declaration {
     Unsupported,
 }
 
-pub(super) fn normalize(
-    value: &str,
-    state: &mut State,
-) -> Result<Result<String, TransformSyntax>, String> {
-    normalize_property(value, state, "transform")
-}
-
 pub(super) fn normalize_property(value: &str, state: &mut State, name: &str) -> Result<Result<String, TransformSyntax>, String> {
     let (work, copies) = crate::css::transform_source_cost(value.len());
     state.work(work)?;
@@ -25,13 +18,6 @@ pub(super) fn normalize_property(value: &str, state: &mut State, name: &str) -> 
 
 /// Retain an unsupported winning declaration so a later removal can still
 /// distinguish it from an absent declaration.
-pub(super) fn declaration(
-    style: &str,
-    state: &mut State,
-) -> Result<Declaration, String> {
-    declaration_property(style, state, "transform")
-}
-
 pub(super) fn declaration_property(style: &str, state: &mut State, property: &str) -> Result<Declaration, String> {
     let mut winner = Declaration::Absent;
     let mut important = false;
@@ -54,10 +40,6 @@ pub(super) fn declaration_property(style: &str, state: &mut State, property: &st
         important = priority;
     }
     Ok(winner)
-}
-
-pub(super) fn specified(style: &str, state: &mut State) -> Result<String, String> {
-    specified_property(style, state, "transform")
 }
 
 pub(super) fn specified_property(style: &str, state: &mut State, name: &str) -> Result<String, String> {
