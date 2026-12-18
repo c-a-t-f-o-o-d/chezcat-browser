@@ -4769,10 +4769,11 @@ impl<'a> Engine<'a> {
             };
             if let Some(width) = self.dimension(style.width, None, &style, edges) {
                 if style.display == Display::TableCell {
-                    // A cell width is a column hint, not permission to shrink
-                    // its content minimum (including a nested caption wrapper).
+                    // A finite cell width constrains its preferred contribution,
+                    // while unbreakable content (including a nested table)
+                    // remains a floor. Wrappable text need not stay unwrapped.
                     value.minimum = value.minimum.max(width);
-                    value.preferred = value.preferred.max(width).max(value.minimum);
+                    value.preferred = value.minimum;
                 } else {
                     value.preferred = width;
                     value.minimum = value.minimum.min(width);
@@ -9125,3 +9126,7 @@ fn table_excess_column_provenance_survives_rows_and_zoom() {
         assert_eq!(rect("b").x,rect("a").x+rect("a").width);
     }
 }
+
+#[cfg(test)]
+#[path = "layout_table_cell_width_tests.rs"]
+mod table_cell_width_tests;
