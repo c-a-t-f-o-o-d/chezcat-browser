@@ -53,6 +53,7 @@ pub(super) struct DomState {
     pub(super) created: node_sets::NodeSet,
     pub(super) connected: Vec<bool>,
     pub(super) pending_focus: Option<usize>,
+    pub(super) pending_blur: Option<usize>,
     pub(super) native_focus_removed:bool,
     pub(super) collections: Vec<dom_collections::TagCollection>,
     pub(super) child_lists: identity_map::IdentityMap<usize>,
@@ -329,6 +330,10 @@ impl State {
 impl Page {
     pub fn take_focus_request(&mut self) -> Option<usize> {
         self.state.dom.pending_focus.take()
+    }
+
+    pub fn take_blur_request(&mut self) -> Option<usize> {
+        self.state.dom.pending_blur.take()
     }
 }
 
@@ -622,8 +627,8 @@ impl Bridge<'_> {
             "insertBefore" => Some("insertBefore"),
             "replaceChild" => Some("replaceChild"),
             "removeChild" => Some("removeChild"),
-            "focus" if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) => {
-                Some("focus")
+            "focus" | "blur" if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) => {
+                Some(if property == "focus" { "focus" } else { "blur" })
             }
             _ => None,
         }
@@ -2176,15 +2181,21 @@ impl Bridge<'_> {
         if matches!(method, "scrollTo" | "scrollBy") {
             return self.element_scroll_method(object, method, args, None).map(Some);
         }
-        if method == "focus" {
+        if matches!(method, "focus" | "blur") {
             let node = self.node(object)?;
-            if self.state.tree.active[node]
+            if method == "blur" {
+                if self.doc.native_focus.get() == Some(node) || self.state.dom.pending_focus == Some(node) {
+                    self.state.dom.pending_focus = None;
+                    self.state.dom.pending_blur = Some(node);
+                }
+            } else if self.state.tree.active[node]
                 && self
                     .forms
                     .controls
                     .get(&node)
                     .is_some_and(|control| control.focusable())
             {
+                self.state.dom.pending_blur = None;
                 self.state.dom.pending_focus = Some(node);
             }
             return Ok(Some(Value::Undefined));

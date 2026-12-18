@@ -605,10 +605,18 @@ impl App {
     pub(super) fn apply_script_focus(&mut self)->bool {
         if self.script_jobs_paused(){return false;}
         let focus=self.scripting.as_mut().and_then(|page|page.take_focus_request());
+        let blur=self.scripting.as_mut().and_then(|page|page.take_blur_request());
         let report=self.scripting.as_mut().and_then(|page|page.take_validation_report());
         if let Some(node)=focus{self.focus_control(node);}
+        if let Some(node)=blur{self.apply_script_blur(node);}
         if let Some(report)=report{self.apply_validation_report(report);}
-        focus.is_some()||report.is_some()
+        focus.is_some()||blur.is_some()||report.is_some()
+    }
+    fn apply_script_blur(&mut self,node:usize){
+        if self.focus==Focus::Control(node){
+            self.focus=Focus::Page;
+            self.script_focus_transition(Some(node),None);
+        }
     }
     pub(super) fn apply_validation_report(&mut self,node:Option<usize>){
         if let Some(node)=node{
@@ -659,15 +667,16 @@ impl App {
 
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
-            focus, validation: validation_report, navigation, history_delta, more_history,
+            focus, blur, validation: validation_report, navigation, history_delta, more_history,
             scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images,
         } = batch;
-        let mut changed = focus.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
+        let mut changed = focus.is_some() || blur.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if more_history { self.collect_native_page_effects(); }
         if recollect_document_work && self.native_page_active() { self.collect_native_page_effects(); }
         if let Some(node) = focus {
             self.focus_control(node);
         }
+        if let Some(node) = blur { self.apply_script_blur(node); }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(request) = navigation {
             if self.admit_script_navigation() {

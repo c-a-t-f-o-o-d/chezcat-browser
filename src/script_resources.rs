@@ -18,6 +18,7 @@ pub(crate) struct BrowserRequests {
     pub(crate) more_native: bool,
     pub(crate) fetch_body_read: Option<u64>,
     pub(crate) focus: Option<usize>,
+    pub(crate) blur: Option<usize>,
     pub(crate) validation: Option<Option<usize>>,
     pub(crate) navigation: Option<Navigation>,
     pub(crate) history_delta: Option<i32>,
@@ -30,6 +31,7 @@ impl std::fmt::Debug for BrowserRequests {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserRequests")
             .field("has_focus_request", &self.focus.is_some())
+            .field("has_blur_request", &self.blur.is_some())
             .field("has_validation_report", &self.validation.is_some())
             .field("has_navigation", &self.navigation.is_some())
             .field("has_history_traversal", &self.history_delta.is_some())
@@ -149,6 +151,7 @@ impl Page {
             more_native: false,
             fetch_body_read: None,
             focus: self.take_focus_request(),
+            blur: self.take_blur_request(),
             validation: self.take_validation_report(),
             navigation,
             history_delta,
