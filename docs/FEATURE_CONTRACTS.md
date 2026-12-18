@@ -576,3 +576,15 @@ invisible normal-flow captions retain their layout contribution. Full automatic/
 table widths, percentages, spans, baselines, collapsed borders and fragmentation
 remain partial. Authored offline fixture coverage does not establish live-site
 acceptance or a general performance improvement.
+
+
+For admitted non-spanning separate-border automatic tables, remaining column
+width after preferred demands is distributed to the first eligible class:
+automatic columns with positive content width, empty automatic columns,
+specified columns with positive content width, percentage columns, then the
+remaining originating columns. Positive content and percentage classes grow
+proportionally; zero-content classes share equally. A column retains specified
+width provenance across its originating cells. Cumulative pixel rounding keeps
+the admitted total width exact. Earlier sizing guesses, fixed layout, column
+boxes, spans and full percentage sizing remain partial. Offline App coverage
+does not establish live-site acceptance or general performance improvement.
