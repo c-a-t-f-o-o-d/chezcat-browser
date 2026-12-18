@@ -568,8 +568,10 @@ impl<'a> Pool<'a> {
             return Err("A no-cors POST requires a suppressed Origin.".into());
         }
         let crossed = std::sync::atomic::AtomicBool::new(false);
+        let seen_first_hop = std::sync::atomic::AtomicBool::new(false);
         let filter = |target: &HttpUrl| {
             guard(target)?;
+            let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
             let location = crate::navigation::Location {
                 url: Some(target.clone()),
                 path: None,
@@ -577,9 +579,9 @@ impl<'a> Pool<'a> {
                 root: None,
             };
             if no_cors {
-                policy.allows_no_cors_connect(&location)?;
+                policy.allows_no_cors_connect_redirected(&location, redirected)?;
             } else {
-                policy.allows_connect(&location)?;
+                policy.allows_connect_redirected(&location, redirected)?;
             }
             if !origin.same_origin(target) {
                 if no_cors && redirect != ScriptRedirect::Follow {
