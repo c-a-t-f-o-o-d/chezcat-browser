@@ -319,3 +319,53 @@ if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'na
 "#);
     kept(&doc,&forms,&mut page);
 }
+
+
+#[test]
+fn individual_translate_genuine_cssom_independent_properties_and_atomic_recovery() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.translate='25% 50%';
+if(s.translate!=='25% 50%'||getComputedStyle(target).translate!=='25% 50%')throw 'individual specified/computed translate';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 5, 0)')throw 'translate polluted transform readback';
+var r=target.getBoundingClientRect();if(r.x!==70||r.y!==56)throw 'individual border reference composition';
+s.setProperty('translate','+12PX 0px 0em','important');
+if(s.translate!=='12px'||s.getPropertyPriority('translate')!=='important')throw 'individual normalization or priority';
+s.translate='12px, 3px';if(s.translate!=='12px')throw 'invalid assignment changed translate';
+// Unsupported host refusals are checked in a separate native job below.
+Object.assign(s,{translate:'2em 10%'});
+if(getComputedStyle(target).translate!=='32px 10%')throw 'individual computed font/percentage';
+if(s.removeProperty('translate')!=='2em 10%'||getComputedStyle(target).translate!=='none')throw 'individual removal';
+s.cssText='color:red;translate:4px 5px;transform:translateX(7px)';
+if(s.getPropertyValue('translate')!=='4px 5px'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 7, 0)')throw 'individual cssText path';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'native style ownership';
+"#);
+    let denied=page.console_eval(&mut doc,&mut forms,"target.style.translate='12px 3px 1px';");
+    assert_eq!(denied.errors,1,"nonzero z must preserve the existing fatal host refusal");
+    run(&mut doc,&mut forms,&mut page,"if(target.style.translate!=='4px 5px')throw 'unsupported z changed prior declaration';");
+    kept(&doc,&forms,&mut page);
+}
+
+
+#[test]
+fn individual_translate_whole_style_atomic_refusal_budget_and_percentage_transform_readback() {
+    let (mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.cssText='translate:25% 50%;transform:translate(10%,20%)';if(getComputedStyle(target).translate!=='25% 50%'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 10, 10.4)')throw 'separate percentage readback';var r=target.getBoundingClientRect();if(r.x!==75||Math.abs(r.y-66.4)>0.001)throw 'percentage visual composition';");
+    let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();let commits=page.dom_commit_generation();
+    let result=page.console_eval(&mut doc,&mut forms,"target.style.cssText='color:blue;translate:4px 5px 1px';");
+    assert_eq!(result.errors,1);assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
+    run(&mut doc,&mut forms,&mut page,"if(getComputedStyle(target).translate!=='25% 50%')throw 'whole style refusal recovery';");
+    for copies in [false,true] {
+        page.begin_job();let commits=page.dom_commit_generation();
+        let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
+        if copies {bridge.state.copy_work=0;}else{bridge.state.host_work=0;}
+        for _ in 0..2 {
+            assert!(bridge.set_style(target,"translate","11px 13px","").is_err());
+            assert_eq!(bridge.doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(bridge.state.dom_commits,commits);
+            assert_eq!(if copies{bridge.state.copy_work}else{bridge.state.host_work},0);
+        }
+    }
+    run(&mut doc,&mut forms,&mut page,"target.style.translate='7px';if(getComputedStyle(target).translate!=='7px')throw 'individual new job recovery';");
+    kept(&doc,&forms,&mut page);
+}

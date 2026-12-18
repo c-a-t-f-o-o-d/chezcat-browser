@@ -4251,8 +4251,8 @@ impl Bridge<'_> {
             return Err(format!("Inline style exceeds {} KiB.", self.state.limits.host.string_bytes / 1024).into());
         }
         self.state.copies(style.len())?;
-        if name == "transform" {
-            let value = script_transform::specified(style, self.state)?;
+        if matches!(name, "transform" | "translate") {
+            let value = script_transform::specified_property(style, self.state, name)?;
             return self.string(&value);
         }
         if name == "animation-timing-function" {
@@ -4330,7 +4330,7 @@ impl Bridge<'_> {
             return Ok(());
         }
         let specified;
-        let checked = matches!(name, "transform" | "opacity" | "touch-action");
+        let checked = matches!(name, "transform" | "translate" | "opacity" | "touch-action");
         let value = if checked && !value.is_empty() {
             if value.trim().is_empty() || !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
                 return Ok(());
@@ -4344,7 +4344,7 @@ impl Bridge<'_> {
                 let Some(parsed) = metered_opacity(value, self.state)? else { return Ok(()); };
                 parsed.serialize()?
             } else {
-                match script_transform::normalize(value, self.state)? {
+                match script_transform::normalize_property(value, self.state, name)? {
                     Ok(value) => value,
                     Err(crate::css::TransformSyntax::Invalid) => return Ok(()),
                     Err(crate::css::TransformSyntax::Unsupported) => return Err("This transform exceeds the supported translation grammar.".into()),
@@ -4385,8 +4385,8 @@ impl Bridge<'_> {
                 if prior == value && important == priority.eq_ignore_ascii_case("important") { return Ok(()); }
             }
         }
-        if name == "transform" && value.is_empty()
-            && matches!(script_transform::declaration(existing, self.state)?, script_transform::Declaration::Absent)
+        if matches!(name, "transform" | "translate") && value.is_empty()
+            && matches!(script_transform::declaration_property(existing, self.state, name)?, script_transform::Declaration::Absent)
         {
             return Ok(());
         }

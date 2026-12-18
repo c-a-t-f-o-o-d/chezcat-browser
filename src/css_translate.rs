@@ -48,6 +48,7 @@ enum Function {
     Y,
     Three,
     Matrix(bool),
+    Individual,
 }
 
 #[derive(Clone, Copy)]
@@ -482,7 +483,9 @@ fn translation(name: &str, arguments: &str) -> Result<Translation, TransformSynt
     }
 }
 
-fn value(source: &str) -> Result<Value, TransformSyntax> {
+fn value(source: &str) -> Result<Value, TransformSyntax> { value_for(source, false) }
+
+fn value_for(source: &str, individual: bool) -> Result<Value, TransformSyntax> {
     let source = trim(source);
     if source.len() > MAX_TRANSFORM_BYTES {
         return Err(TransformSyntax::Unsupported);
@@ -499,6 +502,7 @@ fn value(source: &str) -> Result<Value, TransformSyntax> {
             return Ok(value);
         }
     }
+    if individual { return individual_value(source); }
     let mut remaining = source;
     let mut count = 0;
     let mut first = None;
@@ -568,6 +572,7 @@ fn translation_text(parsed: Translation) -> String {
                 format!("matrix(1, 0, 0, 1, {x}, {y})")
             }
         }
+        Function::Individual => individual_text(parsed.x, parsed.y),
         function => {
             let x = length_text(parsed.x);
             let y = length_text(parsed.y);
@@ -577,7 +582,7 @@ fn translation_text(parsed: Translation) -> String {
                 Function::X => format!("translateX({x})"),
                 Function::Y => format!("translateY({y})"),
                 Function::Three => format!("translate3d({x}, {y}, 0px)"),
-                Function::Matrix(_) => unreachable!("matrix serialization handled above"),
+                Function::Matrix(_) | Function::Individual => unreachable!("property serialization handled above"),
             }
         }
     }
@@ -622,7 +627,11 @@ fn single_value(source: &str) -> bool {
 /// charge the existing bounded CSS source preflight for at most 2048 bytes;
 /// it covers all temporary strings and the one returned string. Custom names
 /// and var() token spelling remain case-sensitive and unchanged.
-pub(crate) fn normalize_transform(source: &str) -> Result<String, TransformSyntax> {
+pub(crate) fn normalize_transform(source: &str) -> Result<String, TransformSyntax> { normalize_property(source, false) }
+
+pub(crate) fn normalize_individual_translate(source: &str) -> Result<String, TransformSyntax> { normalize_property(source, true) }
+
+fn normalize_property(source: &str, individual: bool) -> Result<String, TransformSyntax> {
     if source.len() > MAX_TRANSFORM_BYTES {
         return Err(TransformSyntax::Unsupported);
     }
@@ -637,7 +646,7 @@ pub(crate) fn normalize_transform(source: &str) -> Result<String, TransformSynta
     if custom_properties::has_var(&cleaned) {
         return Ok(raw.to_owned());
     }
-    let parsed = value(&cleaned)?;
+    let parsed = value_for(&cleaned, individual)?;
     Ok(match parsed {
         Value::Translation(parsed) => translation_text(parsed),
         Value::Translations(list) => {
@@ -708,6 +717,15 @@ fn computed_list(list: Vec<Translation>, font: f32, root: f32) -> Option<Transfo
 /// Highest-priority-first traversal of the existing selector cascade. Invalid
 /// literals are excluded at parse time; unsupported winners remain unknown.
 pub(super) fn cascade<'a>(
+    parent: Transform, parent_known: bool, font: f32, root: f32,
+    declarations: impl Iterator<Item = (&'a Declaration, bool)>,
+    variables: &custom_properties::Variables, budget: &mut custom_properties::Budget,
+) -> (Transform, bool) {
+    cascade_property(parent, parent_known, font, root, declarations, variables, budget, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn cascade_property<'a>(
     parent: Transform,
     parent_known: bool,
     font: f32,
@@ -715,6 +733,7 @@ pub(super) fn cascade<'a>(
     declarations: impl Iterator<Item = (&'a Declaration, bool)>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
+    individual: bool,
 ) -> (Transform, bool) {
     let mut skip_inline = false;
     for (declaration, is_inline) in declarations {
@@ -724,12 +743,12 @@ pub(super) fn cascade<'a>(
         let substituted = custom_properties::has_var(&declaration.value);
         let parsed = if substituted {
             match variables.substitute(&declaration.value, budget) {
-                Ok(Some(text)) => value(&text),
+                Ok(Some(text)) => value_for(&text, individual),
                 Ok(None) => return (Transform::None, true),
                 Err(()) => return (Transform::None, false),
             }
         } else {
-            value(&declaration.value)
+            value_for(&declaration.value, individual)
         };
         match parsed {
             Ok(Value::Translation(parsed)) => {
@@ -752,4 +771,52 @@ pub(super) fn cascade<'a>(
         }
     }
     (Transform::None, true)
+}
+
+
+pub(super) fn valid_individual_declaration(source: &str) -> bool {
+    !matches!(value_for(source, true), Err(TransformSyntax::Invalid)) || custom_properties::has_var(source)
+}
+
+// Split only at CSS whitespace outside a balanced function. Commas never
+// separate individual translate coordinates. Parse every component before
+// returning an unsupported result so invalid tails cannot mask a fallback.
+fn individual_value(source: &str) -> Result<Value, TransformSyntax> {
+    let mut parts = Arguments { values: [None; 16], count: 0 };
+    let (mut start, mut depth) = (0, 0usize);
+    for (i, byte) in source.bytes().enumerate() {
+        match byte {
+            b'(' => { depth += 1; if depth > 32 { return Err(TransformSyntax::Unsupported); } }
+            b')' => depth = depth.checked_sub(1).ok_or(TransformSyntax::Invalid)?,
+            b',' if depth == 0 => return Err(TransformSyntax::Invalid),
+            b' ' | b'\t' | b'\n' | b'\r' | 12 if depth == 0 => {
+                if start < i { parts.push(&source[start..i])?; }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 { return Err(TransformSyntax::Invalid); }
+    if start < source.len() { parts.push(&source[start..])?; }
+    if !(1..=3).contains(&parts.count) { return Err(TransformSyntax::Invalid); }
+    let x = length(parts.get(0), true);
+    let y = if parts.count > 1 { length(parts.get(1), true) } else { Ok(Length::Px(0.0)) };
+    let z = if parts.count > 2 { length(parts.get(2), false) } else { Ok(Length::Px(0.0)) };
+    let ((x, y), z) = combine(combine(x, y), z)?;
+    if z.resolve(0.0, 1.0, 1.0) != Some(0.0) { return Err(TransformSyntax::Unsupported); }
+    if parts.count == 3 {
+        let raw = parts.get(2);
+        let end = number_end(raw).ok_or(TransformSyntax::Invalid)?;
+        // Underflow must not turn a genuinely nonzero third coordinate into
+        // an admitted 2D plane. Only an all-zero significand is zero.
+        if raw[..end].split(['e', 'E']).next().unwrap_or("").bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return Err(TransformSyntax::Unsupported);
+        }
+    }
+    Ok(Value::Translation(Translation { function: Function::Individual, x, y }))
+}
+
+pub(crate) fn individual_text(x: Length, y: Length) -> String {
+    let x = length_text(x);
+    if matches!(y, Length::Px(0.0)) { x } else { format!("{x} {}", length_text(y)) }
 }

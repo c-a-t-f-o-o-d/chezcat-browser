@@ -60,7 +60,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn transform_establishes_cb(&self, node: usize) -> bool {
-        self.styles[node].transform != css::Transform::None && self.transformable(node)
+        (self.styles[node].transform != css::Transform::None || self.styles[node].translate != css::Transform::None) && self.transformable(node)
     }
 
     pub(super) fn transformed_parent(&self, node: usize) -> Option<usize> {
@@ -162,10 +162,8 @@ impl Engine<'_> {
             self.transformable(node)
                 && (self.layout.client_boxes[node].is_some()
                     || self.layout.offset_unavailable[node])
-                && !matches!(
-                    self.layout.computed_properties.read_transform(node),
-                    Ok(Some(css::Transform::None)) | Ok(None)
-                )
+                && (!matches!(self.layout.computed_properties.read_transform(node), Ok(Some(css::Transform::None)) | Ok(None))
+                    || !matches!(self.layout.computed_properties.read_translate(node), Ok(Some(css::Transform::None)) | Ok(None)))
         });
         if !needed {
             return Ok(());
@@ -287,11 +285,12 @@ impl Engine<'_> {
             order.push(node);
             let transformable = self.transformable(node);
             let value = self.layout.computed_properties.read_transform(node);
+            let individual = self.layout.computed_properties.read_translate(node);
             let mut certain = parent_known;
             let own = if transformable {
-                match value {
-                    Ok(Some(value)) => {
-                        active[node] = value != css::Transform::None;
+                match (value, individual) {
+                    (Ok(Some(value)), Ok(Some(individual))) => {
+                        active[node] = value != css::Transform::None || individual != css::Transform::None;
                         // Without a measured reference/containing box, retain
                         // bounded visual fallback but never certify descendant
                         // geometry from a guessed transformed containing block.
@@ -302,7 +301,14 @@ impl Engine<'_> {
                             Some(delta) => {
                                 self.layout.transform_translations[node] =
                                     Some(delta.map(|value| value / f64::from(self.zoom)));
-                                delta
+                                match self.resolve_translation(node, individual) {
+                                    Some(extra) => {
+                                        let sum = [delta[0] + extra[0], delta[1] + extra[1]];
+                                        if sum.iter().all(|v| v.is_finite() && v.abs() <= f64::from(MAX_HEIGHT)) { sum }
+                                        else { certain = false; delta }
+                                    }
+                                    None => { certain = false; delta }
+                                }
                             }
                             None => {
                                 certain = false;
@@ -310,8 +316,8 @@ impl Engine<'_> {
                             }
                         }
                     }
-                    Ok(None) => [0.0; 2],
-                    Err(_) => {
+                    (Ok(None), Ok(None)) => [0.0; 2],
+                    _ => {
                         certain = false;
                         [0.0; 2]
                     }
