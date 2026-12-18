@@ -139,7 +139,14 @@ fn extended_names_prefer_utf8_and_preserve_literal_percent_in_plain_names() {
         None
     );
     assert!(is_attachment(" Attachment ; filename=a.txt"));
+    assert!(is_attachment("attachment"));
+    assert!(is_attachment("attachment; filename=fallback.txt; filename*=UTF-8''%FF"));
+    assert!(!is_attachment("attachment; filename=one.html; FILENAME=two.html"));
+    assert!(!is_attachment("attachment; filename=\"unfinished"));
+    assert!(!is_attachment("attachment; size=1; SIZE=2"));
+    assert!(!is_attachment("attachment bogus; filename=name.txt"));
     assert!(!is_attachment("inline; filename=attachment"));
+    assert_eq!(disposition_filename("attachment; size=1; SIZE=2; filename=name.txt"), None);
 }
 
 #[test]
