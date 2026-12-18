@@ -47,7 +47,7 @@ fn background_shorthand_omissions_reset_each_represented_longhand() {
 fn background_shorthand_invalid_literals_leave_the_entire_layer_unchanged() {
     for invalid in ["url(New.ppm) red fixed", "url(New.ppm) local", "url(New.ppm) border-box",
         "url(New.ppm) padding-box", "url(New.ppm),url(Other.ppm)", "linear-gradient(red,blue)",
-        "red blue", "none url(New.ppm)", "repeat no-repeat", "left red top", "left /",
+        "red blue", "none url(New.ppm)", "repeat no-repeat repeat", "left red top", "left /",
         "/ cover", "left / cover / auto", "left / -1px", "left / 1px 2px 3px",
         "left / contain auto", "url('unterminated)", "url(a b.ppm)", "rgb(1,2,3) junk",
         "url(New.ppm) rgba(1,2,3,.5)", "url(New.ppm) round"] {
@@ -136,4 +136,37 @@ fn background_shorthand_variable_resource_copy_refusal_stays_unavailable() {
     assert!(budget.usage().3);
     assert!(style.background_image.is_none());assert_eq!(style.background,None);
     assert_eq!(style.background_clip,None);
+}
+
+#[test]
+fn background_repeat_axes_shorthand_and_variables_match_longhand_consumers() {
+    for (pair, expected) in [("repeat no-repeat",[true,false]),("no-repeat repeat",[false,true]),
+        ("repeat repeat",[true;2]),("no-repeat no-repeat",[false;2]),("RePeAt No-RePeAt",[true,false])] {
+        let (doc, values)=styles(&format!(r#"
+            div{{--Pattern:{pair}}}
+            #long{{background-image:url(TileCase.PPM);background-position:right bottom;background-size:30px 20px;background-repeat:{pair};background-color:#123456}}
+            #short{{background:url(TileCase.PPM) right bottom / 30px 20px {pair} #123456}}
+            #first{{background:{pair} #123456 url(TileCase.PPM) right bottom / 30px 20px}}
+            #variable{{background:url(TileCase.PPM) right bottom / 30px 20px var(--Pattern) #123456}}
+        "#),"<div id=long></div><div id=short></div><div id=first></div><div id=variable></div>");
+        let reference=&values[node(&doc,"long")];assert_eq!(reference.background_repeat,expected,"{pair}");
+        for id in ["short","first","variable"] {same_background(reference,&values[node(&doc,id)]);}
+    }
+}
+
+#[test]
+fn background_repeat_axes_invalid_grouping_is_atomic_and_computed_failure_resets() {
+    for invalid in ["repeat no-repeat repeat","repeat-x no-repeat","repeat repeat-y",
+        "repeat-x repeat-y","repeat #abcdef no-repeat","no-repeat center repeat",
+        "repeat space","round no-repeat","repeat,no-repeat"] {
+        let (doc, values)=styles(&format!(r#"
+            div{{background:url(SeedCase.ppm) repeat-y center / cover #123456;--Bad:url(NewCase.ppm) {invalid}}}
+            #literal{{background:url(NewCase.ppm) {invalid}!important}}
+            #variable{{background:var(--Bad)}}
+        "#),"<div id=reference></div><div id=literal></div><div id=variable></div>");
+        same_background(&values[node(&doc,"reference")],&values[node(&doc,"literal")]);
+        let variable=&values[node(&doc,"variable")];
+        assert!(variable.background_image.is_none(),"{invalid}");assert_eq!(variable.background,None);
+        assert_eq!(variable.background_repeat,[true;2]);assert_eq!(variable.background_size,BackgroundSize::Auto);
+    }
 }
