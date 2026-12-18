@@ -3924,6 +3924,9 @@ mod tests {
                         "/font-mime-valid" => "<style>@font-face{font-family:Valid;src:url(/assets/first-html-last-font.ttf) format(truetype)}p{font-family:Valid}</style><p>A</p>".into(),
                         "/font-mime-invalid" => "<style>@font-face{font-family:Invalid;src:url(/assets/first-font-last-html.ttf) format(truetype)}p{font-family:Invalid}</style><p>A</p>".into(),
                         "/font-mime-malformed" => "<style>@font-face{font-family:Malformed;src:url(/assets/invalid-font-type.ttf) format(truetype)}p{font-family:Malformed}</style><p>A</p>".into(),
+                        "/image-csp-path-redirect" => { extra=format!("Content-Security-Policy: img-src http://localhost:{port}/assets/entry.ppm\r\n"); "<img id=target src=/assets/entry.ppm>".into() },
+                        "/assets/entry.ppm" => { status=302; extra="Location: /other/actual.ppm\r\n".into(); String::new() },
+                        "/other/actual.ppm" => { mime="image/x-portable-pixmap"; "P3\n1 1\n255\n255 0 0\n".into() },
                         "/image-csp-cdn" => {
                             extra=format!("Content-Security-Policy: img-src localhost:{port}\r\n");
                             let url=format!("http://localhost:{port}/public.ppm");
@@ -4238,6 +4241,20 @@ throw new Error('hidden detail');
             Some(html::MetaReferrerPolicy::Changed(Policy::NoReferrer)));
         let result = page.console_eval(&mut loaded.document, &mut forms, "if(denials!==2) throw denials;");
         assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn image_csp_path_applies_only_before_redirect() {
+        let mut site = Site::new();
+        let port = site.location.url.as_ref().unwrap().port;
+        site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
+        let loaded = site.load("/image-csp-path-redirect", http::FetchMode::Normal, true);
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/image-csp-path-redirect", "/assets/entry.ppm", "/other/actual.ppm"],
+            "events={:?}", loaded.events);
+        assert_eq!(loaded.images.len(), 1, "events={:?}", loaded.events);
     }
 
     #[test]
