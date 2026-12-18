@@ -2307,7 +2307,9 @@ impl<'a> Engine<'a> {
                     None
                 }
             };
-            let canvas_size = (image && self.canvas(node)).then(|| self.image_dimensions(node, &original, cb.width, None));
+            // Positioning has resolved the containing padding-box height,
+            // including an auto-height ancestor or the fixed viewport.
+            let canvas_size = (image && self.canvas(node)).then(|| self.image_dimensions(node, &original, cb.width, Some(cb.height)));
             let mut specified_width = self
                 .dimension(original.width, Some(cb.width), &original, edges[0])
                 .or_else(|| hint("width"))
@@ -8812,3 +8814,7 @@ mod canvas_percentage_height_tests;
 #[cfg(test)]
 #[path = "layout_canvas_ratio_constraint_tests.rs"]
 mod canvas_ratio_constraint_tests;
+
+#[cfg(test)]
+#[path = "layout_canvas_positioned_height_tests.rs"]
+mod canvas_positioned_height_tests;
