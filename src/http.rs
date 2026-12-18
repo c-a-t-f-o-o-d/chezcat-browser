@@ -1272,7 +1272,11 @@ impl<'a> Pool<'a> {
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl, mode: FetchMode,
         kind: &'static str, policy: &crate::csp::PolicySet, node: usize, unmarked: bool,
     ) -> Result<Response, String> {
-        let guard = |target: &HttpUrl| policy.check_network_image(node, origin, target, unmarked);
+        let seen_first_hop = AtomicBool::new(false);
+        let guard = |target: &HttpUrl| {
+            let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
+            policy.check_network_image_redirected(node, origin, target, unmarked, redirected)
+        };
         if origin.same_origin(url) {
             return self.fetch_kind_checked(url, limit, origin, mode, kind, &guard);
         }
