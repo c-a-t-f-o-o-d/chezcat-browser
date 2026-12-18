@@ -5621,11 +5621,12 @@ impl<'a> Engine<'a> {
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
-        let intrinsic = self.intrinsic(index, depth);
         let room = (available - margin[1] - margin[3] - horizontal).max(0);
         let width = self
             .dimension(style.width, Some(available), style, horizontal)
             .unwrap_or_else(|| {
+                // Intrinsic widths are needed only for automatic shrink-to-fit.
+                let intrinsic = self.intrinsic(index, depth);
                 room.max((intrinsic.minimum - horizontal).max(0))
                     .min((intrinsic.preferred - horizontal).max(0))
             });
@@ -8854,3 +8855,7 @@ mod empty_image_box_tests;
 #[cfg(test)]
 #[path = "layout_positioned_measure_tests.rs"]
 mod positioned_measure_tests;
+
+#[cfg(test)]
+#[path = "layout_inline_measure_tests.rs"]
+mod inline_measure_tests;
