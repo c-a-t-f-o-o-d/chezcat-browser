@@ -348,3 +348,65 @@ fn explicit_background_dimensions_resolve_auto_percent_zoom_repeat_position_and_
         }
     }
 }
+
+#[test]
+fn scaled_single_texel_samples_preserve_all_alpha_values_repeat_phase_and_clip() {
+    use crate::css::Length::Px;
+    for alpha in 0..=255u32 {
+        let bitmap = Bitmap { width: 3, height: 2, pixels: (0..6).map(|i|
+            (alpha << 24) | [0x228844,0x446699,0xab1234,0x563299,0xcdefab,0x123456][i]).collect() };
+        for rendering in [ImageRendering::CrispEdges,ImageRendering::Pixelated] {
+            for repeat in [[false,false],[true,false],[false,true],[true,true]] {
+                for (ox,oy) in [(-3,-2),(2,1)] {
+                    let mut canvas = Canvas::new(13,11);
+                    canvas.pixels.fill(0x971ad3);
+                    let clip = ClipRect::new(1,2,10,7);
+                    canvas.set_clip(Some(clip));
+                    let mut style = presentation();
+                    style.size = BackgroundSize::Dimensions([Px(6.0),Px(4.0)]);
+                    style.rendering = rendering; style.repeat = repeat;
+                    style.position = [(0.0,ox as f32),(0.0,oy as f32)];
+                    canvas.background_image(ClipRect::new(0,0,13,11),ClipRect::new(0,0,13,11),&bitmap,style);
+                    for y in 0..11i32 { for x in 0..13i32 {
+                        let (dx,dy) = (x-ox,y-oy);
+                        let mut expected = 0x971ad3;
+                        if clip.contains(x,y) && (repeat[0]||(0..6).contains(&dx)) && (repeat[1]||(0..4).contains(&dy)) {
+                            // Independent integer-expansion oracle: each original
+                            // texel occupies a 2x2 destination square, then alpha
+                            // composites over the unchanged destination color.
+                            let pixel = bitmap.pixels[(dy.rem_euclid(4)/2*3+dx.rem_euclid(6)/2) as usize];
+                            expected=0;
+                            for shift in [0,8,16] {
+                                expected |= ((((pixel>>shift)&255)*alpha+((0x971ad3>>shift)&255)*(255-alpha)+127)/255)<<shift;
+                            }
+                        }
+                        assert_eq!(canvas.pixels[y as usize*13+x as usize],expected,"{alpha}/{rendering:?}/{repeat:?}/{ox},{oy}/{x},{y}");
+                    }}
+                    assert_eq!(canvas.clip(),clip);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scaled_background_fractional_modes_have_stable_complete_surface_fingerprint() {
+    use crate::css::Length::Px;
+    let bitmap = Bitmap {width:3,height:2,pixels:vec![0x00228844,0x80446699,0xffab1234,0x40563299,0xc0cdefab,0xff123456]};
+    let mut fingerprint = 0xcbf29ce484222325u64;
+    for rendering in [ImageRendering::Auto,ImageRendering::Smooth,ImageRendering::HighQuality,ImageRendering::CrispEdges,ImageRendering::Pixelated] {
+        for (width,height) in [(1,1),(6,4),(7,5),(2,3)] {
+            for repeat in [[false,false],[true,false],[false,true],[true,true]] {
+                let mut canvas=Canvas::new(17,13);canvas.pixels.fill(0x971ad3);
+                let clip=ClipRect::new(1,2,14,9);canvas.set_clip(Some(clip));
+                let mut style=presentation();style.size=BackgroundSize::Dimensions([Px(width as f32),Px(height as f32)]);
+                style.rendering=rendering;style.repeat=repeat;style.position=[(0.5,-3.0),(1.0,2.0)];
+                canvas.background_image(ClipRect::new(-1,-2,20,18),ClipRect::new(0,0,17,13),&bitmap,style);
+                assert_eq!(canvas.clip(),clip);
+                for &pixel in &canvas.pixels {fingerprint=(fingerprint^u64::from(pixel)).wrapping_mul(0x100000001b3);}
+            }
+        }
+    }
+    println!("scaled background fractional surfaces: fingerprint={fingerprint:016x}");
+    assert_eq!(fingerprint,0xeab6540f916e21c5,"complete unchanged-source reference surfaces");
+}
