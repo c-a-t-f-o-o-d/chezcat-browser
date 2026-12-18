@@ -5426,6 +5426,41 @@ mod tests {
     }
 
     #[test]
+    fn percentage_replaced_app_pixels_hit_click_resize_scroll_and_measurement() {
+        let files=Fixture::new();let mut ppm=b"P6\n80 40\n255\n".to_vec();
+        for _ in 0..80*40 {ppm.extend_from_slice(&[0x22,0x88,0x44]);}
+        std::fs::write(files.0.join("Original.ppm"),ppm).unwrap();
+        let path=files.write("percentage-images.html",r#"<!doctype html><title>Percentage images</title><style>html,body{margin:0;background:white}div{height:100px}img,input{display:block;padding:0;border:0;margin:0;image-rendering:pixelated}#reference{width:40px;height:20px}#fraction,#action{height:50%}#bounded{max-height:20%}.changed{height:25%!important}</style><div><input type=image id=reference src=Original.ppm alt='Reference action' onclick="document.title='Reference activated'"></div><div><img id=fraction src=Original.ppm alt='Photograph'></div><div><img id=bounded src=Original.ppm alt='Bounded photograph'></div><div><input type=image id=action src=Original.ppm alt='Continue action' onclick="document.title='Percentage activated'"></div><div style='height:600px'></div>"#);
+        let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline{app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["reference","fraction","bounded","action"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes.iter().all(|n|app.images.contains_key(n)),"all four authored images decoded");
+        let dimensions:Vec<_>=nodes.iter().map(|&n|{let r=app.page.border_rects[n].unwrap();(r.width,r.height)}).collect();
+        println!("percentage replaced App observed dimensions={dimensions:?}");
+        assert_eq!(dimensions[0],(40,20),"explicit-size positive control");
+        app.pointer_down(10,app.content_top()+5,false);app.pointer_up(10,app.content_top()+5);
+        assert_eq!(app.document.title,"Reference activated","positive original click lifecycle");
+        let first=app.draw();assert_eq!(first.pixels[(app.content_top()+5) as usize*first.width+10],0x228844);
+        let mut samples=Vec::new();
+        for _ in 0..7{let start=std::time::Instant::now();for _ in 0..10{let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("percentage replaced App: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        assert_eq!(dimensions,[(40,20),(100,50),(40,20),(100,50)],"definite parent percentage height and bounds");
+        for width in [640,480]{app.resize(width,480);for scroll in [0,60]{app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+            for (i,&node) in nodes.iter().enumerate(){let r=app.page.border_rects[node].unwrap();assert_eq!((r.width,r.height),dimensions[i]);let y=r.y+5;
+                if y<scroll{continue;}
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+10],0x228844);
+                assert_eq!(frame.pixels[(app.content_top()+y-scroll) as usize*frame.width+r.width as usize],0xffffff,"exclusive content edge/{i}");
+                if i==0||i==3{assert_eq!(app.page.control_at(r.x+10,y),Some(node));assert_eq!(app.image_point_at(node,r.x+10,app.content_top()+y-scroll),Some((10,5)));}
+            }
+        }}
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('action').className='changed';");assert_eq!(outcome.errors,0);app.reflow();
+        let c=app.page.controls.iter().find(|c|c.node==nodes[3]).unwrap();let i=c.image.as_ref().unwrap();assert_eq!((i.width,i.height),(50,25));let y=app.content_top()+c.y+5-app.scroll;
+        app.pointer_down(10,y,false);app.pointer_up(10,y);assert_eq!(app.document.title,"Percentage activated","actual resized/scrolled image control click");
+    }
+
+    #[test]
     fn responsive_density_and_object_fit_reach_layout_paint_links_and_image_controls() {
         let files = Fixture::new();
         let picture="data:image/x-portable-pixmap,P3%204%202%20255%20255%200%200%200%20255%200%200%200%20255%20255%20255%20255%200%200%200%20255%20255%200%20255%200%20255%200%20255%20255";
