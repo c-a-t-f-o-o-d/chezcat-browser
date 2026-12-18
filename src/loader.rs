@@ -3983,6 +3983,7 @@ document.head.appendChild(nested);
 throw new Error('hidden detail');
 "#.into() },
                         "/document-disposition-conflict" => { extra="Content-Disposition: attachment; filename=forced.html\r\nContent-Disposition: inline\r\n".into(); "<title>Ordinary document</title>".into() },
+                        "/document-disposition-duplicate-parameter" => { extra="Content-Disposition: attachment; filename=one.html; FILENAME=two.html\r\n".into(); "<title>Valid document despite invalid disposition</title>".into() },
                         "/document-html-then-text" => { mime="text/html"; extra="Content-Type: text/plain\r\n".into(); "<script>var html=1;</script>".into() },
                         "/document-text-then-html" => { mime="text/plain"; extra="Content-Type: text/html\r\n".into(); "<script>var html=2;</script>".into() },
                         "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
@@ -4423,6 +4424,13 @@ throw new Error('hidden detail');
         let site = Site::new();
         let loaded = site.load("/document-disposition-conflict", http::FetchMode::Normal, true);
         assert_eq!(loaded.document.title, "Ordinary document");
+    }
+
+    #[test]
+    fn invalid_disposition_does_not_force_a_document_download() {
+        let site = Site::new();
+        let loaded = site.load("/document-disposition-duplicate-parameter", http::FetchMode::Normal, true);
+        assert_eq!(loaded.document.title, "Valid document despite invalid disposition");
     }
 
     #[test]
