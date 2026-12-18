@@ -4898,6 +4898,47 @@ mod tests {
     }
 
     #[test]
+    fn bitmap_background_clip_app_pixels_resize_scroll_cssom_links_and_measurement() {
+        let files = Fixture::new();
+        std::fs::write(files.0.join("clip.ppm"),b"P6\n1 1\n255\n\x22\x88\x44").unwrap();
+        let path = files.write("clip-cards.html","<!doctype html><title>Clipped decorative cards</title><style>html,body{margin:0;background:white}a{display:block;width:50%;height:80px;padding:12px;border:4px solid transparent;background-color:#112233;background-image:url(clip.ppm);background-size:100% 100%;image-rendering:pixelated}#border{background-clip:border-box}#padding{background-clip:padding-box}#content{background-clip:content-box}</style><a id=border href='next.html'></a><a id=padding href='next.html'></a><a id=content href='next.html'></a><div style='height:300px'></div>");
+        let mut app = App::new(); app.resize(640,480);app.set_javascript_enabled(true);app.open(&path);
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while app.is_loading()&&std::time::Instant::now()<deadline {app.poll_load();std::thread::sleep(std::time::Duration::from_millis(1));}
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+        let nodes=["border","padding","content"].map(|id|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(id)).unwrap());
+        assert!(nodes.iter().all(|n|app.backgrounds.contains_key(n)));
+        let first=app.draw();let pixel=|x,y|first.pixels[(app.content_top()+y) as usize*first.width+x];
+        assert_eq!(pixel(2,40),0x228844,"border-box bitmap positive control");
+        assert_eq!(pixel(40,40),0x228844,"positive control content");
+        println!("bitmap clip observations: padding_border={:#x} content_padding={:#x}",pixel(2,152),pixel(8,264));
+        let mut samples=Vec::new();
+        for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..10 {let frame=std::hint::black_box(app.draw());assert_eq!(frame.pixels,first.pixels);}samples.push(start.elapsed().as_micros());}
+        samples.sort_unstable();println!("bitmap clipping cards: median_us_per_10_draws={} samples={samples:?}",samples[3]);
+        for width in [640,480] {
+            app.resize(width,480);
+            for scroll in [0,75] {
+                app.set_scroll(scroll);assert_eq!(app.scroll,scroll);let frame=app.draw();
+                for (index,&node) in nodes.iter().enumerate() {
+                    let rect=app.page.border_rects[node].unwrap();assert_eq!((rect.x,rect.y,rect.width,rect.height),(0,index as i32*112,(width-12)/2+32,112));
+                    let local_y=if index==0&&scroll==75 {90} else {40};let page_y=rect.y+local_y;
+                    for (x,color) in [(2,if index==0 {0x228844}else{0xffffff}),(8,if index<2 {0x228844}else{0xffffff}),(40,0x228844),(rect.width-8,if index<2 {0x228844}else{0xffffff}),(rect.width-2,if index==0 {0x228844}else{0xffffff})] {
+                        assert_eq!(frame.pixels[(app.content_top()+page_y-scroll) as usize*frame.width+x as usize],color,"{width}/{scroll}/{index}/{x}");
+                        assert_eq!(app.page.link_node_at(x,page_y),Some(node));
+                    }
+                    assert_eq!(app.page.link_node_at(rect.width+1,page_y),None);
+                }
+            }
+        }
+        for (clip,edge,padding) in [("border-box",0x228844,0x228844),("padding-box",0xffffff,0x228844),("content-box",0xffffff,0xffffff)] {
+            let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,&format!("var s=document.getElementById('content').style;s.setProperty('background-clip','{clip}','important');if(s.backgroundClip!=='{clip}'||s.getPropertyPriority('background-clip')!=='important')throw 'clip admission';var saved=s.cssText;s.backgroundClip='invalid-box';if(s.cssText!==saved)throw 'invalid clip mutation';"));
+            assert_eq!(result.errors,0,"{}",app.scripting.as_ref().unwrap().report());app.reflow();let frame=app.draw();let y=264-app.scroll;
+            for (x,color) in [(2,edge),(8,padding),(40,0x228844)] {assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+x],color,"CSSOM {clip}/{x}");}
+            assert_eq!(app.page.link_node_at(8,264),Some(nodes[2]));
+        }
+    }
+
+    #[test]
     fn scaled_background_app_repaint_resize_scroll_links_and_measurement() {
         let files = Fixture::new();
         std::fs::write(files.0.join("sample.ppm"), b"P6\n2 1\n255\n\x22\x88\x44\x44\x66\x99").unwrap();
