@@ -449,7 +449,7 @@ fn fetch(
     drop(reservation);
     let fetched = fetched.map_err(|failure| failure.message)?;
     let response = fetched.response;
-    let content_type = loader::response_content_type(&response.headers).unwrap_or("").to_owned();
+    let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
         return Err(format!(
