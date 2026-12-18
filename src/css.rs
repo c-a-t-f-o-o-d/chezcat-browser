@@ -80,12 +80,15 @@ mod spacing_default_tests;
 mod radius;
 #[path="css_background_clip.rs"]
 mod background_clip;
+#[path="css_background_origin.rs"]
+mod background_origin;
 #[path="css_background_shorthand.rs"]
 mod background_shorthand;
 #[cfg(test)]
 #[path="css_background_shorthand_tests.rs"]
 mod background_shorthand_tests;
 pub use background_clip::BackgroundClip;
+pub use background_origin::BackgroundOrigin;
 #[path="css_line_height.rs"]
 mod line_height;
 #[path = "css_grid_alignment.rs"]
@@ -560,6 +563,8 @@ pub struct Style {
     pub background_current_color: bool,
     /// None retains an unsupported or resource-refused clip winner.
     pub background_clip: Option<BackgroundClip>,
+    /// None retains an unavailable positioning-area winner.
+    pub background_origin: Option<BackgroundOrigin>,
     pub background_image: Option<BackgroundImage>,
     /// Repeat the single background layer along the horizontal/vertical axes.
     pub background_repeat: [bool; 2],
@@ -638,6 +643,7 @@ impl Default for Style {
             background: None,
             background_current_color: false,
             background_clip: Some(BackgroundClip::BorderBox),
+            background_origin: Some(BackgroundOrigin::PaddingBox),
             background_image: None,
             background_repeat: [true; 2],
             background_position: [ObjectPosition::START; 2],
@@ -1441,6 +1447,7 @@ fn compute_cascade(
         position_known[index] = known;
         let mut has_radius = false;
         let mut sheet_background_clip = Some(BackgroundClip::BorderBox);
+        let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
         let mut sheet_line_height = parent.line_height;
         let mut sheet_z_index=None;
         let mut sheet_order=order::Value::default();
@@ -1608,6 +1615,8 @@ fn compute_cascade(
                     true
                 } else if line_height::apply(&mut style,&parent,declaration,priority.1,&mut sheet_line_height,&variables[index],budget) {
                     true
+                } else if background_origin::apply(&mut style,&parent,declaration,priority.1,&mut sheet_background_origin,&variables[index],budget) {
+                    true
                 } else if background_clip::apply(&mut style,&parent,declaration,priority.1,&mut sheet_background_clip,&variables[index],budget) {
                     true
                 } else if custom_properties::apply_overflow(&mut style,&parent,declaration,&variables[index],budget,&mut overflow_known[index],parent_overflow_known) {
@@ -1634,6 +1643,7 @@ fn compute_cascade(
             if !priority.1 && declaration.name == "background"
                 && (applied || background_clip::resets_background(declaration.value.trim())) {
                 sheet_background_clip = style.background_clip;
+                sheet_background_origin = style.background_origin;
             }
         }
         // currentColor computes to itself, including across explicit inherit;
@@ -3628,6 +3638,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     match name{
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
+                "background-origin"=>background_origin::valid(lower),
                 name if radius::property(name)=>radius::valid(name,lower),
                 name if scroll_margin::property(name)=>scroll_margin::valid(name,lower),
                 name if scroll_padding::property(name)=>scroll_padding::valid(name,lower),
@@ -4347,6 +4358,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.background_current_color = parent.background_current_color;
                 style.background_image = parent.background_image.clone();
                 style.background_clip = parent.background_clip;
+                style.background_origin = parent.background_origin;
                 style.background_repeat = parent.background_repeat;
                 style.background_position = parent.background_position;
                 style.background_size = parent.background_size;
