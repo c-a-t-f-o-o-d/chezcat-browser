@@ -268,6 +268,70 @@ mod completion_tests {
         Job{epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
     }
     #[test]
+    fn dynamic_classic_script_csp_path_applies_only_before_redirect() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = stop.clone();
+        let port = listener.local_addr().unwrap().port();
+        let origin = crate::url::parse(&format!("http://localhost:{port}/assets/entry.js")).unwrap().0;
+        let source = format!("script-src http://localhost:{port}/assets/entry.js");
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while seen.len() < 2 && !server_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut head = Vec::new(); let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                    head.push(byte[0]);
+                    assert!(head.len() < 16384);
+                }
+                let request = String::from_utf8(head).unwrap();
+                seen.push(request.lines().next().unwrap().to_owned());
+                if seen.len() == 1 {
+                    stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /other/actual.js\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1;").unwrap();
+                }
+            }
+            seen
+        });
+        let location = Location { url: Some(origin), path: None, root: None, fragment: None };
+        let mut policy = crate::csp::PolicySet::new(&location);
+        policy.add_header(&source);
+        let mut request = request();
+        {
+            let request = Arc::get_mut(&mut request).unwrap();
+            request.target = location.clone();
+            request.origin = location;
+            request.policy = Arc::new(policy);
+        }
+        let trust = crate::trust::Store::unconfigured();
+        let cookies = Arc::new(crate::cookies::Session::default());
+        let result = fetch(&job(request, 1), 1024, &trust, cookies, &mut Vec::new());
+        stop.store(true, Ordering::Relaxed);
+        let seen = server.join().unwrap();
+        if seen.len() == 1 {
+            assert!(result.as_ref().err().is_some_and(|error| error.contains("Content Security Policy")),
+                "unexpected first-hop failure: {:?}", result.as_ref().err());
+        }
+        assert_eq!(seen, ["GET /assets/entry.js HTTP/1.1", "GET /other/actual.js HTTP/1.1"]);
+        assert_eq!(result.unwrap().source, "1;");
+    }
+
+    #[test]
     fn dynamic_script_mime_uses_last_valid_content_type_field() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -409,11 +473,13 @@ fn fetch(
         .as_ref()
         .ok_or("Dynamic script has no HTTP document origin.")?;
     crate::http::check_classic_script_origin(origin, url)?;
+    let seen_first_hop = AtomicBool::new(false);
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
-        // Apply CSP to every redirected destination before any DNS or request,
-        // not only after the final response has already been transmitted.
-        job.request.policy.allows_script_request(
+        // The HTTP pool calls this once before each hop, including redirects.
+        // Keep CSP authority checks on every hop; only its path rule changes.
+        let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
+        job.request.policy.allows_script_request_redirected(
             job.request.policy_node,
             job.request.nonce.as_deref(),
             &Location {
@@ -423,6 +489,7 @@ fn fetch(
                 fragment: None,
             },
             job.request.insertion,
+            redirected,
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)
