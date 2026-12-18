@@ -9,6 +9,8 @@ pub(super) struct Background {
     repeat: [bool; 2],
     position: [ObjectPosition; 2],
     size: BackgroundSize,
+    origin: BackgroundOrigin,
+    clip: BackgroundClip,
 }
 
 // Keep URL strings, escapes and function arguments intact. Only top-level
@@ -45,16 +47,34 @@ fn parts(value: &str) -> Option<Vec<&str>> {
     (!result.is_empty()).then_some(result)
 }
 
+fn visual_box(value: &str) -> Option<(BackgroundOrigin, BackgroundClip)> {
+    match value {
+        "border-box" => Some((BackgroundOrigin::BorderBox, BackgroundClip::BorderBox)),
+        "padding-box" => Some((BackgroundOrigin::PaddingBox, BackgroundClip::PaddingBox)),
+        "content-box" => Some((BackgroundOrigin::ContentBox, BackgroundClip::ContentBox)),
+        _ => None,
+    }
+}
+
 pub(super) fn parse(value: &str) -> Option<Background> {
     let tokens = parts(value)?;
     let mut result = Background { color: None, current_color: false, image: None,
-        repeat: [true; 2], position: [ObjectPosition::START; 2], size: BackgroundSize::Auto };
+        repeat: [true; 2], position: [ObjectPosition::START; 2], size: BackgroundSize::Auto,
+        origin: BackgroundOrigin::PaddingBox, clip: BackgroundClip::BorderBox };
     let (mut image, mut color, mut repeat, mut position) = (false, false, false, false);
+    let mut boxes = 0;
     let mut index = 0;
     while index < tokens.len() {
         let token = tokens[index];
         let lower = token.to_ascii_lowercase();
-        if lower == "none" || lower.starts_with("url(") {
+        if let Some((origin, clip)) = visual_box(&lower) {
+            // One box sets both fields; the second replaces only the clip.
+            // The two components may be separated by other shorthand fields.
+            if boxes >= 2 { return None; }
+            if boxes == 0 { result.origin = origin; }
+            result.clip = clip;
+            boxes += 1;
+        } else if lower == "none" || lower.starts_with("url(") {
             if image { return None; }
             result.image = if lower == "none" { None } else { Some(background_image_url(token)?) };
             image = true;
@@ -112,6 +132,6 @@ pub(super) fn apply(style: &mut Style, value: Background, stylesheet: Option<usi
     style.background_repeat = value.repeat;
     style.background_position = value.position;
     style.background_size = value.size;
-    style.background_clip = Some(BackgroundClip::BorderBox);
-    style.background_origin = Some(BackgroundOrigin::PaddingBox);
+    style.background_clip = Some(value.clip);
+    style.background_origin = Some(value.origin);
 }
