@@ -18,7 +18,13 @@ fn canvas_percentages_use_definite_content_height_for_size_and_vertical_constrai
         ("height:50%;box-sizing:border-box;padding:5px;border:5px solid red",60,30)] {
         let (doc,p)=page("height:100px",style,zoom);let actual=image(&doc,&p);
         println!("canvaspercentage {style} zoom={zoom} observed={actual:?}");
-        assert_eq!(actual,((w as f32*zoom).round() as i32,(h as f32*zoom).round() as i32));
+        let expected = if style.contains("border-box") {
+            // Each edge rounds independently before border-box subtraction.
+            let edge=(5.0*zoom).round() as i32;
+            let content=(50.0*zoom).round() as i32-4*edge;
+            (2*content,content)
+        } else {((w as f32*zoom).round() as i32,(h as f32*zoom).round() as i32)};
+        assert_eq!(actual,expected);
     }}
     let (doc,p)=page("height:120px;box-sizing:border-box;padding:5px;border:5px solid red","height:50%",1.0);
     assert_eq!(image(&doc,&p),(100,50),"percentage basis is container content height");
