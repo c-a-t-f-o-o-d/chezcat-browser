@@ -142,7 +142,7 @@ fn css_translate_invalid_literals_do_not_win_and_unsupported_values_never_become
         "scale(2)",
         "matrix(2,0,0,1,2,3)",
         "translate(1vw)",
-        "translate(calc(1px + 2px))",
+        "translate(calc(1vw + 2px))",
         "translate(10001px)",
     ] {
         assert_eq!(
@@ -565,7 +565,7 @@ fn individual_translate_grammar_cascade_snapshot_and_funded_failure() {
     for source in ["1px,2px","1px 2px 0%","1px 2px 0px 4px","1px calc(1px + 2px) potato","potato","translateX(3px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Invalid), "{source}");
     }
-    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1px + 2px)"] {
+    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1vw + 2px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Unsupported), "{source}");
     }
     let (doc,out)=cascade("#parent{font-size:20px;translate:2em 25%}#inherited{font-size:10px;translate:inherit}","<div id=parent><div id=inherited></div><div id=normal></div></div><div id=variable style='--move:3px 5%;translate:var(--move)'></div><div id=bad style='translate:7px;translate:1px,2px'></div><div id=unknown style='translate:1px 2px 1px'></div>");
@@ -578,4 +578,43 @@ fn individual_translate_grammar_cascade_snapshot_and_funded_failure() {
     for (mut work,mut copies) in [(0,1_000_000),(1_000_000,0)] {
         assert!(compute_with_environment_and_properties_transform_budgeted(&doc,&HashMap::new(),None,None,&mut CssBudget::new(&mut work,&mut copies)).is_err());
     }
+}
+
+
+#[test]
+fn css_translate_calculated_units_types_bounds_and_computed_inheritance() {
+    for (source, expected) in [
+        ("translate(calc(1px + 2px))", "translate(calc(3px))"),
+        ("translate(calc(20px + 0%))", "translate(calc(0% + 20px))"),
+        ("translate(calc(20px + 2em))", "translate(calc(2em + 20px))"),
+        ("translate(calc(2 * (10px + 5%)))", "translate(calc(10% + 20px))"),
+        ("translate(calc(2px - 5px))", "translate(calc(-3px))"),
+        ("translate(calc(100% - 100% + 1em))", "translate(calc(0% + 1em))"),
+    ] { assert_eq!(normalize_transform(source), Ok(expected.to_owned()), "{source}"); }
+    for source in [
+        "translate(calc(1px + 2))", "translate(calc(2px * 3px))",
+        "translate(calc(2px / 0))", "translate(calc(1px+2px))",
+        "translate(calc(10001px))", "translate(calc(1e999px))",
+        "translate(calc(1vw + 2px))", "translate(min(1px,2px))",
+        "translate3d(1px,2px,calc(0px))",
+        "translate(calc(1px\u{000b}+\u{000b}2px))",
+    ] { assert_eq!(normalize_transform(source), Err(TransformSyntax::Unsupported), "{source}"); }
+    let (doc,out)=cascade(
+        "#parent{font-size:20px;translate:calc(5% + 2em) calc(10px - 20px)}#child{font-size:10px;translate:inherit}",
+        "<div id=parent><div id=child></div></div><div id=variable style='--move:calc(1px + 2px);transform:translate(var(--move))'></div>");
+    for id in ["parent","child"] {
+        let value=out.computed_properties.read_translate(node(&doc,id)).unwrap().unwrap();
+        let Transform::Translate{x,y}=value else { panic!("independent translate"); };
+        assert_eq!(individual_translate_text(x,y),"calc(5% + 40px) -10px");
+    }
+    expect(&doc,&out,"variable",translated(3.0,0.0));
+    let variables=custom_properties::Variables::default();
+    for source in ["transform:translate(calc(1px + 2px))", "transform:translate(CALC(1px + 2px))", "transform:var(--absent,translate(calc(1px + 2px)))"] {
+        let declarations=parse_declarations(source);
+        let mut budget=custom_properties::Budget::with_remaining(0,0);
+        assert_eq!(translate::cascade(Transform::None,true,16.0,16.0,
+            declarations.iter().map(|d|(d,false)),&variables,&mut budget),(Transform::None,false));
+    }
+    let (doc,out)=cascade("","<div id=target style='translate:calc(10000em + 1px);font-size:20px'></div>");
+    assert_eq!(out.computed_properties.read_translate(node(&doc,"target")),Err(ComputedStyleUnavailable));
 }

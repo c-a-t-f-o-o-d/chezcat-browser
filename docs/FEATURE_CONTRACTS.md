@@ -655,3 +655,16 @@ properties compose against the actual border reference box for visual geometry,
 painting and input. Explicit zero translation still establishes a containing
 block and stacking context. Nonzero z, unsupported length math and general
 affine or projective transforms remain unavailable under the existing guards.
+
+
+Calculated two-dimensional translation coordinates reuse the original bounded
+typed length-percentage evaluator. calc() accepts the supported absolute and
+font-relative length terms, percentages, typed addition/subtraction and
+number multiplication/division. Computed values resolve font lengths while
+retaining percentage dependence, including explicit zero percentages.
+Transform list composition and the independent translate property use the
+actual measured border box for painting, geometry and input. Specified
+serialization retains calculated wrappers; computed single-unit values simplify.
+Parsing storage/work and computed serialization are charged before allocation.
+Viewport math with nonzero viewport coefficients, other math functions, calculated
+third coordinates and general affine/3D/SVG transforms remain outside this slice.

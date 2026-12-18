@@ -358,3 +358,16 @@ fn individual_translate_atomic_context_clip_and_fixed_descendant() {
     let doc=document("<div style='width:20px;height:20px;translate:0px'><a id=inside href=one style='position:absolute;left:0;top:0;z-index:9;display:block;width:20px;height:20px;background:red'>A</a></div><a id=later href=two style='position:absolute;left:0;top:0;display:block;width:20px;height:20px;background:blue'>B</a>","");
     let page=measure(&doc);assert_eq!(page.link_node_at(5,5),Some(node(&doc,"later")));
 }
+
+
+#[test]
+fn calculated_translate_actual_reference_composition_and_fixed_containing_block() {
+    for (width, expected) in [(100, 50.0), (200, 80.0)] {
+        let doc=document(&format!("<div id=parent style='width:{width}px;height:40px;translate:calc(5% + 10px) calc(5px + 0%);transform:translate(calc(25% + 10px),calc(50% - 5px))'><div id=child style='position:fixed;left:2px;top:4px;width:20px;height:10px;background:red'></div></div><div id=sibling style='width:10px;height:10px'></div>"),"");
+        let page=measure(&doc);println!("calculated translate observed width={width} raw={:?} visual={:?}",page.border_rects[node(&doc,"parent")],page.visual_border_rects[node(&doc,"parent")]);
+        let p=visual(&page,&doc,"parent");assert_eq!((p.x,p.y),(expected,20.0));
+        let child=visual(&page,&doc,"child");assert_eq!((child.x,child.y),(expected+2.0,24.0));
+        assert_eq!(page.transform_translations[node(&doc,"parent")],Some([f64::from(width)*0.25+10.0,15.0]));
+        assert_eq!(page.border_rects[node(&doc,"sibling")].unwrap().y,40);
+    }
+}

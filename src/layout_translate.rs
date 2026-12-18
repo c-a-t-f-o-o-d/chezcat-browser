@@ -138,7 +138,18 @@ impl Engine<'_> {
                     f64::from(value) * f64::from(if horizontal { rect.width } else { rect.height })
                         / 100.0
                 }
-                Length::Auto|Length::Calc(_) => return None,
+                Length::Calc(value) => {
+                    let reference = if value.coefficients[1] == 0.0 { 0 } else {
+                        let rect = rect?;
+                        if horizontal { rect.width } else { rect.height }
+                    };
+                    // Font/pixel terms scale with zoom; the measured reference
+                    // box is already zoomed, so its percentage must not be twice.
+                    value.resolve(0.0, style.font_size, style.root_font_size)?
+                        * f64::from(self.zoom)
+                        + f64::from(value.coefficients[1]) * f64::from(reference) / 100.0
+                }
+                Length::Auto => return None,
             };
             (value.is_finite() && value.abs() <= f64::from(MAX_HEIGHT)).then_some(value)
         };

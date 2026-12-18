@@ -7,6 +7,8 @@ pub struct CalculatedLength {
     pub(crate) coefficients: [f32; 6], // px, percentage, em, rem, vw, vh
     pub(crate) nonnegative: bool,
     pub(crate) percentage: bool,
+    // Preserve present zero units for calculated-value serialization.
+    units: u8,
 }
 impl CalculatedLength {
     pub(crate) fn resolve(self, reference: f32, font: f32, root: f32) -> Option<f64> {
@@ -31,6 +33,33 @@ impl CalculatedLength {
             c[0], c[1], c[2], c[3], c[4], c[5]
         )
     }
+    // Transform computed values resolve font lengths, but keep percentages
+    // (including an explicit zero percent) until the real reference box exists.
+    pub(crate) fn transform_computed(mut self, font: f32, root: f32) -> Option<Length> {
+        let pixels = self.resolve(0.0, font, root)?;
+        if !pixels.is_finite() || pixels.abs() > 100_000.0 { return None; }
+        if self.units & !2 != 0 { self.units = (self.units & 2) | 1; }
+        self.coefficients = [pixels as f32, self.coefficients[1], 0.0, 0.0, 0.0, 0.0];
+        Some(match self.units {
+            1 => Length::Px(self.coefficients[0]),
+            2 => Length::Percent(self.coefficients[1]),
+            _ => Length::Calc(self),
+        })
+    }
+    pub(crate) fn transform_text(self) -> String {
+        let mut text = String::from("calc(");
+        let mut first = true;
+        // Percentage first, then dimension units in ASCII order.
+        for (slot, unit) in [(1, "%"), (2, "em"), (0, "px"), (3, "rem"), (5, "vh"), (4, "vw")] {
+            if self.units & (1 << slot) == 0 { continue; }
+            if !first { text.push_str(" + "); }
+            first = false;
+            let value = self.coefficients[slot];
+            text.push_str(&format!("{}{unit}", if value == 0.0 { 0.0 } else { value }));
+        }
+        text.push(')');
+        text
+    }
     pub(super) fn viewport(mut self, environment: Option<MediaEnvironment>) -> Self {
         if self.coefficients[4] == 0.0 && self.coefficients[5] == 0.0 {
             return self;
@@ -45,6 +74,7 @@ impl CalculatedLength {
                 c[0] = pixels as f32;
                 c[4] = 0.0;
                 c[5] = 0.0;
+                self.units = (self.units & 15) | 1;
             }
         }
         self
@@ -57,13 +87,14 @@ impl CalculatedLength {
             .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32;
         c[2] = 0.0;
         c[3] = 0.0;
+        if self.units & 12 != 0 { self.units = (self.units & !12) | 1; }
         self
     }
 }
 #[derive(Clone, Copy)]
 enum Value {
     Number(f64),
-    Length([f64; 6], bool),
+    Length([f64; 6], u8),
 }
 impl Value {
     fn scale(self, factor: f64) -> Option<Self> {
@@ -83,7 +114,7 @@ impl Value {
             (Self::Number(a), Self::Number(b), b'-') => Self::Number(a - b).scale(1.0),
             (Self::Length(a, pa), Self::Length(b, pb), b'+' | b'-') => {
                 let sign = if op == b'+' { 1.0 } else { -1.0 };
-                Self::Length(std::array::from_fn(|i| a[i] + sign * b[i]), pa || pb).scale(1.0)
+                Self::Length(std::array::from_fn(|i| a[i] + sign * b[i]), pa | pb).scale(1.0)
             }
             (value, Self::Number(factor), b'*') | (Self::Number(factor), value, b'*') => {
                 value.scale(factor)
@@ -164,7 +195,7 @@ fn expression(source: &str, physical_units: bool) -> Option<Value> {
                 };
                 let mut c = [0.0; 6];
                 c[slot] = number * factor;
-                Value::Length(c, slot == 1)
+                Value::Length(c, 1 << slot)
             };
             values.push(value);
             operand = false;
@@ -213,10 +244,13 @@ fn expression(source: &str, physical_units: bool) -> Option<Value> {
     (values.len() == 1).then(|| values[0])
 }
 pub(super) fn cost(source: &str) -> (usize, usize) {
-    let values = (source.len() / 3 + 2).saturating_mul(std::mem::size_of::<Value>());
+    cost_bytes(source.len())
+}
+pub(super) fn cost_bytes(bytes: usize) -> (usize, usize) {
+    let values = (bytes / 3 + 2).saturating_mul(std::mem::size_of::<Value>());
     (
-        source.len().saturating_mul(16),
-        values.saturating_add(source.len()).saturating_mul(2),
+        bytes.saturating_mul(16),
+        values.saturating_add(bytes).saturating_mul(2),
     )
 }
 pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
@@ -245,6 +279,7 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
         coefficients: c,
         nonnegative: !negative,
         percentage: false,
+        units: 1 << slot,
     }))
 }
 pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironment>) -> Length {
@@ -264,8 +299,8 @@ fn calculation(source: &str, physical_units: bool) -> Option<Value> {
 }
 
 pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
-    let Value::Length(c, percentage) = calculation(source, false)? else { return None; };
-    length_value(c, percentage, negative)
+    let Value::Length(c, units) = calculation(source, false)? else { return None; };
+    length_value(c, units, negative)
 }
 
 // A tab interval preserves the evaluator's number/length type. Parse once;
@@ -274,14 +309,15 @@ pub(super) fn tab_size(source: &str) -> Option<TabSize> {
     match calculation(source, true)? {
         Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
             .then(|| TabSize::Spaces(value.max(0.0) as f32)),
-        Value::Length(c, percentage) => {
-            let length = length_value(c, percentage, false)?;
+        Value::Length(c, units) => {
+            let length = length_value(c, units, false)?;
             (!length.has_percentage()).then_some(TabSize::Length(length))
         }
     }
 }
 
-fn length_value(c: [f64; 6], percentage: bool, negative: bool) -> Option<Length> {
+fn length_value(c: [f64; 6], units: u8, negative: bool) -> Option<Length> {
+    let percentage = units & 2 != 0;
     if !c
         .iter()
         .all(|v| v.is_finite() && v.abs() <= f32::MAX as f64)
@@ -306,5 +342,24 @@ fn length_value(c: [f64; 6], percentage: bool, negative: bool) -> Option<Length>
         coefficients: c.map(|v| v as f32),
         nonnegative: !negative,
         percentage,
+        units,
+    }))
+}
+
+
+// A transform has a ready length/percentage reference consumer, but no viewport
+// math consumer. Keep its existing coefficient bound instead of clamping it.
+// The outer transform grammar checks source size/depth before this evaluator.
+pub(super) fn transform_length(source: &str) -> Option<Length> {
+    if source.as_bytes().contains(&0x0b) { return None; }
+    let Value::Length(c, units) = calculation(source, false)? else { return None; };
+    if c[4] != 0.0 || c[5] != 0.0
+        || !c.iter().all(|v| v.is_finite() && v.abs() <= 10_000.0)
+    { return None; }
+    Some(Length::Calc(CalculatedLength {
+        coefficients: c.map(|v| v as f32),
+        nonnegative: false,
+        percentage: units & 2 != 0,
+        units,
     }))
 }
