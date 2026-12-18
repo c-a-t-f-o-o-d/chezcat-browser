@@ -47,12 +47,27 @@ fn repeat(value: &str) -> Option<[bool; 2]> {
 }
 
 fn size(value: &str) -> Option<BackgroundSize> {
-    Some(match value {
-        "auto" => BackgroundSize::Auto,
-        "contain" => BackgroundSize::Contain,
-        "cover" => BackgroundSize::Cover,
+    match value {
+        "auto" => return Some(BackgroundSize::Auto),
+        "contain" => return Some(BackgroundSize::Contain),
+        "cover" => return Some(BackgroundSize::Cover),
+        _ => {}
+    }
+    let component = |value: &str| {
+        if value == "auto" { return Some(Length::Auto); }
+        // Reuse strict physical length token admission, then the existing
+        // nonnegative arithmetic range (negative calc results clamp at use).
+        inset_length(value)?;
+        super::box_spacing::length(value, false)
+    };
+    let parts = border_parts(value)?;
+    let dimensions = match parts.as_slice() {
+        [width] => [component(width)?, Length::Auto],
+        [width, height] => [component(width)?, component(height)?],
         _ => return None,
-    })
+    };
+    Some(if dimensions == [Length::Auto; 2] { BackgroundSize::Auto }
+        else { BackgroundSize::Dimensions(dimensions) })
 }
 
 pub(super) fn valid(name: &str, value: &str) -> bool {
@@ -246,15 +261,19 @@ pub(super) fn apply(style: &mut Style, parent: &Style, name: &str, value: &str, 
     }
 }
 
-fn computed_axis(mut position: ObjectPosition, style: &Style, environment: Option<MediaEnvironment>) -> ObjectPosition {
-    position.offset = match sizing_math::resolve_viewport(position.offset, environment) {
+fn computed_length(length: Length, style: &Style, environment: Option<MediaEnvironment>) -> Length {
+    match sizing_math::resolve_viewport(length, environment) {
         Length::Em(value) => Length::Px((value as f64 * style.font_size as f64)
             .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32),
         Length::Rem(value) => Length::Px((value as f64 * style.root_font_size as f64)
             .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32),
         Length::Calc(value) => Length::Calc(value.inherited(style)),
         value => value,
-    };
+    }
+}
+
+fn computed_axis(mut position: ObjectPosition, style: &Style, environment: Option<MediaEnvironment>) -> ObjectPosition {
+    position.offset = computed_length(position.offset, style, environment);
     position
 }
 
@@ -266,4 +285,7 @@ pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>)
     let background = style.background_position.map(|position| computed_axis(position, style, environment));
     style.object_position = object;
     style.background_position = background;
+    if let BackgroundSize::Dimensions(dimensions) = style.background_size {
+        style.background_size = BackgroundSize::Dimensions(dimensions.map(|length| computed_length(length, style, environment)));
+    }
 }
