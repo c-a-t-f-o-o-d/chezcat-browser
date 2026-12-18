@@ -901,19 +901,36 @@ fn check_resource_corp(
 fn failure_with_activity(error: String, events: &[String]) -> String {
     // Keep the authenticated protocol/peer details even when a later response
     // fails. Raw headers, response bodies and form bodies never enter this
-    // trace. Redact URL queries as they may contain GET form values.
+    // trace. URL paths and queries may carry credentials or reset tokens.
     const LIMIT: usize = 16 * 1024;
     const OMITTED: &str = "\n[additional activity omitted]";
     let mut output = error;
     output.push_str("\nConnection activity:");
     for event in events {
         output.push_str("\n  ");
-        let url_event = event.starts_with("GET ")
-            || event.starts_with("POST ")
-            || (event.starts_with("HTTP ") && event.contains(" redirect to "));
-        if let Some((prefix, _)) = event.split_once('?').filter(|_| url_event) {
-            output.push_str(prefix);
-            output.push_str("?[query omitted]");
+        // Request events start with a method; redirect events have a fixed
+        // marker. Recognize the URL itself so added script methods cannot
+        // accidentally bypass diagnostic redaction.
+        let request_url = event.split_once(' ').and_then(|(_, address)| {
+            (address.starts_with("http://") || address.starts_with("https://"))
+                .then_some(event.len() - address.len())
+        });
+        let redirect_url = event.starts_with("HTTP ").then(|| {
+            event.find(" redirect to ").map(|at| at + " redirect to ".len())
+        }).flatten();
+        if let Some(start) = redirect_url.or(request_url) {
+            let address = &event[start..];
+            let scheme_len = if address.starts_with("https://") { 8 } else if address.starts_with("http://") { 7 } else { 0 };
+            let authority = &address[scheme_len..];
+            let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+            output.push_str(&event[..start]);
+            if scheme_len != 0 && end != 0 {
+                output.push_str(&address[..scheme_len + end]);
+                output.push_str("/[path omitted]");
+                if address.contains('?') { output.push_str("?[query omitted]"); }
+            } else {
+                output.push_str("[address omitted]");
+            }
         } else {
             output.push_str(event);
         }
@@ -3151,6 +3168,23 @@ mod tests {
                 assert!(error.contains("content coding=gzip."), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn failure_activity_hides_url_paths_and_queries_for_every_request_method() {
+        let mut events: Vec<String> = [
+            "GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS", "EXTENSION",
+        ].iter().map(|method| format!(
+            "{method} https://example.test/reset/path-token?query-token=private"
+        )).collect();
+        events.push("HTTP 302 redirect to https://example.test/redirect/path-token?query-token=private".into());
+        events.push("TLS 1.2: certificate chain verified".into());
+        let output = failure_with_activity("HTTP body is truncated.".into(), &events);
+        assert!(!output.contains("query-token") && !output.contains("private"), "{output}");
+        assert!(!output.contains("path-token"), "{output}");
+        assert_eq!(output.matches("[path omitted]").count(), 9);
+        assert_eq!(output.matches("?[query omitted]").count(), 9);
+        assert!(output.contains("TLS 1.2: certificate chain verified"));
     }
 
     #[test]
