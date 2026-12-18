@@ -354,7 +354,6 @@ pub enum PaintItem {
         height: i32,
         image: css::BackgroundImage,
         presentation: crate::paint::BackgroundPresentation,
-        border: [i32; 4],
         clip_insets: [i32; 4],
         origin_insets: [i32; 4],
     },
@@ -3306,7 +3305,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let background_image = self.background_image(index, style, x, y, outer_width, 0, border, clip_insets, origin_insets);
+        let background_image = self.background_image(index, style, x, y, outer_width, 0, clip_insets, origin_insets);
         let borders: [Option<usize>; 4] = std::array::from_fn(|side| {
             if border[side] > 0 && !rounded_border {
                 let item=self.rect(x, y, 0, 0, colors[side]);
@@ -6905,7 +6904,6 @@ impl<'a> Engine<'a> {
         y: i32,
         width: i32,
         height: i32,
-        border: [i32; 4],
         clip_insets: [i32; 4],
         origin_insets: [i32; 4],
     ) -> Option<usize> {
@@ -6917,7 +6915,7 @@ impl<'a> Engine<'a> {
         self.layout.items.push(PaintItem::Background {
             node, x, y, width, height, image,
             presentation: self.background_presentation(style),
-            border, clip_insets, origin_insets,
+            clip_insets, origin_insets,
         });
         Some(index)
     }
