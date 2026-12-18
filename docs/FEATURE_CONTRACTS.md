@@ -594,7 +594,8 @@ For admitted finite-width cells in non-spanning separate-border automatic
 tables, the preferred column contribution uses the specified content width
 with the actual unbreakable content minimum as a floor. Wrappable text can
 wrap within that contribution; natural cell height still determines the row
-minimum. Physical padding and borders are added once, including border-box
+minimum. Inherited text styles do not create definite-width element boxes or
+promote a text fragment's unwrapped width to its minimum. Physical padding and borders are added once, including border-box
 sizing. Automatic and percentage cell contributions retain their existing
 paths. Complete minimum/maximum constraint interactions, column boxes, spans,
 fixed layout and percentage sizing remain partial. Offline App coverage does
