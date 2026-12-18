@@ -4739,8 +4739,15 @@ impl<'a> Engine<'a> {
                 padding[1] + padding[3] + border[1] + border[3]
             };
             if let Some(width) = self.dimension(style.width, None, &style, edges) {
-                value.preferred = width;
-                value.minimum = value.minimum.min(width);
+                if style.display == Display::TableCell {
+                    // A cell width is a column hint, not permission to shrink
+                    // its content minimum (including a nested caption wrapper).
+                    value.minimum = value.minimum.max(width);
+                    value.preferred = value.preferred.max(width).max(value.minimum);
+                } else {
+                    value.preferred = width;
+                    value.minimum = value.minimum.min(width);
+                }
             }
             value.preferred = self.constrained(
                 value.preferred,
