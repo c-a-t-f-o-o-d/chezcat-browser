@@ -2309,15 +2309,22 @@ impl<'a> Engine<'a> {
             };
             // Positioning has resolved the containing padding-box height,
             // including an auto-height ancestor or the fixed viewport.
-            let canvas_size = (image && self.canvas(node)).then(|| self.image_dimensions(node, &original, cb.width, Some(cb.height)));
+            let decoded_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                    || self.loaded_image_control(node))
+                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0);
+            // Constrain a definite axis before deriving the automatic other
+            // axis, and resolve paired automatic constraints before fixing either.
+            let replaced_size = (image && (self.canvas(node) || decoded_image))
+                .then(|| self.image_dimensions(node, &original, cb.width, Some(cb.height)));
             let mut specified_width = self
                 .dimension(original.width, Some(cb.width), &original, edges[0])
                 .or_else(|| hint("width"))
-                .or_else(|| canvas_size.map(|size| size.0));
+                .or_else(|| replaced_size.map(|size| size.0));
             let specified_height = self
                 .dimension(original.height, Some(cb.height), &original, edges[1])
                 .or_else(|| hint("height"))
-                .or_else(|| canvas_size.map(|size| size.1));
+                .or_else(|| replaced_size.map(|size| size.1));
             if image && specified_width.is_none() {
                 if let (Some(height), Some(&(width, natural_height))) =
                     (specified_height, self.image_sizes.get(&node))
@@ -8818,3 +8825,7 @@ mod canvas_ratio_constraint_tests;
 #[cfg(test)]
 #[path = "layout_canvas_positioned_height_tests.rs"]
 mod canvas_positioned_height_tests;
+
+#[cfg(test)]
+#[path = "layout_positioned_image_constraint_tests.rs"]
+mod positioned_image_constraint_tests;
