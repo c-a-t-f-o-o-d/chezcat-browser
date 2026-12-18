@@ -460,8 +460,17 @@ fn parse_cookie(url: &HttpUrl, text: &str, access: Access<'_>, http: bool, now: 
     let host_prefix = name
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("__Host-"));
-    if (secure_prefix || host_prefix) && !secure {
+    let http_prefix = name
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("__Http-"));
+    let host_http_prefix = name
+        .get(..12)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("__Host-Http-"));
+    if (secure_prefix || host_prefix || http_prefix) && !secure {
         return Err("Protected cookie prefixes require Secure.".into());
+    }
+    if (http_prefix || host_http_prefix) && !http_only {
+        return Err("HTTP-prefixed cookies require HttpOnly.".into());
     }
     if host_prefix && (domain.is_some() || !explicit_root_path) {
         return Err("Host-prefixed cookies require explicit Path=/ and no Domain.".into());
@@ -1107,6 +1116,26 @@ mod tests {
             request(&session, &target),
             "__Host-id=upper; __host-id=lower"
         );
+    }
+
+    #[test]
+    fn http_provenance_prefixes_require_server_secure_http_only_and_host_scope() {
+        let session = Session::default();
+        let target = url("https://example.test/");
+        for name in ["__Http-id", "__http-id", "__Host-Http-id", "__host-http-id"] {
+            assert!(session.set_at(&target, &format!("{name}=script; Secure; Path=/"), false, NOW).is_err(), "{name}");
+            assert!(session.set_at(&target, &format!("{name}=server; Secure; Path=/"), true, NOW).is_err(), "{name}");
+            assert!(session.set_at(&target, &format!("{name}=server; HttpOnly; Path=/"), true, NOW).is_err(), "{name}");
+            session.set_at(&target, &format!("{name}=server; Secure; HttpOnly; Path=/"), true, NOW).unwrap();
+        }
+        assert!(session.document(&target).is_empty());
+        assert!(session.set_at(&target,
+            "__Host-Http-wide=server; Secure; HttpOnly; Domain=example.test; Path=/", true, NOW).is_err());
+        assert!(session.set_at(&target,
+            "__Host-Http-path=server; Secure; HttpOnly; Path=/other", true, NOW).is_err());
+        assert!(session.set_at(&target,
+            "__Host-Http-script=script; Secure; HttpOnly; Path=/", false, NOW).is_err());
+        assert!(session.request_header(&target, true, false).contains("__Http-id=server"));
     }
 
     #[test]
