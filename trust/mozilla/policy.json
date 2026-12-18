@@ -147,10 +147,10 @@
   ],
   "reviewed_verifier_inputs": {
     "crypto_hash.rs": "bb9d56e49ad4fc92d28c263e8d702bd7d04e69768c4bb4f921aa95575f22d919",
-    "crypto_sha512.rs": "cf29ddb53480b3b18438d265c9990191d233d003f88050b6b3ec9cec718c6d68",
+    "crypto_sha512.rs": "e253538d1a7528c6fa5e3cfbcbb97ca1b081aca966e6a60f0abb722efcb898ed",
     "crypto_rsa.rs": "835d791c73cb14c52fa4df90f0c0dad882775469cc216731efd29ccc81864a87",
     "crypto_ec.rs": "fdb04839c4e8e5b9e84e40597a8a9316754ed8760ff8d938c71305f2143dedce",
-    "x509.rs": "ba227a1800b9114cca5ecb1ebf359313fff0a10942c2b23238ec3109f013c907"
+    "x509.rs": "bfc39e87a9e27655d8c304b2a2d5de41fccf97dd066cbec6404b613d7fa5053a"
   },
   "selection_rule": "Only supported server-auth delegators without unimplemented leaf-issuance cutoff or externally imposed subject constraints. Exclude restricted authority entirely; never broaden it."
 }
