@@ -125,6 +125,13 @@ impl Bridge<'_> {
                         Some(Spec::from_request(policy, source)),
                     Some(policy) if origin.secure && start.target.secure && source == "about:client" =>
                         Some(Spec::from_secure_document(policy)),
+                    // Fetch's empty Request.referrerPolicy uses the document's
+                    // policy, whose default is strict-origin-when-cross-origin.
+                    // This grant is limited to the captured secure document
+                    // and secure target; an explicit source still needs its
+                    // own policy and owner validation.
+                    None if origin.secure && start.target.secure && source == "about:client" =>
+                        Some(Spec::from_secure_document(Policy::StrictOriginWhenCrossOrigin)),
                     _ => return Err(deny("This Fetch path requires an explicit referrer policy.")),
                 }
             }
