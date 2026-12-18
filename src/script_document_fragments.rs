@@ -57,7 +57,9 @@ impl Bridge<'_> {
             passive_text_roots = node.namespace == crate::html::Namespace::None
                 && matches!(node.kind, NodeKind::Text(_)) && node.children.is_empty();
         }
-        let caption_owner = if old.is_some() && fragment {
+        // Every genuine fragment mutation projects the existing native caption.
+        // Passive subtree validation and storage admission still precede commit.
+        let caption_owner = if fragment {
             self.caption_owner_at(Some(parent))?
         } else { None };
         self.checked_replacement_ancestors(parent, passive_text_roots, None, caption_owner)?;
@@ -225,3 +227,7 @@ mod noscript_text_fragments_tests;
 #[cfg(test)]
 #[path="script_noscript_replace_children_tests.rs"]
 mod noscript_replace_children_tests;
+
+#[cfg(test)]
+#[path="script_component_tree_tests.rs"]
+mod component_tree_tests;
