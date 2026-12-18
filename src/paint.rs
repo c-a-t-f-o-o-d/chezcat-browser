@@ -468,6 +468,21 @@ impl Canvas {
         if left >= right || top >= bottom {
             return;
         }
+        // Native-size pixels need no sampling coordinates or interpolation.
+        // Retain the same source-over rounding as the zero-weight sampler.
+        if w as usize == bitmap.width && h as usize == bitmap.height {
+            let source_left = (left as i64 - i64::from(x)) as usize;
+            for py in top..bottom {
+                let source_row = (py as i64 - i64::from(y)) as usize * bitmap.width;
+                let source = &bitmap.pixels[source_row + source_left
+                    ..source_row + source_left + right - left];
+                let destination = &mut self.pixels[py * self.width + left..py * self.width + right];
+                for (dst, &pixel) in destination.iter_mut().zip(source) {
+                    *dst = image_source_over(pixel, *dst);
+                }
+            }
+            return;
+        }
         if matches!(
             rendering,
             crate::css::ImageRendering::Auto
@@ -585,23 +600,7 @@ fn image_axis(
 
 fn image_mix(samples: [u32; 4], x: u32, y: u32, background: u32) -> u32 {
     if x == 0 && y == 0 {
-        let pixel = samples[0];
-        let alpha = pixel >> 24;
-        if alpha == 0 {
-            return background;
-        }
-        if alpha == 255 {
-            return pixel & 0xffffff;
-        }
-        let mut output = 0;
-        for shift in [0, 8, 16] {
-            output |= ((((pixel >> shift) & 255) * alpha
-                + ((background >> shift) & 255) * (255 - alpha)
-                + 127)
-                / 255)
-                << shift;
-        }
-        return output;
+        return image_source_over(samples[0], background);
     }
     let weights = [(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y];
     if samples.iter().all(|pixel| pixel >> 24 == 255) {
@@ -639,6 +638,25 @@ fn image_mix(samples: [u32; 4], x: u32, y: u32, background: u32) -> u32 {
             (premultiplied + u64::from((background >> shift) & 255) * remaining + denominator / 2)
                 / denominator;
         output |= (channel as u32) << shift;
+    }
+    output
+}
+
+fn image_source_over(pixel: u32, background: u32) -> u32 {
+    let alpha = pixel >> 24;
+    if alpha == 0 {
+        return background;
+    }
+    if alpha == 255 {
+        return pixel & 0xffffff;
+    }
+    let mut output = 0;
+    for shift in [0, 8, 16] {
+        output |= ((((pixel >> shift) & 255) * alpha
+            + ((background >> shift) & 255) * (255 - alpha)
+            + 127)
+            / 255)
+            << shift;
     }
     output
 }
@@ -1285,6 +1303,51 @@ fn accented_glyph(character: char) -> Option<[u8; 7]> {
 #[cfg(test)]
 mod tests {
     use super::{glyph, Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT, GLYPH_WIDTH, MISSING_GLYPH};
+
+    #[test]
+    fn native_size_images_preserve_clipping_and_every_alpha_value() {
+        use super::ClipRect;
+        use crate::css::ImageRendering;
+        let bitmap = crate::image::Bitmap {
+            width: 16,
+            height: 16,
+            pixels: (0..256).map(|alpha| (alpha << 24) | 0x23ac79).collect(),
+        };
+        for rendering in [ImageRendering::Auto, ImageRendering::Smooth,
+            ImageRendering::HighQuality, ImageRendering::CrispEdges, ImageRendering::Pixelated] {
+            for (x, y, clip) in [
+                (2, 3, None),
+                (-5, -7, None),
+                (2, 3, Some(ClipRect::new(4, 5, 11, 9))),
+                (30, 30, None),
+                (i32::MIN, i32::MAX, None),
+            ] {
+                let mut canvas = Canvas::new(21, 22);
+                canvas.pixels.fill(0x971ad3);
+                canvas.set_clip(clip);
+                canvas.image_filtered(x, y, 16, 16, &bitmap, rendering);
+                for py in 0..22 {
+                    for px in 0..21 {
+                        let sx = px as i64 - i64::from(x);
+                        let sy = py as i64 - i64::from(y);
+                        let mut expected = 0x971ad3;
+                        if (0..16).contains(&sx) && (0..16).contains(&sy)
+                            && clip.is_none_or(|c| c.contains(px as i32, py as i32)) {
+                            let alpha = (sy * 16 + sx) as u32;
+                            expected = 0;
+                            for shift in [0, 8, 16] {
+                                let src = (0x23ac79 >> shift) & 255;
+                                let dst = (0x971ad3 >> shift) & 255;
+                                expected |= ((src * alpha + dst * (255 - alpha) + 127) / 255) << shift;
+                            }
+                        }
+                        assert_eq!(canvas.pixels[py * 21 + px], expected,
+                            "{rendering:?} at {x},{y} destination {px},{py}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn object_fit_positions_and_clips_original_pixels_without_touching_neighbors() {
