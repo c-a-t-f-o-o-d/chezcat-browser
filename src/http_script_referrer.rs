@@ -46,7 +46,11 @@ impl Policy {
         fields.iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("referrer-policy"))
             .flat_map(|(_, value)| super::comma_separated_field_members(value))
-            .filter_map(|value| Self::parse(value.trim_matches([' ', '\t'])))
+            .filter_map(|value| {
+                let token = value.trim_matches([' ', '\t']);
+                Self::KEYWORDS.into_iter()
+                    .find_map(|(keyword, policy)| token.eq_ignore_ascii_case(keyword).then_some(policy))
+            })
             .last()
     }
 
@@ -233,7 +237,7 @@ mod tests {
         ]), Some(Policy::OriginWhenCrossOrigin));
         assert_eq!(Policy::from_headers(&[
             ("referrer-policy".into(), " '' , , ORIGIN, future ".into()),
-        ]), None);
+        ]), Some(Policy::Origin));
         assert_eq!(Policy::from_headers(&[
             ("Referrer-Policy".into(), r#""future, no-referrer, token""#.into()),
         ]), None);
@@ -242,6 +246,19 @@ mod tests {
         ]), Some(Policy::StrictOrigin));
         assert_ne!(Policy::parse("origin"), Policy::parse("strict-origin"));
         assert_ne!(Policy::parse("same-origin"), Policy::parse("strict-origin-when-cross-origin"));
+    }
+
+    #[test]
+    fn script_referrer_header_ascii_case_preserves_no_referrer_privacy() {
+        let policy = Policy::from_headers(&[("Referrer-Policy".into(), "NO-REFERRER".into())]);
+        assert_eq!(policy, Some(Policy::NoReferrer));
+        let (owner, _) = parse("https://owner.test/private?secret=1").unwrap();
+        let target = owner.resolve("/next").unwrap().0;
+        let fallback = Spec::from_secure_document(Policy::StrictOriginWhenCrossOrigin);
+        assert!(wire(&mut fallback.hops(&owner), &target).contains("Referer: https://owner.test/private?secret=1"));
+        let spec = Spec::from_secure_document(policy.unwrap_or(Policy::StrictOriginWhenCrossOrigin));
+        assert!(!wire(&mut spec.hops(&owner), &target).contains("Referer:"));
+        assert_eq!(Policy::parse("NO-REFERRER"), None, "Request dictionary values remain exact");
     }
 
     #[test]
