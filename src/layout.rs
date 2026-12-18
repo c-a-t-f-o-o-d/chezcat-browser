@@ -3650,14 +3650,18 @@ impl<'a> Engine<'a> {
         bottom
     }
 
-    fn table_columns(&mut self, rows: &[TableRow], depth: usize) -> Vec<(i32, i32, f32)> {
+    fn table_columns(&mut self, rows: &[TableRow], depth: usize) -> Vec<(i32, i32, f32, bool)> {
         let mut columns =
-            vec![(0, 0, 0.0f32); rows.iter().map(|row| row.cells.len()).max().unwrap_or(0)];
+            vec![(0, 0, 0.0f32, false); rows.iter().map(|row| row.cells.len()).max().unwrap_or(0)];
         for row in rows {
             for (column, &node) in row.cells.iter().enumerate() {
                 let intrinsic = self.intrinsic(node, depth + 1);
                 columns[column].0 = columns[column].0.max(intrinsic.minimum);
                 columns[column].1 = columns[column].1.max(intrinsic.preferred);
+                // Constrainedness belongs to the column: any originating
+                // non-spanning cell can supply a non-auto, non-percent width.
+                columns[column].3 |= !matches!(self.styles[node].width,
+                    Length::Auto | Length::Percent(_));
                 if let Length::Percent(percent) = self.styles[node].width {
                     columns[column].2 = columns[column].2.max((percent / 100.0).clamp(0.0, 1.0));
                 }
@@ -3698,7 +3702,7 @@ impl<'a> Engine<'a> {
         let mut spare = (room - minimum).max(0);
         let desired: Vec<_> = columns
             .iter()
-            .map(|&(minimum, preferred, percent)| {
+            .map(|&(minimum, preferred, percent, _)| {
                 preferred
                     .max((room as f32 * percent).round() as i32)
                     .saturating_sub(minimum)
@@ -3721,9 +3725,34 @@ impl<'a> Engine<'a> {
             spare -= assigned;
         }
         if spare > 0 && !widths.is_empty() {
-            let count = widths.len() as i32;
-            for (column, used) in widths.iter_mut().enumerate() {
-                *used += spare / count + i32::from((column as i32) < spare % count);
+            // This stage starts after admitted preferred demands are met.
+            // Every column here has an originating cell; column-box-only
+            // tracks and fixed-mode sizing remain outside this subset.
+            let class = |col: &(i32, i32, f32, bool)| {
+                if !col.3 && col.2 == 0.0 { if col.1 > 0 { 0 } else { 1 } }
+                else if col.2 == 0.0 && col.1 > 0 { 2 }
+                else if col.2 > 0.0 { 3 } else { 4 }
+            };
+            let priority = columns.iter().map(class).min().unwrap_or(4);
+            let weight = |col: &(i32, i32, f32, bool)| -> f64 {
+                if class(col) != priority { 0.0 }
+                else { match priority { 0 | 2 => f64::from(col.1),
+                    3 => f64::from(col.2), _ => 1.0 } }
+            };
+            let total: f64 = columns.iter().map(weight).sum();
+            let (mut cumulative, mut assigned) = (0.0, 0);
+            for (col, used) in columns.iter().zip(&mut widths) {
+                let share = weight(col);
+                if share == 0.0 { continue; }
+                cumulative += share;
+                // Cumulative rounding preserves the exact available sum and
+                // leaves non-recipients unchanged, including zero-width tracks.
+                let next = if cumulative >= total { spare } else {
+                    ((f64::from(spare) * cumulative / total).floor() as i32)
+                        .clamp(assigned, spare)
+                };
+                *used += next - assigned;
+                assigned = next;
             }
         }
         let left = self.flow.left;
@@ -4720,7 +4749,7 @@ impl<'a> Engine<'a> {
             if percent > 0.0 && percent < 1.0 {
                 desired = desired.max(fixed as f32 / (1.0 - percent));
             }
-            for &(.., width, percent) in &columns {
+            for &(_, width, percent, _) in &columns {
                 if percent > 0.0 {
                     desired = desired.max(width as f32 / percent);
                 }
@@ -9076,3 +9105,7 @@ fn caption_minimum_visibility_and_out_of_flow_ownership() {
     let(_,hidden,t)=page("visibility:hidden");assert_eq!(hidden.border_rects[t].unwrap().width,width);
     assert!(!hidden.runs.iter().any(|r|r.text==WORD));
 }
+
+#[cfg(test)]
+#[path = "layout_table_excess_tests.rs"]
+mod table_excess_tests;
