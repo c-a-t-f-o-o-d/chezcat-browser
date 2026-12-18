@@ -3225,17 +3225,20 @@ impl<'a> Engine<'a> {
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
-        let natural_width = if style.display == Display::Table {
-            let intrinsic = self.intrinsic(index, depth);
-            available
-                .max((intrinsic.minimum - horizontal).max(0))
-                .min((intrinsic.preferred - horizontal).max(0))
-        } else {
-            available.saturating_sub(margin[1] + margin[3] + horizontal)
-        };
         let width = self
             .dimension(style.width, Some(available), style, horizontal)
-            .unwrap_or(natural_width)
+            .unwrap_or_else(|| {
+                if style.display == Display::Table {
+                    // Definite widths do not consume the table's natural width.
+                    // Cell intrinsic measurements remain in table_columns.
+                    let intrinsic = self.intrinsic(index, depth);
+                    available
+                        .max((intrinsic.minimum - horizontal).max(0))
+                        .min((intrinsic.preferred - horizontal).max(0))
+                } else {
+                    available.saturating_sub(margin[1] + margin[3] + horizontal)
+                }
+            })
             .clamp(0, MAX_WIDTH);
         let width = self
             .constrained(
@@ -8859,3 +8862,7 @@ mod positioned_measure_tests;
 #[cfg(test)]
 #[path = "layout_inline_measure_tests.rs"]
 mod inline_measure_tests;
+
+#[cfg(test)]
+#[path = "layout_table_measure_tests.rs"]
+mod table_measure_tests;
