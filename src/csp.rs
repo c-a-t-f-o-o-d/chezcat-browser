@@ -343,7 +343,7 @@ impl PolicySet {
             if let Some(list) = &policy.base {
                 if !list
                     .iter()
-                    .any(|s| url_matches(s, self.origin.as_ref(), target))
+                    .any(|s| self.resource_matches(s, target))
                 {
                     return Err("Content Security Policy base-uri blocked this base URL.".into());
                 }
@@ -359,7 +359,7 @@ impl PolicySet {
             if let Some(list) = &policy.forms {
                 if !list
                     .iter()
-                    .any(|source| url_matches(source, self.origin.as_ref(), target))
+                    .any(|source| self.resource_matches(source, target))
                 {
                     return Err(
                         "Content Security Policy form-action blocked this form destination.".into(),
@@ -431,7 +431,7 @@ impl PolicySet {
             if let Some(list) = policy.fonts.as_ref().or(policy.default.as_ref()) {
                 if !list
                     .iter()
-                    .any(|source| url_matches(source, self.origin.as_ref(), target))
+                    .any(|source| self.resource_matches(source, target))
                 {
                     return Err(
                         "Content Security Policy font-src/default-src blocked this font source."
@@ -495,7 +495,7 @@ impl PolicySet {
     pub(crate) fn allows_connect(&self,target:&Location)->Result<(),String> {
         for policy in self.active(usize::MAX)? {
             if let Some(list)=policy.connect.as_ref().or(policy.default.as_ref()) {
-                if !list.iter().any(|source|url_matches(source,self.origin.as_ref(),target)) {
+                if !list.iter().any(|source| self.resource_matches(source, target)) {
                     return Err("Content Security Policy connect-src/default-src blocked this script request.".into());
                 }
             }
@@ -518,7 +518,7 @@ impl PolicySet {
     pub fn allows_media(&self, node: usize, target: &Location) -> Result<(), String> {
         for policy in self.active(node)? {
             if let Some(list) = policy.media.as_ref().or(policy.default.as_ref()) {
-                if !list.iter().any(|source| url_matches(source,self.origin.as_ref(),target)) {
+                if !list.iter().any(|source| self.resource_matches(source, target)) {
                     return Err("Content Security Policy media-src/default-src blocked this media source.".into());
                 }
             }
@@ -619,7 +619,7 @@ fn parse_policy(
                 continue;
             }
         };
-        let bare_hosts = matches!(name.as_str(), "script-src" | "script-src-elem" | "style-src" | "style-src-elem" | "img-src" | "default-src");
+        let bare_hosts = matches!(name.as_str(), "script-src" | "script-src-elem" | "style-src" | "style-src-elem" | "font-src" | "img-src" | "media-src" | "connect-src" | "base-uri" | "form-action" | "default-src");
         let mut sources = Vec::new();
         for word in words {
             if sources.len() == MAX_SOURCES {
@@ -1075,9 +1075,9 @@ mod tests {
         assert!(p.allows_external_style(1, None, &target).is_ok());
         assert!(p.allows_external(1, None, &target).is_ok());
         assert!(p.allows_image(1, &target).is_ok());
-        assert!(p.allows_font(1, &target).is_err());
-        assert!(p.allows_media(1, &target).is_err());
-        assert!(p.allows_connect(&target).is_err());
+        assert!(p.allows_font(1, &target).is_ok());
+        assert!(p.allows_media(1, &target).is_ok());
+        assert!(p.allows_connect(&target).is_ok());
         assert!(p.allows_inline_style(1, None, "body{}").is_err());
         p.add_embedder_header("require-corp");
         assert!(p.allows_external_style(1, None, &target).is_err());
@@ -1190,6 +1190,64 @@ mod tests {
         assert!(p.allows_image(usize::MAX, &same).is_err());
         p.add_meta(&" ".repeat(MAX_POLICY_BYTES + 1), 12);
         assert!(p.allows_embedded_image(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn remaining_csp_url_directives_match_explicit_bare_host() {
+        let target = location("https://cdn.example.test/resource");
+        let allows = |field: &str, host: &str, target: &Location| {
+            let p = policy(&format!("{field} {host}"));
+            match field {
+                "font-src" => p.allows_font(1, target),
+                "media-src" => p.allows_media(1, target),
+                "connect-src" => p.allows_connect(target),
+                "base-uri" => p.allows_base(1, target),
+                "form-action" => p.allows_form_action(target),
+                _ => unreachable!(),
+            }
+        };
+        for field in ["font-src", "media-src", "connect-src", "base-uri", "form-action"] {
+            assert!(allows(field, "CDN.Example.Test", &target).is_ok(), "{field}");
+            assert!(allows(field, "cdn.example.test:443", &target).is_ok(), "{field} port");
+            for denied in [
+                "http://cdn.example.test/resource",
+                "https://cdn.example.test:8443/resource",
+                "https://sub.cdn.example.test/resource",
+                "https://cdn.example.test.invalid/resource",
+            ] {
+                assert!(allows(field, "cdn.example.test", &location(denied)).is_err(), "{field}: {denied}");
+            }
+            for malformed in ["*.example.test", "cdn.example.test/private/", "cdn.example.test:*", "cdn.example.test.", "//cdn.example.test"] {
+                assert!(allows(field, malformed, &target).is_err(), "{field}: {malformed}");
+            }
+            let mut intersected = policy(&format!("{field} cdn.example.test"));
+            intersected.add_header(&format!("{field} 'none'"));
+            let denied = match field {
+                "font-src" => intersected.allows_font(1, &target),
+                "media-src" => intersected.allows_media(1, &target),
+                "connect-src" => intersected.allows_connect(&target),
+                "base-uri" => intersected.allows_base(1, &target),
+                "form-action" => intersected.allows_form_action(&target),
+                _ => unreachable!(),
+            };
+            assert!(denied.is_err(), "{field} policy intersection");
+        }
+        let fallback = policy("default-src cdn.example.test");
+        assert!(fallback.allows_font(1, &target).is_ok());
+        assert!(fallback.allows_media(1, &target).is_ok());
+        assert!(fallback.allows_connect(&target).is_ok());
+        assert!(fallback.allows_base(1, &target).is_ok()); // No base-uri restriction.
+        assert!(fallback.allows_form_action(&target).is_ok()); // No form-action fallback.
+        let mut local = PolicySet::new(&Location::home());
+        local.add_header("connect-src cdn.example.test");
+        assert!(local.allows_connect(&target).is_err());
+        let mut http = PolicySet::new(&location("http://example.test/page"));
+        http.add_header("connect-src cdn.example.test:443");
+        assert!(http.allows_connect(&target).is_ok());
+        assert!(http.allows_connect(&location("http://cdn.example.test/resource")).is_err());
+        let mut embedded = policy("connect-src cdn.example.test");
+        embedded.add_embedder_header("require-corp");
+        assert!(embedded.allows_no_cors_connect(&target).is_err());
     }
 
     #[test]
