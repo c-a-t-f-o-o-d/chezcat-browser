@@ -8812,3 +8812,7 @@ mod canvas_percentage_height_tests;
 #[cfg(test)]
 #[path = "layout_canvas_ratio_constraint_tests.rs"]
 mod canvas_ratio_constraint_tests;
+
+#[cfg(test)]
+#[path = "layout_canvas_positioned_height_tests.rs"]
+mod canvas_positioned_height_tests;
