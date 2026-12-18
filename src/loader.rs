@@ -1105,14 +1105,16 @@ fn load_request_progressively(
     }
     let started = Instant::now();
     let resource_filter = |url: &crate::url::HttpUrl| options.blocking.check(url);
+    let form_first_hop_seen = AtomicBool::new(false);
     let document_filter = |url: &crate::url::HttpUrl| {
         if let Some(policy) = &options.form_policy {
-            policy.allows_form_action(&Location {
+            let redirected = form_first_hop_seen.swap(true, Ordering::Relaxed);
+            policy.allows_form_action_redirected(&Location {
                 url: Some(url.clone()),
                 path: None,
                 root: None,
                 fragment: None,
-            })
+            }, redirected)
         } else {
             Ok(())
         }
@@ -4094,6 +4096,7 @@ throw new Error('hidden detail');
                         "/empty-fragment-next" => { status=302; extra="Location: /fresh\r\n".into(); String::new() },
                         "/script-nav-redirect" => { status=302; extra="Location: /fresh\r\n".into(); String::new() },
                         "/script-nav-cross" => { status=302; extra=format!("Location: http://localhost:{port}/fresh\r\n"); String::new() },
+                        "/post-csp-cross" => { status=303; extra=format!("Location: http://127.0.0.1:{port}/post-result\r\n"); String::new() },
                         "/referrer-redirect" => { status=302; extra="Location: /referrer-final\r\nReferrer-Policy: unsafe-url\r\n".into(); String::new() },
                         "/referrer-discard" => { status=302; extra="Location: /fresh\r\nReferrer-Policy: no-referrer\r\n".into(); String::new() },
                         "/parser-live-referrer" => r#"
@@ -5069,7 +5072,7 @@ throw new Error('hidden detail');
         let port = site.location.url.as_ref().unwrap().port;
         site.location = navigation::address(&format!("http://localhost:{port}/page"), &Location::home()).unwrap();
         let mut policy = csp::PolicySet::new(&site.location);
-        policy.add_header(&format!("form-action http://localhost:{port}/post-303"));
+        policy.add_header(&format!("form-action http://localhost:{port}/post-303 http://localhost:{port}/post-csp-cross"));
         let origin = site.location.url.clone();
         let request = http::Request::FormPost {
             encoding: http::FormPostEncoding::UrlEncoded,
@@ -5078,15 +5081,17 @@ throw new Error('hidden detail');
         };
         let target = navigation::resolve("/post-303", &site.location).unwrap();
         policy.allows_form_action(&target).unwrap();
+        let policy = Arc::new(policy);
+        let options = || LoadOptions {
+            form_policy: Some(policy.clone()),
+            script_origin: origin.clone(), cookie_origin: origin.clone(),
+            javascript: false, images: false,
+            ..LoadOptions::default()
+        };
         let loaded = load_request_with_options(
             &target, &request, &AtomicBool::new(false), &|_| {},
             &trust::Store::unconfigured(), http::FetchMode::Normal,
-            LoadOptions {
-                form_policy: Some(Arc::new(policy)),
-                script_origin: origin.clone(), cookie_origin: origin,
-                javascript: false, images: false,
-                ..LoadOptions::default()
-            },
+            options(),
         );
         let paths = site.requests.lock().unwrap().iter()
             .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
@@ -5094,6 +5099,26 @@ throw new Error('hidden detail');
         let loaded = loaded.unwrap_or_else(|error| panic!("{error}; paths={paths:?}"));
         assert_eq!(loaded.document.title, "Form result");
         assert!(paths.starts_with(&["/post-303".into(), "/post-result".into()]), "{paths:?}");
+
+        site.requests.lock().unwrap().clear();
+        let refused = navigation::resolve("/post-result", &site.location).unwrap();
+        let error = load_request_with_options(
+            &refused, &request, &AtomicBool::new(false), &|_| {},
+            &trust::Store::unconfigured(), http::FetchMode::Normal, options(),
+        ).err().expect("initial form path must be refused");
+        assert!(error.contains("form-action"), "{error}");
+        assert!(site.requests.lock().unwrap().is_empty(), "initial path must fail before contact");
+
+        let cross = navigation::resolve("/post-csp-cross", &site.location).unwrap();
+        let error = load_request_with_options(
+            &cross, &request, &AtomicBool::new(false), &|_| {},
+            &trust::Store::unconfigured(), http::FetchMode::Normal, options(),
+        ).err().expect("redirected authority must be refused");
+        assert!(error.contains("Cross-origin") || error.contains("form-action"), "{error}");
+        let paths = site.requests.lock().unwrap().iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/post-csp-cross"], "redirected authority must fail before contact");
     }
 
     #[test]
