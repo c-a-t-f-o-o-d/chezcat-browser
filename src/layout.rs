@@ -2344,11 +2344,13 @@ impl<'a> Engine<'a> {
                 - margin[3]
                 - edges[0])
                 .max(0);
-            let intrinsic = self.intrinsic(node, depth);
             let width = specified_width.unwrap_or_else(|| {
                 if !replaced && inset[1].is_some() && inset[3].is_some() {
                     available
                 } else {
+                    // Only shrink-to-fit width consumes intrinsic measurements.
+                    // Definite and opposing-inset widths already have a result.
+                    let intrinsic = self.intrinsic(node, depth);
                     available
                         .max((intrinsic.minimum - edges[0]).max(0))
                         .min((intrinsic.preferred - edges[0]).max(0))
@@ -8848,3 +8850,7 @@ mod positioned_image_hint_tests;
 #[cfg(test)]
 #[path = "layout_empty_image_box_tests.rs"]
 mod empty_image_box_tests;
+
+#[cfg(test)]
+#[path = "layout_positioned_measure_tests.rs"]
+mod positioned_measure_tests;
