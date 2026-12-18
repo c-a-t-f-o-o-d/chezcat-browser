@@ -623,6 +623,8 @@ pub struct Style {
     pub grid_columns: GridColumns,
     pub grid_auto_stretch: bool,
     pub border_spacing: [Length; 2],
+    /// Inherited physical caption placement; false is the initial top side.
+    pub(crate) caption_bottom: bool,
 }
 
 impl Default for Style {
@@ -697,6 +699,7 @@ impl Default for Style {
             grid_columns: GridColumns::default(),
             grid_auto_stretch: true,
             border_spacing: [Length::Px(2.0); 2],
+            caption_bottom: false,
         }
     }
 }
@@ -727,6 +730,7 @@ impl Style {
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
             border_spacing: parent.border_spacing,
+            caption_bottom: parent.caption_bottom,
             ..Self::default()
         }
     }
@@ -3467,7 +3471,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "caption-side" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -3652,6 +3656,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "border-width"=>border_width_values(lower).is_some(),
                 name if border_width_property(name)=>border_length(lower).is_some(),
                 "border-spacing"=>border_spacing_value(lower).is_some(),
+                "caption-side"=>matches!(lower,"top"|"bottom"),
                 "list-style-type"=>list_style_type_value(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
@@ -4286,6 +4291,15 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
     }
     if image_placement::property(&declaration.name) {
         image_placement::apply(style, parent, &declaration.name, &value, has_element_parent);
+        return;
+    }
+    if declaration.name == "caption-side" {
+        match value.as_str() {
+            "top" | "initial" => style.caption_bottom = false,
+            "bottom" => style.caption_bottom = true,
+            "inherit" | "unset" => style.caption_bottom = parent.caption_bottom,
+            _ => {}
+        }
         return;
     }
     let border = custom_properties::border_property(&declaration.name);

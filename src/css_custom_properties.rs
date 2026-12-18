@@ -329,7 +329,7 @@ fn expand(text:&str,depth:usize,budget:&mut Budget,lookup:&mut impl FnMut(&str,&
 pub(super) fn flex_alignment_property(name:&str)->bool {
     matches!(name,"place-content"|"justify-content"|"align-content"|"align-items"|"align-self")
 }
-pub(super) fn layout_property(name:&str)->bool{flex_alignment_property(name)||matches!(name,"width"|"height"|"min-width"|"min-height"|"max-width"|"max-height"|"display"|"box-sizing"|"flex-grow"|"flex-shrink"|"flex-basis"|"flex"|"flex-direction"|"flex-wrap"|"flex-flow"|"gap"|"row-gap"|"column-gap")}
+pub(super) fn layout_property(name:&str)->bool{flex_alignment_property(name)||matches!(name,"caption-side"|"width"|"height"|"min-width"|"min-height"|"max-width"|"max-height"|"display"|"box-sizing"|"flex-grow"|"flex-shrink"|"flex-basis"|"flex"|"flex-direction"|"flex-wrap"|"flex-flow"|"gap"|"row-gap"|"column-gap")}
 pub(super) fn inset_property(name:&str)->bool {
     matches!(name,"inset"|"top"|"right"|"bottom"|"left")
 }
@@ -358,6 +358,7 @@ fn valid_box(name:&str,value:&str)->bool {
     }
     if matches!(name,"width"|"height"|"min-width"|"min-height"|"flex-basis"){return sizing_value(value,Length::Auto).is_some();}
     if matches!(name,"max-width"|"max-height"){return max_sizing_value(value).is_some();}
+    if name=="caption-side"{return matches!(value,"top"|"bottom");}
     if name=="display"{return display_value(value).is_some();}
     if name=="box-sizing"{return matches!(value,"content-box"|"border-box");}
     if matches!(name,"flex-grow"|"flex-shrink"){return flex_factor(value).is_some();}
@@ -393,6 +394,7 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
     let initial=Style::default(); let source=if inherit{parent}else{&initial};
     let length=|value|if inherit{inherited_layout_length(value,parent)}else{value};
     match name{
+        "caption-side"=>{style.caption_bottom=source.caption_bottom;return;},
         "width"=>{style.width=length(source.width);return;},"height"=>{style.height=length(source.height);return;},"min-width"=>{style.min_width=length(source.min_width);return;},"min-height"=>{style.min_height=length(source.min_height);return;},"max-width"=>{style.max_width=source.max_width.map(length);return;},"max-height"=>{style.max_height=source.max_height.map(length);return;},
         "display"=>{style.display=source.display;style.display_alias=source.display_alias;return;},"box-sizing"=>{style.border_box=source.border_box;return;},
         "flex-grow"=>{style.flex_grow=source.flex_grow;return;},"flex-shrink"=>{style.flex_shrink=source.flex_shrink;return;},"flex-basis"=>{style.flex_basis=length(source.flex_basis);return;},"flex"=>{style.flex_grow=source.flex_grow;style.flex_shrink=source.flex_shrink;style.flex_basis=length(source.flex_basis);return;},
@@ -488,7 +490,7 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     let result=substituted.ok().flatten();
     let value=result.as_deref().unwrap_or("").trim().to_ascii_lowercase();
     let inherited=matches!(declaration.name.as_str(),"color"|"font-size")
-        || declaration.name=="image-rendering" && has_element_parent;
+        || matches!(declaration.name.as_str(),"image-rendering"|"caption-side") && has_element_parent;
     if value.contains("calc("){let (work,copies)=sizing_math::cost(&value);if budget.work(work).and_then(|_|budget.copy(copies)).is_err(){reset_box(style,parent,&declaration.name,inherited);return true;}}
     if matches!(value.as_str(),"inherit"|"initial"|"unset") {
         // The finite background shorthand can inherit an existing single image

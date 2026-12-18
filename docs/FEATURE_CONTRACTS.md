@@ -549,3 +549,16 @@ outside that scrollport. Native node identities remain unchanged. Local checks
 cover pixels, resource retention, resize, scrolling, class changes and input.
 Caption-side bottom, full intrinsic caption/wrapper sizing, spans, collapsed
 borders, fragmentation and full table formatting acceptance remain partial.
+
+
+Normal-flow separate-border table captions accept inherited `caption-side: top`
+and `bottom`, initially top, including supported cascade resets, custom-property
+substitution and inline CSSOM set/read/remove. Captions retain source order
+within each side and occupy independent block boxes before or after the grid.
+Bottom captions extend surrounding flow without enlarging grid decorations or
+its own scroll area. Shared rows include the admitted natural content height of
+non-spanning cells, so a nested table wrapper is not truncated to a smaller
+declared cell height. Existing authored offline App coverage checks caption text,
+images, pixels, links, resize, scrolling and dynamic style changes. Intrinsic
+wrapper sizing, spans, collapsed borders, fragmentation and full table formatting
+acceptance remain partial; this coverage does not establish live-site acceptance.
