@@ -4450,12 +4450,14 @@ impl<'a> Engine<'a> {
                             let contribution=|value:i32|{let mut value=f64::from((value-edges).max(0));if child_style.flex_grow==0.0{value=value.min(base);}if child_style.flex_shrink==0.0{value=value.max(base);} (value.clamp(min,max).ceil()as i32).saturating_add(edges)};
                             Intrinsic{preferred:contribution(dimensions.preferred),minimum:contribution(dimensions.minimum)}
                         } else if !style.display.flex_container() && child_style.display.block_level()
+                            && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. })
                             && self.dimension(child_style.width, None, child_style, 0).is_some() {
                             // A normal block's definite width contributes its
                             // constrained outer size even when its contents are
                             // empty. Flex automatic minima keep the separate
                             // content-based calculation above; percentages stay
-                            // indefinite during intrinsic sizing.
+                            // indefinite during intrinsic sizing. Text inherits
+                            // style values but does not own a definite block box.
                             Intrinsic { preferred: dimensions.preferred, minimum: dimensions.preferred }
                         } else { dimensions };
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
@@ -4769,10 +4771,11 @@ impl<'a> Engine<'a> {
             };
             if let Some(width) = self.dimension(style.width, None, &style, edges) {
                 if style.display == Display::TableCell {
-                    // A cell width is a column hint, not permission to shrink
-                    // its content minimum (including a nested caption wrapper).
+                    // A finite cell width constrains its preferred contribution,
+                    // while unbreakable content (including a nested table)
+                    // remains a floor. Wrappable text need not stay unwrapped.
                     value.minimum = value.minimum.max(width);
-                    value.preferred = value.preferred.max(width).max(value.minimum);
+                    value.preferred = value.minimum;
                 } else {
                     value.preferred = width;
                     value.minimum = value.minimum.min(width);
@@ -9125,3 +9128,7 @@ fn table_excess_column_provenance_survives_rows_and_zoom() {
         assert_eq!(rect("b").x,rect("a").x+rect("a").width);
     }
 }
+
+#[cfg(test)]
+#[path = "layout_table_cell_width_tests.rs"]
+mod table_cell_width_tests;
