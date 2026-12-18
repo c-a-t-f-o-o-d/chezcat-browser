@@ -541,8 +541,8 @@ acceptance remain partial.
 
 HTML captions and computed table-caption boxes retain their text, images and
 links above the admitted table grid, including captions occurring after rows.
-Caption boxes use the grid border-edge width while the grid background, border
-and overflow clip remain below them. Multiple captions keep source order;
+Caption sizing uses the grid border-edge width as its containing width; the
+grid background, border and overflow clip remain below the captions. Multiple captions keep source order;
 hidden captions are omitted, caption-only tables do not duplicate content,
 and nested tables retain their own captions. Grid scrolling leaves captions
 outside that scrollport. Native node identities remain unchanged. Local checks
