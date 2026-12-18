@@ -186,7 +186,7 @@ mod script_message_channel;
 pub(crate) mod session_broadcast;
 #[path = "script_media_query_list.rs"]
 mod script_media_query_list;
-use crate::javascript::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA};
+use crate::javascript::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA, MEDIA_QUERY_ADD_LISTENER, MEDIA_QUERY_REMOVE_LISTENER};
 #[cfg(test)]
 #[path = "script_listener_object_tests.rs"]
 mod script_listener_object_tests;
@@ -6476,7 +6476,7 @@ impl Host for Bridge<'_> {
         if matches!(method,crate::javascript::HTML_FORM_SUBMIT|crate::javascript::HTML_FORM_RESET|crate::javascript::HTML_FORM_CHECK|crate::javascript::HTML_FORM_REPORT|crate::javascript::HTML_FORM_REQUEST) && self.event_target_interface(object) {return Some(object);}
         if self.event_target_interface(object) && crate::javascript::range_interface::operation(method) { return Some(object); }
         if self.event_target_interface(object)&&script_named_map::operation(method).is_some(){return Some(object);}
-        if object==WINDOW && matches!(method,"matchMedia"|MEDIA_QUERY_MATCHES|MEDIA_QUERY_MEDIA|"scrollTo"|"scrollBy") {return Some(WINDOW);}
+        if object==WINDOW && matches!(method,"matchMedia"|MEDIA_QUERY_MATCHES|MEDIA_QUERY_MEDIA|MEDIA_QUERY_ADD_LISTENER|MEDIA_QUERY_REMOVE_LISTENER|"scrollTo"|"scrollBy") {return Some(WINDOW);}
         if crate::javascript::message_channel_interface::operation(method)
             && (object == WINDOW || self.frame_context(object).is_some())
         {
@@ -6781,6 +6781,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return 1; }
         if script_control_select::range_method(method) {return 2;}
@@ -6982,6 +6983,9 @@ impl Host for Bridge<'_> {
         if crate::javascript::range_interface::operation(method) { return Ok(()); }
         if method == MEDIA_QUERY_LIST && object == WINDOW {
             return Err(("TypeError", "Illegal MediaQueryList constructor.".into()));
+        }
+        if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) {
+            return self.validate_media_query_listener(object, args);
         }
         if method=="matchMedia" {
             if object==WINDOW && matches!(args.first(), Some(Value::String(_))) {return Ok(());}
@@ -7786,7 +7790,7 @@ impl Host for Bridge<'_> {
         if let Some((class,_))=crate::javascript::control_validation_operation(method){return self.event_target_interface(object)&&self.control_eligibility_class(receiver)==Some(class);}
         if method==crate::javascript::HTML_FORM_SUBMIT {return self.form_receiver(receiver)&&self.class_list_element_receiver(receiver) || self.inert_interface(receiver)==Some("HTMLFormElement");}
         if crate::javascript::range_interface::operation(method) { return if method==crate::javascript::range_interface::CREATE { self.document_interface_receiver(receiver) } else { self.range_record(receiver).is_some_and(|record|!record.fixed||crate::javascript::range_interface::snapshot_getter(method)) }; }
-        if matches!(method, MEDIA_QUERY_MATCHES | MEDIA_QUERY_MEDIA) {
+        if matches!(method, MEDIA_QUERY_MATCHES | MEDIA_QUERY_MEDIA | MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) {
             return object==WINDOW && self.media_query_owner(receiver).is_some();
         }
         if crate::javascript::message_channel_interface::operation(method) {
@@ -10327,6 +10331,7 @@ impl Host for Bridge<'_> {
         if crate::javascript::range_interface::operation(method) { return self.range_call(object,method,args); }
         if object==WINDOW && method=="matchMedia" {return self.create_media_query(args);}
         if matches!(method, MEDIA_QUERY_MATCHES | MEDIA_QUERY_MEDIA) {return self.media_query_get(object,method);}
+        if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) {return self.media_query_listener(object,method,args);}
         if crate::javascript::message_channel_interface::operation(method) {
             return self.message_call(object, method, args);
         }
