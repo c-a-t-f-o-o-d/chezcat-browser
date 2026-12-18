@@ -8909,3 +8909,7 @@ mod table_measure_tests;
 #[cfg(test)]
 #[path = "layout_table_background_tests.rs"]
 mod table_background_tests;
+
+#[cfg(test)]
+#[path = "layout_table_order_tests.rs"]
+mod table_order_tests;
