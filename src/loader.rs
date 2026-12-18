@@ -3950,6 +3950,11 @@ mod tests {
                             let url=format!("http://localhost:{port}/public.ppm");
                             format!("<img id=first src='{url}'><img id=second src='{url}'><img crossorigin id=marked src='{url}'><img id=private src='http://localhost:{port}/post-image.ppm'>")
                         },
+                        "/image-coep-public-credentialless" | "/image-coep-public-require-corp" => {
+                            let coep = if path.ends_with("credentialless") { "credentialless" } else { "require-corp" };
+                            extra=format!("Content-Security-Policy: img-src localhost:{port}\r\nCross-Origin-Embedder-Policy: {coep}\r\n");
+                            format!("<img id=public src='http://localhost:{port}/public.ppm'><img id=private src='http://localhost:{port}/post-image.ppm'>")
+                        },
                         "/public.ppm" => {
                             extra="Access-Control-Allow-Origin: *\r\n".into();
                             mime="image/x-portable-pixmap";
@@ -4290,6 +4295,35 @@ throw new Error('hidden detail');
         for path in ["/public.ppm", "/post-image.ppm"] {
             assert_eq!(requests.iter().filter(|line| line.split_whitespace().nth(1) == Some(path)).count(), 1);
         }
+    }
+
+    #[test]
+    fn coep_credentialless_public_image_profile_retains_response_and_require_corp_guards() {
+        let site = Site::new();
+        let loaded = site.load("/image-coep-public-credentialless", http::FetchMode::Normal, true);
+        let public = (0..loaded.document.nodes.len())
+            .find(|node| loaded.document.attr(*node, "id") == Some("public")).unwrap();
+        let private = (0..loaded.document.nodes.len())
+            .find(|node| loaded.document.attr(*node, "id") == Some("private")).unwrap();
+        assert!(loaded.images.contains_key(&public), "events={:?}", loaded.events);
+        assert!(!loaded.images.contains_key(&private), "private response must stay refused");
+        let requests = site.requests.lock().unwrap();
+        let paths: Vec<_> = requests.iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap()).collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert_eq!(paths[0], "/image-coep-public-credentialless");
+        assert!(paths.contains(&"/public.ppm"), "{paths:?}");
+        assert!(paths.contains(&"/post-image.ppm"), "{paths:?}");
+        for request in requests.iter().filter(|request| request.starts_with("GET /public.ppm")) {
+            assert!(!request.to_ascii_lowercase().contains("cookie:"));
+        }
+        drop(requests);
+
+        let site = Site::new();
+        let loaded = site.load("/image-coep-public-require-corp", http::FetchMode::Normal, true);
+        assert!(loaded.images.is_empty(), "require-corp must keep foreign images blocked");
+        let requests = site.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "require-corp must refuse before image contact");
     }
 
     #[test]
