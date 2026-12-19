@@ -1206,8 +1206,17 @@ fn load_request_progressively(
         if !mime.is_empty() && mime != "text/html" && mime != "text/plain" && !image_document {
             return Err(format!("This build cannot display document type {mime}. HTML, plain text and supported image formats can be opened."));
         }
-        plain = mime == "text/plain";
-        if !mime.is_empty() {
+        // A headerless navigation may use the legacy HTML fallback only if
+        // its response has not opted out of scriptable MIME sniffing.
+        let nosniff = response.headers.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"))
+            .flat_map(|(_, value)| http::comma_separated_field_members(value))
+            .next()
+            .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
+        plain = mime == "text/plain" || (mime.is_empty() && nosniff);
+        if plain {
+            document_type = "text/plain".into();
+        } else if !mime.is_empty() {
             document_type = mime;
         }
         let raw = if image_document {
@@ -4035,6 +4044,12 @@ throw new Error('hidden detail');
                         "/document-disposition-duplicate-parameter" => { extra="Content-Disposition: attachment; filename=one.html; FILENAME=two.html\r\n".into(); "<title>Valid document despite invalid disposition</title>".into() },
                         "/document-html-then-text" => { mime="text/html"; extra="Content-Type: text/plain\r\n".into(); "<script>var html=1;</script>".into() },
                         "/document-text-then-html" => { mime="text/plain"; extra="Content-Type: text/html\r\n".into(); "<script>var html=2;</script>".into() },
+                        "/headerless-legacy-page" => { mime=""; "<title>Legacy</title><script>var legacy=1;</script>".into() },
+                        "/headerless-nosniff-page" => { mime=""; extra="X-Content-Type-Options: nosniff\r\n".into(); "<title>Blocked</title><script>var blocked=1;</script>".into() },
+                        "/typed-nosniff-page" => { extra="X-Content-Type-Options: NoSnIfF\r\n".into(); "<title>Typed</title><script>var typed=1;</script>".into() },
+                        "/plain-nosniff-page" => { mime="text/plain"; extra="X-Content-Type-Options: nosniff\r\n".into(); "<title>Plain</title><script>var plain=1;</script>".into() },
+                        "/future-nosniff-page" => { mime=""; extra="X-Content-Type-Options: future, nosniff\r\n".into(); "<title>Future</title><script>var future=1;</script>".into() },
+                        "/invalid-nosniff-page" => { mime=""; extra="Content-Type: bogus\r\nX-Content-Type-Options: nosniff\r\n".into(); "<title>Invalid</title><script>var invalid=1;</script>".into() },
                         "/mime-conflicts" => "<script src=/first-js-last-html.js></script><script src=/first-html-last-js.js></script>".into(),
                         "/page" => format!("<script>var a=1;</script><script src=/ok.js></script><script src=/redirect.js></script><script src=/bad.js></script><script src=/no-type.js></script><script src='http://localhost:{port}/foreign.js'></script><script src=/foreign-redirect.js></script><script integrity=sha256-wrong src=/integrity-mismatch.js></script><script async src=/async.js></script><script type=module src=/module.js></script>"),
                         "/integrity-page" => "<script src=/two-byte-script.gz integrity=sha256-8atrH6Pge+As3TgWrRwcD2pUDCYuTIBfIIqQGFDl3eA=></script><script src=/integrity-mismatch.js integrity=sha256-wrong></script><script defer src=/ok.js integrity=sha256-OajI3x92cNMDR3xMqBOOwsnZKvF19NuTr5jEW5lO4tc=></script><script>1;</script>".into(),
@@ -4545,6 +4560,30 @@ throw new Error('hidden detail');
         let html = site.load("/document-text-then-html", http::FetchMode::Normal, true);
         assert_eq!(html.document.content_type, "text/html");
         assert_eq!(html.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(), ["var html=2;"]);
+    }
+
+    #[test]
+    fn navigation_nosniff_headerless_markup_is_inert() {
+        let site = Site::new();
+        let legacy = site.load("/headerless-legacy-page", http::FetchMode::Normal, true);
+        assert_eq!(legacy.document.content_type, "text/html");
+        assert_eq!(legacy.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(), ["var legacy=1;"]);
+        let guarded = site.load("/headerless-nosniff-page", http::FetchMode::Normal, true);
+        assert_eq!(guarded.document.content_type, "text/plain");
+        assert!(guarded.scripts.is_empty(), "events={:?}", guarded.events);
+        assert!(guarded.raw.contains("<script>var blocked=1;</script>"));
+        let typed = site.load("/typed-nosniff-page", http::FetchMode::Normal, true);
+        assert_eq!(typed.document.content_type, "text/html");
+        assert_eq!(typed.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(), ["var typed=1;"]);
+        let plain = site.load("/plain-nosniff-page", http::FetchMode::Normal, true);
+        assert_eq!(plain.document.content_type, "text/plain");
+        assert!(plain.scripts.is_empty());
+        let future = site.load("/future-nosniff-page", http::FetchMode::Normal, true);
+        assert_eq!(future.document.content_type, "text/html");
+        assert_eq!(future.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(), ["var future=1;"]);
+        let invalid = site.load("/invalid-nosniff-page", http::FetchMode::Normal, true);
+        assert_eq!(invalid.document.content_type, "text/plain");
+        assert!(invalid.scripts.is_empty());
     }
 
     #[test]
