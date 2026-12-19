@@ -411,6 +411,8 @@ pub struct App {
     document_policy: crate::csp::PolicySet,
     cookies: std::sync::Arc<crate::cookies::Session>,
     cookie_same_site: bool,
+    context_clear_seen: u64,
+    context_clear_observed: u64,
     dynamic_scripts: Option<script_jobs::Worker>,
     script_requests:Option<crate::script_request_core::Worker>,
     dynamic_pending: usize,
@@ -563,6 +565,8 @@ impl App {
             document_policy: crate::csp::PolicySet::default(),
             cookies: std::sync::Arc::new(crate::cookies::Session::default()),
             cookie_same_site: false,
+            context_clear_seen: 0,
+            context_clear_observed: 0,
             dynamic_scripts: None,
             script_requests:None,
             dynamic_pending: 0,
@@ -1097,10 +1101,54 @@ impl App {
             && self.inspector.network_visible()
     }
     pub fn poll_load(&mut self) -> bool {
-        let changed = self.poll_inline_visibility() | self.poll_native_page() | self.poll_load_once();
+        let context_changed = self.poll_context_clear();
+        let changed = context_changed | self.poll_inline_visibility() | self.poll_native_page() | self.poll_load_once();
         let passwords_changed = self.poll_passwords();
         self.apply_script_scroll() || changed || passwords_changed
     }
+    pub(crate) fn context_clear_pending(&self) -> bool {
+        self.cookies.context_clear_sequence()
+            .is_ok_and(|sequence| sequence > self.context_clear_observed)
+    }
+
+    fn poll_context_clear(&mut self) -> bool {
+        let Some(url) = self.location.url.as_ref() else {
+            self.context_clear_observed = self.cookies.context_clear_sequence().unwrap_or(0);
+            return false;
+        };
+        let Ok((sequence, generation)) = self.cookies.context_state(url) else { return false };
+        if sequence <= self.context_clear_observed { return false; }
+        self.context_clear_observed = sequence;
+        if generation <= self.context_clear_seen { return false; }
+        self.context_clear_seen = generation;
+        // Do not dispatch beforeunload or any terminal author callback from a
+        // server-revoked context. Stop its native worker and resource queues.
+        self.cancel_beforeunload();
+        self.stop_native_page();
+        self.cancel_script_requests();
+        self.scripting = None;
+        self.document.scripting_enabled = false;
+        if self.pending.as_ref().is_some_and(|pending| !pending.committed) {
+            // An in-flight successor will commit with fresh authority. If it
+            // fails, the old context stays inert until the user navigates.
+            return true;
+        }
+        // A completed old load must not commit its stale script after revocation.
+        self.cancel_pending();
+        let location = self.location.clone();
+        let kind = NavigationKind::Reload {
+            viewport: self.scroll,
+            mode: self.history_controls().scroll_restoration(),
+        };
+        self.start_checked_request(NavigationRequest {
+            location, kind, mode: crate::http::FetchMode::Normal,
+            request: crate::http::Request::Get, form_policy: None,
+            link_origin: None, link_policy: None, native_form_origin: None,
+            local: false,
+        });
+        true
+    }
+
     fn poll_load_once(&mut self) -> bool {
         let pause_changed=if self.scripting.as_ref().is_some_and(|p|p.has_media_tasks()) {self.flush_embedded_video()} else {false};
         self.inspector.page_activity();
@@ -2076,6 +2124,11 @@ impl App {
         self.last_failed_navigation = None;
         self.source = location.path.clone();
         self.location = location;
+        let (sequence, origin_generation) = self.location.url.as_ref()
+            .and_then(|url| self.cookies.context_state(url).ok())
+            .unwrap_or((0, 0));
+        self.context_clear_seen = origin_generation;
+        self.context_clear_observed = sequence;
         self.prepare_embedded_video();
         if !native_owner { self.remember_visit(); }
         self.close_bookmark_popup();

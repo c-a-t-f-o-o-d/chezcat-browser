@@ -548,3 +548,67 @@ fn session_core_shared_history_clears_only_explicit_final_shutdown_and_retries_f
     let original=fs::metadata(&file).unwrap().permissions();let mut readonly=original.clone();readonly.set_readonly(true);fs::set_permissions(&file,readonly).unwrap();assert!(session.shutdown(crate::history::now()).is_err());assert_eq!(session.tab_count(),0);assert!(session.new_window(1,1).is_err());assert_eq!(fs::read(&file).unwrap(),before);
     fs::set_permissions(&file,original).unwrap();let done=session.shutdown(crate::history::now()).unwrap();assert_eq!(done.history_removed,2);assert!(crate::history::Store::open(file.clone()).unwrap().data().entries.is_empty());let after=fs::read(&file).unwrap();assert_eq!(session.shutdown(crate::history::now()).unwrap().history_removed,0);assert_eq!(fs::read(&file).unwrap(),after);
 }
+
+#[test]
+fn clear_site_data_execution_contexts_retires_same_origin_tabs() {
+    let temp = Temp::new();
+    let page = temp.page("signed-in.html", "Signed in");
+    let other = temp.page("other.html", "Other site");
+    let secure = crate::url::parse("https://account.example.test/logout").unwrap().0;
+    let unrelated = crate::url::parse("https://other.example.org/").unwrap().0;
+    let mut first_app = App::new();
+    first_app.open(&page);
+    first_app.test_wait_for_native_page();
+    first_app.location = crate::navigation::Location { url: Some(secure.clone()), path: None, root: None, fragment: None };
+    let mut session = adopt(first_app, Limits::default());
+    let (window, first) = first(&session);
+    let second = session.new_tab(window).unwrap();
+    session.with_tab(second, |app| {
+        app.open(&page);
+        app.test_wait_for_native_page();
+        app.location = crate::navigation::Location { url: Some(secure.clone()), path: None, root: None, fragment: None };
+    }).unwrap();
+    let foreign = session.new_tab(window).unwrap();
+    session.with_tab(foreign, |app| {
+        app.open(&other);
+        app.test_wait_for_native_page();
+        app.location = crate::navigation::Location { url: Some(unrelated), path: None, root: None, fragment: None };
+    }).unwrap();
+    let before = session.observe_tab(second, |app| app.script_epoch).unwrap();
+    let first_request = session.observe_tab(first, |app| app.next_request).unwrap();
+    let second_request = session.observe_tab(second, |app| app.next_request).unwrap();
+    let foreign_request = session.observe_tab(foreign, |app| app.next_request).unwrap();
+    let headers = vec![("Clear-Site-Data".into(), "\"executionContexts\"".into())];
+    let access = crate::cookies::Access::new(Some(&secure), &secure);
+    let generation = session.cookies.clear_generation().unwrap();
+    crate::http::store_response_cookies(Some(&session.cookies), &secure, access, true, Some(generation), &headers).unwrap();
+    assert!(session.observe_tab(first, |app| app.context_clear_pending()).unwrap());
+    assert!(session.observe_tab(second, |app| app.context_clear_pending()).unwrap());
+    assert!(session.observe_tab(foreign, |app| app.context_clear_pending()).unwrap());
+    session.with_tab(second, |app| {
+        app.current_request = crate::http::Request::FormPost {
+            body: b"private=old".to_vec(),
+            origin: Some(secure.clone()),
+            encoding: crate::http::FormPostEncoding::UrlEncoded,
+        };
+        assert!(app.poll_context_clear());
+        assert!(app.pending.as_ref().is_some_and(|pending|
+            matches!(pending.request, crate::http::Request::Get)));
+        assert!(app.resubmission.is_none());
+    }).unwrap();
+    for _ in 0..3 { session.poll(16).unwrap(); }
+    for tab in [first, second] {
+        session.observe_tab(tab, |app| {
+            assert_eq!(app.context_clear_seen, 1);
+            assert!(!app.document.scripting_enabled);
+            assert!(app.scripting.is_none());
+            assert!(app.next_request > if tab == first { first_request } else { second_request });
+        }).unwrap();
+    }
+    assert_eq!(session.observe_tab(second, |app| app.script_epoch).unwrap(), before);
+    session.observe_tab(foreign, |app| {
+        assert_eq!(app.document.title, "Other site");
+        assert_eq!(app.context_clear_seen, 0);
+        assert_eq!(app.next_request, foreign_request);
+    }).unwrap();
+}

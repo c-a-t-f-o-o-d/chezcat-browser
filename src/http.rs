@@ -943,7 +943,7 @@ fn fetch_in_pool_upgraded(
     result.map_err(|error| failure_with_activity(error, &events))
 }
 
-fn store_response_cookies(
+pub(crate) fn store_response_cookies(
     store: Option<&crate::cookies::Session>,
     url: &HttpUrl,
     access: crate::cookies::Access<'_>,
@@ -976,6 +976,14 @@ fn store_response_cookies(
         if let Some(store) = store {
             store.clear_site_data_cookies(url)?;
         }
+    }
+    if url.secure && headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("clear-site-data")
+            && comma_separated_field_members(value).any(|member| {
+                matches!(member.trim_matches([' ', '\t']), "\"executionContexts\"" | "\"*\"")
+            })
+    }) {
+        if let Some(store) = store { store.clear_site_data_contexts(url)?; }
     }
     Ok((accepted, declined))
 }
