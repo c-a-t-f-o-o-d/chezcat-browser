@@ -74,7 +74,7 @@ impl Requests {
 impl Bridge<'_> {
     pub(super) fn start_window_fetch(
         &mut self,
-        start: FetchStart,
+        mut start: FetchStart,
         promise: NativePromise,
     ) -> Result<Option<Value>, NativePromiseFailure> {
         let fatal = NativePromiseFailure::Fatal;
@@ -97,6 +97,13 @@ impl Bridge<'_> {
             .as_ref()
             .and_then(|view| view.source.url.as_ref())
             .ok_or_else(|| deny("Fetch requires an HTTP(S) document."))?;
+        // Apply the active policy before same-origin and referrer checks. The
+        // JavaScript Request retains its authored URL; the worker gets the
+        // effective network target.
+        let policy = self.state.dynamic.policy.clone();
+        start.target = policy.upgrade_resource(usize::MAX, &crate::navigation::Location {
+            url: Some(start.target), path: None, root: None, fragment: None,
+        }).map_err(fatal)?.url.ok_or_else(|| fatal("Fetch target lost HTTP(S) authority.".into()))?;
         if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
@@ -137,7 +144,6 @@ impl Bridge<'_> {
             }
         };
         let origin = origin.clone();
-        let policy = self.state.dynamic.policy.clone();
         let copied = start.outgoing.payload_bytes()
             .checked_add(start.integrity.len())
             .and_then(|bytes| bytes.checked_add(policy.owned_bytes()))

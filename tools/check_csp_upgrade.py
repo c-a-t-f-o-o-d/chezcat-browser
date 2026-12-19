@@ -2,6 +2,7 @@
 """Real-browser loopback CSP upgrade-insecure-requests regression."""
 from __future__ import annotations
 import argparse
+import http.server
 import re
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +15,23 @@ ASSETS = ('/script.js', '/sheet.css', '/pixel.ppm')
 FONT = (Path(__file__).resolve().parents[1] / 'pages/fonts/chezcat-geometry.ttf').read_bytes()
 MEDIA = (Path(__file__).resolve().parents[1] / 'tools/fixtures/scene-intra.ivf').read_bytes()
 
+class PlainHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append(self.path)
+        body = b'PLAIN_RESPONSE'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin', '*'))
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def log_message(self, fmt, *args):
+        pass
+
+
 class Handler(TlsFixtureHandler):
     def log_message(self, fmt, *args):
         pass
@@ -23,7 +41,32 @@ class Handler(TlsFixtureHandler):
         self.server.requests.append(path)
         port = self.server.server_address[1]
         prefix = f'http://localhost:{port}'
-        if path.startswith('/page-media-'):
+        if path.startswith('/page-connect-'):
+            plain = f'http://127.0.0.1:{self.server.plain_port}'
+            source = plain if path in ('/page-connect-no', '/page-connect-malformed') else prefix
+            entry = 'connect-redirect' if path == '/page-connect-redirect' else 'connect-data'
+            url = f'{source}/{entry}'
+            if path == '/page-connect-xhr' or path in ('/page-connect-no', '/page-connect-malformed'):
+                code = (f"var r=new XMLHttpRequest();r.open('GET','{url}');"
+                        "r.onload=function(){document.title='XHR_'+r.responseText};r.send();")
+            else:
+                code = (f"fetch('{url}').then(function(r){{return r.text()}})"
+                        ".then(function(t){document.title='FETCH_'+t});")
+            markup = '<!doctype html><title>Connect upgrade probe</title><script>' + code + '</script>'
+            policy = "upgrade-insecure-requests; connect-src 'self'; script-src 'unsafe-inline'"
+            if path == '/page-connect-meta':
+                markup = markup.replace('<script>', f'<meta http-equiv="Content-Security-Policy" content="{policy}"><script>', 1)
+                headers = ()
+            else:
+                if path == '/page-connect-no':
+                    policy = "connect-src *; script-src 'unsafe-inline'"
+                elif path == '/page-connect-malformed':
+                    policy = "upgrade-insecure-requests invalid; connect-src *; script-src 'unsafe-inline'"
+                elif path == '/page-connect-deny':
+                    policy = "upgrade-insecure-requests; connect-src 'none'; script-src 'unsafe-inline'"
+                headers = (('Content-Security-Policy', policy),)
+            self.reply(markup.encode(), send_body, extra=headers)
+        elif path.startswith('/page-media-'):
             source = 'redirect.ivf' if path == '/page-media-redirect' else 'clip.ivf'
             mode = (' crossorigin="anonymous"' if path == '/page-media-cors' else
                     ' crossorigin="use-credentials"' if path == '/page-media-credentials' else '')
@@ -94,6 +137,10 @@ class Handler(TlsFixtureHandler):
             self.reply(b'#mark{background:#3269cc;color:white}', send_body, content_type='text/css')
         elif path == '/pixel.ppm':
             self.reply(b'P6\n1 1\n255\n\x00\x00\xff', send_body, content_type='image/x-portable-pixmap')
+        elif path == '/connect-data':
+            self.reply(b'SECURE_RESPONSE', send_body, content_type='text/plain')
+        elif path == '/connect-redirect':
+            self.redirect(f'{prefix}/connect-data', send_body)
         elif path == '/clip.ivf':
             self.reply(MEDIA, send_body, content_type='video/x-ivf',
                 extra=(('Access-Control-Allow-Origin', f'https://localhost:{port}'),
@@ -127,14 +174,23 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--font-only', action='store_true')
     scope.add_argument('--media-only', action='store_true')
+    scope.add_argument('--connect-only', action='store_true')
     args = parser.parse_args()
     browser = args.browser.resolve()
     server = TlsFixtureServer(('127.0.0.1', 0), Handler,
         context(FIXTURES / 'server-chain.pem', FIXTURES / 'server-key.pem'))
     server.requests = []
+    plain = http.server.ThreadingHTTPServer(('127.0.0.1', 0), PlainHandler)
+    plain.daemon_threads = False
+    plain.block_on_close = True
+    plain.requests = []
+    server.plain_port = plain.server_address[1]
     results = {}
-    with serving(server), tempfile.TemporaryDirectory(prefix='chezcat-csp-upgrade-') as temp:
-        if args.media_only:
+    with serving(server), serving(plain), tempfile.TemporaryDirectory(prefix='chezcat-csp-upgrade-') as temp:
+        if args.connect_only:
+            pages = ('connect-fetch', 'connect-xhr', 'connect-meta',
+                     'connect-redirect', 'connect-no', 'connect-deny', 'connect-malformed')
+        elif args.media_only:
             pages = ('media-header', 'media-meta', 'media-redirect', 'media-cors',
                      'media-credentials', 'media-no', 'media-deny', 'media-malformed')
         elif args.font_only:
@@ -145,16 +201,25 @@ def main():
                      'redirect', 'no', 'deny', 'malformed')
         for page in pages:
             before = len(server.requests)
+            plain_before = len(plain.requests)
             output = Path(temp) / f'{page}.ppm'
             activity = Path(temp) / f'{page}.txt'
             url = f'https://localhost:{server.server_address[1]}/page-{page}'
             process = subprocess.run([str(browser), '--trust-file', str(FIXTURES / 'ca.pem'),
-                url, '--render', str(output), '--activity-report', str(activity), '--wait-ms', '600'],
+                url, '--render', str(output), '--activity-report', str(activity), '--wait-ms', '8000' if args.connect_only else '600'],
                 capture_output=True, text=True, timeout=45)
             assert process.returncode == 0 and output.is_file(), (page, process.stderr)
             observed = server.requests[before:]
             assets = [part for part in observed if part != '/page-' + page]
-            if args.media_only:
+            plain_observed = plain.requests[plain_before:]
+            if args.connect_only:
+                expected = args.phase == 'candidate' and page in (
+                    'connect-fetch', 'connect-xhr', 'connect-meta', 'connect-redirect')
+                expect = (['/connect-redirect', '/connect-data'] if page == 'connect-redirect'
+                          else ['/connect-data']) if expected else []
+                expected_plain = []
+                assert plain_observed == expected_plain, (page, plain_observed, expected_plain)
+            elif args.media_only:
                 expected_media = args.phase == 'candidate' and page in (
                     'media-header', 'media-meta', 'media-redirect', 'media-cors', 'media-credentials')
                 expect = (['/redirect.ivf', '/clip.ivf'] if page == 'media-redirect'
@@ -170,7 +235,10 @@ def main():
             else:
                 expect = []
             report = activity.read_text()
-            assert sorted(assets) == sorted(expect), (page, observed, expect, report[-1600:])
+            assert sorted(assets) == sorted(expect), (page, observed, expect, [line for line in report.splitlines() if any(word in line.lower() for word in ('fetch', 'xhr', 'script request', 'connect-src', 'blocked', 'error(s)', 'request failed'))][-30:])
+            if args.connect_only and args.phase == 'candidate' and page in ('connect-fetch', 'connect-xhr', 'connect-meta', 'connect-redirect'):
+                title = 'XHR_SECURE_RESPONSE' if page == 'connect-xhr' else 'FETCH_SECURE_RESPONSE'
+                assert f'Page title: {title}' in report, (page, 'script response was not delivered', report[-2000:])
             if args.media_only and args.phase == 'candidate' and page in ('media-header', 'media-meta', 'media-redirect', 'media-cors', 'media-credentials'):
                 assert re.search(
                     r'HTML video binding node=\d+ ready_state=4 network_state=1 width=64 height=48',
@@ -179,7 +247,7 @@ def main():
                 assert re.search(r'FONTS: [1-9][0-9]* page face\(s\), [1-9][0-9]* source bytes', report), (page, 'font did not decode', report[-2000:])
             if args.phase == 'candidate' and page in ('header', 'meta', 'meta-late', 'dynamic', 'redirect'):
                 assert re.search(r'\bdom_commit=[1-9][0-9]*\b', report), (page, 'no DOM commit', report[-1600:])
-            results[page] = observed
+            results[page] = {'tls': observed, 'plain': plain_observed} if args.connect_only else observed
     print('PASS', args.phase, results)
 
 if __name__ == '__main__':
