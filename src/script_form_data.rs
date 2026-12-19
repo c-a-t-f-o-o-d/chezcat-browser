@@ -8,7 +8,8 @@ impl Page {
         current: &crate::navigation::Location, base: &crate::navigation::Location,
     ) -> (Outcome, Result<Option<crate::forms::Submission>, String>) {
         if !self.state.enabled || !doc.scripting_enabled {
-            let submission = forms.validated_submit_request(doc, owner, submitter, current, base).map(Some);
+            let submission = forms.validated_submit_request_with_policy(doc, owner, submitter, current, base,
+                &self.state.dynamic.policy).map(Some);
             return (Outcome::default(), submission);
         }
         let before = self.state.errors;
@@ -62,7 +63,8 @@ impl Bridge<'_> {
         let submitter = submitter.map(|button| self.node(button)).transpose()?;
         self.state.copies(64 * 1024)?;
         let base = self.state.dynamic.base.as_ref().unwrap_or(base);
-        self.forms.submission_target(self.doc, owner, submitter, current, base, false).map(Some)
+        self.forms.submission_target_with_policy(self.doc, owner, submitter, current, base,
+            false, Some(&self.state.dynamic.policy)).map(Some)
     }
 
     fn user_form_submission_live(&mut self, owner: usize) -> Result<bool, String> {

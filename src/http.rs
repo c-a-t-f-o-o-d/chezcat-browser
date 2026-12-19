@@ -1473,6 +1473,17 @@ impl<'a> Pool<'a> {
         self.fetch_document_limited(url, request, mode, crate::downloads::MAX_DOWNLOAD_BYTES)
     }
 
+    /// Form policy rewrites redirect hops before form-action and transport
+    /// checks. The native form target has already been upgraded at admission.
+    pub(crate) fn fetch_document_upgraded(
+        &self, url: &HttpUrl, request: &Request, mode: FetchMode,
+        upgrade_insecure: bool,
+    ) -> Result<Response, String> {
+        fetch_in_pool_upgraded(self, url, request,
+            BodyLimits::uniform(crate::downloads::MAX_DOWNLOAD_BYTES),
+            None, mode, true, "document", true, None, None, None, upgrade_insecure)
+    }
+
     /// Keep a caller's smaller body bound while retaining document-hop guards.
     pub fn fetch_document_limited(
         &self,
