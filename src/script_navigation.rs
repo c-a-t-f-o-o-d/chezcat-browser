@@ -29,6 +29,10 @@ pub struct Navigation {
 
 impl Page {
     pub fn set_cookie_session(&mut self, cookies: Arc<crate::cookies::Session>) {
+        self.state.cookie_context_generation = self.state.location.as_ref()
+            .and_then(|location| location.source.url.as_ref())
+            .and_then(|url| cookies.context_generation(url).ok())
+            .unwrap_or(0);
         self.state.cookies = cookies;
     }
 
@@ -200,7 +204,7 @@ impl Bridge<'_> {
             .as_ref()
             .and_then(|l| l.source.url.as_ref())
         {
-            Some(url) => self.state.cookies.document(url),
+            Some(url) => self.state.cookies.document_at_context_generation(url, self.state.cookie_context_generation),
             None => String::new(),
         };
         self.string(&text)
@@ -217,7 +221,7 @@ impl Bridge<'_> {
             // Cookie-averse local/about documents do not acquire network state.
             return Ok(());
         };
-        if let Err(reason) = self.state.cookies.set_document(url, &text) {
+        if let Err(reason) = self.state.cookies.set_document_at_context_generation(url, &text, self.state.cookie_context_generation) {
             // Like a browser cookie setter, policy-rejected assignments do not
             // throw or expose cookie values through the diagnostic report.
             self.state
