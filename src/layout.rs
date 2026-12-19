@@ -1758,7 +1758,7 @@ fn format_viewport(
     }
     let mut parents = vec![None; doc.nodes.len()];
     let mut next_siblings = Vec::new();
-    if styles.iter().any(|style| matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)) {
+    if styles.iter().any(|style| matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces)) {
         if let Some(meter) = budget.as_deref_mut() {
             meter.work(doc.nodes.len().saturating_add(doc.nodes.iter().map(|n| n.children.len()).sum::<usize>()))?;
             meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<usize>()))?;
@@ -6325,13 +6325,21 @@ impl<'a> Engine<'a> {
 
     // Only ordinary, edge-free inline boxes may join this bounded preview.
     // Unsupported formatting keeps the existing placement path.
+    fn word_preview_whitespace(&self, mode: WhiteSpace) -> bool {
+        match self.styles[self.current_node].white_space {
+            WhiteSpace::Normal | WhiteSpace::PreLine => matches!(mode, WhiteSpace::Normal | WhiteSpace::PreLine),
+            WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => matches!(mode, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces),
+            _ => false,
+        }
+    }
+
     fn word_preview_inline(&self, node: usize) -> bool {
         let style = &self.styles[node];
         matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
             && self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && !self.closed_details.contains_key(&node)
             && !style.display.block_level() && !style.display.atomic_inline()
-            && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)
+            && self.word_preview_whitespace(style.white_space)
             && {
                 let available = (self.flow.right - self.flow.left).max(1);
                 let padding = self.edges(style.padding, available, style, false);
@@ -6372,6 +6380,14 @@ impl<'a> Engine<'a> {
         let mut letter = None;
         let mut remaining = crate::text::MAX_SHAPED_CHARACTERS;
         self.preview_ascii_fragment(word, style, &mut width, &mut letter, &mut remaining)?;
+        self.fragmented_ascii_word_suffix_width(width, letter, remaining)
+    }
+
+    // Continue from the actual current-fragment pen width. Preserved text may
+    // include spaces/tabs before that fragment; never reshape or copy them.
+    fn fragmented_ascii_word_suffix_width(&self, mut width: i32, mut letter: Option<i32>,
+        mut remaining: usize) -> Option<i32> {
+        if self.next_siblings.is_empty() { return None; }
         let mut node = self.current_node;
         let mut depth = 0usize;
         let mut ancestor = node;
@@ -6389,13 +6405,15 @@ impl<'a> Engine<'a> {
                 let next_style = &self.styles[node];
                 match &self.doc.nodes[node].kind {
                     NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                        if !matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) { return None; }
+                        if !self.word_preview_whitespace(next_style.white_space) { return None; }
                         let length = text.bytes().take(remaining.saturating_add(1))
                             .take_while(u8::is_ascii_alphanumeric).count();
                         self.preview_ascii_fragment(&text[..length], next_style,
                             &mut width, &mut letter, &mut remaining)?;
                         if length < text.len() {
-                            return matches!(text.as_bytes()[length], b' ' | b'\t' | b'\r' | b'\n' | 0x0c)
+                            let delimiter = text.as_bytes()[length];
+                            return (matches!(delimiter, b' ' | b'\t' | b'\r' | b'\n')
+                                || delimiter == 0x0c && matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine))
                                 .then_some(width);
                         }
                     }
@@ -6616,7 +6634,14 @@ impl<'a> Engine<'a> {
                             preserved_letter_preview(word, font.as_ref(), advance, pen.clone(), width, chunk.len(),
                                 chunk.chars().next_back().is_some_and(crate::text::letter_unit), letter, || !self.finished())
                         };
-                        let Some(next) = preview else { break; };
+                        let Some(mut next) = preview else { break; };
+                        if bytes == tail.len() && word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                            if let Some(remaining) = crate::text::MAX_SHAPED_CHARACTERS
+                                .checked_sub(chunk.len().saturating_add(word.len())) {
+                                next = self.fragmented_ascii_word_suffix_width(next,
+                                    self.letter_edge(word.chars().next_back(), style), remaining).unwrap_or(next);
+                            }
+                        }
                         let edge = self.letter_boundary(if chunk.is_empty() { word } else { &chunk }, style);
                         if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right {
                             flush(self, &mut chunk, &mut pen, &mut width);
@@ -9584,3 +9609,7 @@ mod overflow_wrap_boundary_tests;
 #[cfg(test)]
 #[path="layout_normal_wrap_boundary_tests.rs"]
 mod normal_wrap_boundary_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_boundary_tests.rs"]
+mod preserved_boundary_tests;
