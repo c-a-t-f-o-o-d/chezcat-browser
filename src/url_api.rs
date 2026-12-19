@@ -224,6 +224,7 @@ impl Roots {
 pub(super) enum Op {
     Constructor(Kind),
     Static(bool),
+    ObjectUrl(bool),
     Get(&'static str),
     Set(&'static str),
     UrlString,
@@ -234,7 +235,7 @@ pub(super) enum Op {
 impl Op {
     pub(super) fn arity(self) -> usize {
         match self {
-            Self::Constructor(Kind::Url) | Self::Static(_) | Self::Set(_) => 1,
+            Self::Constructor(Kind::Url) | Self::Static(_) | Self::ObjectUrl(_) | Self::Set(_) => 1,
             Self::Params("append" | "set") => 2,
             Self::Params("get" | "getAll" | "has" | "delete" | "forEach") => 1,
             _ => 0,
@@ -1142,6 +1143,8 @@ impl Runtime {
         for (name, parse) in [("canParse", false), ("parse", true)] {
             self.url_method(ctor, name, Op::Static(parse))?;
         }
+        self.url_method(ctor,"createObjectURL",Op::ObjectUrl(true))?;
+        self.url_method(ctor,"revokeObjectURL",Op::ObjectUrl(false))?;
         let params = self.url_roots.params.unwrap();
         self.url_accessor(params, "size", Op::Size, None)?;
         for name in [
@@ -1829,6 +1832,8 @@ impl Runtime {
                 "TypeError",
                 "URL constructors require new.",
             )),
+            Op::ObjectUrl(true) => self.media_source_object_url(args,host),
+            Op::ObjectUrl(false) => self.revoke_media_source_object_url(args,host),
             Op::Static(parse) => match self.url_parse_arguments(args, host)? {
                 Ok(value) => {
                     if parse {
