@@ -2893,9 +2893,11 @@ impl<'a> Engine<'a> {
         self.text_width(" ", style).max(1)
     }
     fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {
-        if style.word_spacing != Length::Px(0.0)
-            && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap)
-            && text.contains(' ') {
+        if style.word_spacing == Length::Px(0.0) { return 0; }
+        let preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+        // Collapsed U0020 gaps are handled separately. Other retained word
+        // separators belong to their text run in every whitespace mode.
+        if text.chars().any(|c| crate::text::is_word_separator(c) && (c != ' ' || preserved)) {
             self.length(style.word_spacing, 0, style).unwrap_or(0)
         } else { 0 }
     }
@@ -4068,6 +4070,7 @@ impl<'a> Engine<'a> {
         };
         let advance = self.space_width(style);
         let space = self.collapsed_space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
         let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
@@ -4079,8 +4082,14 @@ impl<'a> Engine<'a> {
             inline.ascii_tail = 0;
             for word in line.split_ascii_whitespace() {
                 let width = font.as_ref().map_or_else(
-                    || (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
-                    |font| font.measure(word),
+                    || {
+                        let base = (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance);
+                        if spacing == 0 { base } else {
+                            let separators = word.chars().take(MAX_HEIGHT as usize).filter(|&c| crate::text::is_word_separator(c)).count() as i32;
+                            base.min(MAX_HEIGHT).saturating_add(separators.saturating_mul(spacing).clamp(-MAX_HEIGHT, MAX_HEIGHT)).clamp(-MAX_HEIGHT, MAX_HEIGHT)
+                        }
+                    },
+                    |font| font.measure_word_spaced(word, spacing),
                 );
                 let ascii_word = word.bytes().all(|c| c.is_ascii_alphanumeric());
                 if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
@@ -4148,7 +4157,7 @@ impl<'a> Engine<'a> {
                 let advance = self.space_width(&style);
                 let spacing = self.preserved_word_spacing(text, &style);
                 let font = self.font_spec(&style);
-                let shaped = font.as_ref().map(|font| font.shape(text));
+                let shaped = font.as_ref().map(|font| font.shape(text).with_word_spacing(spacing));
                 // Preferred sizing matches uninterrupted native preserved placement
                 // continuously, restarting at forced breaks, tabs and bounded
                 // run boundaries. Retain the
@@ -4265,7 +4274,7 @@ impl<'a> Engine<'a> {
                     } else {
                         let width = shaped
                             .as_ref()
-                            .map_or(advance, |shape| shape.x(i + 1) - shape.x(i));
+                            .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                         let placed_width = metric_width.unwrap_or(width);
                         line = line.saturating_add(placed_width);
                         word = word.saturating_add(width);
@@ -6163,7 +6172,9 @@ impl<'a> Engine<'a> {
             });
         self.flow.preserved_break_after = false;
         let advance = self.space_width(style);
-        let shaped = self.font_spec(style).map(|font| font.shape(word));
+        let spacing = self.preserved_word_spacing(word, style);
+        let shaped = self.font_spec(style).map(|font| font.shape(word).with_word_spacing(spacing))
+            .or_else(|| (spacing != 0).then(|| Shape::bitmap_word_spaced(word, self.scale(style), spacing, style.bold, style.italic)));
         let characters: Vec<char> = word.chars().collect();
         let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
             self.flow.pending_space_width
@@ -6374,13 +6385,13 @@ impl<'a> Engine<'a> {
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
             }
-            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if character == ' ' { spacing } else { 0 }), |font| {
+            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| {
                 font.advance_pen_spaced(&mut pen, character, spacing)
             });
             if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
                 flush(self, &mut chunk);
                 pen = crate::text::Pen::default();
-                next_width = font.as_ref().map_or(advance.saturating_add(if character == ' ' { spacing } else { 0 }), |font| font.advance_pen_spaced(&mut pen, character, spacing));
+                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.advance_pen_spaced(&mut pen, character, spacing));
                 self.finish_line(false, 0);
             }
             chunk.push(character);
@@ -9233,3 +9244,7 @@ mod preserved_word_spacing_tests;
 #[cfg(test)]
 #[path="layout_mixed_word_spacing_tests.rs"]
 mod mixed_word_spacing_tests;
+
+#[cfg(test)]
+#[path="layout_word_separator_spacing_tests.rs"]
+mod word_separator_spacing_tests;
