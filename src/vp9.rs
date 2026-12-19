@@ -292,6 +292,71 @@ pub(crate) fn read_updated_probability(decoder:&mut BoolDecoder<'_>,previous:u8)
     inverse_remap_probability(decode_term_subexp(decoder)?,previous)
 }
 
+/// Raw probability deltas preserve the compressed-header syntax until the
+/// decoder supplies its reference-context probability tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyframeProbabilityUpdates {
+    pub header: CompleteKeyframeHeader,
+    pub transform_mode: TransformMode,
+    pub transform_deltas: Vec<Option<u8>>,
+    pub coefficient_sections: [bool;4],
+    pub coefficient_deltas: Vec<Option<u8>>,
+    pub skip_deltas: [Option<u8>;3],
+}
+
+fn probability_delta(decoder:&mut BoolDecoder<'_>)->Result<Option<u8>,String> {
+    if decoder.read_bool(252)?==0 {Ok(None)}
+    else {Ok(Some(decode_term_subexp(decoder)?))}
+}
+
+/// Parse the remainder of a profile-0 keyframe's compressed header. The
+/// fixed loops cap coefficient updates at 1,584 entries. This reads no tile
+/// coefficients and cannot produce decoded pixels.
+pub(crate) fn parse_keyframe_probability_updates(data:&[u8])
+    ->Result<KeyframeProbabilityUpdates,String> {
+    let (header,transform_mode,mut decoder)=keyframe_transform_mode(data)?;
+    let mut transform_deltas=Vec::new();
+    if transform_mode==TransformMode::Select {
+        for size in 1..=3 {
+            for _context in 0..2 {
+                for _node in 0..size {
+                    transform_deltas.push(probability_delta(&mut decoder)?);
+                }
+            }
+        }
+    }
+    let largest_size=match transform_mode {
+        TransformMode::Only4x4=>0,
+        TransformMode::Allow8x8=>1,
+        TransformMode::Allow16x16=>2,
+        TransformMode::Allow32x32|TransformMode::Select=>3,
+    };
+    let mut coefficient_sections=[false;4];
+    let mut coefficient_deltas=Vec::new();
+    for section in coefficient_sections.iter_mut().take(largest_size+1) {
+        *section=decoder.read_bool(128)?!=0;
+        if *section {
+            for _plane in 0..2 {
+                for _reference in 0..2 {
+                    for band in 0..6 {
+                        let contexts=if band==0 {3} else {6};
+                        for _context in 0..contexts {
+                            for _node in 0..3 {
+                                coefficient_deltas.push(probability_delta(&mut decoder)?);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut skip_deltas=[None;3];
+    for delta in &mut skip_deltas {*delta=probability_delta(&mut decoder)?;}
+    decoder.finish()?;
+    Ok(KeyframeProbabilityUpdates{header,transform_mode,transform_deltas,
+        coefficient_sections,coefficient_deltas,skip_deltas})
+}
+
 /// Inspect the frame-context, loop-filter and quantizer syntax after the
 /// already validated profile-0 keyframe dimensions. Later header sections
 /// and entropy decoding remain separate work.
@@ -362,6 +427,14 @@ pub(crate) fn parse_keyframe_header(data:&[u8])->Result<KeyframeHeader,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn compressed_keyframe(base_q:u32,compressed:&[u8])->Vec<u8> {
+        let mut fields=vec![(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (base_q,8),(0,1),(0,1),(0,1)];
+        fields.extend([(0,1),(0,1),(0,1),(compressed.len() as u32,16)]);
+        let mut bytes=extend(640,360,&fields);
+        bytes.extend_from_slice(compressed);
+        bytes
+    }
     fn extend(width:u16,height:u16,fields:&[(u32,usize)])->Vec<u8> {
         let base=keyframe(width,height);
         let mut bits:Vec<u8>=(0..69).map(|i|(base[i/8]>>(7-i%8))&1).collect();
@@ -555,5 +628,30 @@ mod tests {
         assert!(read_updated_probability(&mut short,128).is_err());
         let mut invalid=BoolDecoder::new(&[0x00,0x00]).unwrap();
         assert!(read_updated_probability(&mut invalid,0).is_err());
+    }
+    #[test]
+    fn keyframe_compressed_header_walks_bounded_update_sections() {
+        let plain=compressed_keyframe(91,&[0;8]);
+        let parsed=parse_keyframe_probability_updates(&plain).unwrap();
+        assert_eq!(parsed.transform_mode,TransformMode::Only4x4);
+        assert!(parsed.transform_deltas.is_empty());
+        assert_eq!(parsed.coefficient_sections,[false;4]);
+        assert!(parsed.coefficient_deltas.is_empty());
+        assert_eq!(parsed.skip_deltas,[None;3]);
+
+        let mut selected=[0u8;8];selected[0]=0x70;
+        let parsed=parse_keyframe_probability_updates(&compressed_keyframe(91,&selected)).unwrap();
+        assert_eq!(parsed.transform_mode,TransformMode::Select);
+        assert_eq!(parsed.transform_deltas.len(),12);
+        assert_eq!(parsed.coefficient_sections,[false;4]);
+        assert_eq!(parsed.skip_deltas,[None;3]);
+
+        let mut enabled=[0u8;64];enabled[0]=0x10;
+        let parsed=parse_keyframe_probability_updates(&compressed_keyframe(91,&enabled)).unwrap();
+        assert_eq!(parsed.coefficient_sections,[true,false,false,false]);
+        assert_eq!(parsed.coefficient_deltas.len(),396);
+        assert!(parsed.coefficient_deltas.iter().all(Option::is_none));
+        assert!(parse_keyframe_probability_updates(&compressed_keyframe(91,&[0x10,0])).is_err());
+        assert!(parse_keyframe_probability_updates(&compressed_keyframe(91,&[0,1])).is_err());
     }
 }
