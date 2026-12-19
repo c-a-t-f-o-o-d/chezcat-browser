@@ -60,7 +60,7 @@ pub(crate) use script_request::{
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
-    PublicImage(&'origin HttpUrl),
+    PublicImage(&'origin HttpUrl, bool),
     Stylesheet(&'state mut stylesheet::State<'origin>),
     Script {
         config: media_cors::Config<'origin>,
@@ -403,13 +403,13 @@ fn fetch_in_pool_upgraded(
         pool.cookie_context,
     );
     let public_image = match &resource {
-        Some(ResourceFetch::PublicImage(origin)) => Some(*origin),
+        Some(ResourceFetch::PublicImage(origin, require_corp)) => Some((*origin, *require_corp)),
         _ => None,
     };
     let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
         mut body_sent, redirect, mut referrer) = match resource {
-        Some(ResourceFetch::PublicImage(origin)) =>
+        Some(ResourceFetch::PublicImage(origin, _)) =>
             (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, None),
         Some(ResourceFetch::Cors(config)) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None,
@@ -945,6 +945,26 @@ fn check_resource_corp(
     }
 }
 
+/// COEP require-corp needs an affirmative response grant for a foreign
+/// no-CORS image. The ordinary CORP check already rejects restrictive and
+/// repeated fields; this also rejects missing or unrecognized single values.
+fn check_image_embedder_corp(
+    origin: &HttpUrl,
+    target: &HttpUrl,
+    headers: &[(String, String)],
+) -> Result<(), String> {
+    if origin.same_origin(target) {
+        return Ok(());
+    }
+    let value = unique_header(headers, "cross-origin-resource-policy")?
+        .ok_or("Cross-Origin-Embedder-Policy require-corp needs an explicit image response grant.")?;
+    match value.trim() {
+        "cross-origin" => Ok(()),
+        "same-site" if corp_same_site(origin, target) => Ok(()),
+        _ => Err("Cross-Origin-Embedder-Policy require-corp declined this image response.".into()),
+    }
+}
+
 fn redacted_activity_url(url: &HttpUrl) -> Result<String, String> {
     // Activity is returned on successful responses as well as failures. A
     // path or query can contain reset tokens, credentials, or form values.
@@ -1348,7 +1368,8 @@ impl<'a> Pool<'a> {
                 Some(origin), mode, true, kind, false, None, Some(&guard), None, upgrade);
         }
         fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), Some(url), mode,
-            true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(origin)), upgrade)
+            true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(
+                origin, policy.requires_corp_cross_origin_images())), upgrade)
     }
 
     /// Stylesheet GET with original include/same-origin credentials and per-hop policy.
@@ -1627,7 +1648,7 @@ impl<'a> Pool<'a> {
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_response: Option<&mut ResponseObserver<'_>>,
-        public_image_origin: Option<&HttpUrl>,
+        public_image_origin: Option<(&HttpUrl, bool)>,
         discard_response_body: bool,
         redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
@@ -1685,7 +1706,7 @@ impl<'a> Pool<'a> {
                     document,
                     outgoing.method() == "HEAD" || discard_response_body,
                     on_response.as_deref_mut(),
-                    public_image_origin.map(|origin| (origin, url)),
+                    public_image_origin.map(|(origin, require_corp)| (origin, url, require_corp)),
                 )
             })();
             match result {
@@ -2415,7 +2436,7 @@ fn read_response_observed<'a, R: Read>(
     document: bool,
     head_response: bool,
     mut on_response: Option<&mut ResponseObserver<'_>>,
-    public_image: Option<(&HttpUrl, &HttpUrl)>,
+    public_image: Option<(&HttpUrl, &HttpUrl, bool)>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
     let deadline = deadline.into();
@@ -2454,9 +2475,18 @@ fn read_response_observed<'a, R: Read>(
             // Refuse opaque image headers before reading/decompressing a
             // body or following a redirect. No ineligible body enters the
             // decoder or consumes the document's decoded-image allowance.
-            if let Some((origin, target)) = public_image {
+            if let Some((origin, target, require_corp)) = public_image {
                 check_resource_corp(origin, target, &headers)?;
-                if unique_header(&headers, "access-control-allow-origin")? != Some("*") {
+                let corp_grant = require_corp
+                    .then(|| check_image_embedder_corp(origin, target, &headers));
+                if !is_redirect(status) {
+                    if let Some(grant) = &corp_grant {
+                        grant.as_ref().map_err(Clone::clone)?;
+                    }
+                }
+                if unique_header(&headers, "access-control-allow-origin")? != Some("*")
+                    && !corp_grant.as_ref().is_some_and(Result::is_ok)
+                {
                     return Err("Cross-origin image requires a public wildcard response.".into());
                 }
             }
@@ -3063,6 +3093,25 @@ mod tests {
         let mut duplicate = headers("cross-origin");
         duplicate.extend(headers("same-origin"));
         assert!(check_resource_corp(&origin, &other, &duplicate).is_err());
+    }
+
+    #[test]
+    fn coep_image_response_requires_one_compatible_corp_grant() {
+        let url = |text| crate::url::parse(text).unwrap().0;
+        let origin = url("https://example.test/page");
+        let same = url("https://example.test/image.ppm");
+        let port = url("https://example.test:8443/image.ppm");
+        let other = url("https://other.test/image.ppm");
+        let header = |value: &str| vec![("Cross-Origin-Resource-Policy".into(), value.into())];
+        assert!(check_image_embedder_corp(&origin, &same, &[]).is_ok());
+        assert!(check_image_embedder_corp(&origin, &port, &header("same-site")).is_ok());
+        assert!(check_image_embedder_corp(&origin, &other, &header("cross-origin")).is_ok());
+        for fields in [vec![], header("same-origin"), header("same-site"),
+            header("Cross-Origin"), header("invalid"),
+            vec![("Cross-Origin-Resource-Policy".into(), "cross-origin".into()),
+                 ("Cross-Origin-Resource-Policy".into(), "cross-origin".into())]] {
+            assert!(check_image_embedder_corp(&origin, &other, &fields).is_err(), "{fields:?}");
+        }
     }
 
     #[test]
