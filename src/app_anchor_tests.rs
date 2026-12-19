@@ -217,7 +217,7 @@ impl Site {
         let sandbox=sandbox.to_owned();
         use std::io::{Read,Write};use std::sync::{Arc,Mutex};use std::sync::atomic::{AtomicBool,Ordering};
         let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();listener.set_nonblocking(true).unwrap();let address=listener.local_addr().unwrap();let requests=Arc::new(Mutex::new(Vec::new()));let stop=Arc::new(AtomicBool::new(false));let(received,stopped)=(requests.clone(),stop.clone());
-        let source=format!("<!doctype html><base href='http://127.0.0.1:{}/base/'><title>HTTP source</title><style>body{{margin:0}}a{{display:block;width:160px;height:32px}}</style><body><a id=a href=target>Original HTTP anchor</a><script>var a=document.getElementById('a');{handler}</script></body>",address.port());
+        let source=format!("<!doctype html><base href='http://127.0.0.1:{}/base/'><title>HTTP source</title><style>body{{margin:0}}a{{display:block;width:160px;height:32px}}</style><body><a id=a href=target>Original HTTP anchor</a><a id=same href='http://localhost:{}/same-site-target'>Same-site target</a><script>var a=document.getElementById('a');{handler}</script></body>",address.port(),address.port());
         let worker=std::thread::spawn(move||{let mut peers=Vec::new();while !stopped.load(Ordering::Relaxed){match listener.accept(){Ok((mut stream,_))=>{let received=received.clone();let source=source.clone();let sandbox=sandbox.clone();peers.push(std::thread::spawn(move||{
             // The listener polls for shutdown. Each accepted peer performs timed blocking I/O.
             stream.set_nonblocking(false).unwrap();
@@ -264,6 +264,34 @@ fn anchor_app_detached_callback_target_cancels_but_ordinary_author_throw_preserv
 #[test]
 fn anchor_app_same_site_source_sends_strict_on_new_chain_despite_prior_cross_site_response_bit(){
     let site=Site::new("");let mut source=App::new();source.open_address(&site.source());source.wait_for_load();assert_eq!(source.document.title,"HTTP source");assert!(!source.cookie_same_site,"Typed home-to-web source should begin cross-site");let url=crate::url::parse(&format!("http://localhost:{}/same-site-target",site.address.port())).unwrap().0;source.cookies.set_http(&url,"same_strict=accepted; SameSite=Strict; Path=/").unwrap();eval(&mut source,&format!("a.setAttribute('href','{}');",url.display()));let target=take_link(activate(&mut source,"a",input(0)));let mut destination=App::new();destination.cookies=source.cookies.clone();destination.open_link_target(target);destination.wait_for_load();assert_eq!(destination.document.title,"Captured target");assert!(destination.cookie_same_site);let request=site.logs().into_iter().find(|request|request.path=="/same-site-target").unwrap();assert_eq!(request.method,"GET");assert!(request.cookie.contains("same_strict=accepted"),"Lost source initiator or reused prior response's cross-site reload bit");
+}
+
+#[test]
+fn anchor_app_opaque_sandbox_link_withholds_strict_but_keeps_safe_get_lax() {
+    for (policy, strict_allowed) in [
+        ("sandbox", false),
+        ("sandbox allow-same-origin", true),
+        ("", true),
+    ] {
+        let site = Site::with_attachment("", policy, false);
+        let mut source = App::new();
+        source.open_address(&site.source());
+        source.wait_for_load();
+        assert!(!source.failed, "{policy}: {}", source.status);
+        let url = crate::url::parse(&format!("http://localhost:{}/same-site-target", site.address.port())).unwrap().0;
+        source.cookies.set_http(&url, "same_strict=secret; SameSite=Strict; Path=/").unwrap();
+        source.cookies.set_http(&url, "safe_lax=allowed; SameSite=Lax; Path=/").unwrap();
+        let target = take_link(activate(&mut source, "same", input(0)));
+        let mut destination = App::new();
+        destination.cookies = source.cookies.clone();
+        destination.open_link_target(target);
+        destination.wait_for_load();
+        assert!(!destination.failed, "{policy}: {}", destination.status);
+        let request = site.logs().into_iter().find(|request| request.path == "/same-site-target").unwrap();
+        assert_eq!(request.method, "GET", "{policy}");
+        assert_eq!(request.cookie.contains("same_strict=secret"), strict_allowed, "{policy}: {}", request.cookie);
+        assert!(request.cookie.contains("safe_lax=allowed"), "{policy}: {}", request.cookie);
+    }
 }
 
 #[test]
