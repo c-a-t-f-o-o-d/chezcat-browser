@@ -30,6 +30,21 @@ fn evaluate(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
 }
 
 #[test]
+fn connected_created_video_with_selected_source_cannot_move() {
+    let mut doc=crate::html::parse("<html><body><div id=destination></div></body></html>");
+    doc.scripting_enabled=true;
+    let mut forms=Forms::new(&doc);
+    let mut page=Page::for_test();
+    assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
+    evaluate(&mut page,&mut doc,&mut forms,
+        "var video=document.createElement('video');document.body.appendChild(video);video.setAttribute('src','movie.ivf');var destination=document.getElementById('destination');");
+    let refused=page.console_eval(&mut doc,&mut forms,"destination.appendChild(video);");
+    assert_eq!(refused.errors,1,"{}",page.report());
+    evaluate(&mut page,&mut doc,&mut forms,
+        "if(video.parentNode!==document.body||!video.isConnected||destination.firstChild!==null)throw 'loaded video moved';");
+}
+
+#[test]
 fn audio_constructor_creates_a_detached_media_element_with_source() {
     let (mut doc, mut forms, mut page, _) = fixture();
     evaluate(&mut page, &mut doc, &mut forms, r#"
