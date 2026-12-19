@@ -452,6 +452,7 @@ impl<'a> Pool<'a> {
         force: bool,
         deadline: Deadline<'a>,
         events: &mut Vec<String>,
+        worst_site: &mut FetchSite,
     ) -> Result<(), String> {
         let Some(serialized_origin) = cors.request_origin() else {
             return Ok(());
@@ -478,6 +479,7 @@ impl<'a> Pool<'a> {
             origin_header: ScriptOriginHeader::Owner,
         };
         let mut wire = request(target, &options, FetchMode::Normal)?;
+        append_script_fetch_metadata(&mut wire, target, origin, ScriptFetchMode::Cors, worst_site)?;
         append_request_field(&mut wire, "Connection", "close")?;
         append_request_field(&mut wire, "Origin", serialized_origin)?;
         append_request_field(&mut wire, "Access-Control-Request-Method", actual.method.name())?;
@@ -552,7 +554,7 @@ impl<'a> Pool<'a> {
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
-        no_cors: bool,
+        script_mode: impl Into<ScriptFetchMode>,
         cache_mode: FetchMode,
         redirect: ScriptRedirect,
         origin_header: ScriptOriginHeader,
@@ -560,6 +562,8 @@ impl<'a> Pool<'a> {
         mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Response, ScriptResponseKind), String> {
+        let script_mode = script_mode.into();
+        let no_cors = script_mode == ScriptFetchMode::NoCors;
         // Admission validates even fields not needed by the selected CORS path.
         request.wire_headers()?;
         if no_cors && !request.method.cors_safelisted() {
@@ -646,6 +650,7 @@ impl<'a> Pool<'a> {
             config,
             force_preflight,
             no_cors,
+            script_mode,
             redirect,
             referrer: referrer.map(|spec| spec.hops(origin)),
             response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),

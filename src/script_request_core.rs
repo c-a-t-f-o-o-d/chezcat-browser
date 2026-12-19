@@ -635,7 +635,11 @@ impl Worker {
                         &request.policy,
                         &filter,
                         request.force_preflight,
-                        request.target_scope == TargetScope::NoCors,
+                        match request.target_scope {
+                            TargetScope::Cors => http::ScriptFetchMode::Cors,
+                            TargetScope::NoCors => http::ScriptFetchMode::NoCors,
+                            TargetScope::SameOrigin => http::ScriptFetchMode::SameOrigin,
+                        },
                         request.cache_mode,
                         request.redirect,
                         request.origin_header,
