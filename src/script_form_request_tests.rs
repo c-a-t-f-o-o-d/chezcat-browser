@@ -56,6 +56,10 @@ fn script_form_policy_upgrades_submit_and_request_submit_without_rewriting_actio
         let (mut doc, mut forms, mut page) = fixture(
             "var form=document.getElementById('owner');document.getElementById('a').value='Ready';form.action='http://request-submit.test/send';",
         );
+        let location = crate::navigation::address(
+            "https://request-submit.test/source", &crate::navigation::Location::home(),
+        ).unwrap();
+        page.state.dynamic.policy = crate::csp::PolicySet::new(&location);
         page.state.dynamic.policy.add_header("upgrade-insecure-requests; form-action 'self'");
         page.begin_job();
         let outcome = page.console_eval(&mut doc, &mut forms, invoke);
