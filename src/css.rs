@@ -32,6 +32,9 @@ mod custom_properties;
 mod font_values;
 #[path="css_text_values.rs"]
 mod text_values;
+#[path="css_text_indent.rs"]
+mod text_indent;
+pub(crate) use text_indent::TextIndent;
 #[cfg(test)]
 #[path="css_font_value_budget_tests.rs"]
 mod font_value_budget_tests;
@@ -597,6 +600,7 @@ pub struct Style {
     pub tab_size: TabSize,
     pub tab_size_known: bool,
     pub list_style: ListStyle,
+    pub(crate) text_indent: TextIndent,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
     pub scroll_padding: [Length; 4],
@@ -678,6 +682,7 @@ impl Default for Style {
             tab_size: TabSize::Spaces(8.0),
             tab_size_known: true,
             list_style: ListStyle::Disc,
+            text_indent: TextIndent::default(),
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
             scroll_padding: [Length::Auto; 4],
@@ -740,6 +745,7 @@ impl Style {
             tab_size: parent.tab_size,
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
+            text_indent: TextIndent::inherited(parent),
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
             ..Self::default()
@@ -1470,6 +1476,7 @@ fn compute_cascade(
         let mut sheet_background_clip = Some(BackgroundClip::BorderBox);
         let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
         let mut sheet_line_height = parent.line_height;
+        let mut sheet_text_indent = style.text_indent;
         let mut sheet_z_index=None;
         let mut sheet_order=order::Value::default();
         let mut sheet_interaction=[parent.visible,parent.pointer_events,hidden_until_found];
@@ -1598,9 +1605,12 @@ fn compute_cascade(
             }
             let font_property = font_values::property(&declaration.name);
             let leading_property = declaration.name == "line-height";
-            if font_property || leading_property || text_values::property(&declaration.name) {
+            let indent_property = declaration.name == "text-indent";
+            if font_property || leading_property || indent_property || text_values::property(&declaration.name) {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
-                    if leading_property {
+                    if indent_property {
+                        text_indent::apply(&mut style,&parent,declaration,priority.1,&mut sheet_text_indent,&variables[index],budget,has_element_parent)
+                    } else if leading_property {
                         line_height::apply(&mut style, &parent, declaration, priority.1,
                             &mut sheet_line_height, &variables[index], budget)
                     } else if font_property {
@@ -3724,6 +3734,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "border-spacing"=>border_spacing_value(lower).is_some(),
                 "caption-side"=>matches!(lower,"top"|"bottom"),
                 "list-style-type"=>list_style_type_value(lower).is_some(),
+                "text-indent"=>text_indent::parse(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
@@ -6203,3 +6214,7 @@ mod list_marker_tests;
 #[cfg(test)]
 #[path = "css_numbered_marker_tests.rs"]
 mod numbered_marker_tests;
+
+#[cfg(test)]
+#[path="css_text_indent_tests.rs"]
+mod text_indent_tests;
