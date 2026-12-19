@@ -122,6 +122,31 @@ pub(crate) fn inverse_dct4x4(coefficients:[i32;16])->Result<[i32;16],String> {
     Ok(residual)
 }
 
+/// Read the magnitude for a nonzero VP9 coefficient token in an 8-bit stream.
+/// Token 1..4 is literal; 5..10 selects one of the specified extra-bit
+/// categories. The token tree, sign and scan order are separate decoder steps.
+pub(crate) fn read_coefficient_magnitude(
+    decoder:&mut BoolDecoder<'_>,token:u8,
+)->Result<u32,String> {
+    const CAT_PROBS:[&[u8];7]=[
+        &[],&[159],&[165,145],&[173,148,140],
+        &[176,155,140,135],&[180,157,141,134,130],
+        &[254,254,254,252,249,243,230,196,177,153,140,133,130,129],
+    ];
+    if (1..=4).contains(&token) {return Ok(u32::from(token))}
+    let (base,category)=match token {
+        5=>(5,1),6=>(7,2),7=>(11,3),8=>(19,4),
+        9=>(35,5),10=>(67,6),
+        _=>return Err("Invalid VP9 coefficient token category.".into()),
+    };
+    let probabilities=CAT_PROBS[category];
+    let mut extra=0u32;
+    for &probability in probabilities {
+        extra=(extra<<1)|u32::from(decoder.read_bool(probability)?);
+    }
+    Ok(base+extra)
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     offset: usize,
@@ -784,5 +809,29 @@ mod tests {
         assert!(inverse_dct4x4(too_large).is_err());
         too_large[0]=32767;too_large[2]=32767;
         assert!(inverse_dct4x4(too_large).is_err());
+    }
+    #[test]
+    fn coefficient_categories_decode_specified_magnitude_endpoints() {
+        for token in 1..=4 {
+            let mut decoder=BoolDecoder::new(&[0]).unwrap();
+            assert_eq!(read_coefficient_magnitude(&mut decoder,token).unwrap(),u32::from(token));
+        }
+        for (token,minimum,maximum) in [
+            (5,5,6),(6,7,10),(7,11,18),(8,19,34),(9,35,66),(10,67,16450),
+        ] {
+            let mut zeros=BoolDecoder::new(&[0;32]).unwrap();
+            assert_eq!(read_coefficient_magnitude(&mut zeros,token).unwrap(),minimum);
+            let mut high=[0xff;32];high[0]=0x7f;
+            let mut ones=BoolDecoder::new(&high).unwrap();
+            assert_eq!(read_coefficient_magnitude(&mut ones,token).unwrap(),maximum);
+        }
+    }
+    #[test]
+    fn coefficient_category_rejects_invalid_and_truncated_input() {
+        let mut decoder=BoolDecoder::new(&[0;4]).unwrap();
+        assert!(read_coefficient_magnitude(&mut decoder,0).is_err());
+        assert!(read_coefficient_magnitude(&mut decoder,11).is_err());
+        let mut short=BoolDecoder::new(&[0]).unwrap();
+        assert!(read_coefficient_magnitude(&mut short,10).is_err());
     }
 }
