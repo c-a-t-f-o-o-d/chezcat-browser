@@ -1250,6 +1250,11 @@ fn preserved_word_preview(
 }
 
 struct Flow {
+    // Indentation is owned by this block flow, not descendant inline styles.
+    indent: i32,
+    indent_hanging: bool,
+    indent_each_line: bool,
+    indent_first: bool,
     // Content-box height for percentage children. A natural height measured
     // after laying out the children cannot serve as their percentage basis.
     definite_height: Option<i32>,
@@ -1280,11 +1285,23 @@ struct Flow {
 }
 
 impl Flow {
+    fn line_start(&self)->i32 {
+        if self.indent==0{return self.left;}
+        let indent=if self.indent_first ^ self.indent_hanging{self.indent}else{0};
+        self.left.saturating_add(indent).clamp(-MAX_HEIGHT,MAX_HEIGHT)
+    }
+    fn with_indent(mut self,indent:i32,hanging:bool,each_line:bool)->Self {
+        self.indent=indent;self.indent_hanging=hanging;self.indent_each_line=each_line;self.x=self.line_start();self
+    }
     fn new(left: i32, right: i32, y: i32, align: Align, white_space: WhiteSpace, minimum_metrics: (i32, i32)) -> Self {
         let (minimum_ascent, minimum_descent) = minimum_metrics;
         let minimum_line_height = minimum_ascent.saturating_add(minimum_descent);
         Self {
             definite_height: None,
+            indent: 0,
+            indent_hanging: false,
+            indent_each_line: false,
+            indent_first: true,
             completed_lines: 0,
             first_empty_line: None,
             last_empty_line: None,
@@ -3414,6 +3431,7 @@ impl<'a> Engine<'a> {
             _ => String::new(),
         };
         let minimum_line_height = self.line_metrics(style);
+        let indent = self.length(style.text_indent.length,width,style).unwrap_or(0);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(
@@ -3423,7 +3441,7 @@ impl<'a> Engine<'a> {
                 style.align,
                 style.white_space,
                 minimum_line_height,
-            ),
+            ).with_indent(indent,style.text_indent.hanging,style.text_indent.each_line),
         );
         let list = matches!(tag.as_str(), "ul" | "ol");
         if list {
@@ -3587,7 +3605,9 @@ impl<'a> Engine<'a> {
         self.flow.y = bottom
             .saturating_add(margin[2])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.x = self.flow.left;
+        // Following anonymous inline content is not the first child line.
+        self.flow.indent_first = false;
+        self.flow.x = self.flow.line_start();
         self.flow.space_pending = false;
         self.separate("\n");
     }
@@ -4712,7 +4732,14 @@ impl<'a> Engine<'a> {
                     // A newly joined tab minimum is also a lower bound on
                     // preferred width; full mixed-tab max-content joins remain
                     // a separate approximation.
-                    let preferred = preferred.max(line).max(tab_minimum).clamp(0, MAX_WIDTH);
+                    let mut preferred = preferred.max(line).max(tab_minimum).clamp(0, MAX_WIDTH);
+                    // Exact single-word contribution: percentage terms resolve
+                    // against zero here and the actual inner width at placement.
+                    // Complex multi-line intrinsic summaries stay independent.
+                    if ascii_word && matches!(style.display,Display::Block|Display::InlineBlock) && !style.text_indent.hanging {
+                        let indent=self.length(style.text_indent.length,0,&style).unwrap_or(0);
+                        if indent!=0{preferred=preferred.saturating_add(indent).clamp(0,MAX_WIDTH);minimum=preferred;}
+                    }
                     // Inline no-wrap joins the full forced line. It does not
                     // suppress flex-item wrapping or independent grid/table
                     // intrinsic algorithms.
@@ -7219,8 +7246,9 @@ impl<'a> Engine<'a> {
         }
         if completed {
             self.flow.completed_lines = self.flow.completed_lines.saturating_add(1);
+            self.flow.indent_first = force && self.flow.indent_each_line;
         }
-        self.flow.x = self.flow.left;
+        self.flow.x = self.flow.line_start();
         // Every occupied line retains the containing block minimum. Empty
         // phantom lines still take the no-atoms path above and add no height.
         self.flow.line_height = self.flow.minimum_line_height;
@@ -9161,3 +9189,7 @@ mod numbered_marker_tests;
 
 #[path = "layout_counter_style.rs"]
 mod counter_style;
+
+#[cfg(test)]
+#[path="layout_text_indent_tests.rs"]
+mod text_indent_tests;

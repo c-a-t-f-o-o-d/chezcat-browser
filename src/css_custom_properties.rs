@@ -386,7 +386,7 @@ fn valid_box(name:&str,value:&str)->bool {
     let shorthand=matches!(name,"border-width"|"border-style"|"border-color");
     !parts.is_empty() && parts.len()<=if shorthand{4}else{1} && parts.iter().all(|part|valid(part))
 }
-fn inherited_layout_length(value:Length,parent:&Style)->Length{
+pub(super) fn inherited_layout_length(value:Length,parent:&Style)->Length{
     let pixels=match value{Length::Calc(value)=>return Length::Calc(value.inherited(parent)),Length::Em(value)=>value as f64*parent.font_size as f64,Length::Rem(value)=>value as f64*parent.root_font_size as f64,_=>return value};
     Length::Px(pixels.clamp(-(f32::MAX as f64),f32::MAX as f64)as f32)
 }
