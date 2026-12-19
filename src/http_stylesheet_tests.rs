@@ -134,6 +134,9 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
     // A body read here would report unexpected EOF or the body limit.
     assets.wire("/private", b"HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n".to_vec());
     assets.put("/corp", 200, &format!("{public}Cross-Origin-Resource-Policy: same-origin\r\n"), pixel);
+    assets.put("/isolated", 200, public, pixel);
+    assets.put("/corp-only", 200,
+        "Content-Type: image/x-portable-pixmap\r\nCross-Origin-Resource-Policy: cross-origin\r\nSet-Cookie: omitted=1; Path=/\r\n", pixel);
     assets.put("/duplicate", 200, &format!("{public}Access-Control-Allow-Origin: *\r\n"), pixel);
     let location = crate::navigation::Location {
         url: Some(first.origin.clone()), path: None, root: None, fragment: None,
@@ -171,8 +174,13 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
         assert!(fetch("/refused", &denied, true).is_err());
     }
     policy.add_embedder_header("require-corp");
-    assert!(fetch("/isolated", &policy, true).is_err());
-    assert!(assets.take().is_empty());
+    assert!(fetch("/isolated", &policy, true).unwrap_err().contains("require-corp"));
+    assert_eq!(fetch("/corp-only", &policy, true).unwrap().body, pixel);
+    assert!(!cookies.document(&assets.origin).contains("omitted="));
+    let requests = assets.take();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| !request.to_ascii_lowercase().contains("\r\ncookie:")
+        && !request.to_ascii_lowercase().contains("\r\norigin:")));
     assert_eq!(other.finish(), 0);
 }
 
