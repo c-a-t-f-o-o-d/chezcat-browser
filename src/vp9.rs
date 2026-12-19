@@ -135,6 +135,74 @@ pub(crate) fn parse_complete_keyframe_header(data:&[u8])->Result<CompleteKeyfram
         compressed_header_bytes,compressed_header_offset})
 }
 
+/// Original VP9 Boolean arithmetic decoder for the bounded compressed
+/// header. Each normalization consumes a real bit; truncated input fails.
+pub(crate) struct BoolDecoder<'a> {
+    bytes: &'a [u8],
+    next_bit: usize,
+    range: u16,
+    value: u16,
+}
+impl<'a> BoolDecoder<'a> {
+    pub(crate) fn new(bytes:&'a [u8])->Result<Self,String> {
+        if bytes.is_empty() {return Err("Empty VP9 Boolean partition.".into())}
+        let mut decoder=Self{bytes,next_bit:8,range:255,value:u16::from(bytes[0])};
+        if decoder.read_bool(128)?!=0 {
+            return Err("Invalid VP9 Boolean partition marker.".into())
+        }
+        Ok(decoder)
+    }
+    fn bit(&mut self)->Result<u16,String> {
+        if self.next_bit>=self.bytes.len()*8 {
+            return Err("Truncated VP9 Boolean partition.".into())
+        }
+        let result=u16::from((self.bytes[self.next_bit/8]>>(7-self.next_bit%8))&1);
+        self.next_bit+=1;
+        Ok(result)
+    }
+    pub(crate) fn read_bool(&mut self,probability:u8)->Result<u8,String> {
+        let split=1+((self.range-1)*u16::from(probability)>>8);
+        let result=if self.value<split {
+            self.range=split;
+            0
+        } else {
+            self.range-=split;
+            self.value-=split;
+            1
+        };
+        while self.range<128 {
+            let bit=self.bit()?;
+            self.range*=2;
+            self.value=(self.value<<1)|bit;
+        }
+        Ok(result)
+    }
+    pub(crate) fn read_literal(&mut self,count:usize)->Result<u32,String> {
+        if count>24 {return Err("VP9 Boolean literal exceeds allowance.".into())}
+        let mut value=0u32;
+        for _ in 0..count {value=(value<<1)|u32::from(self.read_bool(128)?);}
+        Ok(value)
+    }
+    pub(crate) fn finish(self)->Result<(),String> {
+        for index in self.next_bit..self.bytes.len()*8 {
+            if (self.bytes[index/8]>>(7-index%8))&1!=0 {
+                return Err("Nonzero VP9 Boolean padding.".into())
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bind the Boolean decoder to exactly the compressed-header byte range.
+pub(crate) fn keyframe_bool_decoder(data:&[u8])
+    ->Result<(CompleteKeyframeHeader,BoolDecoder<'_>),String> {
+    let header=parse_complete_keyframe_header(data)?;
+    let start=header.compressed_header_offset;
+    let end=start+usize::from(header.compressed_header_bytes);
+    let decoder=BoolDecoder::new(&data[start..end])?;
+    Ok((header,decoder))
+}
+
 /// Inspect the frame-context, loop-filter and quantizer syntax after the
 /// already validated profile-0 keyframe dimensions. Later header sections
 /// and entropy decoding remain separate work.
@@ -313,5 +381,34 @@ mod tests {
         assert_eq!(parsed.segment_features[7][3],None);
         assert_eq!((parsed.tile_cols_log2,parsed.tile_rows_log2),(0,1));
         assert_eq!(parsed.compressed_header_bytes,1);
+    }
+    #[test]
+    fn bounded_boolean_decoder_reads_marker_literals_and_rejects_short_input() {
+        let mut decoder=BoolDecoder::new(&[0x40,0x00]).unwrap();
+        assert_eq!(decoder.read_literal(3).unwrap(),4);
+        assert_eq!(decoder.read_bool(128).unwrap(),0);
+        assert!(decoder.read_literal(25).is_err());
+        decoder.finish().unwrap();
+        assert!(BoolDecoder::new(&[]).is_err());
+        assert!(BoolDecoder::new(&[0x80,0x00]).is_err());
+        assert!(BoolDecoder::new(&[0x00]).unwrap().read_bool(128).is_err());
+        let mut padded=BoolDecoder::new(&[0x40,0x01]).unwrap();
+        assert_eq!(padded.read_literal(3).unwrap(),4);
+        assert!(padded.finish().is_err());
+    }
+    #[test]
+    fn boolean_decoder_is_bound_to_compressed_header_length() {
+        let mut fields=vec![(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (91,8),(0,1),(0,1),(0,1)];
+        fields.extend([(0,1),(0,1),(0,1),(2,16)]);
+        let mut bytes=extend(640,360,&fields);
+        bytes.extend([0x40,0x00,0xff]); // final byte belongs to tile data
+        let (header,mut decoder)=keyframe_bool_decoder(&bytes).unwrap();
+        assert_eq!(header.compressed_header_bytes,2);
+        assert_eq!(decoder.read_literal(3).unwrap(),4);
+        decoder.finish().unwrap();
+        // Replace the 16-bit compressed-header size by zero.
+        let empty=extend(640,360,&[&fields[..fields.len()-1],&[(0,16)]].concat());
+        assert!(keyframe_bool_decoder(&empty).is_err());
     }
 }
