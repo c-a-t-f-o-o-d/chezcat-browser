@@ -154,6 +154,7 @@ struct IntrinsicInline {
     first_content: bool,
     last_content: bool,
     middle: i32,
+    // Historical names: collapsed summaries also admit bounded Latin-1 AL.
     ascii_word: bool,
     ascii_head: i32,
     ascii_head_tab: Option<TabStop>,
@@ -1258,6 +1259,26 @@ fn preserved_word_preview(
 // This is not a general Unicode line-break classifier.
 fn ascii_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
+}
+
+// Extend only collapsed normal/pre-line words to the admitted Latin-1 AL
+// letters. Other Unicode classes and preserved Unicode wrapping stay separate.
+fn collapsed_word_character(character: char) -> bool {
+    (character.is_ascii() && ascii_word_byte(character as u8))
+        || matches!(character, '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
+}
+
+// Keep the existing byte ceiling without cutting a UTF8 scalar. Preview and
+// placement use identical storage boundaries and native-pen restarts.
+fn word_storage_chunks(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() { return None; }
+        let mut end = text.len().min(4_096);
+        while !text.is_char_boundary(end) { end -= 1; }
+        let (chunk, rest) = text.split_at(end);
+        text = rest;
+        Some(chunk)
+    })
 }
 
 fn letter_average(before: Option<i32>, after: Option<i32>) -> i32 {
@@ -4152,7 +4173,7 @@ impl<'a> Engine<'a> {
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
         let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
-        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.bytes().all(ascii_word_byte), ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.chars().all(collapsed_word_character), ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -4174,7 +4195,7 @@ impl<'a> Engine<'a> {
                 let first = self.letter_edge(word.chars().next(), style);
                 let last = self.letter_edge(word.chars().next_back(), style);
                 if first_line && !seen_word { inline.first_letter = first; }
-                let units = word.bytes().all(ascii_word_byte);
+                let units = word.chars().all(collapsed_word_character);
                 let ascii_word = units && !emergency;
                 if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
@@ -4847,8 +4868,8 @@ impl<'a> Engine<'a> {
                             minimum = minimum.max(child_min);
                         }
                     }
-                    // This bounded whole-word join matches native ASCII word
-                    // continuity. Mixed text and Unicode retain their existing
+                    // This bounded whole-word join matches admitted word
+                    // continuity. Unsupported Unicode retains its existing
                     // fragment minima until boundary summaries model them.
                     let ascii_word = all_ascii_word && has_ascii_word;
                     if ascii_word { minimum = minimum.max(line); }
@@ -6284,8 +6305,8 @@ impl<'a> Engine<'a> {
     }
 
 
-    /// Scan only supported ASCII alphabetic/numeric units. Restart the native pen at
-    /// real line and storage boundaries; Unicode segmentation stays separate.
+    /// Scan admitted word units, including bounded collapsed Latin-1 letters.
+    /// Restart native metrics at real lines/runs; general segmentation stays separate.
     fn emergency_ascii(&mut self, text: &str, style: &Style, link: Option<usize>) {
         let font = self.font_spec(style);
         let advance = self.space_width(style);
@@ -6295,12 +6316,24 @@ impl<'a> Engine<'a> {
         let mut width = 0i32;
         for character in text.chars() {
             if self.finished() { break; }
+            // Storage boundaries preserve the byte ceiling before appending a
+            // complete UTF8 scalar; they do not introduce a line opportunity.
+            if chunk.len() + character.len_utf8() > 4_096 {
+                self.place_text(std::mem::take(&mut chunk), style, link);
+                if self.finished() { break; }
+                pen = crate::text::Pen::default();
+                width = 0;
+            }
+            let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit)
+                && crate::text::letter_unit(character);
             let mut trial = pen.clone();
             let mut next = font.as_ref().map_or_else(
-                || width.saturating_add(advance).saturating_add(if chunk.is_empty() { 0 } else { letter }),
+                || width.saturating_add(advance).saturating_add(if pair { letter } else { 0 }),
                 |font| font.advance_pen_letter_spaced(&mut trial, character, 0, letter),
             );
-            let edge = self.letter_boundary(if chunk.is_empty() { "a" } else { &chunk }, style);
+            let mut encoded = [0; 4];
+            let first = character.encode_utf8(&mut encoded);
+            let edge = self.letter_boundary(if chunk.is_empty() { first } else { &chunk }, style);
             if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
                 && (!self.flow.atoms.is_empty() || !chunk.is_empty())
             {
@@ -6326,8 +6359,8 @@ impl<'a> Engine<'a> {
     fn ascii_unit_minimum(&self, text: &str, style: &Style) -> i32 {
         let font = self.font_spec(style);
         let advance = self.space_width(style);
-        text.bytes().enumerate().map(|(i, _)| font.as_ref().map_or(advance,
-            |font| font.measure(&text[i..i + 1]))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
+        text.char_indices().map(|(i, character)| font.as_ref().map_or(advance,
+            |font| font.measure(&text[i..i + character.len_utf8()]))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
     }
 
     // Only ordinary, edge-free inline boxes may join this bounded preview.
@@ -6363,13 +6396,12 @@ impl<'a> Engine<'a> {
         *remaining -= text.len();
         // Match actual storage runs, including native pen restarts and the
         // letter boundary between runs. No combined string or DOM text copy.
-        for bytes in text.as_bytes().chunks(4_096) {
+        for chunk in word_storage_chunks(text) {
             if self.finished() { return None; }
-            let chunk = std::str::from_utf8(bytes).ok()?;
             let letter = self.letter_edge(chunk.chars().next(), style);
             let shaped = self.spaced_shape(chunk, style, 0);
             let advance = shaped.as_ref().map_or_else(
-                || (chunk.len() as i32).saturating_mul(self.space_width(style)), Shape::width);
+                || (chunk.chars().count() as i32).saturating_mul(self.space_width(style)), Shape::width);
             *width = width.saturating_add(letter_average(*previous_letter, letter))
                 .saturating_add(advance);
             *previous_letter = self.letter_edge(chunk.chars().next_back(), style);
@@ -6396,6 +6428,7 @@ impl<'a> Engine<'a> {
         mut remaining: usize) -> Option<i32> {
         if self.next_siblings.is_empty() { return None; }
         let mut node = self.current_node;
+        let collapsed = matches!(self.styles[node].white_space, WhiteSpace::Normal | WhiteSpace::PreLine);
         let mut depth = 0usize;
         let mut ancestor = node;
         while let Some(parent) = self.parents[ancestor] {
@@ -6413,8 +6446,11 @@ impl<'a> Engine<'a> {
                 match &self.doc.nodes[node].kind {
                     NodeKind::Text(text) | NodeKind::Cdata(text) => {
                         if !self.word_preview_whitespace(next_style.white_space) { return None; }
-                        let length = text.bytes().take(remaining.saturating_add(1))
-                            .take_while(|&byte| ascii_word_byte(byte)).count();
+                        let length = text.char_indices().take_while(|(index, character)| {
+                            *index <= remaining && if collapsed {
+                                collapsed_word_character(*character)
+                            } else { character.is_ascii() && ascii_word_byte(*character as u8) }
+                        }).map(|(index, character)| index + character.len_utf8()).last().unwrap_or(0);
                         self.preview_ascii_fragment(&text[..length], next_style,
                             &mut width, &mut letter, &mut remaining)?;
                         if length < text.len() {
@@ -6466,7 +6502,7 @@ impl<'a> Engine<'a> {
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>, at_node_end: bool) {
-        let ascii_word = word.bytes().all(ascii_word_byte);
+        let ascii_word = word.chars().all(collapsed_word_character);
         // Empty-inline geometry markers do not introduce word boundaries.
         // Cache their predecessor at emission rather than scanning backward.
         let previous = self.flow.atoms.last().copied().and_then(|index| {
@@ -6481,8 +6517,8 @@ impl<'a> Engine<'a> {
         let continues_ascii_word = ascii_word && !self.flow.space_pending
             && !self.flow.preserved_break_after
             && previous.is_some_and(|index| match self.atoms[index].kind {
-                AtomKind::Text(run) => self.layout.runs[run].text.as_bytes().last()
-                    .is_some_and(|&byte| ascii_word_byte(byte)),
+                AtomKind::Text(run) => self.layout.runs[run].text.chars().next_back()
+                    .is_some_and(collapsed_word_character),
                 _ => false,
             });
         self.flow.preserved_break_after = false;
@@ -6523,11 +6559,11 @@ impl<'a> Engine<'a> {
                 self.emergency_ascii(word, style, link);
                 return;
             }
-            // An uninterrupted ASCII letter/digit word has no internal soft
-            // wrap opportunity. Bound storage runs without inventing a line.
-            for chunk in word.as_bytes().chunks(4_096) {
+            // An admitted AL/NU segment has no internal normal soft wrap.
+            // Keep the byte ceiling and UTF8 boundaries without adding a line.
+            for chunk in word_storage_chunks(word) {
                 if self.finished() { break; }
-                self.place_text(std::str::from_utf8(chunk).expect("ASCII word").to_owned(), style, link);
+                self.place_text(chunk.to_owned(), style, link);
             }
             return;
         }
@@ -9628,3 +9664,7 @@ mod identifier_wrap_tests;
 #[cfg(test)]
 #[path="layout_ascii_word_break_tests.rs"]
 mod ascii_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_latin1_word_break_tests.rs"]
+mod latin1_word_break_tests;
