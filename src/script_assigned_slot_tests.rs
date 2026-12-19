@@ -36,6 +36,43 @@ fn kept(
 }
 
 #[test]
+fn element_slot_reflects_real_attribute_on_custom_html_elements() {
+    let mut doc = crate::html::parse("<yt-attributed-string id=custom slot=initial></yt-attributed-string><span id=other></span>");
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::for_test();
+    assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0, "{}", page.report());
+    let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var custom=document.getElementById('custom'), other=document.getElementById('other');
+var descriptor=Object.getOwnPropertyDescriptor(Element.prototype,'slot');
+if(!descriptor||typeof descriptor.get!=='function'||typeof descriptor.set!=='function'
+    ||!descriptor.enumerable||!descriptor.configurable||Object.hasOwn(custom,'slot')
+    ||custom.slot!=='initial'||other.slot!=='')throw 'Element slot reflection';
+var denied=0, conversion=0, bait={toString:function(){conversion++;return 'wrong';}};
+try{descriptor.set.call(document,bait);}catch(error){if(error instanceof TypeError)denied++;else throw error;}
+try{descriptor.get.call(document);}catch(error){if(error instanceof TypeError)denied++;else throw error;}
+if(denied!==2||conversion!==0)throw 'Element slot receiver guard';
+var raw=custom.getAttributeNode('slot'), calls=0;
+var observer=new MutationObserver(function(){});
+observer.observe(custom,{attributes:true,attributeFilter:['slot'],attributeOldValue:true});
+custom.slot={toString:function(){calls++;return 'chosen';}};
+var records=observer.takeRecords();
+if(calls!==1)throw 'Element slot conversion count';
+if(custom.slot!=='chosen'||custom.getAttribute('slot')!=='chosen')throw 'Element slot readback';
+if(custom.getAttributeNode('slot')!==raw||raw.value!=='chosen')throw 'Element slot Attr identity';
+if(records.length!==1||records[0].attributeName!=='slot'||records[0].oldValue!=='initial')
+    throw 'Element slot observer record '+records.length+':'+(records[0]&&records[0].attributeName)+':'+(records[0]&&records[0].oldValue);
+var vector=document.createElementNS('http://www.w3.org/2000/svg','svg');
+vector.slot='vector-slot';
+if(vector.slot!=='vector-slot'||vector.getAttribute('slot')!=='vector-slot')throw 'SVG Element slot reflection';
+custom.removeAttribute('slot');
+if(custom.slot!==''||raw.ownerElement!==null||custom.assignedSlot!==null)throw 'Element slot removal';
+"#);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    assert!(!page.has_navigation_request());
+}
+
+#[test]
 fn slot_name_reflects_checked_content_attribute_on_genuine_elements() {
     let mut doc = crate::html::parse("<slot id=existing name=original></slot><div id=other></div>");
     doc.scripting_enabled = true;

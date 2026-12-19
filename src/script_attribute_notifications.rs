@@ -115,6 +115,7 @@ impl Bridge<'_> {
         let svg = self.doc.nodes[node].namespace == crate::html::Namespace::Svg;
         let key = match property {
             "style" if html => "style",
+            "slot" if html || svg => "slot",
             "id" if html || svg => "id",
             "className" if html => "class",
             "classList" if self.class_list_element_receiver(object) => "class",
