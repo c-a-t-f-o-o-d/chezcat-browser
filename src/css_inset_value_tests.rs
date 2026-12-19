@@ -541,3 +541,49 @@ fn inset_values_ascii_number_tokens_case_and_unit_boundaries_are_consistent() {
         assert_eq!(at(&doc, &styles, "target").inset, pixels([7.0; 4]), "{value}");
     }
 }
+
+
+#[test]
+fn physical_css_lengths_grammar_bounds_cascade_and_budget_recovery() {
+    for value in [".125IN", ".3175cm", "3.175mm", "12.7Q"] {
+        assert_eq!(parse_length(value,false,false),Some(Length::Px(12.0)),"{value}");
+        assert_names(&format!("inset:{value}"), &["top","right","bottom","left"]);
+    }
+    for value in ["1 in","0 Q","1.cm","1.e2mm","1e+in","NaNin","infin","1e999cm","1ex","1dvw","١mm","1\u{a0}Q"] {
+        assert_eq!(parse_length(value,false,true),None,"{value}");
+        assert_names(&format!("left:7px;left:{value}"), &["left"]);
+        assert_names(&format!("left:{value}"), &[]);
+    }
+    for value in ["calc(1in * 2mm)","calc(1in / 0)","calc(1in + 1)","calc(1in+2px)","calc(1 in)","calc(1e999Q)"] {
+        assert!(sizing_math::length(value,true).is_none(),"{value}");
+        assert_names(&format!("top:{value}"), &[]);
+    }
+    assert_eq!(parse_length("-1in",false,false),None);
+    assert_eq!(parse_length("-1in",false,true),Some(Length::Px(-96.0)));
+    assert_eq!(parse_length("20000Q",false,false),Some(Length::Px(10000.0)));
+    let Length::Px(px)=parse_length("10000Q",false,false).unwrap() else {panic!("pixels")};
+    assert!((px-9448.819).abs()<0.002);
+    assert_eq!(parse_length("-20000in",false,true),Some(Length::Px(-10000.0)));
+    assert_eq!(sizing_math::length("calc(20000in)",false),Some(Length::Px(10000.0)));
+    let mixed=sizing_math::length("calc(.125in + 0%)",true).unwrap();
+    assert!(mixed.has_percentage());assert_eq!(mixed.resolve(200.0,16.0,16.0),Some(12.0));
+    let doc=document("#target{font:italic 700 .125in/.25in Arial;border:3.175mm solid red;border-spacing:12.7Q .25in;--edge:calc(.125in + 10%);inset:var(--edge);padding:3px;padding-left:-1in;width:7px;width:-1in;margin-left:-.125in}","<div id=target></div>");
+    let external=HashMap::new();let before=format!("{:?}",doc.nodes);
+    let prior=compute_with_environment_and_properties_cached(&doc,&external,None,None,None);
+    let s=at(&doc,&prior.styles,"target");
+    assert_eq!(s.font_size,12.0);assert!(s.bold&&s.italic);
+    assert!(matches!(s.line_height,LineHeight::Length(Length::Px(px)) if px == 24.0));
+    assert_eq!(s.border_width,[Length::Px(12.0);4]);
+    assert_eq!(s.border_spacing,[Length::Px(12.0),Length::Px(24.0)]);
+    assert_eq!(s.padding[3],Length::Px(3.0));assert_eq!(s.width,Length::Px(7.0));
+    assert_eq!(s.margin[3],Length::Px(-12.0));assert_eq!(resolved(s,200.0),[Some(32.0);4]);
+    for(mut work,mut copies)in[(0,1_000_000),(1_000_000,0)] {
+        assert!(compute_with_environment_and_properties_budgeted_cached(&doc,&external,None,None,&mut CssBudget::new(&mut work,&mut copies),prior.stylesheet_cache.as_ref()).is_err());
+        assert_eq!(format!("{:?}",doc.nodes),before);
+    }
+    let(mut work,mut copies)=(1_000_000,1_000_000);
+    let recovered=compute_with_environment_and_properties_budgeted_cached(&doc,&external,None,None,&mut CssBudget::new(&mut work,&mut copies),prior.stylesheet_cache.as_ref()).unwrap();
+    assert_eq!(resolved(at(&doc,&recovered.styles,"target"),200.0),[Some(32.0);4]);
+    assert!(prior.stylesheet_cache.as_ref().unwrap().shares_rules(recovered.stylesheet_cache.as_ref().unwrap()));
+    assert_eq!(format!("{:?}",doc.nodes),before);assert!(work<1_000_000&&copies<1_000_000);
+}

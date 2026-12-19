@@ -96,3 +96,67 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
     app.pointer_up(95, y);
     assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
+
+
+#[test]
+fn physical_css_panel_actual_app_geometry_pixels_input_scroll_resize_and_measurement() {
+    struct Fixture(PathBuf);impl Drop for Fixture {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let fixture=Fixture(std::env::temp_dir().join(format!("chezcat-physical-css-panel-{}.html",std::process::id())));
+    std::fs::write(&fixture.0,r#"<!doctype html><html><head><title>Physical panel ready</title><style>
+html,body{margin:0;padding:0;background:#ffffff}
+#run{position:absolute;left:20px;top:20px;width:180px;height:32px}
+#neighbor{position:absolute;left:240px;top:20px;width:180px;height:32px}
+#host{position:absolute;left:.25in;top:1.25in;width:50vw;height:80px}
+#row{position:absolute;left:0;top:0;display:flex;width:calc(100% - var(--guide));height:.5in;gap:var(--gap);font-size:.125in}
+#first{flex:0 0 .5in;height:12.7mm;background:#e03040}
+#link{display:block;flex:0 0 1.27cm;height:50.8Q;background:#20a040}
+</style></head><body><button id=run type=button>Resize physical panel</button><form id=form><input id=neighbor name=neighbor value=seed></form><div id=host><div id=row style="--guide:calc(.5in + 1.27cm);--gap:calc(25.4Q - 4px)"><div id=first></div><a id=link href=#destination>Link</a></div></div><div id=destination style="height:2000px"></div><script>
+var links=0;
+document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'native physical link';e.preventDefault();links++;document.title='Physical link '+links;};
+document.getElementById('run').onclick=function(e){
+ if(!e.isTrusted)throw 'native physical panel trigger';
+ var row=document.getElementById('row'),s=row.style,attr=row.getAttributeNode('style');
+ if(row.getBoundingClientRect().width!==224)throw 'initial physical width';
+ s.setProperty('--guide','1.27cm');s.setProperty('--gap','calc(25.4Q + 12px)');
+ if(row.getBoundingClientRect().width!==272)throw 'changed physical width';
+ if(row.getAttributeNode('style')!==attr||attr.ownerElement!==row)throw 'native physical Attr identity';
+ document.title='Physical panel changed';
+};
+</script></body></html>"#).unwrap();
+    let mut app=App::new();app.resize(640,360);app.set_javascript_enabled(true);app.open(&fixture.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    let id=|app:&App,name:&str|(0..app.document.nodes.len()).find(|&n|app.document.attr(n,"id")==Some(name)).unwrap();
+    let row=id(&app,"row");let link=id(&app,"link");let neighbor=id(&app,"neighbor");let run=id(&app,"run");
+    let signature=|a:&App|format!("{:?}|{:?}",a.page.border_rects,a.page.items);
+    let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3 {app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}
+    times.sort_unstable();println!("physical-css App: median_us_per_3_reflows={} batches={times:?}",times[3]);
+    println!("physical-css observed row={:?} link={:?}",app.page.border_rects[row],app.page.border_rects[link]);
+    assert_eq!(app.page.border_rects[row].unwrap().width,224);
+    let scene=|app:&mut App,x:i32|{
+        let r=app.page.border_rects[link].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(x,120,48,48));
+        assert_eq!(app.page.link_node_at(x+35,155),Some(link));
+        let canvas=app.draw();assert_eq!(canvas.pixels[(app.content_top()+155-app.scroll)as usize*canvas.width+(x+35)as usize]&0xffffff,0x20a040);
+    };
+    scene(&mut app,92);
+    let click_control=|app:&mut App,node:usize|{let c=app.page.controls.iter().find(|c|c.node==node).unwrap();let(x,y)=(c.x+12,app.content_top()+c.y+12-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);};
+    click_control(&mut app,neighbor);app.paste("physical editor kept");
+    let editor=|app:&App|{let c=&app.forms.controls[&neighbor];(c.value.text(),c.value.cursor,c.value.anchor,c.value.offset,c.dirty_value,c.owner)};
+    let kept=editor(&app);click_control(&mut app,run);
+    assert_eq!(app.document.title,"Physical panel changed","{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.page.border_rects[row].unwrap().width,272);scene(&mut app,108);assert_eq!(editor(&app),kept);
+    for(width,height,expected)in[(480,440,192),(640,360,272)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);
+        assert_eq!(app.page.border_rects[row].unwrap().width,expected);scene(&mut app,108);
+        let y=app.content_top()+155-app.scroll;
+        let(action,hit)=app.primary_anchor_down(143,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.expect("Visible physical link must admit native down");assert!(app.anchor_hit_valid(&hit,143,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:143.0,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,143,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+        assert!(app.document.title.starts_with("Physical link "));assert_eq!(editor(&app),kept);
+    }
+    assert_eq!(app.document.title,"Physical link 2");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
