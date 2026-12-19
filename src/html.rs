@@ -203,6 +203,12 @@ pub struct Document {
     /// Connected STYLE elements without an associated sheet after their type
     /// or content security policy was checked. Their text remains in the DOM.
     pub(crate) withheld_inline_styles: HashSet<usize>,
+    /// Host policy for rendering style attributes; script cannot alter it.
+    pub(crate) style_policy: crate::csp::PolicySet,
+    /// Direct CSSOM property writes are allowed by CSP, unlike attribute text.
+    pub(crate) cssom_style_authorized: HashSet<usize>,
+    /// Attribute writes after parse must see all installed meta policies.
+    pub(crate) mutated_style_attributes: HashSet<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -742,6 +748,9 @@ fn parse_internal_with_svg(
         scripting_enabled: false,
         nonce_unsafe_nodes: HashSet::new(),
         withheld_inline_styles: HashSet::new(),
+        style_policy: crate::csp::PolicySet::default(),
+        cssom_style_authorized: HashSet::new(),
+        mutated_style_attributes: HashSet::new(),
         parser_script_failures: Vec::new(),
         parser_async_scripts: None,
         initial_details_closed: Vec::new(),
