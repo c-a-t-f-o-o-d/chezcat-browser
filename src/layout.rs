@@ -147,6 +147,10 @@ struct IntrinsicInline {
     trailing_space: bool,
     leading_space_width: i32,
     trailing_space_width: i32,
+    first_letter: Option<i32>,
+    last_letter: Option<i32>,
+    leading_space_letter: Option<i32>,
+    trailing_space_letter: Option<i32>,
     first_content: bool,
     last_content: bool,
     middle: i32,
@@ -1249,6 +1253,27 @@ fn preserved_word_preview(
     active().then_some(width)
 }
 
+fn letter_average(before: Option<i32>, after: Option<i32>) -> i32 {
+    match (before, after) { (Some(a), Some(b)) => ((f64::from(a) + f64::from(b)) / 2.0).round() as i32, _ => 0 }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preserved_letter_preview(
+    word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
+    mut width: i32, prefix_characters: usize, mut previous: bool, letter: i32,
+    mut active: impl FnMut() -> bool,
+) -> Option<i32> {
+    let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_characters);
+    for (index, character) in word.chars().take(limit).enumerate() {
+        if index % 1_024 == 0 && !active() { return None; }
+        let unit = crate::text::letter_unit(character);
+        width = font.map_or_else(|| width.saturating_add(advance).saturating_add(if previous && unit { letter } else { 0 }).clamp(-MAX_HEIGHT, MAX_HEIGHT),
+            |font| font.advance_pen_letter_spaced(&mut pen, character, 0, letter));
+        previous = unit;
+    }
+    active().then_some(width)
+}
+
 struct Flow {
     // Indentation is owned by this block flow, not descendant inline styles.
     indent: i32,
@@ -1277,6 +1302,8 @@ struct Flow {
     atoms: Vec<usize>,
     space_pending: bool,
     pending_space_width: i32,
+    pending_space_letter: i32,
+    letter_after_space: Option<i32>,
     // Meaningful predecessor of trailing empty-inline geometry markers.
     empty_inline_predecessor: Option<usize>,
     preserved_break_after: bool,
@@ -1319,6 +1346,8 @@ impl Flow {
             atoms: Vec::new(),
             space_pending: false,
             pending_space_width: 0,
+            pending_space_letter: 0,
+            letter_after_space: None,
             empty_inline_predecessor: None,
             preserved_break_after: false,
             align,
@@ -2892,6 +2921,30 @@ impl<'a> Engine<'a> {
     fn space_width(&self, style: &Style) -> i32 {
         self.text_width(" ", style).max(1)
     }
+    fn letter_spacing(&self, style: &Style) -> i32 {
+        if style.letter_spacing == Length::Px(0.0) { 0 } else { self.length(style.letter_spacing, 0, style).unwrap_or(0) }
+    }
+    fn letter_edge(&self, character: Option<char>, style: &Style) -> Option<i32> {
+        character.filter(|&c| crate::text::letter_unit(c)).map(|_| self.letter_spacing(style))
+    }
+    fn previous_letter_spacing(&self) -> Option<i32> {
+        let mut previous = self.flow.atoms.last().copied()?;
+        if matches!(self.atoms[previous].kind, AtomKind::Text(run) if self.layout.runs[run].text.is_empty()) {
+            previous = self.flow.empty_inline_predecessor?;
+        }
+        let AtomKind::Text(run) = self.atoms[previous].kind else { return None; };
+        let run = &self.layout.runs[run];
+        self.letter_edge(run.text.chars().next_back(), &self.styles[run.node])
+    }
+    fn letter_boundary(&self, text: &str, style: &Style) -> i32 {
+        letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(text.chars().next(), style))
+    }
+    fn spaced_shape(&self, text: &str, style: &Style, word: i32) -> Option<Shape> {
+        let letter = self.letter_spacing(style);
+        self.font_spec(style).map(|font| font.shape(text).with_word_spacing(word))
+            .or_else(|| (word != 0 || letter != 0).then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic)))
+            .map(|shape| shape.with_letter_spacing(letter))
+    }
     fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {
         if style.word_spacing == Length::Px(0.0) { return 0; }
         let preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
@@ -4071,17 +4124,19 @@ impl<'a> Engine<'a> {
         let advance = self.space_width(style);
         let space = self.collapsed_space_width(style);
         let spacing = self.preserved_word_spacing(text, style);
+        let letter = self.letter_spacing(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
         for line in text.split_inclusive(|c| matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(c, '\r' | '\n')) {
             let (mut line_width, mut seen_word) = (0i32, false);
+            let mut line_last = None;
             inline.ascii_tail = 0;
             for word in line.split_ascii_whitespace() {
-                let width = font.as_ref().map_or_else(
+                let width = if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
                     || {
                         let base = (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance);
                         if spacing == 0 { base } else {
@@ -4090,14 +4145,20 @@ impl<'a> Engine<'a> {
                         }
                     },
                     |font| font.measure_word_spaced(word, spacing),
-                );
+                ) };
+                let first = self.letter_edge(word.chars().next(), style);
+                let last = self.letter_edge(word.chars().next_back(), style);
+                if first_line && !seen_word { inline.first_letter = first; }
                 let ascii_word = word.bytes().all(|c| c.is_ascii_alphanumeric());
                 if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
                 }
                 inline.ascii_tail = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
-                if seen_word { line_width = line_width.saturating_add(space); }
+                if seen_word { line_width = line_width.saturating_add(space)
+                    .saturating_add(letter_average(line_last, Some(letter)))
+                    .saturating_add(letter_average(Some(letter), first)); }
                 line_width = line_width.saturating_add(width);
+                line_last = last;
                 minimum = minimum.max(width);
                 seen_word = true;
             }
@@ -4111,6 +4172,7 @@ impl<'a> Engine<'a> {
             if inline.breaks && forced { inline.middle = inline.middle.max(line_width.min(MAX_WIDTH)); }
             inline.breaks |= forced;
             inline.last_content = !forced && seen_word;
+            inline.last_letter = if forced { None } else { line_last };
             inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
             inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}', '\r', '\n']);
             if forced || inline.trailing_space { inline.ascii_tail = 0; }
@@ -4156,6 +4218,9 @@ impl<'a> Engine<'a> {
                 let tab_space = if has_tabs { self.tab_space_width(node, &style) } else { 0 };
                 let advance = self.space_width(&style);
                 let spacing = self.preserved_word_spacing(text, &style);
+                let letter = self.letter_spacing(&style);
+                let mut previous_letter = false;
+                let mut minimum_letter = false;
                 let font = self.font_spec(&style);
                 let shaped = font.as_ref().map(|font| font.shape(text).with_word_spacing(spacing));
                 // Preferred sizing matches uninterrupted native preserved placement
@@ -4187,6 +4252,9 @@ impl<'a> Engine<'a> {
                 let mut line_content = false;
                 let mut middle = 0;
                 for (i, character) in text.chars().enumerate() {
+                    let unit = crate::text::letter_unit(character);
+                    let letter_pair = if previous_letter && unit { letter } else { 0 };
+                    previous_letter = unit;
                     if character == '\t' { tabs = (tabs + 1).min(2); }
                     ascii_word &= character.is_ascii_alphanumeric();
                     if character == '\u{000c}' {
@@ -4249,6 +4317,7 @@ impl<'a> Engine<'a> {
                         preferred = preferred.max(line);
                         line = 0;
                         word = 0;
+                        minimum_letter = false;
                         line_content = false;
                     } else if matches!(character, ' ' | '\t' | '\u{000c}') {
                         if style.white_space == WhiteSpace::BreakSpaces {
@@ -4256,16 +4325,17 @@ impl<'a> Engine<'a> {
                             // character still belongs to the preceding unbroken
                             // minimum-content fragment. Tab stops start anew
                             // when that fragment moves to its own line.
-                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }) };
+                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if minimum_letter && unit { letter } else { 0 }) };
                             longest = longest.max(word.saturating_add(gap));
                         } else {
                             longest = longest.max(word);
                         }
                         word = 0;
+                        minimum_letter = false;
                         let placed_gap = if character == '\t' {
                             tab.map_or_else(|| self.tab_advance(line, &style, tab_space), |tab| tab.advance(line))
                         } else {
-                            metric_width.unwrap_or(advance.saturating_add(if character == ' ' { spacing } else { 0 }))
+                            metric_width.unwrap_or(advance.saturating_add(if character == ' ' { spacing } else { 0 })).saturating_add(letter_pair)
                         };
                         line = line.saturating_add(placed_gap);
                         // Break-spaces can wrap after this space, so its
@@ -4275,12 +4345,14 @@ impl<'a> Engine<'a> {
                         let width = shaped
                             .as_ref()
                             .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
-                        let placed_width = metric_width.unwrap_or(width);
+                        let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                         line = line.saturating_add(placed_width);
-                        word = word.saturating_add(width);
+                        word = word.saturating_add(width).saturating_add(if minimum_letter && unit { letter } else { 0 });
+                        let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
+                        minimum_letter = unit;
                         if pre_wrap_ascii || break_spaces_ascii {
                             ascii_fragment &= character.is_ascii_alphanumeric();
-                            ascii_fragment_width = ascii_fragment_width.saturating_add(placed_width);
+                            ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
                         }
                     }
                 }
@@ -4303,6 +4375,10 @@ impl<'a> Engine<'a> {
                     trailing_space: false,
                     leading_space_width: 0,
                     trailing_space_width: 0,
+                    first_letter: self.letter_edge(text.chars().next(), &style),
+                    last_letter: self.letter_edge(text.chars().next_back(), &style),
+                    leading_space_letter: None,
+                    trailing_space_letter: None,
                     first_content: if first_line.is_some() { first_line_content } else { line_content },
                     last_content: line_content,
                     middle: middle.clamp(0, MAX_WIDTH),
@@ -4438,6 +4514,10 @@ impl<'a> Engine<'a> {
                     let mut middle = 0;
                     let mut pending_space = false;
                     let mut pending_space_width = 0;
+                    let mut pending_space_letter = None;
+                    let mut first_letter = None;
+                    let mut last_letter = None;
+                    let mut leading_space_letter = None;
                     let mut leading_space = false;
                     let mut leading_space_width = 0;
                     let mut started = false;
@@ -4470,6 +4550,7 @@ impl<'a> Engine<'a> {
                             preferred = preferred.max(line);
                             line = 0;
                             pending_space = false;
+                            last_letter = None;
                             line_content = false;
                             started = true;
                             continue;
@@ -4527,6 +4608,7 @@ impl<'a> Engine<'a> {
                             ascii_tail = 0;
                             preferred = preferred.max(line).max(outer);
                             line = 0;
+                            last_letter = None;
                             minimum = minimum.max(child_min);
                         } else {
                             if let Some(mut fragment) = self.intrinsic_inline.get(&child).copied() {
@@ -4601,20 +4683,22 @@ impl<'a> Engine<'a> {
                                 let empty = !fragment.first_content && !fragment.last_content
                                     && !fragment.breaks && !fragment.leading_space
                                     && !fragment.trailing_space && outer == 0;
+                                let letter_boundary = if pending_space || fragment.leading_space { 0 } else { letter_average(last_letter, fragment.first_letter) };
                                 if !empty {
+                                    if !started && fragment.first_content { first_letter = fragment.first_letter; }
                                     let head = if fragment.leading_space { 0 } else { fragment.ascii_head };
                                     if ascii_tail > 0 && (head > 0 || fragment.ascii_head_tab.is_some()) {
-                                        let joined = ascii_tail.saturating_add(head);
+                                        let joined = ascii_tail.saturating_add(head).saturating_add(letter_boundary);
                                         let joined = fragment.ascii_head_tab.map_or(joined, |tab| joined.saturating_add(tab.advance(joined)));
                                         minimum = minimum.max(joined);
                                         if fragment.ascii_head_tab.is_some() { tab_minimum = tab_minimum.max(joined); }
                                     }
                                     if ascii_head_open {
-                                        ascii_head = ascii_head.saturating_add(head);
+                                        ascii_head = ascii_head.saturating_add(head).saturating_add(if has_ascii_word { letter_boundary } else { 0 });
                                         ascii_head_tab = fragment.ascii_head_tab;
                                         ascii_head_open = fragment.ascii_word;
                                     }
-                                    ascii_tail = if fragment.ascii_word { ascii_tail.saturating_add(outer) }
+                                    ascii_tail = if fragment.ascii_word { ascii_tail.saturating_add(outer).saturating_add(if ascii_tail > 0 { letter_boundary } else { 0 }) }
                                         else if fragment.trailing_space { 0 } else { fragment.ascii_tail };
                                 }
                                 all_ascii_word &= fragment.ascii_word
@@ -4626,11 +4710,16 @@ impl<'a> Engine<'a> {
                                 if !started && !leading_space && fragment.leading_space {
                                     leading_space = true;
                                     leading_space_width = fragment.leading_space_width;
+                                    leading_space_letter = fragment.leading_space_letter;
                                 }
                                 let gap = if line_content && fragment.first_content {
-                                    if pending_space { pending_space_width }
-                                    else if fragment.leading_space { fragment.leading_space_width }
-                                    else { 0 }
+                                    let space = if pending_space { pending_space_letter }
+                                        else if fragment.leading_space { fragment.leading_space_letter } else { None };
+                                    let base = if pending_space { pending_space_width }
+                                        else if fragment.leading_space { fragment.leading_space_width } else { 0 };
+                                    base.saturating_add(if pending_space || fragment.leading_space {
+                                        letter_average(last_letter, space).saturating_add(letter_average(space, fragment.first_letter))
+                                    } else { letter_boundary })
                                 } else { 0 };
                                 // Once the first stop aligns, subsequent stops with
                                 // compatible intervals retain their phase. Translate
@@ -4675,18 +4764,24 @@ impl<'a> Engine<'a> {
                                     preferred = preferred.max(joined).max(fragment.middle);
                                     line = fragment.last.saturating_add(margin[1]);
                                     line_content = fragment.last_content;
+                                    last_letter = fragment.last_letter;
                                     pending_space = fragment.trailing_space;
                                     pending_space_width = fragment.trailing_space_width;
+                                    pending_space_letter = fragment.trailing_space_letter;
                                     started = true;
                                 } else {
                                     line = line.saturating_add(gap).saturating_add(outer);
                                     if fragment.last_content {
+                                        last_letter = fragment.last_letter;
                                         pending_space = fragment.trailing_space;
                                         pending_space_width = fragment.trailing_space_width;
+                                    pending_space_letter = fragment.trailing_space_letter;
                                     } else if !pending_space && (fragment.leading_space || fragment.trailing_space) {
                                         pending_space = true;
                                         pending_space_width = if fragment.leading_space { fragment.leading_space_width }
                                             else { fragment.trailing_space_width };
+                                        pending_space_letter = if fragment.leading_space { fragment.leading_space_letter }
+                                            else { fragment.trailing_space_letter };
                                     }
                                     line_content |= fragment.last_content;
                                     started |= fragment.first_content;
@@ -4702,6 +4797,7 @@ impl<'a> Engine<'a> {
                                     _ => false,
                                 };
                                 if content || outer != 0 {
+                                    last_letter = None;
                                     tabs = 2;
                                     preferred_tabs_compatible = false;
                                     all_ascii_word = false;
@@ -4732,6 +4828,10 @@ impl<'a> Engine<'a> {
                             trailing_space: pending_space,
                             leading_space_width,
                             trailing_space_width: pending_space_width,
+                            first_letter,
+                            last_letter,
+                            leading_space_letter,
+                            trailing_space_letter: pending_space_letter,
                             first_content: if first_line.is_some() { first_line_content } else { line_content },
                             last_content: line_content,
                             middle: middle.clamp(0, MAX_WIDTH),
@@ -6133,7 +6233,7 @@ impl<'a> Engine<'a> {
                     self.word(&word, style, link);
                     word.clear();
                 }
-                if !self.flow.space_pending { self.flow.pending_space_width = self.collapsed_space_width(style); }
+                if !self.flow.space_pending { self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -6173,25 +6273,25 @@ impl<'a> Engine<'a> {
         self.flow.preserved_break_after = false;
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(word, style);
-        let shaped = self.font_spec(style).map(|font| font.shape(word).with_word_spacing(spacing))
-            .or_else(|| (spacing != 0).then(|| Shape::bitmap_word_spaced(word, self.scale(style), spacing, style.bold, style.italic)));
+        let shaped = self.spaced_shape(word, style, spacing);
         let characters: Vec<char> = word.chars().collect();
-        let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.flow.pending_space_width
-        } else {
-            0
-        };
+        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(self.flow.pending_space_letter);
+        let gap = if space_letter.is_some() {
+            self.flow.pending_space_width.saturating_add(letter_average(self.previous_letter_spacing(), space_letter))
+        } else { 0 };
+        let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(word.chars().next(), style));
         let word_width = shaped.as_ref().map_or_else(
             || (characters.len().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
             Shape::width,
         );
         if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
             && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
-            && self.flow.x.saturating_add(gap).saturating_add(word_width) > self.flow.right
+            && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(word_width) > self.flow.right
         {
             self.finish_line(false, 0);
         } else {
             self.flow.x = self.flow.x.saturating_add(gap);
+            self.flow.letter_after_space = space_letter;
         }
         self.flow.space_pending = false;
         if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) {
@@ -6232,8 +6332,10 @@ impl<'a> Engine<'a> {
             // A collapsed space before preserved content still owns its advance.
             // A leading forced break trims it; empty text above consumes nothing.
             if !self.flow.atoms.is_empty() && !text.starts_with(['\r', '\n']) {
+                let space = Some(self.flow.pending_space_letter);
                 self.flow.x = self.flow.x.saturating_add(self.flow.pending_space_width)
-                    .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                    .saturating_add(letter_average(self.previous_letter_spacing(), space)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                self.flow.letter_after_space = space;
             }
             self.flow.space_pending = false;
         }
@@ -6247,6 +6349,7 @@ impl<'a> Engine<'a> {
         let font = self.font_spec(style);
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(text, style);
+        let letter = self.letter_spacing(style);
         let mut chunk = String::new();
         let mut pen = crate::text::Pen::default();
         let mut width = 0i32;
@@ -6261,7 +6364,8 @@ impl<'a> Engine<'a> {
         let append = |engine: &mut Self, text: &str, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
             for character in text.chars() {
                 if engine.finished() { break; }
-                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if character == ' ' { spacing } else { 0 }), |font| font.advance_pen_spaced(pen, character, spacing));
+                let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
+                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| font.advance_pen_letter_spaced(pen, character, spacing, letter));
                 chunk.push(character);
                 if chunk.len() >= 4_096 { flush(engine, chunk, pen, width); }
             }
@@ -6291,10 +6395,11 @@ impl<'a> Engine<'a> {
                 }
                 b' ' => {
                     let mut trial = pen.clone();
-                    let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing), |font| font.advance_pen_spaced(&mut trial, ' ', spacing));
+                    let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing).saturating_add(if chunk.chars().next_back().is_some_and(crate::text::letter_unit) { letter } else { 0 }), |font| font.advance_pen_letter_spaced(&mut trial, ' ', spacing, letter));
+                    let edge = self.letter_boundary(if chunk.is_empty() { " " } else { &chunk }, style);
                     if style.white_space == WhiteSpace::BreakSpaces && boundary
                         && (!self.flow.atoms.is_empty() || !chunk.is_empty())
-                        && self.flow.x.saturating_add(next) > self.flow.right
+                        && self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
                     {
                         flush(self, &mut chunk, &mut pen, &mut width);
                         self.finish_line(false, 0);
@@ -6307,9 +6412,14 @@ impl<'a> Engine<'a> {
                     let bytes = tail.find([' ', '\t', '\r', '\n']).unwrap_or(tail.len());
                     let word = &tail[..bytes];
                     if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty()) {
-                        let Some(next) = preserved_word_preview(word, font.as_ref(), advance,
-                            pen.clone(), width, chunk.len(), || !self.finished()) else { break; };
-                        if self.flow.x.saturating_add(next) > self.flow.right {
+                        let preview = if letter == 0 { preserved_word_preview(word, font.as_ref(), advance,
+                            pen.clone(), width, chunk.len(), || !self.finished()) } else {
+                            preserved_letter_preview(word, font.as_ref(), advance, pen.clone(), width, chunk.len(),
+                                chunk.chars().next_back().is_some_and(crate::text::letter_unit), letter, || !self.finished())
+                        };
+                        let Some(next) = preview else { break; };
+                        let edge = self.letter_boundary(if chunk.is_empty() { word } else { &chunk }, style);
+                        if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right {
                             flush(self, &mut chunk, &mut pen, &mut width);
                             self.finish_line(false, 0);
                         }
@@ -6329,6 +6439,7 @@ impl<'a> Engine<'a> {
     fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, tab_space: i32) -> bool {
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(text, style);
+        let letter = self.letter_spacing(style);
         let font = self.font_spec(style);
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
@@ -6385,13 +6496,15 @@ impl<'a> Engine<'a> {
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
             }
-            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| {
-                font.advance_pen_spaced(&mut pen, character, spacing)
+            let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
+            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
+                font.advance_pen_letter_spaced(&mut pen, character, spacing, letter)
             });
-            if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
+            let edge = if chunk.is_empty() { letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(Some(character), style)) } else { self.letter_boundary(&chunk, style) };
+            if wrap && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right {
                 flush(self, &mut chunk);
                 pen = crate::text::Pen::default();
-                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.advance_pen_spaced(&mut pen, character, spacing));
+                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.advance_pen_letter_spaced(&mut pen, character, spacing, letter));
                 self.finish_line(false, 0);
             }
             chunk.push(character);
@@ -6422,8 +6535,7 @@ impl<'a> Engine<'a> {
         let index = self.layout.runs.len();
         let scale = self.scale(style);
         let spacing = self.preserved_word_spacing(&text, style);
-        let shaped = self.font_spec(style).map(|font| font.shape(&text).with_word_spacing(spacing))
-            .or_else(|| (spacing != 0).then(|| Shape::bitmap_word_spaced(&text, scale, spacing, style.bold, style.italic)));
+        let shaped = self.spaced_shape(&text, style, spacing);
         let pixel_width = shaped.as_ref().map_or_else(
             || {
                 (text.chars().count().min(MAX_HEIGHT as usize) as i32)
@@ -6466,9 +6578,12 @@ impl<'a> Engine<'a> {
     }
 
     fn place_text(&mut self, text: String, style: &Style, link: Option<usize>) {
-        let Some(run) = self.add_run(text, self.flow.x, self.flow.y, style, link) else {
+        let x = self.flow.x.saturating_add(self.letter_boundary(&text, style)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        let Some(run) = self.add_run(text, x, self.flow.y, style, link) else {
             return;
         };
+        self.flow.x = x;
+        self.flow.letter_after_space = None;
         let width = self.layout.runs[run].width();
         let ascent = self.layout.runs[run].ascent();
         let text_height = self.layout.runs[run].height();
@@ -7290,6 +7405,7 @@ impl<'a> Engine<'a> {
         self.flow.ascent = self.flow.minimum_ascent;
         self.flow.descent = self.flow.minimum_descent;
         self.flow.empty_inline_predecessor = None;
+        self.flow.letter_after_space = None;
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
     }
@@ -9248,3 +9364,7 @@ mod mixed_word_spacing_tests;
 #[cfg(test)]
 #[path="layout_word_separator_spacing_tests.rs"]
 mod word_separator_spacing_tests;
+
+#[cfg(test)]
+#[path="layout_letter_spacing_tests.rs"]
+mod letter_spacing_tests;
