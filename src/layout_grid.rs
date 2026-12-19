@@ -537,8 +537,14 @@ impl Engine<'_> {
             } else {
                 self.line_metrics(style)
             };
-            let prior = std::mem::replace(&mut self.flow,
-                Flow::new(item_left, item_left.saturating_add(item_width.max(1)), item_top, style.align, style.white_space, minimum_line_height));
+            let mut flow = Flow::new(item_left, item_left.saturating_add(item_width.max(1)), item_top, style.align, style.white_space, minimum_line_height);
+            if !entry.element {
+                // Percentage indentation belongs to this anonymous item's actual
+                // inner width, including a fixed track or non-stretched item.
+                let indent = self.length(style.text_indent.length, item_width, style).unwrap_or(0);
+                flow = flow.with_indent(indent, style.text_indent.hanging, style.text_indent.each_line);
+            }
+            let prior = std::mem::replace(&mut self.flow, flow);
             self.separate("\n");
             let start = self.mark();
             let original_width = self.styles[child].width;
