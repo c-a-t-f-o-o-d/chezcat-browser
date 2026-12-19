@@ -499,7 +499,7 @@ fn fetch(
     let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
     let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
     let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, |network| network.mode);
-    let fetched = pool.fetch_classic_script(
+    let fetched = pool.fetch_classic_script_upgraded(
         url,
         wire_limit,
         wire_limit,
@@ -507,6 +507,7 @@ fn fetch(
         mode,
         job.request.cors_mode,
         &filter,
+        job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
     );
     if let Some(reservation) = &mut reservation {
         let received = fetched.as_ref()

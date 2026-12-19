@@ -166,7 +166,8 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
         job.request.policy.allows_embedded_image(usize::MAX)?;
         crate::image_data::prepare(&job.request.source)?.bytes(&check)?
     } else {
-        let target = navigation::resolve(&job.request.source, &job.request.base)?;
+        let target = job.request.policy.upgrade_resource(usize::MAX,
+            &navigation::resolve(&job.request.source, &job.request.base)?)?;
         job.request.policy.allows_image(usize::MAX, &target)?;
         if let Some(url) = &target.url {
             let origin = job.request.origin.url.as_ref().ok_or("Local pages do not automatically fetch network images.")?;

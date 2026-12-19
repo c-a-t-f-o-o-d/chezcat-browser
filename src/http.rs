@@ -355,6 +355,26 @@ fn fetch_in_pool(
     resource_guard: Option<&ResourceFilter<'_>>,
     resource: Option<ResourceFetch<'_, '_, '_>>,
 ) -> Result<Response, String> {
+    fetch_in_pool_upgraded(pool, url, initial, limits, same_origin, mode, retain, kind,
+        document, classic_script, resource_guard, resource, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_in_pool_upgraded(
+    pool: &Pool<'_>,
+    url: &HttpUrl,
+    initial: &Request,
+    limits: BodyLimits,
+    same_origin: Option<&HttpUrl>,
+    mode: FetchMode,
+    retain: bool,
+    kind: &'static str,
+    document: bool,
+    classic_script: Option<&ClassicScriptFetch<'_>>,
+    resource_guard: Option<&ResourceFilter<'_>>,
+    resource: Option<ResourceFetch<'_, '_, '_>>,
+    upgrade_insecure: bool,
+) -> Result<Response, String> {
     let cancel = pool.cancel;
     let classic_origin = classic_script.map(|script| script.origin);
     limits.validate()?;
@@ -688,7 +708,11 @@ fn fetch_in_pool(
                     if redirects == MAX_REDIRECTS {
                         return Err("HTTP redirect limit reached (5).".into());
                     }
-                    let (next, next_fragment) = current.resolve(location)?;
+                    let (mut next, next_fragment) = current.resolve(location)?;
+                    if upgrade_insecure && !next.secure {
+                        next.secure = true;
+                        if next.port == 80 { next.port = 443; }
+                    }
                     let next = match &pool.hsts {
                         Some(store) => store.transport_url(&next, SystemTime::now(), Instant::now())?,
                         None => next,
@@ -1301,11 +1325,13 @@ impl<'a> Pool<'a> {
             let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
             policy.check_network_image_redirected(node, origin, target, unmarked, redirected)
         };
+        let upgrade = policy.upgrades_insecure_requests(node)?;
         if origin.same_origin(url) {
-            return self.fetch_kind_checked(url, limit, origin, mode, kind, &guard);
+            return fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit),
+                Some(origin), mode, true, kind, false, None, Some(&guard), None, upgrade);
         }
-        fetch_in_pool(self, url, &Request::Get, BodyLimits::uniform(limit), Some(url), mode,
-            true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(origin)))
+        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), Some(url), mode,
+            true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(origin)), upgrade)
     }
 
     /// Stylesheet GET with original include/same-origin credentials and per-hop policy.
@@ -1315,11 +1341,20 @@ impl<'a> Pool<'a> {
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
+        self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_stylesheet_upgraded(
+        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
+        mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
+        upgrade_insecure: bool,
+    ) -> Result<StylesheetResponse, StylesheetFailure> {
         let mut stylesheet = stylesheet::State::new(origin, request_mode, limit)
             .map_err(|message| StylesheetFailure { message, received_bytes: 0 })?;
-        let response = fetch_in_pool(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
+        let response = fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
             true, "CSS", false, None, Some(guard),
-            Some(ResourceFetch::Stylesheet(&mut stylesheet)))
+            Some(ResourceFetch::Stylesheet(&mut stylesheet)), upgrade_insecure)
             .map_err(|message| stylesheet.failure(message))?;
         if self.cancel.load(Ordering::Acquire) {
             return Err(stylesheet.failure(failure_with_activity("HTTP request cancelled.".into(), &response.events)));
@@ -1354,8 +1389,24 @@ impl<'a> Pool<'a> {
         cors_mode: CorsSettingsMode,
         guard: &ResourceFilter<'_>,
     ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
+        self.fetch_classic_script_upgraded(url, wire_limit, decoded_limit, origin, mode,
+            cors_mode, guard, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_classic_script_upgraded(
+        &self,
+        url: &HttpUrl,
+        wire_limit: usize,
+        decoded_limit: usize,
+        origin: &HttpUrl,
+        mode: FetchMode,
+        cors_mode: CorsSettingsMode,
+        guard: &ResourceFilter<'_>,
+        upgrade_insecure: bool,
+    ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
         let classic = ClassicScriptFetch::new(origin);
-        let response = fetch_in_pool(
+        let response = fetch_in_pool_upgraded(
             self,
             url,
             &Request::Get,
@@ -1371,6 +1422,7 @@ impl<'a> Pool<'a> {
             Some(&classic),
             Some(guard),
             cors_mode.cors_config(origin).map(ResourceFetch::Cors),
+            upgrade_insecure,
         ).map_err(|message| ClassicScriptFailure {
             message,
             received_bytes: classic.received_bytes.get(),
