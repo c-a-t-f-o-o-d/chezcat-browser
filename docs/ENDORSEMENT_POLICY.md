@@ -10,7 +10,19 @@
 
 ---
 
-Use an Official branch / endorsement request issue in the official repository. Licensing, contractual notices and confidential commercial-permission enquiries may be directed to legal@bitmadd.com after its operation is verified; no email acknowledgement constitutes approval. This is a request channel only; opening an issue is not permission. A hosting request must separately identify whether anyone outside permitted Personal Use or Internal Use can operate the browser or consume its engine functionality, including invitation-only partner/vendor access and browser jobs delivered as a service.
+Use the [official branch or endorsement issue template](https://github.com/c-a-t-f-o-o-d/chezcat-browser/issues/new?template=endorsement.md)
+for a public proposal. Keep confidential information out of public issues.
+
+For [branding](BRANDING.md) and licensing requests or contractual notices,
+contact [legal@bitmadd.com](mailto:legal@bitmadd.com) under
+[license section 15.2](../LICENSE). Verify the channel before sending
+confidential commercial information. Neither an issue nor an email
+acknowledgment constitutes approval.
+
+A hosting request must separately identify whether anyone outside permitted
+Personal Use or Internal Use can operate the browser or consume its engine
+functionality, including invitation-only partner or vendor access and browser
+jobs delivered as a service.
 
 The request should identify the applicant/maintainer, proposed variant, immutable source revision and modifications, test/security evidence, supported versions, requested branding, distribution channels, maintenance and security responsibilities, third-party components, and any payments, advertising, sponsorship, donations or other benefits connected to the proposal.
 
@@ -18,7 +30,7 @@ An approval must identify at least:
 
 | Field | Required scope |
 | --- | --- |
-| Approver | Adam Maddox or a documented authorized representative/lawful successor |
+| Approver | The [licensor](../LICENSE), a documented authorized representative or a lawful successor |
 | Recipient | Named legal entity/person and responsible maintainer |
 | Material | Exact source revision, release and relevant artifact identities |
 | Status | Unofficial, officially endorsed, suspended, expired or withdrawn |
