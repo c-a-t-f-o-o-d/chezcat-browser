@@ -255,3 +255,42 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'truste
     }
     assert_eq!(app.document.title,"Leading link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
 }
+
+
+#[test]
+fn decoded_video_actual_app_constraints_preserve_frame_pixels_input_scroll_resize_and_measurement() {
+    struct Fixture(PathBuf);impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_file(self.0.join("index.html"));let _=std::fs::remove_file(self.0.join("scene-intra.ivf"));let _=std::fs::remove_dir(&self.0);}}
+    let fixture=Fixture(std::env::temp_dir().join(format!("chezcat-decoded-video-{}",std::process::id())));std::fs::create_dir(&fixture.0).unwrap();
+    std::fs::write(fixture.0.join("scene-intra.ivf"),include_bytes!("../tools/fixtures/scene-intra.ivf")).unwrap();
+    std::fs::write(fixture.0.join("index.html"),r#"<!doctype html><html><head><title>Video ready</title><meta http-equiv="Content-Security-Policy" content="media-src 'self'"><style>
+html,body{margin:0;padding:0;background:white}#run{position:absolute;left:20px;top:20px;width:180px;height:32px}#neighbor{position:absolute;left:240px;top:20px;width:180px;height:32px}
+#article{position:absolute;left:20px;top:120px;width:200px;height:160px}video{display:block;max-height:24px;padding:4px;border:2px solid #204060;background:#20a040;object-fit:fill}#link{position:absolute;left:300px;top:120px;display:block;width:80px;height:32px;background:#20a040}#tail{height:2000px}
+</style></head><body><button id=run type=button>Resize video</button><form><input id=neighbor name=neighbor value=seed></form><section id=article><video id=video src=scene-intra.ivf></video></section><a id=link href=#tail>Keep link</a><div id=tail></div><script>
+var video=document.getElementById('video'),sourceAttr=video.getAttributeNode('src'),links=0;
+document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'trusted video style';video.style.maxHeight='48px';if(video.getAttributeNode('src')!==sourceAttr)throw 'source identity';document.title='Video resized';};
+document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted video link';e.preventDefault();links++;document.title='Video link '+links;};
+</script></body></html>"#).unwrap();
+    let mut app=App::new();let chrome=app.height-app.viewport_height();app.resize(640,360+chrome);app.set_javascript_enabled(true);app.open(&fixture.0.join("index.html"));app.wait_for_load();assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    let id=|a:&App,name:&str|(0..a.document.nodes.len()).find(|&n|a.document.attr(n,"id")==Some(name)).unwrap();
+    let video=id(&app,"video");let run=id(&app,"run");let neighbor=id(&app,"neighbor");let link=id(&app,"link");
+    assert_eq!(app.media.as_ref().unwrap().node,video);assert!(!app.embedded_video_snapshot().unwrap().playing);let frame=app.images[&video].clone();assert_eq!((frame.width,frame.height),(64,48));
+    let signature=|a:&App|format!("{:?}|{:?}",a.page.border_rects,a.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7{let start=std::time::Instant::now();for _ in 0..3{app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}times.sort_unstable();println!("decoded-video App: median_us_per_3_reflows={} batches={times:?}",times[3]);
+    let scene=|a:&App,w:i32,h:i32|{
+        let actual=a.page.items.iter().find_map(|i|match i{crate::layout::PaintItem::Image{node,width,height,..}if *node==video=>Some((*width,*height)),_=>None});
+        println!("decoded-video App observed content={actual:?} outer={:?}",a.page.border_rects[video]);assert_eq!(actual,Some((w,h)));
+        let r=a.page.border_rects[video].unwrap();assert_eq!((r.x,r.y,r.width,r.height),(20,120,w+12,h+12));
+        assert!(std::sync::Arc::ptr_eq(&a.images[&video],&frame));assert!(!a.embedded_video_snapshot().unwrap().playing);assert_eq!(a.page.link_node_at(310,125),Some(link));assert_eq!(a.page.link_node_at(380,125),None);
+        let canvas=a.draw();let pixel=|x:i32,y:i32|canvas.pixels[(a.content_top()+y-a.scroll)as usize*canvas.width+x as usize]&0xffffff;
+        assert_eq!(pixel(20,120),0x204060);assert_eq!(pixel(23,123),0x20a040);assert_eq!(pixel(20+w+12,120),0xffffff);
+        let colors:std::collections::HashSet<_>=(0..h).flat_map(|dy|(0..w).map(move|dx|(dx,dy))).map(|(dx,dy)|pixel(26+dx,126+dy)).collect();assert!(colors.len()>8,"actual decoded frame must paint");
+    };
+    scene(&app,32,24);
+    let click=|a:&mut App,n:usize|{let c=a.page.controls.iter().find(|c|c.node==n).unwrap();let(x,y)=(c.x+12,a.content_top()+c.y+12-a.scroll);a.pointer_down(x,y,false);a.pointer_up(x,y);};
+    click(&mut app,neighbor);app.paste("video editor retained");let editor=|a:&App|{let c=&a.forms.controls[&neighbor];(c.value.text(),c.value.cursor,c.value.anchor,c.value.offset,c.dirty_value,c.owner)};let kept=editor(&app);
+    click(&mut app,run);assert_eq!(app.document.title,"Video resized","{}",app.scripting.as_ref().unwrap().report());scene(&app,64,48);assert_eq!(editor(&app),kept);
+    for(width,height)in[(560,440),(640,360)]{app.resize(width,height+chrome);assert_eq!(app.viewport_height(),height);app.set_scroll(30);assert_eq!(app.scroll,30);scene(&app,64,48);assert_eq!(editor(&app),kept);
+        let y=app.content_top()+125-app.scroll;let(action,hit)=app.primary_anchor_down(310,y,false);assert!(matches!(action,PlatformAction::None));let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,310,y,false,0));app.pointer_cancel();let mouse=crate::scripting::AnchorMouseInput{screen_x:310.0,screen_y:y as f64,..Default::default()};assert!(matches!(app.activate_anchor(hit,310,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Video link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
