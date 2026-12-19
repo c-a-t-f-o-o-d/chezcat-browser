@@ -1244,7 +1244,7 @@ fn preserved_word_preview(
     let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_characters);
     for (index, character) in word.chars().take(limit).enumerate() {
         if index % 1_024 == 0 && !active() { return None; }
-        width = font.map_or(width.saturating_add(advance), |font| font.advance_pen(&mut pen, character));
+        width = font.map_or(width.saturating_add(advance), |font| font.advance_pen_spaced(&mut pen, character, 0));
     }
     active().then_some(width)
 }
@@ -2892,6 +2892,13 @@ impl<'a> Engine<'a> {
     fn space_width(&self, style: &Style) -> i32 {
         self.text_width(" ", style).max(1)
     }
+    fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {
+        if style.word_spacing != Length::Px(0.0)
+            && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap)
+            && text.is_ascii() && text.contains(' ') {
+            self.length(style.word_spacing, 0, style).unwrap_or(0)
+        } else { 0 }
+    }
     fn collapsed_space_width(&self, style: &Style) -> i32 {
         let width = self.text_width(" ", style);
         // Preserve the base metric floor, and never add spacing to a
@@ -4139,6 +4146,7 @@ impl<'a> Engine<'a> {
                 let has_tabs = text.contains('\t');
                 let tab_space = if has_tabs { self.tab_space_width(node, &style) } else { 0 };
                 let advance = self.space_width(&style);
+                let spacing = self.preserved_word_spacing(text, &style);
                 let font = self.font_spec(&style);
                 let shaped = font.as_ref().map(|font| font.shape(text));
                 // Preferred sizing matches uninterrupted native preserved placement
@@ -4212,7 +4220,7 @@ impl<'a> Engine<'a> {
                     let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
                         && !matches!(character, '\r' | '\n' | '\t') {
                         font.as_ref().map(|font| {
-                            let next = font.advance_pen(&mut pen, character);
+                            let next = font.advance_pen_spaced(&mut pen, character, spacing);
                             let delta = next - segment_width;
                             segment_width = next;
                             segment_bytes += character.len_utf8();
@@ -4239,7 +4247,7 @@ impl<'a> Engine<'a> {
                             // character still belongs to the preceding unbroken
                             // minimum-content fragment. Tab stops start anew
                             // when that fragment moves to its own line.
-                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance };
+                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }) };
                             longest = longest.max(word.saturating_add(gap));
                         } else {
                             longest = longest.max(word);
@@ -4248,7 +4256,7 @@ impl<'a> Engine<'a> {
                         let placed_gap = if character == '\t' {
                             tab.map_or_else(|| self.tab_advance(line, &style, tab_space), |tab| tab.advance(line))
                         } else {
-                            metric_width.unwrap_or(advance)
+                            metric_width.unwrap_or(advance.saturating_add(if character == ' ' { spacing } else { 0 }))
                         };
                         line = line.saturating_add(placed_gap);
                         // Break-spaces can wrap after this space, so its
@@ -6227,6 +6235,7 @@ impl<'a> Engine<'a> {
         }
         let font = self.font_spec(style);
         let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
         let mut chunk = String::new();
         let mut pen = crate::text::Pen::default();
         let mut width = 0i32;
@@ -6241,7 +6250,7 @@ impl<'a> Engine<'a> {
         let append = |engine: &mut Self, text: &str, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
             for character in text.chars() {
                 if engine.finished() { break; }
-                *width = font.as_ref().map_or(width.saturating_add(advance), |font| font.advance_pen(pen, character));
+                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if character == ' ' { spacing } else { 0 }), |font| font.advance_pen_spaced(pen, character, spacing));
                 chunk.push(character);
                 if chunk.len() >= 4_096 { flush(engine, chunk, pen, width); }
             }
@@ -6271,7 +6280,7 @@ impl<'a> Engine<'a> {
                 }
                 b' ' => {
                     let mut trial = pen.clone();
-                    let next = font.as_ref().map_or(width.saturating_add(advance), |font| font.advance_pen(&mut trial, ' '));
+                    let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing), |font| font.advance_pen_spaced(&mut trial, ' ', spacing));
                     if style.white_space == WhiteSpace::BreakSpaces && boundary
                         && (!self.flow.atoms.is_empty() || !chunk.is_empty())
                         && self.flow.x.saturating_add(next) > self.flow.right
@@ -6308,6 +6317,7 @@ impl<'a> Engine<'a> {
 
     fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, tab_space: i32) -> bool {
         let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
         let font = self.font_spec(style);
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
@@ -6364,13 +6374,13 @@ impl<'a> Engine<'a> {
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
             }
-            let mut next_width = font.as_ref().map_or(chunk_width + advance, |font| {
-                font.advance_pen(&mut pen, character)
+            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if character == ' ' { spacing } else { 0 }), |font| {
+                font.advance_pen_spaced(&mut pen, character, spacing)
             });
             if wrap && self.flow.x.saturating_add(next_width) > self.flow.right {
                 flush(self, &mut chunk);
                 pen = crate::text::Pen::default();
-                next_width = font.as_ref().map_or(advance, |font| font.advance_pen(&mut pen, character));
+                next_width = font.as_ref().map_or(advance.saturating_add(if character == ' ' { spacing } else { 0 }), |font| font.advance_pen_spaced(&mut pen, character, spacing));
                 self.finish_line(false, 0);
             }
             chunk.push(character);
@@ -6400,7 +6410,9 @@ impl<'a> Engine<'a> {
         }
         let index = self.layout.runs.len();
         let scale = self.scale(style);
-        let shaped = self.font_spec(style).map(|font| font.shape(&text));
+        let spacing = self.preserved_word_spacing(&text, style);
+        let shaped = self.font_spec(style).map(|font| font.shape(&text).with_word_spacing(spacing))
+            .or_else(|| (spacing != 0).then(|| Shape::bitmap_word_spaced(&text, scale, spacing, style.bold, style.italic)));
         let pixel_width = shaped.as_ref().map_or_else(
             || {
                 (text.chars().count().min(MAX_HEIGHT as usize) as i32)
@@ -9213,3 +9225,7 @@ mod anonymous_text_indent_tests;
 #[cfg(test)]
 #[path="layout_word_spacing_tests.rs"]
 mod word_spacing_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_word_spacing_tests.rs"]
+mod preserved_word_spacing_tests;
