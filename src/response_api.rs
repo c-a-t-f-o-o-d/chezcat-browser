@@ -316,6 +316,31 @@ impl Runtime {
         })
     }
 
+    pub(super) fn prepare_rooted_data_response(
+        &mut self,
+        parsed: super::request_api::fetch_data_url::Parsed,
+    ) -> Result<Value, Fault> {
+        self.ensure_global_intrinsics("Headers")?;
+        self.ensure_global_intrinsics("Response")?;
+        let body_storage = parsed.body.capacity();
+        self.prepare_fetch_values(|runtime| {
+            let Value::Object(headers) = runtime.headers_from_converted(
+                vec![("content-type".into(), parsed.content_type)], Guard::Immutable,
+            )? else { unreachable!() };
+            let response = runtime.response_new(Data {
+                status: 200,
+                status_text: "OK".into(),
+                headers,
+                body: BufferedBody::from_backing(Some(std::rc::Rc::new(parsed.body))),
+                url: parsed.url,
+                kind: "basic",
+                redirected: false,
+            }, body_storage)?;
+            runtime.push_transient_value(&response)?;
+            Ok(response)
+        })
+    }
+
     pub(super) fn response_construct(
         &mut self,
         args: &[Value],
