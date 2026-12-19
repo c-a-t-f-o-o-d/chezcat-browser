@@ -351,3 +351,53 @@ fn real_anchor_attachment_keeps_source_sandbox_across_destination_app() {
         }
     }
 }
+
+#[test]
+fn legacy_app_pointer_attachment_keeps_source_sandbox() {
+    for (policy, allowed) in [
+        ("sandbox", false),
+        ("sandbox allow-downloads", true),
+        ("sandbox allow-downloads\r\nContent-Security-Policy: sandbox", false),
+    ] {
+        let site = Site::with_attachment("", policy, true);
+        let files = Files::new();
+        let mut app = App::new();
+        let mut data = app.profile.data().clone();
+        data.settings.download_folder = Some(files.0.join("pointer-downloads").display().to_string());
+        app.profile.save(data).unwrap();
+        app.open_address(&site.source());
+        app.wait_for_load();
+        assert!(!app.failed, "{}", app.status);
+        let (x, y) = point(&app, "a");
+        app.pointer_down(x, y, false);
+        app.pointer_up(x, y);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while app.is_loading() || app.downloads_active() {
+            app.poll_load();
+            assert!(std::time::Instant::now() < deadline, "{policy}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let paths: Vec<_> = site.logs().into_iter().map(|request| request.path).collect();
+        assert!(paths.iter().any(|path| path == "/base/target") && paths.iter().any(|path| path == "/final"),
+            "{policy}: {paths:?}");
+        assert_eq!(app.downloads.entries().len(), usize::from(allowed), "{policy}: {}", app.status);
+        if allowed {
+            assert_eq!(app.downloads.entries()[0].status, crate::downloads::Status::Complete);
+        } else {
+            assert!(app.status.starts_with("Download:"), "{policy}: {}", app.status);
+        }
+        if policy == "sandbox" {
+            let mut data = app.profile.data().clone();
+            data.settings.download_folder = Some(files.0.join("typed-downloads").display().to_string());
+            app.profile.save(data).unwrap();
+            app.open_address(&format!("http://{}/final", site.address));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while app.is_loading() || app.downloads_active() {
+                app.poll_load();
+                assert!(std::time::Instant::now() < deadline, "typed attachment");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.downloads.entries().len(), 1, "typed: {}", app.status);
+        }
+    }
+}
