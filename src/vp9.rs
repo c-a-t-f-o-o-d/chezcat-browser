@@ -84,6 +84,44 @@ pub(crate) fn parse_keyframe_tiles(data:&[u8])->Result<Vec<KeyframeTile>,String>
     Ok(tiles)
 }
 
+/// The specified 4-point VP9 inverse DCT for 8-bit profile-0 residuals.
+/// Inputs and each butterfly output must fit the signed 16-bit conformance
+/// range. The caller supplies already dequantized coefficients.
+fn inverse_dct4_1d(input:[i32;4])->Result<[i32;4],String> {
+    let signed16=|value:i64| i16::try_from(value).map(i32::from)
+        .map_err(|_|"VP9 inverse transform exceeds 8-bit profile range.".to_owned());
+    let round14=|value:i64| (value+8192)>>14;
+    for value in input {signed16(i64::from(value))?;}
+    let [a,c,b,d]=input; // bit-reversed permutation: 0, 2, 1, 3
+    let t0=signed16(round14(i64::from(a+b)*11585))?;
+    let t1=signed16(round14(i64::from(a-b)*11585))?;
+    let t2=signed16(round14(i64::from(c)*6270-i64::from(d)*15137))?;
+    let t3=signed16(round14(i64::from(c)*15137+i64::from(d)*6270))?;
+    Ok([
+        signed16(i64::from(t0+t3))?,
+        signed16(i64::from(t1+t2))?,
+        signed16(i64::from(t1-t2))?,
+        signed16(i64::from(t0-t3))?,
+    ])
+}
+
+/// Apply the VP9 4×4 DCT_DCT inverse transform to dequantized coefficients
+/// in raster order. The result is signed pixel residuals, not display pixels.
+pub(crate) fn inverse_dct4x4(coefficients:[i32;16])->Result<[i32;16],String> {
+    let mut intermediate=[0i32;16];
+    for row in 0..4 {
+        let at=row*4;
+        let transformed=inverse_dct4_1d(coefficients[at..at+4].try_into().unwrap())?;
+        intermediate[at..at+4].copy_from_slice(&transformed);
+    }
+    let mut residual=[0i32;16];
+    for col in 0..4 {
+        let transformed=inverse_dct4_1d(std::array::from_fn(|row|intermediate[row*4+col]))?;
+        for row in 0..4 {residual[row*4+col]=(transformed[row]+8)>>4;}
+    }
+    Ok(residual)
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     offset: usize,
@@ -722,5 +760,29 @@ mod tests {
         assert!(parse_keyframe_tiles(&oversized).is_err());
         let mut empty=two;empty[prefix+3]=0;
         assert!(parse_keyframe_tiles(&empty).is_err());
+    }
+    #[test]
+    fn inverse_dct4x4_reconstructs_dc_and_orthogonal_ac_residuals() {
+        assert_eq!(inverse_dct4x4([0;16]).unwrap(),[0;16]);
+        let mut dc=[0;16];dc[0]=16;
+        assert_eq!(inverse_dct4x4(dc).unwrap(),[1;16]);
+        dc[0]=64;
+        assert_eq!(inverse_dct4x4(dc).unwrap(),[2;16]);
+
+        let mut horizontal=[0;16];horizontal[1]=64;
+        let rows=inverse_dct4x4(horizontal).unwrap();
+        for row in rows.chunks_exact(4) {assert_eq!(row,&[3,1,-1,-3]);}
+        let mut vertical=[0;16];vertical[4]=64;
+        let columns=inverse_dct4x4(vertical).unwrap();
+        for row in 0..4 {assert_eq!(&columns[row*4..row*4+4],&[[3,1,-1,-3][row];4]);}
+    }
+    #[test]
+    fn inverse_dct4x4_rejects_nonconforming_coefficients_and_intermediates() {
+        let mut too_large=[0;16];too_large[0]=32768;
+        assert!(inverse_dct4x4(too_large).is_err());
+        too_large[0]=i32::MAX;
+        assert!(inverse_dct4x4(too_large).is_err());
+        too_large[0]=32767;too_large[2]=32767;
+        assert!(inverse_dct4x4(too_large).is_err());
     }
 }
