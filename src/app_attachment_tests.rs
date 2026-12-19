@@ -409,3 +409,38 @@ fn pending_post_reload_keeps_source_sandbox_download_permission() {
         assert_eq!(seen[1].body,seen[2].body);
     }
 }
+
+#[test]
+fn pending_link_get_reload_keeps_source_sandbox_download_permission() {
+    for (sandbox, saved) in [
+        ("sandbox", false),
+        ("sandbox allow-downloads", true),
+        ("", true),
+    ] {
+        let folder = Folder::new();
+        let site = Site::new_with_sandbox(true, sandbox);
+        let mut app = site.app(&folder.0.join("Downloads"));
+        let before = page_state(&app);
+        app.follow("/save");
+        wait_until(|| site.seen.lock().unwrap().len() == 2);
+        assert!(app.is_loading());
+        app.reload();
+        wait_until(|| site.seen.lock().unwrap().len() == 3);
+        site.release.store(true, Ordering::Release);
+        wait_until(|| { app.poll_load(); !app.is_loading() && !app.downloads_active() });
+        assert_eq!(page_state(&app), before, "{sandbox}");
+        assert_eq!(app.downloads.entries().len(), usize::from(saved), "{sandbox}: {}", app.status);
+        if saved {
+            assert_eq!(app.downloads.entries()[0].status, Status::Complete);
+            assert_eq!(std::fs::read(app.downloads.entries()[0].path.as_ref().unwrap()).unwrap(), PAYLOAD);
+        } else {
+            assert!(app.status.starts_with("Download:"), "{sandbox}: {}", app.status);
+        }
+        let seen = site.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[1].method, "GET");
+        assert_eq!(seen[2].method, "GET");
+        assert_eq!(seen[1].path, "/save");
+        assert_eq!(seen[2].path, "/save");
+    }
+}

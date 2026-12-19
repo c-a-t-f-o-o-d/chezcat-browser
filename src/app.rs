@@ -1523,7 +1523,10 @@ impl App {
             if request.is_post() {
                 self.ask_resubmission_with_policy(location, request, kind, mode, attachment_policy);
             } else {
-                self.start_network(location, kind, mode);
+                self.start_network_request_with_link_origin(
+                    location, kind, mode, crate::http::Request::Get,
+                    None, None, attachment_policy,
+                );
             }
             return;
         }
