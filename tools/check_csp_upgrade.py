@@ -102,7 +102,10 @@ def main():
                 expect = ['/redirect.js', '/secret.js']
             else:
                 expect = []
-            assert sorted(assets) == sorted(expect), (page, observed, expect, activity.read_text()[-1600:])
+            report = activity.read_text()
+            assert sorted(assets) == sorted(expect), (page, observed, expect, report[-1600:])
+            if args.phase == 'candidate' and page in ('header', 'meta', 'meta-late', 'dynamic', 'redirect'):
+                assert 'dom_commit=1' in report, (page, 'script did not execute', report[-1600:])
             results[page] = observed
     print('PASS', args.phase, results)
 
