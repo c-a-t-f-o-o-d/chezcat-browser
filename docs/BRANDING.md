@@ -10,18 +10,48 @@
 
 ---
 
-Use “ChezCat” as the product attribution. Internal/private Modified Builds may retain the project name and official logo within CSAPUL Section 5, with an “Unofficial modified build” disclosure, maintainer identity and change information. Monetized demonstrations may disclose that status in an appropriate caption, notice or spoken statement rather than every frame. Audience questions do not alone convert a presenter-operated explanation into a hosted service. Audience remote control, browser-job APIs or equivalent service access are different.
+## The ChezCat name and logo
 
-This is no claim of trademark registration and no independent distribution permission. Public officially branded branches need exact written approval under Section 7.1, with quality-control, review, security, duration and suspension terms. Keep authentic historical endorsement records. Do not invent an approval or remove credit to imply ownership of the base project.
+The individual named as licensor in the [LICENSE](../LICENSE) owns the
+**ChezCat™** trademark for the web browser. The ™ symbol makes no claim
+of registration. You can find official builds on the
+[project’s releases page](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases).
+
+For licensing, permission to use the name or logo, or contractual notices,
+contact [legal@bitmadd.com](mailto:legal@bitmadd.com) under section 15.2.
+An acknowledgment of receipt does not grant permission. For security
+concerns, follow the [security policy](../SECURITY.md).
+
+## Attribution and demonstrations
+
+Use “ChezCat” to identify the browser. Sections 4.2 and 5 of the license
+allow factual references and screenshots of the browser, including the logo,
+in permitted reviews and demonstrations. For a demonstration of a modified
+build, identify it as unofficial and name its maintainer in a caption,
+on screen or aloud. This applies to monetized demonstrations as well.
+
+A presenter may answer questions while operating the browser. Letting
+others operate it remotely or submit browser jobs can constitute Hosted
+Access. Permission to show the browser does not grant distribution or
+hosting rights.
+
+For an officially branded public branch, follow the
+[endorsement process](ENDORSEMENT_POLICY.md). Section 7.1 requires written
+approval covering the maintainer, revisions, distribution channels and
+branding conditions. Follow the quality, review, security, duration and
+suspension terms in the approval. Preserve the authentic
+[approval record](../ENDORSED_BUILDS.md) and original credit.
 
 ## Reasonable standards for permitted Modified Builds
 
-A build using the name or project logo must clearly say “Unofficial modified
-build,” identify its maintainer and provide a concise description of material
-changes. It must not claim unsupported compatibility, an unperformed security
-review, current official endorsement or ownership of the base project. Preserve
-copyright and third-party notices. Disclose material weakening of security or
-privacy defaults rather than presenting a modified build as the official one.
+Section 5 allows permitted modified builds to retain the name and logo under
+its conditions. When you show or supply such a build to others, clearly
+label it “Unofficial modified build,” identify its maintainer and provide a
+concise description of material changes. Do not claim unsupported
+compatibility, an unperformed security review, official endorsement without
+approval or ownership of the base project. Preserve copyright and third-party
+notices. Disclose any material weakening of security or privacy defaults.
+Clearly distinguish modified builds from official releases.
 Do not use branding to conceal malicious behavior or mislead about origin,
 maintenance, supported versions or security.
 
