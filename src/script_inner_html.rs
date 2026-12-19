@@ -227,7 +227,9 @@ impl Bridge<'_> {
                 self.state.work(source.len())?;
                 self.state.copies(source.len().saturating_mul(2))?;
                 if source.len()>self.state.limits.host.string_bytes{return Err("HTML fragment source exceeds the host string limit.".into());}
-                crate::html::parse_fragment(source,tag(self.doc,node),self.doc.scripting_enabled)?
+                // The checked contextual parser retains provenance for balanced
+                // passive SVG islands in ordinary HTML fragment replacement.
+                crate::html::parse_contextual_fragment(source,tag(self.doc,node),self.doc.scripting_enabled)?
             },
             crate::dom_string::DomStringRef::Raw(units)=>{
                 self.parse_inner_html_units(node,units)?
@@ -263,6 +265,27 @@ impl Bridge<'_> {
         for local in 0..staged.nodes.len() {
             self.state.work(1 + staged.nodes[local].children.len())?;
             for &child in &staged.nodes[local].children {
+                let parent_item = &staged.nodes[local];
+                let child_item = &staged.nodes[child];
+                if parent_item.namespace == crate::html::Namespace::Svg {
+                    let NodeKind::Element { tag: parent_tag, .. } = &parent_item.kind else { return Err("SVG fragment parent is not an element.".into()); };
+                    let allowed = match &child_item.kind {
+                        NodeKind::Element { tag: child_tag, .. } => child_item.namespace == crate::html::Namespace::Svg
+                            && crate::html::svg_dom_name(child_tag)
+                            && match parent_tag.as_str() {
+                                "linearGradient" | "radialGradient" => child_tag == "stop",
+                                "svg" | "g" | "defs" | "mask" | "clipPath" | "symbol" => true,
+                                _ => false,
+                            },
+                        NodeKind::Text(text) | NodeKind::Cdata(text) => text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')),
+                        NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
+                        _ => false,
+                    };
+                    if !allowed { return Err("SVG fragment child hierarchy is unavailable.".into()); }
+                } else if child_item.namespace == crate::html::Namespace::Svg
+                    && !matches!(&child_item.kind, NodeKind::Element { tag, .. } if tag == "svg") {
+                    return Err("Only an SVG root may enter HTML fragment flow.".into());
+                }
                 depth[child] = depth[local] + 1;
                 if depth[child].saturating_add(parent_depth) > 128 { return Err("DOM tree depth limit reached during HTML replacement.".into()); }
                 parents[child - 1] = Some(if local == 0 { node } else { base + local - 1 });
@@ -276,6 +299,7 @@ impl Bridge<'_> {
                 let href = match &item.kind { NodeKind::Element {href, ..} => href.as_ref().map_or(0, String::len), _ => 0 };
                 bytes = bytes.checked_add(name.len()).and_then(|bytes| bytes.checked_add(href)).ok_or("HTML fragment retained size overflow.")?;
                 if item.namespace != crate::html::Namespace::Html
+                    && !crate::html::svg_dom_transfer(item)
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
                     || name == "style" && (connected || depth[local] != 1)
