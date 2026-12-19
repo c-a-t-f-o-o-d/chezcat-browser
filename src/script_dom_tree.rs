@@ -1300,10 +1300,13 @@ impl Bridge<'_> {
             let blocked_noscript = tag(self.doc, node) == "noscript"
                 && self.doc.scripting_enabled && !self.movable_noscript_host(node)?;
             if allow_referrer && tag(self.doc, node) == "meta" {
-                if !self.movable_referrer_meta(node)? {
+                let referrer = self.movable_referrer_meta(node)?;
+                if !referrer && !self.movable_desktop_viewport_meta(node)? {
                     return Err("DOM tree mutation of this metadata requires document processing.".into());
                 }
-                referrer_policy = self.referrer_meta_content_policy(node).or(referrer_policy);
+                if referrer {
+                    referrer_policy = self.referrer_meta_content_policy(node).or(referrer_policy);
+                }
             }
             let name = tag(self.doc, node);
             if self.native_button(node) || self.fresh_button(node) {
