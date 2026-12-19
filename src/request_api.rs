@@ -810,7 +810,7 @@ impl Runtime {
         }
         let method = ScriptMethod::from_fetch(std::mem::take(&mut fields.method));
         if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
-            || fields.cache != "default"
+            || !matches!(fields.cache, "default" | "reload")
             || fields.keepalive
         {
             return Err(type_error("The requested Fetch options are unavailable."));
@@ -818,6 +818,11 @@ impl Runtime {
         let inherit_document_referrer =
             !fields.referrer.is_empty() && fields.referrer_policy.is_empty();
         let read = matches!(method, ScriptMethod::Get | ScriptMethod::Head);
+        let cache_mode = if fields.cache == "reload" {
+            crate::http::FetchMode::FullReload
+        } else {
+            crate::http::FetchMode::Normal
+        };
         let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
             || inherit_document_referrer
         {
@@ -943,6 +948,7 @@ impl Runtime {
             redirect,
             origin_header,
             target_scope,
+            cache_mode,
             integrity,
             referrer: match (referrer_policy, fields.referrer_owner) {
                 (Some(policy), Some(owner)) if target_scope != crate::script_request_core::TargetScope::SameOrigin =>
