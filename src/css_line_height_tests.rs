@@ -141,7 +141,6 @@ fn line_height_variable_cycles_tokens_and_existing_finite_bounds() {
         "'2'",
         "2/3",
         "2px 3px",
-        "calc(1px + 2px)",
         "1vh",
         "auto",
         "NaN",
@@ -242,7 +241,7 @@ fn line_height_variable_refused_substitution_inherits_without_reviving_previous_
         &mut sheet,
         &custom_properties::Variables::default(),
         &mut budget
-    ));
+    ).unwrap());
     pixels(&style, 28.0);
     assert!(matches!(sheet,LineHeight::Length(Length::Px(n)) if n==28.0));
     assert_eq!(style.font_size, 24.0);
@@ -293,4 +292,47 @@ fn line_height_normal_keyword_priority_invalid_variable_and_font_initial_share_n
 #[test]
 fn line_height_normal_keyword_native_authored_declarations_keep_the_keyword() {
  assert_eq!(inline_declaration_names("line-height:normal!important",&["line-height"],None).unwrap(),vec!["line-height".to_owned()]);let(mut work,mut copies)=(8*1024*1024,8*1024*1024);assert_eq!(inline_text_declarations("line-height:NoRmAl !important",&["line-height"],&mut CssBudget::new(&mut work,&mut copies)).unwrap(),vec![("line-height".into(),"NoRmAl".into(),true)]);
+}
+
+
+#[test]
+fn calculated_leading_typed_inheritance_shorthand_variables_and_native_admission() {
+    let (d,s)=styles("html{font-size:20px}#p{font-size:12px;line-height:calc(1 + 1)}#child{font-size:18px}#length{font-size:12px;line-height:calc(100% + 1em)}#length-child{font-size:18px}#font{font:italic 700 12px/calc(1 + 1) Geometry}#variable{--h:calc(1rem + 50%);font-size:12px;line-height:var(--h)}",
+        "<div id=p><span id=child></span></div><div id=length><span id=length-child></span></div><div id=font></div><div id=variable></div>");
+    println!("calculated-leading observed parent={:?} child={:?} length={:?} shorthand={:?}",at(&d,&s,"p").line_height,at(&d,&s,"child").line_height,at(&d,&s,"length").line_height,at(&d,&s,"font").line_height);
+    factor(at(&d,&s,"p"),2.0);factor(at(&d,&s,"child"),2.0);assert_eq!(used(at(&d,&s,"child")),36.0);
+    pixels(at(&d,&s,"length"),24.0);pixels(at(&d,&s,"length-child"),24.0);pixels(at(&d,&s,"variable"),26.0);
+    factor(at(&d,&s,"font"),2.0);assert_eq!(at(&d,&s,"font").font_size,12.0);assert!(at(&d,&s,"font").bold&&at(&d,&s,"font").italic);
+    for value in ["calc(1 + 1)","calc(100% + 1em)","calc(1in / 4)","calc(-1)","calc(0% + 0px)"] {
+        assert_eq!(inline_declaration_names(&format!("line-height:{value}"),&["line-height"],None).unwrap(),vec!["line-height".to_owned()],"{value}");
+    }
+}
+
+
+#[test]
+fn calculated_leading_invalidity_ranges_priority_and_budget_recovery() {
+    for (source, expected) in [("calc(1 + 1 / 2)",1.5),("calc(-2)",0.0),("calc(2 * calc(1 + 1))",4.0)] {
+        assert!(matches!(literal(source,LineHeight::Normal),Some(LineHeight::Factor(n)) if n==expected),"{source}");
+    }
+    for source in ["calc(1 + 1px)","calc(1% + 1)","calc(1 / 0)","calc(1e100)","calc(1px*1px)","calc(1px / 1px)","calc(1px+ 1px)","calc(1px +1px)","calc(1 px)","calc(1px) junk","calc(1px +\u{b} 1px)","calc(1vw + 1px)","calc(0vh)","calc(NaN)"] {
+        assert!(literal(source,LineHeight::Normal).is_none(),"{source}");
+    }
+    assert!(literal(&format!("calc({}1)"," ".repeat(2048)),LineHeight::Normal).is_none());
+    let (d,s)=styles("#p{line-height:1.25}#literal{line-height:3;line-height:calc(1 + 1px)}#invalid{--bad:calc(1 + 1px);line-height:3;line-height:var(--bad)}#priority{line-height:calc(1 + 1)!important}#negative{line-height:calc(1px - 20%);font-size:12px}#physical{line-height:calc(.25in + 0px)}#shorthand{line-height:3;font:italic 700 12px/calc(100% + 1em) Geometry}#rollback{font:12px/calc(1 + 1) Geometry}","<div id=p><span id=literal></span><span id=invalid></span><span id=priority style='line-height:4'></span><span id=negative></span><span id=physical></span><span id=shorthand></span><span id=rollback style='line-height:4;line-height:revert-layer'></span></div>");
+    factor(at(&d,&s,"literal"),3.0);factor(at(&d,&s,"invalid"),1.25);factor(at(&d,&s,"priority"),2.0);pixels(at(&d,&s,"negative"),0.0);pixels(at(&d,&s,"physical"),24.0);pixels(at(&d,&s,"shorthand"),24.0);factor(at(&d,&s,"rollback"),2.0);
+    for source in ["12px/inherit Geometry","12px/calc(1 + 1 Geometry","12px/calc(1 + 1)) Geometry","12px/calc(1 + 1)Geometry","12px/calc(1 + 1) / Geometry"] {assert!(font_shorthand(source,400).is_none(),"{source}");}
+    let declaration=Declaration{name:"line-height".into(),value:"calc(1 + 1)".into(),important:false,stylesheet:None};let mut parent=Style::default();parent.line_height=LineHeight::Factor(1.25);let mut style=Style::default();style.line_height=LineHeight::Factor(3.0);let mut sheet=LineHeight::Factor(2.0);
+    let (work,copies)=sizing_math::cost(&declaration.value);
+    for (w,c) in [(work-1,copies),(work,copies-1)] {
+        let mut budget=custom_properties::Budget::default().operation(w,c);
+        assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).is_err());factor(&style,3.0);assert!(matches!(sheet,LineHeight::Factor(2.0)));
+    }
+    let mut budget=custom_properties::Budget::default();assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).unwrap());factor(&style,2.0);
+    let doc=crate::html::parse("<style>span{font:12px/calc(100% + 1em) Geometry}#large{font-size:24px}</style><span id=first></span><div id=large><span id=second></span></div>");let before=format!("{:?}",doc.nodes);
+    for transform in [false,true] {
+        let(mut w,mut c)=(0,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);
+        let failed=if transform{compute_with_environment_and_properties_transform_budgeted(&doc,&HashMap::new(),None,None,&mut budget)}else{compute_with_environment_and_properties_budgeted(&doc,&HashMap::new(),None,None,&mut budget)};assert!(failed.is_err());assert_eq!(format!("{:?}",doc.nodes),before);
+        let(mut w,mut c)=(usize::MAX,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);
+        let result=if transform{compute_with_environment_and_properties_transform_budgeted(&doc,&HashMap::new(),None,None,&mut budget)}else{compute_with_environment_and_properties_budgeted(&doc,&HashMap::new(),None,None,&mut budget)}.unwrap();pixels(at(&doc,&result.styles,"first"),24.0);pixels(at(&doc,&result.styles,"second"),24.0);assert_eq!(format!("{:?}",doc.nodes),before);
+    }
 }

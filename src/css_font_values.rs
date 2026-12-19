@@ -100,6 +100,13 @@ impl LiteralCache {
             let bytes = size.len().saturating_add(line.as_ref().map_or(0, String::len));
             parser_storage(bytes, budget)?;
         }
+        if let Parsed::Shorthand((_, Some(line), ..)) = value {
+            if line.starts_with("calc(") {
+                let (work, copies) = sizing_math::cost(line);
+                budget.work(work)?;
+                budget.copy(copies)?;
+            }
+        }
         budget.copy(value.copy_bytes())?;
         Ok(Some(value.clone()))
     }
@@ -193,6 +200,16 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
             }
             substituted.as_str()
         } else { declaration.value.as_str() };
+        if name == "font" && source.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+            // Cold shorthand validates and then applies its leading. Literal
+            // cache hits fund only the application above; substitutions cannot
+            // borrow a different element's computed leading.
+            let (work, copies) = sizing_math::cost(source);
+            if budget.work(work.saturating_mul(2)).and_then(|_| budget.copy(copies.saturating_mul(2))).is_err() {
+                *known = false;
+                return Err(());
+            }
+        }
         let parsed = Parsed::parse(name, source, parent_weight);
         if !variable {
             if let Some(key) = key { cache.remember(key, &parsed, budget); }

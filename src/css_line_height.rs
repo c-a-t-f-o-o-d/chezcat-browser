@@ -9,6 +9,7 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
         "inherit" | "unset" | "revert" | "revert-layer" => return Some(parent),
         _ => {}
     }
+    if value.starts_with("calc(") { return sizing_math::line_height(value); }
     // Substitution cannot manufacture a dimension by adjoining separate tokens,
     // e.g. var(--number)px. Only the existing single-token unit grammar is used.
     if !value.is_ascii() || value.bytes().any(|byte| byte.is_ascii_whitespace()) {
@@ -32,9 +33,9 @@ pub(super) fn apply(
     sheet: &mut LineHeight,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
-) -> bool {
+) -> Result<bool, ()> {
     if declaration.name != "line-height" {
-        return false;
+        return Ok(false);
     }
     let substituted = custom_properties::has_var(&declaration.value);
     let text;
@@ -53,6 +54,11 @@ pub(super) fn apply(
         declaration.value.as_str()
     };
     let value = source.trim().to_ascii_lowercase();
+    if value.starts_with("calc(") {
+        let (work, copies) = sizing_math::cost(&value);
+        budget.work(work)?;
+        budget.copy(copies)?;
+    }
     let computed = if inline && value == "revert-layer" {
         Some(*sheet)
     } else {
@@ -64,7 +70,7 @@ pub(super) fn apply(
             *sheet = value;
         }
     }
-    true
+    Ok(true)
 }
 
 pub(super) fn computed(value: LineHeight, font: f32, root_font: f32) -> LineHeight {
