@@ -398,7 +398,7 @@ fn calculated_translate_atomic_refusal_prepaid_budgets_and_job_recovery() {
     run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.cssText='color:red;translate:calc(5% + 10px) calc(2em - 4px);transform:translate(calc(25% + 10px),calc(50% - 5px))';if(getComputedStyle(target).translate!=='calc(5% + 10px) 28px')throw 'calculated computed values';");
     let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();
     for source in [
-        "target.style.cssText='color:blue;translate:calc(1vw + 2px)'",
+        "target.style.cssText='color:blue;translate:calc(1vmin + 2px)'",
         "target.style.translate='1px 2px calc(0px)'",
         "target.style.transform='translate(calc(2px / 0))'",
     ] {
@@ -420,5 +420,22 @@ fn calculated_translate_atomic_refusal_prepaid_budgets_and_job_recovery() {
         }
     }
     run(&mut doc,&mut forms,&mut page,"target.style.translate='calc(20px + 0%)';if(getComputedStyle(target).translate!=='calc(0% + 20px)')throw 'calculated new job recovery';");
+    kept(&doc,&forms,&mut page);
+}
+
+
+#[test]
+fn viewport_translate_genuine_cssom_computed_geometry_and_native_ownership() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.transform='translate(calc(5vw + 5%),calc(5vh - 4px))';s.translate='5vw 5vh';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 45, 26)')throw 'viewport computed list';
+if(getComputedStyle(target).translate!=='40px 30px')throw 'viewport computed individual';
+var r=target.getBoundingClientRect();if(r.x!==125||r.y!==86)throw 'viewport actual geometry';
+s.setProperty('translate','-5vw 5vh','important');
+if(getComputedStyle(target).translate!=='-40px 30px'||s.getPropertyPriority('translate')!=='important')throw 'signed viewport lengths';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'viewport native attribute ownership';
+"#);
     kept(&doc,&forms,&mut page);
 }

@@ -1743,8 +1743,8 @@ fn compute_cascade(
             let candidates = applicable.iter().rev()
                 .filter(|(_, declaration)| declaration.name == "transform")
                 .map(|(priority, declaration)| (*declaration, priority.1));
-            translate::cascade(parent.transform, parent_transform_known, style.font_size,
-                style.root_font_size, candidates, &variables[index], budget)
+            translate::cascade_property(parent.transform, parent_transform_known, style.font_size,
+                style.root_font_size, candidates, &variables[index], budget, false, environment)
         };
         let (computed_transform, known) = if !has_transform {
             (Transform::None, true)
@@ -1765,7 +1765,7 @@ fn compute_cascade(
             let resolve = |budget: &mut custom_properties::Budget| {
                 translate::cascade_property(parent.translate, parent_known, style.font_size, style.root_font_size,
                     applicable.iter().rev().filter(|(_, d)| d.name == "translate").map(|(p, d)| (*d, p.1)),
-                    &variables[index], budget, true)
+                    &variables[index], budget, true, environment)
             };
             let (value, known) = if let Some(meter) = transform_meter.as_deref_mut() {
                 meter.variables(&mut variable_budget, resolve)?

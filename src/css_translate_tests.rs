@@ -141,8 +141,8 @@ fn css_translate_invalid_literals_do_not_win_and_unsupported_values_never_become
         "rotate(10deg)",
         "scale(2)",
         "matrix(2,0,0,1,2,3)",
-        "translate(1vw)",
-        "translate(calc(1vw + 2px))",
+        "translate(1vmin)",
+        "translate(calc(1vmin + 2px))",
         "translate(10001px)",
     ] {
         assert_eq!(
@@ -565,7 +565,7 @@ fn individual_translate_grammar_cascade_snapshot_and_funded_failure() {
     for source in ["1px,2px","1px 2px 0%","1px 2px 0px 4px","1px calc(1px + 2px) potato","potato","translateX(3px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Invalid), "{source}");
     }
-    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1vw + 2px)"] {
+    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1vmin + 2px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Unsupported), "{source}");
     }
     let (doc,out)=cascade("#parent{font-size:20px;translate:2em 25%}#inherited{font-size:10px;translate:inherit}","<div id=parent><div id=inherited></div><div id=normal></div></div><div id=variable style='--move:3px 5%;translate:var(--move)'></div><div id=bad style='translate:7px;translate:1px,2px'></div><div id=unknown style='translate:1px 2px 1px'></div>");
@@ -595,7 +595,7 @@ fn css_translate_calculated_units_types_bounds_and_computed_inheritance() {
         "translate(calc(1px + 2))", "translate(calc(2px * 3px))",
         "translate(calc(2px / 0))", "translate(calc(1px+2px))",
         "translate(calc(10001px))", "translate(calc(1e999px))",
-        "translate(calc(1vw + 2px))", "translate(min(1px,2px))",
+        "translate(calc(1vmin + 2px))", "translate(min(1px,2px))",
         "translate3d(1px,2px,calc(0px))",
         "translate(calc(1px\u{000b}+\u{000b}2px))",
     ] { assert_eq!(normalize_transform(source), Err(TransformSyntax::Unsupported), "{source}"); }
@@ -617,4 +617,40 @@ fn css_translate_calculated_units_types_bounds_and_computed_inheritance() {
     }
     let (doc,out)=cascade("","<div id=target style='translate:calc(10000em + 1px);font-size:20px'></div>");
     assert_eq!(out.computed_properties.read_translate(node(&doc,"target")),Err(ComputedStyleUnavailable));
+}
+
+
+#[test]
+fn css_translate_viewport_normalization_context_inheritance_and_refusal() {
+    for (source,expected) in [
+        ("translate(1e1VW,-2VH)","translate(10vw, -2vh)"),
+        ("translate(calc(5vw + 0%))","translate(calc(0% + 5vw))"),
+        ("translate(calc(5vh - 2vw))","translate(calc(5vh + -2vw))"),
+    ] {assert_eq!(normalize_transform(source),Ok(expected.into()),"{source}");}
+    assert_eq!(normalize_individual_translate("-5VW 2VH"),Ok("-5vw 2vh".into()));
+    for source in ["translate(10001vw)","translate3d(1px,2px,0vw)","translate(calc(10001vh))","translate(1vmin)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
+    }
+    let doc=crate::html::parse("<style>#parent{font-size:20px;translate:calc(5vw + 1em + 5%) 5vh;transform:translateX(10vw)}#child{font-size:10px;translate:inherit;transform:inherit}#variable{--x:calc(-5vw + 2px);transform:translateX(var(--x))}</style><div id=parent><div id=child></div></div><div id=variable></div>");
+    for (width,height) in [(320,200),(640,400)] {
+        let env=MediaEnvironment::desktop_viewport(width,height,1.0);
+        let out=compute_with_environment_and_properties(&doc,&HashMap::new(),None,Some(env));
+        for name in ["parent","child"] {
+            expect(&doc,&out,name,translated(width as f32*0.1,0.0));
+            let Transform::Translate{x,y}=out.computed_properties.read_translate(node(&doc,name)).unwrap().unwrap()else{panic!("translation")};
+            assert_eq!(individual_translate_text(x,y),format!("calc(5% + {}px) {}px",width as f32*0.05+20.0,height as f32*0.05));
+        }
+        expect(&doc,&out,"variable",translated(-width as f32*0.05+2.0,0.0));
+    }
+    for environment in [None,Some(MediaEnvironment{width:f64::NAN,height:200.0,hover:Hover::Unknown}),Some(MediaEnvironment{width:320.0,height:-1.0,hover:Hover::Unknown})] {
+        let out=compute_with_environment_and_properties(&doc,&HashMap::new(),None,environment);
+        for name in ["parent","child","variable"] {assert_eq!(out.computed_properties.read_transform(node(&doc,name)),Err(ComputedStyleUnavailable));}
+    }
+    let (_,zero)=cascade("","<div id=zero style='translate:0vw 0vh;transform:translate(calc(0vw + 0%))'></div>");
+    assert!(zero.computed_properties.has_transform_geometry());
+    for environment in [MediaEnvironment::desktop_viewport(1600,200,1.0),MediaEnvironment{width:1e30,height:200.0,hover:Hover::Unknown}] {
+        let doc=crate::html::parse("<div id=target style='translate:10000vw'></div>");
+        let out=compute_with_environment_and_properties(&doc,&HashMap::new(),None,Some(environment));
+        assert_eq!(out.computed_properties.read_translate(node(&doc,"target")),Err(ComputedStyleUnavailable));
+    }
 }
