@@ -355,6 +355,7 @@ enum ComputedProperty {
     WordSpacing,
     LetterSpacing,
     WhiteSpace,
+    OverflowWrap,
     WhiteSpaceCollapse,
     TextWrapMode,
     FontSize,
@@ -382,6 +383,7 @@ impl ComputedProperty {
             "tabSize" | "tab-size" => Some(Self::TabSize),
             "wordSpacing" | "word-spacing" => Some(Self::WordSpacing),
             "letterSpacing" | "letter-spacing" => Some(Self::LetterSpacing),
+            "overflowWrap" | "overflow-wrap" | "wordWrap" | "word-wrap" => Some(Self::OverflowWrap),
             "whiteSpace" | "white-space" => Some(Self::WhiteSpace),
             "whiteSpaceCollapse" | "white-space-collapse" => Some(Self::WhiteSpaceCollapse),
             "textWrapMode" | "text-wrap-mode" => Some(Self::TextWrapMode),
@@ -403,6 +405,7 @@ impl ComputedProperty {
         if name.eq_ignore_ascii_case("tab-size") { return Some(Self::TabSize); }
         if name.eq_ignore_ascii_case("word-spacing") { return Some(Self::WordSpacing); }
         if name.eq_ignore_ascii_case("letter-spacing") { return Some(Self::LetterSpacing); }
+        if name.eq_ignore_ascii_case("overflow-wrap") || name.eq_ignore_ascii_case("word-wrap") { return Some(Self::OverflowWrap); }
         if name.eq_ignore_ascii_case("white-space") { return Some(Self::WhiteSpace); }
         if name.eq_ignore_ascii_case("white-space-collapse") { return Some(Self::WhiteSpaceCollapse); }
         if name.eq_ignore_ascii_case("text-wrap-mode") { return Some(Self::TextWrapMode); }
@@ -659,8 +662,8 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
             if matches!(property,ComputedProperty::TabSize){
                 self.state.work(64)?;
@@ -675,7 +678,7 @@ impl Bridge<'_> {
                 self.state.copies(text.text().len())?;
                 let mut value=String::new();value.try_reserve_exact(text.text().len()).map_err(|_|"Computed spacing serialization reservation failed.")?;value.push_str(text.text());return Ok(Value::String(value));
             }
-            let keyword=match property{ComputedProperty::Display=>Some(presentation.display),ComputedProperty::Visibility=>Some(if presentation.visible{"visible"}else{"hidden"}),ComputedProperty::ContentVisibility=>Some(if presentation.skip_contents{"hidden"}else{"visible"}),ComputedProperty::PointerEvents=>Some(if presentation.pointer_events{"auto"}else{"none"}),ComputedProperty::ZIndex=>Some(presentation.z_index.as_ref().map_or("auto",|value|value.text())),ComputedProperty::Order=>Some(presentation.order.text()),ComputedProperty::JustifyItems=>Some(presentation.justify_items.as_css().ok_or("Computed justify-items winner is unavailable.")?),ComputedProperty::JustifySelf=>Some(presentation.justify_self.as_css().ok_or("Computed justify-self winner is unavailable.")?),ComputedProperty::WhiteSpace=>Some(white_space_text(presentation.white_space)),ComputedProperty::WhiteSpaceCollapse=>Some(crate::css::whitespace_components(presentation.white_space).0),ComputedProperty::TextWrapMode=>Some(crate::css::whitespace_components(presentation.white_space).1),_=>None};
+            let keyword=match property{ComputedProperty::Display=>Some(presentation.display),ComputedProperty::Visibility=>Some(if presentation.visible{"visible"}else{"hidden"}),ComputedProperty::ContentVisibility=>Some(if presentation.skip_contents{"hidden"}else{"visible"}),ComputedProperty::PointerEvents=>Some(if presentation.pointer_events{"auto"}else{"none"}),ComputedProperty::ZIndex=>Some(presentation.z_index.as_ref().map_or("auto",|value|value.text())),ComputedProperty::Order=>Some(presentation.order.text()),ComputedProperty::JustifyItems=>Some(presentation.justify_items.as_css().ok_or("Computed justify-items winner is unavailable.")?),ComputedProperty::JustifySelf=>Some(presentation.justify_self.as_css().ok_or("Computed justify-self winner is unavailable.")?),ComputedProperty::OverflowWrap=>Some(presentation.overflow_wrap.text()),ComputedProperty::WhiteSpace=>Some(white_space_text(presentation.white_space)),ComputedProperty::WhiteSpaceCollapse=>Some(crate::css::whitespace_components(presentation.white_space).0),ComputedProperty::TextWrapMode=>Some(crate::css::whitespace_components(presentation.white_space).1),_=>None};
             if let Some(text)=keyword{self.state.copies(text.len())?;let mut value=String::new();value.try_reserve_exact(text.len()).map_err(|_|"Computed display serialization reservation failed.")?;value.push_str(text);return Ok(Value::String(value));}
             self.state.work(64)?;let mut text=transform::NumberText::new();let color=presentation.color;
             std::fmt::write(&mut text,format_args!("rgb({}, {}, {})",(color>>16)&255,(color>>8)&255,color&255)).map_err(|_|"Computed color serialization overflow.")?;
@@ -719,7 +722,7 @@ impl Bridge<'_> {
             return Ok(Value::String(result));
         }
         let (first, second) = match property {
-            ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;
@@ -815,3 +818,7 @@ mod computed_pseudo_input_tests;
 #[cfg(test)]
 #[path="script_computed_spacing_tests.rs"]
 mod spacing_tests;
+
+#[cfg(test)]
+#[path="script_css_overflow_wrap_tests.rs"]
+mod overflow_wrap_tests;
