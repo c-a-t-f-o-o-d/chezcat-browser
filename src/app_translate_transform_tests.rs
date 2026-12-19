@@ -351,3 +351,29 @@ fn zero_z_translate_actual_app_pixels_input_scroll_resize_and_measurement() {
     assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);
     app.set_scroll(0);native_controls(&app);clean(&app);
 }
+
+
+#[test]
+fn absolute_unit_translate_actual_app_pixels_input_scroll_resize_and_measurement() {
+    let fixture=Fixture::new();let source=std::fs::read_to_string(&fixture.0).unwrap()
+        .replace("#menu.sheet{","#menu{translate:0.125in 3.175mm;transform:translate(calc(0.3175cm + 5vw + 5%),calc(12.7Q + 5vh - 4px))}#menu.sheet{")
+        .replace("<div id=destination></div>","<div id=destination style='height:2000px'></div>");
+    std::fs::write(&fixture.0,source).unwrap();let mut app=App::new();app.resize(640,480);
+    let chrome=480-app.viewport_height();app.resize(640,400+chrome);
+    app.set_javascript_enabled(true);app.open(&fixture.0);clean(&app);native_controls(&app);
+    assert_eq!(app.viewport_height(),400);
+    let signature=|app:&App|format!("{:?}|{:?}",app.page.border_rects,app.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3{app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}
+    times.sort_unstable();println!("absolute-unit translate App: median_us_per_3_reflows={} samples={times:?}",times[3]);
+    let m=id(&app,"menu");println!("absolute-unit translate observed raw={:?} visual={:?}",app.page.border_rects[m],app.page.visual_border_rects.get(m));
+    let before=scene(&app,(285,200),(295,210));let ids=[m,id(&app,"subject"),id(&app,"choice")];
+    click_link(&mut app,before);click_control(&mut app,"choice");click_control(&mut app,"neighbor");app.paste("viewport kept");let preserved=editor(&app);
+    for(width,height,x,y)in[(640,400,285,200),(480,600,277,210),(640,400,285,200)] {
+        app.resize(width,height+chrome);assert_eq!(app.viewport_height(),height);app.set_scroll(30);assert_eq!(app.scroll,30);
+        let hit=scene(&app,(x,y),(x+10,y+10));click_link(&mut app,hit);click_control(&mut app,"choice");assert_eq!(editor(&app),preserved);
+    }
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"menu.style.transform='none';menu.style.translate='none';");
+    assert_eq!(result.errors,0);app.reflow();scene(&app,(220,160),(230,170));
+    assert_eq!([id(&app,"menu"),id(&app,"subject"),id(&app,"choice")],ids);assert_eq!(editor(&app),preserved);
+    app.set_scroll(0);native_controls(&app);clean(&app);
+}

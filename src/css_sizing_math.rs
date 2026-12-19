@@ -148,6 +148,16 @@ fn precedence(op: u8) -> u8 {
         1
     }
 }
+// Fixed CSS absolute-unit ratios, shared by literal translations and the
+// existing physical-length calculation consumer. No environment is required.
+pub(super) fn physical_factor(unit: &str) -> Option<f64> {
+    for (name, factor) in [("in", 96.0), ("cm", 96.0 / 2.54),
+        ("mm", 96.0 / 25.4), ("q", 96.0 / 101.6)] {
+        if unit.eq_ignore_ascii_case(name) { return Some(factor); }
+    }
+    None
+}
+
 fn expression(source: &str, physical_units: bool) -> Option<Value> {
     let bytes = source.as_bytes();
     let mut index = 0;
@@ -193,10 +203,7 @@ fn expression(source: &str, physical_units: bool) -> Option<Value> {
                     "px" => (0, 1.0),
                     "pt" => (0, 4.0 / 3.0),
                     "pc" => (0, 16.0),
-                    "in" if physical_units => (0, 96.0),
-                    "cm" if physical_units => (0, 96.0 / 2.54),
-                    "mm" if physical_units => (0, 96.0 / 25.4),
-                    "q" if physical_units => (0, 96.0 / 101.6),
+                    "in" | "cm" | "mm" | "q" if physical_units => (0, physical_factor(unit)?),
                     "%" => (1, 1.0),
                     "em" => (2, 1.0),
                     "rem" => (3, 1.0),
@@ -365,7 +372,7 @@ fn length_value(c: [f64; 6], units: u8, negative: bool) -> Option<Length> {
 // The outer transform grammar checks source size/depth before this evaluator.
 pub(super) fn transform_length(source: &str) -> Option<Length> {
     if source.as_bytes().contains(&0x0b) { return None; }
-    let Value::Length(c, units) = calculation(source, false)? else { return None; };
+    let Value::Length(c, units) = calculation(source, true)? else { return None; };
     if !c.iter().all(|v| v.is_finite() && v.abs() <= 10_000.0)
     { return None; }
     Some(Length::Calc(CalculatedLength {
