@@ -203,6 +203,41 @@ pub(crate) fn keyframe_bool_decoder(data:&[u8])
     Ok((header,decoder))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransformMode {
+    Only4x4,
+    Allow8x8,
+    Allow16x16,
+    Allow32x32,
+    Select,
+}
+
+/// Read the first arithmetic-coded keyframe syntax element. Lossless frames
+/// select 4x4 transforms without consuming a Boolean partition bit.
+pub(crate) fn read_transform_mode(decoder:&mut BoolDecoder<'_>,lossless:bool)
+    ->Result<TransformMode,String> {
+    if lossless {return Ok(TransformMode::Only4x4)}
+    Ok(match decoder.read_literal(2)? {
+        0=>TransformMode::Only4x4,
+        1=>TransformMode::Allow8x8,
+        2=>TransformMode::Allow16x16,
+        3=>if decoder.read_bool(128)?==0 {
+            TransformMode::Allow32x32
+        } else {TransformMode::Select},
+        _=>return Err("Invalid VP9 transform mode.".into()),
+    })
+}
+
+pub(crate) fn keyframe_transform_mode(data:&[u8])
+    ->Result<(CompleteKeyframeHeader,TransformMode,BoolDecoder<'_>),String> {
+    let (header,mut decoder)=keyframe_bool_decoder(data)?;
+    let q=header.decode;
+    let lossless=q.base_quantizer==0 && q.y_dc_delta==0
+        && q.uv_dc_delta==0 && q.uv_ac_delta==0;
+    let mode=read_transform_mode(&mut decoder,lossless)?;
+    Ok((header,mode,decoder))
+}
+
 /// Inspect the frame-context, loop-filter and quantizer syntax after the
 /// already validated profile-0 keyframe dimensions. Later header sections
 /// and entropy decoding remain separate work.
@@ -410,5 +445,37 @@ mod tests {
         // Replace the 16-bit compressed-header size by zero.
         let empty=extend(640,360,&[&fields[..fields.len()-1],&[(0,16)]].concat());
         assert!(keyframe_bool_decoder(&empty).is_err());
+    }
+    #[test]
+    fn compressed_transform_mode_reads_each_literal_and_lossless_default() {
+        for (coded,expected) in [
+            (0x00,TransformMode::Only4x4),
+            (0x20,TransformMode::Allow8x8),
+            (0x40,TransformMode::Allow16x16),
+            (0x60,TransformMode::Allow32x32),
+            (0x70,TransformMode::Select),
+        ] {
+            let bytes=[coded,0];
+            let mut decoder=BoolDecoder::new(&bytes).unwrap();
+            assert_eq!(read_transform_mode(&mut decoder,false).unwrap(),expected);
+            decoder.finish().unwrap();
+        }
+        let mut decoder=BoolDecoder::new(&[0x40,0]).unwrap();
+        assert_eq!(read_transform_mode(&mut decoder,true).unwrap(),TransformMode::Only4x4);
+        assert_eq!(decoder.read_bool(128).unwrap(),1); // lossless consumed no bits
+        let mut short=BoolDecoder::new(&[0x40]).unwrap();
+        assert!(read_transform_mode(&mut short,false).is_err());
+    }
+    #[test]
+    fn keyframe_transform_mode_uses_uncompressed_quantizer() {
+        let mut fields=vec![(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (91,8),(0,1),(0,1),(0,1)];
+        fields.extend([(0,1),(0,1),(0,1),(2,16)]);
+        let mut bytes=extend(640,360,&fields);
+        bytes.extend([0x70,0x00]);
+        let (header,mode,decoder)=keyframe_transform_mode(&bytes).unwrap();
+        assert_eq!(header.decode.base_quantizer,91);
+        assert_eq!(mode,TransformMode::Select);
+        decoder.finish().unwrap();
     }
 }
