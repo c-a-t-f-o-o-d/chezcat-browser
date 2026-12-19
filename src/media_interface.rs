@@ -21,8 +21,12 @@ impl Runtime {
             let mut parent=*self.native_constructor_prototypes.get(&(window,"HTMLElement"))
                 .ok_or_else(||Fault::new("Media interfaces require the canonical HTMLElement interface."))?;
             let mut definitions=Vec::new();
-            definitions.try_reserve(2).map_err(|_|Fault::new("Could not retain media interface definitions."))?;
-            for name in ["HTMLMediaElement","HTMLVideoElement"] {
+            definitions.try_reserve(3).map_err(|_|Fault::new("Could not retain media interface definitions."))?;
+            for name in ["HTMLMediaElement","HTMLVideoElement","HTMLAudioElement"] {
+                if name=="HTMLAudioElement" {
+                    parent=*self.native_constructor_prototypes.get(&(window,"HTMLMediaElement"))
+                        .ok_or_else(||Fault::new("Canonical media parent prototype is unavailable."))?;
+                }
                 let parent_constructor=self.objects[parent].properties.get("constructor")
                     .ok_or_else(||Fault::new("Canonical media parent constructor is unavailable."))?.value.as_value()?.clone();
                 let Value::Function(parent_constructor)=parent_constructor else {
@@ -82,6 +86,16 @@ impl Runtime {
                 self.put_binding(self.global_environment,name.into(),Some(constructor),super::Declaration::Var,false)?;
                 self.global_attributes.insert(name.into(),(false,true,true));
             }
+            let audio_prototype=*self.native_constructor_prototypes.get(&(window,"HTMLAudioElement"))
+                .ok_or_else(||Fault::new("Canonical audio element prototype is unavailable."))?;
+            let audio=self.allocate_host_function_with_length(window,"Audio",1).map_err(Fault::new)?;
+            if let Some(Function::Host {constructible,..})=self.functions.get_mut(audio.id) {*constructible=true;}
+            self.store_property(self.function_properties[audio.id],"name".into(),
+                Value::String("Audio".into()),Some((false,false,true)))?;
+            self.store_property(self.function_properties[audio.id],"prototype".into(),
+                Value::Object(audio_prototype),Some((false,false,false)))?;
+            self.put_binding(self.global_environment,"Audio".into(),Some(Value::Function(audio.id)),super::Declaration::Var,false)?;
+            self.global_attributes.insert("Audio".into(),(false,true,true));
             Ok(())
         })();
         self.restore_transient_marker(marker);
