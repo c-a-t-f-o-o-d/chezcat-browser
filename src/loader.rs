@@ -1100,7 +1100,13 @@ fn load_request_progressively(
     deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
 ) -> Result<LoadEnd, String> {
     check_cancel(cancel)?;
-    if request.is_post() && initial.url.is_none() {
+    // Form callers already prepare the effective target before admission.
+    // Reapply the immutable policy here so direct loader entry points cannot
+    // start an insecure first hop under the same form-policy snapshot.
+    let effective_initial = options.form_policy.as_ref()
+        .map(|policy| policy.upgrade_resource(usize::MAX, initial))
+        .transpose()?.unwrap_or_else(|| initial.clone());
+    if request.is_post() && effective_initial.url.is_none() {
         return Err("POST forms require an HTTP or HTTPS destination; local-file submissions are not supported.".into());
     }
     let started = Instant::now();
@@ -1119,7 +1125,10 @@ fn load_request_progressively(
             Ok(())
         }
     };
-    let (document_pin, cross_origin_location) = options.script_document_pin(initial, request)?;
+    let (document_pin, cross_origin_location) = options.script_document_pin(&effective_initial, request)?;
+    let upgrade_form_redirects = options.form_policy.as_ref()
+        .map(|policy| policy.upgrades_insecure_requests(usize::MAX))
+        .transpose()?.unwrap_or(false);
     let pool = http::Pool::new(cancel, trust)
         .with_resource_filter(&resource_filter)
         .with_network_trace(network.clone())
@@ -1127,7 +1136,7 @@ fn load_request_progressively(
         .with_cookie_context(options.cookie_same_site)
         .with_document_origin(document_pin, cross_origin_location)
         .with_document_filter(&document_filter);
-    let mut location = initial.clone();
+    let mut location = effective_initial.clone();
     let mut final_request = http::Request::Get;
     let mut final_cookie_same_site = false;
     let mut document_redirected = false;
@@ -1150,9 +1159,9 @@ fn load_request_progressively(
     let mut csp_headers = Vec::new();
     let mut embedder_headers = Vec::new();
     let mut response_referrer_policy = None;
-    let raw = if let Some(url) = &initial.url {
+    let raw = if let Some(url) = &effective_initial.url {
         progress(format!("Loading {}", url.display()));
-        let response = pool.fetch_document(url, request, mode)?;
+        let response = pool.fetch_document_upgraded(url, request, mode, upgrade_form_redirects)?;
         document_timing=response.document_timing;
         document_redirected = response.redirected;
         response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
