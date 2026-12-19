@@ -2895,7 +2895,7 @@ impl<'a> Engine<'a> {
     fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {
         if style.word_spacing != Length::Px(0.0)
             && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap)
-            && text.is_ascii() && text.contains(' ') {
+            && text.contains(' ') {
             self.length(style.word_spacing, 0, style).unwrap_or(0)
         } else { 0 }
     }
@@ -9229,3 +9229,7 @@ mod word_spacing_tests;
 #[cfg(test)]
 #[path="layout_preserved_word_spacing_tests.rs"]
 mod preserved_word_spacing_tests;
+
+#[cfg(test)]
+#[path="layout_mixed_word_spacing_tests.rs"]
+mod mixed_word_spacing_tests;
