@@ -38,6 +38,9 @@ struct Store {
     cookies: Vec<Cookie>,
     next_creation: u64,
     clear_generation: u64,
+    context_generation: u64,
+    context_overflow_generation: u64,
+    context_clears: Vec<(HttpUrl, u64)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -172,6 +175,53 @@ impl Session {
         Ok(before - store.cookies.len())
     }
 
+    /// Mark a secure response origin so every live document at that origin
+    /// retires its execution context. A bounded overflow conservatively
+    /// invalidates all secure contexts instead of losing a clear signal.
+    pub(crate) fn clear_site_data_contexts(&self, url: &HttpUrl) -> Result<u64, String> {
+        if !url.secure { return Ok(0); }
+        let mut store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        let next = store.context_generation.checked_add(1)
+            .ok_or("Execution-context clear generation is exhausted.")?;
+        store.context_generation = next;
+        if let Some((_, generation)) = store.context_clears.iter_mut()
+            .find(|(origin, _)| origin.same_origin(url)) {
+            *generation = next;
+        } else if store.context_clears.len() < 4096 {
+            store.context_clears.push((HttpUrl { secure: true, host: url.host.clone(), port: url.port, path: "/".to_owned(), query: None }, next));
+        } else {
+            store.context_overflow_generation = next;
+            store.context_clears.clear();
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn context_clear_sequence(&self) -> Result<u64, String> {
+        self.store.lock().map(|store| store.context_generation)
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())
+    }
+
+    pub(crate) fn context_state(&self, url: &HttpUrl) -> Result<(u64, u64), String> {
+        let store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        let generation = if url.secure {
+            store.context_clears.iter()
+                .find(|(origin, _)| origin.same_origin(url))
+                .map_or(store.context_overflow_generation, |(_, generation)| *generation)
+        } else { 0 };
+        Ok((store.context_generation, generation))
+    }
+
+    pub(crate) fn context_generation(&self, url: &HttpUrl) -> Result<u64, String> {
+        if !url.secure { return Ok(0); }
+        let store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        Ok(store.context_clears.iter()
+            .find(|(origin, _)| origin.same_origin(url))
+            .map_or(store.context_overflow_generation, |(_, generation)| *generation))
+    }
+
     pub(crate) fn clear_generation(&self) -> Result<u64, String> {
         self.store.lock().map(|store| store.clear_generation)
             .map_err(|_| "Session cookie store is unavailable.".to_owned())
@@ -202,13 +252,26 @@ impl Session {
         expected_clear_generation: u64,
     ) -> Result<(), String> {
         self.set_at_with_access_checked(url, header, access, true, same_site, now_seconds(),
-            Some(expected_clear_generation))
+            Some(expected_clear_generation), None)
     }
 
     /// Process a document.cookie assignment. Invalid/protected writes return
     /// a generic error so the DOM setter can ignore them without exposing data.
     pub fn set_document(&self, url: &HttpUrl, text: &str) -> Result<(), String> {
         self.set_at(url, text, false, now_seconds())
+    }
+
+    /// A retired document cannot restore cookies after its origin was cleared.
+    pub(crate) fn set_document_at_context_generation(
+        &self, url: &HttpUrl, text: &str, expected: u64,
+    ) -> Result<(), String> {
+        self.set_at_with_access_checked(url, text, Access::new(Some(url), url),
+            false, true, now_seconds(), None, Some(expected))
+    }
+
+    pub(crate) fn document_at_context_generation(&self, url: &HttpUrl, expected: u64) -> String {
+        self.get_at_with_access_checked(url, Access::new(Some(url), url),
+            true, true, false, now_seconds(), Some(expected))
     }
 
     /// Return a Cookie field value. `same_site` must use the initiating
@@ -246,12 +309,12 @@ impl Session {
         &self, url: &HttpUrl, text: &str, access: Access<'_>, http: bool, same_site: bool,
         now: i64,
     ) -> Result<(), String> {
-        self.set_at_with_access_checked(url, text, access, http, same_site, now, None)
+        self.set_at_with_access_checked(url, text, access, http, same_site, now, None, None)
     }
 
     fn set_at_with_access_checked(
         &self, url: &HttpUrl, text: &str, access: Access<'_>, http: bool, same_site: bool,
-        now: i64, expected_clear_generation: Option<u64>,
+        now: i64, expected_clear_generation: Option<u64>, expected_context_generation: Option<u64>,
     ) -> Result<(), String> {
         let mut cookie = parse_cookie(url, text, access, http, now)?;
         if !same_site && cookie.same_site != SameSite::None {
@@ -263,6 +326,12 @@ impl Session {
             .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
         if expected_clear_generation.is_some_and(|expected| expected != store.clear_generation) {
             return Err("Cookie session was cleared during the HTTP exchange.".into());
+        }
+        if expected_context_generation.is_some_and(|expected| {
+            store.context_clears.iter().find(|(origin, _)| origin.same_origin(url))
+                .map_or(store.context_overflow_generation, |(_, generation)| *generation) != expected
+        }) {
+            return Err("Document execution context was cleared.".into());
         }
         store.cookies.retain(|old| !old.expired(now));
 
@@ -350,12 +419,23 @@ impl Session {
         &self, url: &HttpUrl, access: Access<'_>, document: bool, same_site: bool,
         top_level_safe: bool, now: i64,
     ) -> String {
+        self.get_at_with_access_checked(url, access, document, same_site, top_level_safe, now, None)
+    }
+
+    fn get_at_with_access_checked(
+        &self, url: &HttpUrl, access: Access<'_>, document: bool, same_site: bool,
+        top_level_safe: bool, now: i64, expected_context_generation: Option<u64>,
+    ) -> String {
         let Some(host) = canonical_cookie_host(&url.host) else {
             return String::new();
         };
         let Ok(mut store) = self.store.lock() else {
             return String::new();
         };
+        if expected_context_generation.is_some_and(|expected| {
+            store.context_clears.iter().find(|(origin, _)| origin.same_origin(url))
+                .map_or(store.context_overflow_generation, |(_, generation)| *generation) != expected
+        }) { return String::new(); }
         store.cookies.retain(|cookie| !cookie.expired(now));
         let mut selected: Vec<_> = store
             .cookies
@@ -815,6 +895,26 @@ fn cookie_date(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleared_context_cannot_read_or_restore_document_cookies() {
+        let session = Session::default();
+        let source = url("https://account.example.test/page");
+        let other = url("https://other.example.org/page");
+        session.set_http(&source, "secret=old; Secure; Path=/").unwrap();
+        let stale = session.context_generation(&source).unwrap();
+        assert_eq!(session.document_at_context_generation(&source, stale), "secret=old");
+        session.clear_site_data_contexts(&source).unwrap();
+        assert!(session.document_at_context_generation(&source, stale).is_empty());
+        assert!(session.set_document_at_context_generation(&source, "secret=restored", stale).is_err());
+        assert_eq!(session.document(&source), "secret=old");
+        assert_eq!(session.context_generation(&other).unwrap(), 0);
+        session.set_document_at_context_generation(&other, "other=kept", 0).unwrap();
+        assert_eq!(session.document(&other), "other=kept");
+        let fresh = session.context_generation(&source).unwrap();
+        session.set_document_at_context_generation(&source, "secret=fresh", fresh).unwrap();
+        assert_eq!(session.document(&source), "secret=fresh");
+    }
 
     #[test]
     fn site_data_cookie_clear_respects_private_suffixes_and_partitions() {
