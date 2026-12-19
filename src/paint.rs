@@ -1350,6 +1350,8 @@ fn glyph(character: char) -> [u8; 7] {
         '“' => [0b00101, 0b01010, 0b01010, 0, 0, 0, 0],
         '”' => [0b01010, 0b01010, 0b10100, 0, 0, 0, 0],
         '•' => [0, 0, 0b00100, 0b01110, 0b00100, 0, 0],
+        '◦' => [0, 0, 0b00100, 0b01010, 0b00100, 0, 0],
+        '▪' => [0, 0, 0b01110, 0b01110, 0b01110, 0, 0],
         '–' => [0, 0, 0, 0b01111, 0, 0, 0],
         '—' | '−' => [0, 0, 0, 0b11111, 0, 0, 0],
         '˜' => [0b01001, 0b10110, 0, 0, 0, 0, 0],
@@ -1812,4 +1814,14 @@ mod tests {
         canvas.text(0, 0, "Example", 0, 0xffffff);
         assert_eq!(canvas.pixels, [0; 4]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn predefined_marker_original_bitmap_symbols_have_distinct_filled_and_hollow_ink() {
+    let disc=glyph('\u{2022}');let circle=glyph('\u{25e6}');let square=glyph('\u{25aa}');
+    for rows in [disc,circle,square] {assert_ne!(rows,MISSING_GLYPH);assert!(rows.iter().all(|r|*r<(1<<GLYPH_WIDTH)));}
+    assert_ne!(disc,circle);assert_ne!(disc,square);assert_ne!(circle,square);
+    assert_eq!(circle[3]&0b00100,0,"Hollow center");assert_ne!(disc[3]&0b00100,0);assert_ne!(square[3]&0b00100,0);
+    assert_eq!(square[2],square[3]);assert_eq!(square[3],square[4]);assert!(circle[2]!=circle[3]);
 }
