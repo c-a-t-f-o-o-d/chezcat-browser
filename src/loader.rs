@@ -3996,7 +3996,7 @@ mod tests {
                         "/image-csp-redirect" => { extra="Content-Security-Policy: img-src 'self'\r\n".into(); "<img src=/image-csp-hop>".into() },
                         "/image-csp-hop" => { status=302; extra=format!("Location: http://localhost:{port}/image-csp-forbidden.ppm\r\n"); String::new() },
                         "/image-csp-report" => { extra="Content-Security-Policy-Report-Only: img-src 'none'\r\n".into(); "<img src=/post-image.ppm>".into() },
-                        "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
+                        "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'; style-src-attr 'unsafe-inline'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
                         "/font-redirect.css" => { status=302; extra="Location: /assets/font.css\r\n".into(); String::new() },
                         "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
                         "/stylesheet-cors-modes" => format!("<link id=anonymous rel=stylesheet crossorigin href='http://localhost:{port}/shared-cors.css'><link id=include rel=stylesheet crossorigin=use-credentials href='http://localhost:{port}/shared-cors.css'>"),
