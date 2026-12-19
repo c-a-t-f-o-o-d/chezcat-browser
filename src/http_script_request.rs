@@ -462,10 +462,12 @@ impl<'a> Pool<'a> {
             return Ok(());
         }
         let wildcard = cors.permits_wildcard();
+        let generation = self.cookies.as_ref()
+            .map(|store| store.cache_generation(target)).transpose()?.unwrap_or(0);
         // Redirect-tainted requests have opaque wire authority. They always
         // perform their own OPTIONS exchange and never share a cached grant.
         let cached = self.script_preflight_cache.filter(|_| serialized_origin != "null").map(|cache| {
-            (cache, PreflightKey { origin: serialized_origin, target, credentialed: !wildcard })
+            (cache, PreflightKey { origin: serialized_origin, target, credentialed: !wildcard, generation })
         });
         if cached.is_some_and(|(cache, key)| {
             cache.permits(key, &actual.method, &unsafe_names, force, Instant::now())
@@ -520,6 +522,10 @@ impl<'a> Pool<'a> {
         }
         if !unsafe_names.iter().all(|name| header_granted(name, &headers, wildcard)) {
             return Err("CORS preflight did not grant an unsafe request header.".into());
+        }
+        if self.cookies.as_ref().map(|store| store.cache_generation(target))
+            .transpose()?.unwrap_or(0) != generation {
+            return Err("CORS preflight grant was invalidated by a site-data cache clear.".into());
         }
         if let Some((cache, key)) = cached {
             cache.remember(key, &methods, &headers, max_age(&message.headers), Instant::now());
