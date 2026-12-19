@@ -578,8 +578,9 @@ fn submit(
             };
             submission
         } else {
-            doc.forms.validated_submit_request(
+            doc.forms.validated_submit_request_with_policy(
                 &doc.document, owner, submitter, &context.current, &context.base,
+                &context.policy,
             )?
         };
         context.policy.allows_form_action(&submission.location)?;
