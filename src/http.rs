@@ -90,6 +90,56 @@ fn document_fetch_site(initiator: &NavigationInitiator, target: &HttpUrl) -> Opt
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptFetchMode {
+    Cors,
+    NoCors,
+    SameOrigin,
+}
+
+impl From<bool> for ScriptFetchMode {
+    fn from(no_cors: bool) -> Self {
+        if no_cors { Self::NoCors } else { Self::Cors }
+    }
+}
+
+impl ScriptFetchMode {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Cors => "cors",
+            Self::NoCors => "no-cors",
+            Self::SameOrigin => "same-origin",
+        }
+    }
+}
+
+fn append_script_fetch_metadata(
+    request: &mut String,
+    target: &HttpUrl,
+    origin: &HttpUrl,
+    mode: ScriptFetchMode,
+    worst_site: &mut FetchSite,
+) -> Result<(), String> {
+    let site = if origin.same_origin(target) {
+        FetchSite::SameOrigin
+    } else if crate::cookies::same_site(origin, target) {
+        FetchSite::SameSite
+    } else {
+        FetchSite::CrossSite
+    };
+    *worst_site = (*worst_site).max(site);
+    if !trustworthy_fetch_metadata_url(target) {
+        return Ok(());
+    }
+    append_request_field(request, "Sec-Fetch-Dest", "empty")?;
+    append_request_field(request, "Sec-Fetch-Mode", mode.wire())?;
+    append_request_field(request, "Sec-Fetch-Site", match worst_site {
+        FetchSite::SameOrigin => "same-origin",
+        FetchSite::SameSite => "same-site",
+        FetchSite::CrossSite => "cross-site",
+    })
+}
+
 fn append_document_fetch_metadata(
     request: &mut String,
     target: &HttpUrl,
@@ -124,6 +174,7 @@ enum ResourceFetch<'origin, 'state, 'upload> {
         config: media_cors::Config<'origin>,
         force_preflight: bool,
         no_cors: bool,
+        script_mode: ScriptFetchMode,
         redirect: ScriptRedirect,
         referrer: Option<script_referrer::Hops<'origin>>,
         response: Option<&'state mut dyn FnMut(script_request::ResponseUpdate<'_>)>,
@@ -466,6 +517,10 @@ fn fetch_in_pool_upgraded(
         _ => None,
     };
     let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
+    let script_fetch_mode = match &resource {
+        Some(ResourceFetch::Script { script_mode, .. }) => Some(*script_mode),
+        _ => None,
+    };
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
         mut body_sent, redirect, mut referrer) = match resource {
         Some(ResourceFetch::PublicImage(origin, _)) =>
@@ -477,7 +532,7 @@ fn fetch_in_pool_upgraded(
             let origin = state.origin();
             (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow, None)
         }
-        Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect, referrer }) => (
+        Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect, referrer, .. }) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), response,
             (!no_cors).then_some(force_preflight), body_sent, redirect, referrer,
         ),
@@ -567,6 +622,9 @@ fn fetch_in_pool_upgraded(
                 append_document_fetch_metadata(&mut request, &current,
                     &pool.navigation_initiator, &mut fetch_site)?;
             }
+            if let (Some(mode), Request::Script { origin, .. }) = (script_fetch_mode, &outgoing) {
+                append_script_fetch_metadata(&mut request, &current, origin, mode, &mut fetch_site)?;
+            }
             if let Some(referrer) = &mut referrer {
                 referrer.append(&current, &mut request)?;
             }
@@ -595,7 +653,7 @@ fn fetch_in_pool_upgraded(
             if let (Some(force), Some(cors), Request::Script { request, origin, .. }) =
                 (script_preflight, &cors, &outgoing)
             {
-                pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events)?;
+                pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events, &mut fetch_site)?;
                 check(cancel, deadline)?;
             }
             events.push(format!("{} {}", outgoing.trace_method(), redacted_activity_url(&current)?));
