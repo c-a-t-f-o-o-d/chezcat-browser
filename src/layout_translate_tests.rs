@@ -386,3 +386,46 @@ fn viewport_translate_actual_reference_composition_and_resize() {
         assert_eq!(page.border_rects[node(&doc,"sibling")].unwrap().y,40);
     }
 }
+
+
+#[test]
+fn zero_z_translate_actual_reference_composition_and_resize() {
+    let doc=document("<div id=parent style='width:100px;height:40px;translate:5vw 5vh;transform:translateZ(-0e5px) translate(calc(5vw + 5%),calc(5vh - 4px))'><div id=child style='position:fixed;left:2px;top:4px;width:20px;height:10px;background:red'></div></div><div id=sibling style='width:10px;height:10px'></div>","");
+    for (width,height,x,y) in [(320,200,37.0,16.0),(640,400,69.0,36.0)] {
+        let page=build_viewport(&doc,width,height,1.0,&HashMap::new(),&HashMap::new());
+        let p=page.visual_border_rects[node(&doc,"parent")];
+        println!("zero-Z translate observed viewport={width}x{height} visual={p:?}");
+        let p=p.expect("viewport translation must have real visual geometry");
+        assert_eq!((p.x,p.y),(x,y));
+        let child=visual(&page,&doc,"child");assert_eq!((child.x,child.y),(x+2.0,y+4.0));
+        assert_eq!(page.border_rects[node(&doc,"sibling")].unwrap().y,40);
+    }
+}
+
+#[test]
+fn zero_z_translate_identity_captures_fixed_and_absolute_children() {
+    let doc = document(
+        "<div id=parent style='margin:40px 50px;width:100px;height:80px;border:4px solid;padding:6px;transform:translateZ(0)'><div id=absolute style='position:absolute;left:7px;top:9px;width:10px;height:10px;background:red'></div><div id=captured style='position:fixed;left:11px;top:13px;width:10px;height:10px;background:blue'></div></div><div id=viewport style='position:fixed;left:3px;top:5px;width:10px;height:10px;background:yellow'></div><div style='height:800px'></div>", "");
+    let mut page = measure(&doc);
+    let parent = node(&doc, "parent");
+    for id in ["absolute", "captured"] {
+        assert_eq!(
+            page.offset_parents[node(&doc, id)],
+            OffsetParent::Element(parent)
+        );
+    }
+    let absolute = page.border_rects[node(&doc, "absolute")].unwrap();
+    let captured = page.border_rects[node(&doc, "captured")].unwrap();
+    assert_eq!((absolute.x, absolute.y), (61, 53));
+    assert_eq!((captured.x, captured.y), (65, 57));
+    assert!(!captured.fixed);
+    assert!(!visual(&page, &doc, "captured").fixed);
+    assert_eq!(
+        page.offset_parents[node(&doc, "viewport")],
+        OffsetParent::None
+    );
+    assert!(visual(&page, &doc, "viewport").fixed);
+    page.set_scroll(100);
+    assert_eq!(rectangle(&page, 0x0000ff), (65, 57, 10, 10));
+    assert_eq!(rectangle(&page, 0xffff00), (3, 105, 10, 10));
+}
