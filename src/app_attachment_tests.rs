@@ -23,7 +23,9 @@ struct Site {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Site {
-    fn new(slow: bool) -> Self {
+    fn new(slow: bool) -> Self { Self::new_with_sandbox(slow, "") }
+    fn new_with_sandbox(slow: bool, sandbox: &str) -> Self {
+        let sandbox = sandbox.to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!(
@@ -41,10 +43,10 @@ impl Site {
                     Ok((stream, _)) => {
                         // Accepted Winsock sockets inherit the polling listener mode.
                         stream.set_nonblocking(false).unwrap();
-                        let (requests, ending, gate) =
-                            (requests.clone(), ending.clone(), gate.clone());
+                        let (requests, ending, gate, sandbox) =
+                            (requests.clone(), ending.clone(), gate.clone(), sandbox.clone());
                         clients.push(std::thread::spawn(move || {
-                            serve(stream, &requests, &ending, &gate)
+                            serve(stream, &requests, &ending, &gate, &sandbox)
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -119,7 +121,7 @@ impl Drop for Site {
         }
     }
 }
-fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Seen>>, stop: &AtomicBool, gate: &AtomicBool) {
+fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Seen>>, stop: &AtomicBool, gate: &AtomicBool, sandbox: &str) {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -165,7 +167,8 @@ fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Seen>>, stop: &AtomicBool, 
             PAYLOAD,
         )
     };
-    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let policy = if path == "/form" && !sandbox.is_empty() { format!("Content-Security-Policy: {sandbox}\r\n") } else { String::new() };
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{policy}{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     if stream.write_all(head.as_bytes()).is_ok() {
         let _ = stream.write_all(body);
     }
@@ -340,4 +343,32 @@ fn stopped_attachment_posts_final_trace_wake_without_stale_delivery() {
     assert!(trace.rows[0].end.is_some());
     assert_eq!(trace.rows[0].outcome, crate::network_trace::Outcome::Failed);
     site.assert_one_post();
+}
+
+#[test]
+fn sandboxed_form_attachment_requires_allow_downloads_but_typed_attachment_still_saves() {
+    for (policy, saved) in [
+        ("sandbox allow-forms", false),
+        ("sandbox allow-forms allow-downloads", true),
+        ("sandbox allow-forms allow-downloads\r\nContent-Security-Policy: sandbox allow-forms", false),
+    ] {
+        let folder = Folder::new();
+        let site = Site::new_with_sandbox(false, policy);
+        let mut app = site.app(&folder.0.join("Downloads"));
+        let before = page_state(&app);
+        submit(&mut app);
+        wait_until(|| { app.poll_load(); !app.is_loading() && !app.downloads_active() });
+        site.assert_one_post();
+        assert_eq!(page_state(&app), before);
+        assert_eq!(app.downloads.entries().len(), usize::from(saved), "{policy}: {}", app.status);
+        if saved { assert_eq!(app.downloads.entries()[0].status, Status::Complete); }
+        else { assert!(app.status.starts_with("Download:"), "{policy}: {}", app.status); }
+    }
+    let folder = Folder::new();
+    let site = Site::new_with_sandbox(false, "sandbox allow-forms");
+    let mut app = site.app(&folder.0.join("Downloads"));
+    app.open_address(&site.url.replace("/form", "/save"));
+    wait_until(|| { app.poll_load(); !app.is_loading() && !app.downloads_active() });
+    assert_eq!(app.downloads.entries().len(), 1, "typed attachment: {}", app.status);
+    assert_eq!(app.downloads.entries()[0].status, Status::Complete);
 }
