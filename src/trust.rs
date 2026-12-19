@@ -9,6 +9,7 @@ use crate::{crypto_hash, x509};
 pub struct Store {
     certificates: Vec<Vec<u8>>,
     description: String,
+    report_description: String,
     failure: Option<String>,
     hsts: Arc<crate::http::hsts::Store>,
 }
@@ -18,6 +19,7 @@ impl Store {
         Self {
             certificates: Vec::new(),
             description: "No usable trust file".into(),
+            report_description: "No usable trust file".into(),
             failure: Some(message),
             hsts: Arc::new(crate::http::hsts::Store::memory()),
         }
@@ -78,12 +80,15 @@ impl Store {
             .into_iter()
             .filter(|der| seen.insert(crypto_hash::sha256(der)))
             .collect();
+        let fingerprint = hex(&crypto_hash::sha256(&bytes));
         Ok(Self {
             description: format!(
                 "{} ({} certificate(s), PEM SHA-256 {})",
-                path.display(),
-                certificates.len(),
-                hex(&crypto_hash::sha256(&bytes))
+                path.display(), certificates.len(), fingerprint
+            ),
+            report_description: format!(
+                "Configured PEM ({} certificate(s), PEM SHA-256 {}; local path omitted)",
+                certificates.len(), fingerprint
             ),
             certificates,
             failure: None,
@@ -111,6 +116,10 @@ impl Store {
 
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    pub fn report_description(&self) -> &str {
+        &self.report_description
     }
 }
 
@@ -260,6 +269,9 @@ mod tests {
         assert_eq!(roots, x509::parse_pem_certificates(original).unwrap());
         assert!(store.description().contains("1 certificate(s)"));
         assert!(store.description().contains(&hex(&crypto_hash::sha256(&bytes))));
+        assert!(store.report_description().contains("1 certificate(s)"));
+        assert!(store.report_description().contains(&hex(&crypto_hash::sha256(&bytes))));
+        assert!(!store.report_description().contains(&file.0.display().to_string()));
         let chain = x509::parse_pem_certificates(include_bytes!("../tools/https-demo/server-chain.pem")).unwrap();
         let now = UNIX_EPOCH + Duration::from_secs(1_794_182_400);
         x509::verify_server(&chain, roots, "localhost", now).unwrap();
