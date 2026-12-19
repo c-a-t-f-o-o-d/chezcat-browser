@@ -666,5 +666,12 @@ Transform list composition and the independent translate property use the
 actual measured border box for painting, geometry and input. Specified
 serialization retains calculated wrappers; computed single-unit values simplify.
 Parsing storage/work and computed serialization are charged before allocation.
-Viewport math with nonzero viewport coefficients, other math functions, calculated
-third coordinates and general affine/3D/SVG transforms remain outside this slice.
+Viewport-relative vw/vh literals and calculated terms resolve against the actual
+CSS viewport environment for both translation properties. Resizing recomputes
+their absolute lengths; element percentages retain their separate reference.
+Explicit inheritance retains the parent's computed viewport/font lengths.
+Literal specified dimensions retain their units, while computed dimensions
+serialize as absolute lengths. Missing or invalid viewport data does not invent
+a size. Existing coefficient, used-value and resource guards remain in force.
+Other viewport units, other math functions, calculated third coordinates and
+general affine/3D/SVG transforms remain outside this slice.
