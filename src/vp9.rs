@@ -238,6 +238,60 @@ pub(crate) fn keyframe_transform_mode(data:&[u8])
     Ok((header,mode,decoder))
 }
 
+/// Decode the bounded term-subexponential value used by VP9 probability
+/// updates. The final branch can return at most 254.
+pub(crate) fn decode_term_subexp(decoder:&mut BoolDecoder<'_>)->Result<u8,String> {
+    if decoder.read_bool(128)?==0 {return Ok(decoder.read_literal(4)? as u8)}
+    if decoder.read_bool(128)?==0 {return Ok(16+decoder.read_literal(4)? as u8)}
+    if decoder.read_bool(128)?==0 {return Ok(32+decoder.read_literal(5)? as u8)}
+    let value=decoder.read_literal(7)? as u16;
+    let result=if value<65 {value+64}
+        else {(value<<1)-1+u16::from(decoder.read_bool(128)?)};
+    if result>254 {return Err("VP9 probability update exceeds allowance.".into())}
+    Ok(result as u8)
+}
+
+/// The published inverse map starts with twenty values spaced by thirteen,
+/// then the unused ascending values, with a repeated terminal 253.
+fn inverse_probability_map(index:u8)->u16 {
+    if index<20 {return 7+13*u16::from(index)}
+    let mut remaining=usize::from(index)-20;
+    for value in 1..=253u16 {
+        if value>=7 && (value-7)%13==0 {continue}
+        if remaining==0 {return value}
+        remaining-=1;
+    }
+    253
+}
+
+fn recenter_probability(value:u16,center:u16)->u16 {
+    if value>2*center {value}
+    else if value&1!=0 {center-(value+1)/2}
+    else {center+value/2}
+}
+
+pub(crate) fn inverse_remap_probability(delta:u8,previous:u8)->Result<u8,String> {
+    if previous==0 {return Err("Invalid prior VP9 probability.".into())}
+    let value=inverse_probability_map(delta);
+    let center=u16::from(previous)-1;
+    let updated=if 2*center<=255 {
+        1+recenter_probability(value,center)
+    } else {
+        255-recenter_probability(value,254-center)
+    };
+    if !(1..=255).contains(&updated) {
+        return Err("Invalid remapped VP9 probability.".into())
+    }
+    Ok(updated as u8)
+}
+
+pub(crate) fn read_updated_probability(decoder:&mut BoolDecoder<'_>,previous:u8)
+    ->Result<u8,String> {
+    if previous==0 {return Err("Invalid prior VP9 probability.".into())}
+    if decoder.read_bool(252)?==0 {return Ok(previous)}
+    inverse_remap_probability(decode_term_subexp(decoder)?,previous)
+}
+
 /// Inspect the frame-context, loop-filter and quantizer syntax after the
 /// already validated profile-0 keyframe dimensions. Later header sections
 /// and entropy decoding remain separate work.
@@ -477,5 +531,29 @@ mod tests {
         assert_eq!(header.decode.base_quantizer,91);
         assert_eq!(mode,TransformMode::Select);
         decoder.finish().unwrap();
+    }
+    #[test]
+    fn inverse_probability_mapping_matches_published_endpoints() {
+        assert_eq!(inverse_probability_map(0),7);
+        assert_eq!(inverse_probability_map(19),254);
+        assert_eq!(inverse_probability_map(20),1);
+        assert_eq!(inverse_probability_map(254),253);
+        assert_eq!(inverse_remap_probability(0,128).unwrap(),124);
+        assert_eq!(inverse_remap_probability(0,255).unwrap(),248);
+        assert_eq!(inverse_remap_probability(254,1).unwrap(),254);
+        assert!(inverse_remap_probability(0,0).is_err());
+    }
+    #[test]
+    fn probability_update_reads_sparse_flag_and_bounded_delta() {
+        let mut unchanged=BoolDecoder::new(&[0x00,0x00]).unwrap();
+        assert_eq!(read_updated_probability(&mut unchanged,128).unwrap(),128);
+        unchanged.finish().unwrap();
+        let mut updated=BoolDecoder::new(&[0x7e,0x00,0x00]).unwrap();
+        assert_eq!(read_updated_probability(&mut updated,128).unwrap(),124);
+        updated.finish().unwrap();
+        let mut short=BoolDecoder::new(&[0x7e]).unwrap();
+        assert!(read_updated_probability(&mut short,128).is_err());
+        let mut invalid=BoolDecoder::new(&[0x00,0x00]).unwrap();
+        assert!(read_updated_probability(&mut invalid,0).is_err());
     }
 }
