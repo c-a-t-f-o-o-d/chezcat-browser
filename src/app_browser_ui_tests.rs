@@ -720,6 +720,7 @@ struct Request {
     method: String,
     path: String,
     body: String,
+    headers: String,
 }
 struct Site {
     base: String,
@@ -763,7 +764,7 @@ impl Site {
                             assert!(count < 1024);
                             let mut body = vec![0; count];
                             if stream.read_exact(&mut body).is_err() { return; }
-                            recorded.lock().unwrap().push(Request { method: method.clone(), path: path.clone(), body: String::from_utf8(body).unwrap() });
+                            recorded.lock().unwrap().push(Request { method: method.clone(), path: path.clone(), body: String::from_utf8(body).unwrap(), headers });
                             let response = match (method.as_str(), path.as_str()) {
                                 ("GET", "/slow") => {
                                     let started = Instant::now();
@@ -1446,4 +1447,43 @@ fn settings_clear_learned_https_rules_reports_durable_failure_without_success() 
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(app.browsing_history.data().entries.len(), visits_before);
     assert!(store.transport_url(&plain, std::time::SystemTime::now(), Instant::now()).is_err());
+}
+
+#[test]
+fn browser_navigation_fetch_metadata_distinguishes_address_bar_and_page_links() {
+    fn field(request: &Request, name: &str) -> Vec<String> {
+        request.headers.lines().filter_map(|line| line.split_once(':')
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_owned())).collect()
+    }
+    let fixture = Fixture::new();
+    let mut app = fixture.app("<title>Local start</title>");
+    let site = Site::new();
+    site.open(&mut app, "/form");
+    app.follow("/result");
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let sibling = Site::new();
+    app.follow(&format!("{}/form", sibling.base));
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let foreign = sibling.base.replace("127.0.0.1", "localhost");
+    app.follow(&format!("{foreign}/form"));
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let seen = site.seen.lock().unwrap();
+    let direct = seen.iter().find(|request| request.path == "/form" && request.headers.contains("Host: 127.0.0.1")).unwrap();
+    let link = seen.iter().find(|request| request.path == "/result").unwrap();
+    let sibling_seen = sibling.seen.lock().unwrap();
+    let same_site = sibling_seen.iter().find(|request| request.path == "/form" && request.headers.contains("Host: 127.0.0.1")).unwrap();
+    let foreign = sibling_seen.iter().find(|request| request.path == "/form" && request.headers.contains("Host: localhost")).unwrap();
+    assert_eq!(field(direct, "Sec-Fetch-Site"), ["none"]);
+    assert_eq!(field(link, "Sec-Fetch-Site"), ["same-origin"]);
+    assert_eq!(field(same_site, "Sec-Fetch-Site"), ["same-site"]);
+    assert_eq!(field(foreign, "Sec-Fetch-Site"), ["cross-site"]);
+    for request in [direct, link, same_site, foreign] {
+        assert_eq!(field(request, "Sec-Fetch-Mode"), ["navigate"]);
+        assert_eq!(field(request, "Sec-Fetch-Dest"), ["document"]);
+        assert!(field(request, "Sec-Fetch-User").is_empty());
+    }
 }

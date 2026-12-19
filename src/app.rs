@@ -812,6 +812,7 @@ impl App {
             media_environment: Some(self.css_media_environment()),
             cookie_origin: self.location.url.clone(),
             cookie_same_site: None,
+            navigation_initiator: crate::http::NavigationInitiator::Direct,
             script_origin: None,
             form_policy: None,
         }
@@ -1028,6 +1029,19 @@ impl App {
             scroll_target: None,
         });
         let mut options = self.load_options();
+        options.navigation_initiator = if opaque_source || matches!(link_origin, Some(None)) {
+            crate::http::NavigationInitiator::Opaque
+        } else if let Some(Some(origin)) = &link_origin {
+            crate::http::NavigationInitiator::Origin(origin.clone())
+        } else if form_policy.is_some()
+            || matches!(kind, NavigationKind::ScriptNew | NavigationKind::ScriptReplace(_))
+        {
+            self.location.url.clone()
+                .map(crate::http::NavigationInitiator::Origin)
+                .unwrap_or(crate::http::NavigationInitiator::Opaque)
+        } else {
+            crate::http::NavigationInitiator::Direct
+        };
         // A resolved user link carries its source top URL only for this new
         // chain. It never copies a reload SameSite bit or script/form authority.
         if let Some(origin) = link_origin { options.cookie_origin = origin; }
