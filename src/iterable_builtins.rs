@@ -80,6 +80,7 @@ impl Runtime {
                     | Builtin::Headers(super::headers_api::Op::Constructor)
                     | Builtin::Response(super::response_api::Op::Constructor)
                     | Builtin::Blob(super::blob_api::Op::Constructor | super::blob_api::Op::FileConstructor)
+                    | Builtin::MediaSource(super::media_source::Op::Constructor)
                     | Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_) | super::fetch_body_stream::Op::StreamConstructor | super::fetch_body_stream::Op::ControllerConstructor)
                     | Builtin::StreamStrategy(super::stream_queuing_strategies::Op::Constructor(_))
                     | Builtin::WritableStream(super::writable_stream::Op::Stream | super::writable_stream::Op::Writer | super::writable_stream::Op::Controller

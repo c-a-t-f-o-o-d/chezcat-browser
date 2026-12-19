@@ -571,6 +571,8 @@ mod fetch_body;
 mod mime;
 #[path = "blob_api.rs"]
 pub(crate) mod blob_api;
+#[path = "media_source.rs"]
+mod media_source;
 #[path = "form_data_api.rs"]
 mod form_data_api;
 #[path = "fetch_body_stream.rs"]
@@ -5188,6 +5190,7 @@ enum Builtin {
     Headers(headers_api::Op),
     Response(response_api::Op),
     Blob(blob_api::Op),
+    MediaSource(media_source::Op),
     FormData(form_data_api::Op),
     Request(request_api::Op),
     FetchBodyStream(fetch_body_stream::Op),
@@ -5320,6 +5323,7 @@ struct Object {
     headers: Option<headers_api::Data>,
     response: Option<Box<response_api::Data>>,
     blob: Option<Box<blob_api::Data>>,
+    media_source: Option<media_source::Data>,
     file_reader: Option<Box<file_reader_interface::Reader>>,
     form_data: Option<Box<form_data_api::Data>>,
     request: Option<Box<request_api::Data>>,
@@ -5513,6 +5517,7 @@ pub struct Runtime {
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
     blob_roots: blob_api::Roots,
+    media_source_roots: media_source::Roots,
     form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
@@ -5699,6 +5704,7 @@ impl Runtime {
             headers_roots: headers_api::Roots::default(),
             response_roots: response_api::Roots::default(),
             blob_roots: blob_api::Roots::default(),
+            media_source_roots: media_source::Roots::default(),
             form_data_roots: form_data_api::Roots::default(),
             request_roots: request_api::Roots::default(),
             fetch_body_stream_roots: fetch_body_stream::Roots::default(),
@@ -5846,6 +5852,7 @@ impl Runtime {
         self.initialize_collections()?;
         self.initialize_iterable_builtins()?;
         self.initialize_promises()?;
+        self.initialize_media_source()?;
         self.initialize_date()?;
         if self.deferred_intrinsics & 2 == 0 { self.initialize_url_api()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::URL_GLOBALS)?; }
@@ -8258,6 +8265,7 @@ impl Runtime {
             writable_stream: None,
             stream_strategy: None,
             blob: None,
+            media_source: None,
             file_reader: None,
             form_data: None,
             rect: None,
@@ -10688,6 +10696,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Blob(op @ (blob_api::Op::Constructor | blob_api::Op::FileConstructor)))) => {
                 self.blob_construct(*op, args, new_target, host)
             }
+            Some(Function::Native(Builtin::MediaSource(media_source::Op::Constructor))) => {
+                self.construct_media_source(new_target, host)
+            }
             Some(Function::Native(Builtin::FormData(form_data_api::Op::Constructor))) => {
                 self.form_data_construct(args, new_target, host)
             }
@@ -12612,6 +12623,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Blob(operation))) => {
                 return self.blob_builtin(*operation, args, this, host);
             }
+            Some(Function::Native(Builtin::MediaSource(operation))) => {
+                return self.media_source_builtin(*operation, args, this, host);
+            }
             Some(Function::Native(Builtin::FormData(operation))) => {
                 return self.form_data_builtin(*operation, args, this, host);
             }
@@ -13232,6 +13246,7 @@ impl Runtime {
             | Builtin::Headers(_)
             | Builtin::Response(_)
             | Builtin::Blob(_)
+            | Builtin::MediaSource(_)
             | Builtin::FormData(_)
             | Builtin::Request(_)
             | Builtin::FetchBodyStream(_)
