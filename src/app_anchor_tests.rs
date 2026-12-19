@@ -212,15 +212,23 @@ fn anchor_app_local_base_resolution_retains_root_and_denies_escape_after_actual_
 struct Request {method:String,path:String,cookie:String,body:Vec<u8>}
 struct Site {address:std::net::SocketAddr,requests:std::sync::Arc<std::sync::Mutex<Vec<Request>>>,stop:std::sync::Arc<std::sync::atomic::AtomicBool>,worker:Option<std::thread::JoinHandle<()>>}
 impl Site {
-    fn new(handler:&str)->Self{
+    fn new(handler:&str)->Self{Self::with_attachment(handler,"",false)}
+    fn with_attachment(handler:&str,sandbox:&str,attachment:bool)->Self{
+        let sandbox=sandbox.to_owned();
         use std::io::{Read,Write};use std::sync::{Arc,Mutex};use std::sync::atomic::{AtomicBool,Ordering};
         let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();listener.set_nonblocking(true).unwrap();let address=listener.local_addr().unwrap();let requests=Arc::new(Mutex::new(Vec::new()));let stop=Arc::new(AtomicBool::new(false));let(received,stopped)=(requests.clone(),stop.clone());
         let source=format!("<!doctype html><base href='http://127.0.0.1:{}/base/'><title>HTTP source</title><style>body{{margin:0}}a{{display:block;width:160px;height:32px}}</style><body><a id=a href=target>Original HTTP anchor</a><script>var a=document.getElementById('a');{handler}</script></body>",address.port());
-        let worker=std::thread::spawn(move||{let mut peers=Vec::new();while !stopped.load(Ordering::Relaxed){match listener.accept(){Ok((mut stream,_))=>{let received=received.clone();let source=source.clone();peers.push(std::thread::spawn(move||{
+        let worker=std::thread::spawn(move||{let mut peers=Vec::new();while !stopped.load(Ordering::Relaxed){match listener.accept(){Ok((mut stream,_))=>{let received=received.clone();let source=source.clone();let sandbox=sandbox.clone();peers.push(std::thread::spawn(move||{
             // The listener polls for shutdown. Each accepted peer performs timed blocking I/O.
             stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();stream.set_write_timeout(Some(Duration::from_secs(8))).unwrap();let mut bytes=Vec::new();let mut byte=[0u8;1];while !bytes.ends_with(b"\r\n\r\n"){if bytes.len()>16384||stream.read_exact(&mut byte).is_err(){return;}bytes.push(byte[0]);}let header=String::from_utf8_lossy(&bytes);let mut first=header.lines().next().unwrap().split_whitespace();let method=first.next().unwrap().to_owned();let path=first.next().unwrap().to_owned();let cookie=header.lines().find_map(|line|line.split_once(':').filter(|(name,_)|name.eq_ignore_ascii_case("cookie")).map(|(_,value)|value.trim().to_owned())).unwrap_or_default();let length=header.lines().find_map(|line|line.split_once(':').filter(|(name,_)|name.eq_ignore_ascii_case("content-length")).map(|(_,value)|value.trim().parse::<usize>().unwrap())).unwrap_or(0);assert!(length<=32768);let mut body=vec![0;length];if stream.read_exact(&mut body).is_err(){return;}received.lock().unwrap().push(Request{method,path:path.clone(),cookie,body});
-            let(status,extra,body)=match path.as_str(){"/source"=>("200 OK","",source),"/base/target"=>("302 Found","Location: /final\r\n",String::new()),"/script-target"=>("200 OK","","<title>Author navigation</title><p>Script target</p>".into()),_=>("200 OK","","<title>Captured target</title><p>Target</p>".into())};let header=format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",body.len());let _=stream.write_all(header.as_bytes());let _=stream.write_all(body.as_bytes());
+            let(status,extra,body)=match path.as_str(){
+                "/source"=>("200 OK",if sandbox.is_empty(){String::new()}else{format!("Content-Security-Policy: {sandbox}\r\n")},source),
+                "/base/target"=>("302 Found","Location: /final\r\n".into(),String::new()),
+                "/final" if attachment=>("200 OK","Content-Disposition: attachment; filename=linked.bin\r\n".into(),"linked bytes".into()),
+                "/script-target"=>("200 OK",String::new(),"<title>Author navigation</title><p>Script target</p>".into()),
+                _=>("200 OK",String::new(),"<title>Captured target</title><p>Target</p>".into())
+            };let header=format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",body.len());let _=stream.write_all(header.as_bytes());let _=stream.write_all(body.as_bytes());
         }));},Err(error)if error.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(1)),Err(error)=>panic!("{error}")}}for peer in peers{peer.join().unwrap();}});
         Self{address,requests,stop,worker:Some(worker)}
     }
@@ -302,4 +310,44 @@ delete window.HTMLAnchorElement;
     assert_eq!(app.page.link_at(x,y-app.content_top()+app.scroll),Some("other.html#changed"));
     eval(&mut app,"if(!(a instanceof saved)||a.href.indexOf('other.html#changed')<0)throw 'saved identity and real URL';");
     assert_eq!(app.location,source,"Activation returns the actual guarded target for normal App navigation");
+}
+
+#[test]
+fn real_anchor_attachment_keeps_source_sandbox_across_destination_app() {
+    for (policy, allowed) in [
+        ("sandbox",false),
+        ("sandbox allow-downloads",true),
+        ("sandbox allow-downloads\r\nContent-Security-Policy: sandbox",false),
+    ] {
+        let site=Site::with_attachment("",policy,true);
+        let files=Files::new();
+        let mut source=App::new();source.open_address(&site.source());source.wait_for_load();
+        assert!(!source.failed,"{}",source.status);
+        let target=take_link(activate(&mut source,"a",input(0)));
+        let mut destination=App::new();
+        let mut data=destination.profile.data().clone();
+        data.settings.download_folder=Some(files.0.join("destination-downloads").display().to_string());
+        destination.profile.save(data).unwrap();
+        destination.open_link_target(target);
+        let deadline=std::time::Instant::now()+Duration::from_secs(5);
+        while destination.is_loading()||destination.downloads_active(){
+            destination.poll_load();assert!(std::time::Instant::now()<deadline,"{policy}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(destination.downloads.entries().len(),usize::from(allowed),"{policy}: {}",destination.status);
+        if allowed{assert_eq!(destination.downloads.entries()[0].status,crate::downloads::Status::Complete);}
+        else{assert!(destination.status.starts_with("Download:"),"{policy}: {}",destination.status);}
+        if policy=="sandbox" {
+            let mut data=source.profile.data().clone();
+            data.settings.download_folder=Some(files.0.join("typed-downloads").display().to_string());
+            source.profile.save(data).unwrap();
+            source.open_address(&format!("http://{}/final",site.address));
+            let deadline=std::time::Instant::now()+Duration::from_secs(5);
+            while source.is_loading()||source.downloads_active(){
+                source.poll_load();assert!(std::time::Instant::now()<deadline,"typed attachment");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(source.downloads.entries().len(),1,"typed: {}",source.status);
+        }
+    }
 }
