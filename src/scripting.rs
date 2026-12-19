@@ -4647,6 +4647,9 @@ impl Bridge<'_> {
 }
 
 impl Host for Bridge<'_> {
+    fn media_source_origin(&self)->Option<String> {
+        self.state.location.as_ref().map(|location|location.origin.clone())
+    }
     fn file_reader_owner(&self, object: u32) -> Option<u32> {
         Bridge::file_reader_owner(self, object)
     }
