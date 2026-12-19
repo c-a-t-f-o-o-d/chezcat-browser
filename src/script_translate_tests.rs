@@ -475,3 +475,45 @@ fn zero_z_translate_native_underflow_refusal_atomicity_and_job_recovery() {
     run(&mut doc,&mut forms,&mut page,"target.style.setProperty('transform','translateZ(-0em)','important');if(target.style.transform!=='translateZ(0px)'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 0, 0)')throw 'zero-Z identity readback';if(target.style.removeProperty('transform')!=='translateZ(0px)')throw 'zero-Z removal';");
     kept(&doc,&forms,&mut page);
 }
+
+
+#[test]
+fn absolute_unit_translate_genuine_cssom_computed_geometry_and_native_ownership() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.transform='translate(calc(0.3175cm + 5vw + 5%),calc(12.7Q + 5vh - 4px))';s.translate='0.125in 3.175mm';
+if(s.transform!=='translate(calc(5% + 12px + 5vw), calc(8px + 5vh))')throw 'specified absolute-unit function';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 57, 38)')throw 'viewport computed list';
+if(getComputedStyle(target).translate!=='12px 12px')throw 'viewport computed individual';
+var r=target.getBoundingClientRect();if(r.x!==109||r.y!==80)throw 'viewport actual geometry';
+s.setProperty('translate','-0.125in 3.175mm','important');
+if(getComputedStyle(target).translate!=='-12px 12px'||s.getPropertyPriority('translate')!=='important')throw 'signed viewport lengths';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'viewport native attribute ownership';
+"#);
+    kept(&doc,&forms,&mut page);
+}
+
+
+#[test]
+fn absolute_unit_translate_native_atomicity_and_recovery() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.transform='translate3d(.125in,-3.175mm,-0Q)';s.translate='calc(.3175cm + 5%) 12.7Q';
+if(s.transform!=='translate3d(12px, -12px, 0px)'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 12, -12)')throw 'physical transform readback';
+if(getComputedStyle(target).translate!=='calc(5% + 12px) 12px')throw 'physical individual readback';
+var r=target.getBoundingClientRect();if(r.x!==69||r.y!==30)throw 'physical native geometry';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'physical native ownership';
+"#);
+    let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();
+    for value in ["translateZ(1e-999Q)","translate3d(1in,2mm,-1e-999cm)","translate(calc(10001mm))"] {
+        let commits=page.dom_commit_generation();
+        let denied=page.console_eval(&mut doc,&mut forms,&format!("target.style.transform='{value}';"));
+        assert_eq!(denied.errors,1,"physical capability refusal must remain atomic");
+        assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
+        run(&mut doc,&mut forms,&mut page,"if(target.style.transform!=='translate3d(12px, -12px, 0px)')throw 'physical refusal recovery';");
+    }
+    run(&mut doc,&mut forms,&mut page,"s.setProperty('transform','translateZ(-0in)','important');if(s.transform!=='translateZ(0px)'||s.getPropertyPriority('transform')!=='important')throw 'physical zero identity';if(s.removeProperty('transform')!=='translateZ(0px)')throw 'physical removal';");
+    kept(&doc,&forms,&mut page);
+}
