@@ -322,6 +322,20 @@ pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
     length_value(c, units, negative)
 }
 
+// Leading preserves a unitless inherited factor or a computed length.
+// Viewport leading needs a separate availability/inheritance contract; retain
+// its existing refusal here rather than inventing an environment-free value.
+pub(super) fn line_height(source: &str) -> Option<LineHeight> {
+    if source.as_bytes().contains(&0x0b) { return None; }
+    match calculation(source, true)? {
+        Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
+            .then(|| LineHeight::Factor(value.max(0.0) as f32)),
+        Value::Length(c, units) if units & 48 == 0 =>
+            length_value(c, units, false).map(LineHeight::Length),
+        _ => None,
+    }
+}
+
 // A tab interval preserves the evaluator's number/length type. Parse once;
 // callers retain the same declared arithmetic work and storage charge.
 pub(super) fn tab_size(source: &str) -> Option<TabSize> {
