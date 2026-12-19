@@ -7,10 +7,14 @@ use super::function_reachability::Edge;
 pub(super) enum Data { Closed }
 
 #[derive(Default)]
-pub(super) struct Roots { prototype: Option<usize> }
+pub(super) struct Roots {
+    prototype: Option<usize>,
+    urls: std::collections::BTreeMap<String,usize>,
+}
 impl Roots {
     pub(super) fn reachability_edges(&self, add:&mut impl FnMut(Edge)) {
         if let Some(id)=self.prototype { add(Edge::Object(id)); }
+        for &id in self.urls.values() { add(Edge::Object(id)); }
     }
 }
 
@@ -23,6 +27,41 @@ impl Op {
 }
 
 impl Runtime {
+    pub(super) fn media_source_object_url(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let Some(Value::Object(id))=args.first() else {
+            return Err(Fault::exception("TypeError","URL.createObjectURL requires a MediaSource."));
+        };
+        if self.object(*id)?.media_source.is_none() || self.objects[*id].realm!=self.active_realm {
+            return Err(Fault::exception("TypeError","URL.createObjectURL requires a same-realm MediaSource."));
+        }
+        if self.media_source_roots.urls.len()>=64 {
+            return Err(Fault::exception("QuotaExceededError","Too many live MediaSource object URLs."));
+        }
+        let origin=host.media_source_origin().unwrap_or_else(||"null".into());
+        let mut token=[0u8;16];
+        crate::random::fill(&mut token).map_err(Fault::new)?;
+        let mut url=String::new();
+        url.try_reserve(origin.len()+43).map_err(|_|Fault::new("Cannot reserve MediaSource object URL."))?;
+        url.push_str("blob:");url.push_str(&origin);url.push('/');
+        for (index,byte) in token.into_iter().enumerate() {
+            if matches!(index,4|6|8|10) {url.push('-')}
+            use std::fmt::Write;
+            write!(&mut url,"{byte:02x}").map_err(|_|Fault::new("Cannot encode MediaSource object URL."))?;
+        }
+        if self.media_source_roots.urls.contains_key(&url) {
+            return Err(Fault::new("MediaSource object URL entropy collision."));
+        }
+        self.media_source_roots.urls.insert(url.clone(),*id);
+        Ok(Value::String(url))
+    }
+
+    pub(super) fn revoke_media_source_object_url(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
+        let input=args.first().cloned().unwrap_or(Value::Undefined);
+        let url=self.blob_string(input,host)?;
+        self.media_source_roots.urls.remove(&url);
+        Ok(Value::Undefined)
+    }
+
     pub(super) fn initialize_media_source(&mut self)->Result<(),Fault> {
         let prototype=self.new_object(None)?;
         self.store_symbol_property(prototype,self.symbol_to_string_tag.unwrap(),
