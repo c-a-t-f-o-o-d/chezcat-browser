@@ -353,3 +353,45 @@ fn calculated_font_size_native_font_query_keeps_balanced_typed_size_grammar() {
         assert!(crate::css::font_check_query(source).is_none(),"{source}");
     }
 }
+
+#[test]
+fn predefined_marker_actual_app_pixels_native_styles_input_links_scroll_resize_and_measurement() {
+    struct Fixture(PathBuf);impl Drop for Fixture {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let fixture=Fixture(std::env::temp_dir().join(format!("chezcat-predefined-markers-{}.html",std::process::id())));
+    std::fs::write(&fixture.0,r#"<!doctype html><html><head><title>Markers ready</title><style>
+html,body{margin:0;padding:0;background:white;font-size:16px}
+#run{position:absolute;left:20px;top:20px;width:180px;height:32px}#neighbor{position:absolute;left:240px;top:20px;width:180px;height:32px}
+ul{position:absolute;left:40px;top:110px;width:50vw;padding:0;margin:0}li{margin:0;padding:0;line-height:24px}li a{color:inherit}
+</style></head><body><button id=run type=button>Change markers</button><form><input id=neighbor name=neighbor value=seed></form><ul><li id=disc style="list-style-type:disc;color:#a02030"><a id=link href=#destination>First</a></li><li id=circle style="--Marker:circle;list-style-type:var(--Marker);color:#208040">Second</li><li id=square style="list-style-type:square;color:#2040a0">Third</li></ul><div id=destination style="height:2000px"></div><script>
+var links=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted marker link';e.preventDefault();links++;document.title='Marker link '+links;};
+document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'trusted marker control';var d=document.getElementById('disc'),a=d.getAttributeNode('style');d.style.listStyleType='circle';document.getElementById('circle').style.setProperty('--Marker','square');document.getElementById('square').style.setProperty('list-style-type','disc');if(d.getAttributeNode('style')!==a||a.ownerElement!==d)throw 'marker Attr identity';document.title='Markers changed';};
+</script></body></html>"#).unwrap();
+    let mut app=App::new();let chrome=app.height-app.viewport_height();app.resize(640,360+chrome);app.set_javascript_enabled(true);app.open(&fixture.0);assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    let id=|a:&App,name:&str|(0..a.document.nodes.len()).find(|&n|a.document.attr(n,"id")==Some(name)).unwrap();
+    let nodes=[id(&app,"disc"),id(&app,"circle"),id(&app,"square")];let link=id(&app,"link");let run=id(&app,"run");let neighbor=id(&app,"neighbor");
+    let signature=|a:&App|format!("{:?}|{:?}",a.page.border_rects,a.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3 {app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}
+    times.sort_unstable();println!("predefined-marker App: median_us_per_3_reflows={} batches={times:?}",times[3]);
+    println!("predefined-marker observed symbols={:?}",nodes.map(|n|app.page.runs.iter().find(|r|r.node==n&&r.link.is_none()).unwrap().text.clone()));
+    let scene=|a:&mut App,changed:bool|{
+        let symbols=if changed{['\u{25e6}','\u{25aa}','\u{2022}']}else{['\u{2022}','\u{25e6}','\u{25aa}']};
+        let expected=[[0,0,0b00100,0b01110,0b00100,0,0],[0,0,0b00100,0b01010,0b00100,0,0],[0,0,0b01110,0b01110,0b01110,0,0]];
+        for (i,n) in nodes.iter().enumerate() {
+            let r=a.page.runs.iter().find(|r|r.node==*n&&r.link.is_none()).unwrap().clone();assert_eq!(r.text,symbols[i].to_string());assert!(r.shaped.is_none(),"Original bitmap application");assert_eq!(r.scale,2);
+            let rows=expected[if changed{(i+1)%3}else{i}];let canvas=a.draw();
+            for y in 0..7 {for x in 0..5 {let actual=canvas.pixels[(a.content_top()+r.y+y*r.scale-a.scroll)as usize*canvas.width+(r.x+x*r.scale)as usize]&0xffffff;let ink=rows[y as usize]&(1<<(4-x))!=0;assert_eq!(actual,if ink{r.color}else{0xffffff},"marker{i} cell{x},{y}");}}
+            assert_eq!(a.page.link_node_at(r.x+1,r.y+1),None);
+        }
+        let r=a.page.runs.iter().find(|r|r.text=="First").unwrap();assert_eq!(a.page.link_node_at(r.x+1,r.y+1),Some(link));
+    };
+    scene(&mut app,false);app.resize(560,440+chrome);scene(&mut app,false);app.resize(640,360+chrome);scene(&mut app,false);
+    let click=|a:&mut App,n:usize|{let c=a.page.controls.iter().find(|c|c.node==n).unwrap();let(x,y)=(c.x+12,a.content_top()+c.y+12-a.scroll);a.pointer_down(x,y,false);a.pointer_up(x,y);};
+    click(&mut app,neighbor);app.paste("marker editor retained");let editor=|a:&App|{let c=&a.forms.controls[&neighbor];(c.value.text(),c.value.cursor,c.value.anchor,c.value.offset,c.dirty_value,c.owner)};let kept=editor(&app);
+    click(&mut app,run);assert_eq!(app.document.title,"Markers changed","{}",app.scripting.as_ref().unwrap().report());scene(&mut app,true);assert_eq!(editor(&app),kept);
+    for(width,height)in[(560,440),(640,360)] {
+        app.resize(width,height+chrome);app.set_scroll(30);assert_eq!(app.scroll,30);scene(&mut app,true);assert_eq!(editor(&app),kept);
+        let r=app.page.runs.iter().find(|r|r.text=="First").unwrap();let(x,y)=(r.x+1,app.content_top()+r.y+1-app.scroll);let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));let hit=hit.expect("Native list link");assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Marker link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}

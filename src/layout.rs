@@ -3450,14 +3450,14 @@ impl<'a> Engine<'a> {
             } else {
                 1
             };
-            if style.list_style == ListStyle::None {
-                None
-            } else {
-                let text = if style.list_style == ListStyle::Decimal {
-                    format!("{count}.")
-                } else {
-                    "-".to_owned()
-                };
+            let text = match style.list_style {
+                ListStyle::None => None,
+                ListStyle::Decimal => Some(format!("{count}.")),
+                ListStyle::Disc => Some("\u{2022}".to_owned()),
+                ListStyle::Circle => Some("\u{25e6}".to_owned()),
+                ListStyle::Square => Some("\u{25aa}".to_owned()),
+            };
+            text.and_then(|text| {
                 let marker_width = self.text_width(&text, style);
                 self.add_run(
                     text,
@@ -3466,7 +3466,7 @@ impl<'a> Engine<'a> {
                     style,
                     None,
                 )
-            }
+            })
         } else {
             None
         };
@@ -9151,3 +9151,7 @@ mod table_cell_minimum_tests;
 #[cfg(test)]
 #[path = "layout_table_guess_tests.rs"]
 mod table_guess_tests;
+
+#[cfg(test)]
+#[path = "layout_list_marker_tests.rs"]
+mod list_marker_tests;
