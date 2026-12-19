@@ -80,6 +80,7 @@ roots! {
     headers_roots: headers_api::Roots,
     response_roots: response_api::Roots,
     blob_roots: blob_api::Roots,
+    media_source_roots: media_source::Roots,
     form_data_roots: form_data_api::Roots,
     request_roots: request_api::Roots,
     fetch_body_stream_roots: fetch_body_stream::Roots,
@@ -177,6 +178,7 @@ impl Runtime {
                 roots.headers_roots.reachability_edges(add);
                 roots.response_roots.reachability_edges(add);
                 roots.blob_roots.reachability_edges(add);
+                roots.media_source_roots.reachability_edges(add);
                 roots.form_data_roots.reachability_edges(add);
                 roots.request_roots.reachability_edges(add);
                 roots.fetch_body_stream_roots.reachability_edges(add);

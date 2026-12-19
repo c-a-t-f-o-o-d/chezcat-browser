@@ -1072,6 +1072,7 @@ impl Runtime {
                 | Function::Native(Builtin::Number | Builtin::RegExp | Builtin::Collection(collections::Op::Constructor(_)) | Builtin::Error(_) | Builtin::Promise(super::promises::Op::AggregateError))) => Ok(true),
             Some(Function::Native(Builtin::FetchBodyStream(super::fetch_body_stream::Op::ReaderConstructor(_))))
             | Some(Function::Native(Builtin::StreamStrategy(super::stream_queuing_strategies::Op::Constructor(_))))
+            | Some(Function::Native(Builtin::MediaSource(super::media_source::Op::Constructor)))
             | Some(Function::Native(Builtin::WritableStream(super::writable_stream::Op::Stream | super::writable_stream::Op::Writer
                 | super::writable_stream::Op::Transform(super::writable_stream::TransformOp::Constructor)))) => Ok(true),
             Some(Function::Native(

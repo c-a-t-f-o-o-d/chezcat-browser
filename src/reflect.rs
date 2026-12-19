@@ -124,6 +124,7 @@ impl Runtime {
                 }
                 Some(Function::Script{..})=>return Ok(()),
                 Some(Function::Native(Builtin::Blob(blob_api::Op::Constructor | blob_api::Op::FileConstructor)))=>return Ok(()),
+                Some(Function::Native(Builtin::MediaSource(media_source::Op::Constructor)))=>return Ok(()),
                 Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(_))))
                 | Some(Function::Native(Builtin::StreamStrategy(stream_queuing_strategies::Op::Constructor(_))))
                 | Some(Function::Native(Builtin::WritableStream(writable_stream::Op::Stream | writable_stream::Op::Writer
