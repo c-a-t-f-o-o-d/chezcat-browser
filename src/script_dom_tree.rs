@@ -598,6 +598,23 @@ impl Bridge<'_> {
             && self.doc.attr(node, "poster").is_none()
     }
 
+    fn movable_idle_bound_video(&self, node: usize) -> bool {
+        self.state.dom.created.contains(&node)
+            && self.state.dom.connected.get(node).copied().unwrap_or(false)
+            && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && self.doc.nodes[node].children.is_empty()
+            && self.doc.attr(node, "src").is_none()
+            && self.doc.attr(node, "poster").is_none()
+            && self.state.media_changes.pending.is_none()
+            && self.state.embedded_video.as_ref().is_some_and(|video| {
+                video.node == node && video.current_src.is_empty()
+                    && video.ready == 0 && video.network == 0
+                    && video.paused && !video.playing && !video.load_pending
+                    && !video.frame_ready && video.error_code.is_none()
+                    && !video.retired.load(std::sync::atomic::Ordering::Relaxed)
+            })
+    }
+
     pub(super) fn style_text_attribute(&self, object: u32, property: &str) -> bool {
         matches!(property, "type" | "media") && node_index(object).is_some_and(|node|self.created_html_style(node))
     }
@@ -1271,7 +1288,11 @@ impl Bridge<'_> {
     }
 
     pub(super) fn mutation_subtree_with_styles(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
-        self.checked_mutation_subtree_with_metadata(root, false, true, true)
+        self.checked_mutation_subtree_with_metadata(root, false, true, true, false)
+    }
+
+    fn mutation_subtree_for_connected_move(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
+        self.checked_mutation_subtree_with_metadata(root, false, true, true, true)
     }
 
     // Moving the host does not interpret its raw fallback text. Actual fallback
@@ -1291,12 +1312,13 @@ impl Bridge<'_> {
     }
 
     pub(super) fn checked_mutation_subtree(&mut self, root: usize, bare_links: bool, direct_style: bool) -> Result<(Vec<usize>, usize), String> {
-        let (nodes, depth, _) = self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false)?;
+        let (nodes, depth, _) = self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false, false)?;
         Ok((nodes, depth))
     }
 
     fn checked_mutation_subtree_with_metadata(
         &mut self, root: usize, bare_links: bool, direct_style: bool, allow_referrer: bool,
+        allow_idle_bound_video: bool,
     ) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
         let mut nodes = Vec::new();
         let mut stack = vec![(root, 1usize)];
@@ -1349,6 +1371,7 @@ impl Bridge<'_> {
                         | "audio" | "source"
                 )
                 || name == "video" && !self.inert_created_video(node)
+                    && !(allow_idle_bound_video && self.movable_idle_bound_video(node))
                 // Native form ownership is staged by the existing subtree
                 // transaction. Foreign hosts and explicit external form-ID
                 // associations retain their separate guards below.
@@ -1804,7 +1827,12 @@ impl Bridge<'_> {
             nodes.push(child);nodes.extend_from_slice(leaves);
             if group{for &option in leaves{nodes.extend_from_slice(&self.doc.nodes[option].children);}}
             (nodes, if group{3}else if leaves.is_empty(){1}else{2}, None)
-        } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
+        } else { (if method != "removeChild" && self.state.dom.connected[parent]
+            && self.state.dom.connected[child] {
+            self.mutation_subtree_for_connected_move(child)
+        } else {
+            self.mutation_subtree_with_styles(child)
+        }).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         self.validate_button_children(parent,&descendants)?;
@@ -2607,12 +2635,20 @@ var after=document.getElementById('after'),video=document.createElement('video')
 if(video.parentNode!==null||video.isConnected)throw 'initial video state';
 document.body.insertBefore(video,after);
 if(video.parentNode!==document.body||!video.isConnected||video.nextSibling!==after)throw 'connected video order';
+var host=document.createElement('div');
+document.body.insertBefore(host,after);
+host.appendChild(video);
+if(video.parentNode!==host||!video.isConnected)throw 'idle video relocation';
+var destination=document.createElement('div');
+document.body.insertBefore(destination,after);
+destination.appendChild(host);
+if(video.parentNode!==host||!video.isConnected||host.parentNode!==destination)throw 'idle video subtree relocation';
 "#);
         assert_eq!(result.errors, 0, "{}", page.report());
-        let refused = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(video);");
+        let refused = page.console_eval(&mut doc, &mut forms, "host.removeChild(video);");
         assert_eq!(refused.errors, 1, "{}", page.report());
         let result = page.console_eval(&mut doc, &mut forms, r#"
-if(video.parentNode!==document.body||!video.isConnected)throw 'active video moved';
+if(video.parentNode!==host||!video.isConnected)throw 'idle video removed';
 var audio=document.createElement('audio');
 "#);
         assert_eq!(result.errors, 0, "{}", page.report());
