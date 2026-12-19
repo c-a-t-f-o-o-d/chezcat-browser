@@ -3,6 +3,22 @@ use super::*;
 fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse("<!doctype html><html><body><div id=target style='opacity:0.5'></div><div id=parsed style='width:7px !/* marker */important;color:red !/* marker */important;height:9px !/* marker */important'></div></body></html>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)}
 fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){assert_eq!(p.console_eval(d,f,source).errors,0,"{source}\n{}",p.report());}
 fn original(name:&str,value:&str){let(mut d,mut f,mut p)=fixture();let control=format!("var t=document.getElementById('target'),s=t.style,parsed=document.getElementById('parsed');if(parsed.style.getPropertyValue('{name}')!=='{value}'||parsed.style.getPropertyPriority('{name}')!=='important')throw 'same-property parsed comment priority positive';s.setProperty('{name}','{value}','important');if(s.getPropertyValue('{name}')!=='{value}'||s.getPropertyPriority('{name}')!=='important')throw 'native setter priority positive';t.setAttribute('style','{name}:{value}!important');if(s.getPropertyValue('{name}')!=='{value}'||s.getPropertyPriority('{name}')!=='important')throw 'plain raw priority entry positive';");run(&mut d,&mut f,&mut p,&control);let source=format!("t.setAttribute('style','{name}:{value} !/* marker */important');if(s.getPropertyValue('{name}')!=='{value}'||s.getPropertyPriority('{name}')!=='important')throw 'raw comment priority readback';");let out=p.console_eval(&mut d,&mut f,&source);assert_eq!(out.errors,0,"raw {name} value comment priority rejected: {}",p.report());}
+#[test]
+fn css_invalid_bare_declaration_is_inert_and_valid_following_declaration_survives(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,held=t.getAttributeNode('style');
+t.setAttribute('style','zClosurez');
+if(t.getAttribute('style')!=='zClosurez'||t.getAttributeNode('style')!==held||s.length!==0||s.width!=='')throw 'invalid bare declaration should be inert';
+t.setAttribute('style','zClosurez;width:7px');
+if(t.getAttribute('style')!=='zClosurez;width:7px'||t.getAttributeNode('style')!==held||s.length!==1||s.width!=='7px')throw 'valid declaration after invalid item';
+"#);
+ let node=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+ let before=d.attr(node,"style").unwrap().to_owned();let commits=p.state.dom_commits;
+ let out=p.console_eval(&mut d,&mut f,"t.setAttribute('style','zClosurez;background:url(never)');");
+ assert_eq!(out.errors,1,"{}",p.report());
+ assert_eq!(d.attr(node,"style"),Some(before.as_str()));
+ assert_eq!(p.state.dom_commits,commits);
+}
 #[test]fn css_raw_value_comments_original_width(){original("width","7px");}
 #[test]fn css_raw_value_comments_original_color(){original("color","red");}
 #[test]fn css_raw_value_comments_original_height(){original("height","9px");}
