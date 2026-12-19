@@ -985,6 +985,14 @@ pub(crate) fn store_response_cookies(
     }) {
         if let Some(store) = store { store.clear_site_data_contexts(url)?; }
     }
+    if url.secure && headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("clear-site-data")
+            && comma_separated_field_members(value).any(|member| {
+                matches!(member.trim_matches([' ', '\t']), "\"cache\"" | "\"*\"")
+            })
+    }) {
+        if let Some(store) = store { store.clear_site_data_cache(url)?; }
+    }
     Ok((accepted, declined))
 }
 

@@ -466,7 +466,7 @@ fn script_preflight_cache_grants_are_scoped_and_expire() {
     let now = Instant::now();
     let age = Duration::from_secs(5);
     let cache = PreflightCache::default();
-    let key = PreflightKey { origin: "http://127.0.0.1:8180", target: &target, credentialed: false };
+    let key = PreflightKey { origin: "http://127.0.0.1:8180", target: &target, credentialed: false, generation: 0 };
     let credentialed = PreflightKey { credentialed: true, ..key };
     let headers = ["x-mixed".to_owned()];
     let authorization = ["authorization".to_owned()];
@@ -491,6 +491,43 @@ fn script_preflight_cache_grants_are_scoped_and_expire() {
     assert!(cache.permits(key, &ScriptMethod::Patch, &headers, false, now + age));
     cache.remember(key, &["PATCH"], &["X-Mixed"], Duration::ZERO, now + age);
     assert!(!cache.permits(key, &ScriptMethod::Patch, &headers, false, now + age));
+}
+
+#[test]
+fn site_data_cache_generation_invalidates_each_worker_without_touching_other_origins() {
+    let session = crate::cookies::Session::default();
+    let target = crate::url::parse("https://api.example.test/write").unwrap().0;
+    let other = crate::url::parse("https://other.example.test/write").unwrap().0;
+    let source = crate::url::parse("https://api.example.test/logout").unwrap().0;
+    let origin = "https://page.example.org";
+    let headers = ["x-write".to_owned()];
+    let now = Instant::now();
+    let age = Duration::from_secs(60);
+    let first = PreflightCache::default();
+    let second = PreflightCache::default();
+    let key = PreflightKey { origin, target: &target, credentialed: false, generation: 0 };
+    let other_key = PreflightKey { target: &other, ..key };
+    for cache in [&first, &second] {
+        cache.remember(key, &["PUT"], &["X-Write"], age, now);
+        cache.remember(other_key, &["PUT"], &["X-Write"], age, now);
+        assert!(cache.permits(key, &ScriptMethod::Put, &headers, false, now));
+    }
+    let access = crate::cookies::Access::new(Some(&source), &source);
+    store_response_cookies(Some(&session), &source, access, true,
+        Some(session.clear_generation().unwrap()),
+        &[("Clear-Site-Data".into(), "\"cache\"".into())]).unwrap();
+    let current = session.cache_generation(&target).unwrap();
+    assert_eq!(current, 1);
+    for cache in [&first, &second] {
+        let fresh = PreflightKey { generation: current, ..key };
+        assert!(!cache.permits(fresh, &ScriptMethod::Put, &headers, false, now));
+        assert!(cache.permits(other_key, &ScriptMethod::Put, &headers, false, now));
+        // A preflight started before the clear cannot restore authority.
+        cache.remember(key, &["PUT"], &["X-Write"], age, now);
+        assert!(!cache.permits(fresh, &ScriptMethod::Put, &headers, false, now));
+        cache.remember(fresh, &["PUT"], &["X-Write"], age, now);
+        assert!(cache.permits(fresh, &ScriptMethod::Put, &headers, false, now));
+    }
 }
 
 #[test]
