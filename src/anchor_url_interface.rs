@@ -21,6 +21,7 @@ pub(crate) const MEMBERS: &[(&str, &str, Option<&str>)] = &[
     component!("search"),
     component!("hash"),
     component!("rel"),
+    component!("target"),
 ];
 pub(crate) fn operation(method: &str) -> Option<(&'static str, bool)> {
     if !method.starts_with("\0HTMLAnchorElement.") {
