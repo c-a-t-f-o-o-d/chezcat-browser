@@ -86,6 +86,14 @@ impl App {
             self.events.push(format!("VIDEO node {}: {}",binding.node,binding.error.as_deref().unwrap_or("Media task queue failed.")));
             self.embedded_video=Some(binding);self.reflow();return true;
         }
+        if selection.media_source {
+            // A live in-house MediaSource URL is attached, but it has no
+            // decoded SourceBuffer yet. Keep the element in loading state.
+            binding.network=2;
+            self.embedded_video=Some(binding);
+            self.reflow();
+            return true;
+        }
         if selecting {
             binding.network = 2;
             let result = selection
@@ -713,6 +721,19 @@ mod tests {
         assert!(retired.load(Ordering::Relaxed));app.wait_for_load();assert_eq!(app.images[&node].pixels,first.pixels);assert!(!app.media.as_ref().unwrap().playing());assert_eq!(app.media.as_ref().unwrap().position(Instant::now()),Duration::ZERO);
         eval(&mut app,"if(mediaEvents.slice(0,4).join(',')!=='abort,emptied,timeupdate,loadstart'||video.readyState!==4||video.duration!==3||video.getAttributeNode('src')!==reloadAttr||reloadAttr.value!==reloadRaw)throw 'real reload events '+mediaEvents.join(',')+' ready='+video.readyState;video.load();");app.process_media_selection();let stale=app.embedded_video.as_ref().unwrap().plan.clone().unwrap();
         eval(&mut app,"video.load();");app.process_media_selection();let asset=media::Clip::load(include_bytes!("../tools/fixtures/scene-intra.ivf").to_vec(),media::Limits::default(),&||Ok(())).unwrap();assert!(!app.accept_embedded_video(Completion {plan:stale,result:Ok(asset.into())}));assert!(app.media.is_none());app.wait_for_load();assert_eq!(app.images[&node].pixels,first.pixels);
+    }
+    #[test]
+    fn live_media_source_url_attaches_without_fabricating_decoded_frames() {
+        let mut app=open("authored-video.html");app.wait_for_load();
+        assert!(app.media.is_some());
+        eval(&mut app,"var mse=new MediaSource(),mseUrl=URL.createObjectURL(mse);video.src=mseUrl;");
+        assert!(app.process_media_selection());
+        assert!(app.media.is_none());
+        assert!(app.embedded_video.as_ref().unwrap().source.starts_with("blob:"));
+        eval(&mut app,"if(mse.readyState!=='open'||video.currentSrc!==mseUrl||video.readyState!==0||video.networkState!==2)throw 'MSE attachment';URL.revokeObjectURL(mseUrl);if(mse.readyState!=='open')throw 'attached source retired by URL revoke';video.src='scene-intra.ivf';");
+        assert!(app.process_media_selection());
+        eval(&mut app,"if(mse.readyState!=='closed')throw 'old MediaSource still attached';");
+        app.wait_for_load();assert!(app.media.is_some());
     }
     fn open(name: &str) -> App {
         let mut app = App::new();
