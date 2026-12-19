@@ -158,6 +158,9 @@ pub(super) fn length(source: &str, percentage: bool) -> Result<Length, Transform
     {
         return parse_length(source, false, true).ok_or(TransformSyntax::Invalid);
     }
+    if percentage && (unit.eq_ignore_ascii_case("vw") || unit.eq_ignore_ascii_case("vh")) {
+        return sizing_math::viewport_literal(source, true).ok_or(TransformSyntax::Unsupported);
+    }
     // Known CSS lengths outside the existing finite length consumer are a
     // capability boundary, rather than successful identity translations.
     if [
@@ -686,7 +689,7 @@ fn normalize_property(source: &str, individual: bool) -> Result<String, Transfor
     })
 }
 
-fn computed(parsed: Translation, font: f32, root: f32) -> Option<Transform> {
+fn computed(parsed: Translation, font: f32, root: f32, environment: Option<MediaEnvironment>) -> Option<Transform> {
     let resolve = |length| match length {
         Length::Percent(_) => Some(length),
         Length::Px(value) => {
@@ -701,7 +704,7 @@ fn computed(parsed: Translation, font: f32, root: f32) -> Option<Transform> {
             let pixels = value * basis;
             (pixels.is_finite() && pixels.abs() <= 100_000.0).then_some(Length::Px(pixels))
         }
-        Length::Calc(value) => value.transform_computed(font, root),
+        Length::Calc(value) => value.transform_computed(font, root, environment),
         Length::Auto => None,
     };
     Some(Transform::Translate {
@@ -710,12 +713,12 @@ fn computed(parsed: Translation, font: f32, root: f32) -> Option<Transform> {
     })
 }
 
-fn computed_list(list: Vec<Translation>, font: f32, root: f32) -> Option<Transform> {
+fn computed_list(list: Vec<Translation>, font: f32, root: f32, environment: Option<MediaEnvironment>) -> Option<Transform> {
     let (mut pixels, mut percentages) = ([0.0f64; 2], [0.0f64; 2]);
     for parsed in list {
         // Resolve every original term under the existing finite length guards
         // before adding. Cancellation must not conceal an unsupported term.
-        let Transform::Translate { x, y } = computed(parsed, font, root)? else { return None; };
+        let Transform::Translate { x, y } = computed(parsed, font, root, environment)? else { return None; };
         for (axis, length) in [x, y].into_iter().enumerate() {
             match length {
                 Length::Px(value) => pixels[axis] += f64::from(value),
@@ -735,12 +738,13 @@ fn computed_list(list: Vec<Translation>, font: f32, root: f32) -> Option<Transfo
 
 /// Highest-priority-first traversal of the existing selector cascade. Invalid
 /// literals are excluded at parse time; unsupported winners remain unknown.
+#[cfg(test)]
 pub(super) fn cascade<'a>(
     parent: Transform, parent_known: bool, font: f32, root: f32,
     declarations: impl Iterator<Item = (&'a Declaration, bool)>,
     variables: &custom_properties::Variables, budget: &mut custom_properties::Budget,
 ) -> (Transform, bool) {
-    cascade_property(parent, parent_known, font, root, declarations, variables, budget, false)
+    cascade_property(parent, parent_known, font, root, declarations, variables, budget, false, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -753,6 +757,7 @@ pub(super) fn cascade_property<'a>(
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
     individual: bool,
+    environment: Option<MediaEnvironment>,
 ) -> (Transform, bool) {
     let mut skip_inline = false;
     for (declaration, is_inline) in declarations {
@@ -785,11 +790,11 @@ pub(super) fn cascade_property<'a>(
         };
         match parsed {
             Ok(Value::Translation(parsed)) => {
-                return computed(parsed, font, root)
+                return computed(parsed, font, root, environment)
                     .map_or((Transform::None, false), |value| (value, true));
             }
             Ok(Value::Translations(list)) => {
-                return computed_list(list, font, root)
+                return computed_list(list, font, root, environment)
                     .map_or((Transform::None, false), |value| (value, true));
             }
             Ok(Value::None | Value::Initial | Value::Revert) => return (Transform::None, true),

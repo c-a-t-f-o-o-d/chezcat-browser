@@ -371,3 +371,18 @@ fn calculated_translate_actual_reference_composition_and_fixed_containing_block(
         assert_eq!(page.border_rects[node(&doc,"sibling")].unwrap().y,40);
     }
 }
+
+
+#[test]
+fn viewport_translate_actual_reference_composition_and_resize() {
+    let doc=document("<div id=parent style='width:100px;height:40px;translate:5vw 5vh;transform:translate(calc(5vw + 5%),calc(5vh - 4px))'><div id=child style='position:fixed;left:2px;top:4px;width:20px;height:10px;background:red'></div></div><div id=sibling style='width:10px;height:10px'></div>","");
+    for (width,height,x,y) in [(320,200,37.0,16.0),(640,400,69.0,36.0)] {
+        let page=build_viewport(&doc,width,height,1.0,&HashMap::new(),&HashMap::new());
+        let p=page.visual_border_rects[node(&doc,"parent")];
+        println!("viewport translate observed viewport={width}x{height} visual={p:?}");
+        let p=p.expect("viewport translation must have real visual geometry");
+        assert_eq!((p.x,p.y),(x,y));
+        let child=visual(&page,&doc,"child");assert_eq!((child.x,child.y),(x+2.0,y+4.0));
+        assert_eq!(page.border_rects[node(&doc,"sibling")].unwrap().y,40);
+    }
+}
