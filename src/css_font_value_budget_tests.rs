@@ -148,3 +148,64 @@ fn reused_family_still_requires_copy_admission_before_assignment() {
     assert_eq!(apply(&mut later, &mut custom_properties::Budget::with_remaining(1000, 100)), Ok(true));
     assert_eq!(later.font_families, first.font_families);
 }
+
+#[test]
+fn calculated_font_size_refusal_and_cancelled_metric_dependencies_recover_truthfully() {
+    let parent=Style{font_size:20.0,..Style::default()};
+    let environment=Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover});
+    for (work,copies) in [(0,usize::MAX),(usize::MAX,0)] {
+        let d=Declaration{name:"font-size".into(),value:"calc(5vw + 50%)".into(),important:false,stylesheet:None};
+        let mut style=Style::default();let mut known=true;
+        let mut budget=custom_properties::Budget::with_remaining(work,copies);
+        custom_properties::apply_font_size_with_environment(&mut style,&parent,&d,
+            &custom_properties::Variables::default(),&mut budget,&mut known,true,true,environment);
+        assert!(!known);assert_eq!(style.font_size,20.0);
+        let (_,_,work_refused,copy_refused)=budget.usage();assert!(work_refused||copy_refused);
+        custom_properties::apply_font_size_with_environment(&mut style,&parent,&d,
+            &custom_properties::Variables::default(),&mut custom_properties::Budget::default(),&mut known,true,true,environment);
+        assert!(known);assert_eq!(style.font_size,42.0);
+    }
+    for (value,parent_known,root_known,expected_known,expected) in [
+        ("calc(2em - 2em + 24px)",false,true,false,24.0),
+        ("calc(1rem - 1rem + 24px)",true,false,false,24.0),
+        ("calc(24px + 0%)",false,true,false,24.0),
+        ("calc(24px + 0px)",false,false,true,24.0),
+        ("calc(1px - 20px)",true,true,true,1.0),
+        ("calc(1px * 1000)",true,true,true,256.0),
+    ] {
+        let d=Declaration{name:"font-size".into(),value:value.into(),important:false,stylesheet:None};
+        let mut style=Style::default();let mut known=true;
+        custom_properties::apply_font_size_with_environment(&mut style,&parent,&d,
+            &custom_properties::Variables::default(),&mut custom_properties::Budget::default(),&mut known,parent_known,root_known,environment);
+        assert_eq!(known,expected_known,"{value}");assert_eq!(style.font_size,expected,"{value}");
+    }
+}
+
+#[test]
+fn calculated_font_shorthand_cache_pays_before_reparse_and_recomputes_element_metrics() {
+    let d=Declaration{name:"font".into(),value:"italic 700 calc(5vw + 50%)/calc(100% + 1em) Geometry".into(),important:false,stylesheet:None};
+    let mut cache=font_values::LiteralCache::default();
+    let mut parent=Style{font_size:20.0,..Style::default()};
+    let mut first=Style::default();let mut known=true;
+    assert_eq!(font_values::apply_with_environment(&mut first,&parent,&d,
+        &custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true,
+        &mut known,true,true,&mut cache,Some((0,0)),
+        Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover})),Ok(true));
+    assert!(known);assert_eq!(first.font_size,42.0);
+    for (work,copies) in [(1,usize::MAX),(usize::MAX,0)] {
+        let mut style=Style::default();let before=format!("{style:?}");known=true;
+        assert_eq!(font_values::apply_with_environment(&mut style,&parent,&d,
+            &custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true,
+            &mut known,true,true,&mut cache,Some((0,0)),
+            Some(MediaEnvironment{width:560.0,height:440.0,hover:Hover::Hover})),Err(()));
+        assert!(!known);assert_eq!(format!("{style:?}"),before);
+    }
+    parent.font_size=30.0;
+    let mut later=Style::default();known=true;
+    assert_eq!(font_values::apply_with_environment(&mut later,&parent,&d,
+        &custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true,
+        &mut known,true,true,&mut cache,Some((0,0)),
+        Some(MediaEnvironment{width:560.0,height:440.0,hover:Hover::Hover})),Ok(true));
+    assert!(known);assert_eq!(later.font_size,43.0);assert!(later.bold&&later.italic);
+    assert_eq!(later.font_families,["Geometry"]);
+}

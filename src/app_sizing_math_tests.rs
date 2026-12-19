@@ -294,3 +294,62 @@ document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trust
     }
     assert_eq!(app.document.title,"Video link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
 }
+#[test]
+fn calculated_font_size_actual_app_multiline_geometry_pixels_trusted_input_scroll_resize_and_measurement() {
+    struct Fixture(PathBuf);impl Drop for Fixture {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let fixture=Fixture(std::env::temp_dir().join(format!("chezcat-calculated-font-size-{}.html",std::process::id())));
+    std::fs::write(&fixture.0,r#"<!doctype html><html><head><title>Calculated font ready</title><style>
+html{font-size:20px}body{margin:0;padding:0;background:#ffffff;font-family:Geometry}
+#run{position:absolute;left:20px;top:20px;width:180px;height:32px}
+#neighbor{position:absolute;left:240px;top:20px;width:180px;height:32px}
+.host{position:absolute;top:120px;width:140px;font-size:12px;line-height:1}
+.host a{display:block;box-sizing:border-box;width:calc(25vw - 20px);padding:2px;border:1px solid #204060;background:#20a040;color:white;font-size:inherit}
+#factor{left:20px;font-size:var(--leading)}#twin{left:180px;font-size:36px}#length{left:340px;font-size:calc(5vh + 6px)}
+@media(max-width:600px){#twin{font-size:32px}}#twin.changed{font-size:54px}@media(min-height:400px){#twin.changed{font-size:58px}}
+</style></head><body><button id=run type=button>Change leading</button><form><input id=neighbor name=neighbor value=seed></form><div id=factor class=host style="--leading:calc(5vw + 4px)"><a id=link href=#destination>AV<br>AV</a></div><div id=twin class=host><a id=literal href=#destination>AV<br>AV</a></div><div id=length class=host><a id=absolute href=#destination>AV<br>AV</a></div><div id=destination style="height:2000px"></div><script>
+var links=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted leading link';e.preventDefault();links++;document.title='Leading link '+links;};
+document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'trusted leading control';var x=document.getElementById('factor'),a=x.getAttributeNode('style');x.style.setProperty('--leading','calc(5vh + 36px)');document.getElementById('twin').className='host changed';if(x.getAttributeNode('style')!==a||a.ownerElement!==x)throw 'leading Attr identity';document.title='Leading changed';};
+</script></body></html>"#).unwrap();
+    let mut app=App::new();app.base_fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();app.fonts=app.base_fonts.clone();
+    let chrome=app.height-app.viewport_height();app.resize(640,360+chrome);assert_eq!(app.viewport_height(),360);app.set_javascript_enabled(true);app.open(&fixture.0);assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    let id=|a:&App,name:&str|(0..a.document.nodes.len()).find(|&n|a.document.attr(n,"id")==Some(name)).unwrap();
+    let link=id(&app,"link");let literal=id(&app,"literal");let absolute=id(&app,"absolute");let run=id(&app,"run");let neighbor=id(&app,"neighbor");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    let signature=|a:&App|format!("{:?}|{:?}",a.page.border_rects,a.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();for _ in 0..3 {app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}
+    times.sort_unstable();println!("calculated-font-size App: median_us_per_3_reflows={} batches={times:?}",times[3]);
+    println!("calculated-font-size observed factor={:?} twin={:?} length={:?}",app.page.border_rects[link],app.page.border_rects[literal],app.page.border_rects[absolute]);
+    assert_eq!(app.page.border_rects[literal].unwrap().height,78,"Existing literal twin must establish the two-line fixture");
+    let scene=|a:&mut App,height:i32,width:i32|{
+        let r=a.page.border_rects[link].unwrap();let t=a.page.border_rects[literal].unwrap();
+        assert_eq!((r.x,r.y,r.width,r.height),(20,120,width,height));assert_eq!((t.width,t.height),(width,height));
+        assert_eq!(a.page.link_node_at(30,120+height-2),Some(link));assert_eq!(a.page.link_node_at(30,120+height),None);
+        let canvas=a.draw();let crop=|x:i32|(0..height).flat_map(|dy|(0..width).map(move|dx|(dx,dy))).map(|(dx,dy)|canvas.pixels[(a.content_top()+120+dy-a.scroll)as usize*canvas.width+(x+dx)as usize]).collect::<Vec<_>>();
+        let actual=crop(20);assert!(actual.iter().any(|p|p&0xffffff==0xffffff),"Actual text ink");assert_eq!(actual,crop(180));
+        assert_eq!(canvas.pixels[(a.content_top()+120+height/2-a.scroll)as usize*canvas.width+(20+width-10)as usize]&0xffffff,0x20a040);
+    };
+    scene(&mut app,78,140);assert_eq!(app.page.border_rects[absolute].unwrap().height,54);
+    app.resize(560,440+chrome);assert_eq!(app.viewport_height(),440);scene(&mut app,70,120);assert_eq!(app.page.border_rects[absolute].unwrap().height,62);
+    app.resize(640,360+chrome);assert_eq!(app.viewport_height(),360);scene(&mut app,78,140);assert_eq!(app.page.border_rects[absolute].unwrap().height,54);
+    let click=|a:&mut App,n:usize|{let c=a.page.controls.iter().find(|c|c.node==n).unwrap();let(x,y)=(c.x+12,a.content_top()+c.y+12-a.scroll);a.pointer_down(x,y,false);a.pointer_up(x,y);};
+    click(&mut app,neighbor);app.paste("leading editor retained");let editor=|a:&App|{let c=&a.forms.controls[&neighbor];(c.value.text(),c.value.cursor,c.value.anchor,c.value.offset,c.dirty_value,c.owner)};let kept=editor(&app);
+    click(&mut app,run);assert_eq!(app.document.title,"Leading changed","{}",app.scripting.as_ref().unwrap().report());scene(&mut app,114,140);assert_eq!(editor(&app),kept);
+    for(width,height,box_width)in[(560,440,120),(640,360,140)] {
+        app.resize(width,height+chrome);assert_eq!(app.viewport_height(),height);app.set_scroll(30);assert_eq!(app.scroll,30);scene(&mut app,if height==440{122}else{114},box_width);assert_eq!(app.page.border_rects[absolute].unwrap().height,if height==440{62}else{54});assert_eq!(editor(&app),kept);
+        let y=app.content_top()+220-app.scroll;let(action,hit)=app.primary_anchor_down(30,y,false);assert!(matches!(action,PlatformAction::None));let hit=hit.expect("Visible native leading link");assert!(app.anchor_hit_valid(&hit,30,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:30.0,screen_y:y as f64,..Default::default()};assert!(matches!(app.activate_anchor(hit,30,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Leading link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
+
+
+#[test]
+fn calculated_font_size_native_font_query_keeps_balanced_typed_size_grammar() {
+    for source in ["italic 700 calc(1rem + 4px)/1 Geometry", "calc((20px + 4px)/2) Geometry", "5vw Geometry"] {
+        let (families,_,_)=crate::css::font_check_query(source).expect(source);
+        assert_eq!(families,["Geometry"],"{source}");
+    }
+    for source in ["calc(1 + 1) Geometry","calc(1px + 1em Geometry","calc(1px / 0) Geometry","12 px Geometry","initial Geometry"] {
+        assert!(crate::css::font_check_query(source).is_none(),"{source}");
+    }
+}

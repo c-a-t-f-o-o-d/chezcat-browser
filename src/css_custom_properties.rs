@@ -368,7 +368,7 @@ fn valid_box(name:&str,value:&str)->bool {
     if name=="flex-flow"{return flex_flow_value(value).is_some();}
     if name=="gap"{return gap_values(value).is_some();}
     if matches!(name,"row-gap"|"column-gap"){return value=="normal"||max_sizing_value(value).is_some_and(|value|value.is_some());}
-    if name=="font-size" {return font_size_value(value,INITIAL_FONT_SIZE,INITIAL_FONT_SIZE).is_some();}
+    if name=="font-size" {return font_size_length(value).is_some();}
     if name=="color" {return value=="currentcolor" || color(value).is_some();}
     if name=="background-color" {
         return matches!(value,"transparent"|"none"|"currentcolor") || opaque_background_color(value).is_some();
@@ -459,6 +459,10 @@ pub(super) fn apply_overflow(style:&mut Style,parent:&Style,declaration:&Declara
 /// distinct from an invalid/missing variable's inherited computed value.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_font_size(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&Variables,budget:&mut Budget,known:&mut bool,parent_known:bool,root_known:bool) {
+    apply_font_size_with_environment(style,parent,declaration,variables,budget,known,parent_known,root_known,None)
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_font_size_with_environment(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&Variables,budget:&mut Budget,known:&mut bool,parent_known:bool,root_known:bool,environment:Option<MediaEnvironment>) {
     let substituted;
     let source=if has_var(&declaration.value) {
         substituted=match variables.substitute(&declaration.value,budget) {
@@ -468,9 +472,18 @@ pub(super) fn apply_font_size(style:&mut Style,parent:&Style,declaration:&Declar
         };
         substituted.as_str()
     } else {declaration.value.as_str()};
+    let calculated=source.as_bytes().windows(5).any(|part|part.eq_ignore_ascii_case(b"calc("));
+    let (work,copies)=if calculated{sizing_math::cost(source)}else{(0,0)};
+    // Fund the scans and temporary lowercase strings in this path and the
+    // shared dimension readers before parsing, including ordinary literals.
+    if budget.work(work.saturating_add(source.len().saturating_mul(8))).and_then(|_|budget.copy(copies.saturating_add(source.len().saturating_mul(3)))).is_err() {
+        style.font_size=parent.font_size;*known=false;return;
+    }
     let value=source.trim().to_ascii_lowercase();
-    if let Some(size)=font_size_value(&value,parent.font_size,style.root_font_size) {
-        style.font_size=size;*known=font_size_available(&value,parent_known,root_known);
+    if let Some(length)=font_size_length(&value) {
+        let size=font_size_computed(length,parent.font_size,style.root_font_size,environment);
+        style.font_size=size.unwrap_or(parent.font_size);
+        *known=size.is_some() && font_size_available(&value,parent_known,root_known);
     } else if has_var(&declaration.value) {style.font_size=parent.font_size;*known=parent_known;}
 }
 
