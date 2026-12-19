@@ -1993,14 +1993,26 @@ fn load_critical_resources(
                     ));
                 }
                 if kind == "SCRIPT" && !javascript_mime(&media_type(&encoding)) {
-                    return Err(format!(
-                        "External scripts require a JavaScript Content-Type, received {}.",
-                        if encoding.is_empty() {
-                            "no Content-Type"
-                        } else {
-                            &encoding
-                        }
-                    ));
+                    let has_content_type = response.headers.iter().any(|(name, _)|
+                        name.eq_ignore_ascii_case("content-type"));
+                    let nosniff = response.headers.iter()
+                        .filter(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"))
+                        .flat_map(|(_, value)| http::comma_separated_field_members(value))
+                        .next()
+                        .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
+                    // Retain the legacy missing-type path only when the server
+                    // has not opted into strict MIME checking. Declared wrong or
+                    // malformed Content-Type remains refused.
+                    if has_content_type || nosniff {
+                        return Err(format!(
+                            "External scripts require a JavaScript Content-Type, received {}.",
+                            if encoding.is_empty() {
+                                "no Content-Type"
+                            } else {
+                                &encoding
+                            }
+                        ));
+                    }
                 }
                 if let Some(metadata) = integrity {
                     crate::subresource_integrity::verify(
@@ -4032,6 +4044,13 @@ throw new Error('hidden detail');
                         "/ok.js" | "/last.js" | "/integrity-mismatch.js" => { mime = "text/javascript;charset=UTF-8"; "var external=2;".to_owned() },
                         "/first-js-last-html.js" => { mime="text/javascript"; extra="Content-Type: text/html\r\n".into(); "var first=1;".into() },
                         "/first-html-last-js.js" => { mime="text/html"; extra="Content-Type: text/javascript\r\n".into(); "var last=2;".into() },
+                        "/legacy-script-page" => "<script src=/legacy-headerless.js></script><script src=/nosniff-headerless.js></script><script src=/typed-nosniff.js></script><script src=/declared-wrong.js></script><script src=/empty-declared.js></script><script src=/unknown-first-token.js></script>".into(),
+                        "/legacy-headerless.js" => { mime=""; "var legacy=1;".into() },
+                        "/nosniff-headerless.js" => { mime=""; extra="X-Content-Type-Options: nosniff\r\n".into(); "var blocked=1;".into() },
+                        "/typed-nosniff.js" => { mime="text/javascript"; extra="X-Content-Type-Options: NoSnIfF\r\n".into(); "var typed=1;".into() },
+                        "/declared-wrong.js" => { mime="text/plain"; "var wrong=1;".into() },
+                        "/empty-declared.js" => { mime=""; extra="Content-Type: \r\n".into(); "var empty=1;".into() },
+                        "/unknown-first-token.js" => { mime=""; extra="X-Content-Type-Options: future, nosniff\r\n".into(); "var future=1;".into() },
                         "/redirect.js" => { status=302; extra="Location: /last.js\r\n".into(); String::new() },
                         "/foreign-redirect.js" => { status=302; extra=format!("Location: http://localhost:{port}/unfetched.js\r\n"); String::new() },
                         "/module-order" => r#"
@@ -4536,6 +4555,14 @@ throw new Error('hidden detail');
     }
 
     #[test]
+    fn classic_script_headerless_legacy_requires_absent_nosniff() {
+        let site = Site::new();
+        let loaded = site.load("/legacy-script-page", http::FetchMode::Normal, true);
+        assert_eq!(loaded.scripts.iter().map(|script| script.source.as_str()).collect::<Vec<_>>(),
+            ["var legacy=1;", "var typed=1;", "var future=1;"], "events={:?}", loaded.events);
+    }
+
+    #[test]
     fn parser_classic_script_csp_path_applies_only_before_redirect() {
         let mut site = Site::new();
         let port = site.location.url.as_ref().unwrap().port;
@@ -4560,7 +4587,7 @@ throw new Error('hidden detail');
                 .iter()
                 .map(|s| s.source.as_str())
                 .collect::<Vec<_>>(),
-            ["var a=1;", "var external=2;", "var external=2;", "var moduleLocal=3;"]
+            ["var a=1;", "var external=2;", "var external=2;", "var missingType=1;", "var moduleLocal=3;"]
         );
         let requests = site.requests.lock().unwrap().clone();
         assert_eq!(
