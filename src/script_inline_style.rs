@@ -87,6 +87,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "opacity",
     "order",
     "overflow",
+    "overflow-wrap",
     "overflow-x",
     "overflow-y",
     "padding",
@@ -131,6 +132,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "width",
     "word-break",
     "word-spacing",
+    "word-wrap",
     "z-index",
 ];
 
@@ -238,6 +240,9 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn same_name(raw: &str, expected: &str) -> bool {
+    if ["overflow-wrap", "word-wrap"].iter().any(|name| expected.eq_ignore_ascii_case(name)) {
+        return ["overflow-wrap", "word-wrap"].iter().any(|name| raw.trim_ascii().eq_ignore_ascii_case(name));
+    }
     if expected == "animation-timing-function" || crate::css::whitespace_component_property(expected) {
         crate::css::easing_trim(raw).eq_ignore_ascii_case(expected)
     } else if expected.starts_with("--") {
@@ -266,7 +271,7 @@ pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
 
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
-    crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+    matches!(name, "overflow-wrap" | "word-wrap") || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
@@ -336,6 +341,14 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         if name == "opacity" && metered_opacity(specified, state)?.is_none() {
             continue;
         }
+        let raw = if matches!(name, "overflow-wrap" | "word-wrap") {
+            match (crate::css::overflow_wrap_keyword(specified), priority) {
+                (Some("normal"), false) => "normal", (Some("normal"), true) => "normal !important",
+                (Some("break-word"), false) => "break-word", (Some("break-word"), true) => "break-word !important",
+                (Some("anywhere"), false) => "anywhere", (Some("anywhere"), true) => "anywhere !important",
+                _ => raw,
+            }
+        } else { raw };
         winner = Some((index, raw));
         important = priority;
     }
@@ -350,6 +363,8 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
+    let name = if name == "word-wrap" { "overflow-wrap" } else { name };
+    let value = if name == "overflow-wrap" { crate::css::overflow_wrap_keyword(value).unwrap_or(value) } else { value };
     let selected=winner(existing,name,state)?;
     if !value.is_empty(){
         if let Some((_,raw))=selected{
@@ -476,6 +491,7 @@ impl Bridge<'_> {
         self.state.work(name.len().saturating_add(1))?;
         self.state.copies(name.len())?;
         let name = if name.starts_with("--") { name.to_owned() } else { name.to_ascii_lowercase() };
+        let name = if name == "word-wrap" { self.state.copies("overflow-wrap".len())?; "overflow-wrap".to_owned() } else { name };
         if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && !crate::css::inline_border_reset_property(&name) && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
         let raw = self.doc.attr(node, "style").unwrap_or("");
         if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }

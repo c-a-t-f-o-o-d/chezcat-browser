@@ -4127,7 +4127,8 @@ impl<'a> Engine<'a> {
         let letter = self.letter_spacing(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
+        let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
+        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -4149,7 +4150,8 @@ impl<'a> Engine<'a> {
                 let first = self.letter_edge(word.chars().next(), style);
                 let last = self.letter_edge(word.chars().next_back(), style);
                 if first_line && !seen_word { inline.first_letter = first; }
-                let ascii_word = word.bytes().all(|c| c.is_ascii_alphanumeric());
+                let units = word.bytes().all(|c| c.is_ascii_alphanumeric());
+                let ascii_word = units && !emergency;
                 if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
                 }
@@ -4159,7 +4161,7 @@ impl<'a> Engine<'a> {
                     .saturating_add(letter_average(Some(letter), first)); }
                 line_width = line_width.saturating_add(width);
                 line_last = last;
-                minimum = minimum.max(width);
+                minimum = minimum.max(if emergency && units { self.ascii_unit_minimum(word, style) } else { width });
                 seen_word = true;
             }
             if first_line {
@@ -4228,7 +4230,9 @@ impl<'a> Engine<'a> {
                 // run boundaries. Retain the
                 // existing minimum-content producer and whole-node ceiling.
                 let ascii = text.is_ascii();
-                let mut ascii_word = !text.is_empty();
+                let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
+                    && ascii && text.split_ascii_whitespace().all(|word| word.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+                let mut ascii_word = !emergency && !text.is_empty();
                 let pre_wrap_ascii = ascii && style.white_space == WhiteSpace::PreWrap;
                 let mut break_spaces_ascii = ascii && style.white_space == WhiteSpace::BreakSpaces;
                 let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
@@ -4347,7 +4351,11 @@ impl<'a> Engine<'a> {
                             .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                         let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                         line = line.saturating_add(placed_width);
-                        word = word.saturating_add(width).saturating_add(if minimum_letter && unit { letter } else { 0 });
+                        if emergency && character.is_ascii_alphanumeric() {
+                            longest = longest.max(word);
+                            let mut buffer = [0; 4];
+                            word = font.as_ref().map_or(advance, |font| font.measure(character.encode_utf8(&mut buffer)));
+                        } else { word = word.saturating_add(width).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
                         let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
                         minimum_letter = unit;
                         if pre_wrap_ascii || break_spaces_ascii {
@@ -4357,13 +4365,14 @@ impl<'a> Engine<'a> {
                     }
                 }
                 preferred = preferred.max(line).min(MAX_WIDTH);
-                let ascii_boundaries = pre_wrap_ascii || break_spaces_ascii;
+                let ascii_boundaries = !emergency && (pre_wrap_ascii || break_spaces_ascii);
                 if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
                 if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
                 // First-line metadata was validated at its forced break;
                 // ineligible later lines cannot erase that captured phase.
                 if !preferred_tab_allowed || first_line.is_some() { preferred_tab = None; }
                 let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
+                if emergency { ascii_head = 0; ascii_head_tab = None; }
                 // Preserved whitespace is already part of each fragment width;
                 // it never becomes a collapsed pending gap. Only first/last
                 // lines join adjacent inline contributions.
@@ -6250,6 +6259,53 @@ impl<'a> Engine<'a> {
         (unforced && !self.finished()).then_some(strut_only)
     }
 
+
+    /// Scan only existing ASCII letter/digit units. Restart the native pen at
+    /// real line and storage boundaries; Unicode segmentation stays separate.
+    fn emergency_ascii(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        let font = self.font_spec(style);
+        let advance = self.space_width(style);
+        let letter = self.letter_spacing(style);
+        let mut pen = crate::text::Pen::default();
+        let mut chunk = String::new();
+        let mut width = 0i32;
+        for character in text.chars() {
+            if self.finished() { break; }
+            let mut trial = pen.clone();
+            let mut next = font.as_ref().map_or_else(
+                || width.saturating_add(advance).saturating_add(if chunk.is_empty() { 0 } else { letter }),
+                |font| font.advance_pen_letter_spaced(&mut trial, character, 0, letter),
+            );
+            let edge = self.letter_boundary(if chunk.is_empty() { "a" } else { &chunk }, style);
+            if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
+                && (!self.flow.atoms.is_empty() || !chunk.is_empty())
+            {
+                if !chunk.is_empty() { self.place_text(std::mem::take(&mut chunk), style, link); }
+                self.finish_line(false, 0);
+                if self.finished() { break; }
+                trial = crate::text::Pen::default();
+                next = font.as_ref().map_or(advance,
+                    |font| font.advance_pen_letter_spaced(&mut trial, character, 0, letter));
+            }
+            chunk.push(character);
+            pen = trial;
+            width = next;
+            if chunk.len() >= 4_096 {
+                self.place_text(std::mem::take(&mut chunk), style, link);
+                pen = crate::text::Pen::default();
+                width = 0;
+            }
+        }
+        if !chunk.is_empty() && !self.finished() { self.place_text(chunk, style, link); }
+    }
+
+    fn ascii_unit_minimum(&self, text: &str, style: &Style) -> i32 {
+        let font = self.font_spec(style);
+        let advance = self.space_width(style);
+        text.bytes().enumerate().map(|(i, _)| font.as_ref().map_or(advance,
+            |font| font.measure(&text[i..i + 1]))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
+    }
+
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
         let ascii_word = word.bytes().all(|byte| byte.is_ascii_alphanumeric());
         // Empty-inline geometry markers do not introduce word boundaries.
@@ -6299,6 +6355,10 @@ impl<'a> Engine<'a> {
             return;
         }
         if ascii_word {
+            if style.overflow_wrap.enabled(style.white_space) {
+                self.emergency_ascii(word, style, link);
+                return;
+            }
             // An uninterrupted ASCII letter/digit word has no internal soft
             // wrap opportunity. Bound storage runs without inventing a line.
             for chunk in word.as_bytes().chunks(4_096) {
@@ -6424,7 +6484,11 @@ impl<'a> Engine<'a> {
                             self.finish_line(false, 0);
                         }
                     }
-                    append(self, word, &mut chunk, &mut pen, &mut width);
+                    if style.overflow_wrap.enabled(style.white_space) && word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                        flush(self, &mut chunk, &mut pen, &mut width);
+                        self.flow.preserved_break_after = false;
+                        self.emergency_ascii(word, style, link);
+                    } else { append(self, word, &mut chunk, &mut pen, &mut width); }
                     boundary = false;
                     offset += bytes;
                 }
@@ -9368,3 +9432,7 @@ mod word_separator_spacing_tests;
 #[cfg(test)]
 #[path="layout_letter_spacing_tests.rs"]
 mod letter_spacing_tests;
+
+#[cfg(test)]
+#[path="layout_overflow_wrap_tests.rs"]
+mod overflow_wrap_tests;
