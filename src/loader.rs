@@ -2314,18 +2314,20 @@ fn load_fonts(
                             }
                         }
                         let trace_address = navigation::resolve(url, &base)
+                            .and_then(|location| loaded.csp.upgrade_resource(usize::MAX, &location))
                             .ok()
                             .and_then(|location| location.url)
                             .map(|url| url.display());
                         let mut trace_attempted = false;
                         let mut trace_reused = false;
                         let fetched = (|| -> Result<Arc<font::Font>, String> {
-                            let resolved = navigation::resolve(url, &base)?;
+                            // Fonts are requested after parsing; all installed
+                            // policies apply, including later meta policies.
+                            let resolved = loaded.csp.upgrade_resource(usize::MAX,
+                                &navigation::resolve(url, &base)?)?;
                             if let Some(url) = &resolved.url {
                                 pool.check_resource(url)?;
                             }
-                            // Fonts are requested after parsing; all installed
-                            // policies apply, including later meta policies.
                             loaded.csp.allows_font(usize::MAX, &resolved)?;
                             let key = ResourceKey::new("FONT", &resolved)
                                 .ok_or("Font source has no fetchable address.")?;
@@ -2378,13 +2380,14 @@ fn load_fonts(
                                         };
                                         loaded.csp.allows_font_redirected(usize::MAX, &location, redirected)
                                     };
-                                    let response = pool.fetch_kind_checked(
+                                    let response = pool.fetch_kind_checked_upgraded(
                                         url,
                                         limit.min(remaining),
                                         origin,
                                         mode,
                                         "font",
                                         &guard,
+                                        loaded.csp.upgrades_insecure_requests(usize::MAX)?,
                                     )?;
                                     stats.network_bytes += response.body.len();
                                     let final_location = Location {
@@ -3993,7 +3996,7 @@ mod tests {
                         "/image-csp-redirect" => { extra="Content-Security-Policy: img-src 'self'\r\n".into(); "<img src=/image-csp-hop>".into() },
                         "/image-csp-hop" => { status=302; extra=format!("Location: http://localhost:{port}/image-csp-forbidden.ppm\r\n"); String::new() },
                         "/image-csp-report" => { extra="Content-Security-Policy-Report-Only: img-src 'none'\r\n".into(); "<img src=/post-image.ppm>".into() },
-                        "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
+                        "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'; style-src-attr 'unsafe-inline'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
                         "/font-redirect.css" => { status=302; extra="Location: /assets/font.css\r\n".into(); String::new() },
                         "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
                         "/stylesheet-cors-modes" => format!("<link id=anonymous rel=stylesheet crossorigin href='http://localhost:{port}/shared-cors.css'><link id=include rel=stylesheet crossorigin=use-credentials href='http://localhost:{port}/shared-cors.css'>"),
