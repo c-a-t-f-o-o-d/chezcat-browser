@@ -1265,13 +1265,23 @@ impl Forms {
         current: &Location,
         base: &Location,
     ) -> Result<Submission, String> {
-        self.serialize_submission(doc, owner, submitter, current, base, SubmissionMode::ValidateNative)
+        self.serialize_submission(doc, owner, submitter, current, base, SubmissionMode::ValidateNative, None)
     }
 
     /// The native host has already completed interactive validation. Listener
     /// changes must not trigger a second validation pass during serialization.
     pub(crate) fn validated_submit_request(&self,doc:&Document,owner:usize,submitter:Option<usize>,current:&Location,base:&Location)->Result<Submission,String>{
-        self.serialize_submission(doc, owner, submitter, current, base, SubmissionMode::ValidatedNative)
+        self.serialize_submission(doc, owner, submitter, current, base, SubmissionMode::ValidatedNative, None)
+    }
+
+    /// Native user submission applies the document policy before the existing
+    /// secure-document form refusal and form-action admission.
+    pub(crate) fn validated_submit_request_with_policy(
+        &self, doc: &Document, owner: usize, submitter: Option<usize>,
+        current: &Location, base: &Location, policy: &crate::csp::PolicySet,
+    ) -> Result<Submission, String> {
+        self.serialize_submission(doc, owner, submitter, current, base,
+            SubmissionMode::ValidatedNative, Some(policy))
     }
 
     /// HTMLFormElement.submit() bypasses interactive constraint validation and
@@ -1284,7 +1294,7 @@ impl Forms {
         current: &Location,
         base: &Location,
     ) -> Result<Submission, String> {
-        self.serialize_submission(doc, owner, None, current, base, SubmissionMode::Script)
+        self.serialize_submission(doc, owner, None, current, base, SubmissionMode::Script, None)
     }
 
     fn serialize_submission(
@@ -1295,9 +1305,11 @@ impl Forms {
         current: &Location,
         base: &Location,
         mode: SubmissionMode,
+        policy: Option<&crate::csp::PolicySet>,
     ) -> Result<Submission, String> {
         let allow_disabled_submitter = matches!(mode, SubmissionMode::ValidatedNative);
-        let target = self.submission_target(doc, owner, submitter, current, base, allow_disabled_submitter)?;
+        let target = self.submission_target_with_policy(doc, owner, submitter, current, base,
+            allow_disabled_submitter, policy)?;
         if matches!(mode, SubmissionMode::ValidateNative) {
             self.validate_submission(doc, owner, submitter)?;
         }
@@ -1330,6 +1342,15 @@ impl Forms {
         current: &Location,
         base: &Location,
         allow_disabled_submitter: bool,
+    ) -> Result<SubmissionTarget, String> {
+        self.submission_target_with_policy(doc, owner, submitter, current, base,
+            allow_disabled_submitter, None)
+    }
+
+    pub(crate) fn submission_target_with_policy(
+        &self, doc: &Document, owner: usize, submitter: Option<usize>,
+        current: &Location, base: &Location, allow_disabled_submitter: bool,
+        policy: Option<&crate::csp::PolicySet>,
     ) -> Result<SubmissionTarget, String> {
         if owner >= doc.nodes.len() || tag(doc, owner) != "form" {
             return Err("Submission requires an existing form.".into());
@@ -1375,6 +1396,11 @@ impl Forms {
             current.clone()
         } else {
             navigation::resolve(action, base)?
+        };
+        // Keep the DOM action raw. Only the queued network target is upgraded.
+        let target = match policy {
+            Some(policy) => policy.upgrade_resource(usize::MAX, &target)?,
+            None => target,
         };
         let url = target.url.as_ref().ok_or(
             "Forms need an HTTP or HTTPS action; local-file submissions are not supported.",

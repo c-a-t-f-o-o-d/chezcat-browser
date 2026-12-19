@@ -2863,8 +2863,9 @@ impl App {
             }
             submission
         } else {
-            self.forms.validated_submit_request(
+            self.forms.validated_submit_request_with_policy(
                 &self.document, owner, submitter, &self.location, &self.base_location,
+                &self.document_policy,
             ).map(Some)
         };
         match submission {
