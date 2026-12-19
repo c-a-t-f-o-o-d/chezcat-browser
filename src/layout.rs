@@ -3435,11 +3435,12 @@ impl<'a> Engine<'a> {
                 .clamp(-1_000_000, 1_000_000);
             self.lists.push(start);
         }
-        let marker = if tag == "li" {
+        let marker = if style.display_alias == Some("list-item") {
             let count = if let Some(counter) = self.lists.last_mut() {
                 if let Some(value) = self
                     .doc
                     .attr(index, "value")
+                    .filter(|_| tag == "li")
                     .and_then(|value| value.parse::<i32>().ok())
                 {
                     *counter = value.clamp(-1_000_000, 1_000_000);
@@ -9155,3 +9156,7 @@ mod table_guess_tests;
 #[cfg(test)]
 #[path = "layout_list_marker_tests.rs"]
 mod list_marker_tests;
+
+#[cfg(test)]
+#[path = "layout_list_item_display_tests.rs"]
+mod list_item_display_tests;
