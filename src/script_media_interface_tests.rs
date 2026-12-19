@@ -229,3 +229,27 @@ fn media_interface_native_getter_work_refusal_leaves_source_and_recovers() {
     page.state.limits.host_work=normal;
     evaluate(&mut page,&mut doc,&mut forms,"if(nativeTime.call(video)!==0.75||Object.getPrototypeOf(video)!==VP||!video.paused)throw 'native getter recovery';");
 }
+
+#[test]
+fn first_connected_created_video_gets_an_empty_single_player_binding() {
+    let mut doc=crate::html::parse("<html><body><p id=after>After</p></body></html>");
+    doc.scripting_enabled=true;
+    let mut forms=Forms::new(&doc);
+    let mut page=Page::for_test();
+    assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
+    assert!(page.state.embedded_video.is_none());
+    evaluate(&mut page,&mut doc,&mut forms,r#"
+var first=document.createElement('video'),after=document.getElementById('after');
+document.body.insertBefore(first,after);
+if(!first.isConnected||first.readyState!==first.HAVE_NOTHING
+    ||first.networkState!==first.NETWORK_EMPTY||!first.paused||first.currentSrc!=='')
+    throw 'first video empty binding';
+var second=document.createElement('video');document.body.appendChild(second);
+if(!second.isConnected)throw 'second video tree';
+"#);
+    let first=page.state.embedded_video.as_ref().unwrap().node;
+    assert_eq!(crate::embedded_video::authored_node(&doc),Some(first));
+    let refused=page.console_eval(&mut doc,&mut forms,"second.readyState;");
+    assert_eq!(refused.errors,1,"{}",page.report());
+    assert_eq!(page.state.embedded_video.as_ref().unwrap().node,first);
+}

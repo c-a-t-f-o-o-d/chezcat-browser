@@ -1876,6 +1876,23 @@ impl Bridge<'_> {
         } else {
             false
         };
+        // A video created by this Document can become its first media owner
+        // when it enters the connected tree. Stage the empty binding before
+        // mutation so the same script job can address its media interface.
+        let video_candidate = if connected && self.state.embedded_video.is_none() {
+            descendants.iter().copied().find(|&node| tag(self.doc,node)=="video"
+                && self.state.dom.created.contains(&node))
+        } else { None };
+        let video_binding = video_candidate.filter(|_|crate::embedded_video::authored_node(self.doc).is_none())
+            .map(|node| crate::embedded_video::Snapshot {
+                tasks: crate::media_tasks::shared(self.state.limits.host.media_tasks),
+                retired: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                node, current_src: String::new(), width: 0, height: 0, duration: None,
+                position: std::time::Duration::ZERO, observed: std::time::Instant::now(),
+                clock: crate::embedded_video::ClockKind::WallTime,
+                playing: false, paused: true, load_pending: false, frame_ready: false,
+                error_code: None, ended: false, seeking: false, ready: 0, network: 0,
+            });
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         if let Some(mut children) = child_growth {
@@ -1919,6 +1936,9 @@ impl Bridge<'_> {
         self.commit_image_connections(image_plans);
         self.commit_details_insertions(details);
         self.state.dom_committed();
+        if let Some(snapshot) = video_binding {
+            self.state.embedded_video = Some(snapshot);
+        }
         if connected {
             self.apply_referrer_meta_change(referrer_policy);
         }
