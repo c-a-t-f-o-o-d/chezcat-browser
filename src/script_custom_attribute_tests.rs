@@ -117,6 +117,28 @@ for(var record of records){if(record.target!==component||record.type!=='attribut
 }
 
 #[test]
+fn autonomous_custom_selected_is_passive_content_metadata() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var chip=document.createElement('yt-chip-cloud-chip-renderer');
+document.body.appendChild(chip);
+var observer=new MutationObserver(function(){});
+observer.observe(chip,{attributes:true,attributeOldValue:true});
+chip.setAttribute('selected','');
+var attr=chip.getAttributeNode('selected');
+if(!chip.hasAttribute('selected')||chip.getAttribute('selected')!==''||attr.ownerElement!==chip||!chip.matches('[selected]'))throw 'custom selected content';
+chip.setAttribute('selected','ready');
+var records=observer.takeRecords();
+if(records.length!==2||records[0].attributeName!=='selected'||records[0].oldValue!==null||records[1].oldValue!=='')throw 'custom selected records';
+if(chip.getAttributeNode('selected')!==attr||attr.value!=='ready')throw 'live custom Attr';
+chip.removeAttribute('selected');
+if(chip.hasAttribute('selected')||attr.ownerElement!==null||attr.value!=='ready')throw 'custom selected removal';
+var option=document.createElement('option');option.setAttribute('selected','');
+if(!option.defaultSelected||!option.hasAttribute('selected'))throw 'native option selected';
+"#);
+}
+
+#[test]
 fn custom_html_component_metadata_preserves_exact_dom_string_values() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc, &mut forms, &mut page, r#"
