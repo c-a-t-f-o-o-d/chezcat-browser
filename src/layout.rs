@@ -2298,10 +2298,7 @@ impl<'a> Engine<'a> {
                     &original,
                 )
             });
-            let decoded_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
-                    || self.loaded_image_control(node))
-                && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0);
+            let decoded_image = self.decoded_constrained_image(node);
             let hint = |name| {
                 if image && !self.canvas(node) {
                     self.doc
@@ -6763,6 +6760,13 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn decoded_constrained_image(&self, node: usize) -> bool {
+        self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img" || tag == "video")
+                || self.loaded_image_control(node))
+            && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
+    }
+
     fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         if self.canvas(node) { return self.canvas_dimensions(node, style, available, height_reference); }
         let natural = self.image_sizes.get(&node).copied();
@@ -6816,13 +6820,10 @@ impl<'a> Engine<'a> {
                     content_height + 12,
                 )
             });
-        // Decoded HTML images and image buttons share used-size constraints.
-        // Keep separate canvas, video, SVG and placeholder paths.
-        if self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
-                || self.loaded_image_control(node))
-            && natural.is_some_and(|(w, h)| w > 0 && h > 0)
-        {
+        // Decoded HTML images, video frames and image buttons share natural
+        // dimensions and used-size constraints. Canvas, SVG and undecoded
+        // placeholder/default dimensions retain their separate paths.
+        if self.decoded_constrained_image(node) {
             // Intrinsic measurement supplies no basis. Actual placement uses
             // only a specified containing content height, never natural height.
             let explicit_height = if style.height.has_percentage() {
@@ -7006,10 +7007,10 @@ impl<'a> Engine<'a> {
         let border = self.border(style, available);
         let (width, height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         if !self.canvas(node) && (width == 0 || height == 0) {
-            // Decoded images retain their padding and border box even
-            // when either content dimension reaches zero.
+            // Decoded images and videos retain their padding and border box
+            // even when either content dimension reaches zero.
             let decoded_box = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img" || tag == "video")
                 && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
                 && width + padding[1] + padding[3] + border[1] + border[3] > 0
                 && height + padding[0] + padding[2] + border[0] + border[2] > 0;
