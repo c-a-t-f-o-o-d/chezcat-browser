@@ -185,10 +185,16 @@ impl Bridge<'_> {
         } else {"Node"})
     }
     pub(super) fn frame_location_owner(&self,handle:u32)->Option<u32>{let(index,offset)=frame_handle(handle)?;(offset==2&&self.state.blank_frames.get(index).is_some()).then(||window(index))}
+    pub(super) fn frame_ancestor_origin(&self, handle: u32) -> Option<&str> {
+        let (index, offset) = frame_handle(handle)?;
+        (offset == 8 && self.state.blank_frames.get(index).is_some())
+            .then(|| self.state.location.as_ref().map(|view| view.origin.as_str()))
+            .flatten()
+    }
     pub(super) fn frame_instance_window(&self, handle:u32) -> Option<u32> {
         let (index,offset)=frame_handle(handle)?;
         let frame=self.state.blank_frames.get(index)?;
-        (matches!(offset,0..=2) || offset==7 && frame.connected
+        (matches!(offset,0..=2|8) || offset==7 && frame.connected
             || matches!(offset,4..=6) && (offset-3) < frame.document.nodes.len() as u32)
             .then(||window(index))
     }
@@ -618,8 +624,15 @@ impl Bridge<'_> {
                     "protocol" => Value::String("about:".into()),
                     "pathname" => Value::String("blank".into()),
                     "origin" => Value::String("null".into()),
+                    "ancestorOrigins" => Value::Host(window(index) + 8),
                     "host" | "hostname" | "port" | "search" | "hash" => Value::String(String::new()),
                     _ => return Err(format!("Blank child Location property {property:?} is not implemented.")),
+                },
+                8 => match property {
+                    "length" => Value::Number(1.0),
+                    "0" => Value::String(self.state.location.as_ref().ok_or("Parent Location is unavailable.")?.origin.clone()),
+                    "item" | "contains" => Value::Undefined,
+                    _ => return Err(format!("Blank child ancestorOrigins property {property:?} is not implemented.")),
                 },
                 7 => {
                     if !frame.connected { return Err("Retained child History browsing context is retired.".into()); }
