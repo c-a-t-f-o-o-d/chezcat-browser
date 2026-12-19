@@ -1588,9 +1588,13 @@ fn compute_cascade(
                 continue;
             }
             let font_property = font_values::property(&declaration.name);
-            if font_property || text_values::property(&declaration.name) {
+            let leading_property = declaration.name == "line-height";
+            if font_property || leading_property || text_values::property(&declaration.name) {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
-                    if font_property {
+                    if leading_property {
+                        line_height::apply(&mut style, &parent, declaration, priority.1,
+                            &mut sheet_line_height, &variables[index], budget)
+                    } else if font_property {
                         font_values::apply(&mut style, &parent, declaration, &variables[index], budget,
                             has_element_parent, &mut font_known, parent_font_known, root_font_known,
                             &mut font_cache, (!priority.1).then_some((priority.3, priority.4)))
@@ -1624,8 +1628,6 @@ fn compute_cascade(
                 if z_index::apply(&mut style,&parent,declaration,priority.1,&mut sheet_z_index,&variables[index],budget){true}
                 else if interaction_style::apply(&mut style,&parent,declaration,priority.1,hidden_until_found,&mut sheet_interaction,&variables[index],budget){true}
                 else if grid_alignment::apply(&mut style,&parent,declaration,priority.1,&mut sheet_grid_alignment,&variables[index],budget) {
-                    true
-                } else if line_height::apply(&mut style,&parent,declaration,priority.1,&mut sheet_line_height,&variables[index],budget) {
                     true
                 } else if background_origin::apply(&mut style,&parent,declaration,priority.1,&mut sheet_background_origin,&variables[index],budget) {
                     true
@@ -2604,22 +2606,21 @@ fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
                     position += 1;
                 }
                 let start = position;
-                while bytes
-                    .get(position)
-                    .is_some_and(|byte| !byte.is_ascii_whitespace())
-                {
+                let mut depth = 0usize;
+                while let Some(&byte) = bytes.get(position) {
+                    if byte.is_ascii_whitespace() && depth == 0 { break; }
+                    match byte {
+                        b'(' => { depth += 1; if depth > 8 { return None; } },
+                        b')' => depth = depth.checked_sub(1)?,
+                        _ => {},
+                    }
                     position += 1;
                 }
+                if depth != 0 { return None; }
                 let line = value[start..position].to_ascii_lowercase();
-                if line != "normal"
-                    && !line
-                        .parse::<f32>()
-                        .ok()
-                        .is_some_and(|n| n.is_finite() && n >= 0.0)
-                    && parse_length(&line, false, false).is_none()
-                {
-                    return None;
-                }
+                if matches!(line.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
+                    || line_height::literal(&line, LineHeight::Normal).is_none()
+                { return None; }
                 Some(line)
             } else {
                 None
@@ -3506,6 +3507,17 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
         }
         let font = font_values::property(name);
         let text = text_values::property(name);
+        if name == "line-height" || name == "font" {
+            if let Some(meter) = meter.as_deref_mut() {
+                // Fund arithmetic token backing before raw CSSOM validation.
+                // Two evaluations conservatively cover shorthand validation.
+                if decl.value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+                    let (work, copies) = sizing_math::cost(&decl.value);
+                    meter.work(work.saturating_mul(2))?;
+                    meter.copies(copies.saturating_mul(2))?;
+                }
+            }
+        }
         if name == "order" {
             if let Some(meter) = meter.as_deref_mut() {
                 let (work, copies) = self::order::source_cost(name.len().saturating_add(decl.value.len()));
