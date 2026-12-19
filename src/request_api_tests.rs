@@ -470,7 +470,7 @@ fn fetch_request_refused_construction_preserves_the_input_body_and_signal() {
 }
 
 #[test]
-fn fetch_request_data_url_is_metadata_only_even_after_clone() {
+fn fetch_request_data_url_preserves_metadata_and_prepares_local_response() {
     let (mut runtime, mut host) = start();
     let value = runtime.execute(r#"
 var order='', init=Object.defineProperty({method:'POST',body:'payload'}, 'duplex',
@@ -481,21 +481,27 @@ if(order!=='ud'||probe.url!=='data:text/plain,caf%C3%A9?q=x#part'||again.url!==p
    probe.method!=='POST'||probe.bodyUsed||again.bodyUsed)throw 'data URL state';
 again;
 "#, &mut host).unwrap();
-    for input in [value, Value::String("data:,local".into())] {
-        let Err(error) = runtime.prepare_native_fetch(&[input], &mut host) else {
-            panic!("data URL admitted for network dispatch");
+    for (input, expected_type) in [(value, "text/plain"), (Value::String("data:,local".into()), "text/plain;charset=US-ASCII")] {
+        let prepared = runtime.prepare_native_fetch(&[input], &mut host).unwrap();
+        let super::request_api::PreparedFetch::Data { parsed, .. } = prepared else {
+            panic!("data URL reached network dispatch");
         };
-        assert!(error.message.contains("Fetching data URLs is unavailable"), "{}", error.message);
+        assert_eq!(parsed.content_type, expected_type);
     }
     assert_eq!(runtime.execute("again.bodyUsed || again.body.locked;", &mut host).unwrap().to_text(), "false");
+    let malformed = runtime.execute("var malformed=new Request('data:invalid',{method:'POST',body:'payload'});malformed;", &mut host).unwrap();
+    let error = runtime.prepare_native_fetch(&[malformed], &mut host).err().unwrap();
+    assert!(error.message.contains("comma separator"), "{}", error.message);
+    assert_eq!(runtime.execute("malformed.bodyUsed || malformed.body.locked;", &mut host).unwrap().to_text(), "false");
 }
 
 #[test]
 fn fetch_reload_reaches_network_with_cache_bypass_mode() {
     let (mut runtime, mut host) = start();
     let input = runtime.execute("new Request('https://youtube.com/', {cache:'reload'})", &mut host).unwrap();
-    let (request, _) = runtime.prepare_native_fetch(&[input], &mut host)
-        .expect("reload must reach the Fetch network coordinator");
+    let super::request_api::PreparedFetch::Network(request, _) = runtime.prepare_native_fetch(&[input], &mut host)
+        .expect("reload must reach the Fetch network coordinator")
+    else { panic!("HTTP reload took a local response path"); };
     assert!(matches!(request.outgoing.method, crate::http::ScriptMethod::Get));
     assert_eq!(request.cache_mode, crate::http::FetchMode::FullReload);
     for options in ["{cache:'force-cache'}", "{cache:'no-store'}", "{keepalive:true}"] {
@@ -514,8 +520,9 @@ fn fetch_post_inherits_document_referrer_without_explicit_init_policy() {
     let input = runtime.execute(r#"new Request('/api/search', {
         method: 'POST', body: '{}', headers: {'content-type': 'application/json'}
     })"#, &mut host).unwrap();
-    let (request, _) = runtime.prepare_native_fetch(&[input], &mut host)
-        .expect("ordinary same-origin POST should reach the Fetch coordinator");
+    let super::request_api::PreparedFetch::Network(request, _) = runtime.prepare_native_fetch(&[input], &mut host)
+        .expect("ordinary same-origin POST should reach the Fetch coordinator")
+    else { panic!("HTTP POST took a local response path"); };
     assert!(matches!(request.outgoing.method, crate::http::ScriptMethod::Post));
     assert!(matches!(request.origin_header, crate::http::ScriptOriginHeader::Owner));
     assert!(matches!(request.referrer,
