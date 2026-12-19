@@ -49,3 +49,25 @@ fn form_request_saved_child_authority_csp_origin_and_queue_refusal(){
   let(mut doc,mut forms,mut page)=fixture("var form=document.getElementById('owner');document.getElementById('a').value='Ready';");if mode==0{page.state.dynamic.policy.add_header("form-action 'none'");}else if mode==1{let out=page.console_eval(&mut doc,&mut forms,"form.action='https://elsewhere.test/send';");assert_eq!(out.errors,0);}else{page.state.navigation_requests=16;}page.begin_job();assert!(page.runtime.execute("form.requestSubmit();",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).is_err());assert!(page.take_navigation().is_none());assert!(page.state.form_requests.is_empty());assert!(page.state.form_validations.is_empty());assert!(page.state.synthetic_dispatches.is_empty());
  }
 }
+
+#[test]
+fn script_form_policy_upgrades_submit_and_request_submit_without_rewriting_action() {
+    for invoke in ["form.submit();", "form.requestSubmit();"] {
+        let (mut doc, mut forms, mut page) = fixture(
+            "var form=document.getElementById('owner');document.getElementById('a').value='Ready';form.action='http://request-submit.test/send';",
+        );
+        page.state.dynamic.policy.add_header("upgrade-insecure-requests; form-action 'self'");
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, invoke);
+        assert_eq!(outcome.errors, 0, "{invoke}: {}", page.report());
+        let navigation = page.take_navigation().expect("script form navigation");
+        assert_eq!(navigation.target.display(), "https://request-submit.test/send");
+        let owner = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("owner")).unwrap();
+        assert_eq!(doc.attr(owner, "action"), Some("http://request-submit.test/send"));
+        let crate::http::Request::FormPost { body, .. } = navigation.request else {
+            panic!("expected POST for {invoke}");
+        };
+        assert_eq!(body, b"a=Ready");
+        assert!(navigation.form_policy.is_some());
+    }
+}
