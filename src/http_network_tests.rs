@@ -533,3 +533,27 @@ fn script_fetch_metadata_only_asserts_trustworthy_target_and_tracks_site() {
         ScriptFetchMode::Cors, &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
 }
+
+#[test]
+fn resource_fetch_metadata_omits_insecure_and_classifies_same_site() {
+    let owner = crate::url::parse("https://example.test/start").unwrap().0;
+    let ordinary = crate::url::parse("http://example.test/asset").unwrap().0;
+    let sibling = crate::url::parse("https://sub.example.test/asset").unwrap().0;
+    let foreign = crate::url::parse("https://other.test/asset").unwrap().0;
+    let mut worst = FetchSite::SameOrigin;
+    let empty = "GET / HTTP/1.1\r\n\r\n";
+    let mut wire = empty.to_owned();
+    append_resource_fetch_metadata(&mut wire, &ordinary, &owner, "no-cors", "image", &mut worst).unwrap();
+    assert_eq!(wire, empty, "ordinary insecure host receives no metadata");
+    worst = FetchSite::SameOrigin;
+    wire = empty.to_owned();
+    append_resource_fetch_metadata(&mut wire, &sibling, &owner, "no-cors", "style", &mut worst).unwrap();
+    assert!(wire.contains("Sec-Fetch-Site: same-site\r\n"));
+    assert!(wire.contains("Sec-Fetch-Dest: style\r\n"));
+    wire = empty.to_owned();
+    append_resource_fetch_metadata(&mut wire, &foreign, &owner, "cors", "style", &mut worst).unwrap();
+    assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
+    wire = empty.to_owned();
+    append_resource_fetch_metadata(&mut wire, &owner, &owner, "no-cors", "image", &mut worst).unwrap();
+    assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
+}
