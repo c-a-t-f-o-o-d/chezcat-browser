@@ -151,7 +151,7 @@ if(target.getAttribute('style')!==raw)throw 'undefined DOMString must be ignored
     let raw = doc.attr(target, "style").unwrap().to_owned();
     let commits = page.dom_commit_generation();
     for operation in [
-        "style.transform='rotate(10deg)';",
+        "style.transform='rotateX(10deg)';",
         "style.setProperty('transform','scale(2)');",
         "Object.assign(style,{transform:'translate3d(1px,2px,3px)'});",
         "style.transform='translate(10001px)';",
