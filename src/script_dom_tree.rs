@@ -453,6 +453,11 @@ impl Bridge<'_> {
             && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }))
     }
 
+    pub(super) fn html_inner_text_receiver(&self, object: u32) -> bool {
+        self.attr_element_receiver(object) && node_index(object)
+            .is_some_and(|node| self.doc.nodes[node].namespace == crate::html::Namespace::Html)
+    }
+
     pub(in crate::scripting) fn element_naming_error(&self, node: usize) -> String {
         let parent = self.state.tree.parents[node];
         let grandparent = parent.and_then(|index| self.state.tree.parents[index]);
@@ -660,6 +665,7 @@ impl Bridge<'_> {
 
     pub(super) fn dom_string_setter(&self, object: u32, property: &str) -> bool {
         if property == "innerHTML" { return self.attr_element_receiver(object); }
+        if property == "innerText" { return self.html_inner_text_receiver(object); }
         let Some(node) = node_index(object).filter(|&node| node < self.doc.nodes.len()) else {
             return false;
         };
@@ -802,6 +808,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn dom_has(&mut self, object: u32, property: &str) -> Result<Option<bool>, String> {
+        if property=="innerText" && self.html_inner_text_receiver(object) {self.state.work(1)?;return Ok(Some(true));}
         if self.doctype_receiver(object)&&matches!(property,"name"|"publicId"|"systemId"|"nodeValue"|"textContent"){self.state.work(1)?;return Ok(Some(true));}
         if self.fragment_receiver(object) && matches!(property,"nodeValue"|"textContent") {self.state.work(1)?;return Ok(Some(true));}
         if self.fragment_receiver(object) {self.state.work(1)?;return Ok(Some(common_node_property(property)||property=="childNodes"||self.dom_method(object,property).is_some()));}
@@ -905,6 +912,9 @@ impl Bridge<'_> {
             return Ok(None);
         }
         let node = self.dom_node(object)?;
+        if property=="innerText" && self.html_inner_text_receiver(object) {
+            return self.text_content(node).map(|text|Some(Self::dom_string_owned(text)));
+        }
         if element_names::property(property)&&matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){return self.element_name_get(node,property).map(Some);}
         if let NodeKind::DocumentType(data)=&self.doc.nodes[node].kind {
             let text=match property {"nodeName"|"name"=>Some(&data.name),"publicId"=>Some(&data.public_id),"systemId"=>Some(&data.system_id),_=>None};
@@ -2021,7 +2031,7 @@ impl Bridge<'_> {
             return Ok(false);
         }
         let node = self.dom_node(object)?;
-        if property == "innerText" && self.created_html_style(node) {
+        if property == "innerText" && self.html_inner_text_receiver(object) {
             let text = self.dom_text(value)?;
             self.set_text_content(node, text)?;
             return Ok(true);

@@ -473,6 +473,7 @@ impl Runtime {
                     }
                 }
                 if name == "HTMLElement" {
+                    self.define_host_attribute(prototype,window,"innerText","\0HTMLElement.get.innerText",Some("\0HTMLElement.set.innerText"))?;
                     self.define_host_attribute(prototype,window,"dataset","\0HTMLElement.get.dataset",None)?;
                     for &(key,get,set) in html_reflection_interface::ATTRIBUTES{self.define_host_attribute(prototype,window,key,get,Some(set))?;}
                     self.define_host_attribute(prototype, window, "contentEditable",
