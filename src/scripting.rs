@@ -11428,9 +11428,9 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
 fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
     let mut items = crate::css::declaration_items(style);
     for item in items.by_ref().filter(|item| !item.trim().is_empty()) {
-        let (name, value) = item
-            .split_once(':')
-            .ok_or("Style declaration needs a colon.")?;
+        // The CSS declaration parser discards a malformed item and resumes at
+        // the next semicolon. Keep validating every declaration it can apply.
+        let Some((name, value)) = item.split_once(':') else { continue };
         // Reuse the native declaration scanner for comment-bearing names.
         // Values keep their existing priority and safety validation below.
         let (name, value) = if name.contains("/*") {
