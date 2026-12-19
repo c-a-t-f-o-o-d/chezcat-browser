@@ -13,6 +13,9 @@ pub(super) struct NavigationRequest {
     pub(super) form_policy: Option<crate::csp::PolicySet>,
     pub(super) link_origin: Option<Option<crate::url::HttpUrl>>,
     pub(super) link_policy: Option<crate::csp::PolicySet>,
+    /// Captured source URL for an accepted native input form default action.
+    /// The outer option distinguishes activation from an opaque source.
+    pub(super) native_form_origin: Option<Option<crate::url::HttpUrl>>,
     pub(super) local: bool,
 }
 
