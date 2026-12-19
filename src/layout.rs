@@ -1253,6 +1253,13 @@ fn preserved_word_preview(
     active().then_some(width)
 }
 
+// Bounded horizontal identifier subset: ASCII letters/digits and low line.
+// Keep this shared by placement, inline previews and intrinsic summaries.
+// This is not a general Unicode line-break classifier.
+fn ascii_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 fn letter_average(before: Option<i32>, after: Option<i32>) -> i32 {
     match (before, after) { (Some(a), Some(b)) => ((f64::from(a) + f64::from(b)) / 2.0).round() as i32, _ => 0 }
 }
@@ -4145,7 +4152,7 @@ impl<'a> Engine<'a> {
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
         let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
-        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.bytes().all(ascii_word_byte), ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -4167,7 +4174,7 @@ impl<'a> Engine<'a> {
                 let first = self.letter_edge(word.chars().next(), style);
                 let last = self.letter_edge(word.chars().next_back(), style);
                 if first_line && !seen_word { inline.first_letter = first; }
-                let units = word.bytes().all(|c| c.is_ascii_alphanumeric());
+                let units = word.bytes().all(ascii_word_byte);
                 let ascii_word = units && !emergency;
                 if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
@@ -4248,7 +4255,7 @@ impl<'a> Engine<'a> {
                 // existing minimum-content producer and whole-node ceiling.
                 let ascii = text.is_ascii();
                 let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
-                    && ascii && text.split_ascii_whitespace().all(|word| word.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+                    && ascii && text.split_ascii_whitespace().all(|word| word.bytes().all(ascii_word_byte));
                 let mut ascii_word = !emergency && !text.is_empty();
                 let pre_wrap_ascii = ascii && style.white_space == WhiteSpace::PreWrap;
                 let mut break_spaces_ascii = ascii && style.white_space == WhiteSpace::BreakSpaces;
@@ -4277,7 +4284,7 @@ impl<'a> Engine<'a> {
                     let letter_pair = if previous_letter && unit { letter } else { 0 };
                     previous_letter = unit;
                     if character == '\t' { tabs = (tabs + 1).min(2); }
-                    ascii_word &= character.is_ascii_alphanumeric();
+                    ascii_word &= (character.is_ascii() && ascii_word_byte(character as u8));
                     if character == '\u{000c}' {
                         break_spaces_ascii = false;
                         // Preferred native measurement uses the same formfeed
@@ -4368,7 +4375,7 @@ impl<'a> Engine<'a> {
                             .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                         let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                         line = line.saturating_add(placed_width);
-                        if emergency && character.is_ascii_alphanumeric() {
+                        if emergency && (character.is_ascii() && ascii_word_byte(character as u8)) {
                             longest = longest.max(word);
                             let mut buffer = [0; 4];
                             word = font.as_ref().map_or(advance, |font| font.measure(character.encode_utf8(&mut buffer)));
@@ -4376,7 +4383,7 @@ impl<'a> Engine<'a> {
                         let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
                         minimum_letter = unit;
                         if pre_wrap_ascii || break_spaces_ascii {
-                            ascii_fragment &= character.is_ascii_alphanumeric();
+                            ascii_fragment &= (character.is_ascii() && ascii_word_byte(character as u8));
                             ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
                         }
                     }
@@ -6407,7 +6414,7 @@ impl<'a> Engine<'a> {
                     NodeKind::Text(text) | NodeKind::Cdata(text) => {
                         if !self.word_preview_whitespace(next_style.white_space) { return None; }
                         let length = text.bytes().take(remaining.saturating_add(1))
-                            .take_while(u8::is_ascii_alphanumeric).count();
+                            .take_while(|&byte| ascii_word_byte(byte)).count();
                         self.preview_ascii_fragment(&text[..length], next_style,
                             &mut width, &mut letter, &mut remaining)?;
                         if length < text.len() {
@@ -6459,7 +6466,7 @@ impl<'a> Engine<'a> {
     }
 
     fn word(&mut self, word: &str, style: &Style, link: Option<usize>, at_node_end: bool) {
-        let ascii_word = word.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        let ascii_word = word.bytes().all(ascii_word_byte);
         // Empty-inline geometry markers do not introduce word boundaries.
         // Cache their predecessor at emission rather than scanning backward.
         let previous = self.flow.atoms.last().copied().and_then(|index| {
@@ -6475,7 +6482,7 @@ impl<'a> Engine<'a> {
             && !self.flow.preserved_break_after
             && previous.is_some_and(|index| match self.atoms[index].kind {
                 AtomKind::Text(run) => self.layout.runs[run].text.as_bytes().last()
-                    .is_some_and(u8::is_ascii_alphanumeric),
+                    .is_some_and(|&byte| ascii_word_byte(byte)),
                 _ => false,
             });
         self.flow.preserved_break_after = false;
@@ -6635,7 +6642,7 @@ impl<'a> Engine<'a> {
                                 chunk.chars().next_back().is_some_and(crate::text::letter_unit), letter, || !self.finished())
                         };
                         let Some(mut next) = preview else { break; };
-                        if bytes == tail.len() && word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                        if bytes == tail.len() && word.bytes().all(ascii_word_byte) {
                             if let Some(remaining) = crate::text::MAX_SHAPED_CHARACTERS
                                 .checked_sub(chunk.len().saturating_add(word.len())) {
                                 next = self.fragmented_ascii_word_suffix_width(next,
@@ -6648,7 +6655,7 @@ impl<'a> Engine<'a> {
                             self.finish_line(false, 0);
                         }
                     }
-                    if style.overflow_wrap.enabled(style.white_space) && word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                    if style.overflow_wrap.enabled(style.white_space) && word.bytes().all(ascii_word_byte) {
                         flush(self, &mut chunk, &mut pen, &mut width);
                         self.flow.preserved_break_after = false;
                         self.emergency_ascii(word, style, link);
@@ -9613,3 +9620,7 @@ mod normal_wrap_boundary_tests;
 #[cfg(test)]
 #[path="layout_preserved_boundary_tests.rs"]
 mod preserved_boundary_tests;
+
+#[cfg(test)]
+#[path="layout_identifier_wrap_tests.rs"]
+mod identifier_wrap_tests;
