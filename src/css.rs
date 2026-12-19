@@ -1418,11 +1418,19 @@ fn compute_cascade(
         }
         if let Some(meter) = meter.as_deref_mut() { meter.source(doc.attr(index, "style").map_or(0, |text| prefix(text, 16_384).len()))?; }
         let inline = if let Some(text) = doc.attr(index, "style") {
-            if let Some(meter) = transform_meter.as_deref_mut() {
-                parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,Some(meter))?
-            } else {
-                parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,meter.as_deref_mut())?
-            }
+            // Parser attributes honor the policy active at their source node.
+            // Later attribute writes use all installed meta policies; individual
+            // CSSOM property writes carry their own explicit authorization.
+            let policy_node = if doc.mutated_style_attributes.contains(&index) { usize::MAX } else { index };
+            if doc.cssom_style_authorized.contains(&index)
+                || doc.style_policy.allows_style_attribute(policy_node, text).is_ok()
+            {
+                if let Some(meter) = transform_meter.as_deref_mut() {
+                    parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,Some(meter))?
+                } else {
+                    parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,meter.as_deref_mut())?
+                }
+            } else { Vec::new() }
         } else { Vec::new() };
         for (order, declaration) in inline.iter().enumerate() {
             if matches!(declaration.name.as_str(), "transform" | "translate") {

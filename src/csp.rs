@@ -2,7 +2,7 @@
 //!
 //! CSP3 source-list, nonce/hash, fallback and multiple-policy semantics:
 //! https://www.w3.org/TR/CSP3/
-//! This is not full CSP: script, linked-style, font, image, media and base-uri sources are implemented;
+//! This is not full CSP: script, linked and inline style, font, image, media and base-uri sources are implemented;
 //! other resource/navigation directives are diagnosed but not implemented.
 //! Classic script requests retain their insertion mode through redirects.
 //! A strict-dynamic source list distinguishes script-created external
@@ -48,7 +48,7 @@ impl PolicySet {
             +self.policies.capacity()*std::mem::size_of::<Policy>()+self.diagnostics.capacity()*std::mem::size_of::<String>()
             +self.diagnostics.iter().map(String::capacity).sum::<usize>();
         for policy in &self.policies {
-            for sources in [&policy.default,&policy.scripts,&policy.elements,&policy.attributes,&policy.styles,&policy.style_elements,&policy.fonts,&policy.images,&policy.media,&policy.connect,&policy.base,&policy.forms].into_iter().flatten() {
+            for sources in [&policy.default,&policy.scripts,&policy.elements,&policy.attributes,&policy.styles,&policy.style_elements,&policy.style_attributes,&policy.fonts,&policy.images,&policy.media,&policy.connect,&policy.base,&policy.forms].into_iter().flatten() {
                 bytes=bytes.saturating_add(sources.capacity()*std::mem::size_of::<Source>());
                 for source in sources {
                     bytes=bytes.saturating_add(match source {Source::Origin{host,path,..}|Source::BareHost{host,path,..}|Source::WildcardHost{host,path,..}=>host.capacity()+path.as_ref().map_or(0,String::capacity),Source::Nonce(host)|Source::Hash(_,host)=>host.capacity(),_=>0});
@@ -68,6 +68,7 @@ struct Policy {
     attributes: Option<Vec<Source>>,
     styles: Option<Vec<Source>>,
     style_elements: Option<Vec<Source>>,
+    style_attributes: Option<Vec<Source>>,
     fonts: Option<Vec<Source>>,
     images: Option<Vec<Source>>,
     media: Option<Vec<Source>>,
@@ -171,7 +172,7 @@ impl PolicySet {
         for policy in &self.policies {
             bytes += std::mem::size_of::<Policy>();
             for sources in [&policy.default, &policy.scripts, &policy.elements, &policy.attributes,
-                &policy.styles, &policy.style_elements, &policy.fonts, &policy.images, &policy.media, &policy.connect, &policy.base, &policy.forms].into_iter().flatten() {
+                &policy.styles, &policy.style_elements, &policy.style_attributes, &policy.fonts, &policy.images, &policy.media, &policy.connect, &policy.base, &policy.forms].into_iter().flatten() {
                 bytes += sources.iter().map(|source| std::mem::size_of::<Source>() + match source {
                     Source::Origin { host, path, .. } | Source::BareHost { host, path, .. } | Source::WildcardHost { host, path, .. } => host.len() + path.as_ref().map_or(0, String::len),
                     Source::Nonce(text) | Source::Hash(_, text) => text.len(),
@@ -250,7 +251,7 @@ impl PolicySet {
                 Ok((policy, unknown_sources, other_directives)) => {
                     self.policies.push(policy);
                     let delivery = if meta { "meta" } else { "header" };
-                    self.note(format!("CSP {delivery}: script/linked-style/font/image/media/base-uri/form-action policy enforced; {unknown_sources} unsupported source expression(s) grant no permission; {other_directives} other directive(s) are outside this subset. No violation reports are sent."));
+                    self.note(format!("CSP {delivery}: script/linked-and-inline-style/font/image/media/base-uri/form-action policy enforced; {unknown_sources} unsupported source expression(s) grant no permission; {other_directives} other directive(s) are outside this subset. No violation reports are sent."));
                 }
                 Err(reason) => self.block_from(start, reason),
             }
@@ -438,6 +439,20 @@ impl PolicySet {
                     return Err(
                         "Content Security Policy form-action blocked this form destination.".into(),
                     );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Style attributes use style-src-attr, then style-src/default-src. A nonce
+    /// on the element cannot authorize an attribute; hashes need unsafe-hashes.
+    pub fn allows_style_attribute(&self, node: usize, source: &str) -> Result<(), String> {
+        let mut digests = Digests::default();
+        for policy in self.active(node)? {
+            if let Some(list) = policy.style_attribute_list() {
+                if !inline_matches(list, None, source, InlineKind::StyleAttribute, &mut digests) {
+                    return Err("Content Security Policy blocked a style attribute.".into());
                 }
             }
         }
@@ -665,6 +680,10 @@ impl Policy {
         self.style_elements.as_deref().or(self.styles.as_deref()).or(self.default.as_deref())
     }
 
+    fn style_attribute_list(&self) -> Option<&[Source]> {
+        self.style_attributes.as_deref().or(self.styles.as_deref()).or(self.default.as_deref())
+    }
+
     fn script_list(&self, attribute: bool) -> Option<&[Source]> {
         (if attribute {
             &self.attributes
@@ -699,6 +718,7 @@ fn parse_policy(
         attributes: None,
         styles: None,
         style_elements: None,
+        style_attributes: None,
         fonts: None,
         images: None,
         media: None,
@@ -740,6 +760,7 @@ fn parse_policy(
             "script-src-attr" => &mut policy.attributes,
             "style-src" => &mut policy.styles,
             "style-src-elem" => &mut policy.style_elements,
+            "style-src-attr" => &mut policy.style_attributes,
             "font-src" => &mut policy.fonts,
             "img-src" => &mut policy.images,
             "media-src" => &mut policy.media,
@@ -947,7 +968,7 @@ fn nonce_matches(list: &[Source], nonce: Option<&str>) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InlineKind { Script, Handler, Style }
+enum InlineKind { Script, Handler, Style, StyleAttribute }
 
 fn inline_matches(
     list: &[Source],
@@ -956,17 +977,17 @@ fn inline_matches(
     kind: InlineKind,
     digests: &mut Digests,
 ) -> bool {
-    if kind != InlineKind::Handler && nonce_matches(list, nonce) {
+    if matches!(kind, InlineKind::Script | InlineKind::Style) && nonce_matches(list, nonce) {
         return true;
     }
     let overrides_inline = list.iter().any(|s| {
         matches!(s, Source::Nonce(_) | Source::Hash(_, _))
-            || kind != InlineKind::Style && matches!(s, Source::StrictDynamic)
+            || matches!(kind, InlineKind::Script | InlineKind::Handler) && matches!(s, Source::StrictDynamic)
     });
     if !overrides_inline && list.iter().any(|s| matches!(s, Source::UnsafeInline)) {
         return true;
     }
-    if kind != InlineKind::Handler || list.iter().any(|s| matches!(s, Source::UnsafeHashes)) {
+    if matches!(kind, InlineKind::Script | InlineKind::Style) || list.iter().any(|s| matches!(s, Source::UnsafeHashes)) {
         return list.iter().any(|s| match s {
             Source::Hash(algorithm, expected) => digests.matches(*algorithm, expected, source),
             _ => false,
@@ -1441,6 +1462,35 @@ mod tests {
         let mut p = policy("style-src https:");
         p.add_embedder_header("unsafe-none");
         assert!(p.allows_external_style(1, None, &foreign).is_ok());
+    }
+
+    #[test]
+    fn style_attribute_directive_fallback_and_hash_require_unsafe_hashes() {
+        let source = "color: red";
+        let hash = base64(&crypto_hash::sha256(source.as_bytes()));
+        assert!(policy("style-src-elem 'none'; style-src-attr 'unsafe-inline'")
+            .allows_style_attribute(1, source).is_ok());
+        assert!(policy("style-src 'none'; style-src-elem 'unsafe-inline'")
+            .allows_style_attribute(1, source).is_err());
+        assert!(policy("default-src 'none'; style-src-elem 'unsafe-inline'")
+            .allows_style_attribute(1, source).is_err());
+        assert!(policy("default-src 'none'; style-src-attr 'unsafe-inline'")
+            .allows_style_attribute(1, source).is_ok());
+        assert!(policy(&format!("style-src-attr 'sha256-{hash}'"))
+            .allows_style_attribute(1, source).is_err());
+        assert!(policy(&format!("style-src-attr 'unsafe-hashes' 'sha256-{hash}'"))
+            .allows_style_attribute(1, source).is_ok());
+        assert!(policy(&format!("style-src-attr 'unsafe-hashes' 'sha256-{hash}'"))
+            .allows_style_attribute(1, "color:red").is_err());
+        assert!(policy("style-src-attr 'nonce-Allowed'")
+            .allows_style_attribute(1, source).is_err());
+        let mut intersected = policy("style-src-attr 'unsafe-inline'");
+        intersected.add_header("style-src-attr 'none'");
+        assert!(intersected.allows_style_attribute(1, source).is_err());
+        let mut meta = policy("style-src-attr 'unsafe-inline'");
+        meta.add_meta("style-src-attr 'none'", 4);
+        assert!(meta.allows_style_attribute(4, source).is_ok());
+        assert!(meta.allows_style_attribute(5, source).is_err());
     }
 
     #[test]

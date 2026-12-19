@@ -92,6 +92,7 @@ impl Capture {
         storage.charge(src.nodes.len().saturating_mul(std::mem::size_of::<html::Node>()))?;
         nodes.try_reserve_exact(src.nodes.len()).map_err(|_| ())?;
         storage.charge((nodes.capacity() - src.nodes.len()).saturating_mul(std::mem::size_of::<html::Node>()))?;
+        storage.charge(src.style_policy.clone_work_bytes())?;
         let document = html::Document {
             kind: src.kind, mode: src.mode, stylesheet_limits: src.stylesheet_limits,
             media_environment: src.media_environment, native_focus: Default::default(), native_hover: Default::default(),
@@ -103,6 +104,9 @@ impl Capture {
             meta_referrer_policy: None,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,
             withheld_inline_styles: copy_set(&src.withheld_inline_styles, &mut storage)?,
+            style_policy: src.style_policy.clone(),
+            cssom_style_authorized: copy_set(&src.cssom_style_authorized, &mut storage)?,
+            mutated_style_attributes: copy_set(&src.mutated_style_attributes, &mut storage)?,
             parser_script_failures: Vec::new(),
             parser_async_scripts: None,
             initial_details_closed: Vec::new(),
