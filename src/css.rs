@@ -1671,7 +1671,7 @@ fn compute_cascade(
             root_font_known = font_known;
             style.root_font_size = root_font_size;
         }
-        style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size);
+        style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,environment);
         if let TabSize::Length(length) = style.tab_size {
             style.tab_size_known &= match length {
                 Length::Em(value)=>value==0.0||font_known,
