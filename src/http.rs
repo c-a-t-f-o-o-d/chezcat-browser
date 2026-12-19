@@ -515,7 +515,7 @@ fn fetch_in_pool(
                 pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events)?;
                 check(cancel, deadline)?;
             }
-            events.push(format!("{} {address}", outgoing.trace_method()));
+            events.push(format!("{} {}", outgoing.trace_method(), redacted_activity_url(&current)?));
             let cookie_same_site = if let Some(cors) = &cors {
                 cors.same_site(&current)
             } else if let Some(stylesheet) = stylesheet.as_deref() {
@@ -704,7 +704,7 @@ fn fetch_in_pool(
                     events.push(format!(
                         "HTTP {} redirect to {}",
                         message.status,
-                        next.display()
+                        redacted_activity_url(&next)?
                     ));
                     if was_post && !outgoing.is_post() {
                         events.push(
@@ -921,6 +921,14 @@ fn check_resource_corp(
     }
 }
 
+fn redacted_activity_url(url: &HttpUrl) -> Result<String, String> {
+    // Activity is returned on successful responses as well as failures. A
+    // path or query can contain reset tokens, credentials, or form values.
+    let host = checked_host(url)?;
+    let scheme = if url.secure { "https" } else { "http" };
+    let query = if url.query.is_some() { "?[query omitted]" } else { "" };
+    Ok(format!("{scheme}://{host}/[path omitted]{query}"))
+}
 fn failure_with_activity(error: String, events: &[String]) -> String {
     // Keep the authenticated protocol/peer details even when a later response
     // fails. Raw headers, response bodies and form bodies never enter this
