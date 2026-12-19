@@ -68,7 +68,7 @@ fn preserved_wrap_fractional_font_spaces_fit_the_actual_shaped_batch() {
 }
 #[test]
 fn preserved_wrap_mixed_non_ascii_fragments_retain_legacy_character_wrapping() {
- let a=advance();for mode in ["pre-wrap","break-spaces"] {let p=page("abcdef\u{e9}",mode,2*a);assert!(p.runs.iter().any(|r|r.y>0));assert_eq!(plain(&p),"abcdef\u{e9}");}
+ let a=advance();for mode in ["pre-wrap","break-spaces"] {let p=page("abcdef\u{100}",mode,2*a);assert!(p.runs.iter().any(|r|r.y>0));assert_eq!(plain(&p),"abcdef\u{100}");}
 }
 
 #[test]
