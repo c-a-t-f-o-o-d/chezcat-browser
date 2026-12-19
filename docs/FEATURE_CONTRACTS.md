@@ -707,3 +707,7 @@ Font size shares the existing finite typed `calc()` length-percentage evaluator 
 ### Predefined ordered list markers
 
 The existing list-marker path also formats decimal-leading-zero, lower-alpha, lower-latin, upper-alpha, upper-latin, lower-roman and upper-roman. Alphabetic markers use positive bijective numbering and decimal fallback for nonpositive values; Roman markers use the selected 1..3999 range and decimal fallback outside it. Leading-zero padding includes the negative sign. Literal, inherited, custom-property and native inline-style consumers share the finite value grammar. Custom counter rules, live alias target replacement, generated counter strings, speech and complete marker positioning remain partial.
+
+### Text indentation
+
+Ordinary horizontal block and inline-block text supports signed length and percentage text-indent, including hanging and each-line, inherited computed lengths, custom properties and native inline style mutation. Soft wrapping and forced breaks select the affected line starts; normal text rendering, links, input and zoom share the resulting positions. Percentages use the block inner width and contribute zero to the selected single-word intrinsic calculation. Complex multi-line intrinsic sizing, table and flex anonymous formatting, vertical and bidi start edges, word and letter spacing, punctuation hanging, resolved-style readback and complete text accessibility acceptance remain partial.
