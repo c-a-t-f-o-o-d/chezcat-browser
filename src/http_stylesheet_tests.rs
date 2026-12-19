@@ -307,6 +307,26 @@ fn stylesheet_native_foreign_mime_is_unambiguous_and_taint_survives_return_home(
 }
 
 #[test]
+fn stylesheet_native_nosniff_requires_css_type_without_breaking_legacy_missing_type() {
+    let site = Site::new("127.0.0.1");
+    site.put("/legacy.css", 200, "", CSS);
+    site.put("/blocked.css", 200, "X-Content-Type-Options: nosniff\r\n", CSS);
+    site.put("/valid.css", 200,
+        "X-Content-Type-Options: NoSnIfF, future\r\nContent-Type: text/css; charset=utf-8\r\n", CSS);
+    site.put("/ignored.css", 200, "X-Content-Type-Options: future, nosniff\r\n", CSS);
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let fetch = |path: &str| pool.fetch_stylesheet(&site.url(path), 4096, &site.origin,
+        FetchMode::Normal, StylesheetMode::NoCors, &allow);
+    assert_eq!(fetch("/legacy.css").unwrap().response.body, CSS);
+    let blocked = fetch("/blocked.css").unwrap_err();
+    assert!(blocked.message.contains("nosniff"), "{blocked}");
+    assert_eq!(fetch("/valid.css").unwrap().response.body, CSS);
+    assert_eq!(fetch("/ignored.css").unwrap().response.body, CSS);
+}
+
+#[test]
 fn stylesheet_native_corp_cookie_effects_precede_refusal_and_redirect_following() {
     let first = Site::new("127.0.0.1");
     let second = Site::new("127.0.0.1");

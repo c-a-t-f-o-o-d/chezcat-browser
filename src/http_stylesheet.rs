@@ -146,8 +146,18 @@ impl<'a> State<'a> {
         let has_content_type = response.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
         let content_type = response_content_type(&response.headers).unwrap_or("");
         let mime = content_type.split(';').next().unwrap_or("").trim();
-        if !mime.eq_ignore_ascii_case("text/css") && (self.cross_origin || has_content_type) {
-            return Err(if mime.is_empty() {
+        // Fetch uses the first decoded X-Content-Type-Options member. A
+        // same-origin legacy sheet may omit Content-Type only when its server
+        // has not explicitly opted into nosniff.
+        let nosniff = response.headers.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"))
+            .flat_map(|(_, value)| comma_separated_field_members(value))
+            .next()
+            .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
+        if !mime.eq_ignore_ascii_case("text/css") && (self.cross_origin || has_content_type || nosniff) {
+            return Err(if nosniff {
+                "X-Content-Type-Options nosniff requires a text/css stylesheet Content-Type.".into()
+            } else if mime.is_empty() {
                 "Cross-origin stylesheets require an unambiguous text/css Content-Type.".into()
             } else {
                 "Stylesheet response has an unsupported Content-Type; text/css is required.".into()
