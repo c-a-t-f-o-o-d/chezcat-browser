@@ -30,6 +30,20 @@ fn evaluate(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
 }
 
 #[test]
+fn can_play_type_only_reports_the_supported_ivf_profile() {
+    let (mut doc,mut forms,mut page,_)=fixture();
+    evaluate(&mut page,&mut doc,&mut forms,r#"
+var method=Object.getOwnPropertyDescriptor(MP,'canPlayType').value;
+if(typeof method!=='function'||method.length!==1||method!==video.canPlayType)throw 'method identity';
+if(video.canPlayType('video/x-ivf')!=='maybe')throw 'ivf support';
+for(var mime of ['video/mp4; codecs="avc1.42E01E"','video/webm; codecs="vp9, opus"','audio/webm; codecs="opus"','video/x-ivf; codecs="vp8"','']) {
+ if(video.canPlayType(mime)!=='')throw 'unsupported media advertised';
+}
+if(method.call(unbound,'video/x-ivf')!=='maybe')throw 'unbound media probe';
+"#);
+}
+
+#[test]
 fn connected_created_video_with_selected_source_cannot_move() {
     let mut doc=crate::html::parse("<html><body><div id=destination></div></body></html>");
     doc.scripting_enabled=true;
@@ -96,7 +110,7 @@ for(var name of ['videoWidth','videoHeight']){var d=Object.getOwnPropertyDescrip
 var effects=0,arg={toString:function(){effects++;throw 'illegal constructor coerced';}},rejected=0;
 for(var action of [function(){M(arg);},function(){V(arg);},function(){new M(arg);},function(){new V(arg);}]){try{action();}catch(e){if(e.name==='TypeError')rejected++;else throw e;}}
 if(rejected!==4||effects)throw 'illegal native HTML constructors';
-if(Object.getOwnPropertyDescriptor(MP,'canPlayType')!==undefined||Object.getOwnPropertyDescriptor(MP,'volume')!==undefined||Object.getOwnPropertyDescriptor(VP,'width')!==undefined||Object.getOwnPropertyDescriptor(VP,'height')!==undefined||video.getAttribute('width')!=='160')throw 'deferred members must not alias existing fields';
+if(Object.getOwnPropertyDescriptor(MP,'volume')!==undefined||Object.getOwnPropertyDescriptor(VP,'width')!==undefined||Object.getOwnPropertyDescriptor(VP,'height')!==undefined||video.getAttribute('width')!=='160')throw 'deferred members must not alias existing fields';
 "#);
     assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
 }
