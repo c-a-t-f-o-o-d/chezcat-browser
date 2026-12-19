@@ -45,6 +45,45 @@ pub(crate) struct CompleteKeyframeHeader {
     pub compressed_header_offset: usize,
 }
 
+/// Byte range of one entropy-coded tile in raster order. Tile contents are
+/// deliberately opaque until the in-house coefficient decoder is available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyframeTile {
+    pub row: u8,
+    pub col: u8,
+    pub bytes: std::ops::Range<usize>,
+}
+
+/// Partition a validated keyframe packet after its compressed header. VP9
+/// stores a big-endian 32-bit byte count before every tile except the last.
+/// The last tile consumes exactly the packet remainder.
+pub(crate) fn parse_keyframe_tiles(data:&[u8])->Result<Vec<KeyframeTile>,String> {
+    let header=parse_complete_keyframe_header(data)?;
+    let mut at=header.compressed_header_offset
+        .checked_add(usize::from(header.compressed_header_bytes))
+        .ok_or("VP9 tile offset overflow.")?;
+    let rows=1usize<<header.tile_rows_log2;
+    let cols=1usize<<header.tile_cols_log2;
+    let count=rows.checked_mul(cols).filter(|&n|n<=256)
+        .ok_or("VP9 tile count exceeds allowance.")?;
+    let mut tiles=Vec::with_capacity(count);
+    for index in 0..count {
+        let size=if index+1==count {
+            data.len().checked_sub(at).ok_or("VP9 tile offset exceeds packet.")?
+        } else {
+            let prefix=data.get(at..at+4).ok_or("Truncated VP9 tile size.")?;
+            at+=4;
+            u32::from_be_bytes(prefix.try_into().unwrap()) as usize
+        };
+        if size==0 {return Err("Empty VP9 tile.".into())}
+        let end=at.checked_add(size).filter(|&end|end<=data.len())
+            .ok_or("VP9 tile size exceeds packet.")?;
+        tiles.push(KeyframeTile{row:(index/cols) as u8,col:(index%cols) as u8,bytes:at..end});
+        at=end;
+    }
+    Ok(tiles)
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     offset: usize,
@@ -653,5 +692,35 @@ mod tests {
         assert!(parsed.coefficient_deltas.iter().all(Option::is_none));
         assert!(parse_keyframe_probability_updates(&compressed_keyframe(91,&[0x10,0])).is_err());
         assert!(parse_keyframe_probability_updates(&compressed_keyframe(91,&[0,1])).is_err());
+    }
+    #[test]
+    fn keyframe_tile_ranges_follow_checked_packet_boundaries() {
+        let mut single=compressed_keyframe(91,&[0;8]);
+        single.extend([0x01,0x02,0x03]);
+        let start=single.len()-3;
+        assert_eq!(parse_keyframe_tiles(&single).unwrap(),vec![KeyframeTile{
+            row:0,col:0,bytes:start..single.len(),
+        }]);
+        assert!(parse_keyframe_tiles(&single[..start]).is_err());
+
+        // Two tile columns and one tile row. The first has a four-byte
+        // big-endian length; the final tile consumes the remaining bytes.
+        let fields=[(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (91,8),(0,1),(0,1),(0,1),(0,1),(1,1),(0,1),(8,16)];
+        let mut two=extend(640,360,&fields);
+        two.extend([0;8]);
+        let prefix=two.len();
+        two.extend([0,0,0,2,0x11,0x22,0x33]);
+        assert_eq!(parse_keyframe_tiles(&two).unwrap(),vec![
+            KeyframeTile{row:0,col:0,bytes:prefix+4..prefix+6},
+            KeyframeTile{row:0,col:1,bytes:prefix+6..prefix+7},
+        ]);
+        for end in prefix..prefix+7 {
+            assert!(parse_keyframe_tiles(&two[..end]).is_err());
+        }
+        let mut oversized=two.clone();oversized[prefix+3]=4;
+        assert!(parse_keyframe_tiles(&oversized).is_err());
+        let mut empty=two;empty[prefix+3]=0;
+        assert!(parse_keyframe_tiles(&empty).is_err());
     }
 }
