@@ -46,7 +46,7 @@ fn font_size_variable_cycles_token_boundaries_and_unsupported_grammars_inherit()
         "#p{font-size:20px}#self{--Size:var(--Size);font-size:var(--Size,24px)}#mutual{--a:var(--b);--b:var(--a);font-size:var(--a,32px)}#unused{--ok:12px;--Size:var(--ok,var(--Size));font-size:var(--Size,26px)}#repair{--bad:var(--missing);--good:var(--bad,14px);font-size:var(--good)}#joined{--n:24;font-size:28px;font-size:var(--n)px}#quoted{--Size:'24px';font-size:var(--Size)}#blank{font-size:var(--missing,)}#malformed{font-size:28px;font-size:var(not-custom)}",
         "<div id=p><div id=self></div><div id=mutual></div><div id=unused></div><div id=repair></div><div id=joined></div><div id=quoted></div><div id=blank></div><div id=malformed></div></div>");
     for(name,size)in[("self",24.0),("mutual",32.0),("unused",26.0),("repair",14.0),("joined",20.0),("quoted",20.0),("blank",20.0),("malformed",28.0)] {assert_eq!(at(&doc,&styles,name).font_size,size,"{name}");}
-    for unsupported in ["-1px","24 px","24\u{a0}px","24\u{2003}px","24px 12px","24px/2","24px Geometry","normal","currentColor","calc(1px + 1px)","url(Unrequested.ttf)","1vh"] {
+    for unsupported in ["-1px","24 px","24\u{a0}px","24\u{2003}px","24px 12px","24px/2","24px Geometry","normal","currentColor","calc(1 + 1)","url(Unrequested.ttf)","calc(1px / 0)"] {
         let(doc,styles)=compute_styles(&format!("#p{{font-size:20px}}#literal{{font-size:28px;font-size:{unsupported}}}#variable{{--Size:{unsupported};font-size:28px;font-size:var(--Size)}}"),"<div id=p><div id=literal></div><div id=variable></div></div>");
         assert_eq!(at(&doc,&styles,"literal").font_size,28.0,"{unsupported}");assert_eq!(at(&doc,&styles,"variable").font_size,20.0,"{unsupported}");assert!(at(&doc,&styles,"variable").background_image.is_none());
     }
@@ -65,4 +65,33 @@ fn font_size_variable_existing_finite_literals_shorthand_order_and_other_compone
     let keep=at(&doc,&styles,"keep");assert_eq!(keep.font_size,24.0);assert_eq!(keep.font_families,vec!["Geometry".to_string()]);assert!(matches!(keep.line_height,LineHeight::Factor(value)if value==2.0));assert_eq!(keep.color,0x123456);assert_eq!(keep.background,Some(0x123456));assert!(keep.background_current_color);
     assert_eq!(keep.background_image,Some(BackgroundImage{url:"KeptCase.ppm".into(),stylesheet:Some(node(&doc,"sheet"))}));assert_eq!(keep.padding,[Length::Px(2.0),Length::Px(3.0),Length::Px(2.0),Length::Px(3.0)]);assert_eq!(keep.border_alpha,[51;4]);
     let finite=at(&doc,&styles,"finite");assert_eq!(finite.font_size,24.0);assert!(matches!(finite.line_height,LineHeight::Factor(value)if value==3.0));assert_eq!(finite.font_families,vec!["Geometry".to_string()]);assert_eq!(finite.font_weight,400);
+}
+
+
+#[test]
+fn calculated_font_size_typed_units_variables_shorthand_and_native_admission() {
+    let doc=crate::html::parse("<html><head><style>html{font-size:calc(1rem + 4px)}#parent{font-size:12px}#p{font-size:calc(5vw + 50% + 1em + 1rem)}#vw{font-size:5vw}#vh{font-size:5vh}#font{font:italic 700 calc(5vw + 4px)/1 Geometry}#variable{--Size:calc(5vh + 1rem + 50%);font-size:var(--Size)}</style></head><body><div id=parent><div id=p><span id=child></span></div><div id=vw></div><div id=vh></div><div id=font></div><div id=variable></div></div></body></html>");
+    for(width,height)in[(640.0,360.0),(560.0,440.0)] {
+        let env=Some(MediaEnvironment{width,height,hover:Hover::Hover});let s=compute_with_environment(&doc,&HashMap::new(),None,env);
+        println!("calculated-font-size observed {width}x{height}: root={} p={} child={} vw={} vh={} font={} variable={}",s[root(&doc)].font_size,at(&doc,&s,"p").font_size,at(&doc,&s,"child").font_size,at(&doc,&s,"vw").font_size,at(&doc,&s,"vh").font_size,at(&doc,&s,"font").font_size,at(&doc,&s,"variable").font_size);
+        assert_eq!(s[root(&doc)].font_size,20.0);
+        for name in ["p","child"] {assert_eq!(at(&doc,&s,name).font_size,width as f32*0.05+38.0);}
+        for(name,size)in[("vw",width as f32*0.05),("vh",height as f32*0.05),("font",width as f32*0.05+4.0),("variable",height as f32*0.05+26.0)] {assert_eq!(at(&doc,&s,name).font_size,size,"{name}");}
+        let f=at(&doc,&s,"font");assert!(f.bold&&f.italic);assert_eq!(f.font_families,["Geometry"]);assert!(matches!(f.line_height,LineHeight::Factor(1.0)));
+    }
+    for value in ["5vw","5vh","calc(5vw + 1em)","calc(5vh + 50%)"] {
+        assert_eq!(inline_declaration_names(&format!("font-size:{value}"),&["font-size"],None).unwrap(),vec!["font-size".to_owned()],"{value}");
+    }
+}
+
+#[test]
+fn calculated_font_size_missing_environment_cannot_publish_fabricated_computed_sizes() {
+    let doc=crate::html::parse("<style>#p{font-size:calc(5vw + 12px)}#fixed{font-size:24px}</style><div id=p><span id=child></span><span id=fixed></span></div>");
+    for env in [None,Some(MediaEnvironment{width:f64::NAN,height:360.0,hover:Hover::Hover}),Some(MediaEnvironment{width:640.0,height:-1.0,hover:Hover::Hover})] {
+        let s=compute_with_environment_and_properties(&doc,&HashMap::new(),None,env);
+        for name in ["p","child"] {assert_eq!(s.computed_properties.read_font_size(node(&doc,name)),Err(ComputedStyleUnavailable),"{name}");}
+        assert_eq!(s.computed_properties.read_font_size(node(&doc,"fixed")),Ok(Some(24.0)));
+    }
+    let s=compute_with_environment_and_properties(&doc,&HashMap::new(),None,Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover}));
+    for name in ["p","child"] {assert_eq!(s.computed_properties.read_font_size(node(&doc,name)),Ok(Some(44.0)));}
 }
