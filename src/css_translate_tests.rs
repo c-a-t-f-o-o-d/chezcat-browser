@@ -654,3 +654,35 @@ fn css_translate_viewport_normalization_context_inheritance_and_refusal() {
         assert_eq!(out.computed_properties.read_translate(node(&doc,"target")),Err(ComputedStyleUnavailable));
     }
 }
+
+
+#[test]
+fn zero_z_translate_grammar_exact_zero_cascade_and_refusal_recovery() {
+    for source in ["translateZ(0)", "TrAnSlAtEZ(-0E5PX)", "translateZ(+0.000rem)",
+        "translateZ(0em)", "translateZ(0pt)", "translateZ(0pc)"] {
+        assert_eq!(normalize_transform(source),Ok("translateZ(0px)".into()),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
+        expect(&doc,&out,"target",translated(0.0,0.0));
+        assert!(out.styles[node(&doc,"target")].transform.establishes_containing_block());
+    }
+    let(doc,out)=cascade("","<div id=target style='--move:translateZ(0) translate(25%,7px) translateZ(-0px);transform:var(--move)'></div><div id=zero style='transform:translateZ(0);transform:none'></div>");
+    expect(&doc,&out,"target",Transform::TranslateSum{pixels:[0.0,7.0],percentages:[25.0,0.0]});
+    expect(&doc,&out,"zero",Transform::None);
+    for source in ["translateZ(1px)","translateZ(-1e-999px)","translateZ(1e-46)",
+        "translate3d(1px,2px,1e-999px)","translate3d(1px,2px,-1e-46em)",
+        "translateZ(calc(0px))","translateZ(0vw)","translateZ(0) rotate(1deg)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:translateX(7px);transform:{source}'></div>"));
+        assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable),"{source}");
+    }
+    for source in ["translateZ()","translateZ(0,0)","translateZ(0%)","translateZ(banana)",
+        "translateZ(1e-999px) potato(0)","translate3d(banana,2px,1e-999px)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Invalid),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:translateX(7px);transform:{source}'></div>"));
+        expect(&doc,&out,"target",translated(7.0,0.0));
+    }
+    for source in ["1px 2px -1e-999px","1px 2px 1e-46em"] {
+        assert_eq!(normalize_individual_translate(source),Err(TransformSyntax::Unsupported),"{source}");
+    }
+    assert_eq!(normalize_transform("translate3d(1px,2px,-0e-999em)"),Ok("translate3d(1px, 2px, 0px)".into()));
+}
