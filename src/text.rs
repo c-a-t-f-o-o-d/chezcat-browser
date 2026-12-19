@@ -6,6 +6,12 @@ use std::sync::Arc;
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
 
+/// Word separators eligible for extra spacing after whitespace processing.
+/// Fixed-width spaces and punctuation keep their original advances.
+pub(crate) fn is_word_separator(character: char) -> bool {
+    matches!(character, ' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}')
+}
+
 #[derive(Clone, Debug)]
 pub struct FontSpec {
     book: Book,
@@ -144,12 +150,22 @@ impl FontSpec {
     pub(crate) fn advance_pen_spaced(&self, pen: &mut Pen, character: char, spacing: i32) -> i32 {
         let width = self.advance_pen(pen, character);
         if spacing == 0 && pen.word_spacing_offset == 0.0 { return width; }
-        if spacing != 0 && character == ' ' && self.face(character).is_none_or(|face| {
+        if spacing != 0 && is_word_separator(character) && self.face(character).is_none_or(|face| {
             face.font.advance(face.font.glyph_index(character), self.size) > 0.0
         }) {
             pen.word_spacing_offset = (pen.word_spacing_offset + spacing as f32).clamp(-1_000_000.0, 1_000_000.0);
         }
         (pen.x + pen.word_spacing_offset).clamp(-1_000_000.0, 1_000_000.0).round() as i32
+    }
+
+    pub(crate) fn measure_word_spaced(&self, text: &str, spacing: i32) -> i32 {
+        if spacing == 0 { return self.measure(text); }
+        let mut pen = Pen::default();
+        let mut width = 0;
+        for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
+            width = self.advance_pen_spaced(&mut pen, character, spacing);
+        }
+        width
     }
 
     pub fn measure(&self, text: &str) -> i32 {
@@ -261,7 +277,7 @@ impl Shape {
         for (index, glyph) in self.glyphs.iter_mut().enumerate() {
             glyph.x = (glyph.x + offset as f32).clamp(-1_000_000.0, 1_000_000.0);
             self.positions[index] = self.positions[index].saturating_add(offset).clamp(-1_000_000, 1_000_000);
-            if glyph.character == ' ' && glyph.advance > 0.0 {
+            if is_word_separator(glyph.character) && glyph.advance > 0.0 {
                 glyph.advance += spacing as f32;
                 offset = offset.saturating_add(spacing).clamp(-1_000_000, 1_000_000);
             }
