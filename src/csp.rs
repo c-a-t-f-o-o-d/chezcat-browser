@@ -273,7 +273,7 @@ impl PolicySet {
                 Ok((policy, unknown_sources, other_directives)) => {
                     self.policies.push(policy);
                     let delivery = if meta { "meta" } else { "header" };
-                    self.note(format!("CSP {delivery}: script/linked-and-inline-style/font/image/media/base-uri/form-action and secure subresource upgrade policy enforced; {unknown_sources} unsupported source expression(s) grant no permission; {other_directives} other directive(s) are outside this subset. No violation reports are sent."));
+                    self.note(format!("CSP {delivery}: script/linked-and-inline-style/font/image/media/base-uri/form-action policy checked; secure subresource upgrade recognized when present; {unknown_sources} unsupported source expression(s) grant no permission; {other_directives} other directive(s) are outside this subset. No violation reports are sent."));
                 }
                 Err(reason) => self.block_from(start, reason),
             }
