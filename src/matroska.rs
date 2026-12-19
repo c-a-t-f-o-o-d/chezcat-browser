@@ -1,10 +1,42 @@
-//! Original finite local Matroska slice. RFC9559/RFC8794 and Matroska codec
-//! mappings; no borrowed demuxer, external runtime or WebM claim.
+//! Original finite local Matroska slice and bounded WebM initialization reader.
+//! Codec decoding remains restricted to the independently implemented paths.
 use crate::{audio, media};
 use std::{ops::Range, sync::Arc, time::Duration};
 pub struct Asset {
     pub video: media::Asset,
     pub audio: Arc<audio::Clip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WebmCodec { Vp9, Opus }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WebmTrack {
+    pub number: u64,
+    pub uid: u64,
+    pub codec: WebmCodec,
+    pub dimensions: Option<(u32,u32)>,
+    pub channels: Option<u16>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WebmInit {
+    pub timecode_scale: u64,
+    pub tracks: Vec<WebmTrack>,
+    pub consumed: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WebmPacket {
+    pub track: u64,
+    pub presentation: Duration,
+    pub keyframe: bool,
+    pub body: Range<usize>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WebmCluster {
+    pub packets: Vec<WebmPacket>,
 }
 struct Element {
     id: u64,
@@ -92,6 +124,214 @@ fn unique<T>(slot: &mut Option<T>, value: T) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn webm_size(data:&[u8],at:&mut usize)->Result<Option<usize>,String> {
+    let first=*data.get(*at).ok_or("Truncated WebM element size.")?;
+    let width=first.leading_zeros() as usize+1;
+    if width>8 {return Err("Invalid WebM element size width.".into())}
+    let mut value=u64::from(first & ((1u8 << (8-width))-1));
+    let end=at.checked_add(width).filter(|&end|end<=data.len()).ok_or("Truncated WebM element size.")?;
+    for &byte in &data[*at+1..end] {value=(value<<8)|u64::from(byte)}
+    *at=end;
+    if value==(1u64<<(7*width))-1 {return Ok(None)}
+    usize::try_from(value).map(Some).map_err(|_|"WebM element size exceeds this machine.".into())
+}
+
+fn webm_next(data:&[u8],at:&mut usize,end:usize)->Result<Option<Element>,String> {
+    if *at==end {return Ok(None)}
+    if *at>end || end>data.len() {return Err("WebM element boundary exceeded.".into())}
+    let id=vint(&data[..end],at,true)?;
+    let size=webm_size(&data[..end],at)?.ok_or("Unknown size is only supported on the WebM Segment or Cluster.")?;
+    let finish=at.checked_add(size).filter(|&finish|finish<=end).ok_or("WebM child exceeds its parent.")?;
+    let body=*at..finish;
+    *at=finish;
+    Ok(Some(Element{id,body}))
+}
+
+fn webm_uint(data:&[u8],body:Range<usize>)->Result<u64,String> {
+    let bytes=&data[body];
+    if bytes.is_empty()||bytes.len()>8 {return Err("Invalid WebM integer width.".into())}
+    Ok(bytes.iter().fold(0u64,|value,&byte|(value<<8)|u64::from(byte)))
+}
+
+fn webm_track(data:&[u8],range:Range<usize>)->Result<WebmTrack,String> {
+    let (mut number,mut uid,mut kind,mut codec)=(None,None,None,None);
+    let (mut width,mut height,mut channels)=(None,None,None);
+    let mut at=range.start;
+    while let Some(e)=webm_next(data,&mut at,range.end)? {
+        match e.id {
+            0xd7=>unique(&mut number,webm_uint(data,e.body)?)?,
+            0x73c5=>unique(&mut uid,webm_uint(data,e.body)?)?,
+            0x83=>unique(&mut kind,webm_uint(data,e.body)?)?,
+            0x86=>{
+                let value=match &data[e.body] {
+                    b"V_VP9"=>WebmCodec::Vp9,
+                    b"A_OPUS"=>WebmCodec::Opus,
+                    _=>return Err("WebM initialization has an unsupported codec ID.".into()),
+                };
+                unique(&mut codec,value)?;
+            }
+            0xe0=>{
+                let mut pos=e.body.start;
+                while let Some(f)=webm_next(data,&mut pos,e.body.end)? {
+                    match f.id {
+                        0xb0=>unique(&mut width,webm_uint(data,f.body)?)?,
+                        0xba=>unique(&mut height,webm_uint(data,f.body)?)?,
+                        _=>{},
+                    }
+                }
+            }
+            0xe1=>{
+                let mut pos=e.body.start;
+                while let Some(f)=webm_next(data,&mut pos,e.body.end)? {
+                    if f.id==0x9f {unique(&mut channels,webm_uint(data,f.body)?)?}
+                }
+            }
+            _=>{},
+        }
+    }
+    let number=number.filter(|&n|n>0).ok_or("Missing WebM track number.")?;
+    let uid=uid.filter(|&n|n>0).ok_or("Missing WebM track UID.")?;
+    let codec=codec.ok_or("Missing WebM codec ID.")?;
+    let dimensions=if codec==WebmCodec::Vp9 && kind==Some(1) && channels.is_none() {
+        let w=u32::try_from(width.ok_or("Missing WebM video width.")?).map_err(|_|"WebM video width overflow.")?;
+        let h=u32::try_from(height.ok_or("Missing WebM video height.")?).map_err(|_|"WebM video height overflow.")?;
+        if w==0||h==0||w>8192||h>8192 {return Err("WebM video dimensions exceed allowance.".into())}
+        Some((w,h))
+    } else {None};
+    let channels=if codec==WebmCodec::Opus && kind==Some(2) && width.is_none() && height.is_none() {
+        let count=u16::try_from(channels.ok_or("Missing WebM Opus channel count.")?).map_err(|_|"WebM channel count overflow.")?;
+        if !(1..=8).contains(&count) {return Err("WebM Opus channels exceed allowance.".into())}
+        Some(count)
+    } else {None};
+    if dimensions.is_none()&&channels.is_none() {return Err("WebM track type and codec disagree.".into())}
+    Ok(WebmTrack{number,uid,codec,dimensions,channels})
+}
+
+/// Inspect only the initialization boundary and offered track identities.
+/// This does not admit VP9 or Opus decoding or claim to parse media packets.
+pub(crate) fn parse_webm_init(data:&[u8])->Result<WebmInit,String> {
+    if data.len()>1024*1024 {return Err("WebM initialization exceeds 1 MiB.".into())}
+    let mut at=0;
+    let header=webm_next(data,&mut at,data.len())?.filter(|e|e.id==0x1a45dfa3)
+        .ok_or("Missing WebM EBML header.")?;
+    let mut pos=header.body.start;
+    let mut doc_type=None;
+    while let Some(e)=webm_next(data,&mut pos,header.body.end)? {
+        if e.id==0x4282 {
+            unique(&mut doc_type,&data[e.body])?;
+        }
+    }
+    if doc_type!=Some(&b"webm"[..]) {return Err("EBML document is not WebM.".into())}
+    if vint(data,&mut at,true)?!=0x18538067 {return Err("Missing WebM Segment header.".into())}
+    let segment_start=at;
+    let declared=webm_size(data,&mut at)?;
+    let end=match declared {
+        Some(size)=>{
+            let limit=at.checked_add(size).ok_or("WebM Segment size overflow.")?;
+            if limit<data.len() {return Err("Trailing data follows the declared WebM Segment.".into())}
+            limit.min(data.len())
+        },
+        None=>data.len(),
+    };
+    if end<at || at<segment_start {return Err("Invalid WebM Segment boundary.".into())}
+    let (mut info,mut tracks)=(false,None);
+    let mut scale=1_000_000u64;
+    let mut consumed=at;
+    while at<end {
+        let mut probe=at;
+        let id=vint(&data[..end],&mut probe,true)?;
+        if id==0x1f43b675 {
+            if !info||tracks.is_none() {return Err("WebM Cluster precedes initialization tracks.".into())}
+            break;
+        }
+        if id==0x1a45dfa3 {return Err("New EBML header interrupts WebM initialization.".into())}
+        let e=webm_next(data,&mut at,end)?.unwrap();
+        match e.id {
+            0x1549a966=>{
+                if info||tracks.is_some() {return Err("WebM Segment Info is duplicated or out of order.".into())}
+                info=true;
+                let mut i=e.body.start;
+                while let Some(f)=webm_next(data,&mut i,e.body.end)? {
+                    if f.id==0x2ad7b1 {scale=webm_uint(data,f.body)?}
+                }
+            }
+            0x1654ae6b=>{
+                if !info||tracks.is_some() {return Err("WebM Tracks are duplicated or out of order.".into())}
+                let mut i=e.body.start;
+                let mut entries=Vec::new();
+                while let Some(f)=webm_next(data,&mut i,e.body.end)? {
+                    if f.id==0xae {
+                        if entries.len()>=2 {return Err("WebM track count exceeds allowance.".into())}
+                        entries.push(webm_track(data,f.body)?);
+                    }
+                }
+                if entries.is_empty() {return Err("WebM Tracks are empty.".into())}
+                if entries.len()==2 && (entries[0].number==entries[1].number||entries[0].uid==entries[1].uid||entries[0].codec==entries[1].codec) {
+                    return Err("WebM track identities or kinds are duplicated.".into())
+                }
+                tracks=Some(entries);
+            }
+            _=>{},
+        }
+        consumed=at;
+    }
+    if !info||scale==0 {return Err("Missing WebM Segment Info or invalid timecode scale.".into())}
+    let tracks=tracks.ok_or("Missing WebM Tracks.")?;
+    Ok(WebmInit{timecode_scale:scale,tracks,consumed})
+}
+
+/// Read one complete WebM Cluster into packet ranges without decoding codecs.
+pub(crate) fn parse_webm_cluster(data:&[u8],init:&WebmInit)->Result<WebmCluster,String> {
+    if data.len()>16*1024*1024 {return Err("WebM Cluster exceeds 16 MiB.".into())}
+    let mut at=0;
+    if vint(data,&mut at,true)?!=0x1f43b675 {return Err("Missing WebM Cluster header.".into())}
+    let size=webm_size(data,&mut at)?;
+    let end=match size {
+        Some(length)=>at.checked_add(length).filter(|&end|end==data.len()).ok_or("WebM Cluster length does not match the media segment.")?,
+        None=>data.len(),
+    };
+    let mut stamp=None;
+    let mut last=None;
+    let mut packets=Vec::new();
+    let mut present=0u8;
+    while let Some(e)=webm_next(data,&mut at,end)? {
+        match e.id {
+            0xe7=>{
+                if !packets.is_empty() {return Err("WebM Cluster Timecode follows a block.".into())}
+                unique(&mut stamp,webm_uint(data,e.body)?)?;
+            }
+            0xa3=>{
+                let cluster=stamp.ok_or("WebM Cluster Timecode must precede blocks.")?;
+                if packets.len()>=2048 {return Err("WebM Cluster packet count exceeds allowance.".into())}
+                let bytes=&data[e.body.clone()];
+                let mut offset=0;
+                let number=vint(bytes,&mut offset,false)?;
+                let track=init.tracks.iter().position(|t|t.number==number)
+                    .ok_or("WebM SimpleBlock refers to an unknown track.")?;
+                let header=bytes.get(offset..offset+3).ok_or("Truncated WebM SimpleBlock.")?;
+                if header[2]&0x7f!=0 {return Err("Laced/invisible/discardable WebM blocks are not implemented in this slice.".into())}
+                let relative=i16::from_be_bytes([header[0],header[1]]);
+                let ticks=i128::from(cluster)+i128::from(relative);
+                let nanos=u64::try_from(ticks).ok().and_then(|ticks|ticks.checked_mul(init.timecode_scale))
+                    .ok_or("Negative or overflowing WebM timestamp.")?;
+                let presentation=Duration::from_nanos(nanos);
+                if last.is_some_and(|prior|presentation<prior) {return Err("WebM Cluster blocks are out of presentation order.".into())}
+                last=Some(presentation);
+                let body=e.body.start+offset+3..e.body.end;
+                if body.is_empty()||body.len()>8*1024*1024 {return Err("WebM packet size exceeds allowance.".into())}
+                present|=1<<track;
+                packets.push(WebmPacket{track:number,presentation,keyframe:header[2]&0x80!=0,body});
+            }
+            0xec=>{},
+            _=>return Err("Unsupported WebM Cluster child in this bounded slice.".into()),
+        }
+    }
+    if stamp.is_none()||packets.is_empty()||present!=(1u8<<init.tracks.len())-1 {
+        return Err("WebM Cluster lacks timecode or a packet from each track.".into())
+    }
+    Ok(WebmCluster{packets})
 }
 #[derive(Default)]
 struct Track {
@@ -413,6 +653,108 @@ pub fn load(
         },
         audio,
     })
+}
+
+#[cfg(test)]
+mod webm_init_tests {
+    use super::*;
+    fn element(id:&[u8],body:&[u8])->Vec<u8> {
+        assert!(body.len()<127);
+        let mut bytes=Vec::from(id);
+        bytes.push(0x80|body.len() as u8);
+        bytes.extend_from_slice(body);
+        bytes
+    }
+    fn entry(number:u8,codec:&[u8],kind:u8)->Vec<u8> {
+        let mut body=element(&[0xd7],&[number]);
+        body.extend(element(&[0x73,0xc5],&[number]));
+        body.extend(element(&[0x83],&[kind]));
+        body.extend(element(&[0x86],codec));
+        let detail=if kind==1 {
+            let mut video=element(&[0xb0],&[64]);video.extend(element(&[0xba],&[48]));
+            element(&[0xe0],&video)
+        } else {element(&[0xe1],&element(&[0x9f],&[2]))};
+        body.extend(detail);
+        element(&[0xae],&body)
+    }
+    fn init()->Vec<u8> {
+        let header=element(&[0x1a,0x45,0xdf,0xa3],&element(&[0x42,0x82],b"webm"));
+        let info=element(&[0x15,0x49,0xa9,0x66],&element(&[0x2a,0xd7,0xb1],&[0x0f,0x42,0x40]));
+        let mut entries=entry(1,b"V_VP9",1);
+        entries.extend(entry(2,b"A_OPUS",2));
+        let tracks=element(&[0x16,0x54,0xae,0x6b],&entries);
+        let mut out=header;
+        out.extend_from_slice(&[0x18,0x53,0x80,0x67,0xff]);
+        out.extend(info);
+        out.extend(element(&[0xec],&[]));
+        out.extend(tracks);
+        out
+    }
+    #[test]
+    fn webm_init_identifies_bounded_vp9_opus_tracks_before_cluster() {
+        let mut bytes=init();
+        let length=bytes.len();
+        bytes.extend_from_slice(&[0x1f,0x43,0xb6,0x75,0xff]);
+        let parsed=parse_webm_init(&bytes).unwrap();
+        assert_eq!(parsed.timecode_scale,1_000_000);
+        assert_eq!(parsed.consumed,length);
+        assert_eq!(parsed.tracks,[WebmTrack{number:1,uid:1,codec:WebmCodec::Vp9,dimensions:Some((64,48)),channels:None},WebmTrack{number:2,uid:2,codec:WebmCodec::Opus,dimensions:None,channels:Some(2)}]);
+        assert_eq!(parse_webm_init(&bytes[..length]).unwrap(),parsed);
+    }
+    #[test]
+    fn webm_init_rejects_wrong_document_order_identity_and_bounds() {
+        let mut bytes=init();
+        let type_at=bytes.windows(4).position(|part|part==b"webm").unwrap();
+        bytes[type_at..type_at+4].copy_from_slice(b"test");
+        assert!(parse_webm_init(&bytes).is_err());
+        let bytes=init();
+        for end in [0,1,4,8,bytes.len()-1] {assert!(parse_webm_init(&bytes[..end]).is_err())}
+        let mut bytes=init();
+        let audio=bytes.windows(6).position(|part|part==b"A_OPUS").unwrap();
+        bytes[audio..audio+6].copy_from_slice(b"A_BORK");
+        assert!(parse_webm_init(&bytes).is_err());
+        let mut bytes=init();
+        let cluster=[0x1f,0x43,0xb6,0x75,0xff];
+        let segment=bytes.windows(5).position(|part|part==[0x18,0x53,0x80,0x67,0xff]).unwrap()+5;
+        bytes.splice(segment..segment,cluster);
+        assert!(parse_webm_init(&bytes).is_err());
+    }
+    fn block(track:u8,millis:i16,flags:u8,payload:&[u8])->Vec<u8> {
+        let mut body=vec![0x80|track];
+        body.extend_from_slice(&millis.to_be_bytes());
+        body.push(flags);
+        body.extend_from_slice(payload);
+        element(&[0xa3],&body)
+    }
+    #[test]
+    fn webm_cluster_extracts_ordered_vp9_opus_packets_without_decoding() {
+        let init=parse_webm_init(&init()).unwrap();
+        let mut body=element(&[0xe7],&[0]);
+        body.extend(block(1,0,0x80,&[0x12,0x34]));
+        body.extend(block(2,1,0x80,&[0x56,0x78]));
+        let mut bytes=vec![0x1f,0x43,0xb6,0x75,0xff];
+        bytes.extend(body);
+        let cluster=parse_webm_cluster(&bytes,&init).unwrap();
+        assert_eq!(cluster.packets.len(),2);
+        assert_eq!(cluster.packets[0].track,1);
+        assert_eq!(cluster.packets[0].presentation,Duration::ZERO);
+        assert!(cluster.packets[0].keyframe);
+        assert_eq!(&bytes[cluster.packets[0].body.clone()],&[0x12,0x34]);
+        assert_eq!(cluster.packets[1].track,2);
+        assert_eq!(cluster.packets[1].presentation,Duration::from_millis(1));
+        assert_eq!(&bytes[cluster.packets[1].body.clone()],&[0x56,0x78]);
+        let mut no_time=vec![0x1f,0x43,0xb6,0x75,0xff];
+        no_time.extend(block(1,0,0x80,&[1]));
+        assert!(parse_webm_cluster(&no_time,&init).is_err());
+        let mut wrong_track=vec![0x1f,0x43,0xb6,0x75,0xff];
+        wrong_track.extend(element(&[0xe7],&[0]));
+        wrong_track.extend(block(3,0,0x80,&[1]));
+        assert!(parse_webm_cluster(&wrong_track,&init).is_err());
+        let mut laced=bytes;
+        let flag=laced.windows(4).position(|part|part==[0x81,0,0,0x80]).unwrap()+3;
+        laced[flag]=0x82;
+        assert!(parse_webm_cluster(&laced,&init).is_err());
+    }
 }
 
 #[cfg(test)]
