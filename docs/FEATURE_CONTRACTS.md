@@ -716,3 +716,8 @@ Ordinary horizontal block and inline-block text, and anonymous flex/grid text it
 ### Collapsed word spacing
 
 Collapsed horizontal text supports normal and signed length/calc word-spacing, including computed inherited lengths, custom properties and native inline style mutation. The retained space owns its font and extra spacing across inline boundaries; wrapping and selected intrinsic summaries use the same collapsed gap while word glyph advances, tabs and zero/default behavior retain their existing metrics. Percentage word spacing is not supported. Non-default spacing in preserved whitespace, non-ASCII word separators, vertical/bidi text, complete shaping, resolved-style readback and full accessibility acceptance remain partial.
+
+
+### Preserved ASCII word spacing
+
+Signed length word spacing also applies to retained ASCII spaces in horizontal pre, pre-wrap and break-spaces text, including preserved nowrap. Native font positions keep their original fractional advances and kerning while spacing moves later glyphs; bitmap fallback uses the same character positions for paint and hit testing. Preserved wrapping, tab stops, forced breaks and selected intrinsic summaries include the adjusted spaces. Default spacing retains the existing path. Percentage spacing, non-ASCII separator semantics, vertical/bidi text, complete shaping and full accessibility acceptance remain partial.

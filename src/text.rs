@@ -36,6 +36,7 @@ pub struct Shape {
     scale: i32,
     pub ascent: i32,
     pub descent: i32,
+    non_monotonic: bool,
 }
 
 #[derive(Clone, Default)]
@@ -43,6 +44,7 @@ pub struct Pen {
     x: f32,
     previous_x: f32,
     previous: Option<(Arc<Face>, u16)>,
+    word_spacing_offset: f32,
 }
 
 impl FontSpec {
@@ -138,6 +140,18 @@ impl FontSpec {
         pen.x.round() as i32
     }
 
+    /// Keep spacing separate from the font pen, including its fractional kern.
+    pub(crate) fn advance_pen_spaced(&self, pen: &mut Pen, character: char, spacing: i32) -> i32 {
+        let width = self.advance_pen(pen, character);
+        if spacing == 0 && pen.word_spacing_offset == 0.0 { return width; }
+        if spacing != 0 && character == ' ' && self.face(character).is_none_or(|face| {
+            face.font.advance(face.font.glyph_index(character), self.size) > 0.0
+        }) {
+            pen.word_spacing_offset = (pen.word_spacing_offset + spacing as f32).clamp(-1_000_000.0, 1_000_000.0);
+        }
+        (pen.x + pen.word_spacing_offset).clamp(-1_000_000.0, 1_000_000.0).round() as i32
+    }
+
     pub fn measure(&self, text: &str) -> i32 {
         let mut pen = Pen::default();
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
@@ -199,6 +213,7 @@ impl FontSpec {
             scale: self.scale,
             ascent,
             descent,
+            non_monotonic: false,
         }
     }
 
@@ -224,6 +239,7 @@ impl FontSpec {
                 x: (glyph.x + glyph.advance).min(1_000_000.0),
                 previous_x: glyph.x,
                 previous: glyph.face.as_ref().map(|face| (face.clone(), glyph.id)),
+                word_spacing_offset: 0.0,
             };
             for character in suffix.chars() {
                 self.advance_pen(&mut pen, character);
@@ -238,6 +254,38 @@ impl FontSpec {
 }
 
 impl Shape {
+    /// Preserve original font positions and add spacing only after advancing spaces.
+    pub(crate) fn with_word_spacing(mut self, spacing: i32) -> Self {
+        if spacing == 0 { return self; }
+        let mut offset = 0i32;
+        for (index, glyph) in self.glyphs.iter_mut().enumerate() {
+            glyph.x = (glyph.x + offset as f32).clamp(-1_000_000.0, 1_000_000.0);
+            self.positions[index] = self.positions[index].saturating_add(offset).clamp(-1_000_000, 1_000_000);
+            if glyph.character == ' ' && glyph.advance > 0.0 {
+                glyph.advance += spacing as f32;
+                offset = offset.saturating_add(spacing).clamp(-1_000_000, 1_000_000);
+            }
+        }
+        if let Some(last) = self.positions.last_mut() { *last = last.saturating_add(offset).clamp(-1_000_000, 1_000_000); }
+        self.non_monotonic = self.positions.windows(2).any(|pair| pair[1] < pair[0]);
+        self
+    }
+
+    /// The existing bitmap glyphs also use shaped positions when spaces move.
+    pub(crate) fn bitmap_word_spaced(text: &str, scale: i32, spacing: i32, bold: bool, italic: bool) -> Self {
+        let mut glyphs = Vec::new();
+        let mut positions = vec![0];
+        let advance = (GLYPH_ADVANCE * scale) as f32;
+        let mut x = 0.0f32;
+        for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
+            glyphs.push(Glyph { face: None, id: 0, character, x, advance, bold, italic });
+            x = (x + advance).min(1_000_000.0);
+            positions.push(x.round() as i32);
+        }
+        Self { glyphs, positions, size: (8 * scale) as f32, scale,
+            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false }.with_word_spacing(spacing)
+    }
+
     /// Conservative actual ink, including synthetic bold/italic and the
     /// existing bitmap fallback if a later glyph cache access is unavailable.
     /// Called only by opacity paint preflight after admitting glyph visits.
@@ -303,6 +351,15 @@ impl Shape {
             .count()
     }
     pub fn hit(&self, x: i32) -> usize {
+        if self.non_monotonic {
+            // Signed spacing can move a later caret behind an earlier one.
+            let (mut best, mut distance) = (0, i64::MAX);
+            for (index, &position) in self.positions.iter().enumerate() {
+                let next = (i64::from(x) - i64::from(position)).abs();
+                if next <= distance { best = index; distance = next; }
+            }
+            return best;
+        }
         self.positions
             .windows(2)
             .take_while(|pair| x >= pair[0] + (pair[1] - pair[0]) / 2)
