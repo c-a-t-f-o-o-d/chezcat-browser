@@ -233,6 +233,7 @@ fn toolbar_icons_navigate_and_refresh_the_displayed_local_document() {
         kind: NavigationKind::History(previous, Some(0)),
         mode: crate::http::FetchMode::Normal,
         request: app.history.borrow().entry(previous).unwrap().request.clone(),
+        attachment_policy: None,
         committed: false,
         scroll_target: None,
     });

@@ -387,7 +387,7 @@ mod tests {
 
             app.pending = Some(crate::app::Pending {
                 id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,
-                request: Request::Get, committed: false, scroll_target: None,
+                request: Request::Get, attachment_policy: None, committed: false, scroll_target: None,
             });
             app.cancel_provisional_script_requests();
             app.poll_native_page();
@@ -438,7 +438,7 @@ mod tests {
             let id = app.next_request + 1;
             app.pending = Some(crate::app::Pending {
                 id, location: location.clone(), kind: NavigationKind::New, mode: FetchMode::Normal,
-                request: Request::Get, committed: false, scroll_target: None,
+                request: Request::Get, attachment_policy: None, committed: false, scroll_target: None,
             });
             app.cancel_provisional_script_requests();
             worker_done.recv_timeout(Duration::from_secs(5)).expect("XHR completion was not queued");
@@ -535,7 +535,7 @@ mod tests {
                 let id = app.next_request + 1;
                 app.pending = Some(crate::app::Pending {
                     id, location: location.clone(), kind: NavigationKind::New, mode: FetchMode::Normal,
-                    request: Request::Get, committed: false, scroll_target: None,
+                    request: Request::Get, attachment_policy: None, committed: false, scroll_target: None,
                 });
                 app.cancel_provisional_script_requests();
                 release.send(()).unwrap();
@@ -622,7 +622,7 @@ mod tests {
                     let id = app.next_request + 1;
                     app.pending = Some(crate::app::Pending {
                         id, location, kind: NavigationKind::New, mode: FetchMode::Normal,
-                        request: Request::Get, committed: false, scroll_target: None,
+                        request: Request::Get, attachment_policy: None, committed: false, scroll_target: None,
                     });
                     assert!(!app.native_resource_delivery_ready());
                     assert!(!app.poll_native_resources());
@@ -891,7 +891,7 @@ mod tests {
                 }));
                 app.pending = Some(crate::app::Pending {
                     id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,
-                    request: Request::Get, committed: false, scroll_target: None,
+                    request: Request::Get, attachment_policy: None, committed: false, scroll_target: None,
                 });
                 app.cancel_provisional_script_requests();
                 app.retry_pending_native_completion();

@@ -261,6 +261,7 @@ struct Pending {
     kind: NavigationKind,
     mode: crate::http::FetchMode,
     request: crate::http::Request,
+    attachment_policy: Option<crate::csp::PolicySet>,
     committed: bool,
     scroll_target: Option<LoadingScroll>,
 }
@@ -953,6 +954,7 @@ impl App {
             kind,
             mode,
             request: request.clone(),
+            attachment_policy: form_policy.clone(),
             committed: false,
             scroll_target: None,
         });
@@ -1042,7 +1044,15 @@ impl App {
                 .as_ref()
                 .is_some_and(|pending| pending.id == id)
             {
-                self.download_received(response);
+                let blocked = self.pending.as_ref().and_then(|pending|
+                    pending.attachment_policy.as_ref())
+                    .and_then(|policy| policy.allows_link_download().err());
+                if let Some(error) = blocked {
+                    self.status = format!("Download: {error}");
+                    self.failed = false;
+                } else {
+                    self.download_received(response);
+                }
                 self.address.set(&self.location.display());
                 changed = true;
             }

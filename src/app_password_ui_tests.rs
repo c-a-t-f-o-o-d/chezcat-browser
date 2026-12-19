@@ -668,6 +668,7 @@ fn password_queued_offer_is_canceled_by_stop_or_opening_a_local_document() {
             kind: NavigationKind::New,
             mode: crate::http::FetchMode::Normal,
             request: submission.request,
+            attachment_policy: None,
             committed: false,
             scroll_target: None,
         });
