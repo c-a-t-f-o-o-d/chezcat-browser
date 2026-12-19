@@ -9,6 +9,8 @@ pub struct CalculatedLength {
     pub(crate) percentage: bool,
     // Preserve present zero units for calculated-value serialization.
     units: u8,
+    // A literal viewport dimension must not acquire a specified calc wrapper.
+    literal: bool,
 }
 impl CalculatedLength {
     pub(crate) fn resolve(self, reference: f32, font: f32, root: f32) -> Option<f64> {
@@ -35,7 +37,8 @@ impl CalculatedLength {
     }
     // Transform computed values resolve font lengths, but keep percentages
     // (including an explicit zero percent) until the real reference box exists.
-    pub(crate) fn transform_computed(mut self, font: f32, root: f32) -> Option<Length> {
+    pub(crate) fn transform_computed(mut self, font: f32, root: f32, environment: Option<MediaEnvironment>) -> Option<Length> {
+        self = self.viewport(environment);
         let pixels = self.resolve(0.0, font, root)?;
         if !pixels.is_finite() || pixels.abs() > 100_000.0 { return None; }
         if self.units & !2 != 0 { self.units = (self.units & 2) | 1; }
@@ -47,6 +50,14 @@ impl CalculatedLength {
         })
     }
     pub(crate) fn transform_text(self) -> String {
+        if self.literal {
+            for (slot, unit) in [(4, "vw"), (5, "vh")] {
+                if self.units == 1 << slot {
+                    let value = self.coefficients[slot];
+                    return format!("{}{unit}", if value == 0.0 { 0.0 } else { value });
+                }
+            }
+        }
         let mut text = String::from("calc(");
         let mut first = true;
         // Percentage first, then dimension units in ASCII order.
@@ -280,6 +291,7 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
         nonnegative: !negative,
         percentage: false,
         units: 1 << slot,
+        literal: true,
     }))
 }
 pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironment>) -> Length {
@@ -343,23 +355,24 @@ fn length_value(c: [f64; 6], units: u8, negative: bool) -> Option<Length> {
         nonnegative: !negative,
         percentage,
         units,
+        literal: false,
     }))
 }
 
 
-// A transform has a ready length/percentage reference consumer, but no viewport
-// math consumer. Keep its existing coefficient bound instead of clamping it.
+// Keep the transform coefficient bound instead of clamping it. Its computed
+// consumer resolves viewport terms from the actual supplied CSS environment.
 // The outer transform grammar checks source size/depth before this evaluator.
 pub(super) fn transform_length(source: &str) -> Option<Length> {
     if source.as_bytes().contains(&0x0b) { return None; }
     let Value::Length(c, units) = calculation(source, false)? else { return None; };
-    if c[4] != 0.0 || c[5] != 0.0
-        || !c.iter().all(|v| v.is_finite() && v.abs() <= 10_000.0)
+    if !c.iter().all(|v| v.is_finite() && v.abs() <= 10_000.0)
     { return None; }
     Some(Length::Calc(CalculatedLength {
         coefficients: c.map(|v| v as f32),
         nonnegative: false,
         percentage: units & 2 != 0,
         units,
+        literal: false,
     }))
 }
