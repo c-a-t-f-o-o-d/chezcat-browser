@@ -1127,6 +1127,7 @@ pub struct PreparedInlineClassic {
 }
 
 pub trait Host {
+    fn media_source_origin(&self)->Option<String> {None}
     fn begin_dynamic_script_candidates(&mut self) {}
     fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
     fn prepare_dynamic_script_candidate(&mut self, _node: usize) -> Result<Option<PreparedInlineClassic>, String> { Ok(None) }
