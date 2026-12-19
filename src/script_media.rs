@@ -825,6 +825,10 @@ impl Bridge<'_> {
             n.namespace==crate::html::Namespace::Html
                 && matches!(&n.kind,NodeKind::Element {tag,..} if tag=="video"||tag=="audio")))
     }
+    pub(super) fn audio_interface_receiver(&self,object:u32)->bool {
+        self.media_interface_receiver(object)
+            && node_index(object).is_some_and(|node|tag(self.doc,node)=="audio")
+    }
     pub(super) fn video_interface_receiver(&self,object:u32)->bool {
         self.media_interface_receiver(object)&&node_index(object).is_some_and(|node|tag(self.doc,node)=="video")
     }
@@ -869,6 +873,16 @@ impl Bridge<'_> {
         if key == "src" {return self.reflected_url(node,"src").map(Some);}
         if key == "controls" {
             return Ok(Some(Value::Bool(self.doc.attr(node, "controls").is_some())));
+        }
+        if self.audio_interface_receiver(object) {
+            return Ok(Some(match key {
+                "currentSrc" => Value::String(String::new()),
+                "currentTime" | "networkState" | "readyState" => Value::Number(0.0),
+                "duration" => Value::Number(f64::NAN),
+                "paused" => Value::Bool(true),
+                "ended" | "seeking" => Value::Bool(false),
+                _ => return Ok(None),
+            }));
         }
         if key == "currentSrc" {
             let source = self
