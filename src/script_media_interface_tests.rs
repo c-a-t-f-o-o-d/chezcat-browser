@@ -231,6 +231,31 @@ fn media_interface_native_getter_work_refusal_leaves_source_and_recovers() {
 }
 
 #[test]
+fn video_controlslist_is_inert_content_data_with_native_attribute_identity() {
+    let(mut doc,mut forms,mut page,_)=fixture();
+    let source=page.state.embedded_video.as_ref().unwrap().retired.clone();
+    evaluate(&mut page,&mut doc,&mut forms,r#"
+video.setAttribute('controlsList','nodownload nofullscreen');
+var hint=video.getAttributeNode('controlslist');
+if(!hint||hint.value!=='nodownload nofullscreen'||video.getAttribute('CONTROLSLIST')!==hint.value)
+    throw 'video hint storage';
+video.setAttribute('controlslist','noremoteplayback');
+if(video.getAttributeNode('controlslist')!==hint||hint.value!=='noremoteplayback')
+    throw 'video hint identity';
+video.removeAttribute('controlslist');
+if(video.hasAttribute('controlslist')||hint.ownerElement!==null)throw 'video hint removal';
+var created=document.createElement('video');created.setAttribute('controlslist','nodownload');
+if(created.getAttribute('controlslist')!=='nodownload')throw 'created video hint';
+var audio=document.getElementById('audio');
+"#);
+    assert!(Arc::ptr_eq(&source,&page.state.embedded_video.as_ref().unwrap().retired));
+    assert!(!page.has_media_selection());
+    let refused=page.console_eval(&mut doc,&mut forms,"audio.setAttribute('controlslist','nodownload');");
+    assert_eq!(refused.errors,1,"{}",page.report());
+    evaluate(&mut page,&mut doc,&mut forms,"if(audio.hasAttribute('controlslist'))throw 'audio hint admitted';");
+}
+
+#[test]
 fn first_connected_created_video_gets_an_empty_single_player_binding() {
     let mut doc=crate::html::parse("<html><body><p id=after>After</p></body></html>");
     doc.scripting_enabled=true;
