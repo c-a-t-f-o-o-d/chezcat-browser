@@ -897,7 +897,7 @@ impl App {
     }
 
     fn start_checked_request(&mut self, navigation: NavigationRequest) {
-        let NavigationRequest { location, kind, mode, request, form_policy, link_origin, link_policy, local } = navigation;
+        let NavigationRequest { location, kind, mode, mut request, form_policy, link_origin, link_policy, local } = navigation;
         if local {
             if !matches!(kind, NavigationKind::Reload { .. }) {
                 self.cancel_pending();
@@ -908,6 +908,19 @@ impl App {
                 Err(error) => self.navigation_error(&location.display(), error),
             }
             return;
+        }
+        // An enforced sandbox without allow-same-origin has an opaque form
+        // initiator. The URL still selects the destination, but cannot grant
+        // SameSite authority or a non-null POST Origin header.
+        let opaque_form = match form_policy.as_ref()
+            .map(crate::csp::PolicySet::form_post_opaque_origin).transpose() {
+            Ok(value) => value.unwrap_or(false),
+            Err(error) => { self.error(error); return; }
+        };
+        if opaque_form {
+            if let crate::http::Request::FormPost { origin, .. } = &mut request {
+                *origin = None;
+            }
         }
         // Complete only an already-finished owned document before replacement
         if matches!(kind, NavigationKind::New | NavigationKind::History(..) | NavigationKind::Reload { .. }) {
@@ -969,6 +982,10 @@ impl App {
             // A UI reload preserves how the committed document was reached;
             // it cannot upgrade a cross-site POST into a same-site request.
             options.cookie_same_site = Some(self.cookie_same_site);
+        }
+        if opaque_form {
+            options.cookie_origin = None;
+            options.cookie_same_site = Some(false);
         }
         if matches!(
             kind,
