@@ -49,6 +49,38 @@ fn clear_site_data_contexts_requires_secure_credential_eligible_exact_directive(
 }
 
 #[test]
+fn clear_site_data_cache_requires_secure_eligible_quoted_directive_and_scopes_origin() {
+    let session = crate::cookies::Session::default();
+    let source = crate::url::parse("https://api.example.test/logout").unwrap().0;
+    let same = crate::url::parse("https://api.example.test/write").unwrap().0;
+    let sibling = crate::url::parse("https://api.example.test:444/write").unwrap().0;
+    let other = crate::url::parse("https://other.example.test/write").unwrap().0;
+    let plain = crate::url::parse("http://api.example.test/logout").unwrap().0;
+    let access = crate::cookies::Access::new(Some(&source), &source);
+    for invalid in ["cache", "\"Cache\"", "\"cache\"x", "\"storage\""] {
+        let headers = vec![("Clear-Site-Data".into(), invalid.into())];
+        store_response_cookies(Some(&session), &source, access, true,
+            Some(session.clear_generation().unwrap()), &headers).unwrap();
+        assert_eq!(session.cache_generation(&same).unwrap(), 0, "{invalid}");
+    }
+    let headers = vec![("Clear-Site-Data".into(), "\"cache\"".into())];
+    store_response_cookies(None, &source, access, true, None, &headers).unwrap();
+    store_response_cookies(Some(&session), &plain,
+        crate::cookies::Access::new(Some(&plain), &plain), true,
+        Some(session.clear_generation().unwrap()), &headers).unwrap();
+    assert_eq!(session.cache_generation(&same).unwrap(), 0);
+    store_response_cookies(Some(&session), &source, access, true,
+        Some(session.clear_generation().unwrap()), &headers).unwrap();
+    assert_eq!(session.cache_generation(&same).unwrap(), 1);
+    assert_eq!(session.cache_generation(&sibling).unwrap(), 0);
+    assert_eq!(session.cache_generation(&other).unwrap(), 0);
+    let headers = vec![("Clear-Site-Data".into(), "\"*\"".into())];
+    store_response_cookies(Some(&session), &source, access, true,
+        Some(session.clear_generation().unwrap()), &headers).unwrap();
+    assert_eq!(session.cache_generation(&same).unwrap(), 2);
+}
+
+#[test]
 fn clear_site_data_cookies_removes_secure_site_after_set_cookie_only() {
     let cookies = crate::cookies::Session::default();
     let source = crate::url::parse("https://login.example.test/logout").unwrap().0;

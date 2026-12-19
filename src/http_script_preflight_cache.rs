@@ -17,12 +17,14 @@ pub(super) struct Key<'a> {
     pub origin: &'a str,
     pub target: &'a HttpUrl,
     pub credentialed: bool,
+    pub generation: u64,
 }
 
 struct Grant {
     origin: String,
     target: HttpUrl,
     credentialed: bool,
+    generation: u64,
     expires: Instant,
     methods: Vec<String>,
     headers: Vec<String>,
@@ -54,7 +56,7 @@ impl PreflightCache {
         grants.retain(|grant| grant.expires > now);
         grants
             .iter()
-            .find(|grant| grant.matches(key))
+            .find(|grant| grant.matches(key) && grant.generation == key.generation)
             .is_some_and(|grant| {
                 let wildcard = !grant.credentialed;
                 ((!force && method.cors_safelisted())
@@ -103,6 +105,7 @@ impl PreflightCache {
                 origin: copy_text(key.origin)?,
                 target: copy_url(key.target)?,
                 credentialed: key.credentialed,
+                generation: key.generation,
                 expires,
                 methods: copy_tokens(methods)?,
                 headers: copy_tokens(headers)?,
