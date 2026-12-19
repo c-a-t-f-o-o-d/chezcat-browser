@@ -771,6 +771,7 @@ impl Site {
                                     while !ready.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(2)); }
                                     "<title>Delayed document</title>"
                                 }
+                                ("GET", "/links") => "<title>Links</title><a href=/result>Open result</a>",
                                 ("GET", "/form") => "<title>Form page</title><form action=/result method=post><input name=q value=private-body><button id=send>Send</button></form>",
                                 ("POST", "/result") => "<title>POST result</title><script>setTimeout(function(){document.title='Callback ran';},600000);</script>",
                                 ("GET", "/result") => "<title>GET result</title>",
@@ -1484,6 +1485,55 @@ fn browser_navigation_fetch_metadata_distinguishes_address_bar_and_page_links() 
     for request in [direct, link, same_site, foreign] {
         assert_eq!(field(request, "Sec-Fetch-Mode"), ["navigate"]);
         assert_eq!(field(request, "Sec-Fetch-Dest"), ["document"]);
-        assert!(field(request, "Sec-Fetch-User").is_empty());
+    }
+    assert!(field(direct, "Sec-Fetch-User").is_empty());
+    for request in [link, same_site, foreign] {
+        assert_eq!(field(request, "Sec-Fetch-User"), ["?1"]);
+    }
+}
+
+#[test]
+fn native_page_link_fetch_user_matched_wire() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app("<title>Local start</title>");
+    let site = Site::new();
+    site.open(&mut app, "/links");
+    let run = app.page.runs.iter().find(|run| run.link.is_some()).unwrap();
+    let x = run.x + 2;
+    let page_y = run.y + 2;
+    assert_eq!(app.page.link_at(x, page_y), Some("/result"));
+    let y = app.content_top() + page_y - app.scroll;
+    app.pointer_down(x, y, false);
+    app.pointer_up(x, y);
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let seen = site.seen.lock().unwrap();
+    let direct = seen.iter().find(|request| request.path == "/links").unwrap();
+    let link = seen.iter().find(|request| request.path == "/result").unwrap();
+    assert!(!direct.headers.contains("\r\nSec-Fetch-User:"));
+    assert!(link.headers.contains("\r\nSec-Fetch-User: ?1\r\n"),
+        "native page link must send activation metadata");
+}
+
+#[test]
+fn reload_and_script_navigation_do_not_claim_user_activation() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app("<title>Local start</title>");
+    let site = Site::new();
+    site.open(&mut app, "/form");
+    app.reload();
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let destination = navigation::resolve(&format!("{}/result", site.base), &app.base_location).unwrap();
+    app.start_network_request(destination, NavigationKind::ScriptNew,
+        crate::http::FetchMode::Normal, crate::http::Request::Get);
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let seen = site.seen.lock().unwrap();
+    let direct_and_reload: Vec<_> = seen.iter().filter(|request| request.path == "/form").collect();
+    assert_eq!(direct_and_reload.len(), 2);
+    let script = seen.iter().find(|request| request.path == "/result").unwrap();
+    for request in direct_and_reload.into_iter().chain(std::iter::once(script)) {
+        assert!(!request.headers.contains("\r\nSec-Fetch-User:"));
     }
 }
