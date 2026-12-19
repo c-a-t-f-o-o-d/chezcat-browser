@@ -337,6 +337,7 @@ pub struct Selection {
     pub abort: bool,
     pub emptied: bool,
     pub timeupdate: bool,
+    pub media_source: bool,
 }
 impl Snapshot {
     pub fn position(&self) -> Duration {

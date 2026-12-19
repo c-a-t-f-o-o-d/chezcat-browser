@@ -361,7 +361,20 @@ impl Page {
         }
     }
     pub fn take_media_selection(&mut self) -> Option<crate::embedded_video::Selection> {
-        self.state.media_changes.ready.take()
+        let mut selection=self.state.media_changes.ready.take()?;
+        self.runtime.detach_media_source();
+        if let Some(raw)=selection.raw.as_deref() {
+            if raw.starts_with("blob:") && self.runtime.attach_media_source_url(raw) {
+                selection.uri=Some(raw.to_owned());
+                selection.error=None;
+                selection.media_source=true;
+                if let Some(snapshot)=self.state.embedded_video.as_mut() {
+                    snapshot.current_src=raw.to_owned();
+                    snapshot.network=2;
+                }
+            }
+        }
+        Some(selection)
     }
     pub(crate) fn has_ready_media_selection(&self) -> bool { self.state.media_changes.ready.is_some() }
     pub fn has_media_selection(&self) -> bool {
@@ -665,6 +678,7 @@ impl Bridge<'_> {
             abort: pending.abort,
             emptied: pending.emptied,
             timeupdate: pending.timeupdate,
+            media_source: false,
         });
         Ok(())
     }
