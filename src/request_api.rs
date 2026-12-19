@@ -6,6 +6,18 @@ use super::function_reachability::Edge;
 use super::headers_api::{self, Guard, Pair};
 use super::*;
 use crate::http::script_request::forbidden_fetch_method;
+#[path = "fetch_data_url.rs"]
+pub(super) mod fetch_data_url;
+
+pub(super) enum PreparedFetch {
+    Network(crate::script_request_core::FetchStart, Option<usize>),
+    Data {
+        parsed: fetch_data_url::Parsed,
+        owner: u32,
+        signal: Option<u32>,
+        source_body: Option<usize>,
+    },
+}
 
 #[derive(Default)]
 pub(super) struct Roots {
@@ -796,18 +808,14 @@ impl Runtime {
         &mut self,
         args: &[Value],
         host: &mut dyn Host,
-    ) -> Result<(crate::script_request_core::FetchStart, Option<usize>), Fault> {
+    ) -> Result<PreparedFetch, Fault> {
         use crate::http::{ScriptMethod, ScriptOriginHeader, script_referrer};
 
         let RequestParts {
             owner, mut fields, source, inherited_body, inherited_headers, replacement_body,
             body_input, header_input, signal_source, guard, init_present, ..
         } = self.prepare_request_parts(args, None, host)?;
-        // Reject both URL inputs and prebuilt Requests before staging a
-        // body, consuming a source stream or contacting the network host.
-        if fields.url.starts_with("data:") {
-            return Err(type_error("Fetching data URLs is unavailable."));
-        }
+        let data_url = fields.url.starts_with("data:");
         let method = ScriptMethod::from_fetch(std::mem::take(&mut fields.method));
         if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
             || !matches!(fields.cache, "default" | "reload")
@@ -823,7 +831,7 @@ impl Runtime {
         } else {
             crate::http::FetchMode::Normal
         };
-        let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
+        let referrer_policy = if data_url || fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
             || inherit_document_referrer
         {
             None
@@ -833,7 +841,7 @@ impl Runtime {
         } else {
             return Err(type_error("This Fetch path requires a no-referrer request."));
         };
-        let origin_header = if fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
+        let origin_header = if !data_url && fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
             // Referrer suppression by an empty URL does not determine the
             // policy that Fetch uses to serialize Origin.
             if fields.referrer_policy != "no-referrer" {
@@ -860,7 +868,12 @@ impl Runtime {
             "manual" => crate::http::ScriptRedirect::Manual,
             _ => crate::http::ScriptRedirect::Follow,
         };
-        let target = crate::url::parse(&fields.url).map_err(|error| type_error(&error))?.0;
+        let target = if data_url { None } else {
+            Some(crate::url::parse(&fields.url).map_err(|error| type_error(&error))?.0)
+        };
+        let parsed_data = if data_url {
+            Some(fetch_data_url::parse(&fields.url).map_err(|error| type_error(&error))?)
+        } else { None };
         let source_body = source.filter(|_| inherited_body && !replacement_body);
         let body_text = match &body_input {
             Input::Text(text) => text.capacity(),
@@ -939,10 +952,20 @@ impl Runtime {
             }
             _ => unreachable!("Request integrity is a converted DOMString"),
         };
-        Ok((crate::script_request_core::FetchStart {
+        if data_url {
+            let parsed = parsed_data.expect("data URL was parsed before body staging");
+            self.work(parsed.body.len())?;
+            self.fetch_body_room(parsed.body.capacity())?;
+            if !integrity.is_empty() {
+                crate::subresource_integrity::verify(&integrity, true, &parsed.body, &|| Ok(()))
+                    .map_err(|error| type_error(&error))?;
+            }
+            return Ok(PreparedFetch::Data { parsed, owner, signal: signal_source, source_body });
+        }
+        Ok(PreparedFetch::Network(crate::script_request_core::FetchStart {
             owner,
             signal: signal_source,
-            target,
+            target: target.expect("HTTP Fetch target was parsed"),
             outgoing: crate::http::ScriptRequest { method, headers, body },
             credentials,
             redirect,
@@ -962,14 +985,68 @@ impl Runtime {
         }, source_body))
     }
 
+    fn fetch_data_response(
+        &mut self,
+        parsed: fetch_data_url::Parsed,
+        owner: u32,
+        signal: Option<u32>,
+        source_body: Option<usize>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let (token, promise) = self.new_unpublished_native_promise()?;
+        let Value::Object(promise_id) = &promise else { unreachable!() };
+        let promise_id = *promise_id;
+        let marker = self.transient_marker();
+        let result = (|| {
+            self.push_transient_value(&promise)?;
+            match host.admit_local_fetch(owner, signal) {
+                Ok(Some(reason)) => {
+                    self.reject_fetch_with_reason(&token, reason)?;
+                    return Ok(());
+                }
+                Ok(None) => {}
+                Err(NativePromiseFailure::Dom(name, message)) => {
+                    let reason = self.native_dom_exception(name, message)?;
+                    self.reject_fetch_with_reason(&token, reason)?;
+                    return Ok(());
+                }
+                Err(NativePromiseFailure::Fatal(error)) => return Err(Fault::new(error)),
+            }
+            let response = self.prepare_rooted_data_response(parsed)?;
+            if let Some(source) = source_body {
+                let body = self.objects[source].request.as_mut().unwrap().body.take();
+                self.finish_buffered_proxy(Owner::Request(source));
+                self.release_body_backing(body)?;
+            }
+            if let Err(error) = self.resolve_promise(promise_id, response, host) {
+                self.with_promise_exception(error, |runtime, reason| {
+                    runtime.promise_settle(promise_id, reason, true)
+                })?;
+            }
+            Ok(())
+        })();
+        self.restore_transient_marker(marker);
+        if let Err(error) = result {
+            self.discard_unpublished_native_promise(&token);
+            return Err(error);
+        }
+        self.pin_exported_value(&promise);
+        Ok(promise)
+    }
+
     pub(super) fn window_fetch(
         &mut self,
         args: &[Value],
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        let (request, source_body) = match self.prepare_native_fetch(args, host) {
+        let prepared = match self.prepare_native_fetch(args, host) {
             Ok(request) => request,
             Err(error) => return self.rejected_native_operation(error),
+        };
+        let (request, source_body) = match prepared {
+            PreparedFetch::Network(request, source_body) => (request, source_body),
+            PreparedFetch::Data { parsed, owner, signal, source_body } =>
+                return self.fetch_data_response(parsed, owner, signal, source_body, host),
         };
         let snapshot_bytes = request.outgoing.payload_bytes()
             .saturating_add(request.integrity.capacity())

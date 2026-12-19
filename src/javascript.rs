@@ -1300,6 +1300,10 @@ pub trait Host {
     ) -> Result<Option<Value>, NativePromiseFailure> {
         Err(NativePromiseFailure::Fatal("Network Fetch is unavailable in this host.".into()))
     }
+    fn admit_local_fetch(&mut self, _owner: u32, _signal: Option<u32>)
+        -> Result<Option<Value>, NativePromiseFailure> {
+        Err(NativePromiseFailure::Fatal("Local Fetch is unavailable in this host.".into()))
+    }
     fn new_dependent_signal(&mut self,_owner:u32,_signals:&[u32])->Result<u32,String>{
         Err("Dependent AbortSignal creation is not authorized by this host.".into())
     }

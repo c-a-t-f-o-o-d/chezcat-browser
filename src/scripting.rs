@@ -8523,6 +8523,21 @@ impl Host for Bridge<'_> {
     ) -> Result<Option<Value>, crate::javascript::NativePromiseFailure> {
         self.start_window_fetch(request, promise)
     }
+    fn admit_local_fetch(&mut self, owner: u32, signal: Option<u32>)
+        -> Result<Option<Value>, crate::javascript::NativePromiseFailure> {
+        use crate::javascript::NativePromiseFailure;
+        self.validate_fetch_request_owner(owner).map_err(NativePromiseFailure::Fatal)?;
+        if owner != WINDOW || !self.state.enabled || !self.doc.scripting_enabled {
+            return Err(NativePromiseFailure::Dom("TypeError", "Fetch is unavailable to this document."));
+        }
+        if let Some(signal) = signal {
+            if self.abort_signal_owner(signal) != Some(owner) {
+                return Err(NativePromiseFailure::Dom("TypeError", "Fetch has no active signal owner."));
+            }
+            return self.copy_fetch_abort_reason(signal).map_err(NativePromiseFailure::Fatal);
+        }
+        Ok(None)
+    }
     fn take_aborted_fetch(&mut self, signal: u32) -> Option<crate::javascript::FetchAbortTarget> {
         self.state.fetch.abort_signal(signal)
     }

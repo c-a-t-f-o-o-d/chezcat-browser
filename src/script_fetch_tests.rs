@@ -34,6 +34,42 @@ fn inspect(page: &mut Page, doc: &mut Document, forms: &mut Forms, source: &str)
 }
 
 #[test]
+fn window_fetch_data_url_resolves_local_binary_response_without_network() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var state='pending';
+        fetch('data:text/plain;base64,aGVsbG8h#ignored', {mode:'same-origin'}).then(function(response){
+            if(response.type!=='basic'||response.status!==200||!response.ok||
+               response.url!=='data:text/plain;base64,aGVsbG8h'||
+               response.headers.get('content-type')!=='text/plain') throw 'response metadata';
+            return response.text();
+        }).then(function(text){state=text;},function(error){state='rejected:'+error;});
+    "#);
+    assert!(page.take_native_request().is_none(), "data URL must not reach network dispatch");
+    inspect(&mut page, &mut doc, &mut forms, "if(state!=='hello!')throw state;");
+}
+
+#[test]
+fn window_fetch_data_url_post_binary_and_preaborted_signal_keep_native_semantics() {
+    let (mut page, mut doc, mut forms) = fixture(r#"
+        var state='pending', abort='pending', controller=new AbortController();
+        controller.abort('stopped');
+        fetch('data:application/octet-stream,%00%FF',
+              {method:'POST',body:'unused',mode:'no-cors'}).then(function(response){
+            if(response.type!=='basic'||response.status!==200||
+               response.headers.get('content-type')!=='application/octet-stream')
+                throw 'response metadata';
+            return response.bytes();
+        }).then(function(bytes){state=bytes.length+':'+bytes[0]+':'+bytes[1];},
+                function(error){state='rejected:'+error;});
+        fetch('data:,ignored',{signal:controller.signal}).then(function(){abort='fulfilled';},
+            function(reason){abort=reason;});
+    "#);
+    assert!(page.take_native_request().is_none(), "data URL must not reach network dispatch");
+    inspect(&mut page, &mut doc, &mut forms,
+        "if(state!=='2:0:255'||abort!=='stopped')throw state+':'+abort;");
+}
+
+#[test]
 fn window_fetch_integrity_hands_over_only_verified_terminal_responses() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
