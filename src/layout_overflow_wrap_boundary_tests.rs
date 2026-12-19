@@ -45,13 +45,14 @@ fn boundary_original_native_pen_spacing_and_fragmented_link_hits(){
  }
 }
 #[test]
-fn boundary_original_controls_nowrap_pre_and_normal_remain_unchanged(){
+fn boundary_controls_nowrap_pre_and_normal_word_priority(){
  for mode in ["nowrap","pre","preserve-breaks nowrap","break-spaces nowrap"]{
   let(_,p)=page("a ab<span>cd</span>",&format!("white-space:{mode};overflow-wrap:normal"),48,None);
   for wrap in ["anywhere","break-word"]{let(_,q)=page("a ab<span>cd</span>",&format!("white-space:{mode};overflow-wrap:{wrap}"),48,None);assert_eq!(glyphs(&p),glyphs(&q),"{mode}/{wrap}");}
  }
  let(_,p)=page("a ab<span>cd</span>","overflow-wrap:normal",48,None);
- assert!(p.runs.iter().filter(|r|!r.text.is_empty()).all(|r|r.y==p.runs[0].y));assert_eq!(glyphs(&p).iter().map(|x|x.0).collect::<String>(),"aabcd");
+ let(_,q)=page("a<br>ab<span>cd</span>","overflow-wrap:normal",48,None);
+ assert_eq!(glyphs(&p),glyphs(&q));assert_eq!(glyphs(&p).iter().map(|x|x.0).collect::<String>(),"aabcd");
 }
 
 
