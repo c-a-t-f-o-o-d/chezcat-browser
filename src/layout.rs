@@ -1261,11 +1261,12 @@ fn ascii_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
 }
 
-// Extend only collapsed normal/pre-line words to the admitted Latin-1 AL
-// letters. Other Unicode classes and preserved Unicode wrapping stay separate.
+// Extend collapsed normal/pre-line segments to admitted Latin-1 AL letters
+// and NBSP glue. This is not a general Unicode line-break classifier;
+// preserved Unicode wrapping and other classes stay separate.
 fn collapsed_word_character(character: char) -> bool {
     (character.is_ascii() && ascii_word_byte(character as u8))
-        || matches!(character, '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
+        || matches!(character, '\u{a0}' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
 }
 
 // Keep the existing byte ceiling without cutting a UTF8 scalar. Preview and
@@ -6311,6 +6312,7 @@ impl<'a> Engine<'a> {
         let font = self.font_spec(style);
         let advance = self.space_width(style);
         let letter = self.letter_spacing(style);
+        let spacing = self.preserved_word_spacing(text, style);
         let mut pen = crate::text::Pen::default();
         let mut chunk = String::new();
         let mut width = 0i32;
@@ -6326,10 +6328,11 @@ impl<'a> Engine<'a> {
             }
             let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit)
                 && crate::text::letter_unit(character);
+            let unit = advance.saturating_add(if advance > 0 && crate::text::is_word_separator(character) { spacing } else { 0 });
             let mut trial = pen.clone();
             let mut next = font.as_ref().map_or_else(
-                || width.saturating_add(advance).saturating_add(if pair { letter } else { 0 }),
-                |font| font.advance_pen_letter_spaced(&mut trial, character, 0, letter),
+                || width.saturating_add(unit).saturating_add(if pair { letter } else { 0 }),
+                |font| font.advance_pen_letter_spaced(&mut trial, character, spacing, letter),
             );
             let mut encoded = [0; 4];
             let first = character.encode_utf8(&mut encoded);
@@ -6341,8 +6344,8 @@ impl<'a> Engine<'a> {
                 self.finish_line(false, 0);
                 if self.finished() { break; }
                 trial = crate::text::Pen::default();
-                next = font.as_ref().map_or(advance,
-                    |font| font.advance_pen_letter_spaced(&mut trial, character, 0, letter));
+                next = font.as_ref().map_or(unit,
+                    |font| font.advance_pen_letter_spaced(&mut trial, character, spacing, letter));
             }
             chunk.push(character);
             pen = trial;
@@ -6359,8 +6362,10 @@ impl<'a> Engine<'a> {
     fn ascii_unit_minimum(&self, text: &str, style: &Style) -> i32 {
         let font = self.font_spec(style);
         let advance = self.space_width(style);
-        text.char_indices().map(|(i, character)| font.as_ref().map_or(advance,
-            |font| font.measure(&text[i..i + character.len_utf8()]))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
+        let spacing = self.preserved_word_spacing(text, style);
+        text.char_indices().map(|(i, character)| font.as_ref().map_or_else(
+            || advance.saturating_add(if advance > 0 && crate::text::is_word_separator(character) { spacing } else { 0 }),
+            |font| font.measure_word_spaced(&text[i..i + character.len_utf8()], spacing))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
     }
 
     // Only ordinary, edge-free inline boxes may join this bounded preview.
@@ -6399,7 +6404,8 @@ impl<'a> Engine<'a> {
         for chunk in word_storage_chunks(text) {
             if self.finished() { return None; }
             let letter = self.letter_edge(chunk.chars().next(), style);
-            let shaped = self.spaced_shape(chunk, style, 0);
+            let spacing = self.preserved_word_spacing(chunk, style);
+            let shaped = self.spaced_shape(chunk, style, spacing);
             let advance = shaped.as_ref().map_or_else(
                 || (chunk.chars().count() as i32).saturating_mul(self.space_width(style)), Shape::width);
             *width = width.saturating_add(letter_average(*previous_letter, letter))
@@ -9668,3 +9674,7 @@ mod ascii_word_break_tests;
 #[cfg(test)]
 #[path="layout_latin1_word_break_tests.rs"]
 mod latin1_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_nbsp_word_break_tests.rs"]
+mod nbsp_word_break_tests;
