@@ -1860,12 +1860,10 @@ impl App {
                 }
                 self.apply_validation_report(None);
                 self.drag = Drag::None;
-                self.start_network_request_with_policy(
+                self.start_native_form_request(
                     form.submission.location,
-                    super::NavigationKind::New,
-                    crate::http::FetchMode::Normal,
                     form.submission.request,
-                    Some(self.document_policy.clone()),
+                    self.document_policy.clone(),
                 );
                 self.queue_password_offer(form.candidate);
             }

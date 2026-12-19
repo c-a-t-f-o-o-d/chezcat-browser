@@ -65,6 +65,8 @@ pub(crate) enum NavigationInitiator {
     Origin(HttpUrl),
     /// A native page-link activation; the optional URL is the source top URL.
     ActivatedLink(Option<HttpUrl>),
+    /// An accepted native form input default action, separate from script forms.
+    ActivatedForm(Option<HttpUrl>),
     Opaque,
 }
 
@@ -85,12 +87,16 @@ fn trustworthy_fetch_metadata_url(url: &HttpUrl) -> bool {
 fn document_fetch_site(initiator: &NavigationInitiator, target: &HttpUrl) -> Option<FetchSite> {
     match initiator {
         NavigationInitiator::Direct => None,
-        NavigationInitiator::Opaque | NavigationInitiator::ActivatedLink(None) => Some(FetchSite::CrossSite),
+        NavigationInitiator::Opaque | NavigationInitiator::ActivatedLink(None)
+        | NavigationInitiator::ActivatedForm(None) => Some(FetchSite::CrossSite),
         NavigationInitiator::Origin(origin) | NavigationInitiator::ActivatedLink(Some(origin))
+        | NavigationInitiator::ActivatedForm(Some(origin))
             if origin.same_origin(target) => Some(FetchSite::SameOrigin),
         NavigationInitiator::Origin(origin) | NavigationInitiator::ActivatedLink(Some(origin))
+        | NavigationInitiator::ActivatedForm(Some(origin))
             if crate::cookies::same_site(origin, target) => Some(FetchSite::SameSite),
-        NavigationInitiator::Origin(_) | NavigationInitiator::ActivatedLink(Some(_)) => Some(FetchSite::CrossSite),
+        NavigationInitiator::Origin(_) | NavigationInitiator::ActivatedLink(Some(_))
+        | NavigationInitiator::ActivatedForm(Some(_)) => Some(FetchSite::CrossSite),
     }
 }
 
@@ -178,7 +184,7 @@ fn append_document_fetch_metadata(
         },
     };
     append_request_field(request, "Sec-Fetch-Site", site)?;
-    if matches!(initiator, NavigationInitiator::ActivatedLink(_)) {
+    if matches!(initiator, NavigationInitiator::ActivatedLink(_) | NavigationInitiator::ActivatedForm(_)) {
         append_request_field(request, "Sec-Fetch-User", "?1")?;
     }
     Ok(())
