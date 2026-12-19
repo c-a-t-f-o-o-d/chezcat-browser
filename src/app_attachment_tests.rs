@@ -14,6 +14,8 @@ struct Seen {
     method: String,
     path: String,
     body: Vec<u8>,
+    cookie: String,
+    origin: String,
 }
 struct Site {
     url: String,
@@ -91,18 +93,24 @@ impl Site {
         app
     }
     fn assert_one_post(&self) {
+        let mut observed = self.seen.lock().unwrap().clone();
+        for request in &mut observed { request.cookie.clear(); request.origin.clear(); }
         assert_eq!(
-            *self.seen.lock().unwrap(),
+            observed,
             vec![
                 Seen {
                     method: "GET".into(),
                     path: "/form".into(),
-                    body: vec![]
+                    body: vec![],
+                    cookie: String::new(),
+                    origin: String::new(),
                 },
                 Seen {
                     method: "POST".into(),
                     path: "/save".into(),
-                    body: b"q=hello+world&token=unchanged&action=save".to_vec()
+                    body: b"q=hello+world&token=unchanged&action=save".to_vec(),
+                    cookie: String::new(),
+                    origin: String::new(),
                 },
             ]
         );
@@ -150,10 +158,15 @@ fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Seen>>, stop: &AtomicBool, 
     assert!(count < 32768);
     let mut body = vec![0; count];
     stream.read_exact(&mut body).unwrap();
+    let field = |wanted: &str| head.lines().find_map(|line| line.split_once(':')
+        .and_then(|(name, value)| name.eq_ignore_ascii_case(wanted).then(|| value.trim().to_owned())))
+        .unwrap_or_default();
     requests.lock().unwrap().push(Seen {
         method,
         path: path.clone(),
         body,
+        cookie: field("cookie"),
+        origin: field("origin"),
     });
     let (mime, disposition, body): (&str, &str, &[u8]) = if path == "/form" {
         ("text/html", "", b"<!doctype html><title>Keep this POST form</title><form method=post action=/save><input name=q value='hello world'><input type=hidden name=token value=unchanged><button id=send name=action value=save>Save</button></form>")
@@ -343,6 +356,33 @@ fn stopped_attachment_posts_final_trace_wake_without_stale_delivery() {
     assert!(trace.rows[0].end.is_some());
     assert_eq!(trace.rows[0].outcome, crate::network_trace::Outcome::Failed);
     site.assert_one_post();
+}
+
+#[test]
+fn sandboxed_opaque_form_post_does_not_send_same_site_cookies() {
+    for (policy, expected_cookie, expected_origin) in [
+        ("sandbox allow-forms", "", "null"),
+        ("sandbox allow-forms allow-same-origin", "strict=one; lax=two", "source"),
+        ("", "strict=one; lax=two", "source"),
+    ] {
+        let folder = Folder::new();
+        let site = Site::new_with_sandbox(false, policy);
+        let mut app = site.app(&folder.0.join("Downloads"));
+        let url = crate::url::parse(&site.url).unwrap().0;
+        app.cookies.set_http(&url, "strict=one; SameSite=Strict; Path=/").unwrap();
+        app.cookies.set_http(&url, "lax=two; SameSite=Lax; Path=/").unwrap();
+        submit(&mut app);
+        wait_until(|| { app.poll_load(); !app.is_loading() && !app.downloads_active() });
+        let seen = site.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{policy}");
+        assert_eq!(seen[1].cookie, expected_cookie, "{policy}");
+        let expected_origin = if expected_origin == "source" {
+            format!("http://{}", url.host_header())
+        } else {
+            expected_origin.to_owned()
+        };
+        assert_eq!(seen[1].origin, expected_origin, "{policy}");
+    }
 }
 
 #[test]
