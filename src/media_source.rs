@@ -4,17 +4,19 @@ use super::*;
 use super::function_reachability::Edge;
 
 #[derive(Clone, Copy)]
-pub(super) enum Data { Closed }
+pub(super) enum Data { Closed, Open }
 
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
     urls: std::collections::BTreeMap<String,usize>,
+    attached: Option<usize>,
 }
 impl Roots {
     pub(super) fn reachability_edges(&self, add:&mut impl FnMut(Edge)) {
         if let Some(id)=self.prototype { add(Edge::Object(id)); }
         for &id in self.urls.values() { add(Edge::Object(id)); }
+        if let Some(id)=self.attached { add(Edge::Object(id)); }
     }
 }
 
@@ -27,6 +29,20 @@ impl Op {
 }
 
 impl Runtime {
+    pub(crate) fn attach_media_source_url(&mut self,url:&str)->bool {
+        let Some(&id)=self.media_source_roots.urls.get(url) else {return false};
+        self.detach_media_source();
+        self.media_source_roots.attached=Some(id);
+        self.objects[id].media_source=Some(Data::Open);
+        true
+    }
+
+    pub(crate) fn detach_media_source(&mut self) {
+        if let Some(id)=self.media_source_roots.attached.take() {
+            if let Some(object)=self.objects.get_mut(id) {object.media_source=Some(Data::Closed)}
+        }
+    }
+
     pub(super) fn media_source_object_url(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
         let Some(Value::Object(id))=args.first() else {
             return Err(Fault::exception("TypeError","URL.createObjectURL requires a MediaSource."));
@@ -108,7 +124,9 @@ impl Runtime {
             return Err(Fault::exception("TypeError","MediaSource method has an incompatible receiver."));
         }
         match operation {
-            Op::ReadyState=>Ok(Value::String("closed".into())),
+            Op::ReadyState=>Ok(Value::String(match self.objects[id].media_source.unwrap() {
+                Data::Closed=>"closed",Data::Open=>"open",
+            }.into())),
             Op::AddSourceBuffer=>{
                 let input=args.first().cloned().unwrap_or(Value::Undefined);
                 let _=self.blob_string(input,host)?;
