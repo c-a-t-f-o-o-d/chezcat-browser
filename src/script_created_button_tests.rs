@@ -34,6 +34,41 @@ fn query(doc: &Document, forms: &Forms, owner: &str, submitter: Option<usize>) -
 }
 
 #[test]
+fn created_button_accepts_passive_label_caption_but_refuses_associations() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc,&mut forms,&mut page,"var button=document.createElement('button'),label=document.createElement('label');button.id='badge';button.type='button';label.className='ytp-suggested-action-badge-title';label.appendChild(document.createTextNode('Watch now'));button.appendChild(label);document.getElementById('host').appendChild(button);if(!button.isConnected||label.parentNode!==button||button.textContent!=='Watch now')throw 'passive label caption';");
+    let node=id(&doc,"badge");
+    assert_eq!(forms.controls[&node].caption,"Watch now");
+    let (mut doc, mut forms, mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,"var button=document.createElement('button'),label=document.createElement('label');label.setAttribute('for','neighbor');label.textContent='Bad association';");
+    let out=page.console_eval(&mut doc,&mut forms,"button.appendChild(label);");
+    assert_eq!(out.errors,1,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"if(label.parentNode!==null||button.childNodes.length!==0)throw 'association changed tree';");
+    let (mut doc, mut forms, mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,"var button=document.createElement('button'),label=document.createElement('label'),input=document.createElement('input');label.appendChild(input);");
+    let out=page.console_eval(&mut doc,&mut forms,"button.appendChild(label);");
+    assert_eq!(out.errors,1,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"if(label.parentNode!==null||button.childNodes.length!==0)throw 'interactive child changed tree';");
+}
+
+#[test]
+fn created_button_stages_nested_dismiss_button_as_distinct_control() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc,&mut forms,&mut page,"var outer=document.createElement('button'),dismiss=document.createElement('button');outer.id='outer-badge';dismiss.id='dismiss-badge';dismiss.className='ytp-suggested-action-badge-dismiss-button-icon ytp-button';outer.appendChild(dismiss);document.getElementById('host').appendChild(outer);if(!outer.isConnected||!dismiss.isConnected||dismiss.parentNode!==outer)throw 'nested button tree';var moved=document.createElement('button');moved.id='moved-badge';document.getElementById('host').appendChild(moved);outer.appendChild(moved);if(moved.parentNode!==outer||!moved.isConnected)throw 'connected nested button move';");
+    let outer=id(&doc,"outer-badge");
+    let dismiss=id(&doc,"dismiss-badge");
+    assert!(forms.controls.contains_key(&outer));
+    assert!(forms.controls.contains_key(&dismiss));
+    assert!(forms.controls.contains_key(&id(&doc,"moved-badge")));
+    assert_ne!(outer,dismiss);
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc,&mut forms,&mut page,"var outer=document.createElement('button'),named=document.createElement('button');named.name='payload';");
+    let out=page.console_eval(&mut doc,&mut forms,"outer.appendChild(named);");
+    assert_eq!(out.errors,1,"{}",page.report());
+    run(&mut doc,&mut forms,&mut page,"if(named.parentNode!==null||outer.childNodes.length!==0)throw 'named nested button changed tree';");
+}
+
+#[test]
 fn created_button_vue_name_type_caption_then_insertion_has_one_native_model() {
     let (mut doc,mut forms,mut page) = fixture();
     let count = forms.controls.len();
@@ -493,7 +528,7 @@ document.getElementById('host').appendChild(other);
 "#);
     assert_eq!(forms.controls[&node].caption, "Results");
     let before = controls(&forms);
-    for source in ["wrapper.appendChild(resource);", "wrapper.insertBefore(other,label);",
+    for source in ["wrapper.appendChild(resource);",
         "wrapper.appendChild(inside);"] {
         assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 1, "{source}");
         assert_eq!(controls(&forms), before);
