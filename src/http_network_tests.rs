@@ -157,6 +157,30 @@ fn hsts_policy_upgrades_direct_and_redirect_targets_before_plain_http_bytes() {
 }
 
 #[test]
+fn successful_redirect_activity_omits_path_and_query_secrets() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        assert!(request_head(&mut first).starts_with("GET /start "));
+        first.write_all(b"HTTP/1.1 302 Found\r\nLocation: /reset-token-private?code=secret-value\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        drop(first);
+        let (mut second, _) = listener.accept().unwrap();
+        assert!(request_head(&mut second).starts_with("GET /reset-token-private?code=secret-value "));
+        second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    });
+    let url = crate::url::parse(&format!("http://127.0.0.1:{port}/start")).unwrap().0;
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let response = pool.fetch_document(&url, &Request::Get, FetchMode::Normal).unwrap();
+    peer.join().unwrap();
+    assert_eq!(response.body, b"ok");
+    assert!(response.redirected);
+    assert!(response.events.iter().any(|event| event.contains("HTTP 302 redirect to http://127.0.0.1:")));
+    assert!(!response.events.iter().any(|event| event.contains("reset-token-private") || event.contains("secret-value")), "successful response activity exposed URL data");
+}
+#[test]
 fn navigation_timing_uses_final_redirect_request_first_byte_and_last_byte_before_decode() {
     let listener=TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();let trace=Trace::default();let observed=trace.clone();
     let peer=std::thread::spawn(move|| {
