@@ -14,6 +14,7 @@ impl Bridge<'_> {
         object: u32,
         property: &str,
     ) -> Result<Option<u32>, String> {
+        if property=="innerText" && !self.html_inner_text_receiver(object) {return Ok(None);}
         if object==DOCUMENT && property=="title" {
             self.state.rebuild(self.doc)?;
             return Ok(self.state.tree.title.map(node_handle));
@@ -29,7 +30,7 @@ impl Bridge<'_> {
             && node_index(object).is_some_and(|node| self.dom_accessible(node) && self.supports_script_preparation(node)) {
             return Ok(Some(object));
         }
-        if !matches!(property, "innerHTML" | "textContent") {
+        if !matches!(property, "innerHTML" | "textContent" | "innerText") {
             return Ok(None);
         }
         if property == "innerHTML" && self.template_receiver(object) {
