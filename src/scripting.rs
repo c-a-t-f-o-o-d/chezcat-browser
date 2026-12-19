@@ -5851,6 +5851,7 @@ impl Host for Bridge<'_> {
         if self.output_value_member(object,property){return true;}
         if matches!(property,"id"|"className")&&self.canonical_selector_receiver(object){return true;}
         if property=="slot"&&self.slottable(object)==Some(Slottable::Element){return true;}
+        if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if property=="className"&&self.attr_element_receiver(object)&&node_index(object).is_some_and(|node|self.html_class_element(node)){return true;}
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object) {return true;}
         if property=="text" && self.title_receiver(object) || object==DOCUMENT && property=="title" {return true;}
@@ -6027,6 +6028,7 @@ impl Host for Bridge<'_> {
         if method == ELEMENT_INNER_HTML_SET && (self.attr_element_receiver(object) || self.template_receiver(object)) {
             return Some("innerHTML");
         }
+        if method=="\0HTMLElement.set.innerText" && self.html_inner_text_receiver(object) {return Some("innerText");}
         if method == NODE_VALUE_SET && self.text_content_receiver(object) { return Some("nodeValue"); }
         if method == NODE_TEXT_CONTENT_SET && self.text_content_receiver(object) {return Some("textContent");}
         if let Some((name,true))=anchor_url_interface::operation(method){return self.native_anchor(object).then_some(name);}
@@ -6120,6 +6122,7 @@ impl Host for Bridge<'_> {
         // context, owner and native lifecycle admission after author code.
         if object == HISTORY && property == "scrollRestoration" { return true; }
         if property=="innerHTML"&&self.attr_element_receiver(object){return true;}
+        if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
         if self.html_label_for_member(object,property){return true;}
         if self.time_datetime_member(object,property){return true;}
@@ -6521,7 +6524,7 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() { return Some(WINDOW); }
         if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") && self.event_target_interface(object) { return Some(object); }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return Some(object);}
-        if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET)
+        if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET | "\0HTMLElement.get.innerText" | "\0HTMLElement.set.innerText")
             && self.event_target_interface(object) { return Some(object); }
         if crate::javascript::window_relationships::operation(method).is_some() && self.event_target_interface(object) { return Some(object); }
         if matches!(method, NODE_VALUE_GET | NODE_VALUE_SET | NODE_HAS_CHILDREN) && self.event_target_interface(object) { return Some(object); }
@@ -7851,6 +7854,9 @@ impl Host for Bridge<'_> {
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
             return self.event_target_interface(object) && (self.attr_element_receiver(receiver) || self.template_receiver(receiver));
+        }
+        if matches!(method,"\0HTMLElement.get.innerText"|"\0HTMLElement.set.innerText") {
+            return self.event_target_interface(object) && self.html_inner_text_receiver(receiver);
         }
         if crate::javascript::window_relationships::operation(method).is_some() { return self.event_target_interface(object) && self.event_target_interface(receiver); }
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return self.event_target_interface(object) && self.collection_interface_receiver(receiver)==Some(false);}
@@ -10416,6 +10422,7 @@ impl Host for Bridge<'_> {
         if method == ELEMENT_INNER_HTML_GET {
             return self.get(object, "innerHTML");
         }
+        if method=="\0HTMLElement.get.innerText" {return self.get(object,"innerText");}
         if method == HTML_SLOT_NAME_GET {
             if self.inert_node_type(object).is_some(){return self.inert_get(object,"name");}
             let node = self.dom_node(object)?;
@@ -11512,6 +11519,10 @@ mod script_child_nodes_tests;
 #[cfg(test)]
 #[path = "script_assigned_slot_tests.rs"]
 mod script_assigned_slot_tests;
+
+#[cfg(test)]
+#[path = "script_inner_text_tests.rs"]
+mod script_inner_text_tests;
 
 #[cfg(test)]
 #[path = "script_assigned_slot_realm_tests.rs"]
