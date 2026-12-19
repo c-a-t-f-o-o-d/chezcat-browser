@@ -491,6 +491,24 @@ again;
 }
 
 #[test]
+fn fetch_reload_reaches_network_with_cache_bypass_mode() {
+    let (mut runtime, mut host) = start();
+    let input = runtime.execute("new Request('https://youtube.com/', {cache:'reload'})", &mut host).unwrap();
+    let (request, _) = runtime.prepare_native_fetch(&[input], &mut host)
+        .expect("reload must reach the Fetch network coordinator");
+    assert!(matches!(request.outgoing.method, crate::http::ScriptMethod::Get));
+    assert_eq!(request.cache_mode, crate::http::FetchMode::FullReload);
+    for options in ["{cache:'force-cache'}", "{cache:'no-store'}", "{keepalive:true}"] {
+        runtime.begin_job();
+        let input = runtime.execute(&format!("new Request('/api', {options})"), &mut host).unwrap();
+        let error = runtime.prepare_native_fetch(&[input], &mut host).err()
+            .expect("unsupported Fetch option must remain refused");
+        assert!(error.message.contains("The requested Fetch options are unavailable"),
+            "{options}: {}", error.message);
+    }
+}
+
+#[test]
 fn fetch_post_inherits_document_referrer_without_explicit_init_policy() {
     let (mut runtime, mut host) = start();
     let input = runtime.execute(r#"new Request('/api/search', {

@@ -175,7 +175,7 @@ fn script_request_no_cors_filters_live_and_terminal_responses_after_crossing() {
         let mut heads = 0;
         let (response, kind) = pool.fetch_script_request_observed(
             &url, &req(ScriptMethod::Get, &[], b""), 4096, &source.origin,
-            ScriptCredentials::Omit, &policies, &allow, false, true,
+            ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
             Some(&mut |kind, update| {
                 assert_eq!(kind, ScriptResponseKind::Opaque);
@@ -194,7 +194,7 @@ fn script_request_no_cors_filters_live_and_terminal_responses_after_crossing() {
     }
     let (response, kind) = pool.fetch_script_request_observed(
         &source.url("/basic"), &req(ScriptMethod::Get, &[], b""), 4096, &source.origin,
-        ScriptCredentials::Omit, &policies, &allow, false, true,
+        ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
     ).unwrap();
     assert_eq!(kind, ScriptResponseKind::Basic);
@@ -230,7 +230,7 @@ fn script_request_no_cors_enforces_policies_and_post_wire_fields() {
     ] {
         let result = pool.fetch_script_request_observed(
             &target.url("/blocked"), &req(ScriptMethod::Get, headers, b""), 4096,
-            &source.origin, ScriptCredentials::Omit, rules, &allow, false, true,
+            &source.origin, ScriptCredentials::Omit, rules, &allow, false, true, FetchMode::Normal,
             redirect, ScriptOriginHeader::Owner, None,
             Some(&mut |_, _| panic!("refused response was published")), None,
         );
@@ -239,14 +239,14 @@ fn script_request_no_cors_enforces_policies_and_post_wire_fields() {
     }
     let blocked = pool.fetch_script_request_observed(
         &target.url("/blocked"), &req(ScriptMethod::Get, &[], b""), 4096,
-        &source.origin, ScriptCredentials::Omit, &policies, &allow, false, true,
+        &source.origin, ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
         Some(&mut |_, _| panic!("CORP-blocked response was published")), None,
     );
     assert!(blocked.unwrap_err().contains("Cross-Origin-Resource-Policy"));
     let (response, kind) = pool.fetch_script_request_observed(
         &target.url("/post"), &req(ScriptMethod::Post, &[("content-type", "text/plain")], b"sample"),
-        4096, &source.origin, ScriptCredentials::Omit, &policies, &allow, false, true,
+        4096, &source.origin, ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Null, None, None, None,
     ).unwrap();
     assert_eq!(kind, ScriptResponseKind::Opaque);
@@ -385,7 +385,7 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
         };
         let result = pool.fetch_script_request_observed(
             &target.url(path), &req(ScriptMethod::Get, &[], b""), 4096,
-            &source.origin, ScriptCredentials::Omit, &policies, &allow, false, false,
+            &source.origin, ScriptCredentials::Omit, &policies, &allow, false, false, FetchMode::Normal,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, Some(&mut observe), None,
         );
         if allowed {
@@ -449,7 +449,7 @@ fn script_cors_response_grant_list_filters_live_and_final_headers() {
         };
         let (response, kind) = pool.fetch_script_request_observed(
             &target.url(path), &request, 4096, &source.origin, credentials, &policies,
-            &allow, false, false, ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
+            &allow, false, false, FetchMode::Normal, ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
             Some(&mut observe), None,
         ).unwrap();
         assert_eq!(kind, ScriptResponseKind::Cors);
@@ -1132,7 +1132,7 @@ fn script_request_referrer_follows_admitted_hops_with_decreasing_detail() {
     let referrer = Spec::from_request(Policy::UnsafeUrl, "about:client".into());
     let (response, kind) = pool.fetch_script_request_observed(
         &site.url("/choose-origin"), &req(ScriptMethod::Head, &[], b""), 4096,
-        &owner, ScriptCredentials::Omit, &policies, &allow, false, false,
+        &owner, ScriptCredentials::Omit, &policies, &allow, false, false, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, Some(&referrer), None, None,
     ).unwrap();
     assert_eq!(kind, ScriptResponseKind::Basic);
@@ -1168,7 +1168,7 @@ fn forced_safelisted_preflight_without_allow_methods_reuses_successful_grant() {
     for _ in 0..2 {
         let (response, kind) = pool.fetch_script_request_observed(
             &target, &request, 1024, &owner.origin, ScriptCredentials::Omit,
-            &policies, &allow, true, false, ScriptRedirect::Follow,
+            &policies, &allow, true, false, FetchMode::Normal, ScriptRedirect::Follow,
             ScriptOriginHeader::Owner, None, None, None,
         ).unwrap();
         assert_eq!(kind, ScriptResponseKind::Cors);
@@ -1199,7 +1199,7 @@ fn forced_safelisted_preflight_does_not_infer_method_from_explicit_grant() {
     for _ in 0..2 {
         let (response, kind) = pool.fetch_script_request_observed(
             &target, &request, 1024, &owner.origin, ScriptCredentials::Omit,
-            &policies, &allow, true, false, ScriptRedirect::Follow,
+            &policies, &allow, true, false, FetchMode::Normal, ScriptRedirect::Follow,
             ScriptOriginHeader::Owner, None, None, None,
         ).unwrap();
         assert_eq!(kind, ScriptResponseKind::Cors);
@@ -1211,4 +1211,26 @@ fn forced_safelisted_preflight_does_not_infer_method_from_explicit_grant() {
     assert!(seen[1].0.starts_with("GET "));
     assert!(seen[2].0.starts_with("OPTIONS "));
     assert!(seen[3].0.starts_with("GET "));
+}
+
+#[test]
+fn script_fetch_reload_uses_cache_bypass_headers_on_actual_wire() {
+    let site = Site::new();
+    site.put("/reload", 200, "", b"fresh");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policies = policy(&site.origin, "connect-src 'self'");
+    let (response, kind) = pool.fetch_script_request_observed(
+        &site.url("/reload"), &req(ScriptMethod::Get, &[], b""), 1024,
+        &site.origin, ScriptCredentials::Omit, &policies, &allow, false, false,
+        FetchMode::FullReload, ScriptRedirect::Follow, ScriptOriginHeader::Owner,
+        None, None, None,
+    ).unwrap();
+    assert_eq!(kind, ScriptResponseKind::Basic);
+    assert_eq!(response.body, b"fresh");
+    let seen = site.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(field(&seen[0].0, "Cache-Control"), Some("no-cache"));
+    assert_eq!(field(&seen[0].0, "Pragma"), Some("no-cache"));
 }

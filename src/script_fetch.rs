@@ -170,6 +170,7 @@ impl Bridge<'_> {
         config.redirect = start.redirect;
         config.origin_header = start.origin_header;
         config.target_scope = start.target_scope;
+        config.cache_mode = start.cache_mode;
         config.set_referrer(referrer, limit).map_err(fatal)?;
         config.set_integrity(start.integrity, limit).map_err(fatal)?;
         let queue = self.prepare_script_request_queue().map_err(fatal)?;
