@@ -815,9 +815,9 @@ impl Runtime {
         {
             return Err(type_error("The requested Fetch options are unavailable."));
         }
-        let read = matches!(method, ScriptMethod::Get | ScriptMethod::Head);
         let inherit_document_referrer =
-            read && !fields.referrer.is_empty() && fields.referrer_policy.is_empty();
+            !fields.referrer.is_empty() && fields.referrer_policy.is_empty();
+        let read = matches!(method, ScriptMethod::Get | ScriptMethod::Head);
         let referrer_policy = if fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
             || inherit_document_referrer
         {

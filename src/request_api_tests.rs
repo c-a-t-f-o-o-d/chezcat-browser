@@ -489,3 +489,17 @@ again;
     }
     assert_eq!(runtime.execute("again.bodyUsed || again.body.locked;", &mut host).unwrap().to_text(), "false");
 }
+
+#[test]
+fn fetch_post_inherits_document_referrer_without_explicit_init_policy() {
+    let (mut runtime, mut host) = start();
+    let input = runtime.execute(r#"new Request('/api/search', {
+        method: 'POST', body: '{}', headers: {'content-type': 'application/json'}
+    })"#, &mut host).unwrap();
+    let (request, _) = runtime.prepare_native_fetch(&[input], &mut host)
+        .expect("ordinary same-origin POST should reach the Fetch coordinator");
+    assert!(matches!(request.outgoing.method, crate::http::ScriptMethod::Post));
+    assert!(matches!(request.origin_header, crate::http::ScriptOriginHeader::Owner));
+    assert!(matches!(request.referrer,
+        crate::script_request_core::FetchReferrer::InheritFromDocument(_)));
+}
