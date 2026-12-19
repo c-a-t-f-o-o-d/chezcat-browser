@@ -1297,6 +1297,16 @@ impl Forms {
         self.serialize_submission(doc, owner, None, current, base, SubmissionMode::Script, None)
     }
 
+    /// Script-driven form navigation uses the same effective policy snapshot as
+    /// native user submission. Keep the authored action in the DOM unchanged.
+    pub(crate) fn script_submit_request_with_policy(
+        &self, doc: &Document, owner: usize, current: &Location,
+        base: &Location, policy: &crate::csp::PolicySet,
+    ) -> Result<Submission, String> {
+        self.serialize_submission(doc, owner, None, current, base,
+            SubmissionMode::Script, Some(policy))
+    }
+
     fn serialize_submission(
         &self,
         doc: &Document,
