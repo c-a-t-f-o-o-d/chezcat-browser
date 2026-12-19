@@ -466,7 +466,7 @@ fn document_fetch_metadata_wire_tracks_foreign_redirect() {
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust)
         .with_cookie_session(Arc::new(crate::cookies::Session::default()), Some(origin.clone()))
-        .with_navigation_initiator(NavigationInitiator::Origin(origin));
+        .with_navigation_initiator(NavigationInitiator::ActivatedLink(Some(origin)));
     let response = pool.fetch_document(&target, &Request::Get, FetchMode::Normal).unwrap();
     assert_eq!(response.body, b"ok");
     let (initial, middle, final_request) = peer.join().unwrap();
@@ -481,7 +481,7 @@ fn document_fetch_metadata_wire_tracks_foreign_redirect() {
     for request in [&initial, &middle, &final_request] {
         assert_eq!(field(request, "Sec-Fetch-Mode"), ["navigate"]);
         assert_eq!(field(request, "Sec-Fetch-Dest"), ["document"]);
-        assert!(field(request, "Sec-Fetch-User").is_empty());
+        assert_eq!(field(request, "Sec-Fetch-User"), ["?1"]);
     }
     assert!(initial.starts_with("GET /start "));
     assert!(final_request.starts_with("GET /final "));
@@ -505,6 +505,16 @@ fn document_fetch_metadata_refuses_insecure_hosts_and_keeps_direct_none() {
     request = empty.to_owned();
     append_document_fetch_metadata(&mut request, &secure, &NavigationInitiator::Opaque, &mut worst).unwrap();
     assert!(request.contains("Sec-Fetch-Site: cross-site\r\n"));
+    assert!(!request.contains("Sec-Fetch-User:"));
+    request = empty.to_owned();
+    append_document_fetch_metadata(&mut request, &plain,
+        &NavigationInitiator::ActivatedLink(Some(secure.clone())), &mut worst).unwrap();
+    assert_eq!(request, empty, "non-trustworthy target must not assert activation");
+    request = empty.to_owned();
+    append_document_fetch_metadata(&mut request, &secure,
+        &NavigationInitiator::ActivatedLink(None), &mut worst).unwrap();
+    assert!(request.contains("Sec-Fetch-Site: cross-site\r\n"));
+    assert!(request.contains("Sec-Fetch-User: ?1\r\n"));
 }
 
 #[test]

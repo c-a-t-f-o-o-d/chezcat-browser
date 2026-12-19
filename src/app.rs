@@ -1029,10 +1029,12 @@ impl App {
             scroll_target: None,
         });
         let mut options = self.load_options();
-        options.navigation_initiator = if opaque_source || matches!(link_origin, Some(None)) {
+        options.navigation_initiator = if let Some(origin) = &link_origin {
+            crate::http::NavigationInitiator::ActivatedLink(
+                if opaque_source { None } else { origin.clone() },
+            )
+        } else if opaque_source {
             crate::http::NavigationInitiator::Opaque
-        } else if let Some(Some(origin)) = &link_origin {
-            crate::http::NavigationInitiator::Origin(origin.clone())
         } else if form_policy.is_some()
             || matches!(kind, NavigationKind::ScriptNew | NavigationKind::ScriptReplace(_))
         {
