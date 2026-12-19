@@ -711,3 +711,37 @@ fn letter_spacing_actual_app_pixels_native_styles_input_links_scroll_resize_and_
  for(width,height)in[(560,440),(640,360)]{app.resize(width,height+chrome);app.set_scroll(30);assert_eq!(app.scroll,30);scene(&mut app,true);assert_eq!(editor(&app),kept);let r=app.page.runs.iter().find(|r|app.document.nodes[link].children.contains(&r.node)&&!r.text.is_empty()).unwrap();let(x,y)=(r.x+1,app.content_top()+r.y+1-app.scroll);assert_eq!(app.page.link_node_at(r.x+1,r.y+1),Some(link));let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));}
  assert_eq!(app.document.title,"Spacing link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
 }
+#[test]
+fn computed_spacing_actual_app_pixels_native_styles_input_links_scroll_resize_and_measurement(){
+ struct Fixture(PathBuf);impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+ let fixture=Fixture(std::env::temp_dir().join(format!("chezcat-computed-spacing-{}.html",std::process::id())));
+ std::fs::write(&fixture.0,r#"<!doctype html><html><head><title>Spacing ready</title><style>
+ html,body{margin:0;padding:0;background:white;font-size:16px}
+ #run{position:absolute;left:20px;top:20px;width:180px;height:32px}#neighbor{position:absolute;left:240px;top:20px;width:180px;height:32px}
+ #first,#wrapped,#plain{position:absolute;left:80px;width:50vw;margin:0;padding:0;line-height:24px;color:#a02030;white-space:pre}
+ #first{top:110px;white-space:normal}#wrapped{top:170px;width:29vw;white-space:normal}#plain{top:250px}#link{position:absolute;left:440px;top:110px}
+ </style></head><body><button id=run type=button>Change spacing</button><form><input id=neighbor name=neighbor value=seed></form><p id=first style="letter-spacing:8px">AAA AAA AAA</p><p id=wrapped style="letter-spacing:8px">AAA AAA AAA</p><p id=plain style="letter-spacing:normal">AAA AAA AAA</p><a id=link href=#destination>ZZZ</a><div id=destination style="height:2000px"></div><script>
+ var links=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted spacing link';e.preventDefault();links++;document.title='Spacing link '+links;};
+ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'trusted spacing control';for(var id of ['first','wrapped']){var d=document.getElementById(id),a=d.getAttributeNode('style'),s=getComputedStyle(d);if(!('letterSpacing' in s)||!('wordSpacing' in s)){document.title='Computed spacing missing';return;}if(s.letterSpacing!=='8px'||s.wordSpacing!=='0px'||s.getPropertyValue('LETTER-SPACING')!=='8px')throw 'computed spacing before';d.style.setProperty('letter-spacing',(parseFloat(s.letterSpacing)+4)+'px','important');if(d.style.letterSpacing!=='12px'||s.letterSpacing!=='12px'||d.style.getPropertyPriority('letter-spacing')!=='important')throw 'live computed spacing';d.style.letterSpacing='10%';if(s.letterSpacing!=='12px'||d.getAttributeNode('style')!==a||a.ownerElement!==d)throw 'spacing invalid/Attr';}document.title='Spacing changed';};
+ </script></body></html>"#).unwrap();
+ let mut app=App::new();let chrome=app.height-app.viewport_height();app.resize(640,360+chrome);app.set_javascript_enabled(true);app.open(&fixture.0);assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+ let id=|a:&App,name:&str|(0..a.document.nodes.len()).find(|&n|a.document.attr(n,"id")==Some(name)).unwrap();let link=id(&app,"link");let neighbor=id(&app,"neighbor");let button=id(&app,"run");let nodes=["first","wrapped","plain"].map(|name|id(&app,name));
+ let signature=|a:&App|format!("{:?}|{:?}",a.page.border_rects,a.page.items);let original=signature(&app);let pixels=app.draw().pixels;let mut times=Vec::new();
+ for _ in 0..7{let start=std::time::Instant::now();for _ in 0..3{app.reflow();}times.push(start.elapsed().as_micros());assert_eq!(signature(&app),original);assert_eq!(app.draw().pixels,pixels);}times.sort_unstable();println!("computed-spacing App: median_us_per_3_reflows={} batches={times:?}",times[3]);
+ let points=|a:&App,n:usize|a.page.runs.iter().filter(|r|a.document.nodes[n].children.contains(&r.node)).flat_map(|r|r.text.chars().enumerate().filter(|(_,c)|*c=='A').map(move|(i,_)|(r.x+r.character_x(i),r.y,r.scale))).collect::<Vec<_>>();
+ println!("letter-spacing observed second_x={:?}",nodes.map(|n|points(&app,n)[3].0));
+ let scene=|a:&mut App,changed:bool|{
+  let extra=if changed{12}else{8};let canvas=a.draw();let rows=[14,17,17,31,17,17,17];
+  for(i,n)in nodes.iter().enumerate(){let glyphs=points(a,*n);assert_eq!(glyphs.len(),9);let gap=12+if i==2{0}else{extra};let wrap=i==1&&(a.width as f32*0.29)<(132+10*extra)as f32;
+   for(k,(gx,gy,scale))in glyphs.iter().copied().enumerate(){let word=k/3;let cell=k%3;let origin=if wrap&&word==2{80}else{80+word as i32*4*gap};let dy=if wrap&&word==2{24}else{0};assert_eq!((gx,gy-glyphs[0].1),(origin+cell as i32*gap,dy),"letter spacing App {i}/{k}");assert_eq!(scale,2);
+    for y in 0..7{for x in 0..5{let actual=canvas.pixels[(a.content_top()+gy+y*scale-a.scroll)as usize*canvas.width+(gx+x*scale)as usize]&0xffffff;assert_eq!(actual,if rows[y as usize]&(1<<(4-x))!=0{0xa02030}else{0xffffff},"letter spacing glyph{i}/{k}/{x}/{y}");}}
+   }
+
+  }
+ };
+ scene(&mut app,false);app.resize(560,440+chrome);scene(&mut app,false);app.resize(640,360+chrome);scene(&mut app,false);
+ let click=|a:&mut App,n:usize|{let c=a.page.controls.iter().find(|c|c.node==n).unwrap();let(x,y)=(c.x+12,a.content_top()+c.y+12-a.scroll);a.pointer_down(x,y,false);a.pointer_up(x,y);};
+ click(&mut app,neighbor);app.paste("spacing editor retained");let editor=|a:&App|{let c=&a.forms.controls[&neighbor];(c.value.text(),c.value.cursor,c.value.anchor,c.value.offset,c.dirty_value,c.owner)};let kept=editor(&app);click(&mut app,button);assert_eq!(app.document.title,"Spacing changed","{}",app.scripting.as_ref().unwrap().report());scene(&mut app,true);assert_eq!(editor(&app),kept);
+ for(width,height)in[(560,440),(640,360)]{app.resize(width,height+chrome);app.set_scroll(30);assert_eq!(app.scroll,30);scene(&mut app,true);assert_eq!(editor(&app),kept);let r=app.page.runs.iter().find(|r|app.document.nodes[link].children.contains(&r.node)&&!r.text.is_empty()).unwrap();let(x,y)=(r.x+1,app.content_top()+r.y+1-app.scroll);assert_eq!(app.page.link_node_at(r.x+1,r.y+1),Some(link));let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));}
+ assert_eq!(app.document.title,"Spacing link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}

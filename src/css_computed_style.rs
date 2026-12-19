@@ -2,11 +2,27 @@
 use super::*;
 use std::sync::Arc;
 
+// Preserve availability before inheritance freezes font-relative lengths.
+pub(super) fn spacing_source_known(value:Length,font_known:bool,root_known:bool,font:f32,root:f32,environment:Option<MediaEnvironment>)->bool {
+    let fonts=match value {
+        Length::Em(number)=>number==0.0||font_known,
+        Length::Rem(number)=>number==0.0||root_known,
+        Length::Calc(value)=>(value.coefficients[2]==0.0||font_known)&&(value.coefficients[3]==0.0||root_known),
+        _=>true,
+    };
+    fonts&&sizing_math::resolve_viewport(value,environment).resolve(0.0,font,root).is_some_and(f32::is_finite)
+}
+pub(super) fn spacing_value(value:Length,known:bool,style:&Style,environment:Option<MediaEnvironment>)->Option<f32> {
+    if !known{return None;}
+    sizing_math::resolve_viewport(value,environment).resolve(0.0,style.font_size,style.root_font_size).filter(|number|number.is_finite())
+}
+
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub tab_size:Option<TabSize>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(crate) fn display_css(value:Display)->&'static str{match value{Display::None=>"none",Display::Block=>"block",Display::Inline=>"inline",Display::InlineBlock=>"inline-block",Display::InlineFlex=>"inline-flex",Display::Flex=>"flex",Display::Grid=>"grid",Display::Table=>"table",Display::TableRowGroup=>"table-row-group",Display::TableRow=>"table-row",Display::TableCell=>"table-cell"}}
 
 pub(super) fn style_display(style:&Style)->&'static str{match (style.display,style.display_alias){(Display::Block,Some("list-item"))=>"list-item",(Display::TableRowGroup,Some("table-header-group"))=>"table-header-group",(Display::TableRowGroup,Some("table-footer-group"))=>"table-footer-group",_=>display_css(style.display)}}
