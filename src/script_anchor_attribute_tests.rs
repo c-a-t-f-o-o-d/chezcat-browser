@@ -21,6 +21,24 @@ fn node(doc: &Document, id: &str) -> usize {
 }
 
 #[test]
+fn anchor_target_property_reflects_inert_content_attribute() {
+    let (doc, _, page) = fixture(r#"
+var a=document.getElementById('a');
+a.setAttribute('target','_blank');
+if(a.target!=='_blank'||a.getAttribute('target')!=='_blank')throw 'target attribute readback';
+var held=a.getAttributeNode('target'), conversions=0;
+a.target={toString:function(){conversions++;return 'results';}};
+if(conversions!==1||a.target!=='results'||a.getAttributeNode('target')!==held||held.value!=='results')throw 'target reflected setter or Attr identity';
+held.value='_self';
+if(a.target!=='_self')throw 'live target getter';
+a.removeAttribute('target');
+if(a.target!==''||a.hasAttribute('target')||held.ownerElement!==null)throw 'removed target default';
+"#);
+    assert_eq!(doc.attr(node(&doc, "a"), "target"), None);
+    assert!(!page.has_navigation_request());
+}
+
+#[test]
 fn anchor_rel_property_reflects_live_content_attribute() {
     let (doc, _, page) = fixture(r#"
 var a=document.getElementById('a');

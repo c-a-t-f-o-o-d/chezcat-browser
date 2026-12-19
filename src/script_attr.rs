@@ -853,7 +853,7 @@ impl Bridge<'_> {
         // Anchor content attributes carry no navigation authority. Only an
         // accepted activation resolves their current raw values.
         let anchor_attribute = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && tag(self.doc, node) == "a" && matches!(key, "href" | "download" | "rel");
+            && tag(self.doc, node) == "a" && matches!(key, "href" | "download" | "rel" | "target");
         let placeholder_attribute=key=="placeholder"&&self.placeholder_interface(node_handle(node)).is_some();
         let input_attribute = key == "multiple" && self.input_receiver(node_handle(node))
             || matches!(key,"name"|"value") && (self.native_text_input(node) || self.fresh_text_input(node))
