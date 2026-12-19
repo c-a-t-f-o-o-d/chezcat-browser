@@ -643,6 +643,11 @@ fn fetch_in_pool_upgraded(
             if let Some((origin, destination, mode)) = resource_metadata {
                 append_resource_fetch_metadata(&mut request, &current, origin, mode, destination, &mut fetch_site)?;
             }
+            if let Some(classic) = classic_script {
+                let mode = if cors.is_some() { "cors" } else { "no-cors" };
+                append_resource_fetch_metadata(
+                    &mut request, &current, classic.origin, mode, "script", &mut fetch_site)?;
+            }
             if let Some(referrer) = &mut referrer {
                 referrer.append(&current, &mut request)?;
             }

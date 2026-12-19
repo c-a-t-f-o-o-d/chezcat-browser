@@ -557,3 +557,38 @@ fn resource_fetch_metadata_omits_insecure_and_classifies_same_site() {
     append_resource_fetch_metadata(&mut wire, &owner, &owner, "no-cors", "image", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
 }
+
+#[test]
+fn classic_script_fetch_metadata_matched_wire() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = crate::url::parse(&format!(
+        "http://127.0.0.1:{}/asset.js", listener.local_addr().unwrap().port()
+    )).unwrap().0;
+    let peer = std::thread::spawn(move || {
+        let mut wires = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            wires.push(request_head(&mut stream));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 4\r\nConnection: close\r\n\r\nok()").unwrap();
+        }
+        wires
+    });
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    for mode in [CorsSettingsMode::NoCors, CorsSettingsMode::Anonymous] {
+        let reply = pool.fetch_classic_script(&url, 4096, 4096, &url,
+            FetchMode::Normal, mode, &|_| Ok(())).unwrap_or_else(|failure| panic!("{}", failure.message));
+        assert_eq!(reply.response.body, b"ok()");
+        assert!(!reply.muted_errors);
+    }
+    let wires = peer.join().unwrap();
+    assert_eq!(wires.len(), 2);
+    for (wire, mode) in wires.iter().zip(["no-cors", "cors"]) {
+        assert!(wire.contains("\r\nSec-Fetch-Dest: script\r\n"));
+        assert!(wire.contains(&format!("\r\nSec-Fetch-Mode: {mode}\r\n")));
+        assert!(wire.contains("\r\nSec-Fetch-Site: same-origin\r\n"));
+        assert_eq!(wire.matches("\r\nSec-Fetch-Dest:").count(), 1);
+        assert!(!wire.contains("\r\nSec-Fetch-User:"));
+    }
+}
