@@ -37,8 +37,8 @@ pub struct PolicySet {
     // Full cross-origin embedder isolation is outside this subset. An enforced
     // restrictive policy conservatively retains exact-origin script and stylesheet loading.
     restrict_cross_origin_resources: bool,
-    // COEP credentialless can retain the existing no-credential, public-response
-    // image profile. An enforced require-corp header still declines it.
+    // COEP require-corp uses the named, no-credential public image profile,
+    // then requires an explicit compatible CORP grant on the final response.
     require_corp_cross_origin_images: bool,
 }
 
@@ -208,6 +208,10 @@ impl PolicySet {
             }
             self.note("Cross-Origin-Embedder-Policy: restrictive policy present; cross-origin scripts and stylesheets are conservatively declined because full embedder-policy isolation is not implemented.".into());
         }
+    }
+
+    pub(crate) fn requires_corp_cross_origin_images(&self) -> bool {
+        self.require_corp_cross_origin_images
     }
 
     pub fn add_meta(&mut self, value: &str, node: usize) {
@@ -615,7 +619,7 @@ impl PolicySet {
         let location = Location { url: Some(target.clone()), path: None, root: None, fragment: None };
         self.allows_image_redirected(node, &location, redirected)?;
         if origin.same_origin(target) { return Ok(()); }
-        if !unmarked || self.require_corp_cross_origin_images || origin.secure && !target.secure
+        if !unmarked || origin.secure && !target.secure
             || !self.origin.as_ref().and_then(|p| p.url.as_ref()).is_some_and(|p| origin.same_origin(p))
         {
             return Err("Cross-origin image request is outside the public image profile.".into());
@@ -1732,7 +1736,7 @@ mod tests {
     }
 
     #[test]
-    fn credentialless_public_image_keeps_exact_host_and_require_corp_boundary() {
+    fn public_image_preflight_keeps_exact_host_and_defers_require_corp_to_response() {
         let origin = location("https://example.test/");
         let origin = origin.url.as_ref().unwrap();
         let exact = location("https://cdn.example.test/public.ppm");
@@ -1743,9 +1747,10 @@ mod tests {
         assert!(set.check_network_image(1, origin, exact.url.as_ref().unwrap(), false).is_err());
         assert!(set.check_network_image(1, origin, other.url.as_ref().unwrap(), true).is_err());
         set.add_embedder_header("require-corp");
-        assert!(set.check_network_image(1, origin, exact.url.as_ref().unwrap(), true).is_err());
+        assert!(set.requires_corp_cross_origin_images());
+        assert!(set.check_network_image(1, origin, exact.url.as_ref().unwrap(), true).is_ok());
         set.add_embedder_header("unsafe-none");
-        assert!(set.check_network_image(1, origin, exact.url.as_ref().unwrap(), true).is_err());
+        assert!(set.check_network_image(1, origin, exact.url.as_ref().unwrap(), true).is_ok());
     }
 
     #[test]
