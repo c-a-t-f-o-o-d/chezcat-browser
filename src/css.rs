@@ -3913,7 +3913,13 @@ fn parse_length(value: &str, auto: bool, negative: bool) -> Option<Length> {
     } else if let Some(number) = value.strip_suffix('%') {
         (number, "%")
     } else {
-        (value.as_str(), "")
+        let end = translate::number_end(&value)?;
+        let unit = &value[end..];
+        if sizing_math::physical_factor(unit).is_some() {
+            (&value[..end], unit)
+        } else {
+            (value.as_str(), "")
+        }
     };
     let number: f32 = number.trim().parse().ok()?;
     if !number.is_finite() || (!negative && number < 0.0) || (unit.is_empty() && number != 0.0) {
@@ -3923,6 +3929,12 @@ fn parse_length(value: &str, auto: bool, negative: bool) -> Option<Length> {
 }
 
 fn length_with_unit(number: f32, unit: &str) -> Option<Length> {
+    if let Some(factor) = sizing_math::physical_factor(unit) {
+        // Convert before applying the existing pixel coordinate bound. Raw
+        // dimensions below one pixel per unit must not lose their magnitude.
+        let pixels = number as f64 * factor;
+        return pixels.is_finite().then(|| Length::Px(pixels.clamp(-10_000.0, 10_000.0) as f32));
+    }
     let number = number.clamp(-10_000.0, 10_000.0);
     Some(match unit {
         "%" => Length::Percent(number),
@@ -3965,7 +3977,7 @@ fn inset_length(value: &str) -> Option<Length> {
         && !value.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) {
         let end = translate::number_end(value)?;
         if !matches!(value[end..].to_ascii_lowercase().as_str(),
-            "" | "px" | "pt" | "pc" | "em" | "rem" | "%" | "vw" | "vh") {
+            "" | "px" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "em" | "rem" | "%" | "vw" | "vh") {
             return None;
         }
     }

@@ -711,3 +711,16 @@ fn image_placement_inline_text_and_name_apis_preserve_valid_entries_and_refuse_e
     assert_eq!(entries, expected.map(|(name, value)| (name.to_owned(), value.to_owned(), false)).to_vec());
     assert!(work < 1_000_000 && copies < 1_000_000);
 }
+
+
+#[test]
+fn physical_css_image_positions_and_sizes_share_literal_and_calc_conversion() {
+    let doc=document("#target{object-position:right .125in bottom calc(6.35mm + 5%);background-position:left 3.175mm top 12.7Q;background-size:calc(.5in + 10%) 1.27cm}","<img id=target>");
+    let styles=compute(&doc,&HashMap::new());let s=at(&doc,&styles,"target");
+    println!("physical-css observed image positions: {:?} {:?}",used(s,"object-position",[200.0,100.0]),used(s,"background-position",[200.0,100.0]));
+    assert_used(s,"object-position",[200.0,100.0],[188.0,71.0]);
+    assert_used(s,"background-position",[200.0,100.0],[12.0,12.0]);
+    let BackgroundSize::Dimensions(size)=s.background_size else {panic!("physical image dimensions required");};
+    assert!((size[0].resolve(200.0,s.font_size,s.root_font_size).unwrap()-68.0).abs()<0.0005);
+    assert!((size[1].resolve(100.0,s.font_size,s.root_font_size).unwrap()-48.0).abs()<0.0005);
+}

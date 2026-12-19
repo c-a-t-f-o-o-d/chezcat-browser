@@ -318,7 +318,7 @@ fn calculation(source: &str, physical_units: bool) -> Option<Value> {
 }
 
 pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
-    let Value::Length(c, units) = calculation(source, false)? else { return None; };
+    let Value::Length(c, units) = calculation(source, true)? else { return None; };
     length_value(c, units, negative)
 }
 
