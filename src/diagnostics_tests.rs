@@ -216,6 +216,10 @@ fn diagnostic_allowed_loopback_records_real_phases_without_claiming_usability() 
     );
     assert!(output.contains(&format!("Final URL: {}", redacted_report_url(&site.url))));
     assert!(output.contains("Page usability: not tested"));
+    assert!(output.contains("Trust file: No usable trust file"));
+    let executable = std::env::current_exe().unwrap();
+    assert!(output.contains(executable.file_name().unwrap().to_str().unwrap()));
+    assert!(!output.contains(&executable.display().to_string()));
     assert!(output.contains("Measured phase: TCP connect;"));
     assert!(
         !output.contains("Measured phase: DNS lookup;"),
@@ -224,6 +228,29 @@ fn diagnostic_allowed_loopback_records_real_phases_without_claiming_usability() 
     assert!(output.contains("outcome=complete; status=200"));
     assert!(output
         .contains("no configured text marker found; this does not establish access or usability"));
+}
+
+#[test]
+fn diagnostic_configured_trust_summary_omits_local_path_and_retains_identity() {
+    let pem = Report::new();
+    std::fs::write(&pem.0, include_bytes!("../tools/https-demo/ca.pem")).unwrap();
+    let trust = trust::Store::from_file(&pem.0).unwrap();
+    let site = Site::new("127.0.0.1", response(200, "", "ok"));
+    let output = Report::new();
+    write_report(&output.0, &[site.url.clone()], &trust, &hosts(&["127.0.0.1"])).unwrap();
+    let content = output.read();
+    assert!(content.contains("RESULT: document received\nHTTP status: 200"));
+    assert!(content.contains("Trust file: Configured PEM (1 certificate(s), PEM SHA-256 "));
+    assert!(!content.contains(&pem.0.display().to_string()));
+    assert!(content.contains("local path omitted"));
+    let event = format!("HTTPS trust: {}", trust.description());
+    let activity = redacted_trust_text(&event, &trust);
+    assert!(activity.contains(trust.report_description()));
+    assert!(!activity.contains(&pem.0.display().to_string()));
+    let later_error = format!("Connection activity:\n  {event}\nLater response failed.");
+    let safe_error = redacted_trust_text(&later_error, &trust);
+    assert!(safe_error.contains("Later response failed."));
+    assert!(!safe_error.contains(&pem.0.display().to_string()));
 }
 
 #[test]

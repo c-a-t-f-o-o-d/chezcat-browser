@@ -100,15 +100,11 @@ pub fn write_report(
         env!("CARGO_PKG_VERSION")
     )
     .map_err(|error| error.to_string())?;
-    field(
-        &mut report,
-        "Executable",
-        &std::env::current_exe()
-            .map_err(|error| error.to_string())?
-            .display()
-            .to_string(),
-    )?;
-    field(&mut report, "Trust file", trust.description())?;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let executable_name = executable.file_name().and_then(|name| name.to_str())
+        .unwrap_or("name unavailable");
+    field(&mut report, "Executable", executable_name)?;
+    field(&mut report, "Trust file", trust.report_description())?;
     writeln!(report, "\nEach check is an ordinary document GET using our HTTP/TLS code.\nNo page scripts, subresources, form submissions, or challenge solving run.\nPage usability and fingerprint/port tests are not tested by receiving a document.\nMetadata fields are escaped and limited to {FIELD_LIMIT} UTF-8 bytes each.\nHost policy: {}", if allowed.0.is_empty() { "default unrestricted redirects" } else { "explicit exact-host allowlist; checked before DNS on every hop" })
         .map_err(|error| error.to_string())?;
     for host in &allowed.0 {
@@ -180,7 +176,7 @@ pub fn write_report(
                     field(&mut report, "Body interpretation", "no configured text marker found; this does not establish access or usability")?;
                 }
                 for event in response.events {
-                    field(&mut report, "Activity", &event)?;
+                    field(&mut report, "Activity", &redacted_trust_text(&event, trust))?;
                 }
             }
             Err(error) => {
@@ -210,7 +206,7 @@ pub fn write_report(
                     row.and_then(|row| row.phases.last())
                         .map_or("not recorded", |phase| phase.kind.label()),
                 )?;
-                field(&mut report, "ERROR", &error)?;
+                field(&mut report, "ERROR", &redacted_trust_text(&error, trust))?;
             }
         }
         write_trace(&mut report, &trace.snapshot())?;
@@ -219,6 +215,11 @@ pub fn write_report(
         report.flush().map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+fn redacted_trust_text(value: &str, trust: &trust::Store) -> String {
+    // A failed later hop can include earlier HTTPS activity in its error.
+    value.replace(trust.description(), trust.report_description())
 }
 
 fn write_trace(report: &mut impl Write, snapshot: &network_trace::Snapshot) -> Result<(), String> {
