@@ -717,6 +717,8 @@ Ordinary horizontal block and inline-block text, and anonymous flex/grid text it
 
 Collapsed horizontal text supports normal and signed length/calc word-spacing, including computed inherited lengths, custom properties and native inline style mutation. The retained space owns its font and extra spacing across inline boundaries; wrapping and selected intrinsic summaries use the same collapsed gap while word glyph advances, tabs and zero/default behavior retain their existing metrics. Percentage word spacing is not supported. Retained non-ASCII word separators also receive signed spacing in the existing horizontal text paths. General Unicode line breaking, vertical/bidi text, complete shaping, resolved-style readback and full accessibility acceptance remain partial.
 
+Horizontal text also admits normal and signed length/calc letter-spacing through inherited styles, custom properties and native inline style mutation. Existing printable ASCII unit pairs receive spacing with native kerning and glyph coverage retained, no outer line-edge contribution, averaged adjacent inline values, signed caret geometry and selected intrinsic sizing. General grapheme boundaries, non-ASCII unit spacing, transparent formatting controls, bidi ordering, cursive elongation, complete shaping and ligatures, percentages, resolved-style readback, native form-editor typography and full accessibility acceptance remain partial.
+
 
 ### Preserved ASCII word spacing
 
