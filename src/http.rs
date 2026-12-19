@@ -587,6 +587,9 @@ fn fetch_in_pool(
                     cookie_store, &current, cookie_access, document || cookie_same_site,
                     cookie_clear_generation, headers,
                 ));
+                if cookie_counts.as_ref().is_some_and(Result::is_err) {
+                    return;
+                }
                 // An ineligible response must never enter the script queue.
                 // The completed exchange reports its network error normally.
                 if (!script_no_cors && cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()))
@@ -662,7 +665,7 @@ fn fetch_in_pool(
             let (accepted, declined) = cookie_counts.unwrap_or_else(|| store_response_cookies(
                 cookie_store, &current, cookie_access, document || cookie_same_site,
                 cookie_clear_generation, &message.headers,
-            ));
+            ))?;
             if accepted + declined > 0 {
                 events.push(format!("Set-Cookie headers: {accepted} processed by the bounded session store; {declined} declined. Cookie values are omitted from this report."));
             }
@@ -765,7 +768,7 @@ fn store_response_cookies(
     same_site: bool,
     clear_generation: Option<u64>,
     headers: &[(String, String)],
-) -> (usize, usize) {
+) -> Result<(usize, usize), String> {
     let mut accepted = 0;
     let mut declined = 0;
     for (name, value) in headers {
@@ -779,7 +782,20 @@ fn store_response_cookies(
             declined += 1;
         }
     }
-    (accepted, declined)
+    // Clear-Site-Data is a secure-response directive. Apply it after all
+    // Set-Cookie fields, including on redirects and responses later denied by
+    // CORS. The caller only supplies a store for credential-eligible fetches.
+    if url.secure && headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("clear-site-data")
+            && comma_separated_field_members(value).any(|member| {
+                matches!(member.trim_matches([' ', '\t']), "\"cookies\"" | "\"*\"")
+            })
+    }) {
+        if let Some(store) = store {
+            store.clear_site_data_cookies(url)?;
+        }
+    }
+    Ok((accepted, declined))
 }
 
 // Commas within HTTP quoted strings belong to their field member.
