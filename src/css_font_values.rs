@@ -100,11 +100,12 @@ impl LiteralCache {
             let bytes = size.len().saturating_add(line.as_ref().map_or(0, String::len));
             parser_storage(bytes, budget)?;
         }
-        if let Parsed::Shorthand((_, Some(line), ..)) = value {
-            if line.starts_with("calc(") {
-                let (work, copies) = sizing_math::cost(line);
-                budget.work(work)?;
-                budget.copy(copies)?;
+        if let Parsed::Shorthand((size,line,..))=value {
+            for source in std::iter::once(size.as_str()).chain(line.as_deref()) {
+                if source.starts_with("calc(") {
+                    let (work,copies)=sizing_math::cost(source);
+                    budget.work(work)?;budget.copy(copies)?;
+                }
             }
         }
         budget.copy(value.copy_bytes())?;
@@ -153,10 +154,19 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
 /// use inherited unset; malformed literals leave the previous declaration alone.
 /// A refused substitution is distinct from a missing/cyclic computed value.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration,
     variables: &Variables, budget: &mut Budget, has_element_parent: bool,
     known: &mut bool, parent_known: bool, root_known: bool, cache: &mut LiteralCache,
     sheet_position: Option<(usize, usize)>) -> Result<bool, ()> {
+    apply_with_environment(style,parent,declaration,variables,budget,has_element_parent,
+        known,parent_known,root_known,cache,sheet_position,None)
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declaration: &Declaration,
+    variables: &Variables, budget: &mut Budget, has_element_parent: bool,
+    known: &mut bool, parent_known: bool, root_known: bool, cache: &mut LiteralCache,
+    sheet_position: Option<(usize, usize)>,environment:Option<MediaEnvironment>) -> Result<bool, ()> {
     let name = declaration.name.as_str();
     let parent = has_element_parent.then_some(parent);
     let parent_known = parent.is_none() || parent_known;
@@ -201,11 +211,11 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
             substituted.as_str()
         } else { declaration.value.as_str() };
         if name == "font" && source.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
-            // Cold shorthand validates and then applies its leading. Literal
-            // cache hits fund only the application above; substitutions cannot
-            // borrow a different element's computed leading.
+            // Cold shorthand validates and applies both size and leading.
+            // Reserve four complete parses before either parser allocates;
+            // cache hits fund each actual component application above.
             let (work, copies) = sizing_math::cost(source);
-            if budget.work(work.saturating_mul(2)).and_then(|_| budget.copy(copies.saturating_mul(2))).is_err() {
+            if budget.work(work.saturating_mul(4)).and_then(|_| budget.copy(copies.saturating_mul(4))).is_err() {
                 *known = false;
                 return Err(());
             }
@@ -234,17 +244,18 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         }
         Parsed::Shorthand((size, line, families, weight, italic)) => {
             let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
-            if let Some(size_value) = font_size_value(&size, parent_size, style.root_font_size) {
+            if let Some(length) = font_size_length(&size) {
+                let size_value=font_size_computed(length,parent_size,style.root_font_size,environment);
                 let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
                 let leading = line.as_deref().and_then(|line| line_height::literal(line, parent_line))
                     .unwrap_or(LineHeight::Normal);
-                style.font_size = size_value;
+                style.font_size = size_value.unwrap_or(parent_size);
                 style.font_families = families;
                 style.font_weight = weight;
                 style.bold = weight >= 600;
                 style.italic = italic;
                 style.line_height = leading;
-                *known = font_size_available(&size, parent_known, root_known);
+                *known = size_value.is_some() && font_size_available(&size, parent_known, root_known);
                 true
             } else { false }
         }

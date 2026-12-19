@@ -1523,7 +1523,7 @@ fn compute_cascade(
                 continue;
             }
             if declaration.name == "font-size" {
-                let apply=|budget:&mut custom_properties::Budget| custom_properties::apply_font_size(&mut style,&parent,declaration,&variables[index],budget,&mut font_known,parent_font_known,root_font_known);
+                let apply=|budget:&mut custom_properties::Budget| custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut font_known,parent_font_known,root_font_known,environment);
                 if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,apply)?;}
                 else if let Some(meter)=transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
@@ -1595,9 +1595,9 @@ fn compute_cascade(
                         line_height::apply(&mut style, &parent, declaration, priority.1,
                             &mut sheet_line_height, &variables[index], budget)
                     } else if font_property {
-                        font_values::apply(&mut style, &parent, declaration, &variables[index], budget,
+                        font_values::apply_with_environment(&mut style, &parent, declaration, &variables[index], budget,
                             has_element_parent, &mut font_known, parent_font_known, root_font_known,
-                            &mut font_cache, (!priority.1).then_some((priority.3, priority.4)))
+                            &mut font_cache, (!priority.1).then_some((priority.3, priority.4)),environment)
                     } else {
                         text_values::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
                     }
@@ -2556,7 +2556,7 @@ pub(crate) fn font_check_query(value: &str) -> Option<(Vec<String>, u16, bool)> 
         return None;
     }
     let (size, _, families, weight, italic) = font_shorthand(value, 400)?;
-    font_size_value(&size, INITIAL_FONT_SIZE, INITIAL_FONT_SIZE)?;
+    font_size_length(&size)?;
     Some((families, weight, italic))
 }
 
@@ -2573,13 +2573,17 @@ fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
             position += 1;
         }
         let start = position;
-        while bytes
-            .get(position)
-            .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'/')
-        {
-            position += 1;
+        let mut depth=0usize;
+        while let Some(&byte)=bytes.get(position) {
+            if depth==0 && (byte.is_ascii_whitespace() || byte==b'/') {break;}
+            match byte {
+                b'('=>{depth+=1;if depth>8{return None;}},
+                b')'=>depth=depth.checked_sub(1)?,
+                _=>{},
+            }
+            position+=1;
         }
-        if position == start || tokens > 5 {
+        if depth!=0 || position == start || tokens > 5 {
             return None;
         }
         tokens += 1;
@@ -2595,7 +2599,7 @@ fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
                 | "xx-large"
                 | "smaller"
                 | "larger"
-        ) || parse_length(&token, false, false).is_some();
+        ) || (!matches!(token.as_str(),"inherit"|"unset"|"initial") && font_size_length(&token).is_some());
         if is_size {
             while bytes.get(position).is_some_and(u8::is_ascii_whitespace) {
                 position += 1;
@@ -3724,7 +3728,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,lower),
                 name if font_values::property(name)=>font_values::valid(name,raw),
                 name if text_values::property(name)=>text_values::valid(name,raw),
-                "font-size"=>font_size_value(lower,16.0,16.0).is_some(),
+                "font-size"=>font_size_length(lower).is_some(),
                 "line-height"=>line_height::literal(lower,LineHeight::Normal).is_some(),
                 name if image_placement::property(name)=>image_placement::valid(name,lower),
                 _=>true,
@@ -4279,27 +4283,38 @@ fn sizing_value(value: &str, parent: Length) -> Option<Length> {
 // Shared finite font-size grammar for literal and substituted longhands.
 // Font-size em/% use the parent's computed size; rem uses the current root
 // metric (the initial root metric while computing the root's own font-size).
-fn font_size_value(value:&str,parent:f32,root:f32)->Option<f32> {
-    // One ASCII size token only. parse_length's numeric trimming must not join a
-    // substituted number with an adjoining source unit, e.g. var(--n)px.
+fn font_size_length(value:&str)->Option<Length> {
+    // Validate independently of the viewport: admission cannot reject a valid
+    // value just because its computed reference is unavailable at this stage.
+    // Only calc() may contain internal whitespace; var(--n)px stays two tokens.
+    if value.starts_with("calc(") { return sizing_math::length(value,false); }
     if !value.is_ascii() || value.bytes().any(|byte|byte.is_ascii_whitespace()) {return None;}
-    let size=match value {
-        "inherit"|"unset"=>Some(parent),
-        "initial"|"medium"=>Some(INITIAL_FONT_SIZE),
-        "xx-small"=>Some(9.0),"x-small"=>Some(10.0),"small"=>Some(13.0),
-        "large"=>Some(18.0),"x-large"=>Some(24.0),"xx-large"=>Some(32.0),
-        "smaller"=>Some(parent*0.8),"larger"=>Some(parent*1.2),
-        _=>parse_length(value,false,false).and_then(|size|size.resolve(parent,parent,root)),
-    }?;
-    Some(size.clamp(1.0,256.0))
+    Some(match value {
+        "inherit"|"unset"=>Length::Percent(100.0),
+        "initial"|"medium"=>Length::Px(INITIAL_FONT_SIZE),
+        "xx-small"=>Length::Px(9.0),"x-small"=>Length::Px(10.0),"small"=>Length::Px(13.0),
+        "large"=>Length::Px(18.0),"x-large"=>Length::Px(24.0),"xx-large"=>Length::Px(32.0),
+        "smaller"=>Length::Percent(80.0),"larger"=>Length::Percent(120.0),
+        _=>sizing_math::viewport_literal(value,false).or_else(||parse_length(value,false,false))?,
+    })
+}
+fn font_size_computed(length:Length,parent:f32,root:f32,environment:Option<MediaEnvironment>)->Option<f32> {
+    sizing_math::resolve_viewport(length,environment).resolve(parent,parent,root)
+        .filter(|size|size.is_finite()).map(|size|size.clamp(1.0,256.0))
+}
+fn font_size_value(value:&str,parent:f32,root:f32)->Option<f32> {
+    font_size_computed(font_size_length(value)?,parent,root,None)
 }
 
 /// Apply the existing finite font shorthand once. Its line-height component
 /// participates in the same stylesheet checkpoint as the longhand.
 fn font_size_available(value:&str,parent:bool,root:bool)->bool {
-    if value.ends_with("rem") {root}
-    else if value.ends_with("em") || value.ends_with('%') || matches!(value,"inherit"|"unset"|"larger"|"smaller") {parent}
-    else {true}
+    // This is a validated size, so em/rem can occur only as unit tokens.
+    // Keep dependencies even when arithmetic cancels a coefficient to zero.
+    let bytes=value.as_bytes();
+    let em=bytes.windows(2).enumerate().any(|(i,unit)|unit==b"em"&&(i==0||bytes[i-1]!=b'r'));
+    (root || !value.contains("rem")) && (parent || !(em || value.contains('%')
+        || matches!(value,"inherit"|"unset"|"larger"|"smaller")))
 }
 fn apply_font(style: &mut Style, parent: &Style, declaration: &Declaration, value: &str) -> bool {
     apply_font_with_availability(style,parent,declaration,value,&mut true,true,true)
