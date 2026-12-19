@@ -37,6 +37,60 @@ mod download_ui;
 mod inspector;
 #[path = "app_input_harness.rs"]
 mod input_harness;
+// The saved CLI report is a troubleshooting artifact. Untrusted event and
+// error text can contain addresses beyond the current document, so redact
+// complete URL tokens and Windows paths across the exported text.
+fn redact_activity_export_text(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let scheme = if rest.starts_with(b"https://") { Some("https") }
+            else if rest.starts_with(b"http://") { Some("http") }
+            else { None };
+        let opaque_boundary = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let local_url = rest.starts_with(b"file://") || opaque_boundary
+            && (rest.starts_with(b"data:") || rest.starts_with(b"blob:"));
+        let drive_path = rest.len() >= 3 && bytes[at].is_ascii_alphabetic()
+            && bytes[at + 1] == b':' && matches!(bytes[at + 2], b'\\' | b'/');
+        if scheme.is_none() && !local_url && !drive_path {
+            at += 1;
+            continue;
+        }
+        out.push_str(&value[copied..at]);
+        let end = if drive_path {
+            value[at..].find(['\r', '\n']).map_or(value.len(), |offset| at + offset)
+        } else {
+            value[at..].find(char::is_whitespace)
+                .map_or(value.len(), |offset| at + offset)
+        };
+        if let Some(scheme) = scheme {
+            let token = &value[at..end];
+            let authority = token[scheme.len() + 3..].split(['/', '?', '#']).next().unwrap_or("");
+            let origin = crate::url::parse(&format!("{scheme}://{authority}/"))
+                .ok().map(|(url, _)| format!("{scheme}://{}", url.host_header()));
+            if let Some(origin) = origin {
+                out.push_str(&origin);
+                out.push_str("/[path omitted]");
+                if token.contains('?') { out.push_str("?[query omitted]"); }
+                if token.contains('#') { out.push_str("#[fragment omitted]"); }
+            } else {
+                out.push_str("[address omitted]");
+            }
+        } else if drive_path {
+            out.push_str("[local path omitted]");
+        } else {
+            out.push_str("[local or opaque address omitted]");
+        }
+        at = end;
+        copied = end;
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
 #[path = "app_observations.rs"]
 mod observations;
 #[path = "app_keyboard.rs"]
@@ -2542,6 +2596,15 @@ impl App {
         report.push_str(&self.media_report());
         report.push_str(&self.audio_report());
         report
+    }
+    /// Saved reports can leave the machine. Keep the interactive Resources view exact.
+    pub fn activity_report_export(&self) -> String {
+        let report = self.activity_report();
+        let trust = self.trust.description();
+        let report = if trust.is_empty() { report } else {
+            report.replace(trust, self.trust.report_description())
+        };
+        redact_activity_export_text(&report)
     }
     fn toggle_view(&mut self, requested: View) {
         self.apply_script_scroll();
@@ -6285,6 +6348,39 @@ mod tests {
             assert!(!app.failed, "{}", app.status);
             assert_eq!(app.document.title, "Native filename");
         }
+    }
+
+    #[test]
+    fn saved_activity_export_omits_address_payload_but_interactive_report_keeps_it() {
+        let mut app = App::new();
+        let (url, fragment) = crate::url::parse(
+            "https://example.test/secret-PATH877?token=QUERY877#FRAG877").unwrap();
+        app.location = navigation::Location { url: Some(url), path: None, root: None, fragment };
+        app.events.push(format!("HTML/text loaded: {}", app.location.display()));
+        let interactive = app.activity_report();
+        assert!(interactive.contains("secret-PATH877"));
+        assert!(interactive.contains("QUERY877"));
+        let saved = app.activity_report_export();
+        assert!(saved.contains("https://example.test/[path omitted]?[query omitted]#[fragment omitted]"));
+        for marker in ["secret-PATH877", "QUERY877", "FRAG877"] {
+            assert!(!saved.contains(marker), "{marker}: {saved}");
+        }
+        assert_eq!(app.location.display(),
+            "https://example.test/secret-PATH877?token=QUERY877#FRAG877");
+        let local = redact_activity_export_text(
+            "TRUST FILE: C:\\private-ROOT877\\roots.pem (98 roots)\nDOCUMENT: file:///C:/private-ROOT877/secret-PATH877.html");
+        assert!(!local.contains("private-ROOT877"));
+        assert!(!local.contains("secret-PATH877"));
+        assert!(local.contains("[local path omitted]"));
+        assert!(saved.contains(app.trust.report_description()));
+        let bracketed = redact_activity_export_text(
+            "Resource https://[::1]:8443/(secret-PAREN877)?token=QUERY877#FRAG877");
+        assert!(!bracketed.contains("secret-PAREN877"));
+        assert!(!bracketed.contains("QUERY877"));
+        assert!(bracketed.contains("https://[::1]:8443/[path omitted]"));
+        assert_eq!(redact_activity_export_text("metadata: available"), "metadata: available");
+        assert!(!redact_activity_export_text("Source data:text/plain,secret-DATA877")
+            .contains("secret-DATA877"));
     }
 
     #[test]
