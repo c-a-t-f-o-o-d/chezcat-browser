@@ -170,6 +170,7 @@ impl App {
         // enforces local roots and web/file boundaries; explicit is never used.
         let location=navigation::resolve(&href,&self.base_location)?;
         if let Some(name)=download{
+            self.document_policy.allows_link_download()?;
             self.download_location(location,(!name.is_empty()).then_some(name));return Ok(AnchorDefault::Download);
         }
         Ok(AnchorDefault::Link(OwnedLinkTarget{location,initiator:self.location.url.clone(),fragment_navigation:href.contains('#')},trigger))
