@@ -57,6 +57,64 @@ pub(crate) use script_request::{
     ScriptRequest,
 };
 
+/// Browser-owned source of a top-level document navigation. Cookie context is
+/// separate: address-bar actions may retain the old page for SameSite checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NavigationInitiator {
+    Direct,
+    Origin(HttpUrl),
+    Opaque,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FetchSite {
+    SameOrigin,
+    SameSite,
+    CrossSite,
+}
+
+fn trustworthy_fetch_metadata_url(url: &HttpUrl) -> bool {
+    url.secure
+        || url.host.eq_ignore_ascii_case("localhost")
+        || url.host.to_ascii_lowercase().ends_with(".localhost")
+        || url.host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+}
+
+fn document_fetch_site(initiator: &NavigationInitiator, target: &HttpUrl) -> Option<FetchSite> {
+    match initiator {
+        NavigationInitiator::Direct => None,
+        NavigationInitiator::Opaque => Some(FetchSite::CrossSite),
+        NavigationInitiator::Origin(origin) if origin.same_origin(target) => Some(FetchSite::SameOrigin),
+        NavigationInitiator::Origin(origin) if crate::cookies::same_site(origin, target) => Some(FetchSite::SameSite),
+        NavigationInitiator::Origin(_) => Some(FetchSite::CrossSite),
+    }
+}
+
+fn append_document_fetch_metadata(
+    request: &mut String,
+    target: &HttpUrl,
+    initiator: &NavigationInitiator,
+    worst_site: &mut FetchSite,
+) -> Result<(), String> {
+    if let Some(site) = document_fetch_site(initiator, target) {
+        *worst_site = (*worst_site).max(site);
+    }
+    if !trustworthy_fetch_metadata_url(target) {
+        return Ok(());
+    }
+    append_request_field(request, "Sec-Fetch-Dest", "document")?;
+    append_request_field(request, "Sec-Fetch-Mode", "navigate")?;
+    let site = match initiator {
+        NavigationInitiator::Direct => "none",
+        _ => match worst_site {
+            FetchSite::SameOrigin => "same-origin",
+            FetchSite::SameSite => "same-site",
+            FetchSite::CrossSite => "cross-site",
+        },
+    };
+    append_request_field(request, "Sec-Fetch-Site", site)
+}
+
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
@@ -397,6 +455,7 @@ fn fetch_in_pool_upgraded(
     };
     let mut fragment = None;
     let mut visited = HashSet::new();
+    let mut fetch_site = FetchSite::SameOrigin;
     let mut events = Vec::new();
     let mut document_cookie_context = crate::cookies::NavigationContext::new(
         pool.cookie_origin.as_ref(),
@@ -504,6 +563,10 @@ fn fetch_in_pool_upgraded(
                 return Err("Cross-origin script navigation or redirect was blocked.".into());
             }
             let mut request = request(&current, &outgoing, mode)?;
+            if document {
+                append_document_fetch_metadata(&mut request, &current,
+                    &pool.navigation_initiator, &mut fetch_site)?;
+            }
             if let Some(referrer) = &mut referrer {
                 referrer.append(&current, &mut request)?;
             }
@@ -1110,6 +1173,7 @@ pub struct Pool<'a> {
     cookies: Option<Arc<crate::cookies::Session>>,
     cookie_origin: Option<HttpUrl>,
     cookie_context: Option<bool>,
+    navigation_initiator: NavigationInitiator,
     document_origin: Option<HttpUrl>,
     public_document: bool,
     document_filter: Option<&'a ResourceFilter<'a>>,
@@ -1157,6 +1221,7 @@ impl<'a> Pool<'a> {
             cookies: None,
             cookie_origin: None,
             cookie_context: None,
+            navigation_initiator: NavigationInitiator::Direct,
             document_origin: None,
             public_document: false,
             document_filter: None,
@@ -1209,6 +1274,11 @@ impl<'a> Pool<'a> {
     /// initiator or after a schemeful-site-changing redirect.
     pub fn with_cookie_context(mut self, same_site: Option<bool>) -> Self {
         self.cookie_context = same_site;
+        self
+    }
+
+    pub(crate) fn with_navigation_initiator(mut self, initiator: NavigationInitiator) -> Self {
+        self.navigation_initiator = initiator;
         self
     }
 
