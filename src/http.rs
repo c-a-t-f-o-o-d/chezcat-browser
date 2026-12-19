@@ -63,6 +63,8 @@ pub(crate) use script_request::{
 pub(crate) enum NavigationInitiator {
     Direct,
     Origin(HttpUrl),
+    /// A native page-link activation; the optional URL is the source top URL.
+    ActivatedLink(Option<HttpUrl>),
     Opaque,
 }
 
@@ -83,10 +85,12 @@ fn trustworthy_fetch_metadata_url(url: &HttpUrl) -> bool {
 fn document_fetch_site(initiator: &NavigationInitiator, target: &HttpUrl) -> Option<FetchSite> {
     match initiator {
         NavigationInitiator::Direct => None,
-        NavigationInitiator::Opaque => Some(FetchSite::CrossSite),
-        NavigationInitiator::Origin(origin) if origin.same_origin(target) => Some(FetchSite::SameOrigin),
-        NavigationInitiator::Origin(origin) if crate::cookies::same_site(origin, target) => Some(FetchSite::SameSite),
-        NavigationInitiator::Origin(_) => Some(FetchSite::CrossSite),
+        NavigationInitiator::Opaque | NavigationInitiator::ActivatedLink(None) => Some(FetchSite::CrossSite),
+        NavigationInitiator::Origin(origin) | NavigationInitiator::ActivatedLink(Some(origin))
+            if origin.same_origin(target) => Some(FetchSite::SameOrigin),
+        NavigationInitiator::Origin(origin) | NavigationInitiator::ActivatedLink(Some(origin))
+            if crate::cookies::same_site(origin, target) => Some(FetchSite::SameSite),
+        NavigationInitiator::Origin(_) | NavigationInitiator::ActivatedLink(Some(_)) => Some(FetchSite::CrossSite),
     }
 }
 
@@ -173,7 +177,11 @@ fn append_document_fetch_metadata(
             FetchSite::CrossSite => "cross-site",
         },
     };
-    append_request_field(request, "Sec-Fetch-Site", site)
+    append_request_field(request, "Sec-Fetch-Site", site)?;
+    if matches!(initiator, NavigationInitiator::ActivatedLink(_)) {
+        append_request_field(request, "Sec-Fetch-User", "?1")?;
+    }
+    Ok(())
 }
 
 // Other callers retain the existing transport and exact-origin arguments.
