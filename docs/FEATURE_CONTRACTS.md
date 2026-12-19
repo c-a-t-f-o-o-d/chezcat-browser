@@ -691,3 +691,5 @@ these units; genuinely nonzero Z, unsupported math and general affine, rotation,
 Local native/App checks cover geometry, pixels, trusted input, scrolling, resize,
 native ownership and atomic refusal/recovery. No live-site or general speed
 claim follows from these bounded checks.
+
+Ordinary CSS literal lengths now share the fixed `in`, `cm`, `mm` and `q` ratios with the existing typed `calc()` evaluator for represented sizing, margin, padding, gap, inset and image-placement consumers. Font size, line height, border width and border spacing share the literal conversion. Property-specific negative-value rules, percentage reference contexts and existing finite coordinate and resource bounds remain. Native App regressions cover responsive panel geometry, pixels, trusted controls, preserved neighboring input, scroll and resize. Unsupported units, broader arithmetic and complete CSS Values coverage remain partial.

@@ -168,7 +168,7 @@ fn tab_size_physical_literal_invalidity_and_variables_keep_existing_cascade_rule
   let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:5;tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable {value}");
  }
  for ws in [' ', '\t', '\n', '\r', '\u{000c}'] {let(_,c)=styles("",&format!("tab-size:{ws}0.5IN{ws}"));assert_eq!(c.tab_size,TabSize::Length(Length::Px(48.0)));}
- let(_,c)=styles("","width:31px;width:1in;tab-size:1in");assert_eq!(c.width,Length::Px(31.0));
+ let(_,c)=styles("","width:31px;width:1in;tab-size:1in");assert_eq!(c.width,Length::Px(96.0));
 }
 
 #[test]
@@ -186,5 +186,5 @@ fn tab_size_physical_arithmetic_keeps_types_boundaries_and_other_length_grammar(
   let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{value}");
   let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"var {value}");
  }
- let(_,c)=styles("","width:31px;width:calc(1in + 2px);tab-size:calc(1in + 2px)");assert_eq!(c.width,Length::Px(31.0));
+ let(_,c)=styles("","width:31px;width:calc(1in + 2px);tab-size:calc(1in + 2px)");assert_eq!(c.width,Length::Px(98.0));
 }

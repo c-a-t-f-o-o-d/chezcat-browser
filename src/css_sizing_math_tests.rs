@@ -69,3 +69,21 @@ fn sizing_math_shorthands_preserve_grouped_components_and_percentage_context() {
         "zero percentage terms retain their containing-block context"
     );
 }
+
+
+#[test]
+fn physical_css_lengths_shared_sizing_spacing_inset_and_font_values() {
+    for value in ["0.5in", "1.27cm", "12.7mm", "50.8Q"] {
+        let s=style(&format!("width:{value};height:calc({value} + 12px);min-width:calc({value} * 2);max-width:calc(100% - {value});padding:{value};margin:calc(50% - {value});top:{value};left:calc(10% + {value});gap:calc({value} / 2);font-size:.125in"));
+        println!("physical-css observed {value}: width={:?}, height={:?}, font={}",s.width,s.height,s.font_size);
+        let used=|v:Length|v.resolve(200.0,s.font_size,s.root_font_size).unwrap();
+        assert!((used(s.width)-48.0).abs()<0.0005,"{value}");
+        for (actual,expected) in [(used(s.height),60.0),(used(s.min_width),96.0),
+            (used(s.max_width.unwrap()),152.0),(used(s.padding[0]),48.0),
+            (used(s.margin[0]),52.0),(used(s.inset[0]),48.0),
+            (used(s.inset[3]),68.0),(used(s.gap[0]),24.0)] {
+            assert!((actual-expected).abs()<0.0005,"{value}: {actual} expected {expected}");
+        }
+        assert_eq!(s.font_size,12.0);
+    }
+}
