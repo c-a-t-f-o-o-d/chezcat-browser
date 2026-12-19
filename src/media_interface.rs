@@ -60,8 +60,8 @@ impl Runtime {
                     self.define_host_attribute(prototype, window, field, operation, setter)?;
                 }
                 if name=="HTMLMediaElement" {
-                    for (method,operation) in [("load","\0Media.load"),("pause","\0Media.pause"),("play","\0Media.play")] {
-                        let function=self.media_native_function(window,operation,method,0)?;
+                    for (method,operation,length) in [("load","\0Media.load",0),("pause","\0Media.pause",0),("play","\0Media.play",0),("canPlayType","\0Media.canPlayType",1)] {
+                        let function=self.media_native_function(window,operation,method,length)?;
                         self.store_property(prototype,method.into(),function,Some((true,true,true)))?;
                     }
                     for (constant,value) in [
