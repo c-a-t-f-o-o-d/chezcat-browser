@@ -14,6 +14,21 @@ pub(crate) struct KeyframeHeader {
     pub bits_consumed: usize,
 }
 
+/// The next uncompressed fields needed before the entropy-coded header.
+/// This is metadata only; it cannot produce decoded pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyframeDecodePrefix {
+    pub frame_context: u8,
+    pub loop_filter_level: u8,
+    pub loop_filter_sharpness: u8,
+    pub loop_filter_delta_enabled: bool,
+    pub base_quantizer: u8,
+    pub y_dc_delta: i8,
+    pub uv_dc_delta: i8,
+    pub uv_ac_delta: i8,
+    pub bits_consumed: usize,
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     offset: usize,
@@ -31,6 +46,41 @@ impl Bits<'_> {
         }
         Ok(value)
     }
+    fn signed(&mut self,count:usize)->Result<i8,String> {
+        let magnitude=self.take(count)? as i8;
+        Ok(if self.take(1)?!=0 {-magnitude} else {magnitude})
+    }
+}
+
+fn delta_quantizer(bits:&mut Bits<'_>)->Result<i8,String> {
+    if bits.take(1)?!=0 {bits.signed(4)} else {Ok(0)}
+}
+
+/// Inspect the frame-context, loop-filter and quantizer syntax after the
+/// already validated profile-0 keyframe dimensions. Later header sections
+/// and entropy decoding remain separate work.
+pub(crate) fn parse_keyframe_decode_prefix(data:&[u8])->Result<KeyframeDecodePrefix,String> {
+    let header=parse_keyframe_header(data)?;
+    let mut bits=Bits{data,offset:header.bits_consumed};
+    if !header.error_resilient {
+        bits.take(1)?; // refresh_frame_context
+        bits.take(1)?; // frame_parallel_decoding_mode
+    }
+    let frame_context=bits.take(2)? as u8;
+    let loop_filter_level=bits.take(6)? as u8;
+    let loop_filter_sharpness=bits.take(3)? as u8;
+    let loop_filter_delta_enabled=bits.take(1)?!=0;
+    if loop_filter_delta_enabled && bits.take(1)?!=0 {
+        for _ in 0..4 {if bits.take(1)?!=0 {bits.signed(6)?;}}
+        for _ in 0..2 {if bits.take(1)?!=0 {bits.signed(6)?;}}
+    }
+    let base_quantizer=bits.take(8)? as u8;
+    let y_dc_delta=delta_quantizer(&mut bits)?;
+    let uv_dc_delta=delta_quantizer(&mut bits)?;
+    let uv_ac_delta=delta_quantizer(&mut bits)?;
+    Ok(KeyframeDecodePrefix{frame_context,loop_filter_level,loop_filter_sharpness,
+        loop_filter_delta_enabled,base_quantizer,y_dc_delta,uv_dc_delta,uv_ac_delta,
+        bits_consumed:bits.offset})
 }
 
 /// Read the independently specified prefix of an 8-bit 4:2:0 keyframe.
@@ -76,6 +126,16 @@ pub(crate) fn parse_keyframe_header(data:&[u8])->Result<KeyframeHeader,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn extend(width:u16,height:u16,fields:&[(u32,usize)])->Vec<u8> {
+        let base=keyframe(width,height);
+        let mut bits:Vec<u8>=(0..69).map(|i|(base[i/8]>>(7-i%8))&1).collect();
+        for &(value,count) in fields {
+            for shift in (0..count).rev() {bits.push(((value>>shift)&1) as u8)}
+        }
+        let mut out=vec![0u8;bits.len().div_ceil(8)];
+        for (i,bit) in bits.into_iter().enumerate() {out[i/8]|=bit<<(7-i%8)}
+        out
+    }
     fn keyframe(width:u16,height:u16)->Vec<u8> {
         // Fixed profile-0 marker, visible keyframe and sync code from the
         // published VP9 syntax. The rest is a compact authored header vector.
@@ -105,5 +165,27 @@ mod tests {
         assert!(parse_keyframe_header(&wrong).is_err());
         let mut wrong=bytes;wrong[0]|=0x04;
         assert!(parse_keyframe_header(&wrong).is_err());
+    }
+    #[test]
+    fn profile_zero_loop_filter_and_quantizer_prefix() {
+        // Frame-context flags, context index, level, sharpness, delta flags,
+        // base quantizer and three optional signed quantizer deltas.
+        let plain=extend(640,360,&[(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (91,8),(0,1),(0,1),(0,1)]);
+        let p=parse_keyframe_decode_prefix(&plain).unwrap();
+        assert_eq!(p,KeyframeDecodePrefix{frame_context:2,loop_filter_level:37,
+            loop_filter_sharpness:5,loop_filter_delta_enabled:false,base_quantizer:91,
+            y_dc_delta:0,uv_dc_delta:0,uv_ac_delta:0,bits_consumed:94});
+        for end in 0..plain.len()-1 {
+            assert!(parse_keyframe_decode_prefix(&plain[..end]).is_err());
+        }
+        // Updated ref/mode deltas: one negative ref delta, all others absent.
+        let updated=extend(64,64,&[(0,1),(0,1),(1,2),(2,6),(0,3),(1,1),(1,1),
+            (1,1),(7,6),(1,1),(0,1),(0,1),(0,1),(0,1),(0,1),
+            (0,8),(1,1),(3,4),(1,1),(1,1),(2,4),(0,1),(0,1)]);
+        let p=parse_keyframe_decode_prefix(&updated).unwrap();
+        assert_eq!(p.frame_context,1);
+        assert!(p.loop_filter_delta_enabled);
+        assert_eq!((p.y_dc_delta,p.uv_dc_delta,p.uv_ac_delta),(-3,2,0));
     }
 }
