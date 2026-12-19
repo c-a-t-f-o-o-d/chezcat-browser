@@ -1,4 +1,4 @@
-//! URL-valued properties of the native HTMLAnchorElement prototype.
+//! Hyperlink properties of the native HTMLAnchorElement prototype.
 macro_rules! component {
     ($name:literal) => {
         (
@@ -20,6 +20,7 @@ pub(crate) const MEMBERS: &[(&str, &str, Option<&str>)] = &[
     component!("pathname"),
     component!("search"),
     component!("hash"),
+    component!("rel"),
 ];
 pub(crate) fn operation(method: &str) -> Option<(&'static str, bool)> {
     if !method.starts_with("\0HTMLAnchorElement.") {
