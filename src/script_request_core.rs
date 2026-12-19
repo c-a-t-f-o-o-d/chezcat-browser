@@ -134,6 +134,11 @@ impl Request {
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<Arc<Self>, String> {
+        // XHR keeps the authored open() URL. The queued request snapshots the
+        // effective target before origin, CORS and transport admission.
+        let target = policy.upgrade_resource(usize::MAX, &crate::navigation::Location {
+            url: Some(target), path: None, root: None, fragment: None,
+        })?.url.ok_or("Script request lost HTTP(S) authority.")?;
         let bytes = std::mem::size_of::<Self>()
             .checked_add(5 * std::mem::size_of::<usize>())
             .and_then(|bytes| bytes.checked_add(url_bytes(&target)))
