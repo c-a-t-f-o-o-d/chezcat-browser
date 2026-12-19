@@ -2040,7 +2040,14 @@ impl Bridge<'_> {
         let node = self.dom_node(object)?;
         if property == "innerText" && self.html_inner_text_receiver(object) {
             let text = self.dom_text(value)?;
-            self.set_text_content(node, text)?;
+            if text.is_empty() && crate::html::valid_custom_element_name(tag(self.doc, node)) {
+                // Empty innerText replaces children. Reuse the checked native
+                // replacement path for custom hosts with nested components.
+                let fragment = self.create_dom_node(NodeKind::DocumentFragment)?;
+                self.parent_replace_all(node_handle(node), &[fragment])?;
+            } else {
+                self.set_text_content(node, text)?;
+            }
             return Ok(true);
         }
         if property=="charset" && self.resource_charset_element(node) {
@@ -2358,6 +2365,27 @@ mod button_text_mutation_tests {
             "document.getElementById('guard').firstChild.data='Changed';");
         assert_eq!(refused.errors, 1);
         assert_eq!(format!("{:?}", doc.nodes), before);
+    }
+}
+
+#[cfg(test)]
+mod custom_inner_text_clear_tests {
+    use super::*;
+
+    #[test]
+    fn empty_inner_text_on_custom_host_removes_nested_component_with_real_record() {
+        let mut doc = crate::html::parse("<div><x-view-model id=host><x-button-view id=old><span>Old</span></x-button-view></x-view-model></div>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+var host=document.getElementById('host'),old=document.getElementById('old'),observer=new MutationObserver(function(){});
+observer.observe(host,{childList:true});host.innerText='';
+var records=observer.takeRecords();
+if(host.firstChild!==null||host.textContent!==''||old.parentNode!==null||records.length!==1||records[0].target!==host||records[0].removedNodes[0]!==old||records[0].addedNodes.length)throw 'custom innerText clear';
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
     }
 }
 
