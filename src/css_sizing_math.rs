@@ -90,6 +90,26 @@ impl CalculatedLength {
         }
         self
     }
+    // Leading percentages use the defining font, unlike element-relative
+    // translation percentages. Preserve unavailable viewport terms while
+    // freezing every other term before inheritance, without allocating.
+    pub(super) fn leading_computed(mut self, font: f32, root: f32,
+        environment: Option<MediaEnvironment>) -> Self {
+        self = self.viewport(environment);
+        if self.coefficients[4] == 0.0 && self.coefficients[5] == 0.0 {
+            return self;
+        }
+        let c = &mut self.coefficients;
+        c[0] = (c[0] as f64 + c[1] as f64 * font as f64 / 100.0
+            + c[2] as f64 * font as f64 + c[3] as f64 * root as f64)
+            .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32;
+        c[1] = 0.0;
+        c[2] = 0.0;
+        c[3] = 0.0;
+        self.units = (self.units & 48) | 1;
+        self.percentage = false;
+        self
+    }
     pub(super) fn inherited(mut self, parent: &Style) -> Self {
         let c = &mut self.coefficients;
         c[0] = (c[0] as f64
@@ -323,16 +343,15 @@ pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
 }
 
 // Leading preserves a unitless inherited factor or a computed length.
-// Viewport leading needs a separate availability/inheritance contract; retain
-// its existing refusal here rather than inventing an environment-free value.
+// Viewport terms compute later against the cascade's actual environment;
+// unavailable dimensions remain unresolved before inheritance.
 pub(super) fn line_height(source: &str) -> Option<LineHeight> {
     if source.as_bytes().contains(&0x0b) { return None; }
     match calculation(source, true)? {
         Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
             .then(|| LineHeight::Factor(value.max(0.0) as f32)),
-        Value::Length(c, units) if units & 48 == 0 =>
+        Value::Length(c, units) =>
             length_value(c, units, false).map(LineHeight::Length),
-        _ => None,
     }
 }
 
