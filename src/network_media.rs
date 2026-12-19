@@ -37,6 +37,11 @@ impl Context {
     }
     /// MIME chooses exactly one known decoder after the same bounded full fetch.
     pub(crate) fn load_resource(&self, source: &HttpUrl, limit: usize, cancel: &AtomicBool) -> Result<Resource, String> {
+        let source = self.policy.upgrade_resource(self.policy_scope, &Location {
+            url: Some(source.clone()), path: None, root: None, fragment: None,
+        })?;
+        let source = source.url.as_ref().ok_or("Network media requires HTTP(S).")?;
+        let upgrade = self.policy.upgrades_insecure_requests(self.policy_scope)?;
         let seen_first_hop = AtomicBool::new(false);
         let followed_redirect = AtomicBool::new(false);
         let check = |target: &HttpUrl, redirected: bool| {
@@ -63,9 +68,9 @@ impl Context {
             .with_cookie_session(self.cookies.clone(), Some(self.origin.clone()))
             .with_network_trace(self.network.clone());
         let response = if let Some(credentials) = self.credentials {
-            pool.fetch_cors_media(source, limit, &self.origin, credentials, http::FetchMode::Normal, &guard)?
+            pool.fetch_cors_media_upgraded(source, limit, &self.origin, credentials, http::FetchMode::Normal, &guard, upgrade)?
         } else {
-            pool.fetch_kind_checked(source, limit, &self.origin, http::FetchMode::Normal, "media", &guard)?
+            pool.fetch_kind_checked_upgraded(source, limit, &self.origin, http::FetchMode::Normal, "media", &guard, upgrade)?
         };
         // Job cancellation is checked inside HTTP framing/decompression. The
         // immutable retirement token also gates each redirect and this final
