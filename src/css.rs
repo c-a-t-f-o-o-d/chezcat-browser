@@ -606,7 +606,9 @@ pub struct Style {
     pub list_style: ListStyle,
     pub(crate) text_indent: TextIndent,
     pub(crate) word_spacing: Length,
+    pub(crate) word_spacing_known: bool,
     pub(crate) letter_spacing: Length,
+    pub(crate) letter_spacing_known: bool,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
     pub scroll_padding: [Length; 4],
@@ -690,7 +692,9 @@ impl Default for Style {
             list_style: ListStyle::Disc,
             text_indent: TextIndent::default(),
             word_spacing: Length::Px(0.0),
+            word_spacing_known: true,
             letter_spacing: Length::Px(0.0),
+            letter_spacing_known: true,
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
             scroll_padding: [Length::Auto; 4],
@@ -755,7 +759,9 @@ impl Style {
             list_style: parent.list_style,
             text_indent: TextIndent::inherited(parent),
             word_spacing: word_spacing::inherited(parent),
+            word_spacing_known: parent.word_spacing_known,
             letter_spacing: letter_spacing::inherited(parent),
+            letter_spacing_known: parent.letter_spacing_known,
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
             ..Self::default()
@@ -1495,8 +1501,8 @@ fn compute_cascade(
         let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
         let mut sheet_line_height = parent.line_height;
         let mut sheet_text_indent = style.text_indent;
-        let mut sheet_word_spacing = style.word_spacing;
-        let mut sheet_letter_spacing = style.letter_spacing;
+        let mut sheet_word_spacing = (style.word_spacing, style.word_spacing_known);
+        let mut sheet_letter_spacing = (style.letter_spacing, style.letter_spacing_known);
         let mut sheet_z_index=None;
         let mut sheet_order=order::Value::default();
         let mut sheet_interaction=[parent.visible,parent.pointer_events,hidden_until_found];
@@ -1716,6 +1722,11 @@ fn compute_cascade(
             style.root_font_size = root_font_size;
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,environment);
+        if transform_meter.is_none() || meter.is_some() {
+            if let Some(meter)=meter.as_deref_mut(){meter.work(2)?;}
+            style.word_spacing_known &= computed_style::spacing_source_known(style.word_spacing,font_known,root_font_known,style.font_size,style.root_font_size,environment);
+            style.letter_spacing_known &= computed_style::spacing_source_known(style.letter_spacing,font_known,root_font_known,style.font_size,style.root_font_size,environment);
+        }
         if let TabSize::Length(length) = style.tab_size {
             style.tab_size_known &= match length {
                 Length::Em(value)=>value==0.0||font_known,
@@ -1884,11 +1895,11 @@ fn compute_cascade(
     // The transform-only layout path keeps its existing no-property cost.
     // Presentation reads can request a funded complete snapshot separately.
     if transform_meter.is_none()||meter.is_some(){
-        if let Some(meter)=meter.as_deref_mut(){meter.presentation(computed.len())?;}
+        if let Some(meter)=meter.as_deref_mut(){meter.presentation(computed.len())?;meter.work(computed.len().saturating_mul(2))?;}
         presentation.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(computed.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,tab_size:style.tab_size_known.then_some(style.tab_size),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(computed.iter().map(|style|computed_style::ComputedPresentation{display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
