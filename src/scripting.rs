@@ -5034,7 +5034,7 @@ impl Host for Bridge<'_> {
             || self.ordinary_event_owner(object).is_some() || self.standalone_target_owner(object).is_some()
             || self.abort_instance(object).is_some() || self.message_instance(object).is_some()
             || self.canvas_context_receiver(object) || self.class_list_receiver(object)
-            || self.video_interface_receiver(object) || self.fragment_receiver(object)
+            || self.video_interface_receiver(object) || self.audio_interface_receiver(object) || self.fragment_receiver(object)
             || self.node_list_receiver(object) || self.collection_receiver(object) || self.named_map_receiver(object) || self.concrete_html_interface(object).is_some()
             || self.style_interface_receiver(object, true)
             || self.slottable(object) == Some(Slottable::Text)
@@ -5132,6 +5132,7 @@ impl Host for Bridge<'_> {
                 if self.doc.nodes[node].namespace==crate::html::Namespace::Html {
                     if let Some(interface) = self.concrete_html_interface(object) {(WINDOW, interface)}
                     else if self.video_interface_receiver(object) {(WINDOW,"HTMLVideoElement")}
+                    else if self.audio_interface_receiver(object) {(WINDOW,"HTMLAudioElement")}
                     else if self.media_interface_receiver(object) {(WINDOW,"HTMLMediaElement")}
                     else if tag(self.doc,node)=="img" {(IMAGE_FACTORY,"Image")} else {(WINDOW,"HTMLElement")}
                 } else if self.doc.nodes[node].namespace==crate::html::Namespace::Svg {
@@ -7322,7 +7323,7 @@ impl Host for Bridge<'_> {
         if method=="pause" && self.media_element_receiver(object) && (!self.state.enabled || !self.doc.scripting_enabled) {return Err(("InvalidStateError","Scripting is disabled.".into()));}
         if object==WINDOW && method=="requestAnimationFrame" && !matches!(args.first(),Some(Value::Function(_))) {return Err(("TypeError","requestAnimationFrame requires a callable callback.".into()));}
         if self.event_target_interface(object)
-            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"SVGElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"BeforeUnloadEvent")
+            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"SVGElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent")
                 || crate::javascript::ORDINARY_HTML_SUBCLASSES.iter().any(|&(_, name)| name == method))
         {
             return Err(("TypeError","Illegal constructor for this native interface.".into()));
@@ -9987,7 +9988,9 @@ impl Host for Bridge<'_> {
         if self.button_set(object,property,&value)? {return Ok(());}
         if self.text_input_set(object,property,&value)? {return Ok(());}
         if self.hidden_input_set(object,property,&value)? {return Ok(());}
-        if self.media_interface_receiver(object)&&matches!(property,"src"|"currentTime") {self.require_bound_media(object)?;}
+        if self.media_interface_receiver(object)
+            && (property=="currentTime" || property=="src" && !self.audio_interface_receiver(object))
+        {self.require_bound_media(object)?;}
         if property=="controls"&&self.media_interface_receiver(object) {
             self.state.work(1)?;
             let node=self.node(object)?;
@@ -10005,7 +10008,7 @@ impl Host for Bridge<'_> {
             let text = self.text(&value)?;
             return self.attribute(node, property, Some(text));
         }
-        if self.media_element_receiver(object)&&property=="src" {let node=self.node(object)?;let text=self.text(&value)?;return self.attribute(node,"src",Some(text));}
+        if (self.media_element_receiver(object)||self.audio_interface_receiver(object))&&property=="src" {let node=self.node(object)?;let text=self.text(&value)?;return self.attribute(node,"src",Some(text));}
         if script_named_map::element(object).is_some() { self.named_map_get(object, "length")?; return Err("NamedNodeMap property writes are not implemented.".into()); }
         if script_class_list::element(object).is_some() {
             self.state.work(1)?;
@@ -10777,7 +10780,7 @@ impl Host for Bridge<'_> {
         if method == script_node_contains::CONTAINS_METHOD { return self.node_contains(object, args); }
         if let Some(property)=script_media::interface_getter(method) {
             self.state.work(1)?;
-            if property!="controls" {self.require_bound_media(object)?;}
+            if property!="controls" && !self.audio_interface_receiver(object) {self.require_bound_media(object)?;}
             return self.media_element_get(object,property)?.ok_or_else(||"Media interface getter is not implemented.".into());
         }
         let method=if let Some(operation)=script_media::interface_operation(method) {self.require_bound_media(object)?;operation} else {method};
@@ -10870,6 +10873,18 @@ impl Host for Bridge<'_> {
 
         if object == IMAGE_FACTORY && method == "Image" {
             return self.create_image(args);
+        }
+        if object == WINDOW && method == "Audio" {
+            let source=args.first().filter(|value|!matches!(value,Value::Undefined))
+                .map(|value|self.text(value)).transpose()?;
+            let mut attrs=Vec::new();
+            if let Some(source)=source {
+                attrs.try_reserve(1).map_err(|_|"Cannot reserve audio source attribute.")?;
+                attrs.push(crate::html::Attribute::unqualified("src".into(),source));
+            }
+            return self.create_dom_node_ns(NodeKind::Element {
+                tag:"audio".into(),expanded_name:Vec::new(),id:None,href:None,attrs,
+            },crate::html::Namespace::Html);
         }
         if object == NAVIGATOR && method == "sendBeacon" {
             return self.send_beacon(args);

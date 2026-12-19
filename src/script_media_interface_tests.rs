@@ -30,6 +30,39 @@ fn evaluate(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
 }
 
 #[test]
+fn audio_constructor_creates_a_detached_media_element_with_source() {
+    let (mut doc, mut forms, mut page, _) = fixture();
+    evaluate(&mut page, &mut doc, &mut forms, r#"
+var sound = new Audio('sample.ogg');
+if (typeof Audio !== 'function' || Audio.name !== 'Audio' || Audio.length !== 1
+    || Audio.prototype !== HTMLAudioElement.prototype
+    || Object.getPrototypeOf(HTMLAudioElement.prototype) !== HTMLMediaElement.prototype
+    || !(sound instanceof HTMLAudioElement) || !(sound instanceof HTMLMediaElement)
+    || Object.getPrototypeOf(sound) !== HTMLAudioElement.prototype
+    || sound.tagName !== 'AUDIO' || sound.parentNode !== null
+    || sound.getAttribute('src') !== 'sample.ogg'
+    || sound.src !== 'https://example.test/media/sample.ogg'
+    || sound.networkState !== sound.NETWORK_EMPTY || sound.readyState !== sound.HAVE_NOTHING
+    || !sound.paused) throw 'detached audio constructor';
+var empty = new Audio(), omitted = new Audio(undefined);
+if (empty.hasAttribute('src') || omitted.hasAttribute('src')
+    || !(document.getElementById('audio') instanceof HTMLAudioElement)) throw 'audio identity';
+sound.src = 'next.ogg';
+if (sound.getAttribute('src') !== 'next.ogg' || sound.currentSrc !== ''
+    || sound.networkState !== sound.NETWORK_EMPTY) throw 'unloaded audio reflection';
+var rejected = 0;
+sound.play().then(function(){throw 'unsupported playback fulfilled';}, function(error){
+    if (!(error instanceof DOMException) || error.name !== 'NotSupportedError') throw error;
+    rejected++;
+});
+try { new HTMLAudioElement(); throw 'illegal native constructor'; }
+catch (error) { if (!(error instanceof TypeError)) throw error; }
+"#);
+    evaluate(&mut page, &mut doc, &mut forms, "if (rejected !== 1) throw 'missing playback rejection';");
+    assert!(!page.has_media_tasks());
+}
+
+#[test]
 fn media_interface_real_roots_descriptors_constants_and_illegal_constructors() {
     let(mut doc,mut forms,mut page,_)=fixture();
     evaluate(&mut page,&mut doc,&mut forms,r#"
@@ -165,9 +198,9 @@ if(Object.getPrototypeOf(video)!==VP||video.play!==rootPlay||!(video instanceof 
 #[test]
 fn media_interface_genuine_unbound_class_never_fabricates_player_or_loses_identity() {
     let(mut doc,mut forms,mut page,node)=fixture();
-    evaluate(&mut page,&mut doc,&mut forms,"var created=document.createElement('video'),upper=document.createElementNS('http://www.w3.org/1999/xhtml','VIDEO'),audio=document.getElementById('audio');if(!(unbound instanceof V)||!(created instanceof V)||!(unbound instanceof M)||upper instanceof V||Object.getPrototypeOf(unbound)!==VP||Object.getPrototypeOf(created)!==VP||!(audio instanceof M)||audio instanceof V)throw 'real static media/VIDEO brands';");
+    evaluate(&mut page,&mut doc,&mut forms,"var created=document.createElement('video'),upper=document.createElementNS('http://www.w3.org/1999/xhtml','VIDEO'),audio=document.getElementById('audio');if(!(unbound instanceof V)||!(created instanceof V)||!(unbound instanceof M)||upper instanceof V||Object.getPrototypeOf(unbound)!==VP||Object.getPrototypeOf(created)!==VP||!(audio instanceof M)||!(audio instanceof HTMLAudioElement)||audio instanceof V||Object.getPrototypeOf(audio)!==HTMLAudioElement.prototype||!Number.isNaN(Object.getOwnPropertyDescriptor(MP,'duration').get.call(audio)))throw 'real static media/VIDEO/AUDIO brands';");
     let old=page.state.embedded_video.as_ref().unwrap().clone();
-    for source in ["Object.getOwnPropertyDescriptor(MP,'currentTime').get.call(unbound);","MP.load.call(created);","MP.pause.call(unbound);","Object.getOwnPropertyDescriptor(MP,'duration').get.call(audio);","MP.pause.call(audio);"] {
+    for source in ["Object.getOwnPropertyDescriptor(MP,'currentTime').get.call(unbound);","MP.load.call(created);","MP.pause.call(unbound);","MP.pause.call(audio);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
         assert!(page.report().contains("not implemented")||page.report().contains("unsupported")||page.report().contains("binding"),"{}",page.report());
         let actual=page.state.embedded_video.as_ref().unwrap();assert_eq!(actual.node,node);assert!(Arc::ptr_eq(&actual.retired,&old.retired));assert!(!actual.retired.load(Ordering::Relaxed));
