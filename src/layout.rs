@@ -5259,17 +5259,21 @@ impl<'a> Engine<'a> {
                 // flow must not add a font descent to a replaced/control box.
                 (0, 0)
             };
-            let prior = std::mem::replace(
-                &mut self.flow,
-                Flow::new(
-                    left,
-                    left + (item.width + item.edges[0]).max(1),
-                    top,
-                    item.style.align,
-                    item.style.white_space,
-                    minimum_line_height,
-                ),
+            let mut flow = Flow::new(
+                left,
+                left + (item.width + item.edges[0]).max(1),
+                top,
+                item.style.align,
+                item.style.white_space,
+                minimum_line_height,
             );
+            if item.anonymous {
+                // Anonymous text establishes its own block-container line flow.
+                // Element items establish theirs in block(), so indent only here.
+                let indent = self.length(item.style.text_indent.length, item.width, &item.style).unwrap_or(0);
+                flow = flow.with_indent(indent, item.style.text_indent.hanging, item.style.text_indent.each_line);
+            }
+            let prior = std::mem::replace(&mut self.flow, flow);
             self.separate("\n");
             for &child in &item.nodes {
                 let old = self.styles[child].clone();
@@ -9193,3 +9197,7 @@ mod counter_style;
 #[cfg(test)]
 #[path="layout_text_indent_tests.rs"]
 mod text_indent_tests;
+
+#[cfg(test)]
+#[path="layout_anonymous_text_indent_tests.rs"]
+mod anonymous_text_indent_tests;
