@@ -18,6 +18,58 @@ fn request_head(stream: &mut TcpStream) -> String {
 }
 
 #[test]
+fn clear_site_data_cookies_removes_secure_site_after_set_cookie_only() {
+    let cookies = crate::cookies::Session::default();
+    let source = crate::url::parse("https://login.example.test/logout").unwrap().0;
+    let sibling = crate::url::parse("https://app.example.test/").unwrap().0;
+    let unrelated = crate::url::parse("https://other.example.org/").unwrap().0;
+    let access = crate::cookies::Access::new(Some(&source), &source);
+    cookies.set_http(&source, "login=old; Secure; HttpOnly; Path=/").unwrap();
+    cookies.set_http(&sibling, "app=old; Secure; Path=/").unwrap();
+    cookies.set_http(&unrelated, "other=kept; Secure; Path=/").unwrap();
+    let generation = cookies.clear_generation().unwrap();
+    let headers = vec![
+        ("Set-Cookie".into(), "login=new; Secure; HttpOnly; Path=/".into()),
+        ("Clear-Site-Data".into(), "\"cache\", \"cookies\"".into()),
+    ];
+    let _ = store_response_cookies(Some(&cookies), &source, access, true, Some(generation), &headers);
+    assert!(cookies.request_header(&source, true, false).is_empty());
+    assert!(cookies.request_header(&sibling, true, false).is_empty());
+    assert_eq!(cookies.request_header(&unrelated, true, false), "other=kept");
+}
+
+#[test]
+fn clear_site_data_cookie_directive_requires_quoted_secure_eligible_response() {
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    for (field, should_clear) in [
+        ("cookies", false),
+        ("\"cookies\"x", false),
+        ("\"Cookies\"", false),
+        ("\"storage\"", false),
+        ("\"storage\", \"*\"", true),
+    ] {
+        let cookies = crate::cookies::Session::default();
+        cookies.set_http(&secure, "kept=secret; Secure; Path=/").unwrap();
+        let headers = vec![("cLeAr-SiTe-DaTa".into(), field.into())];
+        let access = crate::cookies::Access::new(Some(&secure), &secure);
+        let generation = cookies.clear_generation().unwrap();
+        let _ = store_response_cookies(Some(&cookies), &secure, access, true, Some(generation), &headers);
+        assert_eq!(cookies.request_header(&secure, true, false).is_empty(), should_clear, "{field}");
+    }
+    let cookies = crate::cookies::Session::default();
+    cookies.set_http(&secure, "kept=secret; Secure; Path=/").unwrap();
+    let headers = vec![("Clear-Site-Data".into(), "\"cookies\"".into())];
+    let access = crate::cookies::Access::new(Some(&plain), &plain);
+    let generation = cookies.clear_generation().unwrap();
+    let _ = store_response_cookies(Some(&cookies), &plain, access, true, Some(generation), &headers);
+    assert_eq!(cookies.request_header(&secure, true, false), "kept=secret");
+    let _ = store_response_cookies(None, &secure,
+        crate::cookies::Access::new(Some(&secure), &secure), true, Some(generation), &headers);
+    assert_eq!(cookies.request_header(&secure, true, false), "kept=secret");
+}
+
+#[test]
 fn cookie_clear_does_not_restore_an_in_flight_response() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = crate::url::parse(&format!("http://127.0.0.1:{}/cookie", listener.local_addr().unwrap().port())).unwrap().0;
