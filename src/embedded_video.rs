@@ -133,6 +133,8 @@ impl Plan {
                 return Err("A network video source requires an HTTP(S) base.".into());
             }
             let source = crate::navigation::resolve(raw, base)?;
+            // Rewrite only the request URL; the authored attribute remains raw.
+            let source = policy.upgrade_resource(policy_scope, &source)?;
             let target = source.url.as_ref().ok_or("A network video source must use HTTP(S).")?;
             if source.path.is_some() || source.root.is_some() {
                 return Err("A network video source cannot carry local-file authority.".into());
