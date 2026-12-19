@@ -224,7 +224,7 @@ impl Runtime {
         // retain the same code-unit indexed fallback as scalar strings, while
         // an ordinary string iterator keeps its separate code-point traversal.
         let source = match source {
-            Value::Object(_) | Value::Function(_) => self.copy_value(source)?,
+            Value::Object(_) | Value::Function(_) | Value::Host(_) => self.copy_value(source)?,
             Value::Number(_) | Value::BigInt(_) | Value::Bool(_) | Value::Symbol(_) | Value::String(_) | Value::StringUnits(_) => {
                 let source = self.copy_value(source)?;
                 self.box_primitive(source)?
@@ -234,16 +234,28 @@ impl Runtime {
                 unreachable!()
             }
         };
-        let length = self.binary_source_length(&source, host)?;
+        let length = if matches!(source, Value::Host(_)) {
+            let value = self.read_property(&source, "length", host)?;
+            let number = self.binary_number(&value, host)?;
+            if number.is_nan() || number <= 0.0 { 0 }
+            else { number.trunc().min(9007199254740991.0) as usize }
+        } else {
+            self.binary_source_length(&source, host)?
+        };
         if length > self.limits.heap.array_length {
             return Err(Fault::new(format!("Array.from length limit reached ({}).", self.limits.heap.array_length)));
         }
         let target = self.array_from_target(&constructor, Some(length), host)?;
-        let source = self.ordinary_required(&source)?;
+        let ordinary = if matches!(source, Value::Host(_)) { None }
+            else { Some(self.ordinary_required(&source)?) };
         for index in 0..length {
             self.step()?;
             let key = index.to_string();
-            let value = self.get_ordinary_property_with_host(source, &key, host)?;
+            let value = if let Some(source) = ordinary {
+                self.get_ordinary_property_with_host(source, &key, host)?
+            } else {
+                self.read_property(&source, &key, host)?
+            };
             let value = self.array_from_map(mapper, receiver, value, index, host)?;
             self.create_data_property(&target, PropertyKey::String(key), value, host)?;
         }
