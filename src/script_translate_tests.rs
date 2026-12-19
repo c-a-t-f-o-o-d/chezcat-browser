@@ -439,3 +439,39 @@ if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'vi
 "#);
     kept(&doc,&forms,&mut page);
 }
+
+
+#[test]
+fn zero_z_translate_genuine_cssom_computed_geometry_and_native_ownership() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var target=document.getElementById('target'),s=target.style,attr=target.getAttributeNode('style');
+s.transform='translateZ(-0e5px) translate(calc(5vw + 5%),calc(5vh - 4px))';s.translate='5vw 5vh';
+if(s.transform.indexOf('translateZ(0px)')!==0)throw 'specified zero-Z function';
+if(getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 45, 26)')throw 'viewport computed list';
+if(getComputedStyle(target).translate!=='40px 30px')throw 'viewport computed individual';
+var r=target.getBoundingClientRect();if(r.x!==125||r.y!==86)throw 'viewport actual geometry';
+s.setProperty('translate','-5vw 5vh','important');
+if(getComputedStyle(target).translate!=='-40px 30px'||s.getPropertyPriority('translate')!=='important')throw 'signed viewport lengths';
+if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'viewport native attribute ownership';
+"#);
+    kept(&doc,&forms,&mut page);
+}
+
+
+#[test]
+fn zero_z_translate_native_underflow_refusal_atomicity_and_job_recovery() {
+    let(mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.transform='translateZ(0) translate(10px,20px)';");
+    let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();
+    for value in ["translateZ(1e-999px)","translate3d(1px,2px,-1e-46px)"] {
+        let commits=page.dom_commit_generation();
+        let source=format!("target.style.transform='{value}';");
+        let denied=page.console_eval(&mut doc,&mut forms,&source);
+        assert_eq!(denied.errors,1,"nonzero Z must retain the host capability refusal");
+        assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
+        run(&mut doc,&mut forms,&mut page,"if(target.style.transform!=='translateZ(0px) translate(10px, 20px)'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 10, 20)')throw 'zero-Z refusal recovery';");
+    }
+    run(&mut doc,&mut forms,&mut page,"target.style.setProperty('transform','translateZ(-0em)','important');if(target.style.transform!=='translateZ(0px)'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 0, 0)')throw 'zero-Z identity readback';if(target.style.removeProperty('transform')!=='translateZ(0px)')throw 'zero-Z removal';");
+    kept(&doc,&forms,&mut page);
+}
