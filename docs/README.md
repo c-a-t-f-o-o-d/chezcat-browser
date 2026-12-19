@@ -33,7 +33,7 @@
 | [Contributing](../CONTRIBUTING.md) | Reports, evaluation and maintained-inclusion requirements |
 | [Contributor privacy](CONTRIBUTOR_PRIVACY.md) | Private legal records and public credit boundaries |
 | [Security policy](../SECURITY.md) | Sensitive reports and experimental-browser limitations |
-| [Branding](BRANDING.md) | Attribution, modified builds and permitted demonstrations |
+| [Branding](BRANDING.md) | Trademark ownership, permission requests and attribution for modified builds |
 | [Official branches and approvals](ENDORSEMENT_POLICY.md) | Requests, required scope and approval records |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Separate licenses, data, runtimes and development inputs |
 | [HTTPS trust](../trust/README.md) | Explicit trust stores and reviewed offline data refresh |

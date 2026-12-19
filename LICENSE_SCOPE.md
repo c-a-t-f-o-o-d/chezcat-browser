@@ -3,11 +3,12 @@
 Scope: containing-source-revision
 License-SHA256: 34003a38eeb1db77472c307e23b5a5540c7625c50d9f0ea0dc7bacf6e5b9b749
 
-This notice designates as a Covered Release the source revision in which Licensor,
-Adam Maddox, or an expressly authorized representative publishes it alongside the
-exact accompanying root LICENSE, ChezCat Source-Available Personal Use License
-(CSAPUL) Version 1.1. The containing Git commit, or SOURCE_REVISION in a source
-export, identifies that revision structurally. Official repository:
+This notice designates as a Covered Release the source revision in which the
+Licensor named in LICENSE or an expressly authorized representative
+publishes it alongside the exact accompanying root LICENSE, ChezCat
+Source-Available Personal Use License (CSAPUL) Version 1.1. The containing
+Git commit, or SOURCE_REVISION in a source export, identifies that revision
+structurally. Official repository:
 https://github.com/c-a-t-f-o-o-d/chezcat-browser.
 
 A binary distribution under this designation must include this scope and LICENSE
@@ -28,5 +29,8 @@ substituted for them and creates no automatic “or later version” choice. Exi
 published tags and assets are not changed by this designation. Prior grant records
 and any sensitive history maps remain private, not part of the source package.
 
-Licensing and contractual notices: legal@bitmadd.com. Contact administration does
-not change substantive release-specific rights or establish an export classification.
+ChezCat™ is a trademark of the individual named as Licensor in LICENSE.
+For licensing, branding permissions or contractual notices, contact
+legal@bitmadd.com under section 15.2 of LICENSE. Contact administration
+does not change substantive release-specific rights or establish an export
+classification.
