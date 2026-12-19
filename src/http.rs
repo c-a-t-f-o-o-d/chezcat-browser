@@ -1296,7 +1296,23 @@ impl<'a> Pool<'a> {
         kind: &'static str,
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
-        fetch_in_pool(
+        self.fetch_kind_checked_upgraded(url, limit, origin, mode, kind, guard, false)
+    }
+
+    /// Apply an enforced CSP upgrade to redirect hops before resource guards
+    /// and connection setup. The caller upgrades the initial URL first.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_kind_checked_upgraded(
+        &self,
+        url: &HttpUrl,
+        limit: usize,
+        origin: &HttpUrl,
+        mode: FetchMode,
+        kind: &'static str,
+        guard: &ResourceFilter<'_>,
+        upgrade_insecure: bool,
+    ) -> Result<Response, String> {
+        fetch_in_pool_upgraded(
             self,
             url,
             &Request::Get,
@@ -1309,6 +1325,7 @@ impl<'a> Pool<'a> {
             None,
             Some(guard),
             None,
+            upgrade_insecure,
         )
     }
 
