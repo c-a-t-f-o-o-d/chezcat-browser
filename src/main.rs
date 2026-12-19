@@ -546,7 +546,7 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
         return browser.run_input_script(&script, &output);
     }
     if let Some(path) = activity_report {
-        std::fs::write(&path, browser.activity_report())
+        std::fs::write(&path, browser.activity_report_export())
             .map_err(|error| format!("Cannot write activity report {}: {error}", path.display()))?;
     }
     if !browser.failed {
