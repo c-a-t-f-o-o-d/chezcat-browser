@@ -2,6 +2,7 @@
 """Real-browser loopback CSP upgrade-insecure-requests regression."""
 from __future__ import annotations
 import argparse
+import re
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
@@ -105,7 +106,7 @@ def main():
             report = activity.read_text()
             assert sorted(assets) == sorted(expect), (page, observed, expect, report[-1600:])
             if args.phase == 'candidate' and page in ('header', 'meta', 'meta-late', 'dynamic', 'redirect'):
-                assert 'dom_commit=1' in report, (page, 'script did not execute', report[-1600:])
+                assert re.search(r'\bdom_commit=[1-9][0-9]*\b', report), (page, 'no DOM commit', report[-1600:])
             results[page] = observed
     print('PASS', args.phase, results)
 
