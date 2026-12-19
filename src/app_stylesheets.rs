@@ -547,6 +547,20 @@ mod tests {
                                 headers = format!("Content-Security-Policy: default-src 'none'; style-src {source}\r\n{extra}");
                                 format!("<html><head><link rel=stylesheet href='http://localhost:{port}/foreign/theme.css'></head><body><div id=target>Visible target</div></body></html>")
                             }
+                            "/csp-style-attribute" => {
+                                headers = "Content-Security-Policy: style-src-attr 'none'; script-src 'unsafe-inline'\r\n".into();
+                                "<html><body><div id=target style='display:block;width:48px;height:48px;background:#d43819'>Target</div></body></html>".into()
+                            }
+                            "/csp-style-attribute-dynamic" => {
+                                headers = "Content-Security-Policy: style-src-attr 'none'; style-src-elem 'unsafe-inline'; script-src 'unsafe-eval'\r\n".into();
+                                "<html><head><style>#sheet{display:block;width:24px;height:24px;background:#2a6fd5}</style></head><body><div id=target style='display:block;width:48px;height:48px;background:#d43819'>Target</div><div id=sheet>Sheet</div></body></html>".into()
+                            }
+                            "/csp-style-attribute-meta" => {
+                                "<html><head><meta http-equiv=Content-Security-Policy content=\"style-src-attr 'none'\"></head><body><div id=target style='display:block;width:48px;height:48px;background:#d43819'>Target</div></body></html>".into()
+                            }
+                            "/csp-style-attribute-late-meta" => {
+                                "<html><body><div id=target style='display:block;width:48px;height:48px;background:#d43819'>Target</div><meta http-equiv=Content-Security-Policy content=\"style-src-attr 'none'; script-src 'unsafe-eval'\"></body></html>".into()
+                            }
                             "/initial-meta" => "<head><link rel=stylesheet href=/sheet.css><meta http-equiv=Content-Security-Policy content=\"style-src 'none'\"></head><body><div id=target>Original target</div></body>".into(),
                             "/initial-small" => "<head><link rel=stylesheet href=/sheet.css></head><body><div id=target>Original target</div></body>".into(),
                             "/refused-font"=>format!("<style>#target{{font-family:RefusedFace}}</style><style>/*{}*/@font-face{{font-family:RefusedFace;src:url('/forbidden.woff')}}</style><div id=target>Used family</div>","x".repeat(200)),
@@ -1238,6 +1252,59 @@ ORIGINAL_TRIGGER
     #[test]
     fn dynamic_script_load_handler_background_precedes_window_load_after_real_decode() {
         assert_callback_background_guard("/script-background",Some("/background-callback.js"));
+    }
+
+    #[test]
+    fn csp_style_attribute_blocks_initial_paint_but_preserves_dom_text() {
+        let site = Site::new();
+        let mut app = open(&site, "/csp-style-attribute");
+        wait(&mut app, |app| !app.is_loading());
+        let target = app.document.nodes.iter().position(|node| matches!(&node.kind, crate::html::NodeKind::Element { id, .. } if id.as_deref() == Some("target"))).unwrap();
+        assert!(app.document.attr(target, "style").unwrap_or("").contains("#d43819"));
+        assert!(!app.draw().pixels.contains(&0xd43819), "style attribute painted despite CSP: {:?}", app.events);
+    }
+
+    #[test]
+    fn csp_style_attribute_dynamic_text_cannot_launder_through_cssom() {
+        let site = Site::new();
+        let mut app = open(&site, "/csp-style-attribute-dynamic");
+        wait(&mut app, |app| !app.is_loading());
+        assert!(!app.draw().pixels.contains(&0xd43819));
+        assert!(app.draw().pixels.contains(&0x2a6fd5), "style element incorrectly blocked");
+        eval(&mut app, "document.getElementById('target').style.setProperty('background-color','#2a8e51');");
+        app.reflow();
+        assert!(app.draw().pixels.contains(&0x2a8e51), "CSSOM property edit incorrectly blocked");
+        eval(&mut app, "document.getElementById('target').setAttribute('style','background:#d43819;width:48px;height:48px');");
+        app.reflow();
+        assert!(!app.draw().pixels.contains(&0xd43819), "direct attribute write bypassed CSP");
+        assert!(!app.draw().pixels.contains(&0x2a8e51), "old CSSOM authorization survived direct write");
+        eval(&mut app, "document.getElementById('target').style.cssText='background-color:#f1a321;width:48px;height:48px';");
+        app.reflow();
+        assert!(!app.draw().pixels.contains(&0xf1a321), "cssText bypassed CSP");
+        eval(&mut app, "document.getElementById('target').style.setProperty('background-color','#5c9a27');");
+        app.reflow();
+        assert!(app.draw().pixels.contains(&0x5c9a27), "individual CSSOM edit did not recover");
+        assert!(!app.draw().pixels.contains(&0xf1a321), "blocked cssText was revived by CSSOM");
+    }
+
+    #[test]
+    fn csp_meta_style_attribute_applies_after_meta_node() {
+        let site = Site::new();
+        let mut app = open(&site, "/csp-style-attribute-meta");
+        wait(&mut app, |app| !app.is_loading());
+        assert!(!app.draw().pixels.contains(&0xd43819), "meta style-src-attr did not block later markup");
+    }
+
+    #[test]
+    fn csp_later_meta_preserves_earlier_style_but_blocks_later_attribute_write() {
+        let site = Site::new();
+        let mut app = open(&site, "/csp-style-attribute-late-meta");
+        wait(&mut app, |app| !app.is_loading());
+        assert!(app.draw().pixels.contains(&0xd43819), "later meta retroactively removed earlier style");
+        eval(&mut app, "document.getElementById('target').setAttribute('style','display:block;width:48px;height:48px;background:#2a8e51');");
+        app.reflow();
+        assert!(!app.draw().pixels.contains(&0x2a8e51), "post-meta attribute write bypassed CSP");
+        assert!(!app.draw().pixels.contains(&0xd43819), "old declaration survived replacement");
     }
 
     #[test]

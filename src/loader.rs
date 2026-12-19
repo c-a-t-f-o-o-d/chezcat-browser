@@ -1428,6 +1428,7 @@ fn load_request_progressively(
                 .add_meta(loaded.document.attr(node, "content").unwrap(), node);
         }
     }
+    loaded.document.style_policy = loaded.csp.clone();
     loaded
         .events
         .extend(loaded.csp.diagnostics().iter().cloned());
