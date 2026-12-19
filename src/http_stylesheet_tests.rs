@@ -577,3 +577,73 @@ fn stylesheet_completed_body_charge_precedes_post_read_cancel_and_deadline() {
         assert_eq!(state.remaining_bytes(), 4096 - CSS.len());
     }
 }
+
+#[test]
+fn resource_fetch_metadata_image_and_stylesheet_wire() {
+    let owner = Site::new("127.0.0.1");
+    let foreign = Site::new("localhost");
+    let pixel = b"P6\n1 1\n255\nabc";
+    owner.put("/own.ppm", 200, "Content-Type: image/x-portable-pixmap\r\n", pixel);
+    foreign.put("/foreign.ppm", 200,
+        "Content-Type: image/x-portable-pixmap\r\nAccess-Control-Allow-Origin: *\r\n", pixel);
+    foreign.put("/plain.css", 200, "Content-Type: text/css\r\n", CSS);
+    foreign.put("/cors.css", 200, &format!(
+        "Content-Type: text/css\r\nAccess-Control-Allow-Origin: {}\r\n", format!("http://{}", owner.origin.host_header())), CSS);
+    let location = crate::navigation::Location {
+        url: Some(owner.origin.clone()), path: None, root: None, fragment: None,
+    };
+    let mut policy = crate::csp::PolicySet::new(&location);
+    policy.add_header(&format!("img-src 'self' localhost:{}; style-src *", foreign.origin.port));
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    assert_eq!(pool.fetch_image(&owner.url("/own.ppm"), 4096, &owner.origin,
+        FetchMode::Normal, "image", &policy, 1, true).unwrap().body, pixel);
+    assert_eq!(pool.fetch_image(&foreign.url("/foreign.ppm"), 4096, &owner.origin,
+        FetchMode::Normal, "image", &policy, 1, true).unwrap().body, pixel);
+    assert_eq!(pool.fetch_stylesheet(&foreign.url("/plain.css"), 4096, &owner.origin,
+        FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
+    assert_eq!(pool.fetch_stylesheet(&foreign.url("/cors.css"), 4096, &owner.origin,
+        FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap().response.body, CSS);
+    let own = owner.take();
+    let other = foreign.take();
+    assert_eq!(own.len(), 1);
+    assert_eq!(other.len(), 3);
+    for (request, site, mode, destination) in [
+        (&own[0], "same-origin", "no-cors", "image"),
+        (&other[0], "cross-site", "no-cors", "image"),
+        (&other[1], "cross-site", "no-cors", "style"),
+        (&other[2], "cross-site", "cors", "style"),
+    ] {
+        for (name, value) in [("Sec-Fetch-Site", site), ("Sec-Fetch-Mode", mode),
+            ("Sec-Fetch-Dest", destination)] {
+            assert!(request.contains(&format!("\r\n{name}: {value}\r\n")), "{name}: {value}");
+        }
+        assert!(!request.contains("\r\nSec-Fetch-User:"));
+    }
+}
+
+#[test]
+fn resource_fetch_metadata_stylesheet_redirect_return_stays_cross_site() {
+    let owner = Site::new("127.0.0.1");
+    let foreign = Site::new("localhost");
+    owner.jump("/start.css", &foreign.url("/middle.css"), "");
+    foreign.jump("/middle.css", &owner.url("/end.css"), "");
+    owner.put("/end.css", 200, "Content-Type: text/css\r\n", CSS);
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let reply = pool.fetch_stylesheet(&owner.url("/start.css"), 4096,
+        &owner.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+    assert_eq!(reply.response.body, CSS);
+    let own = owner.take();
+    let other = foreign.take();
+    assert_eq!(own.len(), 2);
+    assert_eq!(other.len(), 1);
+    for (request, site) in [(&own[0], "same-origin"),
+        (&other[0], "cross-site"), (&own[1], "cross-site")] {
+        assert!(request.contains(&format!("\r\nSec-Fetch-Site: {site}\r\n")));
+        assert!(request.contains("\r\nSec-Fetch-Mode: no-cors\r\n"));
+        assert!(request.contains("\r\nSec-Fetch-Dest: style\r\n"));
+    }
+}
