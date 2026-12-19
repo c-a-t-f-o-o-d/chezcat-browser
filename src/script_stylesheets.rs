@@ -636,6 +636,19 @@ mod inline_connection_tests {
     use super::*;
 
     #[test]
+    fn created_style_inner_text_sets_live_css() {
+        let mut doc = crate::html::parse("<html><head></head><body><div id=target>Text</div></body></html>");
+        doc.scripting_enabled = true;
+        let mut page = Page::for_test();
+        let mut forms = Forms::new(&doc);
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        let result = page.console_eval(&mut doc, &mut forms,
+            "var s=document.createElement('style');s.innerText='#target{color:red}';if(s.textContent!=='#target{color:red}'||s.innerText!=='#target{color:red}')throw 'style text';document.head.appendChild(s);");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert_eq!(page.state.stylesheets.source_rules, 1);
+    }
+
+    #[test]
     fn stylesheet_initial_ownership_metadata_refuses_before_scripts_and_recovers() {
         let mut doc = crate::html::parse("<html><head><style>body{color:red}</style></head><body></body></html>");
         doc.scripting_enabled = true;
@@ -818,7 +831,7 @@ addSheet(batch);
         let connected_commits = page.state.dom_commits;
         for source in ["s.media='screen and (width: 2px)';", "mediaAttr.value='(width: 300px)';",
                        "s.setAttributeNode(other);", "s.setAttributeNS(null,'media','screen, print');",
-                       "t.data='body{display:none}';", "t.nodeValue='';", "s.textContent='';",
+                       "t.data='body{display:none}';", "t.nodeValue='';", "s.textContent='';", "s.innerText='';",
                        "s.appendChild(document.body);"] {
             let result = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(result.errors, 1, "{source}: {}", page.report());

@@ -1083,7 +1083,7 @@ impl Bridge<'_> {
         if tag(self.doc, node) == "script" && matches!(property, "text" | "textContent") {
             return self.script_child_text(node).map(|text| Some(Self::dom_string_owned(text)));
         }
-        if self.created_html_style(node) && property == "textContent" {
+        if self.created_html_style(node) && matches!(property, "textContent" | "innerText") {
             return self
                 .raw_child_text(node)
                 .map(|text| Some(Value::String(text)));
@@ -2021,6 +2021,11 @@ impl Bridge<'_> {
             return Ok(false);
         }
         let node = self.dom_node(object)?;
+        if property == "innerText" && self.created_html_style(node) {
+            let text = self.dom_text(value)?;
+            self.set_text_content(node, text)?;
+            return Ok(true);
+        }
         if property=="charset" && self.resource_charset_element(node) {
             self.resource_charset_set(node,value)?;
             return Ok(true);
