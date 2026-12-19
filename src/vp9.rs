@@ -29,6 +29,22 @@ pub(crate) struct KeyframeDecodePrefix {
     pub bits_consumed: usize,
 }
 
+/// Bounded uncompressed keyframe syntax and the offset of the arithmetic
+/// coded header. No entropy or pixel decoding is implied by this structure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompleteKeyframeHeader {
+    pub frame: KeyframeHeader,
+    pub decode: KeyframeDecodePrefix,
+    pub segmentation_enabled: bool,
+    pub segmentation_tree_probs: [u8;7],
+    pub segmentation_pred_probs: [u8;3],
+    pub segment_features: [[Option<i16>;4];8],
+    pub tile_cols_log2: u8,
+    pub tile_rows_log2: u8,
+    pub compressed_header_bytes: u16,
+    pub compressed_header_offset: usize,
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     offset: usize,
@@ -54,6 +70,69 @@ impl Bits<'_> {
 
 fn delta_quantizer(bits:&mut Bits<'_>)->Result<i8,String> {
     if bits.take(1)?!=0 {bits.signed(4)} else {Ok(0)}
+}
+
+fn probability(bits:&mut Bits<'_>)->Result<u8,String> {
+    Ok(if bits.take(1)?!=0 {bits.take(8)? as u8} else {255})
+}
+
+/// Finish the profile-0 keyframe's uncompressed syntax. The arithmetic
+/// header and tiles remain opaque, so this cannot admit codec playback.
+pub(crate) fn parse_complete_keyframe_header(data:&[u8])->Result<CompleteKeyframeHeader,String> {
+    let frame=parse_keyframe_header(data)?;
+    let decode=parse_keyframe_decode_prefix(data)?;
+    let mut bits=Bits{data,offset:decode.bits_consumed};
+    let segmentation_enabled=bits.take(1)?!=0;
+    let mut segmentation_tree_probs=[255u8;7];
+    let mut segmentation_pred_probs=[255u8;3];
+    let mut segment_features=[[None;4];8];
+    if segmentation_enabled {
+        if bits.take(1)?!=0 {
+            for prob in &mut segmentation_tree_probs {*prob=probability(&mut bits)?;}
+            if bits.take(1)?!=0 {
+                for prob in &mut segmentation_pred_probs {*prob=probability(&mut bits)?;}
+            }
+        }
+        if bits.take(1)?!=0 {
+            bits.take(1)?; // segmentation_abs_or_delta_update
+            for segment in &mut segment_features {
+                for (index,feature) in segment.iter_mut().enumerate() {
+                    if bits.take(1)?!=0 {
+                        let width=[8,6,2,0][index];
+                        let magnitude=bits.take(width)? as i16;
+                        let negative=index<2 && bits.take(1)?!=0;
+                        *feature=Some(if negative {-magnitude} else {magnitude});
+                    }
+                }
+            }
+        }
+    }
+    let sb_cols=(usize::from(frame.width)+63)/64;
+    let mut min_cols=0usize;
+    while (64usize<<min_cols)<sb_cols {min_cols+=1;}
+    let mut max_cols=1usize;
+    while (sb_cols>>max_cols)>=4 {max_cols+=1;}
+    max_cols-=1;
+    let mut tile_cols_log2=min_cols;
+    while tile_cols_log2<max_cols {
+        if bits.take(1)?==0 {break;}
+        tile_cols_log2+=1;
+    }
+    let mut tile_rows_log2=bits.take(1)? as u8;
+    if tile_rows_log2!=0 {tile_rows_log2+=bits.take(1)? as u8;}
+    let compressed_header_bytes=bits.take(16)? as u16;
+    while bits.offset%8!=0 {
+        if bits.take(1)?!=0 {return Err("Nonzero VP9 trailing header bit.".into())}
+    }
+    let compressed_header_offset=bits.offset/8;
+    if compressed_header_offset.checked_add(usize::from(compressed_header_bytes))
+        .is_none_or(|end|end>data.len()) {
+        return Err("VP9 compressed header exceeds packet.".into())
+    }
+    Ok(CompleteKeyframeHeader{frame,decode,segmentation_enabled,
+        segmentation_tree_probs,segmentation_pred_probs,segment_features,
+        tile_cols_log2:tile_cols_log2 as u8,tile_rows_log2,
+        compressed_header_bytes,compressed_header_offset})
 }
 
 /// Inspect the frame-context, loop-filter and quantizer syntax after the
@@ -187,5 +266,52 @@ mod tests {
         assert_eq!(p.frame_context,1);
         assert!(p.loop_filter_delta_enabled);
         assert_eq!((p.y_dc_delta,p.uv_dc_delta,p.uv_ac_delta),(-3,2,0));
+    }
+    #[test]
+    fn complete_keyframe_header_bounds_compressed_payload_and_padding() {
+        let mut fields=vec![(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (91,8),(0,1),(0,1),(0,1)];
+        fields.extend([(0,1),(0,1),(0,1),(3,16)]); // no segmentation, one tile
+        let mut bytes=extend(640,360,&fields);
+        bytes.extend([0x12,0x34,0x56]);
+        let parsed=parse_complete_keyframe_header(&bytes).unwrap();
+        assert!(!parsed.segmentation_enabled);
+        assert_eq!((parsed.tile_cols_log2,parsed.tile_rows_log2),(0,0));
+        assert_eq!((parsed.compressed_header_offset,parsed.compressed_header_bytes),(15,3));
+        assert!(parse_complete_keyframe_header(&bytes[..17]).is_err());
+        let mut bad=bytes.clone();bad[14]|=1;
+        assert!(parse_complete_keyframe_header(&bad).is_err());
+        let mut bad=bytes;bad[13]|=0x20;
+        assert!(parse_complete_keyframe_header(&bad).is_err());
+    }
+    #[test]
+    fn complete_keyframe_header_reads_segment_probability_and_feature_updates() {
+        let mut fields=vec![(0,1),(1,1),(2,2),(37,6),(5,3),(0,1),
+            (91,8),(0,1),(0,1),(0,1)];
+        fields.extend([(1,1),(1,1)]); // segmentation and map update
+        for index in 0..7 {
+            if index==0 {fields.extend([(1,1),(200,8)]);} else {fields.push((0,1));}
+        }
+        fields.push((1,1)); // temporal probability updates
+        for _ in 0..3 {fields.push((0,1));}
+        fields.extend([(1,1),(1,1)]); // feature update, absolute mode
+        for segment in 0..8 {
+            for feature in 0..4 {
+                if segment==0 && feature==0 {
+                    fields.extend([(1,1),(12,8),(1,1)]);
+                } else {fields.push((0,1));}
+            }
+        }
+        fields.extend([(0,1),(1,1),(0,1),(1,16)]); // tile cols/rows, header bytes
+        let mut bytes=extend(640,360,&fields);
+        bytes.push(0x42);
+        let parsed=parse_complete_keyframe_header(&bytes).unwrap();
+        assert!(parsed.segmentation_enabled);
+        assert_eq!(parsed.segmentation_tree_probs[0],200);
+        assert_eq!(parsed.segmentation_pred_probs,[255;3]);
+        assert_eq!(parsed.segment_features[0][0],Some(-12));
+        assert_eq!(parsed.segment_features[7][3],None);
+        assert_eq!((parsed.tile_cols_log2,parsed.tile_rows_log2),(0,1));
+        assert_eq!(parsed.compressed_header_bytes,1);
     }
 }
