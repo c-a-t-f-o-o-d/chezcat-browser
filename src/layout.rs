@@ -1254,15 +1254,15 @@ fn preserved_word_preview(
     active().then_some(width)
 }
 
-// Bounded horizontal ASCII AL/NU subset: letters, digits and eleven symbols.
+// Bounded horizontal segments: ASCII AL/NU plus U+0022/U+0027 QU glue.
 // Keep this shared by placement, inline previews and intrinsic summaries.
 // This is not a general Unicode line-break classifier.
 fn ascii_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
+    byte.is_ascii_alphanumeric() || matches!(byte, b'"' | b'\'' | b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
 }
 
 // Extend collapsed and preserved word segments to admitted Latin-1 AL letters
-// and NBSP glue. This is not a general Unicode line-break classifier;
+// and NBSP glue. ASCII quotes retain QU continuity within these segments. This is not a general Unicode line-break classifier;
 // other Unicode classes and language-sensitive breaking stay separate.
 fn collapsed_word_character(character: char) -> bool {
     (character.is_ascii() && ascii_word_byte(character as u8))
@@ -6608,7 +6608,7 @@ impl<'a> Engine<'a> {
                 self.emergency_ascii(word, style, link);
                 return;
             }
-            // An admitted AL/NU segment has no internal normal soft wrap.
+            // An admitted segment has no internal normal soft wrap.
             // Keep the byte ceiling and UTF8 boundaries without adding a line.
             for chunk in word_storage_chunks(word) {
                 if self.finished() { break; }
@@ -9735,3 +9735,7 @@ mod nbsp_word_break_tests;
 #[cfg(test)]
 #[path="layout_preserved_latin1_word_break_tests.rs"]
 mod preserved_latin1_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_quote_word_break_tests.rs"]
+mod quote_word_break_tests;
