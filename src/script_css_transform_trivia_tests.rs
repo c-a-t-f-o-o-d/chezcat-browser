@@ -30,10 +30,23 @@ fn css_transform_trivia_duplicate_priority_invalid_literals_and_css_whitespace_b
 }
 #[test]
 fn css_transform_trivia_commented_unsupported_values_keep_fatal_refusal_and_fresh_recovery(){
- for style in ["/*a*/transform:rotate(10deg)","/*a*/transform:translateX(3px);/**/transform:scale(2)!important"]{
+ for style in ["/*a*/transform:rotateX(10deg)","/*a*/transform:translateX(3px);/**/transform:scale(2)!important"]{
   let(mut d,mut f,mut p)=raw_fixture(style);run(&mut d,&mut f,&mut p,"if(document.getElementById('positive').style.transform!=='translateX(3px)')throw 'native unsupported control';");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;
   for operation in ["document.getElementById('target').style.transform;","document.getElementById('target').style.removeProperty('transform');"]{let out=p.console_eval(&mut d,&mut f,operation);assert_eq!(out.errors,1,"{operation}\n{}",p.report());assert!(p.runtime.invocation_failed_fatally());assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);run(&mut d,&mut f,&mut p,"if(document.getElementById('positive').style.transform!=='translateX(3px)')throw 'transform fresh refusal recovery';");}
  }
+}
+#[test]
+fn css_transform_single_rotate_round_trips_without_aborting_script(){
+ assert!(finite_plain_rotate("rotate(180deg)"));
+ assert!(!finite_plain_rotate("rotate(1e999deg)"));
+ let(mut d,mut f,mut p)=fixture();
+ run(&mut d,&mut f,&mut p,r#"var t=document.getElementById('target'),s=t.style;
+ s.transform='rotate(180deg)';
+ if(s.transform!=='rotate(180deg)'||s.getPropertyValue('transform')!=='rotate(180deg)'||!t.getAttribute('style').includes('rotate(180deg)'))throw 'rotate write/read';
+ s.transform='rotate(bad)';if(s.transform!=='rotate(180deg)')throw 'invalid rotation changed style';
+ if(s.removeProperty('transform')!=='rotate(180deg)'||s.transform!=='')throw 'rotate removal';
+ s.transform='scale(1)';if(s.transform!=='scale(1)'||s.getPropertyValue('transform')!=='scale(1)')throw 'identity scale write/read';
+ if(s.removeProperty('transform')!=='scale(1)'||s.transform!=='')throw 'identity scale removal';"#);
 }
 #[test]
 fn css_transform_trivia_actual_normalization_work_copy_refusal_and_recovery(){

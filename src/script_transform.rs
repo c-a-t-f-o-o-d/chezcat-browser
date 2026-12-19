@@ -9,6 +9,20 @@ pub(super) enum Declaration {
     Unsupported,
 }
 
+fn finite_plain_rotate(value: &str) -> bool {
+    let value = value.trim();
+    let Some(open) = value.find('(') else { return false; };
+    if !value[..open].eq_ignore_ascii_case("rotate") || !value.ends_with(')') { return false; }
+    let angle = value[open + 1..value.len() - 1].trim();
+    if angle.contains(['(', ')']) { return false; }
+    let number = ["deg", "grad", "rad", "turn"].iter()
+        .find_map(|unit| angle.get(..angle.len().saturating_sub(unit.len()))
+            .filter(|_| angle.get(angle.len().saturating_sub(unit.len())..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(unit))));
+    number.is_some_and(|number| number.parse::<f64>().is_ok_and(f64::is_finite))
+        || angle.parse::<f64>().is_ok_and(|number| number == 0.0)
+}
+
 pub(super) fn normalize(value: &str, state: &mut State) -> Result<Result<String, TransformSyntax>, String> {
     normalize_property(value, state, "transform")
 }
@@ -17,7 +31,18 @@ pub(super) fn normalize_property(value: &str, state: &mut State, name: &str) -> 
     let (work, copies) = crate::css::transform_source_cost(value.len());
     state.work(work)?;
     state.copies(copies)?;
-    Ok(if name == "translate" { crate::css::normalize_individual_translate(value) } else { crate::css::normalize_transform(value) })
+    let parsed = if name == "translate" { crate::css::normalize_individual_translate(value) } else { crate::css::normalize_transform(value) };
+    // Preserve the parser's 2 KiB bound when retaining a valid rotation or
+    // visually neutral scale that the translation-only paint path cannot represent.
+    if name == "transform" && value.len() <= 2048
+        && matches!(&parsed, Err(TransformSyntax::Unsupported)) {
+        let trimmed = value.trim();
+        if finite_plain_rotate(trimmed) || trimmed.eq_ignore_ascii_case("scale(1)") {
+            state.copies(trimmed.len())?;
+            return Ok(Ok(trimmed.to_owned()));
+        }
+    }
+    Ok(parsed)
 }
 
 /// Retain an unsupported winning declaration so a later removal can still
