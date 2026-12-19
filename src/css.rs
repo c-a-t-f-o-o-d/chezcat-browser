@@ -528,6 +528,13 @@ pub enum ListStyle {
     Circle,
     Square,
     Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    LowerLatin,
+    UpperAlpha,
+    UpperLatin,
+    LowerRoman,
+    UpperRoman,
     None,
 }
 
@@ -4238,6 +4245,13 @@ fn list_style_type_value(value: &str) -> Option<ListStyle> {
     Some(match value {
         "none" => ListStyle::None,
         "decimal" => ListStyle::Decimal,
+        "decimal-leading-zero" => ListStyle::DecimalLeadingZero,
+        "lower-alpha" => ListStyle::LowerAlpha,
+        "lower-latin" => ListStyle::LowerLatin,
+        "upper-alpha" => ListStyle::UpperAlpha,
+        "upper-latin" => ListStyle::UpperLatin,
+        "lower-roman" => ListStyle::LowerRoman,
+        "upper-roman" => ListStyle::UpperRoman,
         "disc" => ListStyle::Disc,
         "circle" => ListStyle::Circle,
         "square" => ListStyle::Square,
@@ -4513,7 +4527,16 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         "border-spacing" => {
             if let Some(value) = border_spacing_value(&value) { style.border_spacing = value; }
         }
-        "list-style" | "list-style-type" => {
+        "list-style-type" => {
+            match value.as_str() {
+                "initial" => style.list_style = ListStyle::Disc,
+                "inherit" | "unset" => style.list_style = parent.list_style,
+                _ => if let Some(parsed) = list_style_type_value(&value) {
+                    style.list_style = parsed;
+                },
+            }
+        }
+        "list-style" => {
             match value.as_str() {
                 "initial" => style.list_style = ListStyle::Disc,
                 "inherit" | "unset" => style.list_style = parent.list_style,
@@ -6176,3 +6199,7 @@ mod css_background_image_raw_tests;
 #[cfg(test)]
 #[path = "css_list_marker_tests.rs"]
 mod list_marker_tests;
+
+#[cfg(test)]
+#[path = "css_numbered_marker_tests.rs"]
+mod numbered_marker_tests;
