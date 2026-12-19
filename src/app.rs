@@ -1871,7 +1871,10 @@ impl App {
         }
         self.apply_history_replacement();
         match navigation::resolve(href, &self.base_location) {
-            Ok(location) => self.navigate_location(location, href.contains('#')),
+            Ok(location) => self.navigate_location_mode_with_link_origin(
+                location, href.contains('#'), false,
+                Some(self.location.url.clone()), Some(self.document_policy.clone()),
+            ),
             Err(e) => self.error(e),
         }
     }
