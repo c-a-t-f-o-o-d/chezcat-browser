@@ -488,10 +488,11 @@ impl Bridge<'_> {
             .unwrap_or_else(crate::navigation::Location::home);
         let mode = crate::http::StylesheetMode::from_attribute(key.crossorigin.as_deref());
         let prepare = (|| {
-            let target = crate::navigation::resolve(
-                &key.href,
-                self.state.dynamic.base.as_ref().unwrap_or(&origin),
-            )?;
+            let target = self.state.dynamic.policy.upgrade_resource(usize::MAX,
+                &crate::navigation::resolve(
+                    &key.href,
+                    self.state.dynamic.base.as_ref().unwrap_or(&origin),
+                )?)?;
             let url = target
                 .url
                 .as_ref()

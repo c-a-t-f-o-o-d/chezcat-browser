@@ -3,7 +3,7 @@
 //! CSP3 source-list, nonce/hash, fallback and multiple-policy semantics:
 //! https://www.w3.org/TR/CSP3/
 //! This is not full CSP: script, linked and inline style, font, image, media and base-uri sources are implemented;
-//! other resource/navigation directives are diagnosed but not implemented.
+//! supported subresource URLs can be upgraded to HTTPS; other resource/navigation directives are diagnosed but not implemented.
 //! Classic script requests retain their insertion mode through redirects.
 //! A strict-dynamic source list distinguishes script-created external
 //! dependencies from parser requests. Inline checks are independent.
@@ -75,6 +75,7 @@ struct Policy {
     connect: Option<Vec<Source>>,
     base: Option<Vec<Source>>,
     forms: Option<Vec<Source>>,
+    upgrade_insecure_requests: bool,
     sandbox: bool,
     sandbox_allows_forms: bool,
     sandbox_allows_same_origin: bool,
@@ -213,6 +214,27 @@ impl PolicySet {
         self.add(value, node.saturating_add(1), true);
     }
 
+    /// Rewrite a document subresource before any CSP, origin, cache or network check.
+    /// An HTTP port 80 becomes HTTPS 443; nonstandard ports stay unchanged.
+    /// The original DOM attribute remains untouched.
+    pub(crate) fn upgrade_resource(&self, node: usize, target: &Location) -> Result<Location, String> {
+        let upgrade = self.upgrades_insecure_requests(node)?;
+        let mut result = target.clone();
+        if upgrade {
+            if let Some(url) = &mut result.url {
+                if !url.secure {
+                    url.secure = true;
+                    if url.port == 80 { url.port = 443; }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn upgrades_insecure_requests(&self, node: usize) -> Result<bool, String> {
+        Ok(self.active(node)?.any(|policy| policy.upgrade_insecure_requests))
+    }
+
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
     }
@@ -251,7 +273,7 @@ impl PolicySet {
                 Ok((policy, unknown_sources, other_directives)) => {
                     self.policies.push(policy);
                     let delivery = if meta { "meta" } else { "header" };
-                    self.note(format!("CSP {delivery}: script/linked-and-inline-style/font/image/media/base-uri/form-action policy enforced; {unknown_sources} unsupported source expression(s) grant no permission; {other_directives} other directive(s) are outside this subset. No violation reports are sent."));
+                    self.note(format!("CSP {delivery}: script/linked-and-inline-style/font/image/media/base-uri/form-action policy checked; secure subresource upgrade recognized when present; {unknown_sources} unsupported source expression(s) grant no permission; {other_directives} other directive(s) are outside this subset. No violation reports are sent."));
                 }
                 Err(reason) => self.block_from(start, reason),
             }
@@ -725,6 +747,7 @@ fn parse_policy(
         connect: None,
         base: None,
         forms: None,
+        upgrade_insecure_requests: false,
         sandbox: false,
         sandbox_allows_forms: false,
         sandbox_allows_same_origin: false,
@@ -767,6 +790,11 @@ fn parse_policy(
             "connect-src" => &mut policy.connect,
             "base-uri" => &mut policy.base,
             "form-action" => &mut policy.forms,
+            "upgrade-insecure-requests" => {
+                if words.next().is_none() { policy.upgrade_insecure_requests = true; }
+                else { other_directives += 1; }
+                continue;
+            }
             "sandbox" => {
                 policy.sandbox = !meta;
                 for word in words {
@@ -2243,4 +2271,28 @@ mod tests {
         assert_eq!(doc.attr(nodes[2], "src"), Some("good.js"));
         assert_eq!(doc.nonce_unsafe_nodes.len(), 2);
     }
+    #[test]
+    fn upgrade_insecure_subresources_respects_meta_timing_and_ports() {
+        let plain = location("http://example.test/asset.js");
+        let mut headers = policy("upgrade-insecure-requests; script-src 'self'");
+        let upgraded = headers.upgrade_resource(1, &plain).unwrap();
+        assert_eq!(upgraded.url.as_ref().unwrap().display(), "https://example.test/asset.js");
+        assert_eq!(plain.url.as_ref().unwrap().display(), "http://example.test/asset.js");
+        let nonstandard = location("http://example.test:8443/asset.js");
+        assert_eq!(headers.upgrade_resource(1, &nonstandard).unwrap().url.unwrap().display(),
+            "https://example.test:8443/asset.js");
+        assert_eq!(headers.upgrade_resource(1, &location("https://example.test/asset.js"))
+            .unwrap().url.unwrap().display(), "https://example.test/asset.js");
+        let mut meta = policy("script-src 'self'");
+        meta.add_meta("upgrade-insecure-requests", 9);
+        assert_eq!(meta.upgrade_resource(9, &plain).unwrap(), plain);
+        assert_eq!(meta.upgrade_resource(10, &plain).unwrap(), upgraded);
+        let no_directive = policy("script-src 'self'");
+        assert_eq!(no_directive.upgrade_resource(1, &plain).unwrap(), plain);
+        headers.add_header("upgrade-insecure-requests ignored-value");
+        assert_eq!(headers.upgrade_resource(1, &plain).unwrap(), upgraded);
+        let malformed = policy("upgrade-insecure-requests ignored-value");
+        assert_eq!(malformed.upgrade_resource(1, &plain).unwrap(), plain);
+    }
+
 }
