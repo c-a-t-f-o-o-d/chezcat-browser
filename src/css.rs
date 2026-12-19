@@ -525,6 +525,8 @@ pub enum BackgroundSize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListStyle {
     Disc,
+    Circle,
+    Square,
     Decimal,
     None,
 }
@@ -4236,7 +4238,9 @@ fn list_style_type_value(value: &str) -> Option<ListStyle> {
     Some(match value {
         "none" => ListStyle::None,
         "decimal" => ListStyle::Decimal,
-        "disc" | "circle" | "square" => ListStyle::Disc,
+        "disc" => ListStyle::Disc,
+        "circle" => ListStyle::Circle,
+        "square" => ListStyle::Square,
         _ => return None,
     })
 }
@@ -4510,8 +4514,12 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             if let Some(value) = border_spacing_value(&value) { style.border_spacing = value; }
         }
         "list-style" | "list-style-type" => {
-            for part in value.split_ascii_whitespace() {
-                if let Some(value) = list_style_type_value(part) { style.list_style = value; }
+            match value.as_str() {
+                "initial" => style.list_style = ListStyle::Disc,
+                "inherit" | "unset" => style.list_style = parent.list_style,
+                _ => for part in value.split_ascii_whitespace() {
+                    if let Some(value) = list_style_type_value(part) { style.list_style = value; }
+                }
             }
         }
         "margin" => {
@@ -6164,3 +6172,7 @@ mod inline_raw_admission_tests;
 #[cfg(test)]
 #[path = "css_background_image_raw_tests.rs"]
 mod css_background_image_raw_tests;
+
+#[cfg(test)]
+#[path = "css_list_marker_tests.rs"]
+mod list_marker_tests;
