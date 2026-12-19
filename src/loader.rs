@@ -4372,9 +4372,15 @@ throw new Error('hidden detail');
 
         let site = Site::new();
         let loaded = site.load("/image-coep-public-require-corp", http::FetchMode::Normal, true);
-        assert!(loaded.images.is_empty(), "require-corp must keep foreign images blocked");
+        assert!(loaded.images.is_empty(), "require-corp must keep foreign images without CORP blocked");
         let requests = site.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1, "require-corp must refuse before image contact");
+        let paths: Vec<_> = requests.iter()
+            .map(|request| request.split_whitespace().nth(1).unwrap()).collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert!(paths.contains(&"/public.ppm") && paths.contains(&"/post-image.ppm"), "{paths:?}");
+        for request in requests.iter().skip(1) {
+            assert!(!request.to_ascii_lowercase().contains("cookie:"));
+        }
     }
 
     #[test]
