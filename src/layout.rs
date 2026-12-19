@@ -3451,13 +3451,7 @@ impl<'a> Engine<'a> {
             } else {
                 1
             };
-            let text = match style.list_style {
-                ListStyle::None => None,
-                ListStyle::Decimal => Some(format!("{count}.")),
-                ListStyle::Disc => Some("\u{2022}".to_owned()),
-                ListStyle::Circle => Some("\u{25e6}".to_owned()),
-                ListStyle::Square => Some("\u{25aa}".to_owned()),
-            };
+            let text = counter_style::marker(style.list_style, count);
             text.and_then(|text| {
                 let marker_width = self.text_width(&text, style);
                 self.add_run(
@@ -9160,3 +9154,10 @@ mod list_marker_tests;
 #[cfg(test)]
 #[path = "layout_list_item_display_tests.rs"]
 mod list_item_display_tests;
+
+#[cfg(test)]
+#[path = "layout_numbered_marker_tests.rs"]
+mod numbered_marker_tests;
+
+#[path = "layout_counter_style.rs"]
+mod counter_style;
