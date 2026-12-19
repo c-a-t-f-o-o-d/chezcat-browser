@@ -36,11 +36,27 @@ impl App {
             .as_mut()
             .and_then(|p| p.take_media_selection())
         else {
-            return false;
+            return self.process_media_source_bytes();
         };
         let tasks = self.scripting.as_ref().and_then(|page|page.media_tasks());
         let element=crate::embedded_video::VideoElement::capture(&self.document, selection.node);
         self.apply_media_selection(selection, tasks, element)
+    }
+    fn process_media_source_bytes(&mut self)->bool {
+        let Some(node)=self.embedded_video.as_ref().filter(|v|v.source.starts_with("blob:")&&!v.retired.load(Ordering::Acquire)).map(|v|v.node) else {return false};
+        let Some(bytes)=self.scripting.as_mut().and_then(|p|p.take_media_source_bytes()) else {return false};
+        match media::Clip::load(bytes,self.media_limits,&||Ok(())) {
+            Ok(asset)=>{
+                self.install_media(Some(asset),Some(node),true);
+                if let Some(v)=&mut self.embedded_video {v.network=1;}
+                self.reflow();
+            }
+            Err(problem)=>{
+                self.events.push(format!("VIDEO node {node}: {problem}"));
+                if let Some(v)=&mut self.embedded_video {v.network=3;v.error=Some(problem);v.enqueue_events(["error"]);}
+            }
+        }
+        true
     }
 
     pub(in crate::app) fn apply_media_selection(&mut self, selection: crate::embedded_video::Selection, realm_tasks: Option<media_tasks::Shared>, element: Result<crate::embedded_video::VideoElement,String>) -> bool {
@@ -734,6 +750,34 @@ mod tests {
         assert!(app.process_media_selection());
         eval(&mut app,"if(mse.readyState!=='closed')throw 'old MediaSource still attached';");
         app.wait_for_load();assert!(app.media.is_some());
+    }
+    #[test]
+    fn authored_ivf_source_buffer_delivers_decoded_video_frame() {
+        let mut app=open("authored-video.html");app.wait_for_load();
+        eval(&mut app,"var mse=new MediaSource();video.src=URL.createObjectURL(mse);");
+        assert!(app.process_media_selection());
+        assert!(app.media.is_none());
+        eval(&mut app,"if(!MediaSource.isTypeSupported('video/x-ivf')||MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.42E01E\"'))throw 'type probe';var sb=mse.addSourceBuffer('video/x-ivf');if(sb.updating!==false)throw 'updating';");
+        let source=include_bytes!("../tools/fixtures/scene-intra.ivf");
+        for chunk in source.chunks(256) {
+            eval(&mut app,&format!("sb.appendBuffer(new Uint8Array({:?}));",chunk));
+        }
+        eval(&mut app,"mse.endOfStream();if(mse.readyState!=='ended')throw 'ended';");
+        assert!(app.process_media_selection());
+        let player=app.media.as_ref().expect("decoded IVF player");
+        assert_eq!(player.clip.width,64);
+        assert_eq!(player.clip.height,48);
+        assert!(app.images.contains_key(&player.node));
+        assert_eq!(app.embedded_video.as_ref().unwrap().network,1);
+        assert_reference_frame(&app,0);
+        activate_media_document(&mut app);
+        eval(&mut app,"video.play();");
+        app.flush_embedded_video();
+        run(&mut app,Duration::from_millis(1200));
+        settle(&mut app);
+        let player=app.media.as_ref().unwrap();
+        assert!(!player.paused && player.displayed>0);
+        assert_reference_frame(&app,player.displayed);
     }
     fn open(name: &str) -> App {
         let mut app = App::new();
