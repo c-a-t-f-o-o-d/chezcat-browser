@@ -115,7 +115,7 @@ pub fn write_report(
         field(&mut report, "Allowed host", host)?;
     }
     for target in targets {
-        field(&mut report, "\nURL", &target.display())?;
+        field(&mut report, "\nURL", &redacted_report_url(&target.display()))?;
         report.flush().map_err(|error| error.to_string())?;
         let started = Instant::now();
         let trace = network_trace::Trace::default();
@@ -139,7 +139,7 @@ pub fn write_report(
             Ok(response) => {
                 writeln!(report, "RESULT: document received\nHTTP status: {}\nDecoded body: {} bytes\nPage usability: not tested", response.status, response.body.len())
                     .map_err(|error| error.to_string())?;
-                field(&mut report, "Final URL", &response.url.display())?;
+                field(&mut report, "Final URL", &redacted_report_url(&response.url.display()))?;
                 field(
                     &mut report,
                     "Protocol",
@@ -191,7 +191,7 @@ pub fn write_report(
                 field(
                     &mut report,
                     "Failed URL",
-                    attempted.as_deref().unwrap_or("not recorded"),
+                    &attempted.as_deref().map(redacted_report_url).unwrap_or_else(|| "not recorded".into()),
                 )?;
                 let snapshot = trace.snapshot();
                 let row = snapshot.rows.last();
@@ -232,7 +232,7 @@ fn write_trace(report: &mut impl Write, snapshot: &network_trace::Snapshot) -> R
                 .map_or_else(|| "not received".into(), |status| status.to_string())
         )
         .map_err(|error| error.to_string())?;
-        field(report, "  URL", &row.url)?;
+        field(report, "  URL", &redacted_report_url(&row.url))?;
         field(report, "  Note", &row.note)?;
         for phase in &row.phases {
             writeln!(
@@ -250,6 +250,18 @@ fn write_trace(report: &mut impl Write, snapshot: &network_trace::Snapshot) -> R
     }
     writeln!(report, "Trace omitted exchanges: {}", snapshot.omitted)
         .map_err(|error| error.to_string())
+}
+
+// This report is written to disk and may be shared for troubleshooting.
+// Redirect destinations can contain credentials or reset tokens that the
+// user did not supply. Preserve only the origin and whether a query existed.
+fn redacted_report_url(value: &str) -> String {
+    let Ok((address, _)) = url::parse(value) else {
+        return "[address omitted]".into();
+    };
+    let scheme = if address.secure { "https" } else { "http" };
+    let query = if address.query.is_some() { "?[query omitted]" } else { "" };
+    format!("{scheme}://{}/[path omitted]{query}", address.host_header())
 }
 
 fn field(report: &mut impl Write, label: &str, value: &str) -> Result<(), String> {
