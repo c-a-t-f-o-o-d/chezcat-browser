@@ -133,6 +133,56 @@ fn anchor_app_handler_movement_and_href_change_follow_same_live_anchor_after_mic
 }
 
 #[test]
+fn primary_and_context_anchor_download_obey_csp_sandbox_permission() {
+    let files = Files::new();
+    files.write("site/target.html", "<title>Saved target</title>");
+    let source = files.write(
+        "site/sandbox-download.html",
+        "<!doctype html><style>a{display:block;width:160px;height:32px}</style><a id=a href=target.html download=kept.html>Save</a>",
+    );
+    for (header, allowed) in [
+        ("sandbox", false),
+        ("sandbox allow-downloads", true),
+        ("sandbox allow-downloads, sandbox", false),
+    ] {
+        for context in [false, true] {
+            let mut app = App::new();
+            let mut settings = app.profile.data().clone();
+            settings.settings.download_folder =
+                Some(files.0.join("downloads").to_string_lossy().into_owned());
+            app.profile.save(settings).unwrap();
+            app.open(&source);
+            app.wait_for_load();
+            assert!(!app.failed, "{}", app.status);
+            app.document_policy.add_header(header);
+            let (x, y) = point(&app, "a");
+            let result = if context {
+                let captured = app.anchor_context(x, y).unwrap();
+                app.open_anchor_context(captured)
+            } else {
+                let hit = app.anchor_hit(x, y, 0).unwrap();
+                app.activate_anchor(hit, x, y, false, input(0))
+            };
+            if allowed {
+                assert!(matches!(result, Ok(AnchorDefault::Download)), "{header} context={context}");
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while app.downloads_active() {
+                    app.poll_load();
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert_eq!(app.downloads.entries().len(), 1, "{header} context={context}");
+            } else {
+                assert!(matches!(result, Err(ref error) if error.contains("sandbox")),
+                    "{header} context={context}");
+                assert!(!app.downloads_active(), "{header} context={context}");
+                assert!(app.downloads.entries().is_empty(), "{header} context={context}");
+            }
+        }
+    }
+}
+
+#[test]
 fn anchor_app_authored_download_wins_over_modified_open_and_stays_source_owned(){
     let files=Files::new();let mut app=files.page("a.onclick=function(){calls++;a.setAttribute('download','changed.bin');document.title='download callback';};");let mut data=app.profile.data().clone();data.settings.download_folder=Some(files.0.join("downloads").display().to_string());app.profile.save(data).unwrap();let source=app.location.clone();let mut mouse=input(0);mouse.ctrl=true;mouse.shift=true;assert!(matches!(activate(&mut app,"a",mouse),AnchorDefault::Download));assert_eq!(app.location,source);assert_eq!(app.document.title,"download callback");assert_eq!(app.downloads.entries().len(),1);assert!(app.downloads_open());eval(&mut app,"if(calls!==1)throw 'download callback count';");
 }
