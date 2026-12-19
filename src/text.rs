@@ -51,6 +51,8 @@ pub struct Pen {
     previous_x: f32,
     previous: Option<(Arc<Face>, u16)>,
     word_spacing_offset: f32,
+    letter_spacing_offset: i32,
+    previous_letter_unit: bool,
 }
 
 impl FontSpec {
@@ -158,6 +160,17 @@ impl FontSpec {
         (pen.x + pen.word_spacing_offset).clamp(-1_000_000.0, 1_000_000.0).round() as i32
     }
 
+    /// Add spacing between admitted horizontal units, keeping font kerning separate.
+    pub(crate) fn advance_pen_letter_spaced(&self, pen: &mut Pen, character: char, word: i32, letter: i32) -> i32 {
+        let width = self.advance_pen_spaced(pen, character, word);
+        let unit = letter_unit(character);
+        if pen.previous_letter_unit && unit {
+            pen.letter_spacing_offset = pen.letter_spacing_offset.saturating_add(letter).clamp(-1_000_000, 1_000_000);
+        }
+        pen.previous_letter_unit = unit;
+        width.saturating_add(pen.letter_spacing_offset).clamp(-1_000_000, 1_000_000)
+    }
+
     pub(crate) fn measure_word_spaced(&self, text: &str, spacing: i32) -> i32 {
         if spacing == 0 { return self.measure(text); }
         let mut pen = Pen::default();
@@ -256,6 +269,8 @@ impl FontSpec {
                 previous_x: glyph.x,
                 previous: glyph.face.as_ref().map(|face| (face.clone(), glyph.id)),
                 word_spacing_offset: 0.0,
+                letter_spacing_offset: 0,
+                previous_letter_unit: false,
             };
             for character in suffix.chars() {
                 self.advance_pen(&mut pen, character);
@@ -269,7 +284,29 @@ impl FontSpec {
     }
 }
 
+// Existing printable ASCII scalars are independent horizontal typographic units.
+// Do not infer grapheme or cursive boundaries from arbitrary Unicode scalars.
+pub(crate) fn letter_unit(character: char) -> bool {
+    character.is_ascii_graphic() || character == ' '
+}
+
 impl Shape {
+    pub(crate) fn with_letter_spacing(mut self, spacing: i32) -> Self {
+        if spacing == 0 { return self; }
+        let mut offset = 0i32;
+        let mut previous = false;
+        for (index, glyph) in self.glyphs.iter_mut().enumerate() {
+            let unit = letter_unit(glyph.character);
+            if previous && unit { offset = offset.saturating_add(spacing).clamp(-1_000_000, 1_000_000); }
+            glyph.x = (glyph.x + offset as f32).clamp(-1_000_000.0, 1_000_000.0);
+            self.positions[index] = self.positions[index].saturating_add(offset).clamp(-1_000_000, 1_000_000);
+            previous = unit;
+        }
+        if let Some(last) = self.positions.last_mut() { *last = last.saturating_add(offset).clamp(-1_000_000, 1_000_000); }
+        self.non_monotonic = self.positions.windows(2).any(|pair| pair[1] < pair[0]);
+        self
+    }
+
     /// Preserve original font positions and add spacing only after advancing spaces.
     pub(crate) fn with_word_spacing(mut self, spacing: i32) -> Self {
         if spacing == 0 { return self; }
