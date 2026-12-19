@@ -151,6 +151,27 @@ impl Session {
         Ok(removed)
     }
 
+    /// Clear cookies owned by the HTTPS response's registrable site, across
+    /// subdomains, paths and top-level partitions. In-flight older responses
+    /// cannot restore cookies after this server-directed clear.
+    pub(crate) fn clear_site_data_cookies(&self, url: &HttpUrl) -> Result<usize, String> {
+        if !url.secure {
+            return Ok(0);
+        }
+        let Some(host) = canonical_cookie_host(&url.host) else {
+            return Ok(0);
+        };
+        let site = partition_site(host);
+        let mut store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        let next = store.clear_generation.checked_add(1)
+            .ok_or("Cookie clear generation is exhausted.")?;
+        let before = store.cookies.len();
+        store.cookies.retain(|cookie| !partition_site(&cookie.domain).eq_ignore_ascii_case(site));
+        store.clear_generation = next;
+        Ok(before - store.cookies.len())
+    }
+
     pub(crate) fn clear_generation(&self) -> Result<u64, String> {
         self.store.lock().map(|store| store.clear_generation)
             .map_err(|_| "Session cookie store is unavailable.".to_owned())
@@ -794,6 +815,32 @@ fn cookie_date(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_data_cookie_clear_respects_private_suffixes_and_partitions() {
+        let session = Session::default();
+        let source = url("https://sub.foo.github.io/logout");
+        let sibling = url("https://app.foo.github.io/");
+        let tenant = url("https://bar.github.io/");
+        let top = url("https://other.example.org/");
+        session.set_http(&source, "source=secret; Secure; HttpOnly; Path=/").unwrap();
+        session.set_http(&sibling, "sibling=secret; Secure; Path=/").unwrap();
+        session.set_http(&tenant, "tenant=kept; Secure; Path=/").unwrap();
+        session.set_http_with_access(&source,
+            "partitioned=secret; Secure; Partitioned; SameSite=None; Path=/",
+            Access::new(Some(&top), &source), false).unwrap();
+        let generation = session.clear_generation().unwrap();
+        assert_eq!(session.clear_site_data_cookies(&source).unwrap(), 3);
+        assert_eq!(session.clear_generation().unwrap(), generation + 1);
+        assert!(session.request_header(&source, true, false).is_empty());
+        assert!(session.request_header(&sibling, true, false).is_empty());
+        assert!(session.request_header_with_access(&source,
+            Access::new(Some(&top), &source), false, false).is_empty());
+        assert_eq!(session.request_header(&tenant, true, false), "tenant=kept");
+        let plain = url("http://sub.foo.github.io/logout");
+        assert_eq!(session.clear_site_data_cookies(&plain).unwrap(), 0);
+        assert_eq!(session.request_header(&tenant, true, false), "tenant=kept");
+    }
 
     #[test]
     fn clear_removes_http_only_and_partitioned_cookies_without_disclosing_values() {
