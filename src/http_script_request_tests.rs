@@ -1234,3 +1234,94 @@ fn script_fetch_reload_uses_cache_bypass_headers_on_actual_wire() {
     assert_eq!(field(&seen[0].0, "Cache-Control"), Some("no-cache"));
     assert_eq!(field(&seen[0].0, "Pragma"), Some("no-cache"));
 }
+
+#[test]
+fn script_fetch_metadata_cors_and_preflight_wire() {
+    let mut owner = Site::new();
+    owner.origin.host = "localhost".into();
+    owner.put("/local", 200, "", b"local");
+    let target = Site::new();
+    let cors = format!("Access-Control-Allow-Origin: {}\r\n", owner.serialized());
+    target.put("/foreign", 200, &cors, b"foreign");
+    target.respond(Some("OPTIONS"), "/preflight", 204,
+        &format!("{cors}Access-Control-Allow-Methods: PUT\r\n"), b"");
+    target.respond(Some("PUT"), "/preflight", 200, &cors, b"saved");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let rules = policy(&owner.origin, "connect-src *");
+    let local = pool.fetch_script_request(&owner.url("/local"),
+        &req(ScriptMethod::Get, &[], b""), 32, &owner.origin,
+        ScriptCredentials::Omit, &rules, &allow).unwrap();
+    assert_eq!(local.body, b"local");
+    let foreign = pool.fetch_script_request(&target.url("/foreign"),
+        &req(ScriptMethod::Get, &[], b""), 32, &owner.origin,
+        ScriptCredentials::Omit, &rules, &allow).unwrap();
+    assert_eq!(foreign.body, b"foreign");
+    let saved = pool.fetch_script_request(&target.url("/preflight"),
+        &req(ScriptMethod::Put, &[], b"data"), 32, &owner.origin,
+        ScriptCredentials::Omit, &rules, &allow).unwrap();
+    assert_eq!(saved.body, b"saved");
+    let own = owner.seen.lock().unwrap();
+    let other = target.seen.lock().unwrap();
+    assert_eq!(own.len(), 1);
+    assert_eq!(other.len(), 3);
+    assert!(other[0].0.starts_with("GET /foreign "));
+    assert!(other[1].0.starts_with("OPTIONS /preflight "));
+    assert!(other[2].0.starts_with("PUT /preflight "));
+    for (head, expected_site) in [(&own[0].0, "same-origin"),
+        (&other[0].0, "cross-site"), (&other[1].0, "cross-site"),
+        (&other[2].0, "cross-site")] {
+        assert_eq!(field(head, "Sec-Fetch-Site"), Some(expected_site));
+        assert_eq!(field(head, "Sec-Fetch-Mode"), Some("cors"));
+        assert_eq!(field(head, "Sec-Fetch-Dest"), Some("empty"));
+        assert_eq!(field(head, "Sec-Fetch-User"), None);
+    }
+}
+
+#[test]
+fn script_fetch_metadata_modes_and_redirect_taint() {
+    let mut owner = Site::new();
+    owner.origin.host = "localhost".into();
+    let foreign = Site::new();
+    owner.put("/local", 200, "", b"local");
+    owner.put("/start", 302,
+        &format!("Location: {}\r\n", foreign.url("/middle").display()), b"");
+    owner.put("/end", 200, "Access-Control-Allow-Origin: null\r\n", b"end");
+    foreign.put("/opaque", 200, "", b"hidden");
+    foreign.put("/middle", 302, &format!(
+        "Access-Control-Allow-Origin: {}\r\nLocation: {}\r\n",
+        owner.serialized(), owner.url("/end").display()), b"");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let rules = policy(&owner.origin, "connect-src *");
+    let request = req(ScriptMethod::Get, &[], b"");
+    let (local, _) = pool.fetch_script_request_observed(
+        &owner.url("/local"), &request, 32, &owner.origin, ScriptCredentials::Omit,
+        &rules, &allow, false, ScriptFetchMode::SameOrigin, FetchMode::Normal,
+        ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).unwrap();
+    assert_eq!(local.body, b"local");
+    let (_, kind) = pool.fetch_script_request_observed(
+        &foreign.url("/opaque"), &request, 32, &owner.origin, ScriptCredentials::Omit,
+        &rules, &allow, false, ScriptFetchMode::NoCors, FetchMode::Normal,
+        ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).unwrap();
+    assert_eq!(kind, ScriptResponseKind::Opaque);
+    let returned = pool.fetch_script_request(
+        &owner.url("/start"), &request, 32, &owner.origin,
+        ScriptCredentials::Omit, &rules, &allow).unwrap();
+    assert_eq!(returned.body, b"end");
+    let own = owner.seen.lock().unwrap();
+    let other = foreign.seen.lock().unwrap();
+    assert_eq!(own.len(), 3);
+    assert_eq!(other.len(), 2);
+    assert_eq!(field(&own[0].0, "Sec-Fetch-Mode"), Some("same-origin"));
+    assert_eq!(field(&other[0].0, "Sec-Fetch-Mode"), Some("no-cors"));
+    assert_eq!(field(&own[1].0, "Sec-Fetch-Site"), Some("same-origin"));
+    assert_eq!(field(&other[1].0, "Sec-Fetch-Site"), Some("cross-site"));
+    assert_eq!(field(&own[2].0, "Sec-Fetch-Site"), Some("cross-site"));
+    for (head, _) in own.iter().chain(other.iter()) {
+        assert_eq!(field(head, "Sec-Fetch-Dest"), Some("empty"));
+        assert_eq!(field(head, "Sec-Fetch-User"), None);
+    }
+}

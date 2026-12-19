@@ -506,3 +506,30 @@ fn document_fetch_metadata_refuses_insecure_hosts_and_keeps_direct_none() {
     append_document_fetch_metadata(&mut request, &secure, &NavigationInitiator::Opaque, &mut worst).unwrap();
     assert!(request.contains("Sec-Fetch-Site: cross-site\r\n"));
 }
+
+#[test]
+fn script_fetch_metadata_only_asserts_trustworthy_target_and_tracks_site() {
+    let owner = crate::url::parse("https://example.test/start").unwrap().0;
+    let ordinary_http = crate::url::parse("http://example.test/data").unwrap().0;
+    let sibling = crate::url::parse("https://sub.example.test/data").unwrap().0;
+    let foreign = crate::url::parse("https://other.test/data").unwrap().0;
+    let mut worst = FetchSite::SameOrigin;
+    let mut wire = "GET / HTTP/1.1\r\n\r\n".to_owned();
+    let plain = wire.clone();
+    append_script_fetch_metadata(&mut wire, &ordinary_http, &owner,
+        ScriptFetchMode::Cors, &mut worst).unwrap();
+    assert_eq!(wire, plain);
+    worst = FetchSite::SameOrigin;
+    wire = plain.clone();
+    append_script_fetch_metadata(&mut wire, &sibling, &owner,
+        ScriptFetchMode::Cors, &mut worst).unwrap();
+    assert!(wire.contains("Sec-Fetch-Site: same-site\r\n"));
+    wire = plain.clone();
+    append_script_fetch_metadata(&mut wire, &foreign, &owner,
+        ScriptFetchMode::Cors, &mut worst).unwrap();
+    assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
+    wire = plain;
+    append_script_fetch_metadata(&mut wire, &owner, &owner,
+        ScriptFetchMode::Cors, &mut worst).unwrap();
+    assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
+}
