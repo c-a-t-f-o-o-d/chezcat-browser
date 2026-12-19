@@ -11,6 +11,7 @@ import threading
 from https_fixture_server import FIXTURES, TlsFixtureHandler, TlsFixtureServer, context
 
 ASSETS = ('/script.js', '/sheet.css', '/pixel.ppm')
+FONT = (Path(__file__).resolve().parents[1] / 'pages/fonts/chezcat-geometry.ttf').read_bytes()
 
 class Handler(TlsFixtureHandler):
     def log_message(self, fmt, *args):
@@ -21,7 +22,24 @@ class Handler(TlsFixtureHandler):
         self.server.requests.append(path)
         port = self.server.server_address[1]
         prefix = f'http://localhost:{port}'
-        if path.startswith('/page-'):
+        if path.startswith('/page-font-'):
+            source = 'redirect.ttf' if path == '/page-font-redirect' else 'face.ttf'
+            markup = (f"<!doctype html><title>Font upgrade probe</title>"
+                      f"<style>@font-face{{font-family:Probe;src:url('{prefix}/{source}') format(truetype)}}"
+                      "p{font-family:Probe}</style><p id=mark>AV</p>")
+            headers = ()
+            if path in ('/page-font-header', '/page-font-redirect'):
+                headers = (('Content-Security-Policy', "upgrade-insecure-requests; font-src 'self'; style-src 'unsafe-inline'"),)
+            elif path == '/page-font-meta':
+                markup = markup.replace('<style>', '<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests; font-src \'self\'; style-src \'unsafe-inline\'"><style>', 1)
+            elif path == '/page-font-deny':
+                headers = (('Content-Security-Policy', "upgrade-insecure-requests; font-src 'none'; style-src 'unsafe-inline'"),)
+            elif path == '/page-font-no':
+                headers = (('Content-Security-Policy', "font-src 'self'; style-src 'unsafe-inline'"),)
+            elif path == '/page-font-malformed':
+                headers = (('Content-Security-Policy', "upgrade-insecure-requests ignored-value; font-src 'self'; style-src 'unsafe-inline'"),)
+            self.reply(markup.encode(), send_body, extra=headers)
+        elif path.startswith('/page-'):
             markup = ("<!doctype html><title>CSP upgrade probe</title>"
                       f"<script src='{prefix}/script.js'></script>"
                       f"<link rel='stylesheet' href='{prefix}/sheet.css'>"
@@ -57,6 +75,10 @@ class Handler(TlsFixtureHandler):
             self.reply(b'#mark{background:#3269cc;color:white}', send_body, content_type='text/css')
         elif path == '/pixel.ppm':
             self.reply(b'P6\n1 1\n255\n\x00\x00\xff', send_body, content_type='image/x-portable-pixmap')
+        elif path == '/face.ttf':
+            self.reply(FONT, send_body, content_type='font/ttf')
+        elif path == '/redirect.ttf':
+            self.redirect(f'{prefix}/face.ttf', send_body)
         elif path == '/redirect.js':
             self.redirect(f'{prefix}/secret.js', send_body)
         elif path == '/secret.js':
@@ -77,6 +99,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', type=Path, required=True)
     parser.add_argument('--phase', choices=('baseline', 'candidate'), required=True)
+    parser.add_argument('--font-only', action='store_true')
     args = parser.parse_args()
     browser = args.browser.resolve()
     server = TlsFixtureServer(('127.0.0.1', 0), Handler,
@@ -84,7 +107,8 @@ def main():
     server.requests = []
     results = {}
     with serving(server), tempfile.TemporaryDirectory(prefix='chezcat-csp-upgrade-') as temp:
-        for page in ('header', 'meta', 'meta-late', 'dynamic', 'redirect', 'no', 'deny', 'malformed'):
+        pages = ('font-header', 'font-meta', 'font-redirect', 'font-no', 'font-deny', 'font-malformed') if args.font_only else ('header', 'meta', 'meta-late', 'dynamic', 'redirect', 'no', 'deny', 'malformed')
+        for page in pages:
             before = len(server.requests)
             output = Path(temp) / f'{page}.ppm'
             activity = Path(temp) / f'{page}.txt'
@@ -95,7 +119,9 @@ def main():
             assert process.returncode == 0 and output.is_file(), (page, process.stderr)
             observed = server.requests[before:]
             assets = [part for part in observed if part != '/page-' + page]
-            if args.phase == 'candidate' and page in ('header', 'meta', 'dynamic'):
+            if args.font_only:
+                expect = (['/redirect.ttf', '/face.ttf'] if page == 'font-redirect' else ['/face.ttf']) if args.phase == 'candidate' and page in ('font-header', 'font-meta', 'font-redirect') else []
+            elif args.phase == 'candidate' and page in ('header', 'meta', 'dynamic'):
                 expect = list(ASSETS)
             elif args.phase == 'candidate' and page == 'meta-late':
                 expect = ['/late.js']
