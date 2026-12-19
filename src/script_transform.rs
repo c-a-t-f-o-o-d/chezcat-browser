@@ -37,7 +37,11 @@ pub(super) fn normalize_property(value: &str, state: &mut State, name: &str) -> 
     if name == "transform" && value.len() <= 2048
         && matches!(&parsed, Err(TransformSyntax::Unsupported)) {
         let trimmed = value.trim();
-        if finite_plain_rotate(trimmed) || trimmed.eq_ignore_ascii_case("scale(1)") {
+        // YouTube initializes a progress affordance at zero horizontal scale.
+        // Keep this exact CSSOM value bounded like the existing rotation case;
+        // the translation paint path does not claim general scaling.
+        if finite_plain_rotate(trimmed) || trimmed.eq_ignore_ascii_case("scale(1)")
+            || trimmed.eq_ignore_ascii_case("scaleX(0)") {
             state.copies(trimmed.len())?;
             return Ok(Ok(trimmed.to_owned()));
         }
