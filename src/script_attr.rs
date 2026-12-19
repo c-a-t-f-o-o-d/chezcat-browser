@@ -890,6 +890,12 @@ impl Bridge<'_> {
         // generating an attribution/report request.
         let tab_index=key=="tabindex"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html;
         let disclosure_open = key == "open" && self.doc.is_details(node);
+        // Video control hints are inert content data. They do not select a
+        // media source or grant a second player binding.
+        if key == "controlslist" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && tag(self.doc, node) == "video" {
+            return self.attribute_named_prepared(node, name, value, input);
+        }
         if !matches!(key, "id" | "class" | "style" | "title" | "hidden" | "disabled" | "role" | "lang" | "dir" | "nonce" | "attributionsrc")
             && !inert_attribute_name(key) && !placeholder_attribute && !image_attribute && !anchor_attribute && !input_attribute && !editing_hint && !button_attribute && !content_editable
             && !canvas_attribute && !media_source && !media_controls && !style_metadata && !slot_name && !slottable_slot && !custom_attribute && !presentation_attribute && !sandbox_attribute && !tab_index && !disclosure_open && !self.meta_content_attribute(node, &name)
