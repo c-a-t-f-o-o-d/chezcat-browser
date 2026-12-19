@@ -46,7 +46,9 @@ fn css_transform_single_rotate_round_trips_without_aborting_script(){
  s.transform='rotate(bad)';if(s.transform!=='rotate(180deg)')throw 'invalid rotation changed style';
  if(s.removeProperty('transform')!=='rotate(180deg)'||s.transform!=='')throw 'rotate removal';
  s.transform='scale(1)';if(s.transform!=='scale(1)'||s.getPropertyValue('transform')!=='scale(1)')throw 'identity scale write/read';
- if(s.removeProperty('transform')!=='scale(1)'||s.transform!=='')throw 'identity scale removal';"#);
+ if(s.removeProperty('transform')!=='scale(1)'||s.transform!=='')throw 'identity scale removal';
+ s.transform='scaleX(0)';if(s.transform!=='scaleX(0)'||s.getPropertyValue('transform')!=='scaleX(0)'||!t.getAttribute('style').includes('scaleX(0)'))throw 'zero horizontal scale write/read';
+ if(s.removeProperty('transform')!=='scaleX(0)'||s.transform!=='')throw 'zero horizontal scale removal';"#);
 }
 #[test]
 fn css_transform_trivia_actual_normalization_work_copy_refusal_and_recovery(){
