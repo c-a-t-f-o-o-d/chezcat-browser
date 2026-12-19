@@ -7,7 +7,7 @@ use std::sync::{
 pub(crate) use crate::media_tasks::Task as MediaTask;
 
 pub(super) fn interface_operation(method:&str)->Option<&'static str> {
-    match method {"\0Media.load"=>Some("load"),"\0Media.pause"=>Some("pause"),"\0Media.play"=>Some("play"),_=>None}
+    match method {"\0Media.load"=>Some("load"),"\0Media.pause"=>Some("pause"),"\0Media.play"=>Some("play"),"\0Media.canPlayType"=>Some("canPlayType"),_=>None}
 }
 pub(super) fn interface_setter(method:&str)->Option<&'static str> {
     match method {"\0Media.set.src"=>Some("src"),"\0Media.set.currentTime"=>Some("currentTime"),"\0Media.set.controls"=>Some("controls"),_=>None}
@@ -16,7 +16,7 @@ pub(super) fn interface_getter(method:&str)->Option<&str> {
     method.strip_prefix("\0Media.get.").or_else(||method.strip_prefix("\0Video.get."))
 }
 pub(super) fn interface_member(property:&str)->bool {
-    matches!(property,"constructor"|"load"|"pause"|"play"|"src"|"currentSrc"|"currentTime"|"controls"
+    matches!(property,"constructor"|"load"|"pause"|"play"|"canPlayType"|"src"|"currentSrc"|"currentTime"|"controls"
         |"duration"|"paused"|"ended"|"seeking"|"readyState"|"networkState"|"videoWidth"|"videoHeight"
         |"NETWORK_EMPTY"|"NETWORK_IDLE"|"NETWORK_LOADING"|"NETWORK_NO_SOURCE"|"HAVE_NOTHING"
         |"HAVE_METADATA"|"HAVE_CURRENT_DATA"|"HAVE_FUTURE_DATA"|"HAVE_ENOUGH_DATA")
@@ -860,7 +860,7 @@ impl Bridge<'_> {
                 Some(true)
             }
             "load" | "pause" | "play" => Some(true),
-            "canPlayType" => Some(false),
+            "canPlayType" => Some(true),
             _ => None,
         })
     }
@@ -907,7 +907,7 @@ impl Bridge<'_> {
             "seeking" => Value::Bool(s.seeking),
             "readyState" => Value::Number(f64::from(s.ready)),
             "networkState" => Value::Number(f64::from(s.network)),
-            "play" | "pause" | "load" | "canPlayType" => Value::Undefined,
+            "play" | "pause" | "load" => Value::Undefined,
             _ => return Ok(None),
         }))
     }

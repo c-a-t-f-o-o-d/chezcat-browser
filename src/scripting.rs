@@ -6474,6 +6474,7 @@ impl Host for Bridge<'_> {
         if script_inert_documents::node_equality::operation(method){return Some(1);}
         if method == script_node_contains::CONTAINS_METHOD || method==script_position::METHOD { return Some(1); }
         if object==DOCUMENT && method=="createComment" {return Some(1);}
+        if method=="canPlayType" && self.media_interface_receiver(object) {return Some(1);}
         if matches!(method,"load"|"pause"|"play") && self.media_element_receiver(object) {return Some(0);}
         if method=="dispatchEvent"&&self.dispatch_receiver(object){return Some(1);}
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return Some(2);}
@@ -6737,6 +6738,7 @@ impl Host for Bridge<'_> {
             || history_event_getter(method).is_some() || script_details_toggle::event_getter(method).is_some()) {return Some(object);}
         if self.event_target_interface(object)&&method.starts_with("\0Media.")
             || self.event_target_interface(object)&&method.starts_with("\0Video.") {return Some(object);}
+        if self.media_interface_receiver(object)&&method=="canPlayType" {return Some(WINDOW);}
         if self.media_element_receiver(object)&&matches!(method,"load"|"pause"|"play") {return Some(WINDOW);}
         self.created_event_method(object,method).and_then(|_|self.event_owner(object))
     }
@@ -7762,6 +7764,7 @@ impl Host for Bridge<'_> {
         if script_element_selectors::member(property) && self.canonical_selector_receiver(object) {return None;}
         if object==DOCUMENT && property=="createDocumentFragment" {return Some("createDocumentFragment");}
         if self.node_tree_method_member(object,property) {return None;}
+        if self.media_interface_receiver(object)&&property=="canPlayType" {return Some("canPlayType");}
         if self.media_element_receiver(object) {match property {"load"=>return Some("load"),"pause"=>return Some("pause"),"play"=>return Some("play"),_=>{}}}
         if matches!(property,"addEventListener"|"removeEventListener"|"dispatchEvent") && self.form_named_control(object,property) {return None;}
         if self.node_event_method(object,property) {return None;}
@@ -8141,6 +8144,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&(method.starts_with("\0Event.")||matches!(method,"initEvent"|"preventDefault"|"stopPropagation"|"stopImmediatePropagation")) {
             return self.event_receiver(receiver);
         }
+        if method=="canPlayType"&&self.media_interface_receiver(object) {return self.media_interface_receiver(receiver);}
         if matches!(method,"load"|"pause"|"play") && self.media_element_receiver(object) {return self.media_element_receiver(receiver);}
         if matches!(method,"addEventListener"|"removeEventListener") {
             return (self.event_target_interface(object)||self.listener_receiver(object))&&self.listener_receiver(receiver);
@@ -10887,7 +10891,7 @@ impl Host for Bridge<'_> {
             return self.media_element_get(object,property)?.ok_or_else(||"Media interface getter is not implemented.".into());
         }
         let method=if let Some(operation)=script_media::interface_operation(method) {
-            if operation!="load" || !self.audio_interface_receiver(object) {self.require_bound_media(object)?;}
+            if operation!="canPlayType" && (operation!="load" || !self.audio_interface_receiver(object)) {self.require_bound_media(object)?;}
             operation
         } else {method};
         if let Some(property)=method.strip_prefix("\0Node.get.") {return self.get(object,property);}
@@ -10920,6 +10924,14 @@ impl Host for Bridge<'_> {
         if let Some(property)=method.strip_prefix("\0Event.set.") {
             self.set(object,property,args.first().cloned().unwrap_or(Value::Undefined))?;
             return Ok(Value::Undefined);
+        }
+        if method=="canPlayType" && self.media_interface_receiver(object) {
+            let value=args.first().cloned().unwrap_or(Value::Undefined);
+            let mime=self.text(&value)?;
+            let essence=mime.split(';').next().unwrap_or("").trim();
+            let supported=essence.eq_ignore_ascii_case("video/x-ivf")
+                && mime.split(';').skip(1).all(|parameter|parameter.trim().is_empty());
+            return self.string(if supported {"maybe"} else {""});
         }
         if method=="pause" && self.media_element_receiver(object) {return self.pause_media(node_index(object).unwrap());}
         if method=="load" && self.media_element_receiver(object) {
