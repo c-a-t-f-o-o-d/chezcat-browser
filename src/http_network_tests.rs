@@ -441,3 +441,68 @@ fn network_trace_records_block_before_dns_without_a_connection() {
     assert!(rows[0].phases.is_empty());
     assert_eq!(rows[0].http_bytes, 0);
 }
+
+#[test]
+fn document_fetch_metadata_wire_tracks_foreign_redirect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        let initial = request_head(&mut first);
+        first.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/middle\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        drop(first);
+        let (mut second, _) = listener.accept().unwrap();
+        let middle = request_head(&mut second);
+        second.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        drop(second);
+        let (mut third, _) = listener.accept().unwrap();
+        let final_request = request_head(&mut third);
+        third.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        (initial, middle, final_request)
+    });
+    let origin = crate::url::parse(&format!("http://127.0.0.1:{port}/source")).unwrap().0;
+    let target = crate::url::parse(&format!("http://127.0.0.1:{port}/start")).unwrap().0;
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust)
+        .with_cookie_session(Arc::new(crate::cookies::Session::default()), Some(origin.clone()))
+        .with_navigation_initiator(NavigationInitiator::Origin(origin));
+    let response = pool.fetch_document(&target, &Request::Get, FetchMode::Normal).unwrap();
+    assert_eq!(response.body, b"ok");
+    let (initial, middle, final_request) = peer.join().unwrap();
+    fn field(request: &str, name: &str) -> Vec<String> {
+        request.lines().filter_map(|line| line.split_once(':')
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_owned())).collect()
+    }
+    assert_eq!(field(&initial, "Sec-Fetch-Site"), ["same-origin"]);
+    assert_eq!(field(&middle, "Sec-Fetch-Site"), ["cross-site"]);
+    assert_eq!(field(&final_request, "Sec-Fetch-Site"), ["cross-site"], "foreign redirect must remain tainted on return");
+    for request in [&initial, &middle, &final_request] {
+        assert_eq!(field(request, "Sec-Fetch-Mode"), ["navigate"]);
+        assert_eq!(field(request, "Sec-Fetch-Dest"), ["document"]);
+        assert!(field(request, "Sec-Fetch-User").is_empty());
+    }
+    assert!(initial.starts_with("GET /start "));
+    assert!(final_request.starts_with("GET /final "));
+}
+
+#[test]
+fn document_fetch_metadata_refuses_insecure_hosts_and_keeps_direct_none() {
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    let plain = crate::url::parse("http://example.test/").unwrap().0;
+    let same_site = crate::url::parse("https://example.test:444/").unwrap().0;
+    let empty = "GET / HTTP/1.1\r\n\r\n";
+    let mut request = empty.to_owned();
+    let mut worst = FetchSite::SameOrigin;
+    append_document_fetch_metadata(&mut request, &plain, &NavigationInitiator::Direct, &mut worst).unwrap();
+    assert_eq!(request, empty, "non-trustworthy HTTP must not assert browser metadata");
+    append_document_fetch_metadata(&mut request, &secure, &NavigationInitiator::Direct, &mut worst).unwrap();
+    assert!(request.contains("Sec-Fetch-Site: none\r\n"));
+    request = empty.to_owned();
+    append_document_fetch_metadata(&mut request, &same_site, &NavigationInitiator::Origin(secure.clone()), &mut worst).unwrap();
+    assert!(request.contains("Sec-Fetch-Site: same-site\r\n"));
+    request = empty.to_owned();
+    append_document_fetch_metadata(&mut request, &secure, &NavigationInitiator::Opaque, &mut worst).unwrap();
+    assert!(request.contains("Sec-Fetch-Site: cross-site\r\n"));
+}
