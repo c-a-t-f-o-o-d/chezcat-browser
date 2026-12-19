@@ -113,11 +113,12 @@ impl ScriptFetchMode {
     }
 }
 
-fn append_script_fetch_metadata(
+fn append_resource_fetch_metadata(
     request: &mut String,
     target: &HttpUrl,
     origin: &HttpUrl,
-    mode: ScriptFetchMode,
+    mode: &str,
+    destination: &str,
     worst_site: &mut FetchSite,
 ) -> Result<(), String> {
     let site = if origin.same_origin(target) {
@@ -131,13 +132,23 @@ fn append_script_fetch_metadata(
     if !trustworthy_fetch_metadata_url(target) {
         return Ok(());
     }
-    append_request_field(request, "Sec-Fetch-Dest", "empty")?;
-    append_request_field(request, "Sec-Fetch-Mode", mode.wire())?;
+    append_request_field(request, "Sec-Fetch-Dest", destination)?;
+    append_request_field(request, "Sec-Fetch-Mode", mode)?;
     append_request_field(request, "Sec-Fetch-Site", match worst_site {
         FetchSite::SameOrigin => "same-origin",
         FetchSite::SameSite => "same-site",
         FetchSite::CrossSite => "cross-site",
     })
+}
+
+fn append_script_fetch_metadata(
+    request: &mut String,
+    target: &HttpUrl,
+    origin: &HttpUrl,
+    mode: ScriptFetchMode,
+    worst_site: &mut FetchSite,
+) -> Result<(), String> {
+    append_resource_fetch_metadata(request, target, origin, mode.wire(), "empty", worst_site)
 }
 
 fn append_document_fetch_metadata(
@@ -169,7 +180,8 @@ fn append_document_fetch_metadata(
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
     PublicImage(&'origin HttpUrl, bool),
-    Stylesheet(&'state mut stylesheet::State<'origin>),
+    SameOriginImage(&'origin HttpUrl),
+    Stylesheet(&'state mut stylesheet::State<'origin>, StylesheetMode),
     Script {
         config: media_cors::Config<'origin>,
         force_preflight: bool,
@@ -522,21 +534,24 @@ fn fetch_in_pool_upgraded(
         _ => None,
     };
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
-        mut body_sent, redirect, mut referrer) = match resource {
-        Some(ResourceFetch::PublicImage(origin, _)) =>
-            (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, None),
+        mut body_sent, redirect, mut referrer, resource_metadata) = match resource {
+        Some(ResourceFetch::PublicImage(origin, _)) | Some(ResourceFetch::SameOriginImage(origin)) =>
+            (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, None,
+                Some((origin, "image", "no-cors"))),
         Some(ResourceFetch::Cors(config)) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None,
+            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None, None,
         ),
-        Some(ResourceFetch::Stylesheet(state)) => {
+        Some(ResourceFetch::Stylesheet(state, mode)) => {
             let origin = state.origin();
-            (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow, None)
+            let request_mode = if mode == StylesheetMode::NoCors { "no-cors" } else { "cors" };
+            (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow, None,
+                Some((origin, "style", request_mode)))
         }
         Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect, referrer, .. }) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), response,
-            (!no_cors).then_some(force_preflight), body_sent, redirect, referrer,
+            (!no_cors).then_some(force_preflight), body_sent, redirect, referrer, None,
         ),
-        None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow, None),
+        None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow, None, None),
     };
     // Once a classic-script redirect leaves its document origin, credentials
     // remain omitted for the rest of the chain, even when it returns.
@@ -624,6 +639,9 @@ fn fetch_in_pool_upgraded(
             }
             if let (Some(mode), Request::Script { origin, .. }) = (script_fetch_mode, &outgoing) {
                 append_script_fetch_metadata(&mut request, &current, origin, mode, &mut fetch_site)?;
+            }
+            if let Some((origin, destination, mode)) = resource_metadata {
+                append_resource_fetch_metadata(&mut request, &current, origin, mode, destination, &mut fetch_site)?;
             }
             if let Some(referrer) = &mut referrer {
                 referrer.append(&current, &mut request)?;
@@ -1493,7 +1511,8 @@ impl<'a> Pool<'a> {
         let upgrade = policy.upgrades_insecure_requests(node)?;
         if origin.same_origin(url) {
             return fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit),
-                Some(origin), mode, true, kind, false, None, Some(&guard), None, upgrade);
+                Some(origin), mode, true, kind, false, None, Some(&guard),
+                Some(ResourceFetch::SameOriginImage(origin)), upgrade);
         }
         fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), Some(url), mode,
             true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(
@@ -1520,7 +1539,7 @@ impl<'a> Pool<'a> {
             .map_err(|message| StylesheetFailure { message, received_bytes: 0 })?;
         let response = fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
             true, "CSS", false, None, Some(guard),
-            Some(ResourceFetch::Stylesheet(&mut stylesheet)), upgrade_insecure)
+            Some(ResourceFetch::Stylesheet(&mut stylesheet, request_mode)), upgrade_insecure)
             .map_err(|message| stylesheet.failure(message))?;
         if self.cancel.load(Ordering::Acquire) {
             return Err(stylesheet.failure(failure_with_activity("HTTP request cancelled.".into(), &response.events)));
