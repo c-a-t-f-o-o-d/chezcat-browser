@@ -251,13 +251,14 @@ fn fetch(
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone())
         .with_resource_filter(&filter);
-    let fetched = pool.fetch_stylesheet(
+    let fetched = pool.fetch_stylesheet_upgraded(
         url,
         job.request.limits.sheet_bytes,
         origin,
         crate::http::FetchMode::Normal,
         job.request.mode,
         &filter,
+        job.request.policy.upgrades_insecure_requests(usize::MAX)?,
     ).map_err(|failure| failure.message)?;
     let response = fetched.response;
     let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();

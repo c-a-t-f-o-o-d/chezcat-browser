@@ -1780,6 +1780,7 @@ fn load_critical_resources(
                     return Err(error);
                 }
             };
+            let resolved = loaded.csp.upgrade_resource(node, &resolved)?;
             let mut cors_mode = http::CorsSettingsMode::from_attribute(loaded.document.attr(node, "crossorigin"));
             if module {
                 if cors_mode == http::CorsSettingsMode::NoCors {
@@ -1944,8 +1945,9 @@ fn load_critical_resources(
                         before_source: loaded.scripts.len(),
                     });
                     let wire_limit = limit.min(remaining);
-                    let fetched = match pool.fetch_classic_script(
+                    let fetched = match pool.fetch_classic_script_upgraded(
                         url, wire_limit, wire_limit, origin, mode, cors_mode, &guard,
+                        loaded.csp.upgrades_insecure_requests(node)?,
                     ) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
@@ -1958,7 +1960,8 @@ fn load_critical_resources(
                     };
                     (fetched.response, Some(fetched.muted_errors), !fetched.muted_errors)
                 } else {
-                    let fetched = match pool.fetch_stylesheet(url, limit.min(remaining), origin, mode, cors_mode, &guard) {
+                    let fetched = match pool.fetch_stylesheet_upgraded(url, limit.min(remaining), origin, mode, cors_mode, &guard,
+                        loaded.csp.upgrades_insecure_requests(node)?) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
                             fetched
@@ -2610,7 +2613,7 @@ fn load_images(
                 policy.allows_embedded_image(image.node)?;
                 None
             } else {
-                let resolved = navigation::resolve(&image.target, base)?;
+                let resolved = policy.upgrade_resource(image.node, &navigation::resolve(&image.target, base)?)?;
                 // Check the element before any cache or prefetch hit.
                 if let (Some(origin), Some(url)) = (origin, &resolved.url) {
                     policy.check_network_image(image.node, origin, url, image.unmarked)?;
@@ -2908,7 +2911,8 @@ fn image_batch_urls(
         if image.target.trim().is_empty() {
             continue;
         }
-        let Ok(location) = navigation::resolve(&image.target, base) else {
+        let Ok(location) = navigation::resolve(&image.target, base)
+            .and_then(|target| policy.upgrade_resource(image.node, &target)) else {
             continue;
         };
         let Some(url) = location.url else {
