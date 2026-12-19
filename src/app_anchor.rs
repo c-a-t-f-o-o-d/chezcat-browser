@@ -19,9 +19,11 @@ pub(crate) struct AnchorContext(AnchorHit);
 #[derive(Clone)]
 pub(crate) struct AnchorContextOrigin {scope:Rc<()>,geometry:Rc<()>}
 /// Only an accepted source anchor can construct this capability. The destination
-/// keeps its exact content root and source top URL; no POST/policy authority.
+/// keeps its exact content root, source top URL and download restriction;
+/// no POST or destination-document policy authority.
 pub(crate) struct OwnedLinkTarget {
     location:Location,initiator:Option<crate::url::HttpUrl>,fragment_navigation:bool,
+    download_policy:crate::csp::PolicySet,
 }
 pub(crate) enum AnchorTrigger { Pointer(AnchorMouseInput), Context }
 pub(crate) enum AnchorDefault {
@@ -173,7 +175,7 @@ impl App {
             self.document_policy.allows_link_download()?;
             self.download_location(location,(!name.is_empty()).then_some(name));return Ok(AnchorDefault::Download);
         }
-        Ok(AnchorDefault::Link(OwnedLinkTarget{location,initiator:self.location.url.clone(),fragment_navigation:href.contains('#')},trigger))
+        Ok(AnchorDefault::Link(OwnedLinkTarget{location,initiator:self.location.url.clone(),fragment_navigation:href.contains('#'),download_policy:self.document_policy.clone()},trigger))
     }
     /// Caller supplies the original physical button and whether the gesture ever
     /// dragged. Client coordinates are computed from the App page viewport here;
@@ -231,7 +233,7 @@ impl App {
     /// Internal destination execution of an already-authorized, one-shot target.
     /// Browser owners still preflight caps and source routes before consuming it.
     pub(crate) fn open_link_target(&mut self,target:OwnedLinkTarget){
-        self.navigate_location_mode_with_link_origin(target.location,target.fragment_navigation,false,Some(target.initiator));
+        self.navigate_location_mode_with_link_origin(target.location,target.fragment_navigation,false,Some(target.initiator),Some(target.download_policy));
     }
 }
 

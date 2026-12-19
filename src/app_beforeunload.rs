@@ -12,6 +12,7 @@ pub(super) struct NavigationRequest {
     pub(super) request: Request,
     pub(super) form_policy: Option<crate::csp::PolicySet>,
     pub(super) link_origin: Option<Option<crate::url::HttpUrl>>,
+    pub(super) link_policy: Option<crate::csp::PolicySet>,
     pub(super) local: bool,
 }
 

@@ -871,7 +871,7 @@ impl App {
         request: crate::http::Request,
         form_policy: Option<crate::csp::PolicySet>,
     ) {
-        self.start_network_request_with_link_origin(location, kind, mode, request, form_policy, None);
+        self.start_network_request_with_link_origin(location, kind, mode, request, form_policy, None, None);
     }
     fn start_network_request_with_link_origin(
         &mut self,
@@ -881,21 +881,22 @@ impl App {
         request: crate::http::Request,
         form_policy: Option<crate::csp::PolicySet>,
         link_origin: Option<Option<crate::url::HttpUrl>>,
+        link_policy: Option<crate::csp::PolicySet>,
     ) {
         self.start_checked_navigation(NavigationRequest {
-            location, kind, mode, request, form_policy, link_origin, local: false,
+            location, kind, mode, request, form_policy, link_origin, link_policy, local: false,
         }, false);
     }
 
     fn start_local_navigation(&mut self, location: Location, kind: NavigationKind) {
         self.start_checked_navigation(NavigationRequest {
             location, kind, mode: crate::http::FetchMode::Normal, request: crate::http::Request::Get,
-            form_policy: None, link_origin: None, local: true,
+            form_policy: None, link_origin: None, link_policy: None, local: true,
         }, false);
     }
 
     fn start_checked_request(&mut self, navigation: NavigationRequest) {
-        let NavigationRequest { location, kind, mode, request, form_policy, link_origin, local } = navigation;
+        let NavigationRequest { location, kind, mode, request, form_policy, link_origin, link_policy, local } = navigation;
         if local {
             if !matches!(kind, NavigationKind::Reload { .. }) {
                 self.cancel_pending();
@@ -954,7 +955,7 @@ impl App {
             kind,
             mode,
             request: request.clone(),
-            attachment_policy: form_policy.clone(),
+            attachment_policy: form_policy.clone().or(link_policy),
             committed: false,
             scroll_target: None,
         });
@@ -1615,7 +1616,7 @@ impl App {
             }
             self.start_checked_navigation(NavigationRequest {
                 location: question.location, kind: question.kind, mode: question.mode, request: question.request,
-                form_policy: None, link_origin: None, local: false,
+                form_policy: None, link_origin: None, link_policy: None, local: false,
             }, question.restore_stop);
         } else {
             if question.restore_stop {
@@ -1637,7 +1638,7 @@ impl App {
         fragment_navigation: bool,
         replace: bool,
     ) {
-        self.navigate_location_mode_with_link_origin(location, fragment_navigation, replace, None);
+        self.navigate_location_mode_with_link_origin(location, fragment_navigation, replace, None, None);
     }
     fn navigate_location_mode_with_link_origin(
         &mut self,
@@ -1645,6 +1646,7 @@ impl App {
         fragment_navigation: bool,
         replace: bool,
         link_origin: Option<Option<crate::url::HttpUrl>>,
+        link_policy: Option<crate::csp::PolicySet>,
     ) {
         self.invalidate_platform_requests();
         self.apply_history_replacement();
@@ -1675,6 +1677,7 @@ impl App {
                 crate::http::Request::Get,
                 None,
                 link_origin,
+                link_policy,
             );
             return;
         }
