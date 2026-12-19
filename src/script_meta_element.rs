@@ -143,6 +143,23 @@ impl Bridge<'_> {
             && self.doc.attr(node, "http-equiv").is_none() && self.doc.attr(node, "charset").is_none())
     }
 
+    pub(super) fn movable_desktop_viewport_meta(&mut self, node: usize) -> Result<bool, String> {
+        let element = &self.doc.nodes[node];
+        let NodeKind::Element { attrs, .. } = &element.kind else {
+            return Ok(false);
+        };
+        self.state.work(attrs.len().saturating_mul(4))?;
+        // This browser uses a host-owned desktop viewport. Appending a fresh
+        // viewport declaration does not change that host input or CSS media
+        // environment. Other active metadata still needs document processing.
+        Ok(element.namespace == crate::html::Namespace::Html && element.children.is_empty()
+            && self.referrer_mutations_ready()
+            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
+            && self.doc.attr(node, "name").is_some_and(|name| name.eq_ignore_ascii_case("viewport"))
+            && self.doc.attr(node, "http-equiv").is_none()
+            && self.doc.attr(node, "charset").is_none())
+    }
+
     pub(super) fn referrer_meta_content_policy(&self, node: usize) -> Option<Policy> {
         self.doc.attr(node, "content").and_then(Policy::from_meta_content)
     }
@@ -220,5 +237,26 @@ put(m,value);if(reads!==1||m.name!=='sample')throw 'same origin metadata';
         assert!(bridge.meta_get(node_handle(n),"content").unwrap_err().contains("allowance"));
         bridge.state.limits.host.string_bytes = limit;
         assert_eq!(bridge.meta_get(node_handle(n),"content").unwrap().to_text(), "safe");
+    }
+
+    #[test]
+    fn detached_viewport_meta_appends_with_real_record_and_policy_guards() {
+        let (mut doc, mut forms, mut page) = fixture();
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+var head=document.getElementsByTagName('head')[0],observer=new MutationObserver(function(){});
+observer.observe(head,{childList:true});
+var viewport=document.createElement('meta');viewport.name='viewport';
+viewport.content='width=device-width, initial-scale=1.0, viewport-fit=cover';
+if(head.appendChild(viewport)!==viewport||viewport.parentNode!==head)throw 'viewport insertion';
+var records=observer.takeRecords();
+if(records.length!==1||records[0].target!==head||records[0].addedNodes[0]!==viewport)throw 'viewport record';
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let denied = page.console_eval(&mut doc, &mut forms, "var policy=document.createElement('meta');policy.httpEquiv='content-security-policy';policy.content=\"script-src 'none'\";head.appendChild(policy);");
+        assert_eq!(denied.errors, 1, "{}", page.report());
+        assert!(page.report().contains("metadata requires document processing"), "{}", page.report());
+        let stable = page.console_eval(&mut doc, &mut forms, "if(policy.parentNode!==null||observer.takeRecords().length)throw 'policy guard';");
+        assert_eq!(stable.errors, 0, "{}", page.report());
+        assert!(doc.meta_referrer_policy.is_none());
     }
 }
