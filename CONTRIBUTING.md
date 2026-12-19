@@ -48,7 +48,11 @@ The following is an acknowledgement template, not an acknowledgement by any actu
 
 Complete the identifiers before presenting the acknowledgement. Retain the actual response, sender/authority evidence and date; do not store unnecessary personal details in public. A checked box is evidence only to the extent the surrounding process establishes legally sufficient assent and authority. A new material revision must be covered by an appropriate updated record.
 
-The accepted original copyright transfers to Adam Maddox under the signed agreement. Contributors receive the narrow license-back for their own separable work only; it does not grant existing ChezCat code. Contributor patent permission is a separate grant. Contributors keep appropriate historical credit but receive no veto, royalty entitlement, promise of permanent inclusion or automatic official-branch status.
+Under the signed [contributor agreement](licensing/CONTRIBUTOR_AGREEMENT.md),
+copyright in the accepted original work transfers to the [licensor](LICENSE)
+when the maintainer countersigns the completed Schedule A.
+
+Contributors receive the narrow license-back for their own separable work only; it does not grant existing ChezCat code. Contributor patent permission is a separate grant. Contributors keep appropriate historical credit but receive no veto, royalty entitlement, promise of permanent inclusion or automatic official-branch status.
 
 The maintainer must document relevant human authorship, employment/third-party rights and any tool-assisted material before representing that ownership has transferred. A blanket assertion that the project owns every generated line is not sufficient.
 

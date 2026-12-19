@@ -2,7 +2,7 @@
 
 <img src="assets/chezcat-icon.png" width="128" height="128" alt="ChezCat browser icon">
 
-# ChezCat Browser
+# ChezCat™ Browser
 
 ### A web browser built from scratch in Rust.
 
@@ -73,7 +73,7 @@ These are **implemented slices, not complete standards support**. The
 > Their manifests state the actual qualification status. The table above
 > distinguishes the published download from subsequent development on main.
 
-**[Download ChezCat 0.86.0-alpha.1 for Windows x64](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/ChezCat-windows-x64.zip)**
+**[Download ChezCat™ 0.86.0-alpha.1 for Windows x64](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/ChezCat-windows-x64.zip)**
 
 Extract the full ZIP and start `ChezCat.exe` or `Run.cmd`. This experimental
 prerelease includes [100 themes](docs/THEMES.md), a simpler default homepage,
@@ -383,6 +383,11 @@ subresources and do not establish page usability. See the
 ---
 
 ## Licensing
+
+ChezCat™ is a trademark of the individual named as licensor in the [LICENSE](LICENSE).
+For licensing, permission to use the name or logo, or contractual notices, contact
+[legal@bitmadd.com](mailto:legal@bitmadd.com). See the
+[branding guidelines](docs/BRANDING.md) for attribution and modified builds.
 
 ChezCat is **source-available under [CSAPUL 1.1](LICENSE)** for the releases
 designated in [LICENSE_SCOPE.md](LICENSE_SCOPE.md). Personal and ordinary internal
