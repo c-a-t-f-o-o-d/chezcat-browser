@@ -1,10 +1,10 @@
-//! Original bounded hyperlink URL reflection. Reading or assigning a URL never
-//! admits a navigation, a resource request, or a file capability.
+//! Bounded hyperlink reflection. Reading or assigning URL and rel properties
+//! never admits a navigation, a resource request, or a file capability.
 use super::*;
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "href" | "origin" | "protocol" | "username" | "password"
-        | "host" | "hostname" | "port" | "pathname" | "search" | "hash")
+        | "host" | "hostname" | "port" | "pathname" | "search" | "hash" | "rel")
 }
 
 fn local_reference(raw: &str) -> bool {
@@ -54,6 +54,7 @@ impl Bridge<'_> {
 
     pub(super) fn anchor_reflection_get(&mut self, object:u32,name:&str)->Result<Value,String>{
         self.native_node_access(object).map_err(|(_,message)|message)?;
+        if name=="rel" {return self.element_attribute_string_get(object,"rel");}
         if self.inert_node_type(object).is_none(){let node=self.node(object)?;return self.anchor_url_get(node,name);}
         let Some((raw,base))=self.inert_anchor_inputs(object,0)? else{return self.string(if name=="protocol"{":"}else{""})};
         let projected=crate::javascript::anchor_url_project(&raw,Some(&base),name)?;
@@ -62,6 +63,19 @@ impl Bridge<'_> {
 
     pub(super) fn anchor_reflection_set(&mut self, object:u32,name:&str,value:&Value)->Result<(),String>{
         self.native_node_access(object).map_err(|(_,message)|message)?;
+        if name=="rel" {
+            self.state.work(1)?;
+            script_text_content::deadline(self.state)?;
+            let value=self.dom_text(value)?;
+            self.state.copies(3)?;
+            let attribute=crate::html::AttributeName::unqualified(script_clone_node::copy_text("rel")?);
+            return if self.inert_node_type(object)==Some(1) {
+                self.write_inert_dom_attribute_ns(object,attribute,Some(value))
+            } else {
+                let node=self.node(object)?;
+                self.public_dom_attribute(node,attribute,Some(value),script_attr::InputPreparation::Pending)
+            };
+        }
         if self.inert_node_type(object).is_none(){let node=self.node(object)?;return self.anchor_url_set(node,name,value);}
         let text=self.url_attribute_usv(value)?;
         let href=if name=="href"{text}else{
@@ -98,6 +112,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn anchor_url_get(&mut self, node: usize, name: &str) -> Result<Value, String> {
+        if name=="rel" {return self.element_attribute_string_get(node_handle(node),"rel");}
         self.url_attribute_get(node, "href", name)
     }
 
@@ -120,6 +135,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn anchor_url_set(&mut self, node: usize, name: &str, value: &Value) -> Result<(), String> {
+        if name=="rel" {let value=self.dom_text(value)?;return self.public_dom_attribute(node,crate::html::AttributeName::unqualified(script_clone_node::copy_text("rel")?),Some(value),script_attr::InputPreparation::Pending);}
         // The evaluator performs Web IDL string coercion before this call.
         // Its observable side effects therefore precede the live base/Attr read.
         let text = self.url_attribute_usv(value)?;

@@ -21,6 +21,26 @@ fn node(doc: &Document, id: &str) -> usize {
 }
 
 #[test]
+fn anchor_rel_property_reflects_live_content_attribute() {
+    let (doc, _, page) = fixture(r#"
+var a=document.getElementById('a');
+if(a.rel!==''||a.hasAttribute('rel'))throw 'missing rel default';
+var order='';
+a.rel={toString:function(){order+='C';return 'noopener noreferrer';}};
+if(order!=='C'||a.rel!=='noopener noreferrer'||a.getAttribute('rel')!=='noopener noreferrer')throw 'rel setter';
+var attr=a.getAttributeNode('rel');
+a.rel='nofollow';
+if(a.getAttributeNode('rel')!==attr||attr.value!=='nofollow'||a.rel!=='nofollow')throw 'rel Attr identity';
+attr.value='external';
+if(a.rel!=='external')throw 'live rel getter';
+a.removeAttribute('rel');
+if(a.rel!==''||a.hasAttribute('rel'))throw 'removed rel default';
+"#);
+    assert_eq!(doc.attr(node(&doc, "a"), "rel"), None);
+    assert!(!page.has_navigation_request());
+}
+
+#[test]
 fn anchor_rel_mutation_keeps_real_attr_identity_and_never_navigates() {
     let (doc, _, mut page) = fixture(r#"
 var a=document.getElementById('a');
