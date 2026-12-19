@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 #[path = "script_site_startup_tests.rs"]
 mod site_startup_tests;
+#[cfg(test)]
+#[path = "script_location_ancestor_tests.rs"]
+mod location_ancestor_tests;
 
 #[cfg(all(test, windows))]
 pub(crate) static TEST_LOG_OBSERVER: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
@@ -313,6 +316,7 @@ const PERFORMANCE_TIMING:u32=12;
 const DOCUMENT_FONTS: u32 = 13;
 // Handles 14 and 15 are reserved for performance objects.
 const SCREEN: u32 = 16;
+const LOCATION_ANCESTOR_ORIGINS: u32 = 17;
 // Disjoint from nodes, events, class lists, Attrs, standalone targets and maps.
 // The range is representational; policy and actual use bound allocation.
 const NODE_LIST_BASE: u32 = 0x8300_0000;
@@ -3593,6 +3597,7 @@ impl Bridge<'_> {
             .location
             .as_ref()
             .ok_or("The document Location is unavailable without a committed URL context.")?;
+        if property == "ancestorOrigins" { return Ok(Value::Host(LOCATION_ANCESTOR_ORIGINS)); }
         let value = location.property(property).ok_or_else(|| {
             format!("Location property {property:?} is not supported by this subset.")
         })?;
@@ -5075,6 +5080,9 @@ impl Host for Bridge<'_> {
     fn event_target_interface(&self,window:u32)->bool {window==WINDOW || self.frame_context(window).is_some()}
     fn node_interface_constants(&self,window:u32)->Option<&'static [(&'static str,u16)]> {self.event_target_interface(window).then_some(dom_tree::NODE_CONSTANTS)}
     fn instance_ancestry(&self, object:u32) -> Option<crate::javascript::NativeAncestry> {
+        if object == LOCATION_ANCESTOR_ORIGINS {
+            return Some(crate::javascript::NativeAncestry { window: WINDOW, constructor: None });
+        }
         if object==HISTORY {return Some(crate::javascript::NativeAncestry {window:WINDOW,constructor:Some((WINDOW,"History"))});}
         if (DATASET_BASE..EVENT_BASE).contains(&object){
             return self.attr_element_receiver(node_handle((object-DATASET_BASE) as usize)).then_some(crate::javascript::NativeAncestry{window:WINDOW,constructor:Some((WINDOW,"DOMStringMap"))});
@@ -5547,7 +5555,7 @@ impl Host for Bridge<'_> {
         if let Some(window)=self.collection_owner_window(object){return Some(window);}
         if let Some(window) = self.node_list_owner(object) { return Some(window); }
         if self.namespace_receiver(object) {return Some(WINDOW);}
-        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|DOCUMENT_FONTS|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
+        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|DOCUMENT_FONTS|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN|LOCATION_ANCESTOR_ORIGINS) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
     }
     fn bounding_rect_snapshot(&mut self, object: u32) -> Option<Result<[f64; 4], String>> {
         if !self.class_list_element_receiver(object) { return None; }
@@ -6268,6 +6276,9 @@ impl Host for Bridge<'_> {
         self.control_range(object,method,args)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
+            return match method { "item" => &[(0, false)], "contains" => &[(0, true)], _ => &[] };
+        }
         if node_walk_getter(method) { return &[]; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return &[(0, true)]; }
         if script_control_select::range_method(method) {return &[(0,false),(1,false),(2,true)];}
@@ -6437,6 +6448,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return Some(1);}
         if script_attr::node_method(method){return Some(if method=="getAttributeNodeNS"{2}else{1});}
@@ -7724,6 +7736,9 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
+            return match property { "item" => Some("item"), "contains" => Some("contains"), _ => None };
+        }
         if object == DOCUMENT_FONTS { return (property == "check").then_some("check"); }
         if property=="toggleAttribute"&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_node_member(object,property)||script_attr::node_method(property)&&self.form_named_control(object,property){return None;}
@@ -7793,6 +7808,9 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
+            return receiver == object;
+        }
         if self.event_target_interface(object) && script_history::history_method_length(method).is_some() {
             return receiver==HISTORY || self.frame_node_interface(receiver)==Some("History");
         }
@@ -8233,6 +8251,12 @@ impl Host for Bridge<'_> {
         }
     }
     fn indexed_iteration_owner(&self, object:u32)->Option<u32> {
+        if object == LOCATION_ANCESTOR_ORIGINS && self.state.location.is_some() {
+            return Some(WINDOW);
+        }
+        if self.frame_ancestor_origin(object).is_some() {
+            return self.frame_instance_window(object);
+        }
         if script_inline_style::handle(object) {
             return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize)).then_some(WINDOW);
         }
@@ -8240,6 +8264,8 @@ impl Host for Bridge<'_> {
     }
 
     fn own_keys(&mut self, object: u32) -> Result<Vec<String>, String> {
+        if object == LOCATION_ANCESTOR_ORIGINS { self.state.work(1)?; return Ok(Vec::new()); }
+        if self.frame_ancestor_origin(object).is_some() { self.state.work(1)?; return Ok(vec!["0".into()]); }
         // Screen and timing attributes are inherited.
         if matches!(object, PERFORMANCE_TIMING | SCREEN) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
@@ -8924,6 +8950,12 @@ impl Host for Bridge<'_> {
     }
 
     fn has(&mut self, object: u32, property: &str) -> Result<bool, String> {
+        if object == LOCATION_ANCESTOR_ORIGINS {
+            return Ok(matches!(property, "length" | "item" | "contains"));
+        }
+        if self.frame_ancestor_origin(object).is_some() {
+            return Ok(matches!(property, "0" | "length" | "item" | "contains"));
+        }
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(false);}
         if self.canonical_attribute_node_member(object,property){return Ok(false);}
         if self.canonical_attr_member(object,property){return Ok(false);}
@@ -9004,7 +9036,7 @@ impl Host for Bridge<'_> {
         }
         if object == LOCATION {
             return Ok(self.state.location.as_ref().is_some_and(|location| {
-                matches!(property, "toString" | "assign" | "replace" | "reload")
+                matches!(property, "toString" | "assign" | "replace" | "reload" | "ancestorOrigins")
                     || location.property(property).is_some()
             }));
         }
@@ -9267,6 +9299,9 @@ impl Host for Bridge<'_> {
     }
 
     fn get(&mut self, object: u32, property: &str) -> Result<Value, String> {
+        if object == LOCATION_ANCESTOR_ORIGINS {
+            return Ok(if property == "length" { Value::Number(0.0) } else { Value::Undefined });
+        }
         // Walkers read several links per node. Route main-tree links straight
         // to the usual checked DOM getter, including its live topology checks.
         // Adopted nodes keep their inert document's dispatch.
@@ -10106,6 +10141,9 @@ impl Host for Bridge<'_> {
         if object == LOCATION {
             return Err("This Location property is read-only or unsupported.".into());
         }
+        if object == LOCATION_ANCESTOR_ORIGINS {
+            return Err("Location ancestorOrigins is read-only.".into());
+        }
         if object == DOCUMENT_IMAGES {
             return Err("The document image collection is read-only.".into());
         }
@@ -10341,6 +10379,22 @@ impl Host for Bridge<'_> {
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        if object == LOCATION_ANCESTOR_ORIGINS {
+            self.state.work(1)?;
+            return match method {
+                "item" => Ok(Value::Null),
+                "contains" => Ok(Value::Bool(false)),
+                _ => Err("Unknown Location ancestorOrigins operation.".into()),
+            };
+        }
+        if let Some(origin) = self.frame_ancestor_origin(object).map(str::to_owned) {
+            self.state.work(1)?;
+            return match method {
+                "item" => Ok(if matches!(args.first(), Some(Value::Number(index)) if *index == 0.0) { Value::String(origin) } else { Value::Null }),
+                "contains" => Ok(Value::Bool(matches!(args.first(), Some(Value::String(value)) if value == &origin))),
+                _ => Err("Unknown child Location ancestorOrigins operation.".into()),
+            };
+        }
         if matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName") {
             return self.get(object, &method["\0Node.get.".len()..]);
         }
