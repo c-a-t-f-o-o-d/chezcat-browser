@@ -55,6 +55,7 @@ enum Function {
     Translate(bool),
     X,
     Y,
+    Z,
     Three,
     Matrix(bool),
     Individual,
@@ -175,6 +176,20 @@ pub(super) fn length(source: &str, percentage: bool) -> Result<Length, Transform
         return Err(TransformSyntax::Unsupported);
     }
     Err(TransformSyntax::Invalid)
+}
+
+// The admitted plane requires mathematical zero, not a nonzero significand
+// rounded to zero by float underflow. Validate the original length first so
+// grammar errors retain their existing precedence over capability refusals.
+fn zero_z(source: &str) -> Result<Length, TransformSyntax> {
+    let source = trim(source);
+    let length = length(source, false)?;
+    let end = number_end(source).ok_or(TransformSyntax::Invalid)?;
+    if source[..end].split(['e', 'E']).next().unwrap_or("")
+        .bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+        return Err(TransformSyntax::Unsupported);
+    }
+    Ok(length)
 }
 
 fn function(source: &str) -> Result<(&str, &str, &str), TransformSyntax> {
@@ -427,10 +442,11 @@ fn translation(name: &str, arguments: &str) -> Result<Translation, TransformSynt
         Function::X
     } else if name.eq_ignore_ascii_case("translateY") {
         Function::Y
+    } else if name.eq_ignore_ascii_case("translateZ") {
+        Function::Z
     } else if name.eq_ignore_ascii_case("translate3d") {
         Function::Three
     } else if [
-        "translateZ",
         "scale",
         "scaleX",
         "scaleY",
@@ -486,10 +502,14 @@ fn translation(name: &str, arguments: &str) -> Result<Translation, TransformSynt
             x: zero,
             y: length(first, true)?,
         }),
+        (Function::Z, None, None) => {
+            zero_z(first)?;
+            Ok(Translation { function, x: zero, y: zero })
+        }
         (Function::Three, Some(second), Some(third)) => {
             let ((x, y), z) = combine(
                 combine(length(first, true), length(second, true)),
-                length(third, false),
+                zero_z(third),
             )?;
             if z.resolve(0.0, 1.0, 1.0) != Some(0.0) {
                 return Err(TransformSyntax::Unsupported);
@@ -598,6 +618,7 @@ fn translation_text(parsed: Translation) -> String {
                 Function::Translate(true) => format!("translate({x}, {y})"),
                 Function::X => format!("translateX({x})"),
                 Function::Y => format!("translateY({y})"),
+                Function::Z => "translateZ(0px)".to_owned(),
                 Function::Three => format!("translate3d({x}, {y}, 0px)"),
                 Function::Matrix(_) | Function::Individual => unreachable!("property serialization handled above"),
             }
@@ -839,18 +860,9 @@ fn individual_value(source: &str) -> Result<Value, TransformSyntax> {
     if !(1..=3).contains(&parts.count) { return Err(TransformSyntax::Invalid); }
     let x = length(parts.get(0), true);
     let y = if parts.count > 1 { length(parts.get(1), true) } else { Ok(Length::Px(0.0)) };
-    let z = if parts.count > 2 { length(parts.get(2), false) } else { Ok(Length::Px(0.0)) };
+    let z = if parts.count > 2 { zero_z(parts.get(2)) } else { Ok(Length::Px(0.0)) };
     let ((x, y), z) = combine(combine(x, y), z)?;
     if z.resolve(0.0, 1.0, 1.0) != Some(0.0) { return Err(TransformSyntax::Unsupported); }
-    if parts.count == 3 {
-        let raw = parts.get(2);
-        let end = number_end(raw).ok_or(TransformSyntax::Invalid)?;
-        // Underflow must not turn a genuinely nonzero third coordinate into
-        // an admitted 2D plane. Only an all-zero significand is zero.
-        if raw[..end].split(['e', 'E']).next().unwrap_or("").bytes().any(|b| matches!(b, b'1'..=b'9')) {
-            return Err(TransformSyntax::Unsupported);
-        }
-    }
     Ok(Value::Translation(Translation { function: Function::Individual, x, y }))
 }
 
