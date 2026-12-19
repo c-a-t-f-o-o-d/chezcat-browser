@@ -41,6 +41,9 @@ struct Store {
     context_generation: u64,
     context_overflow_generation: u64,
     context_clears: Vec<(HttpUrl, u64)>,
+    cache_generation: u64,
+    cache_overflow_generation: u64,
+    cache_clears: Vec<(HttpUrl, u64)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -195,6 +198,38 @@ impl Session {
             store.context_clears.clear();
         }
         Ok(next)
+    }
+
+    /// Invalidate preflight grants for one secure response origin in every
+    /// live document worker. Overflow conservatively invalidates all origins.
+    pub(crate) fn clear_site_data_cache(&self, url: &HttpUrl) -> Result<u64, String> {
+        if !url.secure { return Ok(0); }
+        let mut store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        let next = store.cache_generation.checked_add(1)
+            .ok_or("Site-data cache generation is exhausted.")?;
+        store.cache_generation = next;
+        if let Some((_, generation)) = store.cache_clears.iter_mut()
+            .find(|(origin, _)| origin.same_origin(url)) {
+            *generation = next;
+        } else if store.cache_clears.len() < 4096 {
+            store.cache_clears.push((HttpUrl {
+                secure: true, host: url.host.clone(), port: url.port,
+                path: "/".to_owned(), query: None,
+            }, next));
+        } else {
+            store.cache_overflow_generation = next;
+            store.cache_clears.clear();
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn cache_generation(&self, url: &HttpUrl) -> Result<u64, String> {
+        let store = self.store.lock()
+            .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
+        Ok(store.cache_clears.iter()
+            .find(|(origin, _)| origin.same_origin(url))
+            .map_or(store.cache_overflow_generation, |(_, generation)| *generation))
     }
 
     pub(crate) fn context_clear_sequence(&self) -> Result<u64, String> {
