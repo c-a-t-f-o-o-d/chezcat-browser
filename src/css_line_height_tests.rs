@@ -141,7 +141,6 @@ fn line_height_variable_cycles_tokens_and_existing_finite_bounds() {
         "'2'",
         "2/3",
         "2px 3px",
-        "1vh",
         "auto",
         "NaN",
         "Infinity",
@@ -314,7 +313,7 @@ fn calculated_leading_invalidity_ranges_priority_and_budget_recovery() {
     for (source, expected) in [("calc(1 + 1 / 2)",1.5),("calc(-2)",0.0),("calc(2 * calc(1 + 1))",4.0)] {
         assert!(matches!(literal(source,LineHeight::Normal),Some(LineHeight::Factor(n)) if n==expected),"{source}");
     }
-    for source in ["calc(1 + 1px)","calc(1% + 1)","calc(1 / 0)","calc(1e100)","calc(1px*1px)","calc(1px / 1px)","calc(1px+ 1px)","calc(1px +1px)","calc(1 px)","calc(1px) junk","calc(1px +\u{b} 1px)","calc(1vw + 1px)","calc(0vh)","calc(NaN)"] {
+    for source in ["calc(1 + 1px)","calc(1% + 1)","calc(1 / 0)","calc(1e100)","calc(1px*1px)","calc(1px / 1px)","calc(1px+ 1px)","calc(1px +1px)","calc(1 px)","calc(1px) junk","calc(1px +\u{b} 1px)","calc(NaN)"] {
         assert!(literal(source,LineHeight::Normal).is_none(),"{source}");
     }
     assert!(literal(&format!("calc({}1)"," ".repeat(2048)),LineHeight::Normal).is_none());
@@ -335,4 +334,66 @@ fn calculated_leading_invalidity_ranges_priority_and_budget_recovery() {
         let(mut w,mut c)=(usize::MAX,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);
         let result=if transform{compute_with_environment_and_properties_transform_budgeted(&doc,&HashMap::new(),None,None,&mut budget)}else{compute_with_environment_and_properties_budgeted(&doc,&HashMap::new(),None,None,&mut budget)}.unwrap();pixels(at(&doc,&result.styles,"first"),24.0);pixels(at(&doc,&result.styles,"second"),24.0);assert_eq!(format!("{:?}",doc.nodes),before);
     }
+}
+
+
+#[test]
+fn viewport_leading_literal_calculation_inheritance_shorthand_variables_and_native_admission() {
+    let doc=crate::html::parse("<html><head><style>html{font-size:20px}#p{font-size:12px;line-height:calc(5vw + 100% + 1em)}#c{font-size:18px}#vw{line-height:5vw}#vh{line-height:5vh}#font{font:italic 700 12px/calc(5vw + 4px) Geometry}#variable{font-size:12px;--h:calc(5vh + 1rem + 50%);line-height:var(--h)}</style></head><body><div id=p><span id=c></span></div><div id=vw></div><div id=vh></div><div id=font></div><div id=variable></div></body></html>");
+    for(width,height)in[(640.0,360.0),(560.0,440.0)] {
+        let env=Some(MediaEnvironment{width,height,hover:Hover::Hover});let s=compute_with_environment(&doc,&HashMap::new(),None,env);
+        println!("viewport-leading observed {width}x{height}: parent={:?} child={:?} vw={:?} vh={:?} font={:?}",at(&doc,&s,"p").line_height,at(&doc,&s,"c").line_height,at(&doc,&s,"vw").line_height,at(&doc,&s,"vh").line_height,at(&doc,&s,"font").line_height);
+        for name in ["p","c"]{pixels(at(&doc,&s,name),width as f32*0.05+24.0);}
+        pixels(at(&doc,&s,"vw"),width as f32*0.05);pixels(at(&doc,&s,"vh"),height as f32*0.05);
+        pixels(at(&doc,&s,"font"),width as f32*0.05+4.0);assert!(at(&doc,&s,"font").bold&&at(&doc,&s,"font").italic);
+        pixels(at(&doc,&s,"variable"),height as f32*0.05+26.0);
+    }
+    for value in ["5vw","5vh","calc(5vw + 1em)","calc(5vh + 50%)"] {
+        assert_eq!(inline_declaration_names(&format!("line-height:{value}"),&["line-height"],None).unwrap(),vec!["line-height".to_owned()],"{value}");
+    }
+}
+
+#[test]
+fn viewport_leading_missing_invalid_environment_preserves_unresolved_and_defining_font() {
+    let doc=crate::html::parse("<style>#p{font-size:12px;line-height:calc(5vw + 100% + 1em)}#c{font-size:18px}</style><div id=p><span id=c></span></div>");
+    for env in [None,Some(MediaEnvironment{width:f64::NAN,height:360.0,hover:Hover::Hover}),Some(MediaEnvironment{width:640.0,height:-1.0,hover:Hover::Hover})] {
+        let s=compute_with_environment(&doc,&HashMap::new(),None,env);
+        println!("viewport-leading unavailable parent={:?} child={:?}",at(&doc,&s,"p").line_height,at(&doc,&s,"c").line_height);
+        for name in ["p","c"] {
+            let style=at(&doc,&s,name);let LineHeight::Length(length)=style.line_height else{panic!("Viewport leading must remain an unresolved length: {:?}",style.line_height)};
+            assert!(length.resolve(style.font_size,style.font_size,style.root_font_size).is_none());
+            let resolved=sizing_math::resolve_viewport(length,Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover}));
+            assert_eq!(resolved.resolve(18.0,18.0,20.0),Some(56.0),"Defining percentage/font must not rebind to child");
+        }
+    }
+}
+
+
+#[test]
+fn viewport_leading_resource_cascade_and_zero_recovery() {
+    let env=Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover});
+    for source in ["-1vw","1 vw","1vh 2px","calc(1vw + 1)","calc(1vh / 0)","calc(1vw*1px)","calc(1vmin + 1px)","calc(1vw +\u{b} 1px)"] {
+        assert!(literal(source,LineHeight::Normal).is_none(),"{source}");
+    }
+    for source in ["0vw","0vh","calc(0vh)","calc(-1vw)"] {
+        let value=computed(literal(source,LineHeight::Normal).unwrap(),12.0,20.0,env);
+        assert!(matches!(value,LineHeight::Length(Length::Px(n)) if n==0.0),"{source}: {value:?}");
+    }
+    let d=crate::html::parse("<style>#p{font-size:12px;line-height:2}#literal{line-height:5vw!important}#invalid{--h:calc(1vw + 1);line-height:5vw;line-height:var(--h)}#rollback{line-height:5vh}#font{font:12px/calc(5vw + 4px) Geometry}</style><div id=p><span id=literal style='line-height:5vh'></span><span id=invalid></span><span id=rollback style='line-height:3;line-height:revert-layer'></span><span id=font></span></div>");
+    let s=compute_with_environment(&d,&HashMap::new(),None,env);pixels(at(&d,&s,"literal"),32.0);factor(at(&d,&s,"invalid"),2.0);pixels(at(&d,&s,"rollback"),18.0);pixels(at(&d,&s,"font"),36.0);
+    let declaration=Declaration{name:"line-height".into(),value:"calc(5vw + 1em)".into(),important:false,stylesheet:None};let parent=Style::default();let mut style=Style::default();style.line_height=LineHeight::Factor(3.0);let mut sheet=LineHeight::Factor(2.0);let(work,copies)=sizing_math::cost(&declaration.value);
+    for(w,c)in[(work-1,copies),(work,copies-1)] {
+        let mut budget=custom_properties::Budget::default().operation(w,c);
+        assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).is_err());factor(&style,3.0);assert!(matches!(sheet,LineHeight::Factor(n)if n==2.0));
+    }
+    let mut budget=custom_properties::Budget::default();assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).unwrap());style.line_height=computed(style.line_height,12.0,20.0,env);pixels(&style,44.0);
+    let before=format!("{:?}",d.nodes);
+    for transform in [false,true] {
+        let(mut w,mut c)=(0,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);
+        let failed=if transform{compute_with_environment_and_properties_transform_budgeted(&d,&HashMap::new(),None,env,&mut budget)}else{compute_with_environment_and_properties_budgeted(&d,&HashMap::new(),None,env,&mut budget)};assert!(failed.is_err());assert_eq!(format!("{:?}",d.nodes),before);
+        let(mut w,mut c)=(usize::MAX,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);
+        let result=if transform{compute_with_environment_and_properties_transform_budgeted(&d,&HashMap::new(),None,env,&mut budget)}else{compute_with_environment_and_properties_budgeted(&d,&HashMap::new(),None,env,&mut budget)}.unwrap();pixels(at(&d,&result.styles,"font"),36.0);assert_eq!(format!("{:?}",d.nodes),before);
+    }
+    let zero=Some(MediaEnvironment{width:0.0,height:0.0,hover:Hover::Hover});
+    let value=computed(literal("calc(5vw + 1em)",LineHeight::Normal).unwrap(),12.0,20.0,zero);assert!(matches!(value,LineHeight::Length(Length::Px(n))if n==12.0));
 }
