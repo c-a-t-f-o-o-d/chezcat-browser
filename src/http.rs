@@ -1386,8 +1386,19 @@ impl<'a> Pool<'a> {
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
         credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
-        fetch_in_pool(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, "media", false,
-            None, Some(guard), Some(ResourceFetch::Cors(media_cors::Config { origin, credentials, omit:false })))
+        self.fetch_cors_media_upgraded(url, limit, origin, credentials, mode, guard, false)
+    }
+
+    /// Apply an enforced CSP upgrade before every redirected CORS media hop.
+    /// The caller supplies the already-upgraded initial request URL.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_cors_media_upgraded(
+        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
+        credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
+        upgrade_insecure: bool,
+    ) -> Result<Response, String> {
+        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, "media", false,
+            None, Some(guard), Some(ResourceFetch::Cors(media_cors::Config { origin, credentials, omit:false })), upgrade_insecure)
     }
 
     /// Classic script inclusion only: same-origin HTTP(S), or HTTPS from an

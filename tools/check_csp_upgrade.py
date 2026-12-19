@@ -12,6 +12,7 @@ from https_fixture_server import FIXTURES, TlsFixtureHandler, TlsFixtureServer, 
 
 ASSETS = ('/script.js', '/sheet.css', '/pixel.ppm')
 FONT = (Path(__file__).resolve().parents[1] / 'pages/fonts/chezcat-geometry.ttf').read_bytes()
+MEDIA = (Path(__file__).resolve().parents[1] / 'tools/fixtures/scene-intra.ivf').read_bytes()
 
 class Handler(TlsFixtureHandler):
     def log_message(self, fmt, *args):
@@ -22,7 +23,25 @@ class Handler(TlsFixtureHandler):
         self.server.requests.append(path)
         port = self.server.server_address[1]
         prefix = f'http://localhost:{port}'
-        if path.startswith('/page-font-'):
+        if path.startswith('/page-media-'):
+            source = 'redirect.ivf' if path == '/page-media-redirect' else 'clip.ivf'
+            mode = (' crossorigin="anonymous"' if path == '/page-media-cors' else
+                    ' crossorigin="use-credentials"' if path == '/page-media-credentials' else '')
+            markup = (f'<!doctype html><title>Media upgrade probe</title>'
+                      f'<video id=movie src="{prefix}/{source}"{mode} controls width=64 height=48></video>')
+            headers = ()
+            if path in ('/page-media-header', '/page-media-redirect', '/page-media-cors', '/page-media-credentials'):
+                headers = (('Content-Security-Policy', "upgrade-insecure-requests; media-src 'self'"),)
+            elif path == '/page-media-meta':
+                markup = markup.replace('<video', """<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests; media-src 'self'"><video""", 1)
+            elif path == '/page-media-deny':
+                headers = (('Content-Security-Policy', "upgrade-insecure-requests; media-src 'none'"),)
+            elif path == '/page-media-no':
+                headers = (('Content-Security-Policy', "media-src 'self'"),)
+            elif path == '/page-media-malformed':
+                headers = (('Content-Security-Policy', "upgrade-insecure-requests invalid; media-src 'self'"),)
+            self.reply(markup.encode(), send_body, extra=headers)
+        elif path.startswith('/page-font-'):
             source = 'redirect.ttf' if path == '/page-font-redirect' else 'face.ttf'
             markup = (f"<!doctype html><title>Font upgrade probe</title>"
                       f"<style>@font-face{{font-family:Probe;src:url('{prefix}/{source}') format(truetype)}}"
@@ -75,6 +94,12 @@ class Handler(TlsFixtureHandler):
             self.reply(b'#mark{background:#3269cc;color:white}', send_body, content_type='text/css')
         elif path == '/pixel.ppm':
             self.reply(b'P6\n1 1\n255\n\x00\x00\xff', send_body, content_type='image/x-portable-pixmap')
+        elif path == '/clip.ivf':
+            self.reply(MEDIA, send_body, content_type='video/x-ivf',
+                extra=(('Access-Control-Allow-Origin', f'https://localhost:{port}'),
+                       ('Access-Control-Allow-Credentials', 'true')))
+        elif path == '/redirect.ivf':
+            self.redirect(f'{prefix}/clip.ivf', send_body)
         elif path == '/face.ttf':
             self.reply(FONT, send_body, content_type='font/ttf')
         elif path == '/redirect.ttf':
@@ -99,7 +124,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', type=Path, required=True)
     parser.add_argument('--phase', choices=('baseline', 'candidate'), required=True)
-    parser.add_argument('--font-only', action='store_true')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--font-only', action='store_true')
+    scope.add_argument('--media-only', action='store_true')
     args = parser.parse_args()
     browser = args.browser.resolve()
     server = TlsFixtureServer(('127.0.0.1', 0), Handler,
@@ -107,7 +134,15 @@ def main():
     server.requests = []
     results = {}
     with serving(server), tempfile.TemporaryDirectory(prefix='chezcat-csp-upgrade-') as temp:
-        pages = ('font-header', 'font-meta', 'font-redirect', 'font-no', 'font-deny', 'font-malformed') if args.font_only else ('header', 'meta', 'meta-late', 'dynamic', 'redirect', 'no', 'deny', 'malformed')
+        if args.media_only:
+            pages = ('media-header', 'media-meta', 'media-redirect', 'media-cors',
+                     'media-credentials', 'media-no', 'media-deny', 'media-malformed')
+        elif args.font_only:
+            pages = ('font-header', 'font-meta', 'font-redirect',
+                     'font-no', 'font-deny', 'font-malformed')
+        else:
+            pages = ('header', 'meta', 'meta-late', 'dynamic',
+                     'redirect', 'no', 'deny', 'malformed')
         for page in pages:
             before = len(server.requests)
             output = Path(temp) / f'{page}.ppm'
@@ -119,7 +154,12 @@ def main():
             assert process.returncode == 0 and output.is_file(), (page, process.stderr)
             observed = server.requests[before:]
             assets = [part for part in observed if part != '/page-' + page]
-            if args.font_only:
+            if args.media_only:
+                expected_media = args.phase == 'candidate' and page in (
+                    'media-header', 'media-meta', 'media-redirect', 'media-cors', 'media-credentials')
+                expect = (['/redirect.ivf', '/clip.ivf'] if page == 'media-redirect'
+                          else ['/clip.ivf']) if expected_media else []
+            elif args.font_only:
                 expect = (['/redirect.ttf', '/face.ttf'] if page == 'font-redirect' else ['/face.ttf']) if args.phase == 'candidate' and page in ('font-header', 'font-meta', 'font-redirect') else []
             elif args.phase == 'candidate' and page in ('header', 'meta', 'dynamic'):
                 expect = list(ASSETS)
@@ -131,6 +171,10 @@ def main():
                 expect = []
             report = activity.read_text()
             assert sorted(assets) == sorted(expect), (page, observed, expect, report[-1600:])
+            if args.media_only and args.phase == 'candidate' and page in ('media-header', 'media-meta', 'media-redirect', 'media-cors', 'media-credentials'):
+                assert re.search(
+                    r'HTML video binding node=\d+ ready_state=4 network_state=1 width=64 height=48',
+                    report), (page, 'media did not decode', report[-2000:])
             if args.font_only and args.phase == 'candidate' and page in ('font-header', 'font-meta', 'font-redirect'):
                 assert re.search(r'FONTS: [1-9][0-9]* page face\(s\), [1-9][0-9]* source bytes', report), (page, 'font did not decode', report[-2000:])
             if args.phase == 'candidate' and page in ('header', 'meta', 'meta-late', 'dynamic', 'redirect'):
