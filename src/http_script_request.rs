@@ -568,6 +568,13 @@ impl<'a> Pool<'a> {
         if no_cors && request.method == ScriptMethod::Post && origin_header != ScriptOriginHeader::Null {
             return Err("A no-cors POST requires a suppressed Origin.".into());
         }
+        // Direct transport callers and worker snapshots share this initial
+        // rewrite. Redirects are rewritten by the transport before each guard.
+        let source = policy.upgrade_resource(usize::MAX, &crate::navigation::Location {
+            url: Some(url.clone()), path: None, root: None, fragment: None,
+        })?;
+        let url = source.url.as_ref().ok_or("Script request lost HTTP(S) authority.")?;
+        let upgrade = policy.upgrades_insecure_requests(usize::MAX)?;
         let crossed = std::sync::atomic::AtomicBool::new(false);
         let seen_first_hop = std::sync::atomic::AtomicBool::new(false);
         let filter = |target: &HttpUrl| {
@@ -644,7 +651,7 @@ impl<'a> Pool<'a> {
             response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
             body_sent,
         };
-        let mut response = fetch_in_pool(
+        let mut response = fetch_in_pool_upgraded(
             self,
             url,
             &outgoing,
@@ -657,6 +664,7 @@ impl<'a> Pool<'a> {
             None,
             Some(&filter),
             Some(resource),
+            upgrade,
         ).inspect_err(|_| {
             if let Some(cache) = self.script_preflight_cache.filter(|_| !no_cors) {
                 // Conservatively evict the document's grants on exchange
