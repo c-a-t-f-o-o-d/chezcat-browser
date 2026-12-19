@@ -214,7 +214,7 @@ fn diagnostic_allowed_loopback_records_real_phases_without_claiming_usability() 
         output.contains("RESULT: document received\nHTTP status: 200"),
         "{output}"
     );
-    assert!(output.contains(&format!("Final URL: {}", site.url)));
+    assert!(output.contains(&format!("Final URL: {}", redacted_report_url(&site.url))));
     assert!(output.contains("Page usability: not tested"));
     assert!(output.contains("Measured phase: TCP connect;"));
     assert!(
@@ -243,7 +243,7 @@ fn diagnostic_redirect_host_guard_refuses_before_destination_connection() {
     );
     assert!(output.contains("RESULT: failed"), "{output}");
     assert!(
-        output.contains(&format!("Failed URL: {}", destination.url)),
+        output.contains(&format!("Failed URL: {}", redacted_report_url(&destination.url))),
         "{output}"
     );
     assert!(output.contains("Diagnostic host allowlist refused host: localhost"));
@@ -272,8 +272,28 @@ fn diagnostic_default_policy_still_follows_ordinary_loopback_redirects() {
     let output = report(&source, &AllowedHosts::default());
     assert_eq!((source.count(), destination.count()), (1, 1));
     assert!(output.contains("Host policy: default unrestricted redirects"));
-    assert!(output.contains(&format!("Final URL: {}", destination.url)));
+    assert!(output.contains(&format!("Final URL: {}", redacted_report_url(&destination.url))));
     assert!(output.contains("RESULT: document received\nHTTP status: 200"));
+    assert!(!output.contains("/original"), "source path must stay out of saved report");
+}
+
+#[test]
+fn diagnostic_redirect_report_omits_server_supplied_path_and_query() {
+    let mut destination = Site::new("127.0.0.1", response(200, "", "ordinary final document"));
+    destination.url = destination.url.replace("/original", "/synthetic-reset-token-870?code=synthetic-query-secret-870");
+    let source = Site::new(
+        "127.0.0.1",
+        response(302, &format!("Location: {}\r\n", destination.url), ""),
+    );
+    let output = report(&source, &hosts(&["127.0.0.1"]));
+    assert_eq!((source.count(), destination.count()), (1, 1));
+    assert!(output.contains("RESULT: document received\nHTTP status: 200"));
+    assert!(output.contains(&format!("Final URL: {}", redacted_report_url(&destination.url))));
+    assert!(output.contains("?[query omitted]"));
+    assert!(output.contains("outcome=complete; status=302"));
+    assert!(output.contains("outcome=complete; status=200"));
+    assert!(!output.contains("synthetic-reset-token-870"), "{output}");
+    assert!(!output.contains("synthetic-query-secret-870"), "{output}");
 }
 
 #[test]
@@ -282,7 +302,8 @@ fn diagnostic_failed_redirect_body_reports_actual_destination_and_receive_phase(
         "127.0.0.1",
         b"HTTP/1.1 200 Original\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort".to_vec(),
     );
-    destination.url = destination.url.replacen("127.0.0.1", "localhost", 1);
+    destination.url = destination.url.replacen("127.0.0.1", "localhost", 1)
+        .replace("/original", "/synthetic-failed-token-870?code=synthetic-failed-query-870");
     let source = Site::new(
         "127.0.0.1",
         response(302, &format!("Location: {}\r\n", destination.url), ""),
@@ -290,12 +311,14 @@ fn diagnostic_failed_redirect_body_reports_actual_destination_and_receive_phase(
     let output = report(&source, &hosts(&["127.0.0.1", "localhost"]));
     assert_eq!((source.count(), destination.count()), (1, 1));
     assert!(output.contains("RESULT: failed"), "{output}");
-    assert!(output.contains(&format!("Failed URL: {}", destination.url)));
+    assert!(output.contains(&format!("Failed URL: {}", redacted_report_url(&destination.url))));
     assert!(output.contains("Last measured phase: Receive headers and body"));
     assert!(output.contains("outcome=failed; status=200"));
     assert!(output.contains("outcome=complete; status=302"));
     assert!(!output.contains("RESULT: document received"));
     assert!(!output.contains("Failure boundary: document guard before DNS"));
+    assert!(!output.contains("synthetic-failed-token-870"), "{output}");
+    assert!(!output.contains("synthetic-failed-query-870"), "{output}");
 }
 
 #[test]
@@ -377,5 +400,6 @@ fn diagnostic_metadata_is_single_line_escaped_utf8_and_bounded() {
         0
     );
     assert!(output.contains("outcome=blocked; status=not received"));
+    assert!(output.contains("  URL: [address omitted]"));
     assert!(!output.contains("Measured phase:"));
 }
