@@ -928,3 +928,27 @@ mod interface_tests;
 #[cfg(test)]
 #[path = "script_media_controls_tests.rs"]
 mod controls_tests;
+
+#[cfg(test)]
+mod detached_audio_load_tests {
+    use super::*;
+
+    #[test]
+    fn detached_audio_load_returns_without_a_player_binding() {
+        let mut doc = crate::html::parse("<html><body><video id=unbound></video></body></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+var cue=new Audio('/s/search/audio/failure.mp3');
+if(cue.load()!==undefined||HTMLMediaElement.prototype.load.call(cue)!==undefined
+    ||cue.networkState!==cue.NETWORK_EMPTY||cue.readyState!==cue.HAVE_NOTHING
+    ||cue.currentSrc!==''||!cue.paused||cue.parentNode!==null)throw 'detached audio load';
+var video=document.getElementById('unbound'),refused=false;
+try{video.load()}catch(error){refused=error instanceof DOMException&&error.name==='NotSupportedError'}
+if(!refused)throw 'unbound video guard';
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+}

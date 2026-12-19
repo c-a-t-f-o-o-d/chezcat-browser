@@ -7296,7 +7296,9 @@ impl Host for Bridge<'_> {
         if method == script_node_contains::CONTAINS_METHOD { return self.validate_node_contains(object, args); }
         let method=script_media::interface_operation(method).unwrap_or(method);
         if matches!(method,"load"|"pause")&&self.media_interface_receiver(object)&&!self.media_element_receiver(object) {
-            return Err(("NotSupportedError","This media element has no implemented player binding.".into()));
+            if method!="load" || !self.audio_interface_receiver(object) {
+                return Err(("NotSupportedError","This media element has no implemented player binding.".into()));
+            }
         }
         if matches!(method,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent")&&self.event_target_interface(object) {
             if !self.state.enabled||!self.doc.scripting_enabled {return Err(("InvalidStateError","Event construction is disabled.".into()));}
@@ -10830,7 +10832,10 @@ impl Host for Bridge<'_> {
             if property!="controls" && !self.audio_interface_receiver(object) {self.require_bound_media(object)?;}
             return self.media_element_get(object,property)?.ok_or_else(||"Media interface getter is not implemented.".into());
         }
-        let method=if let Some(operation)=script_media::interface_operation(method) {self.require_bound_media(object)?;operation} else {method};
+        let method=if let Some(operation)=script_media::interface_operation(method) {
+            if operation!="load" || !self.audio_interface_receiver(object) {self.require_bound_media(object)?;}
+            operation
+        } else {method};
         if let Some(property)=method.strip_prefix("\0Node.get.") {return self.get(object,property);}
         if method=="\0KeyboardEvent.getModifierState" {return self.keyboard_modifier_state(object,args);}
         if let Some(property)=method.strip_prefix("\0KeyboardEvent.get.") {return self.get(object,property);}
@@ -10866,6 +10871,13 @@ impl Host for Bridge<'_> {
         if method=="load" && self.media_element_receiver(object) {
             self.state.work(1)?;
             self.commit_media_source_change(node_index(object).unwrap())?;
+            return Ok(Value::Undefined);
+        }
+        if method=="load" && self.audio_interface_receiver(object) {
+            // Audio has a truthful empty media state until a decoder and source
+            // owner are installed. load() itself is synchronous and cannot
+            // fail merely because this element has no player binding.
+            self.state.work(1)?;
             return Ok(Value::Undefined);
         }
         if method=="EventTarget" && self.event_target_interface(object) {return self.create_standalone_target(object);}
