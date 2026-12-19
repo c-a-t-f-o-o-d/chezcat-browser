@@ -1261,12 +1261,17 @@ fn ascii_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
 }
 
-// Extend collapsed normal/pre-line segments to admitted Latin-1 AL letters
+// Extend collapsed and preserved word segments to admitted Latin-1 AL letters
 // and NBSP glue. This is not a general Unicode line-break classifier;
-// preserved Unicode wrapping and other classes stay separate.
+// other Unicode classes and language-sensitive breaking stay separate.
 fn collapsed_word_character(character: char) -> bool {
     (character.is_ascii() && ascii_word_byte(character as u8))
         || matches!(character, '\u{a0}' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
+}
+
+// Preserve the ASCII producer and admit only the bounded non-ASCII subset.
+fn preserved_word_text(text: &str) -> bool {
+    text.chars().all(|character| character.is_ascii() || collapsed_word_character(character))
 }
 
 // Keep the existing byte ceiling without cutting a UTF8 scalar. Preview and
@@ -1301,6 +1306,40 @@ fn preserved_letter_preview(
         previous = unit;
     }
     active().then_some(width)
+}
+
+// Preview admitted preserved words with the same UTF8 storage runs, native
+// pen restarts and retained separator metrics as guarded placement.
+#[allow(clippy::too_many_arguments)]
+fn preserved_spacing_preview(
+    word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
+    mut width: i32, prefix_bytes: usize, mut previous: bool, spacing: i32, letter: i32,
+    mut active: impl FnMut() -> bool,
+) -> Option<i32> {
+    let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_bytes);
+    let mut bytes = prefix_bytes;
+    let mut completed = 0i32;
+    for (index, character) in word.chars().take(limit).enumerate() {
+        if index % 1_024 == 0 && !active() { return None; }
+        let unit = crate::text::letter_unit(character);
+        if bytes + character.len_utf8() > 4_096 {
+            completed = completed.saturating_add(width)
+                .saturating_add(if previous && unit { letter } else { 0 });
+            width = 0;
+            pen = crate::text::Pen::default();
+            bytes = 0;
+            previous = false;
+        }
+        width = font.map_or_else(
+            || width.saturating_add(advance)
+                .saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 })
+                .saturating_add(if previous && unit { letter } else { 0 }),
+            |font| font.advance_pen_letter_spaced(&mut pen, character, spacing, letter),
+        );
+        bytes += character.len_utf8();
+        previous = unit;
+    }
+    active().then_some(completed.saturating_add(width))
 }
 
 struct Flow {
@@ -4276,11 +4315,12 @@ impl<'a> Engine<'a> {
                 // run boundaries. Retain the
                 // existing minimum-content producer and whole-node ceiling.
                 let ascii = text.is_ascii();
+                let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
                 let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
-                    && ascii && text.split_ascii_whitespace().all(|word| word.bytes().all(ascii_word_byte));
+                    && (ascii || bounded_wrap) && text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character));
                 let mut ascii_word = !emergency && !text.is_empty();
-                let pre_wrap_ascii = ascii && style.white_space == WhiteSpace::PreWrap;
-                let mut break_spaces_ascii = ascii && style.white_space == WhiteSpace::BreakSpaces;
+                let pre_wrap_ascii = bounded_wrap && style.white_space == WhiteSpace::PreWrap;
+                let mut break_spaces_ascii = bounded_wrap && style.white_space == WhiteSpace::BreakSpaces;
                 let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
                 let mut ascii_head_tab = None;
                 let mut tabs = 0u8;
@@ -4306,7 +4346,7 @@ impl<'a> Engine<'a> {
                     let letter_pair = if previous_letter && unit { letter } else { 0 };
                     previous_letter = unit;
                     if character == '\t' { tabs = (tabs + 1).min(2); }
-                    ascii_word &= (character.is_ascii() && ascii_word_byte(character as u8));
+                    ascii_word &= if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
                     if character == '\u{000c}' {
                         break_spaces_ascii = false;
                         // Preferred native measurement uses the same formfeed
@@ -4344,6 +4384,11 @@ impl<'a> Engine<'a> {
                     if (!ascii || native_formfeed_seen) && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
                         preferred_tab_allowed = false;
                     }
+                    if bounded_wrap && segment_bytes + character.len_utf8() > 4_096 {
+                        pen = crate::text::Pen::default();
+                        segment_width = 0;
+                        segment_bytes = 0;
+                    }
                     let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
                         && !matches!(character, '\r' | '\n' | '\t') {
                         font.as_ref().map(|font| {
@@ -4375,8 +4420,9 @@ impl<'a> Engine<'a> {
                             // character still belongs to the preceding unbroken
                             // minimum-content fragment. Tab stops start anew
                             // when that fragment moves to its own line.
-                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(word, &style, tab_space), |tab| tab.advance(word)) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if minimum_letter && unit { letter } else { 0 }) };
-                            longest = longest.max(word.saturating_add(gap));
+                            // Emergency units may also break before the retained gap.
+                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(if emergency { 0 } else { word }, &style, tab_space), |tab| tab.advance(if emergency { 0 } else { word })) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if !emergency && minimum_letter && unit { letter } else { 0 }) };
+                            longest = longest.max(if emergency { word.max(gap) } else { word.saturating_add(gap) });
                         } else {
                             longest = longest.max(word);
                         }
@@ -4397,15 +4443,15 @@ impl<'a> Engine<'a> {
                             .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                         let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                         line = line.saturating_add(placed_width);
-                        if emergency && (character.is_ascii() && ascii_word_byte(character as u8)) {
+                        if emergency && collapsed_word_character(character) {
                             longest = longest.max(word);
                             let mut buffer = [0; 4];
-                            word = font.as_ref().map_or(advance, |font| font.measure(character.encode_utf8(&mut buffer)));
-                        } else { word = word.saturating_add(width).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
+                            word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
+                        } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
                         let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
                         minimum_letter = unit;
                         if pre_wrap_ascii || break_spaces_ascii {
-                            ascii_fragment &= (character.is_ascii() && ascii_word_byte(character as u8));
+                            ascii_fragment &= collapsed_word_character(character);
                             ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
                         }
                     }
@@ -6434,7 +6480,6 @@ impl<'a> Engine<'a> {
         mut remaining: usize) -> Option<i32> {
         if self.next_siblings.is_empty() { return None; }
         let mut node = self.current_node;
-        let collapsed = matches!(self.styles[node].white_space, WhiteSpace::Normal | WhiteSpace::PreLine);
         let mut depth = 0usize;
         let mut ancestor = node;
         while let Some(parent) = self.parents[ancestor] {
@@ -6453,9 +6498,7 @@ impl<'a> Engine<'a> {
                     NodeKind::Text(text) | NodeKind::Cdata(text) => {
                         if !self.word_preview_whitespace(next_style.white_space) { return None; }
                         let length = text.char_indices().take_while(|(index, character)| {
-                            *index <= remaining && if collapsed {
-                                collapsed_word_character(*character)
-                            } else { character.is_ascii() && ascii_word_byte(*character as u8) }
+                            *index <= remaining && collapsed_word_character(*character)
                         }).map(|(index, character)| index + character.len_utf8()).last().unwrap_or(0);
                         self.preview_ascii_fragment(&text[..length], next_style,
                             &mut width, &mut letter, &mut remaining)?;
@@ -6606,9 +6649,9 @@ impl<'a> Engine<'a> {
             self.flow.space_pending = false;
         }
         let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
-        if !text.is_ascii() || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
-            // Keep the existing non-ASCII line-break path until its native
-            // Unicode producer can supply the selected opportunities.
+        if !preserved_word_text(text) || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
+            // Keep unsupported Unicode on its existing producer; the admitted
+            // Latin-1 letters and NBSP use bounded word-aware opportunities.
             self.flow.preserved_break_after = false;
             return self.unwrapped_pre_text(text, style, link, tab_space);
         }
@@ -6630,8 +6673,12 @@ impl<'a> Engine<'a> {
         let append = |engine: &mut Self, text: &str, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
             for character in text.chars() {
                 if engine.finished() { break; }
+                if chunk.len() + character.len_utf8() > 4_096 {
+                    flush(engine, chunk, pen, width);
+                    if engine.finished() { break; }
+                }
                 let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
-                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| font.advance_pen_letter_spaced(pen, character, spacing, letter));
+                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| font.advance_pen_letter_spaced(pen, character, spacing, letter));
                 chunk.push(character);
                 if chunk.len() >= 4_096 { flush(engine, chunk, pen, width); }
             }
@@ -6652,7 +6699,7 @@ impl<'a> Engine<'a> {
                 b'\t' => {
                     flush(self, &mut chunk, &mut pen, &mut width);
                     let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
-                    if style.white_space == WhiteSpace::BreakSpaces && boundary && !self.flow.atoms.is_empty()
+                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.overflow_wrap.enabled(style.white_space)) && !self.flow.atoms.is_empty()
                         && self.flow.x.saturating_add(gap) > self.flow.right
                     { self.finish_line(false, 0); }
                     self.unwrapped_pre_text("\t", style, link, tab_space);
@@ -6663,7 +6710,7 @@ impl<'a> Engine<'a> {
                     let mut trial = pen.clone();
                     let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing).saturating_add(if chunk.chars().next_back().is_some_and(crate::text::letter_unit) { letter } else { 0 }), |font| font.advance_pen_letter_spaced(&mut trial, ' ', spacing, letter));
                     let edge = self.letter_boundary(if chunk.is_empty() { " " } else { &chunk }, style);
-                    if style.white_space == WhiteSpace::BreakSpaces && boundary
+                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.overflow_wrap.enabled(style.white_space))
                         && (!self.flow.atoms.is_empty() || !chunk.is_empty())
                         && self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
                     {
@@ -6678,13 +6725,12 @@ impl<'a> Engine<'a> {
                     let bytes = tail.find([' ', '\t', '\r', '\n']).unwrap_or(tail.len());
                     let word = &tail[..bytes];
                     if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty()) {
-                        let preview = if letter == 0 { preserved_word_preview(word, font.as_ref(), advance,
-                            pen.clone(), width, chunk.len(), || !self.finished()) } else {
-                            preserved_letter_preview(word, font.as_ref(), advance, pen.clone(), width, chunk.len(),
-                                chunk.chars().next_back().is_some_and(crate::text::letter_unit), letter, || !self.finished())
-                        };
+                        let preview = preserved_spacing_preview(word, font.as_ref(), advance,
+                            pen.clone(), width, chunk.len(),
+                            chunk.chars().next_back().is_some_and(crate::text::letter_unit),
+                            spacing, letter, || !self.finished());
                         let Some(mut next) = preview else { break; };
-                        if bytes == tail.len() && word.bytes().all(ascii_word_byte) {
+                        if bytes == tail.len() && word.chars().all(collapsed_word_character) {
                             if let Some(remaining) = crate::text::MAX_SHAPED_CHARACTERS
                                 .checked_sub(chunk.len().saturating_add(word.len())) {
                                 next = self.fragmented_ascii_word_suffix_width(next,
@@ -6697,7 +6743,7 @@ impl<'a> Engine<'a> {
                             self.finish_line(false, 0);
                         }
                     }
-                    if style.overflow_wrap.enabled(style.white_space) && word.bytes().all(ascii_word_byte) {
+                    if style.overflow_wrap.enabled(style.white_space) && word.chars().all(collapsed_word_character) {
                         flush(self, &mut chunk, &mut pen, &mut width);
                         self.flow.preserved_break_after = false;
                         self.emergency_ascii(word, style, link);
@@ -6726,7 +6772,8 @@ impl<'a> Engine<'a> {
                 engine.place_text(std::mem::take(chunk), style, link);
             }
         };
-        let wrap = !text.is_ascii() && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
+        let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
+        let wrap = !text.is_ascii() && !bounded_wrap && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let mut characters = text.chars().peekable();
         let mut unforced = true;
         while let Some(character) = characters.next() {
@@ -6772,6 +6819,12 @@ impl<'a> Engine<'a> {
                 self.atoms[atom_index].width = gap;
                 self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
                 continue;
+            }
+            if bounded_wrap && chunk.len() + character.len_utf8() > 4_096 {
+                flush(self, &mut chunk);
+                if self.finished() { break; }
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
             }
             let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
             let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
@@ -9678,3 +9731,7 @@ mod latin1_word_break_tests;
 #[cfg(test)]
 #[path="layout_nbsp_word_break_tests.rs"]
 mod nbsp_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_preserved_latin1_word_break_tests.rs"]
+mod preserved_latin1_word_break_tests;
