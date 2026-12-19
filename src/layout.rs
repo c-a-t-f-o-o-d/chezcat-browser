@@ -1253,11 +1253,11 @@ fn preserved_word_preview(
     active().then_some(width)
 }
 
-// Bounded horizontal identifier subset: ASCII letters/digits and low line.
+// Bounded horizontal ASCII AL/NU subset: letters, digits and eleven symbols.
 // Keep this shared by placement, inline previews and intrinsic summaries.
 // This is not a general Unicode line-break classifier.
 fn ascii_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    byte.is_ascii_alphanumeric() || matches!(byte, b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
 }
 
 fn letter_average(before: Option<i32>, after: Option<i32>) -> i32 {
@@ -6284,7 +6284,7 @@ impl<'a> Engine<'a> {
     }
 
 
-    /// Scan only existing ASCII letter/digit units. Restart the native pen at
+    /// Scan only supported ASCII alphabetic/numeric units. Restart the native pen at
     /// real line and storage boundaries; Unicode segmentation stays separate.
     fn emergency_ascii(&mut self, text: &str, style: &Style, link: Option<usize>) {
         let font = self.font_spec(style);
@@ -9624,3 +9624,7 @@ mod preserved_boundary_tests;
 #[cfg(test)]
 #[path="layout_identifier_wrap_tests.rs"]
 mod identifier_wrap_tests;
+
+#[cfg(test)]
+#[path="layout_ascii_word_break_tests.rs"]
+mod ascii_word_break_tests;
