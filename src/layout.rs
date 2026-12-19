@@ -1758,8 +1758,7 @@ fn format_viewport(
     }
     let mut parents = vec![None; doc.nodes.len()];
     let mut next_siblings = Vec::new();
-    if styles.iter().any(|style| style.overflow_wrap.enabled(style.white_space)
-        && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)) {
+    if styles.iter().any(|style| matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)) {
         if let Some(meter) = budget.as_deref_mut() {
             meter.work(doc.nodes.len().saturating_add(doc.nodes.iter().map(|n| n.children.len()).sum::<usize>()))?;
             meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<usize>()))?;
@@ -6333,7 +6332,6 @@ impl<'a> Engine<'a> {
             && !self.closed_details.contains_key(&node)
             && !style.display.block_level() && !style.display.atomic_inline()
             && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)
-            && style.overflow_wrap.enabled(style.white_space)
             && {
                 let available = (self.flow.right - self.flow.left).max(1);
                 let padding = self.edges(style.padding, available, style, false);
@@ -6365,8 +6363,9 @@ impl<'a> Engine<'a> {
     }
 
     /// At an existing collapsed-space opportunity, measure the supported word
-    /// across text nodes before permitting emergency unit breaks. The sibling
-    /// index avoids rescanning a wide parent's prefix for every text node.
+    /// across text nodes before choosing its line. Emergency wrapping remains
+    /// a separate policy. The sibling index avoids rescanning a wide parent's
+    /// prefix for every text node.
     fn fragmented_ascii_word_width(&self, word: &str, style: &Style) -> Option<i32> {
         if self.next_siblings.is_empty() { return None; }
         let mut width = 0;
@@ -6390,8 +6389,7 @@ impl<'a> Engine<'a> {
                 let next_style = &self.styles[node];
                 match &self.doc.nodes[node].kind {
                     NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                        if !matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)
-                            || !next_style.overflow_wrap.enabled(next_style.white_space) { return None; }
+                        if !matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) { return None; }
                         let length = text.bytes().take(remaining.saturating_add(1))
                             .take_while(u8::is_ascii_alphanumeric).count();
                         self.preview_ascii_fragment(&text[..length], next_style,
@@ -6477,7 +6475,7 @@ impl<'a> Engine<'a> {
             Shape::width,
         );
         let wrap_width = if at_node_end && ascii_word && self.flow.space_pending
-            && !self.flow.atoms.is_empty() && style.overflow_wrap.enabled(style.white_space)
+            && !self.flow.atoms.is_empty()
             && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) {
             self.fragmented_ascii_word_width(word, style).unwrap_or(word_width)
         } else { word_width };
@@ -9582,3 +9580,7 @@ mod overflow_wrap_tests;
 #[cfg(test)]
 #[path="layout_overflow_wrap_boundary_tests.rs"]
 mod overflow_wrap_boundary_tests;
+
+#[cfg(test)]
+#[path="layout_normal_wrap_boundary_tests.rs"]
+mod normal_wrap_boundary_tests;
