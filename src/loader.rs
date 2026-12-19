@@ -87,6 +87,8 @@ pub struct LoadOptions {
     /// Previous top-level document, for conservative SameSite cookie checks.
     pub cookie_origin: Option<crate::url::HttpUrl>,
     pub cookie_same_site: Option<bool>,
+    /// Browser-owned Fetch Metadata provenance, independent of cookie eligibility.
+    pub(crate) navigation_initiator: http::NavigationInitiator,
     /// Committed source of an automatic document navigation, independent of its destination.
     pub script_origin: Option<crate::url::HttpUrl>,
     /// The initiating document's CSP for a form submission.
@@ -133,6 +135,7 @@ impl Default for LoadOptions {
             density_milli: 1000,
             cookie_origin: None,
             cookie_same_site: None,
+            navigation_initiator: http::NavigationInitiator::Direct,
             script_origin: None,
             form_policy: None,
         }
@@ -1134,6 +1137,7 @@ fn load_request_progressively(
         .with_network_trace(network.clone())
         .with_cookie_session(cookies, options.cookie_origin.clone())
         .with_cookie_context(options.cookie_same_site)
+        .with_navigation_initiator(options.navigation_initiator.clone())
         .with_document_origin(document_pin, cross_origin_location)
         .with_document_filter(&document_filter);
     let mut location = effective_initial.clone();
