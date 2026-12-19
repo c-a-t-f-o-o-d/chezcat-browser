@@ -19,6 +19,9 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
         return (number.is_finite() && number >= 0.0)
             .then_some(LineHeight::Factor(number));
     }
+    if value.ends_with("vw") || value.ends_with("vh") {
+        return sizing_math::viewport_literal(value, false).map(LineHeight::Length);
+    }
     parse_length(value, false, false).map(LineHeight::Length)
 }
 
@@ -73,12 +76,18 @@ pub(super) fn apply(
     Ok(true)
 }
 
-pub(super) fn computed(value: LineHeight, font: f32, root_font: f32) -> LineHeight {
+pub(super) fn computed(value: LineHeight, font: f32, root_font: f32,
+    environment: Option<MediaEnvironment>) -> LineHeight {
     match value {
         LineHeight::Normal | LineHeight::Factor(_) => value,
-        LineHeight::Length(length) => LineHeight::Length(Length::Px(
-            length.resolve(font, font, root_font).unwrap_or(font * 1.5),
-        )),
+        LineHeight::Length(length) => {
+            let length = match length {
+                Length::Calc(value) => Length::Calc(value.leading_computed(font, root_font, environment)),
+                value => value,
+            };
+            LineHeight::Length(length.resolve(font, font, root_font)
+                .map(Length::Px).unwrap_or(length))
+        }
     }
 }
 
