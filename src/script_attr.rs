@@ -73,7 +73,7 @@ pub(super) fn component_metadata_attribute(namespace:crate::html::Namespace,tag:
             |"codebase"|"archive"|"ping"|"cite"|"usemap"|"longdesc"|"manifest"|"profile"
             |"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"attributionsrc"
             |"sandbox"|"allow"|"allowfullscreen"|"http-equiv"|"accept-charset"
-            |"form"|"type"|"value"|"checked"|"selected"|"multiple"|"required"|"readonly"
+            |"form"|"type"|"value"|"checked"|"multiple"|"required"|"readonly"
             |"width"|"height"|"open"|"controls"|"autoplay"|"loop"|"muted"|"preload")
 }
 pub(super) fn passive_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{
