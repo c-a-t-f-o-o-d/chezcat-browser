@@ -679,3 +679,15 @@ serialize as absolute lengths. Missing or invalid viewport data does not invent
 a size. Existing coefficient, used-value and resource guards remain in force.
 Other viewport units, other math functions, calculated third coordinates and
 general affine/3D/SVG transforms remain outside this slice.
+
+
+Translation literals and calculated translation coordinates support the remaining
+absolute length units `in`, `cm`, `mm` and `Q` through the existing finite native
+pixel consumers. Specified values make these lengths absolute; percentages keep
+their actual element reference box and supported font/viewport terms retain
+their existing computation. Literal zero third coordinates stay exact, including
+these units; genuinely nonzero Z, unsupported math and general affine, rotation,
+3D, perspective, SVG and animation consumers remain partial or unsupported.
+Local native/App checks cover geometry, pixels, trusted input, scrolling, resize,
+native ownership and atomic refusal/recovery. No live-site or general speed
+claim follows from these bounded checks.

@@ -686,3 +686,43 @@ fn zero_z_translate_grammar_exact_zero_cascade_and_refusal_recovery() {
     }
     assert_eq!(normalize_transform("translate3d(1px,2px,-0e-999em)"),Ok("translate3d(1px, 2px, 0px)".into()));
 }
+
+
+#[test]
+fn absolute_unit_translate_grammar_conversion_cascade_and_guards() {
+    for (source, normalized, x, y) in [
+        ("translate(.125in,3.175mm)","translate(12px, 12px)",12.0,12.0),
+        ("translateX(2.54CM)","translateX(96px)",96.0,0.0),
+        ("translateY(-101.6Q)","translateY(-96px)",0.0,-96.0),
+        ("translate3d(25.4mm,.3175cm,-0e9Q)","translate3d(96px, 12px, 0px)",96.0,12.0),
+        ("translateZ(0IN)","translateZ(0px)",0.0,0.0),
+        ("translateX(100in)","translateX(9600px)",9600.0,0.0),
+    ] {
+        assert_eq!(normalize_transform(source),Ok(normalized.into()),"{source}");
+        assert_eq!(normalize_transform(normalized),Ok(normalized.into()),"canonical roundtrip {source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
+        expect(&doc,&out,"target",translated(x,y));
+        assert!(out.styles[node(&doc,"target")].transform.establishes_containing_block());
+    }
+    assert_eq!(normalize_individual_translate(".125IN -3.175mm -0q"),Ok("12px -12px".into()));
+    assert_eq!(normalize_transform("translate(calc(.3175cm + 25%),calc(12.7Q - .125in))"),
+        Ok("translate(calc(25% + 12px), calc(0px))".into()));
+    let(doc,out)=cascade("#parent{transform:translate(.125in,25%);translate:calc(3.175mm + 5%) 12.7Q}#child{transform:inherit;translate:inherit}","<div id=parent><div id=child></div></div><div id=target style='--x:translate(.3175cm,12.7Q);transform:var(--x)'></div>");
+    expect(&doc,&out,"target",translated(12.0,12.0));
+    for name in ["parent","child"] {expect(&doc,&out,name,Transform::Translate{x:Length::Px(12.0),y:Length::Percent(25.0)});}
+    for source in ["translate(10001in)","translate(1000in)","translate(calc(10001mm))","translateZ(1e-999Q)",
+        "translate3d(1in,2mm,-1e-999cm)","translateZ(calc(0in))","translate(1ex)","translate(1in) rotate(1deg)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
+        assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable));
+    }
+    for source in ["translate(1 cm)","translate(1quux)","translate3d(1in,2mm,0%)",
+        "translate(10001in) potato(0)","translate(1in,)"] {
+        assert_eq!(normalize_transform(source),Err(TransformSyntax::Invalid),"{source}");
+        let(doc,out)=cascade("",&format!("<div id=target style='transform:translateX(7px);transform:{source}'></div>"));
+        expect(&doc,&out,"target",translated(7.0,0.0));
+    }
+    for source in [".125in 3.175mm 1e-999Q","calc(10001mm)"] {
+        assert_eq!(normalize_individual_translate(source),Err(TransformSyntax::Unsupported),"{source}");
+    }
+}

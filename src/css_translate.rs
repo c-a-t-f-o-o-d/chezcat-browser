@@ -159,13 +159,21 @@ pub(super) fn length(source: &str, percentage: bool) -> Result<Length, Transform
     {
         return parse_length(source, false, true).ok_or(TransformSyntax::Invalid);
     }
+    if let Some(factor) = sizing_math::physical_factor(unit) {
+        // Keep the existing admitted coordinate range after conversion too,
+        // so canonical px serialization remains valid on native readback.
+        let pixels = number * factor as f32;
+        return if pixels.is_finite() && pixels.abs() <= 10_000.0 {
+            Ok(Length::Px(pixels))
+        } else { Err(TransformSyntax::Unsupported) };
+    }
     if percentage && (unit.eq_ignore_ascii_case("vw") || unit.eq_ignore_ascii_case("vh")) {
         return sizing_math::viewport_literal(source, true).ok_or(TransformSyntax::Unsupported);
     }
     // Known CSS lengths outside the existing finite length consumer are a
     // capability boundary, rather than successful identity translations.
     if [
-        "cm", "mm", "q", "in", "ex", "ch", "cap", "ic", "lh", "rlh", "rex", "rch", "rcap", "ric",
+        "ex", "ch", "cap", "ic", "lh", "rlh", "rex", "rch", "rcap", "ric",
         "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax",
         "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
         "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
