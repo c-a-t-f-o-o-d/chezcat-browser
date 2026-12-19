@@ -50,6 +50,8 @@ pub(super) fn template_refusal(tag: &Tag) -> Option<(&'static str, &str)> {
 }
 
 fn passive_attribute(tag:&str,key:&str,value:&str)->bool{match key {
+        // SVG 1.1 root version is document metadata, not a resource or script hook.
+        "version" => tag=="svg" && value=="1.1",
         "id" | "class" | "style" | "role" | "focusable" | "tabindex" | "viewbox" | "preserveaspectratio" | "pathlength" |
         "maskunits" | "maskcontentunits" | "mask-type" |
         "clippathunits" | "gradientunits" | "gradienttransform" | "spreadmethod" | "offset" | "stop-color" | "stop-opacity" |
@@ -74,7 +76,7 @@ pub(super) fn dom_name(name:&str)->bool{matches!(name,"svg"|"defs"|"g"|"mask"|"c
 pub(super) fn dom_attribute(tag:&str,name:&super::AttributeName,value:&str)->bool{
     if !dom_name(tag){return false;}
     if let Some(namespace)=name.namespace.first(){return match namespace.uri.scalar().unwrap_or(""){
-        "http://www.w3.org/1999/xlink"=>namespace.local=="href"&&namespace.prefix.as_deref()==Some("xlink")&&matches!(tag,"use"|"linearGradient"|"radialGradient")&&crate::svg_reference::fragment(value).is_some(),
+        "http://www.w3.org/1999/xlink"=>namespace.local=="href"&&matches!(namespace.prefix.as_deref(),None|Some("xlink"))&&matches!(tag,"use"|"linearGradient"|"radialGradient")&&crate::svg_reference::fragment(value).is_some(),
         "http://www.w3.org/2000/xmlns/"=>(namespace.local=="xmlns"&&namespace.prefix.is_none()&&value=="http://www.w3.org/2000/svg")||(namespace.local=="xlink"&&namespace.prefix.as_deref()==Some("xmlns")&&value=="http://www.w3.org/1999/xlink"),
         _=>false,
     };}

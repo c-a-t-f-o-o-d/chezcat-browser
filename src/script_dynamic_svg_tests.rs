@@ -22,6 +22,18 @@ fn run(doc: &mut Document, forms: &mut Forms, page: &mut Page, source: &str) {
     assert_eq!(out.errors, 0, "{source}\n{}", page.report());
 }
 #[test]
+fn svg_root_version_is_passive_metadata_only() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page,
+        "var ns='http://www.w3.org/2000/svg',xl='http://www.w3.org/1999/xlink',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path'),use=document.createElementNS(ns,'use');svg.setAttribute('version','1.1');use.setAttributeNS(xl,'href','#ytp-id-1');if(svg.getAttribute('version')!=='1.1'||svg.attributes.getNamedItem('version').value!=='1.1'||use.getAttributeNS(xl,'href')!=='#ytp-id-1'||use.attributes.getNamedItemNS(xl,'href').value!=='#ytp-id-1')throw 'SVG passive data';");
+    for code in ["svg.setAttribute('version','2.0');", "path.setAttribute('version','1.1');", "svg.setAttribute('onclick','bad()');", "use.setAttributeNS(xl,'href','https://external.test/icon.svg#x');"] {
+        let out = page.console_eval(&mut doc, &mut forms, code);
+        assert_eq!(out.errors, 1, "{code}\n{}", page.report());
+    }
+    run(&mut doc, &mut forms, &mut page,
+        "if(svg.getAttribute('version')!=='1.1'||path.getAttribute('version')!==null||svg.getAttribute('onclick')!==null||use.getAttributeNS(xl,'href')!=='#ytp-id-1')throw 'atomic refusal';svg.appendChild(use);document.getElementById('target').appendChild(svg);if(!svg.isConnected)throw 'SVG connection';");
+}
+#[test]
 fn dynamic_svg_creation_attributes_namespace_identity_and_clone_are_real() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
