@@ -409,6 +409,7 @@ pub struct App {
     scripting: Option<crate::scripting::Page>,
     scripting_blocked: Option<String>,
     document_policy: crate::csp::PolicySet,
+    document_address_space: Option<crate::http::AddressSpace>,
     cookies: std::sync::Arc<crate::cookies::Session>,
     cookie_same_site: bool,
     context_clear_seen: u64,
@@ -563,6 +564,7 @@ impl App {
             scripting,
             scripting_blocked: None,
             document_policy: crate::csp::PolicySet::default(),
+            document_address_space: None,
             cookies: std::sync::Arc::new(crate::cookies::Session::default()),
             cookie_same_site: false,
             context_clear_seen: 0,
@@ -2072,6 +2074,7 @@ impl App {
         self.inspector.navigation(&scripts);
         self.scripting_blocked = loaded.scripting_blocked;
         self.document_policy = loaded.csp.clone();
+        self.document_address_space = loaded.document_address_space;
         self.base_location = loaded.base;
         self.base_is_document_url = loaded.base_is_document_url;
         self.inline_svg_sources.clear();

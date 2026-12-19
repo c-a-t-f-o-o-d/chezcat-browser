@@ -380,6 +380,7 @@ pub struct Loaded {
     /// A local desktop navigation retains parser images before document startup.
     pub(crate) assembled_local: bool,
     pub document_timing:Option<crate::network_trace::DocumentTiming>,
+    pub document_address_space: Option<http::AddressSpace>,
     pub media: Option<crate::media::Asset>,
     pub media_node: Option<usize>,
     pub audio: Option<Arc<crate::audio::Clip>>,
@@ -1155,6 +1156,7 @@ fn load_request_progressively(
     let mut document_media = None;
     let mut document_audio = None;
     let mut document_timing=None;
+    let mut document_address_space=None;
     let mut image_document = false;
     let mut document_encoding = crate::text_codec::Encoding::UTF8;
     let mut document_type = "text/html".to_owned();
@@ -1166,6 +1168,7 @@ fn load_request_progressively(
     let raw = if let Some(url) = &effective_initial.url {
         progress(format!("Loading {}", url.display()));
         let response = pool.fetch_document_upgraded(url, request, mode, upgrade_form_redirects)?;
+        document_address_space=Some(pool.document_address_space()?);
         document_timing=response.document_timing;
         document_redirected = response.redirected;
         response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
@@ -1363,6 +1366,7 @@ fn load_request_progressively(
     let mut loaded = Loaded {
         assembled_local: false,
         document_timing,
+        document_address_space,
         media: document_media,
         media_node,
         audio: document_audio,

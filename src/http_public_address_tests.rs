@@ -92,3 +92,25 @@ fn public_address_rejections_count_toward_the_resolver_scan_limit() {
     answers.remove(0);
     assert_eq!(simulate("https://request.test/", &answers, true).0, [public]);
 }
+
+#[test]
+fn lna_address_space_matches_current_nonpublic_table() {
+    for ip in ["127.0.0.1", "127.9.8.7", "0.0.0.0", "198.18.0.1",
+        "198.19.255.255", "::1", "::", "::ffff:127.0.0.1",
+        "::ffff:198.18.0.1"] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Loopback, "{ip}");
+    }
+    for ip in ["0.1.2.3", "10.0.0.1", "100.64.0.1", "100.127.255.255",
+        "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.2.3",
+        "fc00::1", "fdff::1", "fe80::1", "febf::1", "fec0::1",
+        "feff::1", "2001:db8::1", "3fff:fff::1", "::ffff:10.0.0.1"] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Local, "{ip}");
+    }
+    for ip in ["1.1.1.1", "100.63.255.255", "100.128.0.1",
+        "172.15.255.255", "172.32.0.1", "198.20.0.1", "2001:4860::1",
+        "3fff:1000::1", "::ffff:8.8.8.8"] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Public, "{ip}");
+    }
+    assert!(AddressSpace::Loopback < AddressSpace::Local);
+    assert!(AddressSpace::Local < AddressSpace::Public);
+}
