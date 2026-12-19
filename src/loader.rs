@@ -2314,18 +2314,20 @@ fn load_fonts(
                             }
                         }
                         let trace_address = navigation::resolve(url, &base)
+                            .and_then(|location| loaded.csp.upgrade_resource(usize::MAX, &location))
                             .ok()
                             .and_then(|location| location.url)
                             .map(|url| url.display());
                         let mut trace_attempted = false;
                         let mut trace_reused = false;
                         let fetched = (|| -> Result<Arc<font::Font>, String> {
-                            let resolved = navigation::resolve(url, &base)?;
+                            // Fonts are requested after parsing; all installed
+                            // policies apply, including later meta policies.
+                            let resolved = loaded.csp.upgrade_resource(usize::MAX,
+                                &navigation::resolve(url, &base)?)?;
                             if let Some(url) = &resolved.url {
                                 pool.check_resource(url)?;
                             }
-                            // Fonts are requested after parsing; all installed
-                            // policies apply, including later meta policies.
                             loaded.csp.allows_font(usize::MAX, &resolved)?;
                             let key = ResourceKey::new("FONT", &resolved)
                                 .ok_or("Font source has no fetchable address.")?;
@@ -2378,13 +2380,14 @@ fn load_fonts(
                                         };
                                         loaded.csp.allows_font_redirected(usize::MAX, &location, redirected)
                                     };
-                                    let response = pool.fetch_kind_checked(
+                                    let response = pool.fetch_kind_checked_upgraded(
                                         url,
                                         limit.min(remaining),
                                         origin,
                                         mode,
                                         "font",
                                         &guard,
+                                        loaded.csp.upgrades_insecure_requests(usize::MAX)?,
                                     )?;
                                     stats.network_bytes += response.body.len();
                                     let final_location = Location {

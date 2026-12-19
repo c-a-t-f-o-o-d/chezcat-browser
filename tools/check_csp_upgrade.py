@@ -131,6 +131,8 @@ def main():
                 expect = []
             report = activity.read_text()
             assert sorted(assets) == sorted(expect), (page, observed, expect, report[-1600:])
+            if args.font_only and args.phase == 'candidate' and page in ('font-header', 'font-meta', 'font-redirect'):
+                assert re.search(r'FONTS: [1-9][0-9]* page face\(s\), [1-9][0-9]* source bytes', report), (page, 'font did not decode', report[-2000:])
             if args.phase == 'candidate' and page in ('header', 'meta', 'meta-late', 'dynamic', 'redirect'):
                 assert re.search(r'\bdom_commit=[1-9][0-9]*\b', report), (page, 'no DOM commit', report[-1600:])
             results[page] = observed
