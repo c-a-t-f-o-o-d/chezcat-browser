@@ -589,6 +589,15 @@ impl Bridge<'_> {
                 && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "style"))
     }
 
+    fn inert_created_video(&self, node: usize) -> bool {
+        self.state.dom.created.contains(&node)
+            && !self.state.dom.connected.get(node).copied().unwrap_or(false)
+            && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && self.doc.nodes[node].children.is_empty()
+            && self.doc.attr(node, "src").is_none()
+            && self.doc.attr(node, "poster").is_none()
+    }
+
     pub(super) fn style_text_attribute(&self, object: u32, property: &str) -> bool {
         matches!(property, "type" | "media") && node_index(object).is_some_and(|node|self.created_html_style(node))
     }
@@ -1337,8 +1346,9 @@ impl Bridge<'_> {
                         | "object"
                         | "embed"
                         | "base"
-                        | "video" | "audio" | "source"
+                        | "audio" | "source"
                 )
+                || name == "video" && !self.inert_created_video(node)
                 // Native form ownership is staged by the existing subtree
                 // transaction. Foreign hosts and explicit external form-ID
                 // associations retain their separate guards below.
@@ -2560,3 +2570,36 @@ mod noscript_text_children_tests;
 #[cfg(test)]
 #[path="script_noscript_variadic_text_tests.rs"]
 mod noscript_variadic_text_tests;
+
+#[cfg(test)]
+mod created_video_tree_tests {
+    use super::*;
+
+    #[test]
+    fn inert_created_video_connects_once_without_exposing_loaded_media_mutation() {
+        let mut doc = crate::html::parse("<html><body><p id=after>After</p></body></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+var after=document.getElementById('after'),video=document.createElement('video');
+if(video.parentNode!==null||video.isConnected)throw 'initial video state';
+document.body.insertBefore(video,after);
+if(video.parentNode!==document.body||!video.isConnected||video.nextSibling!==after)throw 'connected video order';
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let refused = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(video);");
+        assert_eq!(refused.errors, 1, "{}", page.report());
+        let result = page.console_eval(&mut doc, &mut forms, r#"
+if(video.parentNode!==document.body||!video.isConnected)throw 'active video moved';
+var audio=document.createElement('audio');
+"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let refused = page.console_eval(&mut doc, &mut forms, "document.body.insertBefore(audio,video);");
+        assert_eq!(refused.errors, 1, "{}", page.report());
+        let result = page.console_eval(&mut doc, &mut forms,
+            "if(audio.parentNode!==null||audio.isConnected)throw 'unsupported audio inserted';");
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+}
