@@ -34,6 +34,8 @@ mod font_values;
 mod text_values;
 #[path="css_text_indent.rs"]
 mod text_indent;
+#[path="css_word_spacing.rs"]
+mod word_spacing;
 pub(crate) use text_indent::TextIndent;
 #[cfg(test)]
 #[path="css_font_value_budget_tests.rs"]
@@ -601,6 +603,7 @@ pub struct Style {
     pub tab_size_known: bool,
     pub list_style: ListStyle,
     pub(crate) text_indent: TextIndent,
+    pub(crate) word_spacing: Length,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
     pub scroll_padding: [Length; 4],
@@ -683,6 +686,7 @@ impl Default for Style {
             tab_size_known: true,
             list_style: ListStyle::Disc,
             text_indent: TextIndent::default(),
+            word_spacing: Length::Px(0.0),
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
             scroll_padding: [Length::Auto; 4],
@@ -746,6 +750,7 @@ impl Style {
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
             text_indent: TextIndent::inherited(parent),
+            word_spacing: word_spacing::inherited(parent),
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
             ..Self::default()
@@ -1477,6 +1482,7 @@ fn compute_cascade(
         let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
         let mut sheet_line_height = parent.line_height;
         let mut sheet_text_indent = style.text_indent;
+        let mut sheet_word_spacing = style.word_spacing;
         let mut sheet_z_index=None;
         let mut sheet_order=order::Value::default();
         let mut sheet_interaction=[parent.visible,parent.pointer_events,hidden_until_found];
@@ -1606,10 +1612,13 @@ fn compute_cascade(
             let font_property = font_values::property(&declaration.name);
             let leading_property = declaration.name == "line-height";
             let indent_property = declaration.name == "text-indent";
-            if font_property || leading_property || indent_property || text_values::property(&declaration.name) {
+            let spacing_property = declaration.name == "word-spacing";
+            if font_property || leading_property || indent_property || spacing_property || text_values::property(&declaration.name) {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     if indent_property {
                         text_indent::apply(&mut style,&parent,declaration,priority.1,&mut sheet_text_indent,&variables[index],budget,has_element_parent)
+                    } else if spacing_property {
+                        word_spacing::apply(&mut style,&parent,declaration,priority.1,&mut sheet_word_spacing,&variables[index],budget,has_element_parent)
                     } else if leading_property {
                         line_height::apply(&mut style, &parent, declaration, priority.1,
                             &mut sheet_line_height, &variables[index], budget)
@@ -3707,7 +3716,7 @@ pub(crate) fn inline_background_image_value(source: &str) -> bool {
 // missing layout or paint effects for non-default text formatting.
 pub(crate) fn text_reset_keyword(name: &str) -> Option<&'static str> {
     match name {
-        "letter-spacing" | "word-spacing" | "word-break" => Some("normal"),
+        "letter-spacing" | "word-break" => Some("normal"),
         "line-break" => Some("auto"),
         "text-transform" | "text-shadow" => Some("none"),
         _ => None,
@@ -3735,6 +3744,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "caption-side"=>matches!(lower,"top"|"bottom"),
                 "list-style-type"=>list_style_type_value(lower).is_some(),
                 "text-indent"=>text_indent::parse(lower).is_some(),
+                "word-spacing"=>word_spacing::parse(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
                 "flex-direction"=>matches!(lower,"row"|"row-reverse"|"column"|"column-reverse"),
                 "flex-wrap"=>flex_wrap(lower).is_some(),
@@ -6218,3 +6228,7 @@ mod numbered_marker_tests;
 #[cfg(test)]
 #[path="css_text_indent_tests.rs"]
 mod text_indent_tests;
+
+#[cfg(test)]
+#[path="css_word_spacing_tests.rs"]
+mod word_spacing_tests;

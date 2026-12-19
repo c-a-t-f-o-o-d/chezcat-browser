@@ -2892,6 +2892,13 @@ impl<'a> Engine<'a> {
     fn space_width(&self, style: &Style) -> i32 {
         self.text_width(" ", style).max(1)
     }
+    fn collapsed_space_width(&self, style: &Style) -> i32 {
+        let width = self.text_width(" ", style);
+        // Preserve the base metric floor, and never add spacing to a
+        // zero-advance separator. Word glyphs and tab stops retain their metrics.
+        let extra = if width > 0 { self.length(style.word_spacing, 0, style).unwrap_or(0) } else { 0 };
+        width.max(1).saturating_add(extra).clamp(-MAX_HEIGHT, MAX_HEIGHT)
+    }
 
     fn tab_space_width(&self, node: usize, style: &Style) -> i32 {
         if !matches!(style.tab_size, TabSize::Spaces(_)) { return 0; }
@@ -4053,9 +4060,10 @@ impl<'a> Engine<'a> {
             text
         };
         let advance = self.space_width(style);
+        let space = self.collapsed_space_width(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let mut inline = IntrinsicInline { leading_space_width: advance, trailing_space_width: advance, ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, ascii_word: !text.is_empty() && text.bytes().all(|c| c.is_ascii_alphanumeric()), ..IntrinsicInline::default() };
         let mut first_line = true;
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
@@ -4072,7 +4080,7 @@ impl<'a> Engine<'a> {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
                 }
                 inline.ascii_tail = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
-                if seen_word { line_width = line_width.saturating_add(advance); }
+                if seen_word { line_width = line_width.saturating_add(space); }
                 line_width = line_width.saturating_add(width);
                 minimum = minimum.max(width);
                 seen_word = true;
@@ -6108,7 +6116,7 @@ impl<'a> Engine<'a> {
                     self.word(&word, style, link);
                     word.clear();
                 }
-                if !self.flow.space_pending { self.flow.pending_space_width = self.space_width(style); }
+                if !self.flow.space_pending { self.flow.pending_space_width = self.collapsed_space_width(style); }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -9201,3 +9209,7 @@ mod text_indent_tests;
 #[cfg(test)]
 #[path="layout_anonymous_text_indent_tests.rs"]
 mod anonymous_text_indent_tests;
+
+#[cfg(test)]
+#[path="layout_word_spacing_tests.rs"]
+mod word_spacing_tests;

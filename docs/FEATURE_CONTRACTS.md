@@ -711,3 +711,8 @@ The existing list-marker path also formats decimal-leading-zero, lower-alpha, lo
 ### Text indentation
 
 Ordinary horizontal block and inline-block text, and anonymous flex/grid text items, support signed length and percentage text-indent, including hanging and each-line, inherited computed lengths, custom properties and native inline style mutation. Soft wrapping and forced breaks select the affected line starts; normal text rendering, links, input and zoom share the resulting positions. Percentages use the individual block or assigned anonymous item inner width and contribute zero to the selected single-word block intrinsic calculation. Complex multi-line intrinsic sizing, broader table/flex/grid sizing, vertical and bidi start edges, word and letter spacing, punctuation hanging, resolved-style readback and complete text accessibility acceptance remain partial.
+
+
+### Collapsed word spacing
+
+Collapsed horizontal text supports normal and signed length/calc word-spacing, including computed inherited lengths, custom properties and native inline style mutation. The retained space owns its font and extra spacing across inline boundaries; wrapping and selected intrinsic summaries use the same collapsed gap while word glyph advances, tabs and zero/default behavior retain their existing metrics. Percentage word spacing is not supported. Non-default spacing in preserved whitespace, non-ASCII word separators, vertical/bidi text, complete shaping, resolved-style readback and full accessibility acceptance remain partial.
