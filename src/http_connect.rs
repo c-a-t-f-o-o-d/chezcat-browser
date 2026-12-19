@@ -37,6 +37,41 @@ impl Candidates {
     }
 }
 
+// Local Network Access uses its own address-space table. This is distinct
+// from the stricter public-only navigation subset below.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum AddressSpace { Loopback, Local, Public }
+
+pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
+    match address {
+        IpAddr::V4(ip) => match ip.octets() {
+            [127, ..] | [0, 0, 0, 0] | [198, 18 | 19, ..] => AddressSpace::Loopback,
+            [0 | 10, ..] | [100, 64..=127, ..] | [169, 254, ..]
+                | [172, 16..=31, ..] | [192, 168, ..] => AddressSpace::Local,
+            _ => AddressSpace::Public,
+        },
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return lna_address_space(IpAddr::V4(mapped));
+            }
+            if ip.is_unspecified() || ip.is_loopback() {
+                return AddressSpace::Loopback;
+            }
+            let [first, second, ..] = ip.segments();
+            if (0xfc00..=0xfdff).contains(&first)
+                || (0xfe80..=0xfebf).contains(&first)
+                || (0xfec0..=0xfeff).contains(&first)
+                || (first == 0x2001 && second == 0x0db8)
+                || (first == 0x3fff && second <= 0x0fff)
+            {
+                AddressSpace::Local
+            } else {
+                AddressSpace::Public
+            }
+        }
+    }
+}
+
 // Conservative global unicast subset for automatic cross-origin navigation.
 // Exclude special-use blocks in full, including protocol and transition
 // prefixes. See the IANA IPv4 and IPv6 Special-Purpose Address Registries.

@@ -35,7 +35,8 @@ mod field_capacity_tests;
 
 #[path = "http_connect.rs"]
 mod connection;
-use connection::connect;
+use connection::{connect, lna_address_space};
+pub(crate) use connection::AddressSpace;
 
 #[path = "http_hsts.rs"]
 pub(crate) mod hsts;
@@ -1287,6 +1288,7 @@ pub struct Pool<'a> {
     navigation_initiator: NavigationInitiator,
     document_origin: Option<HttpUrl>,
     public_document: bool,
+    document_peer_ip: Mutex<Option<IpAddr>>,
     document_filter: Option<&'a ResourceFilter<'a>>,
     hop_timeout: Duration,
     overall_timeout: Duration,
@@ -1335,6 +1337,7 @@ impl<'a> Pool<'a> {
             navigation_initiator: NavigationInitiator::Direct,
             document_origin: None,
             public_document: false,
+            document_peer_ip: Mutex::new(None),
             document_filter: None,
             hop_timeout: REQUEST_TIMEOUT,
             overall_timeout: OVERALL_TIMEOUT,
@@ -1416,6 +1419,15 @@ impl<'a> Pool<'a> {
 
     pub fn network_trace(&self) -> &network_trace::Trace {
         &self.network
+    }
+
+    /// The final document response's actual socket, after redirects. A URL
+    /// hostname alone cannot establish its Local Network Access address space.
+    pub(crate) fn document_address_space(&self) -> Result<AddressSpace, String> {
+        self.document_peer_ip.lock()
+            .map_err(|_| "Document peer-address state is unavailable.".to_owned())?
+            .map(lna_address_space)
+            .ok_or_else(|| "No verified document socket address is available.".to_owned())
     }
 
     pub fn check_resource(&self, url: &HttpUrl) -> Result<(), String> {
@@ -1894,6 +1906,7 @@ impl<'a> Pool<'a> {
             match result {
                 Ok(message) => {
                     let redirect = message.redirect_body_skipped;
+                    let peer_ip = connection.stream.peer_ip()?;
                     trace.complete(
                         message.status,
                         (!redirect).then_some(message.encoded_bytes),
@@ -1921,6 +1934,10 @@ impl<'a> Pool<'a> {
                         }
                         Ok(())
                     })?;
+                    if document {
+                        *self.document_peer_ip.lock()
+                            .map_err(|_| "Document peer-address state is unavailable.")? = Some(peer_ip);
+                    }
                     return Ok((message, protocol));
                 }
                 Err(error) => {
@@ -2083,6 +2100,16 @@ impl Write for NetworkStream<'_> {
 }
 
 impl NetworkStream<'_> {
+    fn peer_ip(&self) -> Result<IpAddr, String> {
+        let socket = match self {
+            Self::Plain(socket) => socket,
+            Self::Encrypted(stream) => stream.get_ref(),
+        };
+        socket.stream.peer_addr()
+            .map(|address| address.ip())
+            .map_err(|error| format!("Cannot inspect connected HTTP peer: {error}"))
+    }
+
     fn reusable(&self) -> bool {
         match self {
             Self::Plain(_) => true,

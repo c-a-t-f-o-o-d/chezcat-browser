@@ -1362,3 +1362,40 @@ fn script_fetch_metadata_modes_and_redirect_taint() {
         assert_eq!(field(head, "Sec-Fetch-User"), None);
     }
 }
+
+#[test]
+fn local_network_public_origin_no_cors_baseline() {
+    let source = crate::url::parse("http://public.example/").unwrap().0;
+    let target = Site::new();
+    target.put("/touch", 200, "", b"local device");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    let policies = policy(&source, "connect-src *");
+    let (response, kind) = pool.fetch_script_request_observed(
+        &target.url("/touch"), &req(ScriptMethod::Get, &[], b""), 4096, &source,
+        ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
+        ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
+    ).unwrap();
+    assert_eq!(kind, ScriptResponseKind::Opaque);
+    assert_eq!(response.status, OPAQUE_STATUS);
+    assert_eq!(target.seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn document_address_space_uses_final_connected_peer() {
+    let site = Site::new();
+    site.put("/redirect", 302,
+        &format!("Location: {}\r\n", site.url("/final").display()), b"");
+    site.put("/final", 200, "Content-Type: text/html\r\n", b"<title>local</title>");
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust);
+    assert!(pool.document_address_space().is_err());
+    let response = pool.fetch_document(&site.url("/redirect"), &Request::Get,
+        FetchMode::Normal).unwrap();
+    assert!(response.redirected);
+    assert_eq!(response.body, b"<title>local</title>");
+    assert_eq!(pool.document_address_space().unwrap(), AddressSpace::Loopback);
+    assert_eq!(site.seen.lock().unwrap().len(), 2);
+}
