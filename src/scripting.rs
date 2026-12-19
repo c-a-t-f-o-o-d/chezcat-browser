@@ -4972,7 +4972,7 @@ impl Host for Bridge<'_> {
         if self.div_align_member(target,property){return Some("align");}
         if self.fieldset_name_member(target,property){return Some("name");}
         if self.output_name_member(target,property){return Some("name");}
-        if property!="origin" && script_anchor_url::property(property) && self.native_anchor(target) {return Some("href");}
+        if property!="origin" && script_anchor_url::property(property) && self.native_anchor(target) {return Some(if property=="rel" {"rel"} else {"href"});}
         if self.charset_member(target, property) { return Some("charset"); }
         if self.meta_member(target, property) { return meta_attribute(property); }
         if self.aria_reflection_attribute(target,property){return crate::javascript::aria_reflection_interface::property(property);}
