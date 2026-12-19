@@ -1,0 +1,22 @@
+use crate::{forms::Forms, html, scripting::Page};
+
+#[test]
+fn media_source_has_closed_identity_and_truthful_unsupported_formats() {
+    let mut document=html::parse("<html><body><video></video></body></html>");
+    document.scripting_enabled=true;
+    let mut forms=Forms::new(&document);
+    let mut page=Page::for_test();
+    assert_eq!(page.start(&mut document,&mut forms,&[]).errors,0,"{}",page.report());
+    let result=page.console_eval(&mut document,&mut forms,r#"
+var source=new MediaSource();
+if(!(source instanceof MediaSource)||source.readyState!=='closed'||Object.prototype.toString.call(source)!=='[object MediaSource]')throw 'identity';
+if(MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')!==false||MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')!==false||MediaSource.isTypeSupported('video/webm; codecs="vp9"')!==false)throw 'codec';
+var errors=0;
+try{MediaSource()}catch(e){if(e instanceof TypeError)errors++}
+try{Object.getOwnPropertyDescriptor(MediaSource.prototype,'readyState').get.call({})}catch(e){if(e instanceof TypeError)errors++}
+try{source.addSourceBuffer('video/mp4; codecs="avc1.42E01E"')}catch(e){if(e.name==='NotSupportedError')errors++}
+try{source.endOfStream()}catch(e){if(e.name==='InvalidStateError')errors++}
+if(errors!==4)throw 'guards '+errors;
+"#);
+    assert_eq!(result.errors,0,"{}",page.report());
+}
