@@ -372,3 +372,40 @@ fn sandboxed_form_attachment_requires_allow_downloads_but_typed_attachment_still
     assert_eq!(app.downloads.entries().len(), 1, "typed attachment: {}", app.status);
     assert_eq!(app.downloads.entries()[0].status, Status::Complete);
 }
+
+#[test]
+fn pending_post_reload_keeps_source_sandbox_download_permission() {
+    for (sandbox, saved) in [
+        ("sandbox allow-forms", false),
+        ("sandbox allow-forms allow-downloads", true),
+        ("", true),
+    ] {
+        let folder = Folder::new();
+        let site = Site::new_with_sandbox(true, sandbox);
+        let mut app = site.app(&folder.0.join("Downloads"));
+        let before = page_state(&app);
+        submit(&mut app);
+        wait_until(|| site.seen.lock().unwrap().len() == 2);
+        assert!(app.is_loading());
+        app.reload();
+        let (token, destination) = app.take_resubmission_prompt().expect("pending POST prompt");
+        assert!(destination.ends_with("/save"));
+        app.confirm_resubmission(token, true);
+        wait_until(|| site.seen.lock().unwrap().len() == 3);
+        site.release.store(true, Ordering::Release);
+        wait_until(|| { app.poll_load(); !app.is_loading() && !app.downloads_active() });
+        assert_eq!(page_state(&app), before, "{sandbox}");
+        assert_eq!(app.downloads.entries().len(), usize::from(saved), "{sandbox}: {}", app.status);
+        if saved {
+            assert_eq!(app.downloads.entries()[0].status, Status::Complete);
+            assert_eq!(std::fs::read(app.downloads.entries()[0].path.as_ref().unwrap()).unwrap(), PAYLOAD);
+        } else {
+            assert!(app.status.starts_with("Download:"), "{sandbox}: {}", app.status);
+        }
+        let seen=site.seen.lock().unwrap();
+        assert_eq!(seen.len(),3);
+        assert_eq!(seen[1].method,"POST");
+        assert_eq!(seen[2].method,"POST");
+        assert_eq!(seen[1].body,seen[2].body);
+    }
+}

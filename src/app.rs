@@ -273,6 +273,7 @@ struct Resubmission {
     request: crate::http::Request,
     kind: NavigationKind,
     mode: crate::http::FetchMode,
+    attachment_policy: Option<crate::csp::PolicySet>,
     offered: bool,
 }
 
@@ -1513,13 +1514,14 @@ impl App {
         if let Some(pending) = self.pending.as_ref().filter(|pending| !pending.committed) {
             let (location, kind) = (pending.location.clone(), pending.kind);
             let request = pending.request.clone();
+            let attachment_policy = pending.attachment_policy.clone();
             let mode = if pending.mode == crate::http::FetchMode::FullReload {
                 pending.mode
             } else {
                 mode
             };
             if request.is_post() {
-                self.ask_resubmission(location, request, kind, mode);
+                self.ask_resubmission_with_policy(location, request, kind, mode, attachment_policy);
             } else {
                 self.start_network(location, kind, mode);
             }
@@ -1565,6 +1567,16 @@ impl App {
         kind: NavigationKind,
         mode: crate::http::FetchMode,
     ) {
+        self.ask_resubmission_with_policy(location, request, kind, mode, None);
+    }
+    fn ask_resubmission_with_policy(
+        &mut self,
+        location: Location,
+        request: crate::http::Request,
+        kind: NavigationKind,
+        mode: crate::http::FetchMode,
+        attachment_policy: Option<crate::csp::PolicySet>,
+    ) {
         let restore_stop = self.navigation_restores_stop() || self.history_traversal_restores_stop(kind);
         self.cancel_provisional_navigation();
         self.address.set(&self.location.display());
@@ -1581,6 +1593,7 @@ impl App {
             request,
             kind,
             mode,
+            attachment_policy,
             offered: false,
         });
         self.status =
@@ -1616,7 +1629,8 @@ impl App {
             }
             self.start_checked_navigation(NavigationRequest {
                 location: question.location, kind: question.kind, mode: question.mode, request: question.request,
-                form_policy: None, link_origin: None, link_policy: None, local: false,
+                form_policy: question.attachment_policy,
+                link_origin: None, link_policy: None, local: false,
             }, question.restore_stop);
         } else {
             if question.restore_stop {
