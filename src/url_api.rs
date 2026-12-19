@@ -8,6 +8,7 @@ use super::{Builtin, Declaration, Fault, Host, Ordinary, Runtime, StringKey, Val
 use std::net::Ipv6Addr;
 
 const MAX_URL_BYTES: usize = 16 * 1024;
+const MAX_DATA_URL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PARAMS_BYTES: usize = 64 * 1024;
 const MAX_PAIRS: usize = 1024;
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -121,10 +122,20 @@ impl Url {
         text
     }
     fn check(&self) -> Result<(), ParseError> {
-        if self.serialized_len() > MAX_URL_BYTES {
-            Err(ParseError::Limit("URL length limit reached (16 KiB)."))
+        if self.serialized_len() > self.max_bytes() {
+            Err(self.limit_error())
         } else {
             Ok(())
+        }
+    }
+    fn max_bytes(&self) -> usize {
+        if self.scheme == Scheme::Data { MAX_DATA_URL_BYTES } else { MAX_URL_BYTES }
+    }
+    fn limit_error(&self) -> ParseError {
+        if self.scheme == Scheme::Data {
+            ParseError::Limit("Data URL length limit reached (8 MiB).")
+        } else {
+            ParseError::Limit("URL length limit reached (16 KiB).")
         }
     }
     fn project(&self, name: &str) -> Option<String> {
@@ -254,9 +265,13 @@ enum Encode {
     Form,
 }
 
-fn serialize_fragment(input: &str) -> Result<String, ParseError> {
-    crate::url::serialize_fragment(input, MAX_URL_BYTES)
-        .ok_or(ParseError::Limit("URL length limit reached (16 KiB)."))
+fn serialize_fragment(input: &str, limit: usize) -> Result<String, ParseError> {
+    crate::url::serialize_fragment(input, limit)
+        .ok_or(if limit == MAX_DATA_URL_BYTES {
+            ParseError::Limit("Data URL length limit reached (8 MiB).")
+        } else {
+            ParseError::Limit("URL length limit reached (16 KiB).")
+        })
 }
 
 fn encode_byte(b: u8, set: Encode) -> bool {
@@ -641,17 +656,25 @@ fn parse_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
 // Only the value API admits opaque paths. Keep request and hyperlink parsing
 // separate even when the argument originated from a URL object.
 fn parse_value_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
-    if input.len() > MAX_URL_BYTES {
-        return Err(ParseError::Limit("URL length limit reached (16 KiB)."));
+    if input.len() > MAX_DATA_URL_BYTES {
+        return Err(ParseError::Limit("Data URL length limit reached (8 MiB)."));
     }
     let normalized = clean(input, true);
+    let data = scheme(&normalized).is_some_and(|(name, _)| name.eq_ignore_ascii_case("data"))
+        || (normalized.starts_with('#') && base.is_some_and(|url| url.scheme == Scheme::Data));
+    let limit = if data { MAX_DATA_URL_BYTES } else { MAX_URL_BYTES };
+    if input.len() > limit {
+        return Err(if data { ParseError::Limit("Data URL length limit reached (8 MiB).") }
+            else { ParseError::Limit("URL length limit reached (16 KiB).") });
+    }
     if let Some((name, rest)) = scheme(&normalized) {
         if let Some(kind) = Scheme::opaque(name) {
             if rest.starts_with('/') {
                 return Err(ParseError::Unsupported("Hierarchical data: and about: URLs are not supported."));
             }
             let (head, query, fragment) = split_tail(rest);
-            let mut path = encode(head, Encode::OpaquePath, MAX_URL_BYTES)?;
+            let opaque_limit = if kind == Scheme::Data { MAX_DATA_URL_BYTES } else { MAX_URL_BYTES };
+            let mut path = encode(head, Encode::OpaquePath, opaque_limit)?;
             if path.ends_with(' ') && (query.is_some() || fragment.is_some()) {
                 path.pop();
                 path.push_str("%20");
@@ -659,8 +682,8 @@ fn parse_value_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
             let value = Url {
                 scheme: kind, username: String::new(), password: String::new(),
                 hostname: String::new(), port: None, path,
-                query: query.map(|q| encode(q, Encode::OpaqueQuery, MAX_URL_BYTES)).transpose()?,
-                fragment: fragment.map(serialize_fragment).transpose()?,
+                query: query.map(|q| encode(q, Encode::OpaqueQuery, opaque_limit)).transpose()?,
+                fragment: fragment.map(|f| serialize_fragment(f, opaque_limit)).transpose()?,
             };
             value.check()?;
             return Ok(value);
@@ -668,7 +691,7 @@ fn parse_value_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
     } else if let Some(base) = base.filter(|b| b.opaque()) {
         let hash = normalized.strip_prefix('#').ok_or(ParseError::Invalid)?;
         let mut value = base.clone();
-        value.fragment = Some(serialize_fragment(hash)?);
+        value.fragment = Some(serialize_fragment(hash, value.max_bytes())?);
         value.check()?;
         return Ok(value);
     }
@@ -754,7 +777,7 @@ fn parse_http_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
         url.query = Some(encode(q, Encode::Query, MAX_URL_BYTES)?);
     }
     if let Some(f) = fragment {
-        url.fragment = Some(serialize_fragment(f)?);
+        url.fragment = Some(serialize_fragment(f, MAX_URL_BYTES)?);
     }
     url.check()?;
     Ok(url)
@@ -764,8 +787,8 @@ fn parse_http_url(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
 // false result leaves the URL record unchanged; a hyperlink setter can still
 // reflect that record's serialization into its content attribute.
 fn mutate_component(value: &mut Url, name: &str, text: &str) -> Result<bool, ParseError> {
-    if text.len() > MAX_URL_BYTES {
-        return Err(ParseError::Limit("URL length limit reached (16 KiB)."));
+    if text.len() > value.max_bytes() {
+        return Err(value.limit_error());
     }
     let text = if matches!(name, "username" | "password") {
         text.to_owned()
@@ -792,12 +815,12 @@ fn mutate_component(value: &mut Url, name: &str, text: &str) -> Result<bool, Par
         "search" => {
             value.query = if text.is_empty() { None } else {
                 let set = if value.opaque() { Encode::OpaqueQuery } else { Encode::Query };
-                Some(encode(text.strip_prefix('?').unwrap_or(&text), set, MAX_URL_BYTES)?)
+                Some(encode(text.strip_prefix('?').unwrap_or(&text), set, value.max_bytes())?)
             };
         }
         "hash" => {
             value.fragment = if text.is_empty() { None } else {
-                Some(serialize_fragment(text.strip_prefix('#').unwrap_or(&text))?)
+                Some(serialize_fragment(text.strip_prefix('#').unwrap_or(&text), value.max_bytes())?)
             };
         }
         "protocol" => {
@@ -1033,7 +1056,7 @@ impl Runtime {
     // A Request can describe a data URL without decoding it or starting a
     // transfer. Referrers and network targets retain separate checks.
     pub(super) fn request_value_url(&mut self, raw: &str, base: &str) -> Result<String, Fault> {
-        if raw.len() <= MAX_URL_BYTES && raw.trim_start_matches(|c: char| c <= '\u{20}')
+        if raw.len() <= MAX_DATA_URL_BYTES && raw.trim_start_matches(|c: char| c <= '\u{20}')
             .bytes().filter(|&b| !matches!(b, b'\t' | b'\r' | b'\n')).take(5)
             .map(|b| b.to_ascii_lowercase()).eq(b"data:".iter().copied())
         {
@@ -1563,8 +1586,14 @@ impl Runtime {
         self.checked_value(Value::String(text))
     }
     fn url_set(&mut self, id: usize, name: &str, text: String) -> Result<Value, Fault> {
-        if text.len() > MAX_URL_BYTES {
-            return Err(Fault::new("URL length limit reached (16 KiB)."));
+        let data = if name == "href" {
+            scheme(&clean(&text, true)).is_some_and(|(name, _)| name.eq_ignore_ascii_case("data"))
+        } else {
+            self.url_record(id)?.0.scheme == Scheme::Data
+        };
+        if text.len() > if data { MAX_DATA_URL_BYTES } else { MAX_URL_BYTES } {
+            return Err(Fault::new(if data { "Data URL length limit reached (8 MiB)." }
+                else { "URL length limit reached (16 KiB)." }));
         }
         self.work(text.len().saturating_mul(8) + self.url_record(id)?.0.bytes())?;
         let mut value = self.url_record(id)?.0.clone();
@@ -1906,6 +1935,20 @@ mod protocol_boundary_tests;
 #[cfg(test)]
 mod projection_tests {
     use super::{mutate, project, MAX_URL_BYTES};
+
+    #[test]
+    fn long_data_request_values_keep_http_boundary() {
+        let mut runtime = super::Runtime::for_test();
+        let data = format!("data:application/json;base64,{}", "A".repeat(MAX_URL_BYTES + 256));
+        assert_eq!(runtime.request_value_url(&data, "https://example.test/").unwrap(), data);
+        let value = super::parse_value_url(&data, None).unwrap();
+        assert_eq!(value.href(), data);
+        assert_eq!(value.origin(), "null");
+        assert!(matches!(super::parse_value_url(&format!("https://example.test/{}", "a".repeat(MAX_URL_BYTES)), None),
+            Err(super::ParseError::Limit("URL length limit reached (16 KiB)."))));
+        assert!(matches!(super::parse_value_url(&format!("about:{}", "a".repeat(MAX_URL_BYTES)), None),
+            Err(super::ParseError::Limit("URL length limit reached (16 KiB)."))));
+    }
 
     #[test]
     fn deferred_url_accessor_refunds_late_refusal_before_retry() {

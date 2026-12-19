@@ -351,7 +351,9 @@ fn opaque_url_values_keep_projection_request_and_size_limits() {
     let input = format!("data:{path}");
     let base = parse_value_url(&input, None).unwrap_or_else(|_| panic!("exact URL length"));
     assert_eq!(base.href(), input);
-    assert!(matches!(parse_value_url("#", Some(&base)), Err(ParseError::Limit(_))));
-    assert!(matches!(parse_value_url(&format!("data:{}", "é".repeat(3000)), None),
-        Err(ParseError::Limit(_))));
+    assert_eq!(parse_value_url("#", Some(&base)).unwrap().href(), format!("{input}#"));
+    assert!(matches!(parse_value_url(&format!("data:{}", "A".repeat(MAX_DATA_URL_BYTES)), None),
+        Err(ParseError::Limit("Data URL length limit reached (8 MiB)."))));
+    assert!(matches!(parse_value_url(&format!("about:{}", "A".repeat(MAX_URL_BYTES)), None),
+        Err(ParseError::Limit("URL length limit reached (16 KiB)."))));
 }
