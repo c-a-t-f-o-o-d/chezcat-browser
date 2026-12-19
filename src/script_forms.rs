@@ -76,7 +76,8 @@ impl Bridge<'_> {
         let submitter = submitter.map(|button| self.node(button)).transpose()?;
         let current = self.script_form_location()?.clone();
         let base = self.state.dynamic.base.as_ref().unwrap_or(&current);
-        let target = self.forms.submission_target(self.doc, owner, submitter, &current, base, true)?;
+        let target = self.forms.submission_target_with_policy(self.doc, owner, submitter, &current, base,
+            true, Some(&self.state.dynamic.policy))?;
         self.state.copies(64 * 1024)?;
         Ok(Some((target, current)))
     }
@@ -92,7 +93,8 @@ impl Bridge<'_> {
         });
         self.state.copies(copy_work.saturating_mul(3).saturating_add(64 * 1024))?;
         let base = self.state.dynamic.base.as_ref().unwrap_or(&current);
-        let submission = self.forms.script_submit_request(self.doc, form, &current, base)?;
+        let submission = self.forms.script_submit_request_with_policy(self.doc, form, &current, base,
+            &self.state.dynamic.policy)?;
         self.queue_form_navigation(submission, &current)?;
         Ok(Value::Undefined)
     }
