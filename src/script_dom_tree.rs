@@ -1218,10 +1218,16 @@ impl Bridge<'_> {
 
     pub(super) fn checked_replacement_ancestors(&mut self, node: usize, passive_text: bool,
         retry_script: Option<usize>, caption_owner: Option<usize>) -> Result<(), String> {
+        // CharacterData edits to existing button Text do not replace control
+        // children. A nested NOSCRIPT fallback still retains its inert guard.
+        let button_text_data = passive_text && matches!(self.doc.nodes[node].kind, NodeKind::Text(_));
+        let mut crossed_noscript = false;
         let mut current = Some(node);
         while let Some(index) = current {
             self.state.work(1)?;
             if self.forms.controls.contains_key(&index) && caption_owner != Some(index)
+                && !(button_text_data && !crossed_noscript
+                    && tag(self.doc, index) == "button")
                 || tag(self.doc, index) == "input"
                 || tag(self.doc, index) == "script"
                     && !self.dom_script(index) && retry_script != Some(index)
@@ -1243,6 +1249,7 @@ impl Bridge<'_> {
             {
                 return Err("Changing native control contents or inert resource subtrees is not implemented.".into());
             }
+            crossed_noscript |= tag(self.doc, index) == "noscript";
             current = self.state.tree.parents[index];
         }
         Ok(())
@@ -2330,6 +2337,28 @@ pub(super) const NODE_CONSTANTS: &[(&str,u16)] = &[
 ];
 pub(super) fn node_constant(property: &str) -> Option<u16> {
     NODE_CONSTANTS.iter().find(|(key,_)|*key==property).map(|(_,value)|*value)
+}
+
+#[cfg(test)]
+mod button_text_mutation_tests {
+    use super::*;
+
+    #[test]
+    fn native_button_leaf_text_data_mutates_without_relaxing_textarea_guard() {
+        let mut doc = crate::html::parse("<html><body><button id=go type=button>Old<span>Nested</span></button><textarea id=guard>Text</textarea></body></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        let changed = page.console_eval(&mut doc, &mut forms,
+            "var button=document.getElementById('go'),leaf=button.firstChild,nested=button.lastChild.firstChild;leaf.data='Ready';nested.data='Changed';if(button.textContent!=='ReadyChanged'||button.firstChild!==leaf||leaf.parentNode!==button||nested.parentNode!==button.lastChild)throw 'button leaf text';");
+        assert_eq!(changed.errors, 0, "{}", page.report());
+        let before = format!("{:?}", doc.nodes);
+        let refused = page.console_eval(&mut doc, &mut forms,
+            "document.getElementById('guard').firstChild.data='Changed';");
+        assert_eq!(refused.errors, 1);
+        assert_eq!(format!("{:?}", doc.nodes), before);
+    }
 }
 
 #[cfg(test)]
