@@ -447,6 +447,8 @@ impl Runtime {
                         self.define_host_attribute(prototype, window, key, getter, Some(setter))?;
                     }
                     self.define_element_sibling_getters(prototype,window,"Element")?;
+                    self.define_host_attribute(prototype, window, "slot",
+                        "\0Element.get.slot", Some("\0Element.set.slot"))?;
                     self.define_readonly_node_getter(prototype, window, "assignedSlot", "\0Element.get.assignedSlot")?;
                     self.deferred_host_method(prototype,window,"hasAttributeNS","hasAttributeNS",2)?;
                     self.deferred_host_method(prototype,window,"hasAttributes","hasAttributes",0)?;
