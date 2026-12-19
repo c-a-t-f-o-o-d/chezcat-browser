@@ -1425,6 +1425,7 @@ struct Engine<'a> {
     grid_budget: grid::GridBudget,
     viewport: ContainingBlock,
     parents: Vec<Option<usize>>,
+    next_siblings: Vec<usize>,
     spans: Vec<Option<Span>>,
     pending: Vec<Pending>,
     positioning: Option<usize>,
@@ -1756,6 +1757,17 @@ fn format_viewport(
         });
     }
     let mut parents = vec![None; doc.nodes.len()];
+    let mut next_siblings = Vec::new();
+    if styles.iter().any(|style| style.overflow_wrap.enabled(style.white_space)
+        && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)) {
+        if let Some(meter) = budget.as_deref_mut() {
+            meter.work(doc.nodes.len().saturating_add(doc.nodes.iter().map(|n| n.children.len()).sum::<usize>()))?;
+            meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<usize>()))?;
+        }
+        next_siblings.try_reserve_exact(doc.nodes.len())
+            .map_err(|_| "Inline word traversal storage allocation failed.")?;
+        next_siblings.resize(doc.nodes.len(), usize::MAX);
+    }
     let mut canvas_sizes = HashMap::new();
     let mut closed_details = HashMap::new();
     let mut disclosure_summaries = Vec::new();
@@ -1796,9 +1808,14 @@ fn format_viewport(
                 crate::html_canvas::natural_dimension(raw_height, "height"),
             ));
         }
+        let mut previous = None;
         for &child in &node.children {
             if child < parents.len() && child != 0 && parents[child].is_none() {
                 parents[child] = Some(parent);
+                if !next_siblings.is_empty() {
+                    if let Some(previous) = previous { next_siblings[previous] = child; }
+                    previous = Some(child);
+                }
             }
         }
     }
@@ -1849,6 +1866,7 @@ fn format_viewport(
             definite_height: true,
         },
         parents,
+        next_siblings,
         spans: vec![None; doc.nodes.len()],
         pending: Vec::new(),
         positioning: None,
@@ -6229,7 +6247,7 @@ impl<'a> Engine<'a> {
                     characters.next();
                 }
                 if !word.is_empty() {
-                    self.word(&word, style, link);
+                    self.word(&word, style, link, false);
                     word.clear();
                 }
                 self.finish_line(true, self.line_height(style));
@@ -6239,7 +6257,7 @@ impl<'a> Engine<'a> {
             }
             if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
                 if !word.is_empty() {
-                    self.word(&word, style, link);
+                    self.word(&word, style, link, false);
                     word.clear();
                 }
                 if !self.flow.space_pending { self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
@@ -6254,7 +6272,7 @@ impl<'a> Engine<'a> {
             }
         }
         if !word.is_empty() {
-            self.word(&word, style, link);
+            self.word(&word, style, link, true);
         }
         (unforced && !self.finished()).then_some(strut_only)
     }
@@ -6306,7 +6324,125 @@ impl<'a> Engine<'a> {
             |font| font.measure(&text[i..i + 1]))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
     }
 
-    fn word(&mut self, word: &str, style: &Style, link: Option<usize>) {
+    // Only ordinary, edge-free inline boxes may join this bounded preview.
+    // Unsupported formatting keeps the existing placement path.
+    fn word_preview_inline(&self, node: usize) -> bool {
+        let style = &self.styles[node];
+        matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
+            && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && !self.closed_details.contains_key(&node)
+            && !style.display.block_level() && !style.display.atomic_inline()
+            && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)
+            && style.overflow_wrap.enabled(style.white_space)
+            && {
+                let available = (self.flow.right - self.flow.left).max(1);
+                let padding = self.edges(style.padding, available, style, false);
+                let margin = self.edges(style.margin, available, style, true);
+                let border = self.border(style, available);
+                [padding[1], padding[3], margin[1], margin[3], border[1], border[3]]
+                    .iter().all(|edge| *edge == 0)
+            }
+    }
+
+    fn preview_ascii_fragment(&self, text: &str, style: &Style, width: &mut i32,
+        previous_letter: &mut Option<i32>, remaining: &mut usize) -> Option<()> {
+        if text.len() > *remaining { return None; }
+        *remaining -= text.len();
+        // Match actual storage runs, including native pen restarts and the
+        // letter boundary between runs. No combined string or DOM text copy.
+        for bytes in text.as_bytes().chunks(4_096) {
+            if self.finished() { return None; }
+            let chunk = std::str::from_utf8(bytes).ok()?;
+            let letter = self.letter_edge(chunk.chars().next(), style);
+            let shaped = self.spaced_shape(chunk, style, 0);
+            let advance = shaped.as_ref().map_or_else(
+                || (chunk.len() as i32).saturating_mul(self.space_width(style)), Shape::width);
+            *width = width.saturating_add(letter_average(*previous_letter, letter))
+                .saturating_add(advance);
+            *previous_letter = self.letter_edge(chunk.chars().next_back(), style);
+        }
+        Some(())
+    }
+
+    /// At an existing collapsed-space opportunity, measure the supported word
+    /// across text nodes before permitting emergency unit breaks. The sibling
+    /// index avoids rescanning a wide parent's prefix for every text node.
+    fn fragmented_ascii_word_width(&self, word: &str, style: &Style) -> Option<i32> {
+        if self.next_siblings.is_empty() { return None; }
+        let mut width = 0;
+        let mut letter = None;
+        let mut remaining = crate::text::MAX_SHAPED_CHARACTERS;
+        self.preview_ascii_fragment(word, style, &mut width, &mut letter, &mut remaining)?;
+        let mut node = self.current_node;
+        let mut depth = 0usize;
+        let mut ancestor = node;
+        while let Some(parent) = self.parents[ancestor] {
+            depth += 1;
+            if depth > MAX_DEPTH { return None; }
+            ancestor = parent;
+        }
+        let mut enter = false;
+        // Reuse the traversal and shaping ceilings. A refused/cancelled preview
+        // never fabricates a completed suffix or changes the normal fallback.
+        for _ in self.visits..40_000 {
+            if self.finished() || depth > MAX_DEPTH { return None; }
+            if enter {
+                let next_style = &self.styles[node];
+                match &self.doc.nodes[node].kind {
+                    NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                        if !matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine)
+                            || !next_style.overflow_wrap.enabled(next_style.white_space) { return None; }
+                        let length = text.bytes().take(remaining.saturating_add(1))
+                            .take_while(u8::is_ascii_alphanumeric).count();
+                        self.preview_ascii_fragment(&text[..length], next_style,
+                            &mut width, &mut letter, &mut remaining)?;
+                        if length < text.len() {
+                            return matches!(text.as_bytes()[length], b' ' | b'\t' | b'\r' | b'\n' | 0x0c)
+                                .then_some(width);
+                        }
+                    }
+                    NodeKind::Element { tag, .. } => {
+                        let skip = next_style.display == Display::None
+                            || forms::kind(self.doc, node) == Some(Kind::Hidden)
+                            || matches!(next_style.position, Position::Absolute | Position::Fixed)
+                            || matches!(tag.as_str(), "head" | "title" | "script" | "style" | "link"
+                                | "meta" | "base" | "template" | "iframe" | "object" | "datalist")
+                            || (tag == "noscript" && self.doc.scripting_enabled);
+                        if !skip {
+                            if tag == "br" || next_style.display.block_level()
+                                || next_style.display.atomic_inline() || self.replaced_image(node)
+                                || self.video(node) || self.canvas(node) || self.inline_svg(node)
+                                || forms::kind(self.doc, node).is_some() { return Some(width); }
+                            if !self.word_preview_inline(node) { return None; }
+                            if let Some(&child) = self.layout_children(node).first() {
+                                node = child;
+                                depth += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let next = self.next_siblings[node];
+            if next != usize::MAX {
+                node = next;
+                enter = true;
+            } else {
+                let Some(parent) = self.parents[node] else { return Some(width); };
+                if self.styles[parent].display.block_level() || self.styles[parent].display.atomic_inline() {
+                    return Some(width);
+                }
+                if !self.word_preview_inline(parent) { return None; }
+                node = parent;
+                depth = depth.saturating_sub(1);
+                enter = false;
+            }
+        }
+        None
+    }
+
+    fn word(&mut self, word: &str, style: &Style, link: Option<usize>, at_node_end: bool) {
         let ascii_word = word.bytes().all(|byte| byte.is_ascii_alphanumeric());
         // Empty-inline geometry markers do not introduce word boundaries.
         // Cache their predecessor at emission rather than scanning backward.
@@ -6340,9 +6476,14 @@ impl<'a> Engine<'a> {
             || (characters.len().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
             Shape::width,
         );
+        let wrap_width = if at_node_end && ascii_word && self.flow.space_pending
+            && !self.flow.atoms.is_empty() && style.overflow_wrap.enabled(style.white_space)
+            && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) {
+            self.fragmented_ascii_word_width(word, style).unwrap_or(word_width)
+        } else { word_width };
         if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
             && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
-            && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(word_width) > self.flow.right
+            && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(wrap_width) > self.flow.right
         {
             self.finish_line(false, 0);
         } else {
@@ -9436,3 +9577,8 @@ mod letter_spacing_tests;
 #[cfg(test)]
 #[path="layout_overflow_wrap_tests.rs"]
 mod overflow_wrap_tests;
+
+
+#[cfg(test)]
+#[path="layout_overflow_wrap_boundary_tests.rs"]
+mod overflow_wrap_boundary_tests;
