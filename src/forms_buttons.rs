@@ -77,7 +77,14 @@ pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
                 return false;
             }
             match entry.namespace {
-                Namespace::Html => matches!(tag.as_str(), "div" | "slot") || crate::html::valid_custom_element_name(tag),
+                Namespace::Html => matches!(tag.as_str(), "div" | "slot")
+                    || tag == "label" && !attrs.iter().any(|a| a.name.html_is("for"))
+                    // A nested dismiss button retains its own native control
+                    // when the subtree is admitted. Keep explicit action and
+                    // payload associations out of this caption path.
+                    || tag == "button" && !attrs.iter().any(|a| matches!(a.name.qualified.as_str(),
+                        "name" | "value" | "form" | "command" | "commandfor" | "popovertarget" | "popovertargetaction"))
+                    || crate::html::valid_custom_element_name(tag),
                 Namespace::Svg => crate::html::svg_dom_transfer(entry),
                 _ => false,
             }
