@@ -376,6 +376,9 @@ impl Page {
         }
         Some(selection)
     }
+    pub(crate) fn take_media_source_bytes(&mut self)->Option<Vec<u8>> {
+        self.runtime.take_media_source_bytes()
+    }
     pub(crate) fn has_ready_media_selection(&self) -> bool { self.state.media_changes.ready.is_some() }
     pub fn has_media_selection(&self) -> bool {
         self.state.media_changes.pending.is_some() || self.state.media_changes.ready.is_some()

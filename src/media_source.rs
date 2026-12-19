@@ -1,30 +1,39 @@
-//! Original, bounded MediaSource interface foundation. No source-buffer
-//! format is admitted until its demux and decoder are implemented in ChezCat.
+//! Original, bounded MediaSource interface and IVF test format. Web codecs
+//! remain unavailable until their demux and decoders are implemented here.
 use super::*;
 use super::function_reachability::Edge;
 
 #[derive(Clone, Copy)]
-pub(super) enum Data { Closed, Open }
+pub(super) enum Data { Closed, Open, Ended }
+
+pub(super) struct BufferData {
+    owner: usize,
+    bytes: Vec<u8>,
+    ready: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Roots {
     prototype: Option<usize>,
     urls: std::collections::BTreeMap<String,usize>,
     attached: Option<usize>,
+    buffer: Option<usize>,
+    appended_bytes: usize,
 }
 impl Roots {
     pub(super) fn reachability_edges(&self, add:&mut impl FnMut(Edge)) {
         if let Some(id)=self.prototype { add(Edge::Object(id)); }
         for &id in self.urls.values() { add(Edge::Object(id)); }
         if let Some(id)=self.attached { add(Edge::Object(id)); }
+        if let Some(id)=self.buffer { add(Edge::Object(id)); }
     }
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Op { Constructor, ReadyState, IsTypeSupported, AddSourceBuffer, EndOfStream }
+pub(super) enum Op { Constructor, ReadyState, IsTypeSupported, AddSourceBuffer, EndOfStream, AppendBuffer, Updating }
 impl Op {
     pub(super) fn arity(self)->usize {
-        usize::from(matches!(self,Self::IsTypeSupported|Self::AddSourceBuffer))
+        usize::from(matches!(self,Self::IsTypeSupported|Self::AddSourceBuffer|Self::AppendBuffer))
     }
 }
 
@@ -38,9 +47,20 @@ impl Runtime {
     }
 
     pub(crate) fn detach_media_source(&mut self) {
+        self.media_source_roots.buffer=None;
         if let Some(id)=self.media_source_roots.attached.take() {
             if let Some(object)=self.objects.get_mut(id) {object.media_source=Some(Data::Closed)}
         }
+    }
+
+    pub(crate) fn take_media_source_bytes(&mut self)->Option<Vec<u8>> {
+        let id=self.media_source_roots.buffer?;
+        let buffer=self.objects.get_mut(id)?.source_buffer.as_mut()?;
+        if !buffer.ready {return None}
+        buffer.ready=false;
+        let bytes=std::mem::take(&mut buffer.bytes);
+        self.media_source_roots.appended_bytes-=bytes.len();
+        Some(bytes)
     }
 
     pub(super) fn media_source_object_url(&mut self,args:&[Value],host:&mut dyn Host)->Result<Value,Fault> {
@@ -116,8 +136,27 @@ impl Runtime {
             // Web IDL string conversion still runs even though no codec has an
             // admitted SourceBuffer path yet.
             let input=args.first().cloned().unwrap_or(Value::Undefined);
-            let _=self.blob_string(input,host)?;
-            return Ok(Value::Bool(false));
+            let mime=self.blob_string(input,host)?;
+            return Ok(Value::Bool(mime.eq_ignore_ascii_case("video/x-ivf")));
+        }
+        if matches!(operation,Op::AppendBuffer|Op::Updating) {
+            let Value::Object(id)=this else {return Err(Fault::exception("TypeError","SourceBuffer method has an incompatible receiver."))};
+            let Some(buffer)=self.object(id)?.source_buffer.as_ref() else {return Err(Fault::exception("TypeError","SourceBuffer method has an incompatible receiver."))};
+            if matches!(operation,Op::Updating) {return Ok(Value::Bool(false))}
+            let owner=buffer.owner;
+            if self.media_source_roots.attached!=Some(owner) || !matches!(self.objects[owner].media_source,Some(Data::Open)) {
+                return Err(Fault::exception("InvalidStateError","SourceBuffer is not attached to an open MediaSource."));
+            }
+            let input=args.first().cloned().unwrap_or(Value::Undefined);
+            let range=self.binary_source_range(&input)?;
+            let bytes=self.binary_source_bytes(range)?;
+            if self.media_source_roots.appended_bytes.checked_add(bytes.len()).is_none_or(|total|total>16*1024*1024) {
+                return Err(Fault::exception("QuotaExceededError","MediaSource buffers exceed 16 MiB."));
+            }
+            let copy=bytes.to_vec();
+            self.objects[id].source_buffer.as_mut().unwrap().bytes.extend_from_slice(&copy);
+            self.media_source_roots.appended_bytes+=copy.len();
+            return Ok(Value::Undefined);
         }
         let Value::Object(id)=this else {return Err(Fault::exception("TypeError","MediaSource method has an incompatible receiver."))};
         if self.object(id)?.media_source.is_none() {
@@ -125,14 +164,42 @@ impl Runtime {
         }
         match operation {
             Op::ReadyState=>Ok(Value::String(match self.objects[id].media_source.unwrap() {
-                Data::Closed=>"closed",Data::Open=>"open",
+                Data::Closed=>"closed",Data::Open=>"open",Data::Ended=>"ended",
             }.into())),
             Op::AddSourceBuffer=>{
                 let input=args.first().cloned().unwrap_or(Value::Undefined);
-                let _=self.blob_string(input,host)?;
-                Err(Fault::exception("NotSupportedError","No in-house MediaSource demux and decoder pair is available."))
+                let mime=self.blob_string(input,host)?;
+                if !mime.eq_ignore_ascii_case("video/x-ivf") {
+                    return Err(Fault::exception("NotSupportedError","No in-house decoder for this SourceBuffer format."));
+                }
+                if self.media_source_roots.attached!=Some(id) || !matches!(self.objects[id].media_source,Some(Data::Open)) {
+                    return Err(Fault::exception("InvalidStateError","MediaSource is not open."));
+                }
+                if self.media_source_roots.buffer.is_some() {
+                    return Err(Fault::exception("QuotaExceededError","Only one IVF SourceBuffer is supported."));
+                }
+                let object=self.new_object(None)?;
+                self.objects[object].source_buffer=Some(BufferData{owner:id,bytes:Vec::new(),ready:false});
+                self.store_symbol_property(object,self.symbol_to_string_tag.unwrap(),Value::String("SourceBuffer".into()),Some((false,false,true)))?;
+                let append=self.native_function(Builtin::MediaSource(Op::AppendBuffer),"appendBuffer")?;
+                self.store_property(object,"appendBuffer".into(),append,Some((true,true,true)))?;
+                let Value::Function(getter)=self.native_function(Builtin::MediaSource(Op::Updating),"get updating")? else {unreachable!()};
+                self.store_accessor_property(object,"updating".into(),Accessors{get:Some(getter),set:None},(true,true))?;
+                self.media_source_roots.buffer=Some(object);
+                Ok(Value::Object(object))
             }
-            Op::EndOfStream=>Err(Fault::exception("InvalidStateError","A closed MediaSource cannot end its stream.")),
+            Op::EndOfStream=>{
+                if self.media_source_roots.attached!=Some(id) || !matches!(self.objects[id].media_source,Some(Data::Open)) {
+                    return Err(Fault::exception("InvalidStateError","MediaSource is not open."));
+                }
+                let Some(buffer)=self.media_source_roots.buffer else {return Err(Fault::exception("InvalidStateError","MediaSource has no SourceBuffer."))};
+                if self.objects[buffer].source_buffer.as_ref().is_none_or(|b|b.bytes.is_empty()) {
+                    return Err(Fault::exception("InvalidStateError","SourceBuffer has no data."));
+                }
+                self.objects[buffer].source_buffer.as_mut().unwrap().ready=true;
+                self.objects[id].media_source=Some(Data::Ended);
+                Ok(Value::Undefined)
+            },
             _=>unreachable!(),
         }
     }
