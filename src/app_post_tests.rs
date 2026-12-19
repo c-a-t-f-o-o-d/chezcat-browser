@@ -354,7 +354,10 @@ fn multipart_native_post_without_scripting_preserves_control_order_and_header() 
 
 #[test]
 fn native_formdata_refuses_unsupported_removal_and_form_action_policy() {
-    for (path, expected) in [("/formdata-detach", "DOM tree mutation of controls"), ("/formdata-policy", "form-action")] {
+    for (path, expected_status, title) in [
+        ("/formdata-detach", None, "Form removed"),
+        ("/formdata-policy", Some("form-action"), "Native form data"),
+    ] {
         let site = Site::new();
         let mut app = App::new();
         app.set_javascript_enabled(true);
@@ -362,9 +365,13 @@ fn native_formdata_refuses_unsupported_removal_and_form_action_policy() {
         site.take();
         submit(&mut app);
         app.wait_for_load();
-        assert_eq!(app.document.title, "Native form data", "{}", app.status);
+        assert_eq!(app.document.title, title, "{}", app.status);
         assert!(site.take().iter().all(|request| request.method != "POST"));
-        assert!(app.status.contains(expected), "{}", app.status);
+        if let Some(expected) = expected_status {
+            assert!(app.status.contains(expected), "{}", app.status);
+        } else {
+            assert!(app.status.starts_with("HTTP 200"), "{}", app.status);
+        }
     }
 }
 
@@ -806,6 +813,10 @@ fn post_redirect_to_get_refreshes_without_resubmission() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].method, "POST");
     assert_eq!(requests[1].method, "GET");
+    for request in &requests {
+        assert!(request.headers.contains("\r\nSec-Fetch-User: ?1\r\n"),
+            "native form activation must survive the admitted redirect");
+    }
     app.reload();
     assert!(app.take_resubmission_prompt().is_none());
     app.wait_for_load();
@@ -813,6 +824,8 @@ fn post_redirect_to_get_refreshes_without_resubmission() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].path, "/get-result");
+    assert!(!requests[0].headers.contains("\r\nSec-Fetch-User:"),
+        "reload must not inherit earlier form activation");
 }
 
 #[test]
@@ -844,4 +857,58 @@ fn explicit_navigation_to_post_url_uses_get_but_fragments_keep_the_document() {
     app.wait_for_load();
     assert!(!app.current_request.is_post());
     assert_eq!(site.take()[0].method, "GET");
+}
+
+#[test]
+fn native_form_fetch_user_matched_wire() {
+    let site = Site::new();
+    let mut app = App::new();
+    site.open(&mut app, "/form");
+    site.take();
+    let node = id(&app, "send");
+    let rect = app.page.controls.iter().find(|rect| rect.node == node).unwrap();
+    let point = (rect.x + rect.width / 2, app.content_top() + rect.y - app.scroll + rect.height / 2);
+    click(&mut app, point);
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let requests = site.take();
+    let post = requests.iter().find(|request| request.method == "POST" && request.path == "/submit?keep=yes").unwrap();
+    assert!(post.headers.contains("\r\nSec-Fetch-User: ?1\r\n"),
+        "native form input must send activation metadata");
+}
+
+#[test]
+fn scripted_form_submission_does_not_claim_user_activation() {
+    for script in ["document.getElementById('f').submit();", "document.getElementById('f').requestSubmit();"] {
+        let site = Site::new();
+        let mut app = App::new();
+        app.set_javascript_enabled(true);
+        site.open(&mut app, "/form");
+        site.take();
+        let page = app.scripting.as_mut().unwrap();
+        assert_eq!(page.console_eval(&mut app.document, &mut app.forms, script).errors, 0,
+            "{}", page.report());
+        assert!(app.process_script_requests());
+        app.wait_for_load();
+        assert!(!app.failed, "{}", app.status);
+        let requests = site.take();
+        let post = requests.iter().find(|request| request.method == "POST").unwrap();
+        assert!(!post.headers.contains("\r\nSec-Fetch-User:"), "{script}");
+    }
+}
+
+#[test]
+fn native_form_keyboard_submit_claims_user_activation() {
+    let site = Site::new();
+    let mut app = App::new();
+    site.open(&mut app, "/form");
+    site.take();
+    let node = id(&app, "send");
+    app.focus_control(node);
+    app.key(0x0d, false, false, false);
+    app.wait_for_load();
+    assert!(!app.failed, "{}", app.status);
+    let requests = site.take();
+    let post = requests.iter().find(|request| request.method == "POST").unwrap();
+    assert!(post.headers.contains("\r\nSec-Fetch-User: ?1\r\n"));
 }
