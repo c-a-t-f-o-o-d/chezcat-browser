@@ -537,7 +537,7 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
         self.fetch_script_request_observed(
-            url, request, limit, origin, credentials, policy, guard, false, false,
+            url, request, limit, origin, credentials, policy, guard, false, false, FetchMode::Normal,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
         ).map(|(response, _)| response)
     }
@@ -553,6 +553,7 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
         force_preflight: bool,
         no_cors: bool,
+        cache_mode: FetchMode,
         redirect: ScriptRedirect,
         origin_header: ScriptOriginHeader,
         referrer: Option<&super::script_referrer::Spec>,
@@ -649,7 +650,7 @@ impl<'a> Pool<'a> {
             &outgoing,
             BodyLimits::uniform(limit),
             None,
-            FetchMode::Normal,
+            cache_mode,
             true,
             "script-request",
             false,
