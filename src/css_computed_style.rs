@@ -63,11 +63,24 @@ pub(super) fn line_height_value(style:&Style,font_known:bool)->Option<LineHeight
     (value.is_finite()&&value>=0.0).then_some(LineHeight::Length(Length::Px(if value==0.0{0.0}else{value})))
 }
 
+// Computed indentation retains percentages for its eventual block width.
+// Font availability was saved before inherited lengths lost their source.
+pub(super) fn text_indent_value(style:&Style,environment:Option<MediaEnvironment>)->Option<TextIndent> {
+    if !style.text_indent_known { return None; }
+    let length=custom_properties::inherited_layout_length(sizing_math::resolve_viewport(style.text_indent.length,environment),style);
+    let finite=match length {
+        Length::Px(value)|Length::Percent(value)=>value.is_finite(),
+        Length::Calc(value)=>value.coefficients.iter().all(|number|number.is_finite())&&value.coefficients[2..].iter().all(|number|*number==0.0),
+        _=>false,
+    };
+    finite.then_some(TextIndent{length,..style.text_indent})
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub overflow_wrap:OverflowWrap,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub overflow_wrap:OverflowWrap,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(crate) fn display_css(value:Display)->&'static str{match value{Display::None=>"none",Display::Block=>"block",Display::Inline=>"inline",Display::InlineBlock=>"inline-block",Display::InlineFlex=>"inline-flex",Display::Flex=>"flex",Display::Grid=>"grid",Display::Table=>"table",Display::TableRowGroup=>"table-row-group",Display::TableRow=>"table-row",Display::TableCell=>"table-cell"}}
 
 pub(super) fn style_display(style:&Style)->&'static str{match (style.display,style.display_alias){(Display::Block,Some("list-item"))=>"list-item",(Display::TableRowGroup,Some("table-header-group"))=>"table-header-group",(Display::TableRowGroup,Some("table-footer-group"))=>"table-footer-group",_=>display_css(style.display)}}
