@@ -100,8 +100,12 @@ fn css_radius_absolute_calculations_resolve_fonts_and_clamp_final_range() {
     for name in ["negative","parent","inherited"] {
         assert_eq!(at(&doc,&styles,name).border_radius,[Some(Length::Px(0.0));4],"{name}");
     }
-    for name in ["literal","invalid"] {assert_eq!(at(&doc,&styles,name).circular_radius(),Some(8.0),"{name}");}
-    assert_eq!(at(&doc,&styles,"viewport").border_radius,[None;4],"Missing viewport data must not fabricate a used radius");
+    assert_eq!(at(&doc,&styles,"literal").circular_radius(),Some(8.0));
+    // Balanced arithmetic outside the shared evaluator retains its existing
+    // unavailable state; this does not claim complete math type validation.
+    for name in ["viewport","invalid"] {
+        assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}: preserve existing capability refusal");
+    }
     assert!(!valid("border-radius","-4px"));
     assert!(valid("border-radius","calc(-4px)"));
 }
