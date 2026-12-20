@@ -128,3 +128,70 @@ fn rounded_border_opaque_span_canvas_different_material_pixel_signature() {
     }
     println!("rounded opaque native: pixel_hash={hash:016x}");
 }
+
+#[test]
+fn transparent_rounded_border_preserves_backdrop_and_straight_alpha_for_every_alpha() {
+    let patterned=|| {
+        let mut c=canvas(24,20,0);
+        for(i,p)in c.pixels.iter_mut().enumerate(){*p=(i as u32).wrapping_mul(0x010307)&0xffffff;}
+        c
+    };
+    for alpha in 0..=255 {
+        let mut actual=patterned();let original=actual.pixels.clone();
+        actual.fill_color_box(2,2,20,16,8.0,0,0,[0;4],Some(UniformBorder{width:4,color:0x1464dc,alpha}));
+        let mut other=patterned();
+        other.fill_color_box(2,2,20,16,8.0,0xffffff,0,[0;4],Some(UniformBorder{width:4,color:0x1464dc,alpha}));
+        assert_eq!(actual.pixels,other.pixels,"An absent color material cannot affect any pixel: alpha={alpha}");
+        for y in 7..13 {for x in 9..15 {
+            assert_eq!(actual.pixels[y*24+x],original[y*24+x],"Transparent interior: alpha={alpha},x={x},y={y}");
+        }}
+        assert_eq!(actual.pixels[2*24+2],original[2*24+2],"Excluded outer corner");
+        let mut straight=patterned();straight.fill_rect_alpha(12,2,1,1,0x1464dc,alpha);
+        assert_eq!(actual.pixels[2*24+12],straight.pixels[2*24+12],"Full stroke coverage uses ordinary source-over: alpha={alpha}");
+        if alpha==0{assert_eq!(actual.pixels,original,"Invisible border must leave every destination pixel intact");}
+    }
+    let mut partial=canvas(24,20,0xc86432);
+    partial.fill_color_box(2,2,20,16,8.0,0xffffff,0,[0;4],Some(UniformBorder{width:4,color:0x1464dc,alpha:128}));
+    // At local (2.5,2.5), the admitted R8 outer coverage is184/255,
+    // with no inner coverage. Half-alpha blue over (200,100,50) is (135,100,112).
+    assert_eq!(partial.pixels[4*24+4],0x876470);
+}
+
+#[test]
+fn transparent_rounded_border_collapsed_ring_matches_existing_outer_coverage() {
+    for width in [8,40] {for radius in [0.0,3.5,1000.0] {for alpha in [0,1,127,128,254,255] {
+        let mut actual=canvas(24,20,0xc86432);let mut reference=canvas(24,20,0xc86432);
+        let clip=ClipRect::new(3,1,17,16);actual.set_clip(Some(clip));reference.set_clip(Some(clip));
+        actual.fill_color_box(2,2,20,16,radius,0xabcdef,0,[0;4],Some(UniformBorder{width,color:0x1464dc,alpha}));
+        reference.fill_rounded_rect_alpha(2,2,20,16,radius,0x1464dc,alpha);
+        assert_eq!(actual.pixels,reference.pixels,"Exhausted inner box is the existing outer shape: width={width},radius={radius},alpha={alpha}");
+        assert_eq!(actual.clip(),clip);
+    }}}
+}
+
+#[test]
+fn transparent_rounded_border_square_and_invalid_geometry_keep_existing_contracts() {
+    for width in [0,1,4,8] {for alpha in [0,1,127,128,254,255] {
+        let mut actual=canvas(24,20,0xc86432);let mut square=canvas(24,20,0xc86432);
+        actual.fill_color_box(2,2,20,16,0.0,0xffffff,0,[0;4],Some(UniformBorder{width,color:0x1464dc,alpha}));
+        for(x,y,w,h)in border_segments(2,2,20,16,[width;4],[alpha;4]){square.fill_rect_alpha(x,y,w,h,0x1464dc,alpha);}
+        assert_eq!(actual.pixels,square.pixels,"Zero radius is the existing disjoint square stroke: width={width},alpha={alpha}");
+    }}
+    let mut actual=canvas(16,16,0xc86432);let before=actual.pixels.clone();
+    for(x,y,w,h,radius)in[(0,0,0,16,8.0),(0,0,16,-1,8.0),(0,0,16,16,f32::NAN),
+        (i32::MIN,i32::MIN,16,16,8.0),(i32::MAX,i32::MAX,16,16,8.0)] {
+        actual.fill_color_box(x,y,w,h,radius,0,0,[0;4],Some(UniformBorder{width:4,color:0,alpha:128}));
+    }
+    assert_eq!(actual.pixels,before);
+}
+
+#[test]
+fn transparent_border_admission_preserves_opaque_color_compositing() {
+    for radius in [0.0,2.5,8.0,1000.0] {for width in [0,1,4,20] {for alpha in [0,128,255] {
+        let mut actual=canvas(24,20,0xc86432);let mut previous=canvas(24,20,0xc86432);
+        let border=UniformBorder{width,color:0x1464dc,alpha};
+        actual.fill_color_box(2,2,20,16,radius,0x32a050,255,[0;4],Some(border));
+        previous.fill_rounded_border_rect(2,2,20,16,radius,0x32a050,border);
+        assert_eq!(actual.pixels,previous.pixels,"Existing opaque material remains exact: radius={radius},width={width},alpha={alpha}");
+    }}}
+}

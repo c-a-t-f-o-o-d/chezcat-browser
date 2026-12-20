@@ -3500,7 +3500,7 @@ impl<'a> Engine<'a> {
         let colors = style.border_color.map(|color| color.unwrap_or(style.color));
         // A color propagated to the canvas is not repainted on its source box.
         // https://drafts.csswg.org/css-backgrounds-3/#body-background
-        let background = if self.canvas_background==Some(index){None}else{style.background.and_then(|color|self.rect(x,y,outer_width,0,color))};
+        let mut background = if self.canvas_background==Some(index){None}else{style.background.and_then(|color|self.rect(x,y,outer_width,0,color))};
         // Keep the outer item bounds for geometry/hits. Color clipping changes
         // only coverage, using the actual used border and padding dimensions.
         let uniform = (border[0] > 0 && border == [border[0]; 4]
@@ -3527,6 +3527,17 @@ impl<'a> Engine<'a> {
             // Unequal rounded insets produce elliptical inner corners, outside
             // this circular-color slice. Preserve their existing decoration.
             let insets = if radius > 0.0 && insets != [insets[0]; 4] { [0; 4] } else { insets };
+            // A transparent color material still needs the circular stroke.
+            // Reuse the ordinary item admission and final-size bookkeeping;
+            // alpha zero leaves the original destination visible inside it.
+            if background.is_none() && style.background.is_none()
+                && radius > 0.0 && uniform.is_some()
+                && matches!(style.background_clip, None | Some(css::BackgroundClip::BorderBox)) {
+                background = self.rect(x, y, outer_width, 0, 0);
+                if let Some(item) = background {
+                    if let PaintItem::Rect { alpha, .. } = &mut self.layout.items[item] { *alpha = 0; }
+                }
+            }
             if let Some(item) = background.filter(|_| circular.is_some() || insets != [0; 4]) {
                 if let PaintItem::Rect { color, alpha, .. } = self.layout.items[item] {
                     self.layout.items[item] = PaintItem::RoundedRect {
@@ -7570,8 +7581,7 @@ impl<'a> Engine<'a> {
         let colors = style.border_color.map(|color| color.unwrap_or(style.color));
         let uniform_border = border == [0; 4] || (border == [border[0]; 4]
             && style.border_solid == [true; 4] && colors == [colors[0]; 4]
-            && style.border_alpha == [style.border_alpha[0]; 4]
-            && style.background.is_some());
+            && style.border_alpha == [style.border_alpha[0]; 4]);
         let rounded_decoration = html_image && padding == [padding[0]; 4]
             && uniform_border && style.background_image.is_none()
             && matches!(style.background_clip, None | Some(css::BackgroundClip::BorderBox));
@@ -7906,11 +7916,13 @@ impl<'a> Engine<'a> {
                         0
                     };
                 let height = bottom - y + decoration.padding[2] + border[2];
-                let rounded = decoration.radius > 0.0 && decoration.background.is_some();
+                let rounded = decoration.radius > 0.0
+                    && (decoration.background.is_some() || border[0] > 0);
                 if rounded {
                     items.push(PaintItem::RoundedRect {
                         node: decoration.node, x, y, width, height,
-                        color: decoration.background.unwrap(), alpha: 255,
+                        color: decoration.background.unwrap_or(0),
+                        alpha: if decoration.background.is_some() { 255 } else { 0 },
                         radius: decoration.radius,
                         border: (border[0] > 0).then_some(crate::paint::UniformBorder {
                             width: border[0], color: decoration.colors[0], alpha: decoration.alpha[0],
