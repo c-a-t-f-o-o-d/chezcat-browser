@@ -52,7 +52,7 @@ impl Geometry {
         if is_root {
             return match axis {
                 Axis::X => {
-                    if self.viewport_scroll_unavailable {
+                    if self.viewport_scroll_unavailable && request.is_some() {
                         return Err("Horizontal viewport scroll range is not measured.".into());
                     }
                     if let Some(value) = request {
@@ -525,6 +525,18 @@ mod tests {
         assert_eq!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(-4.0)).unwrap(), 0.0);
         assert_eq!((geometry.scroll_x, geometry.pending_scroll_x), (0, Some(0)));
         assert_eq!((geometry.scroll, geometry.pending_scroll), (25, Some(25)));
+    }
+
+    #[test]
+    fn unmeasured_root_horizontal_range_allows_offset_read_but_refuses_write() {
+        let (doc, forms, mut geometry) = fixture("<div style='height:600px'></div>", 1.0);
+        geometry.ensure_layout(&doc, &forms, &mut 64_000_000, &mut 64_000_000).unwrap();
+        geometry.viewport_scroll_unavailable = true;
+        assert_eq!(access(&mut geometry, &doc, &forms, "root", Axis::X, None).unwrap(), 0.0);
+        let before = (geometry.scroll_x, geometry.pending_scroll_x);
+        assert!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(1.0))
+            .unwrap_err().contains("Horizontal viewport scroll range is not measured"));
+        assert_eq!((geometry.scroll_x, geometry.pending_scroll_x), before);
     }
 
     #[test]
