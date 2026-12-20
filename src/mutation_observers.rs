@@ -114,14 +114,23 @@ impl Arena {
         for prototype in [self.observer_prototype, self.record_prototype].into_iter().flatten() {
             add(Edge::Object(prototype));
         }
-        for callback in self.observers.values().map(|observer| &observer.callback) {
-            Edge::value(callback, add);
+        for (&id, observer) in &self.observers {
+            add(Edge::Object(id));
+            Edge::value(&observer.callback, add);
+            for record in &observer.pending { Edge::value(&record.old_value, add); }
+        }
+        for (&id, record) in &self.records {
+            add(Edge::Object(id));
+            Edge::value(&record.old_value, add);
         }
     }
 
     pub(super) fn reachability_cost(&self) -> usize {
-        self.observers.len() + usize::from(self.observer_prototype.is_some())
-            + usize::from(self.record_prototype.is_some())
+        self.observers.len().saturating_mul(2)
+            .saturating_add(self.observers.values().map(|observer| observer.pending.len()).sum::<usize>())
+            .saturating_add(self.records.len().saturating_mul(2))
+            .saturating_add(usize::from(self.observer_prototype.is_some()))
+            .saturating_add(usize::from(self.record_prototype.is_some()))
     }
 }
 
@@ -799,3 +808,30 @@ impl Runtime {
 #[cfg(test)]
 #[path="mutation_attribute_filter_storage_tests.rs"]
 mod attribute_filter_storage_tests;
+
+#[cfg(test)]
+mod reachability_tests {
+    use super::*;
+
+    #[test]
+    fn pending_observer_and_exposed_record_keep_their_arena_values_live() {
+        let record = |old_value| Record {
+            target: 1, old_value, child_list: None, attribute: None,
+            added_nodes: None, removed_nodes: None,
+        };
+        let mut arena = Arena::default();
+        arena.observers.insert(7, Observer {
+            callback: Value::Function(5), targets: Vec::new(),
+            pending: vec![record(Value::Object(19))], scheduled: true,
+        });
+        arena.records.insert(13, record(Value::Object(23)));
+        let mut edges = Vec::new();
+        arena.reachability_edges(&mut |edge| edges.push(edge));
+        assert_eq!(arena.reachability_cost(), edges.len());
+        for id in [7, 13, 19, 23] {
+            assert!(edges.iter().any(|edge| matches!(edge, Edge::Object(found) if *found == id)),
+                "missing live MutationObserver arena object {id}");
+        }
+        assert!(edges.iter().any(|edge| matches!(edge, Edge::Function(5))));
+    }
+}
