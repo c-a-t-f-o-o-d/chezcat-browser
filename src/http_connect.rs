@@ -54,20 +54,35 @@ fn well_known_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     ))
 }
 
-fn local_use_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
-    let segments = ip.segments();
-    // RFC 6052 /48 splits the IPv4 address around a reserved zero octet.
-    // RFC 8215 also permits other translation formats under this prefix;
-    // infer an IPv4 destination only for this exact encoding.
-    if segments[..3] != [0x0064, 0xff9b, 0x0001] || segments[4] & 0xff00 != 0 {
+fn local_use_nat64_space(ip: std::net::Ipv6Addr) -> Option<AddressSpace> {
+    let bytes = ip.octets();
+    if bytes[..6] != [0, 0x64, 0xff, 0x9b, 0, 1] {
         return None;
     }
-    Some(std::net::Ipv4Addr::new(
-        (segments[3] >> 8) as u8,
-        segments[3] as u8,
-        segments[4] as u8,
-        (segments[5] >> 8) as u8,
-    ))
+    // RFC 8215 reserves the whole /48 for local use. The more-specific
+    // translator prefix is not encoded in the address, so an unrecognized
+    // member cannot safely be classified Public.
+    //
+    // RFC 6052 permits /48, /56, /64 and /96 encodings within this /48.
+    // Inspect each possible embedded IPv4 value for loopback precedence;
+    // ambiguity only makes admission stricter. The reserved u octet must be
+    // zero for these encodings. Zero IPv4 is not a usable translated peer.
+    if bytes[8] == 0 {
+        for octets in [
+            [bytes[6], bytes[7], bytes[9], bytes[10]],
+            [bytes[7], bytes[9], bytes[10], bytes[11]],
+            [bytes[9], bytes[10], bytes[11], bytes[12]],
+            [bytes[12], bytes[13], bytes[14], bytes[15]],
+        ] {
+            if octets != [0; 4]
+                && lna_address_space(IpAddr::V4(std::net::Ipv4Addr::from(octets)))
+                    == AddressSpace::Loopback
+            {
+                return Some(AddressSpace::Loopback);
+            }
+        }
+    }
+    Some(AddressSpace::Local)
 }
 
 fn six_to_four_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
@@ -96,13 +111,13 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return lna_address_space(IpAddr::V4(mapped));
             }
-            // The well-known NAT64 /96 prefix embeds an IPv4 destination.
-            // Apply the same LNA class before a translator can route it to a
-            // loopback or local service. RFC 3056 6to4 addresses also embed
-            // an IPv4 tunnel endpoint; apply its LNA class before connect.
-            // Adjacent IPv6 and public IPv4 retain their existing policies.
+            // Recognize local-use translation before general IPv6 ranges.
+            // Even an unknown more-specific format needs LNA admission.
+            if let Some(space) = local_use_nat64_space(ip) {
+                return space;
+            }
+            // The well-known NAT64 /96 and 6to4 forms embed IPv4 endpoints.
             if let Some(embedded) = well_known_nat64_ipv4(ip)
-                .or_else(|| local_use_nat64_ipv4(ip))
                 .or_else(|| six_to_four_ipv4(ip))
             {
                 return lna_address_space(IpAddr::V4(embedded));
