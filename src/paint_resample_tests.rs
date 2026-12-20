@@ -485,3 +485,46 @@ fn rounded_image_content_zero_radius_invalid_radius_and_extremes_are_bounded() {
         zero.rounded_fitted_image(rect,&bitmap,presentation,radius);assert_eq!(zero.pixels,before);assert_eq!(zero.clip(),clip);
     }
 }
+
+#[test]
+fn rounded_image_row_interiors_match_scalar_coverage_at_clipped_boundaries() {
+    let mut checked=0;
+    for (ox,oy) in [(-40,-20),(-1,2),(2,-1),(0,0),(30,20)] {
+        for width in [1,2,3,5,8,17,64] {for height in [1,2,7,32,65] {
+            let rect=ClipRect::new(ox,oy,width,height);
+            for requested in [0.0f32,0.01,0.25,0.5,2.5,1000.0] {
+                let radius=f64::from(requested).min(f64::from(width.min(height))*0.5);
+                let mask=RoundedImageClip{rect,radius};
+                for y in 0..80 {for (left,right) in [(0,96),(1,37),(5,5),(31,64)] {
+                    let row=mask.row(y,left,right);
+                    assert!(left<=row.full_left && row.full_left<=row.full_right && row.full_right<=right);
+                    for x in left..right {
+                        let expected=mask.coverage(x,y);assert_eq!(row.coverage(x),expected,"{ox},{oy} {width}x{height} r{radius} ({x},{y}) clip{left}..{right}");
+                        assert_eq!(expected,rounded_image_test_coverage(rect,x,y,requested));checked+=1;
+                    }
+                }}
+            }
+        }}
+    }
+    for rect in [ClipRect::new(i32::MIN,i32::MIN,i32::MAX,i32::MAX),ClipRect::new(-1_000_000_000,-999_999_990,2_000_000_000,2_000_000_000),ClipRect::new(i32::MAX-10,i32::MAX-10,30,30)] {
+        let mask=RoundedImageClip{rect,radius:10.5};for y in 0..8 {let row=mask.row(y,0,8);for x in 0..8 {assert_eq!(row.coverage(x),mask.coverage(x,y));}}
+    }
+    assert!(checked>10_000_000);
+}
+
+#[test]
+fn rounded_native_interiors_preserve_every_alpha_and_exact_corner_composite() {
+    let rect=ClipRect::new(-2,-1,11,7);let radius=3.5;
+    let mask=RoundedImageClip{rect,radius:f64::from(radius)};
+    for alpha in 0..=255u32 {
+        let bitmap=Bitmap{width:11,height:7,pixels:(0..77).map(|n|(alpha<<24)|((n*7919+0x197bfd)&0xffffff)).collect()};
+        let mut canvas=Canvas::new(12,9);canvas.fill_rect(0,0,12,9,0xc86432);
+        let clip=ClipRect::new(1,1,7,6);canvas.set_clip(Some(clip));let mut expected=canvas.pixels.clone();
+        for y in 1..6usize {for x in 1..8usize {
+            let pixel=bitmap.pixels[(y+1)*11+x+2];let destination=&mut expected[y*12+x];
+            *destination=image_mix_coverage([pixel;4],0,0,*destination,mask.coverage(x,y),None);
+        }}
+        canvas.rounded_fitted_image(rect,&bitmap,ImagePresentation{fit:ObjectFit::Fill,rendering:ImageRendering::Auto,position:[(0.5,0.0);2],natural:(11.0,7.0)},radius);
+        assert_eq!(canvas.pixels,expected,"alpha {alpha}");assert_eq!(canvas.clip(),clip);
+    }
+}
