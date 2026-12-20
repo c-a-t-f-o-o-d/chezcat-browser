@@ -85,6 +85,21 @@ fn local_use_nat64_space(ip: std::net::Ipv6Addr) -> Option<AddressSpace> {
     Some(AddressSpace::Local)
 }
 
+// RFC 4380 encodes a Teredo server IPv4 in bits 32..63 and the
+// complemented mapped client IPv4 in bits 96..127. Either endpoint can make
+// the tunnel less public than its outer IPv6 address suggests.
+fn teredo_address_space(ip: std::net::Ipv6Addr) -> Option<AddressSpace> {
+    let bytes = ip.octets();
+    if bytes[..4] != [0x20, 0x01, 0, 0] {
+        return None;
+    }
+    let server = std::net::Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]);
+    let client = std::net::Ipv4Addr::new(
+        !bytes[12], !bytes[13], !bytes[14], !bytes[15],
+    );
+    Some(lna_address_space(IpAddr::V4(server)).min(lna_address_space(IpAddr::V4(client))))
+}
+
 fn six_to_four_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     let segments = ip.segments();
     // RFC 3056 embeds the IPv4 tunnel endpoint immediately after 2002::/16.
@@ -114,6 +129,9 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             // Recognize local-use translation before general IPv6 ranges.
             // Even an unknown more-specific format needs LNA admission.
             if let Some(space) = local_use_nat64_space(ip) {
+                return space;
+            }
+            if let Some(space) = teredo_address_space(ip) {
                 return space;
             }
             // The well-known NAT64 /96 and 6to4 forms embed IPv4 endpoints.
