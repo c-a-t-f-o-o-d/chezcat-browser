@@ -26,14 +26,18 @@ fn corner(name: &str) -> Option<usize> {
 
 fn length(source: &str) -> Option<Option<Length>> {
     // Reuse the existing complete ASCII CSS number/dimension grammar. Negative
-    // radii are invalid even when their units exceed this renderer's subset.
+    // literal radii are invalid even when their units exceed this renderer's subset.
     if translate::number_end(source).and_then(|end| source[..end].parse::<f32>().ok()).is_some_and(|value| value < 0.0) {
         return None;
     }
     match translate::length(source, true) {
         Ok(Length::Px(value) | Length::Em(value) | Length::Rem(value)) if value < 0.0 => None,
         Ok(Length::Percent(value)) if value < 0.0 => None,
-        Ok(Length::Percent(_)) | Err(TransformSyntax::Unsupported) => Some(None),
+        // Percentages inside calculations still need the final box axes.
+        // Preserve unavailable state, including zero or canceled percentage
+        // terms, rather than inventing a circle by resolving against zero.
+        Ok(value) if value.has_percentage() => Some(None),
+        Err(TransformSyntax::Unsupported) => Some(None),
         Ok(value) => Some(Some(value)),
         Err(TransformSyntax::Invalid) => None,
     }
@@ -137,7 +141,10 @@ pub(super) fn cascade<'a>(
         let Some(value) = value.or_else(|| substituted.then_some([Some(Length::Px(0.0)); 4])) else { continue; };
         for index in 0..4 {
             if affected[index] {
-                result[index] = value[index].and_then(|length| length.resolve(0.0, font, root_font)).map(Length::Px);
+                // Clamp the final calculated radius to its nonnegative range
+                // after resolving fonts, without reviving a lower declaration.
+                result[index] = value[index].and_then(|length| length.resolve(0.0, font, root_font))
+                    .map(|value| Length::Px(value.max(0.0)));
                 done[index] = true;
             }
         }
