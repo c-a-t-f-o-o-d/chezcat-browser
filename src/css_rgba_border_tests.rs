@@ -76,3 +76,22 @@ fn rgba_border_direct_color_inherit_and_side_inherit_carry_computed_rgb_and_alph
     assert_eq!(at(&doc,&styles,"a").border_color,[None;4]);assert_eq!(at(&doc,&styles,"a").border_color.map(|rgb|rgb.unwrap_or(at(&doc,&styles,"a").color)),[0x0000ff;4]);assert_eq!(at(&doc,&styles,"a").border_alpha,[255;4]);
     assert_eq!(at(&doc,&styles,"b").border_color,[None;4]);assert_eq!(at(&doc,&styles,"b").border_alpha,[255;4]);
 }
+
+#[test]
+fn rgba_border_short_and_long_hex_keep_alpha_through_variables_and_sides() {
+    let (doc, styles) = styles("#parent{--line:#818B9866}\
+        #a{border-bottom:1px solid var(--line)}\
+        #b{border:2px solid #abc8;border-left-color:#11223300}\
+        #c{border:3px solid #abc;border-color:#1234 #zzzz;border-right:4px solid #abcde}");
+    let a = at(&doc, &styles, "a");
+    assert_eq!((a.border_color[2], a.border_alpha[2]), (Some(0x818b98), 102));
+    assert_eq!(a.border_solid, [false, false, true, false]);
+    let b = at(&doc, &styles, "b");
+    assert_eq!(b.border_alpha, [136, 136, 136, 0]);
+    assert_eq!(b.border_color[0], Some(0xaabbcc));
+    assert_eq!(b.border_color[3], Some(0x112233));
+    let c = at(&doc, &styles, "c");
+    assert_eq!(c.border_alpha, [255; 4]);
+    assert_eq!(c.border_width, [Length::Px(3.0); 4]);
+    assert_eq!(c.border_color, [Some(0xaabbcc); 4]);
+}
