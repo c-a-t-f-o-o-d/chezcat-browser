@@ -159,7 +159,10 @@ fn transparent_rounded_border_preserves_backdrop_and_straight_alpha_for_every_al
 
 #[test]
 fn transparent_rounded_border_collapsed_ring_matches_existing_outer_coverage() {
-    for width in [8,40] {for radius in [0.0,3.5,1000.0] {for alpha in [0,1,127,128,254,255] {
+    // The older outer primitive quantizes coverage-times-alpha first.
+    // Exact shape equality uses alpha endpoints; partial-alpha source-over
+    // is independently checked by the all-alpha/known-pixel test above.
+    for width in [8,40] {for radius in [0.0,3.5,1000.0] {for alpha in [0,255] {
         let mut actual=canvas(24,20,0xc86432);let mut reference=canvas(24,20,0xc86432);
         let clip=ClipRect::new(3,1,17,16);actual.set_clip(Some(clip));reference.set_clip(Some(clip));
         actual.fill_color_box(2,2,20,16,radius,0xabcdef,0,[0;4],Some(UniformBorder{width,color:0x1464dc,alpha}));
