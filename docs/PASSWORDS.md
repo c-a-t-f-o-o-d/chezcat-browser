@@ -55,8 +55,9 @@ respects `autocomplete=off` and does not fill `autocomplete=new-password`
 controls. It refuses cross-origin actions, conflicting submit-button overrides,
 ambiguous usernames and multiple password fields. Filling refuses an already
 populated password field.
-A username must be empty or already match the selected saved record. Form and
-navigation identities are checked again after system authentication and after
+A username must be empty or already match the selected saved record. A single
+email-type username is supported when its value is a valid email address. Form
+and navigation identities are checked again after system authentication and after
 username event handlers, before any password is inserted.
 
 Origins match by scheme, host and effective port. A credential for
@@ -67,8 +68,8 @@ HTTP loopback origins for local development, but automatic form integration
 still requires HTTPS.
 
 The browser's current form subset does not support every input type or sign-in
-flow. Email-type controls, script-only/SPA submissions, multi-step flows,
-iframes, automatic page-load fill and password-change generation are outside
+flow. Multiple-address email controls, script-only/SPA submissions, multi-step
+flows, iframes, automatic page-load fill and password-change generation are outside
 this initial integration. Manual record management remains available.
 
 ## Storage and key protection

@@ -111,7 +111,7 @@ fn retain_editor(editor: &mut Editor, mut keep: impl FnMut(usize, char) -> bool)
     editor.offset = editor.offset.min(write);
 }
 
-fn email_address(chars: &[char]) -> bool {
+pub(crate) fn email_address(chars: &[char]) -> bool {
     let Some(at) = chars.iter().position(|&ch| ch == '@') else { return false; };
     if at == 0 || !chars[..at].iter().all(|&ch| ch.is_ascii_alphanumeric()
         || matches!(ch, '.'|'!'|'#'|'$'|'%'|'&'|'\''|'*'|'+'|'/'|'='|'?'|'^'|'_'|'`'|'{'|'|'|'}'|'~'|'-')) { return false; }
