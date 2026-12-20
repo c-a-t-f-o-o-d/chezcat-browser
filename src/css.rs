@@ -613,6 +613,7 @@ pub struct Style {
     pub(crate) word_spacing_known: bool,
     pub(crate) letter_spacing: Length,
     pub(crate) letter_spacing_known: bool,
+    pub(crate) spacing_rtl: bool,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
     pub scroll_padding: [Length; 4],
@@ -647,6 +648,7 @@ pub struct Style {
     /// Row gap, column gap; percentages use the respective content-box axis.
     pub gap: [Length; 2],
     pub grid_columns: GridColumns,
+    pub(crate) grid_column: [grid_tracks::GridLine; 2],
     pub grid_auto_stretch: bool,
     pub border_spacing: [Length; 2],
     /// Inherited physical caption placement; false is the initial top side.
@@ -700,6 +702,7 @@ impl Default for Style {
             word_spacing_known: true,
             letter_spacing: Length::Px(0.0),
             letter_spacing_known: true,
+            spacing_rtl: false,
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
             scroll_padding: [Length::Auto; 4],
@@ -730,6 +733,7 @@ impl Default for Style {
             flex_basis: Length::Auto,
             gap: [Length::Px(0.0); 2],
             grid_columns: GridColumns::default(),
+            grid_column: [grid_tracks::GridLine::Auto; 2],
             grid_auto_stretch: true,
             border_spacing: [Length::Px(2.0); 2],
             caption_bottom: false,
@@ -770,6 +774,7 @@ impl Style {
             letter_spacing_known: parent.letter_spacing_known,
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
+            spacing_rtl: parent.spacing_rtl,
             ..Self::default()
         }
     }
@@ -846,6 +851,7 @@ struct Selector {
 impl Selector{fn depends_on_hover(&self)->bool{self.target==SelectorTarget::Element&&self.parts.iter().any(|p|p.hover||p.negations.iter().chain(&p.groups).chain(&p.relational).flatten().any(Selector::depends_on_hover))}}
 
 struct Rule {
+    layer: usize,
     selectors: Vec<Selector>,
     declarations: Vec<Declaration>,
 }
@@ -1382,6 +1388,7 @@ fn compute_cascade(
         }
         let mut applicable = Vec::new();
         let mut has_transform = false;
+        let mut has_direction = false;
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
         } else { rule_candidates::Candidates::All(0..rules.len()) };
@@ -1420,6 +1427,7 @@ fn compute_cascade(
                 }
                 for (declaration_order, declaration) in rule.declarations.iter().enumerate() {
                     has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
+                    has_direction |= declaration.name == "direction";
                     applicable.push((
                         (
                             declaration.important,
@@ -1450,6 +1458,7 @@ fn compute_cascade(
             } else { Vec::new() }
         } else { Vec::new() };
         for (order, declaration) in inline.iter().enumerate() {
+            has_direction |= declaration.name == "direction";
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 has_transform = true;
                 if transform_meter.is_some() {
@@ -1469,7 +1478,14 @@ fn compute_cascade(
             let comparisons = if count < 2 { 0 } else { count.saturating_mul(usize::BITS as usize - count.leading_zeros() as usize) };
             meter.work(comparisons)?;
         }
-        applicable.sort_by_key(|(priority, _)| *priority);
+        // Inline declarations keep precedence within each importance group.
+        // Among stylesheet rules, compare layers before specificity and
+        // reverse the layer order for important declarations.
+        applicable.sort_by_key(|&(p, _)| {
+            let layer = if p.1 { 0 } else { rules[p.3].layer };
+            let rank = if p.0 { usize::MAX - layer } else { layer };
+            (p.0, p.1, rank, p.2, p.3, p.4)
+        });
         let cascade = |budget: &mut custom_properties::Budget| custom_properties::Variables::cascade(&inherited_variables,
             applicable.iter().map(|(_,declaration)|*declaration), budget);
         variables[index] = if let Some(meter) = meter.as_deref_mut() { meter.variables(&mut variable_budget, cascade)? } else { cascade(&mut variable_budget) };
@@ -1502,6 +1518,40 @@ fn compute_cascade(
         };
         style.position = computed_position;
         position_known[index] = known;
+        // Map logical spacing against the winning direction, even if it is
+        // declared after a physical or logical edge in the same rule.
+        if node.namespace == crate::html::Namespace::Html {
+            if let Some(dir) = doc.attr(index, "dir") {
+                if dir.eq_ignore_ascii_case("rtl") || dir.eq_ignore_ascii_case("ltr") {
+                    style.spacing_rtl = dir.eq_ignore_ascii_case("rtl");
+                }
+            }
+        }
+        if has_direction {
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+            } else if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+            }
+            for (_, declaration) in applicable.iter().rev().filter(|(_, d)| d.name == "direction") {
+                let resolve = |budget: &mut custom_properties::Budget| {
+                    box_spacing::direction(&declaration.value, parent.spacing_rtl, &variables[index], budget)
+                };
+                let rtl = if let Some(meter) = meter.as_deref_mut() {
+                    meter.source(declaration.value.len())?;
+                    meter.variables(&mut variable_budget, resolve)?
+                } else if let Some(meter) = transform_meter.as_deref_mut() {
+                    meter.source(declaration.value.len())?;
+                    meter.variables(&mut variable_budget, resolve)?
+                } else {
+                    resolve(&mut variable_budget)
+                };
+                if let Some(rtl) = rtl {
+                    style.spacing_rtl = rtl;
+                    break;
+                }
+            }
+        }
         let mut has_radius = false;
         let mut sheet_background_clip = Some(BackgroundClip::BorderBox);
         let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
@@ -1517,6 +1567,7 @@ fn compute_cascade(
         let mut sheet_align_items = style.align_items;
         let mut sheet_align_self = style.align_self;
         let mut sheet_grid_columns = GridColumns::default();
+        let mut sheet_grid_placement = style.grid_column;
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
         let mut font_known=parent_font_known;
         if node.namespace==crate::html::Namespace::Svg {
@@ -1536,7 +1587,7 @@ fn compute_cascade(
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 continue;
             }
-            if declaration.name == "position" { continue; }
+            if matches!(declaration.name.as_str(), "position" | "direction") { continue; }
             if let Some(meter) = meter.as_deref_mut() { meter.source(declaration.name.len().saturating_add(declaration.value.len()))?; }
             if radius::property(&declaration.name) { has_radius = true; continue; }
             if declaration.name == "place-items" {
@@ -1621,10 +1672,10 @@ fn compute_cascade(
                 }
                 continue;
             }
-            if declaration.name == "grid-template-columns" {
+            if matches!(declaration.name.as_str(), "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end") {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     grid_tracks::apply(&mut style, &parent, declaration, priority.1,
-                        &mut sheet_grid_columns, &variables[index], budget)
+                        &mut sheet_grid_columns, &mut sheet_grid_placement, &variables[index], budget)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
@@ -2109,18 +2160,23 @@ fn parse_sheet(source:&str,rules:&mut Vec<Rule>) {
 }
 
 fn parse_sheet_with_media(source:&str,rules:&mut Vec<Rule>,environment:Option<MediaEnvironment>,maximum_blocks:usize)->Result<(),String> {
-    parse_sheet_with_media_inner(source,rules,environment,maximum_blocks,None,None,None).map_err(|error| match error {
+    let first = rules.len();
+    let mut layers = media::Layers::default();
+    parse_sheet_with_media_inner(source,rules,environment,maximum_blocks,None,None,None,&mut layers).map_err(|error| match error {
         SheetParseFailure::Budget(message) | SheetParseFailure::Rejected(message) => message,
-    })
+    })?;
+    layers.finish(&mut rules[first..]);
+    Ok(())
 }
 enum SheetParseFailure { Budget(String), Rejected(String) }
 fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Option<MediaEnvironment>,maximum_blocks:usize,
-    mut selector_meter:Option<&mut CssBudget<'_>>,mut transform_meter:Option<&mut CssBudget<'_>>,deadline:Option<Instant>)->Result<(),SheetParseFailure> {
+    mut selector_meter:Option<&mut CssBudget<'_>>,mut transform_meter:Option<&mut CssBudget<'_>>,deadline:Option<Instant>,
+    layers:&mut media::Layers)->Result<(),SheetParseFailure> {
     let first=rules.len();
     let mut allocation_failed=false;
     let mut budget_failure=None;
     let mut blocks=0u8;
-    let result=media::walk(source,maximum_blocks,environment,|prelude,body,active| {
+    let result=media::walk_layered(source,maximum_blocks,environment,Some(layers),|prelude,body,active,layer| {
         if blocks==0 {
             if let Err(error)=check_css_deadline(deadline) {
                 budget_failure=Some(error);
@@ -2156,7 +2212,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
                 };
                 if !selectors.is_empty() && !declarations.is_empty() {
                     if rules.try_reserve(1).is_err() {allocation_failed=true;return false;}
-                    rules.push(Rule{selectors,declarations});
+                    rules.push(Rule{layer,selectors,declarations});
                 }
             }
         }
@@ -4725,6 +4781,16 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         name => {
+            if let Some(sides) = box_spacing::logical_sides(name, style.spacing_rtl) {
+                let margin = name.starts_with("margin-");
+                if let Some(values) = box_spacing::logical_values(&value, margin, sides.len()) {
+                    let edges = if margin { &mut style.margin } else { &mut style.padding };
+                    for (&side, value) in sides.iter().zip(values) {
+                        edges[side] = value;
+                    }
+                }
+                return;
+            }
             for (side, index) in [("top", 0), ("right", 1), ("bottom", 2), ("left", 3)] {
                 if name == format!("margin-{side}") {
                     if let Some(value) = box_spacing::length(&value, true) {
@@ -4817,6 +4883,10 @@ fn rgba_number(text:&str)->Option<f64> {
 fn border_color_value(value:&str)->Option<(Option<u32>,u8)> {
     if value=="currentcolor" {return Some((None,255));}
     if value=="transparent" {return Some((Some(0),0));}
+    if value.starts_with('#') && matches!(value.len(), 5 | 9) {
+        let ParsedColor::Solid(argb) = parse_solid_color(value)? else { return None; };
+        return Some((Some(argb & 0xffffff), (argb >> 24) as u8));
+    }
     if let Some(body)=value.strip_prefix("rgba(").and_then(|body|body.strip_suffix(')')) {
         if value.len()>2048 {return None;}
         let mut fields=body.split(',').map(|field|field.trim_matches(|ch:char|ch.is_ascii_whitespace()));
