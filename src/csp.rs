@@ -27,6 +27,16 @@ const MAX_SOURCES: usize = 128;
 const MAX_TOKEN_BYTES: usize = 2048;
 const MAX_DIAGNOSTICS: usize = 24;
 
+/// URL eligibility for a credential-free, display-only image. The transport
+/// must also check the resolved address before connecting on every hop.
+pub(crate) fn public_https_image(origin: &HttpUrl, target: &HttpUrl) -> bool {
+    let host = target.host.trim_end_matches('.');
+    origin.secure && target.secure && target.port == 443
+        && host.contains('.') && host.parse::<std::net::IpAddr>().is_err()
+        && !host.ends_with(".localhost") && !host.ends_with(".local")
+        && !origin.same_origin(target)
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct PolicySet {
     origin: Option<Location>,
@@ -604,9 +614,9 @@ impl PolicySet {
         Ok(())
     }
 
-    /// Only extend automatic image fetching to explicitly named asset
-    /// origins. A wildcard, scheme, absent policy or local document alone
-    /// grants no new network access. The response must also be public.
+    /// Apply the document's image sources before allowing a network request.
+    /// Unmarked HTTPS images may use the public-address transport. Other
+    /// foreign images still require an explicit asset host and response grant.
     pub(crate) fn check_network_image(
         &self, node: usize, origin: &HttpUrl, target: &HttpUrl, unmarked: bool,
     ) -> Result<(), String> {
@@ -623,6 +633,9 @@ impl PolicySet {
             || !self.origin.as_ref().and_then(|p| p.url.as_ref()).is_some_and(|p| origin.same_origin(p))
         {
             return Err("Cross-origin image request is outside the public image profile.".into());
+        }
+        if public_https_image(origin, target) {
+            return Ok(());
         }
         if self.active(node)?.any(|policy| policy.images.as_ref().is_some_and(|sources|
             sources.iter().any(|s| matches!(s,
@@ -1736,7 +1749,39 @@ mod tests {
     }
 
     #[test]
-    fn public_image_preflight_keeps_exact_host_and_defers_require_corp_to_response() {
+    fn public_image_https_admission_obeys_document_and_element_policy() {
+        let page = location("https://example.test/");
+        let origin = page.url.as_ref().unwrap();
+        let asset = location("https://assets.other.test/images?q=tile").url.unwrap();
+        let open = PolicySet::new(&page);
+        assert!(open.check_network_image(1, origin, &asset, true).is_ok());
+        for field in ["script-src 'none'", "img-src *", "img-src https:", "default-src https:",
+                      "default-src 'none'; img-src https://*.other.test"] {
+            assert!(policy(field).check_network_image(1, origin, &asset, true).is_ok(), "{field}");
+        }
+        for field in ["img-src 'self'", "default-src 'none'", "img-src https://elsewhere.test",
+                      "img-src https://assets.other.test/icons/"] {
+            assert!(policy(field).check_network_image(1, origin, &asset, true).is_err(), "{field}");
+        }
+        let mut later = open.clone();
+        later.add_meta("img-src 'self'", 2);
+        assert!(later.check_network_image(1, origin, &asset, true).is_ok());
+        assert!(later.check_network_image(usize::MAX, origin, &asset, true).is_err());
+        assert!(open.check_network_image(1, origin, &asset, false).is_err());
+        assert!(open.check_network_image(1, &asset, origin, true).is_err());
+        assert!(PolicySet::new(&Location::home()).check_network_image(1, origin, &asset, true).is_err());
+        let insecure = location("http://example.test/");
+        assert!(PolicySet::new(&insecure).check_network_image(
+            1, insecure.url.as_ref().unwrap(), &asset, true).is_err());
+        for url in ["http://assets.other.test/", "https://assets.other.test:8443/",
+                    "https://localhost/", "https://sub.localhost./", "https://printer.local/",
+                    "https://intranet/", "https://127.0.0.1/", "https://[::1]/"] {
+            assert!(open.check_network_image(1, origin, &location(url).url.unwrap(), true).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn public_image_preflight_respects_explicit_host_and_defers_require_corp_to_response() {
         let origin = location("https://example.test/");
         let origin = origin.url.as_ref().unwrap();
         let exact = location("https://cdn.example.test/public.ppm");
@@ -1775,8 +1820,10 @@ mod tests {
         assert!(exact.check_network_image_redirected(
             1, origin, final_target.url.as_ref().unwrap(), false, true).is_err());
         let wildcard = policy("img-src https://*.example.test/assets/entry.ppm");
+        assert!(wildcard.check_network_image(
+            1, origin, final_target.url.as_ref().unwrap(), true).is_err());
         assert!(wildcard.check_network_image_redirected(
-            1, origin, final_target.url.as_ref().unwrap(), true, true).is_err());
+            1, origin, final_target.url.as_ref().unwrap(), true, true).is_ok());
         let mut intersected = exact.clone();
         intersected.add_header("img-src 'self'");
         assert!(intersected.check_network_image_redirected(
@@ -1902,8 +1949,10 @@ mod tests {
         assert!(embedder.allows_external(1, None, &target).is_err());
         let p = policy("img-src *.example.test");
         assert!(p.allows_image(1, &target).is_ok());
-        assert!(p.check_network_image(1, &location("https://example.test/").url.unwrap(),
-            &target.url.unwrap(), true).is_err());
+        let origin = location("https://example.test/").url.unwrap();
+        let image = target.url.unwrap();
+        assert!(p.check_network_image(1, &origin, &image, true).is_ok());
+        assert!(p.check_network_image(1, &origin, &image, false).is_err());
     }
 
     #[test]
