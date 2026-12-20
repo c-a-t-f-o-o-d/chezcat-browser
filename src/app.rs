@@ -780,6 +780,19 @@ impl App {
     pub(crate) fn confirm_local_network_prompt(&self, token: u64, allow: bool) {
         self.local_network_access.confirm(token, allow);
     }
+
+    // A failed or canceled provisional load keeps the old page visible. Give
+    // its future resources a fresh trace after retiring the old generation;
+    // already-started requests retain their canceled authority.
+    fn restore_retained_document_access(&mut self) {
+        if !self.document.scripting_enabled { return; }
+        let (Some(origin), Some(space)) = (self.location.url.clone(), self.document_address_space) else { return; };
+        let trace = crate::network_trace::Trace::default();
+        if trace.set_local_network_owner(self.local_network_access.clone()).is_ok()
+            && trace.bind_document_address(origin, space).is_ok() {
+            self.resource_network = trace;
+        }
+    }
     /// Called at startup; trust is immutable for all requests in this worker.
     pub fn use_trust_store(&mut self, trust: std::sync::Arc<crate::trust::Store>) {
         self.cancel_pending();
@@ -903,6 +916,7 @@ impl App {
     }
     pub fn stop_loading(&mut self) {
         let was_loading=self.is_loading();
+        let retained_document = self.pending.as_ref().is_some_and(|pending| !pending.committed);
         self.retire_queued_fragment();
         let interrupted=self.stop_native_page();
         self.stop_media();
@@ -911,6 +925,7 @@ impl App {
         }
         self.cancel_script_requests();
         self.cancel_pending();
+        if retained_document { self.restore_retained_document_access(); }
         self.stop_audio();
         self.address.set(&self.location.display());
         self.status = "Loading stopped.".to_owned();
@@ -1359,6 +1374,7 @@ impl App {
                 .is_some_and(|pending| pending.id == completion.id)
             {
                 let pending = self.pending.take().unwrap();
+                let retained_document = !pending.committed;
                 changed = true;
                 match completion.result {
                     Ok(end) if end.download => {
@@ -1400,6 +1416,7 @@ impl App {
                         ));
                     }
                 }
+                if retained_document { self.restore_retained_document_access(); }
             }
         }
         changed
@@ -1582,6 +1599,7 @@ impl App {
     fn reject_loaded_navigation(&mut self, destination: &str, retained: bool) {
         if let Some(pending) = &mut self.pending { pending.committed = false; }
         self.cancel_pending();
+        if retained { self.restore_retained_document_access(); }
         self.address.set(&self.location.display());
         let display = if retained { "The previous page is still displayed." }
                       else { "The document could not start." };
@@ -6916,9 +6934,15 @@ mod tests {
         app.activate_control(read);
         assert_eq!(app.document.title, next);
         app.stop_loading();
+        let access = app.resource_network.document_access(false).unwrap().unwrap();
+        assert_eq!(access.generation, app.local_network_access.generation().unwrap(),
+            "stopped provisional navigation must restore the retained page's network authority");
         app.open_address(&format!("{}/empty", site.url));
         app.wait_for_load();
         assert!(app.failed);
+        let access = app.resource_network.document_access(false).unwrap().unwrap();
+        assert_eq!(access.generation, app.local_network_access.generation().unwrap(),
+            "failed provisional navigation must restore the retained page's network authority");
         app.activate_control(read);
         assert_eq!(app.document.title, next);
         assert_eq!(app.location.display(), next);
