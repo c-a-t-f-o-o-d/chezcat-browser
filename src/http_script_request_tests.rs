@@ -1399,3 +1399,145 @@ fn document_address_space_uses_final_connected_peer() {
     assert_eq!(pool.document_address_space().unwrap(), AddressSpace::Loopback);
     assert_eq!(site.seen.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn local_network_pool_sends_only_after_browser_grant_and_stops_after_revocation() {
+    let site = Site::new();
+    site.put("/touch", 200, "", b"device");
+    let source = crate::url::parse("https://public.example/").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner.clone()).unwrap();
+    trace.bind_document_address(source.clone(), AddressSpace::Public).unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| pool.fetch_kind(&site.url("/touch"), 128, None,
+            FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(site.count(), 0, "no request byte can precede the prompt");
+        let prompt = owner.take_prompt().unwrap();
+        assert_eq!(prompt.target, AddressSpace::Loopback);
+        owner.confirm(prompt.token, true);
+        assert_eq!(pending.join().unwrap().unwrap().body, b"device");
+    });
+    assert_eq!(site.count(), 1);
+    owner.revoke_all();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| pool.fetch_kind(&site.url("/touch"), 128, None,
+            FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, false);
+        assert!(pending.join().unwrap().unwrap_err().contains("permission was denied"));
+    });
+    assert_eq!(site.count(), 1, "revoked connection must send no second request");
+}
+
+#[test]
+fn local_network_unbound_page_trace_denies_resources_but_allows_top_level_document() {
+    let site = Site::new();
+    site.put("/page", 200, "Content-Type: text/html\r\n", b"<title>device</title>");
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner).unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
+    let error = pool.fetch_kind(&site.url("/page"), 128, None, FetchMode::Normal, "image").unwrap_err();
+    assert!(error.contains("not verified yet"), "{error}");
+    assert_eq!(site.count(), 0);
+    let document = pool.fetch_document(&site.url("/page"), &Request::Get,
+        FetchMode::Normal).unwrap();
+    assert_eq!(document.body, b"<title>device</title>");
+    assert_eq!(site.count(), 1);
+}
+
+#[test]
+fn local_network_page_initiated_document_post_is_guarded_before_socket() {
+    let site = Site::new();
+    site.respond(Some("POST"), "/submit", 200, "Content-Type: text/html\r\n", b"accepted");
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner.clone()).unwrap();
+    trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0,
+        AddressSpace::Public).unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
+    let post = Request::FormPost { body: b"a=1".to_vec(), origin: None,
+        encoding: FormPostEncoding::UrlEncoded };
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| pool.fetch_document(&site.url("/submit"), &post,
+            FetchMode::Normal));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(site.count(), 0);
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, false);
+        assert!(pending.join().unwrap().unwrap_err().contains("permission was denied"));
+    });
+    assert_eq!(site.count(), 0, "denied POST must not reach the local service");
+    owner.revoke_all();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| pool.fetch_document(&site.url("/submit"), &post,
+            FetchMode::Normal));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, true);
+        assert_eq!(pending.join().unwrap().unwrap().body, b"accepted");
+    });
+    assert_eq!(site.count(), 1);
+}
+
+#[test]
+fn local_network_redirect_rechecks_permission_after_revocation() {
+    let next = Site::new();
+    next.put("/touch", 200, "", b"private");
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first_port = first.local_addr().unwrap().port();
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let server_owner = owner.clone();
+    let redirect = next.url("/touch").display();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = first.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+            assert!(head.len() < 4096);
+        }
+        assert!(head.starts_with(b"GET /first HTTP/1.1\r\n"));
+        server_owner.revoke_all();
+        stream.write_all(format!("HTTP/1.1 302 Redirect\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+    });
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner.clone()).unwrap();
+    trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0,
+        AddressSpace::Public).unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
+    let initial = crate::url::parse(&format!("http://127.0.0.1:{first_port}/first")).unwrap().0;
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let request = scope.spawn(|| pool.fetch_kind(&initial, 128, None,
+            FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, true);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, false);
+        assert!(request.join().unwrap().unwrap_err().contains("permission was denied"));
+    });
+    server.join().unwrap();
+    assert_eq!(next.count(), 0, "redirect destination saw no request after revocation");
+}

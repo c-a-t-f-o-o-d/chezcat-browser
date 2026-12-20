@@ -72,6 +72,7 @@ enum Action {
     CookieClear,
     ConfirmCookieClear,
     PrivacyOptions,
+    LocalNetworkClear,
     BrowsingClear,
     ConfirmBrowsingClear,
     RecordHistory,
@@ -647,6 +648,8 @@ impl App {
             Ok(()) => cleared.push("learned HTTPS rules".into()),
             Err(error) => failed.push(format!("HTTPS rules: {error}")),
         }
+        self.local_network_access.revoke_all();
+        cleared.push("this tab's local-network permissions".into());
         if failed.is_empty() {
             self.leave_browser_panel();
             if let Some(panel) = &mut self.browser_panel { panel.error.clear(); }
@@ -1635,6 +1638,7 @@ impl App {
                     (Action::BrowsingClear, "Clear visits, cookies and HTTPS rules..."),
                     (Action::CookieClear, "Clear session cookies..."),
                     (Action::HstsClear, "Clear learned HTTPS rules..."),
+                    (Action::LocalNetworkClear, "Revoke this tab's local-network permissions"),
                 ].into_iter().enumerate() {
                     add(action, Rect { x: body.x, y: body.y + 30 + index as i32 * 48 - panel.scroll,
                         w: body.w, h: 34 }, label, true);
@@ -1745,7 +1749,7 @@ impl App {
         if matches!(action, Action::HistoryOptions | Action::PrivacyOptions) {
             return self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::Settings));
         }
-        if matches!(action, Action::HstsClear | Action::CookieClear | Action::BrowsingClear) {
+        if matches!(action, Action::HstsClear | Action::CookieClear | Action::BrowsingClear | Action::LocalNetworkClear) {
             return self.browser_panel.as_ref().is_some_and(|panel| matches!(panel.kind, PanelKind::Privacy));
         }
         matches!(
@@ -2208,6 +2212,11 @@ impl App {
             Action::ApplySearch => self.apply_history_search(),
             Action::HistoryClear => self.show_history_clear(),
             Action::PrivacyOptions => self.show_privacy_options(),
+            Action::LocalNetworkClear => {
+                self.local_network_access.revoke_all();
+                self.status = "Revoked this tab's local-network permissions.".into();
+                self.leave_browser_panel();
+            },
             Action::BrowsingClear => self.show_browsing_clear(),
             Action::ConfirmBrowsingClear => self.confirm_browsing_clear(),
             Action::HstsClear => self.show_hsts_clear(),
@@ -3381,7 +3390,7 @@ fn panel_button(
     );
     let destructive = matches!(
         control.action,
-        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmCookieClear | Action::ConfirmBrowsingClear | Action::ConfirmDeleteFolder
+        Action::Delete | Action::ConfirmClear | Action::ConfirmHstsClear | Action::ConfirmCookieClear | Action::ConfirmBrowsingClear | Action::LocalNetworkClear | Action::ConfirmDeleteFolder
     );
     let (background, foreground) = if !control.enabled {
         (palette.background, palette.muted)
@@ -3574,6 +3583,82 @@ fn bookmark_title(value: &str, fallback: &str) -> String {
 #[cfg(test)]
 #[path = "app_browser_ui_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod local_network_ui_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn privacy_action_revokes_tab_local_network_grant() {
+        let mut app = App::new();
+        let origin = crate::url::parse("https://public.example/").unwrap().0;
+        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        let trace = crate::network_trace::Trace::default();
+        trace.set_local_network_owner(app.local_network_access.clone()).unwrap();
+        trace.bind_document_address(origin, crate::http::AddressSpace::Public).unwrap();
+        let cancel = AtomicBool::new(false);
+        let trust = crate::trust::Store::unconfigured();
+        let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
+        let take = |app: &App| {
+            let until = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(prompt) = app.take_local_network_prompt() { break prompt; }
+                assert!(Instant::now() < until, "browser-owned permission prompt was not queued");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| pool.fetch_kind(&target, 64, None,
+                crate::http::FetchMode::Normal, "image"));
+            let prompt = take(&app);
+            app.confirm_local_network_prompt(prompt.token, true);
+            let _ = request.join().unwrap();
+        });
+        app.show_privacy_options();
+        assert!(app.browser_body_action(Action::LocalNetworkClear));
+        app.browser_activate(Action::LocalNetworkClear);
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| pool.fetch_kind(&target, 64, None,
+                crate::http::FetchMode::Normal, "image"));
+            let prompt = take(&app);
+            app.confirm_local_network_prompt(prompt.token, false);
+            assert!(request.join().unwrap().unwrap_err().contains("permission was denied"));
+        });
+    }
+
+    #[test]
+    fn page_initiated_app_navigation_uses_previous_public_socket_context() {
+        let mut app = App::new();
+        let source = crate::url::parse("https://public.example/").unwrap().0;
+        app.location = Location { url: Some(source.clone()), path: None, root: None, fragment: None };
+        app.document_address_space = Some(crate::http::AddressSpace::Public);
+        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        app.start_checked_request(NavigationRequest {
+            location: Location { url: Some(target), path: None, root: None, fragment: None },
+            kind: NavigationKind::New,
+            mode: crate::http::FetchMode::Normal,
+            request: crate::http::Request::Get,
+            form_policy: None,
+            link_origin: Some(Some(source)),
+            link_policy: None,
+            native_form_origin: None,
+            local: false,
+        });
+        let until = Instant::now() + Duration::from_secs(3);
+        let prompt = loop {
+            if let Some(prompt) = app.take_local_network_prompt() { break prompt; }
+            assert!(Instant::now() < until, "page-initiated navigation lacked a local-network prompt");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(prompt.target, crate::http::AddressSpace::Loopback);
+        assert_eq!(prompt.origin.host, "public.example");
+        app.confirm_local_network_prompt(prompt.token, false);
+        app.wait_for_load();
+        assert!(app.failed, "denied local navigation must fail");
+    }
+}
 
 #[cfg(test)]
 #[path = "app_history_ui_tests.rs"]

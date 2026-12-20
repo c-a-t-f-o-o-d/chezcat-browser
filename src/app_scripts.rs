@@ -767,7 +767,7 @@ impl App {
             blocking: Arc::new(crate::blocking::Policy::new(
                 &self.profile.data().settings.blocking,
             )),
-            network: self.network.clone(),
+            network: self.resource_network.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
             _storage:None,
         };

@@ -114,3 +114,110 @@ fn lna_address_space_matches_current_nonpublic_table() {
     assert!(AddressSpace::Loopback < AddressSpace::Local);
     assert!(AddressSpace::Local < AddressSpace::Public);
 }
+
+#[test]
+fn local_network_socket_admission_denies_insecure_sources_and_requires_native_grant() {
+    let target = crate::url::parse("https://alias.example/device").unwrap().0;
+    let local = endpoint("192.168.1.4");
+    let insecure = DocumentAccess {
+        owner: Arc::new(LocalNetworkAccess::default()),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    let attempt = |access: &DocumentAccess, connector: &mut RecordingConnector| {
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(local)), connector, false, Some(access))
+    };
+    let mut connector = RecordingConnector::default();
+    let error = attempt(&insecure, &mut connector).unwrap_err();
+    assert!(error.contains("insecure page"), "{error}");
+    assert!(connector.0.is_empty(), "insecure source opened a private socket");
+    assert!(insecure.owner.take_prompt().is_none());
+
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let secure = DocumentAccess {
+        owner: owner.clone(),
+        origin: crate::url::parse("https://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: owner.activate_document(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            let mut connector = RecordingConnector::default();
+            let result = attempt(&secure, &mut connector);
+            (result, connector.0)
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        assert_eq!(prompt.target, AddressSpace::Local);
+        assert_eq!(prompt.origin.host, "public.example");
+        owner.confirm(prompt.token, false);
+        let (result, addresses) = pending.join().unwrap();
+        assert!(result.unwrap_err().contains("permission was denied"));
+        assert!(addresses.is_empty(), "denied request reached the socket connector");
+    });
+    let mut connector = RecordingConnector::default();
+    assert!(attempt(&secure, &mut connector).unwrap_err().contains("permission was denied"));
+    assert!(connector.0.is_empty());
+    owner.revoke_all();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            let mut connector = RecordingConnector::default();
+            let result = attempt(&secure, &mut connector);
+            (result, connector.0)
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, true);
+        let (result, addresses) = pending.join().unwrap();
+        assert!(result.is_err(), "mock connector always refuses TCP");
+        assert_eq!(addresses, [local], "grant must reach the exact resolved IP");
+    });
+    let mut connector = RecordingConnector::default();
+    let _ = attempt(&secure, &mut connector);
+    assert_eq!(connector.0, [local], "current grant permits another request");
+    owner.retire_document();
+    let mut connector = RecordingConnector::default();
+    assert!(attempt(&secure, &mut connector).unwrap_err().contains("retired"));
+    assert!(connector.0.is_empty(), "old document authority cannot reuse its grant");
+    owner.revoke_all();
+}
+
+#[test]
+fn stale_document_trace_cannot_rebind_after_navigation() {
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner.clone()).unwrap();
+    owner.retire_document();
+    let source = crate::url::parse("https://public.example/").unwrap().0;
+    assert!(trace.bind_document_address(source, AddressSpace::Public).unwrap_err().contains("retired"));
+    assert!(trace.document_access(false).is_err());
+}
+
+#[test]
+fn local_network_cancelled_or_timed_out_request_leaves_no_grantable_prompt() {
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let origin = crate::url::parse("https://public.example/").unwrap().0;
+    let cancel = AtomicBool::new(false);
+    let generation = owner.activate_document();
+    let error = owner.check(generation, &origin, AddressSpace::Public, AddressSpace::Local,
+        &cancel, (Instant::now() + Duration::from_millis(20)).into()).unwrap_err();
+    assert!(error.contains("timed out"));
+    assert!(owner.take_prompt().is_none());
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| owner.check(generation, &origin, AddressSpace::Public, AddressSpace::Local,
+            &cancel, (Instant::now() + Duration::from_secs(2)).into()));
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        cancel.store(true, Ordering::Release);
+        assert!(pending.join().unwrap().unwrap_err().contains("cancelled"));
+    });
+    assert!(owner.take_prompt().is_none());
+}
