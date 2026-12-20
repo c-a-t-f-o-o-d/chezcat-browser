@@ -286,15 +286,18 @@ impl App {
 pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Images, sources: &mut HashMap<usize, Source>,
     status: &mut String, started: std::time::Instant, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> bool {
         let mut success=true;
-        for at in 0..page.items.len() {
-            let layout::PaintItem::Image {
-                node,
-                width,
-                height,
-                ..
-            } = page.items[at]
-            else {
-                continue;
+        for item in &page.items {
+            let (node, width, height) = match *item {
+                layout::PaintItem::Image { node, width, height, .. } => (node, width, height),
+                // The button owns the paint item. Its SVG still needs a real
+                // viewport for viewBox fitting and absolute user coordinates.
+                layout::PaintItem::Control(index) if !page.button_icons.is_empty() => {
+                    let Some(icon) = page.button_icons.get(&page.controls[index].node) else {
+                        continue;
+                    };
+                    (icon.node, icon.width, icon.height)
+                }
+                _ => continue,
             };
             if width <= 0 || height <= 0 {
                 continue;
