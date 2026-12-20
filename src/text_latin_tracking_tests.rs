@@ -106,7 +106,13 @@ fn latin_tracking_original_utf8_run_storage_continuity() {
         for i in [0, 1, 2047, 2048, 4095, 4096, 4097] {
             assert_eq!((v[i].1, v[i].2 - v[0].2), (80 + 15 * i as i32, 0), "{mode}/{i}");
         }
-        assert!(p.runs.iter().all(|r| r.text.len() <= 4096));
+        for r in &p.runs {
+            if mode == "nowrap" {
+                assert!(r.text.chars().count() <= MAX_SHAPED_CHARACTERS);
+            } else {
+                assert!(r.text.len() <= 4096, "storage producer/{mode}");
+            }
+        }
     }
 }
 
