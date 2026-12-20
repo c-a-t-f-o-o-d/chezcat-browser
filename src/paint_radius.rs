@@ -61,18 +61,35 @@ impl Canvas {
         let edge = f64::from(border.width);
         let border_inner_width = f64::from(width) - 2.0 * edge;
         let border_inner_height = f64::from(height) - 2.0 * edge;
+        let border_inner_radius = (radius - edge).max(0.0);
         let bounds = ClipRect::new(x, y, width, height).intersect(self.clip);
         for row in bounds.top..bounds.bottom {
             let py = (i64::from(row) - i64::from(y)) as f64 + 0.5;
-            for col in bounds.left..bounds.right {
+            let mut inner_left = bounds.left;
+            let mut inner_right = bounds.left;
+            if alpha == 0 && border_inner_width > 0.0 && border_inner_height > 0.0
+                && py >= edge && py < f64::from(height) - edge {
+                // The same central bars as the opaque material have full
+                // inner and outer coverage. A transparent backing and zero
+                // stroke coverage leave these destination pixels untouched.
+                let pad = if py - edge >= border_inner_radius
+                    && py - edge <= border_inner_height - border_inner_radius {
+                    0.0
+                } else { border_inner_radius };
+                inner_left = (f64::from(x) + edge + pad - 0.5).ceil()
+                    .clamp(f64::from(bounds.left), f64::from(bounds.right)) as i32;
+                inner_right = (f64::from(x) + f64::from(width) - edge - pad - 0.5).ceil()
+                    .clamp(f64::from(inner_left), f64::from(bounds.right)) as i32;
+            }
+            for col in (bounds.left..inner_left).chain(inner_right..bounds.right) {
                 let px = (i64::from(col) - i64::from(x)) as f64 + 0.5;
                 let outer = rounded_coverage(px, py, f64::from(width), f64::from(height), radius);
                 if outer == 0 { continue; }
                 let inner = if border_inner_width <= 0.0 || border_inner_height <= 0.0 { 0 } else {
                     rounded_coverage(px - edge, py - edge, border_inner_width, border_inner_height,
-                        (radius - edge).max(0.0)).min(outer)
+                        border_inner_radius).min(outer)
                 };
-                let color = if inner_width <= 0 || inner_height <= 0 { 0 } else {
+                let color = if alpha == 0 || inner_width <= 0 || inner_height <= 0 { 0 } else {
                     rounded_coverage(px - f64::from(insets[3]), py - f64::from(insets[0]),
                         f64::from(inner_width), f64::from(inner_height), color_radius).min(inner)
                 };
