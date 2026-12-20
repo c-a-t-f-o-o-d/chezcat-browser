@@ -299,3 +299,40 @@ fn computed_tab_size_snapshot_preserves_native_computation_before_inheritance(){
         let value=out.computed_properties.read_presentation(n).unwrap().unwrap();assert_eq!(value.tab_size,Some(expected));assert_eq!(value.tab_size,Some(out.styles[n].tab_size));
     }
 }
+
+#[test]
+fn computed_object_fit_snapshot_matches_render_cascade_and_canonical_keywords() {
+    for (source, expected) in [
+        ("fill", ObjectFit::Fill), ("contain", ObjectFit::Contain),
+        ("cover", ObjectFit::Cover), ("none", ObjectFit::None),
+        ("scale-down", ObjectFit::ScaleDown),
+        ("contain scale-down", ObjectFit::ContainScaleDown),
+        ("scale-down contain", ObjectFit::ContainScaleDown),
+        ("cover scale-down", ObjectFit::CoverScaleDown),
+        ("scale-down cover", ObjectFit::CoverScaleDown),
+    ] {
+        let d=crate::html::parse(&format!("<div id=target style='object-fit:{source}'></div>"));
+        let out=compute_with_environment_and_properties(&d,&HashMap::new(),None,None);
+        let n=node(&d,"target");let value=out.computed_properties.read_presentation(n).unwrap().unwrap();
+        assert_eq!(value.object_fit,out.styles[n].object_fit,"{source}");
+        assert_eq!(value.object_fit,expected,"{source}");
+        let canonical=match source {"scale-down contain"=>"contain scale-down","scale-down cover"=>"cover scale-down",x=>x};
+        assert_eq!(value.object_fit.text(),canonical);
+    }
+}
+
+#[test]
+fn computed_object_fit_snapshot_respects_noninheritance_explicit_inheritance_and_variables() {
+    for (child, expected) in [
+        ("",ObjectFit::Fill),("object-fit:inherit",ObjectFit::CoverScaleDown),
+        ("object-fit:initial",ObjectFit::Fill),("object-fit:unset",ObjectFit::Fill),
+        ("object-fit:var(--Fit)",ObjectFit::ContainScaleDown),
+        ("object-fit:var(--missing,scale-down cover)",ObjectFit::CoverScaleDown),
+        ("object-fit:var(--missing)",ObjectFit::Fill),
+    ] {
+        let d=crate::html::parse(&format!("<div style='object-fit:scale-down cover;--Fit:scale-down contain'><div id=target style='{child}'></div></div>"));
+        let out=compute_with_environment_and_properties(&d,&HashMap::new(),None,None);let n=node(&d,"target");
+        assert_eq!(out.computed_properties.read_presentation(n).unwrap().unwrap().object_fit,expected,"{child}");
+        assert_eq!(out.styles[n].object_fit,expected,"{child}");
+    }
+}
