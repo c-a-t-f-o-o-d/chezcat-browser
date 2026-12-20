@@ -1405,12 +1405,21 @@ impl LocalNetworkAccess {
         }
     }
 
-    pub(crate) fn revoke_all(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.decisions.clear();
-            state.prompts.clear();
-            self.ready.notify_all();
-        }
+    pub(crate) fn revoke_all(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else { return false; };
+        state.decisions.clear();
+        state.prompts.clear();
+        self.ready.notify_all();
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poison_permission_state_for_test(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = self.state.lock().unwrap();
+            panic!("poison local-network permission state for refusal fixture");
+        }));
+        assert!(self.state.is_poisoned());
     }
 
     fn check(&self, generation: u64, origin: &HttpUrl, source: AddressSpace, target: AddressSpace,
