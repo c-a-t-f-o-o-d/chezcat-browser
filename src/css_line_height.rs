@@ -28,12 +28,12 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
 /// A stylesheet-only checkpoint permits element-attached revert-layer without
 /// a second substitution or cascade implementation. Accepted font shorthand
 /// resets are included by the same forward pass in css.rs.
-pub(super) fn apply(
+pub(super) fn apply_known(
     style: &mut Style,
     parent: &Style,
     declaration: &Declaration,
     inline: bool,
-    sheet: &mut LineHeight,
+    sheet: &mut (LineHeight, bool),
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> Result<bool, ()> {
@@ -65,15 +65,28 @@ pub(super) fn apply(
     let computed = if inline && value == "revert-layer" {
         Some(*sheet)
     } else {
-        literal(&value, parent.line_height).or_else(|| substituted.then_some(parent.line_height))
-    };
-    if let Some(value) = computed {
-        style.line_height = value;
-        if !inline {
-            *sheet = value;
+        let inherited=matches!(value.as_str(),"inherit"|"unset"|"revert"|"revert-layer");
+        match literal(&value, parent.line_height) {
+            Some(value)=>Some((value,!inherited||parent.line_height_known)),
+            None if substituted=>Some((parent.line_height,parent.line_height_known)),
+            None=>None,
         }
+    };
+    if let Some((value,known)) = computed {
+        style.line_height = value;
+        style.line_height_known = known;
+        if !inline { *sheet = (value,known); }
     }
     Ok(true)
+}
+
+// Direct parser tests retain their value-only checkpoint interface.
+#[cfg(test)]
+pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,inline:bool,
+    sheet:&mut LineHeight,variables:&custom_properties::Variables,budget:&mut custom_properties::Budget)->Result<bool,()> {
+    let mut checkpoint=(*sheet,true);
+    let result=apply_known(style,parent,declaration,inline,&mut checkpoint,variables,budget);
+    *sheet=checkpoint.0;result
 }
 
 pub(super) fn computed(value: LineHeight, font: f32, root_font: f32,
