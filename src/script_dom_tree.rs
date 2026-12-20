@@ -1053,20 +1053,19 @@ impl Bridge<'_> {
                 "parentElement" => return self.element_parent(node, false).map(Some),
                 "firstChild" | "lastChild" => {
                     self.check_iframe_child_topology(node)?;
-                    self.state.work(self.doc.nodes[node].children.len())?;
                     let children = &self.doc.nodes[node].children;
-                    let child = if property == "firstChild" {
-                        children
-                            .iter()
-                            .copied()
-                            .find(|&child| self.dom_accessible(child))
+                    let mut child = None;
+                    if property == "firstChild" {
+                        for &candidate in children {
+                            self.state.work(1)?;
+                            if self.dom_accessible(candidate) { child = Some(candidate); break; }
+                        }
                     } else {
-                        children
-                            .iter()
-                            .rev()
-                            .copied()
-                            .find(|&child| self.dom_accessible(child))
-                    };
+                        for &candidate in children.iter().rev() {
+                            self.state.work(1)?;
+                            if self.dom_accessible(candidate) { child = Some(candidate); break; }
+                        }
+                    }
                     child.map_or(Value::Null, |child| Value::Host(node_handle(child)))
                 }
                 _ => {
@@ -2665,5 +2664,34 @@ var audio=document.createElement('audio');
         let result = page.console_eval(&mut doc, &mut forms,
             "if(audio.parentNode!==null||audio.isConnected)throw 'unsupported audio inserted';");
         assert_eq!(result.errors, 0, "{}", page.report());
+    }
+}
+
+#[cfg(test)]
+mod child_edge_work_tests {
+    use super::*;
+
+    #[test]
+    fn child_edges_charge_only_nodes_examined() {
+        let mut markup = String::from("<html><body><div id=host>");
+        for _ in 0..128 { markup.push_str("<span></span>"); }
+        markup.push_str("</div></body></html>");
+        let mut doc = crate::html::parse(&markup);
+        doc.scripting_enabled = true;
+        let host = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("host")).unwrap();
+        let expected_first = doc.nodes[host].children[0];
+        let expected_last = *doc.nodes[host].children.last().unwrap();
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+        page.begin_job();
+        page.state.rebuild(&doc).unwrap();
+        for (property, expected) in [("firstChild", expected_first), ("lastChild", expected_last)] {
+            let before = page.state.host_work;
+            let value = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }
+                .dom_get(node_handle(host), property).unwrap();
+            assert!(matches!(value, Some(Value::Host(child)) if child == node_handle(expected)));
+            assert_eq!(before - page.state.host_work, 1, "{property} must charge one inspected child");
+        }
     }
 }
