@@ -396,6 +396,8 @@ pub struct App {
     visited: std::collections::HashSet<String>,
     link_paint: HashMap<usize, u32>,
     network: crate::network_trace::Trace,
+    /// Committed page requests never inherit a provisional navigation's trace.
+    resource_network: crate::network_trace::Trace,
     last_network_revision: u64,
     browsing_history: crate::history::View,
     history_commands: crate::history::Commands,
@@ -409,6 +411,8 @@ pub struct App {
     scripting: Option<crate::scripting::Page>,
     scripting_blocked: Option<String>,
     document_policy: crate::csp::PolicySet,
+    document_address_space: Option<crate::http::AddressSpace>,
+    local_network_access: std::sync::Arc<crate::http::LocalNetworkAccess>,
     cookies: std::sync::Arc<crate::cookies::Session>,
     cookie_same_site: bool,
     context_clear_seen: u64,
@@ -550,6 +554,7 @@ impl App {
             visited: std::collections::HashSet::new(),
             link_paint: HashMap::new(),
             network: crate::network_trace::Trace::default(),
+            resource_network: crate::network_trace::Trace::default(),
             last_network_revision: 0,
             browsing_history,
             history_commands,
@@ -563,6 +568,8 @@ impl App {
             scripting,
             scripting_blocked: None,
             document_policy: crate::csp::PolicySet::default(),
+            document_address_space: None,
+            local_network_access: std::sync::Arc::new(crate::http::LocalNetworkAccess::default()),
             cookies: std::sync::Arc::new(crate::cookies::Session::default()),
             cookie_same_site: false,
             context_clear_seen: 0,
@@ -743,6 +750,7 @@ impl App {
         }
     }
     pub fn set_load_wake(&mut self, wake: loader::Wake) {
+        self.local_network_access.set_wake(wake.clone());
         self.set_owned_download_wake(wake.clone());
         if let Some(worker)=&self.media_worker {worker.set_wake(wake.clone());}
         if let Some(worker)=&self.embedded_video_worker {worker.set_wake(wake.clone());}
@@ -759,6 +767,31 @@ impl App {
         if let Some(worker) = &self.dynamic_images { worker.set_wake(wake.clone()); }
         if let Some(worker)=&self.script_requests{worker.set_wake(wake.clone());}
         self.wake = wake;
+    }
+
+    pub(crate) fn take_local_network_prompt(&self) -> Option<crate::http::LocalAccessPrompt> {
+        self.local_network_access.take_prompt()
+    }
+
+    pub(crate) fn local_network_prompt_pending(&self) -> bool {
+        self.local_network_access.prompt_pending()
+    }
+
+    pub(crate) fn confirm_local_network_prompt(&self, token: u64, allow: bool) {
+        self.local_network_access.confirm(token, allow);
+    }
+
+    // A failed or canceled provisional load keeps the old page visible. Give
+    // its future resources a fresh trace after retiring the old generation;
+    // already-started requests retain their canceled authority.
+    fn restore_retained_document_access(&mut self) {
+        if !self.document.scripting_enabled { return; }
+        let (Some(origin), Some(space)) = (self.location.url.clone(), self.document_address_space) else { return; };
+        let trace = crate::network_trace::Trace::default();
+        if trace.set_local_network_owner(self.local_network_access.clone()).is_ok()
+            && trace.bind_document_address(origin, space).is_ok() {
+            self.resource_network = trace;
+        }
     }
     /// Called at startup; trust is immutable for all requests in this worker.
     pub fn use_trust_store(&mut self, trust: std::sync::Arc<crate::trust::Store>) {
@@ -818,6 +851,7 @@ impl App {
             cookie_same_site: None,
             navigation_initiator: crate::http::NavigationInitiator::Direct,
             script_origin: None,
+            local_network_source: None,
             form_policy: None,
         }
     }
@@ -882,6 +916,7 @@ impl App {
     }
     pub fn stop_loading(&mut self) {
         let was_loading=self.is_loading();
+        let retained_document = self.pending.as_ref().is_some_and(|pending| !pending.committed);
         self.retire_queued_fragment();
         let interrupted=self.stop_native_page();
         self.stop_media();
@@ -890,6 +925,7 @@ impl App {
         }
         self.cancel_script_requests();
         self.cancel_pending();
+        if retained_document { self.restore_retained_document_access(); }
         self.stop_audio();
         self.address.set(&self.location.display());
         self.status = "Loading stopped.".to_owned();
@@ -1014,7 +1050,10 @@ impl App {
                 self.trust.clone(),
                 self.cookies.clone(),
             ) {
-                Ok(worker) => self.worker = Some(worker),
+                Ok(worker) => {
+                    worker.set_local_network_owner(self.local_network_access.clone());
+                    self.worker = Some(worker);
+                },
                 Err(error) => {
                     self.error(error);
                     return;
@@ -1085,6 +1124,15 @@ impl App {
         ) {
             options.script_origin = self.location.url.clone();
         }
+        let page_initiated = !matches!(&options.navigation_initiator, crate::http::NavigationInitiator::Direct)
+            || matches!(kind, NavigationKind::Reload { .. } | NavigationKind::History(..));
+        if page_initiated {
+            if let (Some(mut source), Some(space)) = (self.location.url.clone(), self.document_address_space) {
+                if opaque_source { source.secure = false; }
+                options.local_network_source = Some((source, space));
+            }
+        }
+        self.local_network_access.retire_document();
         self.worker
             .as_ref()
             .unwrap()
@@ -1326,6 +1374,7 @@ impl App {
                 .is_some_and(|pending| pending.id == completion.id)
             {
                 let pending = self.pending.take().unwrap();
+                let retained_document = !pending.committed;
                 changed = true;
                 match completion.result {
                     Ok(end) if end.download => {
@@ -1367,6 +1416,7 @@ impl App {
                         ));
                     }
                 }
+                if retained_document { self.restore_retained_document_access(); }
             }
         }
         changed
@@ -1549,6 +1599,7 @@ impl App {
     fn reject_loaded_navigation(&mut self, destination: &str, retained: bool) {
         if let Some(pending) = &mut self.pending { pending.committed = false; }
         self.cancel_pending();
+        if retained { self.restore_retained_document_access(); }
         self.address.set(&self.location.display());
         let display = if retained { "The previous page is still displayed." }
                       else { "The document could not start." };
@@ -2055,6 +2106,7 @@ impl App {
 
     fn commit_with_worker(&mut self, location: Location, loaded: Loaded, images_pending: bool,
         reserved: Option<native_page::InitialPageWorker>) -> bool {
+        if loaded.document_address_space.is_none() { self.local_network_access.retire_document(); }
         self.invalidate_platform_requests();
         self.hide_passwords();
         self.cancel_embedded_video();
@@ -2065,6 +2117,7 @@ impl App {
         self.visibility.clear();
         self.committed_request = None;
         self.network = loaded.network.clone();
+        self.resource_network = loaded.network.clone();
         self.cookie_same_site = loaded.cookie_same_site;
         self.current_request = loaded.request;
         self.resubmission = None;
@@ -2072,6 +2125,7 @@ impl App {
         self.inspector.navigation(&scripts);
         self.scripting_blocked = loaded.scripting_blocked;
         self.document_policy = loaded.csp.clone();
+        self.document_address_space = loaded.document_address_space;
         self.base_location = loaded.base;
         self.base_is_document_url = loaded.base_is_document_url;
         self.inline_svg_sources.clear();
@@ -6880,9 +6934,15 @@ mod tests {
         app.activate_control(read);
         assert_eq!(app.document.title, next);
         app.stop_loading();
+        let access = app.resource_network.document_access(false).unwrap().unwrap();
+        assert_eq!(access.generation, app.local_network_access.generation().unwrap(),
+            "stopped provisional navigation must restore the retained page's network authority");
         app.open_address(&format!("{}/empty", site.url));
         app.wait_for_load();
         assert!(app.failed);
+        let access = app.resource_network.document_access(false).unwrap().unwrap();
+        assert_eq!(access.generation, app.local_network_access.generation().unwrap(),
+            "failed provisional navigation must restore the retained page's network authority");
         app.activate_control(read);
         assert_eq!(app.document.title, next);
         assert_eq!(app.location.display(), next);
