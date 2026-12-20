@@ -345,6 +345,42 @@ fn non_global_ipv4_answers_require_lna_before_connector() {
 }
 
 #[test]
+fn non_global_ipv6_answers_require_lna_before_connector() {
+    let target = crate::url::parse("https://alias.example/resource").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let access = DocumentAccess {
+        owner: owner.clone(),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    for ip in ["100::1", "100:0:0:1::1", "2001:2::1", "5f00::1"] {
+        let peer = endpoint(ip);
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(peer)), &mut connector, false, Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{ip}: {error}");
+        assert!(connector.0.is_empty(), "{ip} reached connector without LNA admission");
+        assert!(owner.take_prompt().is_none());
+        assert_eq!(lna_address_space(peer.ip()), AddressSpace::Local, "{ip}");
+    }
+    for ip in ["2001:3::1", "2001:20::1", "2606:4700:4700::1111"] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Public, "{ip}");
+    }
+    let public = endpoint("2001:20::1");
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut connector, false, Some(&access)).is_err());
+    assert_eq!(connector.0, [public], "globally reachable IPv6 remains eligible");
+}
+
+#[test]
 fn nat64_embedded_ipv4_preserves_lna_classes_before_socket_attempt() {
     for (ip, class) in [
         ("64:ff9b::7f00:1", AddressSpace::Loopback),
