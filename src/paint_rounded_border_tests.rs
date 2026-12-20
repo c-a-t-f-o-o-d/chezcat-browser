@@ -76,3 +76,55 @@ fn rounded_border_canvas_square_inner_corner_zero_interior_overlap_and_clip() {
     }
     assert_eq!(clipped.pixels, before);
 }
+
+#[test]
+fn rounded_border_opaque_span_canvas_equal_material_clipped_fractional_and_exhausted() {
+    let mut cases = 0;
+    for (width, height) in [(1, 1), (17, 9), (64, 48), (137, 33)] {
+        for radius in [0.0, 0.25, 1.5, 8.0, 31.25, 1000.0] {
+            for edge in [1, 3, 18, 80] { for alpha in [1, 51, 128, 255] {
+                for clip in [ClipRect::new(0, 0, 160, 64), ClipRect::new(9, 6, 81, 35)] {
+                    let mut actual = canvas(160, 64, 0xc86432);
+                    let mut reference = canvas(160, 64, 0xc86432);
+                    actual.set_clip(Some(clip)); reference.set_clip(Some(clip));
+                    actual.fill_rounded_border_rect(-3, 2, width, height, radius, 0x1464dc,
+                        UniformBorder { width: edge, color: 0x1464dc, alpha });
+                    reference.fill_rounded_rect_alpha(-3, 2, width, height, radius, 0x1464dc, 255);
+                    assert_eq!(actual.pixels, reference.pixels,
+                        "Independent equal-material fill: {width}x{height}, r={radius}, edge={edge}, alpha={alpha}, clip={clip:?}");
+                    assert_eq!(actual.clip(), clip);
+                    cases += 1;
+                }
+            }}
+        }
+    }
+    assert_eq!(cases, 768);
+}
+
+#[test]
+fn rounded_border_opaque_span_canvas_different_material_pixel_signature() {
+    let mut hash = 0xcbf29ce484222325u64;
+    for (x, y, width, height, radius, edge) in [
+        (-4, -3, 137, 61, 0.25, 1), (2, 3, 133, 49, 8.5, 3),
+        (7, 5, 123, 53, 31.25, 4), (5, 4, 127, 51, 1000.0, 2),
+        (3, 2, 129, 55, 2.0, 8), (1, 1, 17, 9, 8.0, 8),
+        (i32::MIN, 0, i32::MAX, 60, 12.0, 4),
+        (i32::MAX, 0, i32::MAX, 60, 12.0, 4),
+    ] {
+        for alpha in [1, 51, 128, 255] {
+            let mut actual = canvas(160, 64, 0xc86432);
+            let clip = ClipRect::new(9, 6, 113, 43);
+            actual.set_clip(Some(clip));
+            actual.fill_rounded_border_rect(x, y, width, height, radius, 0x64c832,
+                UniformBorder { width: edge, color: 0x17395b, alpha });
+            assert_eq!(actual.clip(), clip);
+            for py in 0..64 { for px in 0..160 {
+                if !clip.contains(px, py) { assert_eq!(actual.pixels[py as usize * 160 + px as usize], 0xc86432); }
+            }}
+            for pixel in actual.pixels {
+                for byte in pixel.to_le_bytes() { hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3); }
+            }
+        }
+    }
+    println!("rounded opaque native: pixel_hash={hash:016x}");
+}

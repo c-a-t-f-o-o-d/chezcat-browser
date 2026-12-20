@@ -165,3 +165,70 @@ html,body{margin:0;padding:0;background:white}
     assert_eq!(pixel(&app, &canvas, 72, 45), 0x64c832);
     assert_eq!(pixel(&app, &canvas, 80, 45), 0xffffff);
 }
+
+#[test]
+fn rounded_border_opaque_span_actual_app_pixels_input_links_scroll_resize_and_draw_cost() {
+    let fixture = Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+#neighbor{position:absolute;left:20px;top:20px;width:180px;height:28px}
+.card{display:block;position:absolute;left:20px;box-sizing:border-box;width:580px;height:160px;border-radius:16px}
+#a{top:100px;background:#64c832;border:4px solid rgba(0,0,0,.2)}
+#b{top:300px;background:#1464dc;border:4px solid rgba(20,100,220,.5)}
+#tail{height:2000px}
+</style></head><body><input id=neighbor value=seed><a id=a class=card href=#target></a><div id=b class=card></div><div id=tail></div>
+<script>var clicks=0;document.getElementById('a').onclick=function(e){if(!e.isTrusted)throw 'trusted card link';e.preventDefault();clicks++;document.title='Card link '+clicks;};</script>
+</body></html>"#);
+    let mut app = fixture.open(640);
+    app.resize(640, 720);
+    let neighbor = id(&app, "neighbor");
+    let input = app.page.controls.iter().find(|r| r.node == neighbor).unwrap();
+    let (ix, iy) = (input.x + 12, app.content_top() + input.y + 12 - app.scroll);
+    app.pointer_down(ix, iy, false); app.pointer_up(ix, iy);
+    app.paste("rounded card editor retained");
+    let editor = |a: &App| { let c = &a.forms.controls[&neighbor];
+        (c.value.text(), c.value.cursor, c.value.anchor, c.value.offset, c.dirty_value, c.owner) };
+    let kept = editor(&app);
+    let check = |a: &mut App| {
+        let ra = rect(a, "a"); let rb = rect(a, "b");
+        assert_eq!((ra.x, ra.y, ra.width, ra.height), (20, 100, 580, 160));
+        assert_eq!((rb.x, rb.y, rb.width, rb.height), (20, 300, 580, 160));
+        let canvas = a.draw();
+        assert_eq!(pixel(a, &canvas, 20, 100), 0xc86432);
+        assert_eq!(pixel(a, &canvas, 310, 100), 0x50a028);
+        assert_eq!(pixel(a, &canvas, 310, 180), 0x64c832);
+        assert_eq!(pixel(a, &canvas, 310, 300), 0x1464dc);
+        assert_eq!(pixel(a, &canvas, 310, 380), 0x1464dc);
+        assert_eq!(a.page.link_node_at(310, 180), Some(id(a, "a")));
+        assert_eq!(editor(a), kept);
+        canvas
+    };
+    let original = check(&mut app);
+    let hash = |pixels: &[u32]| pixels.iter().fold(0xcbf29ce484222325u64,
+        |h, p| p.to_le_bytes().into_iter().fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3)));
+    let signature = hash(&original.pixels);
+    let mut times = Vec::new();
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        for _ in 0..3 { last = Some(std::hint::black_box(app.draw())); }
+        times.push(start.elapsed().as_micros());
+        assert_eq!(last.unwrap().pixels, original.pixels);
+    }
+    times.sort_unstable();
+    println!("rounded opaque cards: median_us_per_3_draws={} batches={times:?} canvas={}x{} pixel_hash={signature:016x}", times[3], original.width, original.height);
+    for (width, height) in [(600, 760), (640, 720)] {
+        app.resize(width, height); app.set_scroll(30); assert_eq!(app.scroll, 30);
+        let canvas = check(&mut app);
+        println!("rounded opaque cards: resize={width}x{height} scroll={} pixel_hash={:016x}", app.scroll, hash(&canvas.pixels));
+        let (x, y) = (310, app.content_top() + 180 - app.scroll);
+        let (action, hit) = app.primary_anchor_down(x, y, false);
+        assert!(matches!(action, PlatformAction::None));
+        let hit = hit.unwrap();
+        assert!(app.anchor_hit_valid(&hit, x, y, false, 0)); app.pointer_cancel();
+        let mouse = crate::scripting::AnchorMouseInput { screen_x: x as f64, screen_y: y as f64, ..Default::default() };
+        assert!(matches!(app.activate_anchor(hit, x, y, false, mouse).unwrap(), super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title, "Card link 2");
+    assert_eq!(editor(&app), kept);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+}
