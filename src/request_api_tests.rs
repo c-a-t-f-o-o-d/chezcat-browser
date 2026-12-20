@@ -504,7 +504,13 @@ fn fetch_reload_reaches_network_with_cache_bypass_mode() {
     else { panic!("HTTP reload took a local response path"); };
     assert!(matches!(request.outgoing.method, crate::http::ScriptMethod::Get));
     assert_eq!(request.cache_mode, crate::http::FetchMode::FullReload);
-    for options in ["{cache:'force-cache'}", "{cache:'no-store'}", "{keepalive:true}"] {
+    runtime.begin_job();
+    let no_store = runtime.execute("new Request('/api', {cache:'no-store'})", &mut host).unwrap();
+    let super::request_api::PreparedFetch::Network(request, _) = runtime.prepare_native_fetch(&[no_store], &mut host)
+        .expect("no-store must reach the Fetch network coordinator")
+    else { panic!("HTTP no-store took a local response path"); };
+    assert_eq!(request.cache_mode, crate::http::FetchMode::NoStore);
+    for options in ["{cache:'force-cache'}", "{keepalive:true}"] {
         runtime.begin_job();
         let input = runtime.execute(&format!("new Request('/api', {options})"), &mut host).unwrap();
         let error = runtime.prepare_native_fetch(&[input], &mut host).err()
@@ -512,6 +518,22 @@ fn fetch_reload_reaches_network_with_cache_bypass_mode() {
         assert!(error.message.contains("The requested Fetch options are unavailable"),
             "{options}: {}", error.message);
     }
+}
+
+#[test]
+fn fetch_same_origin_post_uses_owner_origin_with_default_referrer_policy() {
+    let (mut runtime, mut host) = start();
+    let input = runtime.execute(r#"new Request('/api/search', {
+        mode: 'same-origin', method: 'POST', body: '{}', headers: {'content-type': 'application/json'}
+    })"#, &mut host).unwrap();
+    let super::request_api::PreparedFetch::Network(request, _) = runtime.prepare_native_fetch(&[input], &mut host)
+        .expect("same-origin POST must reach the Fetch coordinator")
+    else { panic!("same-origin POST took a local response path"); };
+    assert!(matches!(request.outgoing.method, crate::http::ScriptMethod::Post));
+    assert!(matches!(request.origin_header, crate::http::ScriptOriginHeader::Owner));
+    assert!(matches!(request.target_scope, crate::script_request_core::TargetScope::SameOrigin));
+    assert!(matches!(request.referrer,
+        crate::script_request_core::FetchReferrer::InheritFromDocument(_)));
 }
 
 #[test]
