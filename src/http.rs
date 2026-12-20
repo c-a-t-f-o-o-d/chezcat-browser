@@ -293,6 +293,9 @@ const MAX_CONNECTIONS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchMode {
     Normal,
+    /// This browser has no local HTTP cache; also instruct intermediaries not
+    /// to retain this response for a script's no-store request.
+    NoStore,
     /// Skip browser caches when one is added, omit conditional validators and
     /// ask intermediary caches to validate with the origin (RFC 9111 5.2.1.4).
     FullReload,
@@ -1279,6 +1282,7 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
     }
     let cache_headers = match mode {
         FetchMode::Normal => "",
+        FetchMode::NoStore => "Cache-Control: no-store\r\n",
         FetchMode::FullReload => "Cache-Control: no-cache\r\nPragma: no-cache\r\n",
     };
     let form_headers = match outgoing {
@@ -4733,6 +4737,9 @@ mod tests {
             origin: Some(origin.clone()),
         };
         let wire = request(&url, &post, FetchMode::FullReload).unwrap();
+        let no_store = request(&url, &Request::Get, FetchMode::NoStore).unwrap();
+        assert!(no_store.contains("Cache-Control: no-store\r\n"));
+        assert!(!no_store.contains("Pragma: no-cache\r\n"));
         assert!(wire.starts_with("POST /submit?keep=yes HTTP/1.1\r\n"));
         assert!(wire.contains("Content-Length: 15\r\n"));
         assert!(wire.contains("Content-Type: application/x-www-form-urlencoded\r\n"));

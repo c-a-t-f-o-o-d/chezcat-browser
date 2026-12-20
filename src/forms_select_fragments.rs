@@ -86,7 +86,7 @@ pub(super) fn fragment_editor_control(doc: &Document, node: usize, kind: Kind, n
 /// live editor and dirty flag instead of deriving them from its new default.
 pub(super) fn fragment_editor_control_with_value(doc: &Document, node: usize, kind: Kind,
     name: &str, initial: String, value: Editor, dirty_value: bool) -> Result<(Control, usize), String> {
-    let caption = caption(doc, node, kind);
+    let caption = if matches!(kind, Kind::Checkbox | Kind::Radio) { String::new() } else { caption(doc, node, kind) };
     let retained = name.len().checked_add(initial.len()).and_then(|bytes| bytes.checked_add(caption.len()))
         .and_then(|bytes| bytes.checked_add(value.chars.len().checked_mul(std::mem::size_of::<char>())?))
         .ok_or("Native control retained payload overflow.")?;
