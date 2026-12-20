@@ -135,3 +135,39 @@ fn browser_attr_owner_index_growth_leaves_exact_native_input_payload_headroom() 
     assert_eq!(page.state.retained,before+growth);assert_eq!(page.state.attached_attributes.capacity(),1);
     assert_eq!(forms.controls[&node].name,"q".repeat(80));assert_eq!(page.state.attributes[0].value.capacity(),0);
 }
+
+#[test]
+fn checkable_value_replacement_reserves_native_editor_growth_before_dom_commit() {
+    let (mut doc, mut forms, mut page)=page("<html><body><form><input id=x type=checkbox name=x value='😀😀' checked></form></body></html>");
+    let node=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("x")).unwrap();
+    page.state.rebuild(&doc).unwrap();
+    assert_eq!(forms.controls[&node].value.text(),"😀😀");
+    let original=(page.state.retained,page.state.dom_commits,forms.controls[&node].value.chars.capacity());
+    assert!(original.2<8,"the replacement must increase editor capacity");
+    page.state.retained_limit=original.0;
+    let result=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.public_attribute(
+        node,crate::html::AttributeName::unqualified("value".into()),Some("abcdefgh".into()));
+    assert!(result.is_err(),"native editor growth must be checked before publishing the attribute");
+    assert_eq!(doc.attr(node,"value"),Some("😀😀"));
+    assert_eq!(forms.controls[&node].value.text(),"😀😀");
+    assert_eq!((page.state.retained,page.state.dom_commits,forms.controls[&node].value.chars.capacity()),original);
+    page.state.retained_limit=original.0+16;
+    page.begin_job();
+    Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.public_attribute(
+        node,crate::html::AttributeName::unqualified("value".into()),Some("abcdefgh".into())).unwrap();
+    assert_eq!(doc.attr(node,"value"),Some("abcdefgh"));
+    assert_eq!(forms.controls[&node].value.text(),"abcdefgh");
+    assert_eq!(page.state.retained,original.0+16);
+    // Shrink and regrow within the admitted native capacity do not consume
+    // another allocation allowance or change the checked form state.
+    for text in ["😀😀", "abcdefgh"] {
+        page.begin_job();
+        Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.public_attribute(
+            node,crate::html::AttributeName::unqualified("value".into()),Some(text.into())).unwrap();
+        assert_eq!(doc.attr(node,"value"),Some(text));
+        assert_eq!(forms.controls[&node].value.text(),text);
+        assert_eq!(forms.controls[&node].value.chars.capacity(),8);
+        assert_eq!(page.state.retained,original.0+16);
+        assert!(forms.controls[&node].checked);
+    }
+}
