@@ -4512,11 +4512,11 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             } else if value == "currentcolor" {
                 style.background = Some(style.color);
                 style.background_current_color = true;
-            } else if matches!(value.as_str(), "transparent" | "none" | "initial" | "unset") {
+            } else if matches!(value.as_str(), "none" | "initial" | "unset") {
                 style.background = None;
                 style.background_current_color = false;
-            } else if let Some(color) = opaque_background_color(&value) {
-                style.background = Some(color);
+            } else if let Some(color) = background_color_value(&value) {
+                style.background = color;
                 style.background_current_color = false;
             }
         }
@@ -4885,16 +4885,30 @@ fn color_whitespace(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
-fn opaque_background_color(value: &str) -> Option<u32> {
-    if value.starts_with("rgb(") || value.starts_with("rgba(") {
-        let (rgb, alpha) = functional_rgb(value)?;
-        return (alpha == 255.0).then_some(rgb);
+// The outer option rejects unsupported values. A valid clear color removes
+// the fill without removing the image. Resolve currentColor at the caller.
+fn background_color_value(value: &str) -> Option<Option<u32>> {
+    let (rgb, alpha) = if value.starts_with("rgb(") || value.starts_with("rgba(") {
+        functional_rgb(value)?
+    } else if value.starts_with('#') {
+        let ParsedColor::Solid(argb) = parse_solid_color(value)? else { return None };
+        (argb & 0xffffff, (argb >> 24) as f64)
+    } else if value == "transparent" {
+        return Some(None);
+    } else {
+        return named_color(value).map(Some);
+    };
+    if alpha == 0.0 {
+        Some(None)
+    } else if alpha == 255.0 {
+        Some(Some(rgb))
+    } else {
+        None
     }
-    color(value)
 }
 
 // Keep alpha unrounded on the 0–255 scale. Canvas stores it in an 8-bit
-// channel; an opaque-only background must recognize partial alpha first.
+// channel. Backgrounds must recognize partial alpha before rounding.
 fn functional_rgb(value: &str) -> Option<(u32, f64)> {
     if value.len() > 2048 {
         return None;
@@ -5071,14 +5085,15 @@ mod background_tests {
     #[test]
     fn opaque_functional_background_checks_opacity_before_byte_rounding() {
         for value in [
-            "rgba(12,34,56,.999)", "rgb(12 34 56 / 99.9%)", "rgba(12,34,56,0)",
+            "rgba(12,34,56,.999)", "rgb(12 34 56 / 99.9%)", "rgba(12,34,56,.001)",
             "rgb(12,,34,56)", "rgba(12,34%,56,1)", "rgb(12 34 56 / 1.)",
         ] {
-            assert_eq!(opaque_background_color(value), None, "{value}");
+            assert_eq!(background_color_value(value), None, "{value}");
         }
-        assert_eq!(opaque_background_color(&format!("rgba(12,34,56,{}1)", " ".repeat(2048))), None);
-        assert_eq!(opaque_background_color("rgba(12,34,56)"), Some(0x0c2238));
-        assert_eq!(opaque_background_color("rgb(12 34 56 / 120%)"), Some(0x0c2238));
+        assert_eq!(background_color_value(&format!("rgba(12,34,56,{}1)", " ".repeat(2048))), None);
+        assert_eq!(background_color_value("rgba(12,34,56,0)"), Some(None));
+        assert_eq!(background_color_value("rgba(12,34,56)"), Some(Some(0x0c2238)));
+        assert_eq!(background_color_value("rgb(12 34 56 / 120%)"), Some(Some(0x0c2238)));
         assert_eq!(parse_solid_color("rgba(12,34,56,.999)"), Some(ParsedColor::Solid(0xff0c2238)));
     }
 

@@ -33,8 +33,43 @@ fn background_shorthand_matches_longhands_with_functions_and_computed_units() {
 }
 
 #[test]
+fn background_shorthand_scroll_and_clear_colors_keep_images_and_placement() {
+    for clear in ["rgba(1,2,3,0)", "rgb(22 33 44 / 0%)", "#afc0", "#abcdef00"] {
+        let (doc, values) = styles(&format!(r#"
+            div{{--Clear:{clear};--Attach:ScRoLL;background:currentColor}}
+            #reference{{background:url(Mixed.PPM) center/18px 18px no-repeat transparent}}
+            #first{{background:scroll {clear} url(Mixed.PPM) center/18px 18px no-repeat}}
+            #last{{background:url(Mixed.PPM) center/18px 18px no-repeat var(--Clear) var(--Attach)}}
+            #long,#variable{{background:currentColor url(Mixed.PPM) center/18px 18px no-repeat}}
+            #long{{background-color:{clear}}}
+            #variable{{background-color:var(--Clear)}}
+        "#), "<div id=reference></div><div id=first></div><div id=last></div><div id=long></div><div id=variable></div>");
+        let reference = &values[node(&doc, "reference")];
+        assert_eq!(reference.background_image.as_ref().unwrap().url, "Mixed.PPM");
+        assert_eq!(reference.background, None);
+        assert!(!reference.background_current_color);
+        for id in ["first", "last", "long", "variable"] {
+            same_background(reference, &values[node(&doc, id)]);
+        }
+    }
+}
+
+#[test]
+fn background_shorthand_hex_alpha_requires_a_clear_or_opaque_endpoint() {
+    let (doc, values) = styles(r#"
+        div{background:url(Seed.ppm) #123456}
+        #short{background:url(Short.ppm) #abcf}
+        #long{background-color:#abcdefFF}
+        #partial{background-color:#abcdef01}
+    "#, "<div id=short></div><div id=long></div><div id=partial></div>");
+    assert_eq!(values[node(&doc, "short")].background, Some(0xaabbcc));
+    assert_eq!(values[node(&doc, "long")].background, Some(0xabcdef));
+    assert_eq!(values[node(&doc, "partial")].background, Some(0x123456));
+}
+
+#[test]
 fn background_shorthand_omissions_reset_each_represented_longhand() {
-    for shorthand in ["url(NewCase.ppm)", "none", "transparent", "currentColor", "#123456", "left / cover"] {
+    for shorthand in ["url(NewCase.ppm)", "none", "transparent", "currentColor", "#123456", "left / cover", "scroll"] {
         let (doc, values) = styles(&format!(r#"
             #seed{{background-image:url(Seed.ppm);background-color:red;background-position:right bottom;background-size:42px 18px;background-repeat:no-repeat;background-clip:content-box;background-origin:content-box}}
             #seed{{background:{shorthand}}}#reference{{background:{shorthand}}}
@@ -51,6 +86,9 @@ fn background_shorthand_invalid_literals_leave_the_entire_layer_unchanged() {
         "red blue", "none url(New.ppm)", "repeat no-repeat repeat", "left red top", "left /",
         "/ cover", "left / cover / auto", "left / -1px", "left / 1px 2px 3px",
         "left / contain auto", "url('unterminated)", "url(a b.ppm)", "rgb(1,2,3) junk",
+        "url(New.ppm) scroll ScRoLL", "left scroll / cover", "center / scroll cover",
+        "repeat scroll no-repeat", "red #abc0", "rgba(1,2,3,0) transparent", "#12g0",
+        "url(New.ppm) rgba(1,2,3,.001)", "url(New.ppm) #abcdefFE",
         "url(New.ppm) rgba(1,2,3,.5)", "url(New.ppm) round"] {
         let (doc, values) = styles(&format!(r#"
             div{{background:url(Seed.ppm) center / 42px 18px no-repeat #123456;background-clip:content-box}}

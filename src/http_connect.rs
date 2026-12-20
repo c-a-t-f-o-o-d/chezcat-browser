@@ -42,6 +42,34 @@ impl Candidates {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum AddressSpace { Loopback, Local, Public }
 
+fn well_known_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let segments = ip.segments();
+    if segments[..6] != [0x0064, 0xff9b, 0, 0, 0, 0] {
+        return None;
+    }
+    let high = segments[6];
+    let low = segments[7];
+    Some(std::net::Ipv4Addr::new(
+        (high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8,
+    ))
+}
+
+fn local_use_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let segments = ip.segments();
+    // RFC 6052 /48 splits the IPv4 address around a reserved zero octet.
+    // RFC 8215 also permits other translation formats under this prefix;
+    // infer an IPv4 destination only for this exact encoding.
+    if segments[..3] != [0x0064, 0xff9b, 0x0001] || segments[4] & 0xff00 != 0 {
+        return None;
+    }
+    Some(std::net::Ipv4Addr::new(
+        (segments[3] >> 8) as u8,
+        segments[3] as u8,
+        segments[4] as u8,
+        (segments[5] >> 8) as u8,
+    ))
+}
+
 pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
     match address {
         IpAddr::V4(ip) => match ip.octets() {
@@ -58,12 +86,9 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             // Apply the same LNA class before a translator can route it to a
             // loopback or local service. Adjacent IPv6 and public IPv4 remain
             // under their existing policies.
-            let segments = ip.segments();
-            if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
-                let high = segments[6];
-                let low = segments[7];
-                let embedded = std::net::Ipv4Addr::new(
-                    (high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8);
+            if let Some(embedded) = well_known_nat64_ipv4(ip)
+                .or_else(|| local_use_nat64_ipv4(ip))
+            {
                 return lna_address_space(IpAddr::V4(embedded));
             }
             if ip.is_unspecified() || ip.is_loopback() {
@@ -103,10 +128,18 @@ fn public_address(address: &SocketAddr) -> bool {
                 | [203, 0, 113, _]
         ),
         SocketAddr::V6(socket) => {
-            // Require unscoped 2000::/3. This also excludes IPv4-mapped,
-            // well-known NAT64, link-local, site-local and unique-local IPs.
+            // Require unscoped 2000::/3 for native IPv6, or a well-known NAT64
+            // address embedding an IPv4 destination in the conservative public set.
+            if socket.scope_id() != 0 {
+                return false;
+            }
+            // The WKP /96 embeds one IPv4 destination. Apply the same
+            // conservative public-only IPv4 table used for direct answers.
+            if let Some(embedded) = well_known_nat64_ipv4(*socket.ip()) {
+                return public_address(&SocketAddr::new(IpAddr::V4(embedded), socket.port()));
+            }
             let [first, second, ..] = socket.ip().segments();
-            socket.scope_id() == 0 && (0x2000..=0x3fff).contains(&first)
+            (0x2000..=0x3fff).contains(&first)
                 && !matches!((first, second),
                     (0x2001, 0..=0x01ff | 0x0db8) | (0x2002, _) | (0x3fff, 0..=0x0fff))
         }
