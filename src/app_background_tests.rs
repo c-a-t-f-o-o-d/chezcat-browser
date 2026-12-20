@@ -90,6 +90,25 @@ impl BackgroundSite {
                             mime = "text/css";
                             b"#target{width:32px;height:16px;background-image:url('/green.ppm')}".to_vec()
                         }
+                        "/search-layers" | "/search-blocked" => {
+                            if path == "/search-blocked" {
+                                headers = "Content-Security-Policy: img-src 'none'\r\n".into();
+                            }
+                            br##"<!doctype html><html><head><style>
+                                body{margin:0;background:white}
+                                #target{width:320px;height:120px;background:#445566;
+                                    background:url('/green.ppm') no-repeat scroll center/cover}
+                                button{position:absolute;left:20px;top:20px;width:56px;height:44px;padding:0;
+                                    background:#ccddee;
+                                    background:rgba(0,0,0,0) url('/Red.PPM?Token=Keep') no-repeat ScRoLL center/18px 18px}
+                                #badge{position:absolute;left:110px;top:20px;width:44px;height:44px;
+                                    background:#334455;background:#afc0 url('/blue.ppm') center/16px 16px no-repeat}
+                                #clear{position:absolute;left:180px;top:20px;width:44px;height:44px;
+                                    background:#223344;background-color:rgb(22 33 44 / 0%)}
+                            </style></head><body><div id="target"><form>
+                            <button type="submit" aria-label="Find"></button>
+                            </form><div id="badge"></div><div id="clear"></div></div></body></html>"##.to_vec()
+                        }
                         "/sheet" => b"<head><link rel=stylesheet href=/Alias.css></head><body><div id=target></div></body>".to_vec(),
                         "/dynamic-sheet" | "/held-sheet" => {
                             let href = if path == "/held-sheet" { "/Held.css" } else { "/Alias.css" };
@@ -241,6 +260,45 @@ fn background_pixels(app: &App, color: u32) {
         color & 0xffffff,
         "Decoded image did not reach the actual owner box's paint."
     );
+}
+
+#[test]
+fn css_background_scroll_and_transparent_layers_paint_the_search_control() {
+    let site = BackgroundSite::new();
+    let mut app = background_open(&site, "/search-layers", false, true);
+    background_wait(&mut app, |app| !app.is_loading());
+    let rect = &app.page.controls[0];
+    let (x, y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert_eq!(app.page.control_at(x, y), Some(rect.node));
+    let top = app.content_top() - app.scroll;
+    let canvas = app.draw();
+    let pixel = |x: i32, y: i32| canvas.pixels[
+        (top + y) as usize * canvas.width + x as usize
+    ] & 0xffffff;
+    let requests = ["/green.ppm", "/Red.PPM?Token=Keep", "/blue.ppm"].map(|url| site.count(url));
+    assert_eq!(requests, [1, 1, 1]);
+    assert_eq!(pixel(270, 90), 0x00ff00, "cover image");
+    assert_eq!(pixel(x, y), 0xff0000, "button image");
+    assert_eq!(pixel(x + 15, y), 0x00ff00, "transparent button outside the centered icon");
+    assert_eq!(pixel(132, 42), 0x0000ff, "badge image");
+    assert_eq!(pixel(115, 42), 0x00ff00, "transparent badge edge");
+    assert_eq!(pixel(202, 42), 0x00ff00, "transparent longhand");
+}
+
+#[test]
+fn css_background_scroll_and_transparent_layers_obey_image_policy() {
+    for (path, enabled) in [("/search-blocked", true), ("/search-layers", false)] {
+        let site = BackgroundSite::new();
+        let mut app = background_open(&site, path, false, enabled);
+        background_wait(&mut app, |app| !app.is_loading());
+        app.reflow();
+        let _ = app.draw();
+        background_poll_for(&mut app, Duration::from_millis(50));
+        assert!(app.backgrounds.is_empty() && app.pending_backgrounds.is_empty());
+        for url in ["/green.ppm", "/Red.PPM?Token=Keep", "/blue.ppm"] {
+            assert_eq!(site.count(url), 0, "{path} {url}");
+        }
+    }
 }
 
 #[test]
