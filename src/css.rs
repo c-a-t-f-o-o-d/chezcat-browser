@@ -648,6 +648,7 @@ pub struct Style {
     /// Row gap, column gap; percentages use the respective content-box axis.
     pub gap: [Length; 2],
     pub grid_columns: GridColumns,
+    pub(crate) grid_column: [grid_tracks::GridLine; 2],
     pub grid_auto_stretch: bool,
     pub border_spacing: [Length; 2],
     /// Inherited physical caption placement; false is the initial top side.
@@ -732,6 +733,7 @@ impl Default for Style {
             flex_basis: Length::Auto,
             gap: [Length::Px(0.0); 2],
             grid_columns: GridColumns::default(),
+            grid_column: [grid_tracks::GridLine::Auto; 2],
             grid_auto_stretch: true,
             border_spacing: [Length::Px(2.0); 2],
             caption_bottom: false,
@@ -1565,6 +1567,7 @@ fn compute_cascade(
         let mut sheet_align_items = style.align_items;
         let mut sheet_align_self = style.align_self;
         let mut sheet_grid_columns = GridColumns::default();
+        let mut sheet_grid_placement = style.grid_column;
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
         let mut font_known=parent_font_known;
         if node.namespace==crate::html::Namespace::Svg {
@@ -1669,10 +1672,10 @@ fn compute_cascade(
                 }
                 continue;
             }
-            if declaration.name == "grid-template-columns" {
+            if matches!(declaration.name.as_str(), "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end") {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     grid_tracks::apply(&mut style, &parent, declaration, priority.1,
-                        &mut sheet_grid_columns, &variables[index], budget)
+                        &mut sheet_grid_columns, &mut sheet_grid_placement, &variables[index], budget)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
