@@ -192,7 +192,9 @@ fn password_manual_save_edit_delete_require_explicit_commits() {
     click(&mut app, Command::Back);
     assert!(app.password_store.as_ref().unwrap().record(id).is_some());
     click(&mut app, Command::Delete);
-    click(&mut app, Command::ConfirmDelete);
+    let request = authentication(&mut app, Command::ConfirmDelete, PasswordOperation::Delete);
+    assert!(app.password_store.as_ref().unwrap().record(id).is_some());
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
     assert!(app.password_store.as_ref().unwrap().records().is_empty());
 }
 
@@ -795,4 +797,35 @@ fn password_panel_small_viewport_keeps_controls_accessible() {
     shot(&app, "password-add-small.ppm");
     click(&mut app, Command::Save);
     assert_eq!(app.password_store.as_ref().unwrap().records().len(), 3);
+}
+
+#[test]
+fn password_delete_requires_current_account_authentication_after_confirmation() {
+    let (mut app, id, _) = seeded();
+    assert!(matches!(click(&mut app, Command::Delete), PlatformAction::None));
+    assert!(matches!(app.passwords().unwrap().mode, Mode::ConfirmDelete { id: current } if current == id));
+    let action = click(&mut app, Command::ConfirmDelete);
+    assert!(matches!(action, PlatformAction::AuthenticatePassword { id: current, .. } if current == id));
+    assert!(app.password_store.as_ref().unwrap().record(id).is_some());
+}
+
+#[test]
+fn password_delete_cancellation_stale_panel_and_other_record_do_not_remove() {
+    let (mut app, first, second) = seeded();
+    click(&mut app, Command::Delete);
+    let canceled = authentication(&mut app, Command::ConfirmDelete, PasswordOperation::Delete);
+    drop(canceled);
+    assert!(app.password_store.as_ref().unwrap().record(first).is_some());
+
+    let stale = authentication(&mut app, Command::ConfirmDelete, PasswordOperation::Delete);
+    click(&mut app, Command::Back);
+    assert!(approve(&mut app, stale).is_none());
+    assert!(app.password_store.as_ref().unwrap().record(first).is_some());
+
+    click(&mut app, Command::Row(second));
+    click(&mut app, Command::Delete);
+    let other = authentication(&mut app, Command::ConfirmDelete, PasswordOperation::Delete);
+    assert!(matches!(approve(&mut app, other), Some(PlatformAction::None)));
+    assert!(app.password_store.as_ref().unwrap().record(first).is_some());
+    assert!(app.password_store.as_ref().unwrap().record(second).is_none());
 }

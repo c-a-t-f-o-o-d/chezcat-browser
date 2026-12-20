@@ -440,10 +440,12 @@ impl App {
             Command::ConfirmDelete => {
                 let id = self.passwords().and_then(|p| if let Mode::ConfirmDelete { id } = p.mode { Some(id) } else { None });
                 if let Some(id) = id {
-                    match self.password_store.as_mut().ok_or_else(|| "Password storage is unavailable.".to_owned()).and_then(|s| s.remove(id)) {
-                        Ok(()) => { self.show_passwords(); self.status = "Saved password deleted.".into(); },
-                        Err(error) => self.password_error(error),
-                    }
+                    self.hide_passwords();
+                    let result = self.password_store.as_ref()
+                        .ok_or_else(|| "Password storage is unavailable.".to_owned())
+                        .and_then(|store| store.ensure_current());
+                    if let Err(error) = result { self.password_error(error); return PlatformAction::None; }
+                    return PlatformAction::AuthenticatePassword { id, operation: PasswordOperation::Delete };
                 }
             },
             Command::Reveal | Command::Copy | Command::Edit | Command::Fill => {
@@ -532,9 +534,15 @@ impl App {
     }
 
     pub(in crate::app) fn password_authentication_current(&self, id: u64, operation: PasswordOperation) -> bool {
-        self.passwords().is_some_and(|panel| matches!(panel.mode, Mode::List) && panel.selected == Some(id)
-            && (operation != PasswordOperation::Fill || if self.native_page_active() { panel.native_target.is_some() } else { panel.fill_target.is_some() }))
-            && self.password_store.as_ref().and_then(|store| store.record(id)).is_some()
+        self.passwords().is_some_and(|panel| {
+            let current = if operation == PasswordOperation::Delete {
+                matches!(panel.mode, Mode::ConfirmDelete { id: confirmed } if confirmed == id)
+            } else {
+                matches!(panel.mode, Mode::List)
+            };
+            current && panel.selected == Some(id)
+                && (operation != PasswordOperation::Fill || if self.native_page_active() { panel.native_target.is_some() } else { panel.fill_target.is_some() })
+        }) && self.password_store.as_ref().and_then(|store| store.record(id)).is_some()
     }
     /// Called only by a successful, identity-checked native continuation.
     pub(in crate::app) fn password_authenticated(&mut self, id: u64, operation: PasswordOperation) -> Option<PlatformAction> {
@@ -550,6 +558,13 @@ impl App {
                 return Some(PlatformAction::CopyPassword(text));
             },
             PasswordOperation::Edit => self.edit_password(Some(id)),
+            PasswordOperation::Delete => {
+                let result = self.password_store.as_mut()?.remove(id);
+                match result {
+                    Ok(()) => { self.show_passwords(); self.status = "Saved password deleted.".into(); },
+                    Err(error) => { self.password_error(error); return None; },
+                }
+            },
             PasswordOperation::Fill => {
                 let result = if self.native_page_active() { self.submit_saved_native_password(id) } else { self.fill_saved_password(id) };
                 if let Err(error) = result { self.password_error(error); return None; }
