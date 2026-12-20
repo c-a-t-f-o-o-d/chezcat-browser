@@ -317,6 +317,7 @@ const DOCUMENT_FONTS: u32 = 13;
 // Handles 14 and 15 are reserved for performance objects.
 const SCREEN: u32 = 16;
 const LOCATION_ANCESTOR_ORIGINS: u32 = 17;
+const DOCUMENT_ALL: u32 = crate::javascript::DOCUMENT_ALL_HANDLE;
 // Disjoint from nodes, events, class lists, Attrs, standalone targets and maps.
 // The range is representational; policy and actual use bound allocation.
 const NODE_LIST_BASE: u32 = 0x8300_0000;
@@ -5049,7 +5050,7 @@ impl Host for Bridge<'_> {
         if self.canonical_collection_member(object,property)||self.canonical_name_list_member(object,property){return false;}
         self.inert_adopted_node(object) && self.inert_owns_property(object, property)
             || matches!(self.inert_node_type(object),Some(1|9))&&matches!(property,"getElementsByTagName"|"getElementsByTagNameNS"|"getElementsByClassName")
-            || object==DOCUMENT && (matches!(property,"constructor"|"__proto__") || !self.document_native_property(property))
+            || object==DOCUMENT && (matches!(property,"constructor"|"__proto__") || property != "all" && !self.document_native_property(property))
     }
     fn exposed_native_prototype(&self,object:u32)->bool {
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
@@ -5176,7 +5177,7 @@ impl Host for Bridge<'_> {
             else {(WINDOW,"Node")})
         } else if object==DOCUMENT {Some((WINDOW,"Document"))}
         else if self.attr_receiver(object) {Some((WINDOW,"Node"))} else {None};
-        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN)
+        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_ALL|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN)
             || script_performance::handle(object)
             || self.attr_receiver(object) || self.event_receiver(object) || self.class_list_receiver(object) || self.named_map_receiver(object)
             || node_list_index(object).is_some_and(|index|index<self.state.node_lists.len())
@@ -5504,7 +5505,7 @@ impl Host for Bridge<'_> {
         if self.standalone_target_owner(object).is_some() || self.abort_instance(object).is_some()
             || self.message_instance(object).is_some() {return false;}
         if property=="prototype"&&self.location_instance_owner(object).is_some(){return false;}
-        if object==DOCUMENT {return self.document_native_property(property);}
+        if object==DOCUMENT {return property == "all" || self.document_native_property(property);}
         if self.element_expando_receiver(object) {return self.element_native_property(object,property);}
         if self.attr_receiver(object) { return self.attr_native_member(property); }
         if self.character_data_author_receiver(object) {
@@ -9170,6 +9171,7 @@ impl Host for Bridge<'_> {
                     | "body"
                     | "head"
                     | "images"
+                    | "all"
                     | "fonts"
                     | "parentElement"
                     | "parentNode"
@@ -9720,6 +9722,7 @@ impl Host for Bridge<'_> {
                 "doctype"=>{self.state.work(self.doc.nodes[0].children.len())?;Ok(self.doc.nodes[0].children.iter().copied().find(|&node|matches!(self.doc.nodes[node].kind,NodeKind::DocumentType(_))).map_or(Value::Null,|node|Value::Host(node_handle(node))))},
                 "prerendering" => Ok(Value::Bool(false)),
                 "images" => Ok(Value::Host(DOCUMENT_IMAGES)),
+                "all" => Ok(Value::Host(DOCUMENT_ALL)),
                 "fonts" => Ok(Value::Host(DOCUMENT_FONTS)),
                 "childNodes" => self.create_child_list(DOCUMENT),
                 _ => self.named_document_property(property),
