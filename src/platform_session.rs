@@ -502,14 +502,17 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
             .ok_or("This window has no active tab.")?;
         let title = b.ui.title(&b.session, window)?;
         let colors = b.session.observe_tab(tab, |app| app.title_bar_colors())?;
-        let (beforeunload, resubmission) = b.session.with_tab(tab, |app| {
+        let (beforeunload, resubmission, local_network) = b.session.with_tab(tab, |app| {
             let beforeunload = app.take_beforeunload_prompt();
             let resubmission = if beforeunload.is_none() { app.take_resubmission_prompt() } else { None };
-            (beforeunload, resubmission)
+            let local_network = if beforeunload.is_none() && resubmission.is_none() {
+                app.take_local_network_prompt()
+            } else { None };
+            (beforeunload, resubmission, local_network)
         })?;
-        Ok((tab, title, colors, beforeunload, resubmission))
+        Ok((tab, title, colors, beforeunload, resubmission, local_network))
     });
-    let Ok((tab, title, colors, beforeunload, resubmission)) = data else {
+    let Ok((tab, title, colors, beforeunload, resubmission, local_network)) = data else {
         return;
     };
     if let Some(token) = beforeunload {
@@ -553,6 +556,30 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
         }
         // Confirmation may navigate; obtain the owned chrome again.
         refresh_window_without_prompt(window);
+        return;
+    }
+    if let Some(prompt) = local_network {
+        let origin = InputOwner { window, tab, inspector: false };
+        retire_capture_for(route, Some(origin));
+        if !attached(route) { return; }
+        if !edit(|b| Ok(b.session.active(window)? == Some(tab))).unwrap_or(false) {
+            let _ = with_tab(origin, |app| app.confirm_local_network_prompt(prompt.token, false));
+            return;
+        }
+        let space = match prompt.target {
+            crate::http::AddressSpace::Loopback => "this computer's loopback network",
+            crate::http::AddressSpace::Local => "your local network",
+            crate::http::AddressSpace::Public => return,
+        };
+        let source = format!("{}://{}", if prompt.origin.secure { "https" } else { "http" }, prompt.origin.host_header());
+        let text = wide(&format!("Allow {source} to connect to {space}?\n\nOnly allow this if you trust the website and expect it to use a local device. You can revoke this tab's local-network permissions in Privacy settings."));
+        let caption = wide("Local network permission - ChezCat");
+        let allow = MessageBoxW(route.hwnd as Handle, text.as_ptr(), caption.as_ptr(), 0x24) == 6;
+        if attached(route) {
+            let active = edit(|b| Ok(b.session.active(window)? == Some(tab))).unwrap_or(false);
+            let _ = with_tab(origin, |app| app.confirm_local_network_prompt(prompt.token, allow && active));
+            refresh_window_without_prompt(window);
+        }
         return;
     }
     if !attached(route) {

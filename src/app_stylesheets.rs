@@ -359,7 +359,7 @@ impl App {
                 blocking: Arc::new(crate::blocking::Policy::new(
                     &self.profile.data().settings.blocking,
                 )),
-                network: self.network.clone(),
+                network: self.resource_network.clone(),
                 cancel: request.cancel.clone(),
             };
             match self.dynamic_stylesheets.as_ref().unwrap().submit(job) {

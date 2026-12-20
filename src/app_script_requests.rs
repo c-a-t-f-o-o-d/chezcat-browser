@@ -56,7 +56,7 @@ impl App {
                 std::sync::Arc::new(crate::blocking::Policy::new(
                     &self.profile.data().settings.blocking,
                 )),
-                self.network.clone(),
+                self.resource_network.clone(),
             );
             if let Err(error) = result {
                 self.events

@@ -200,7 +200,7 @@ impl App {
         if self.dynamic_images.is_none() {
             self.dynamic_images = Some(Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone())?);
         }
-        let job = Job { epoch: self.script_epoch, slot: Slot::Background, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
+        let job = Job { epoch: self.script_epoch, slot: Slot::Background, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
         self.dynamic_images.as_ref().unwrap().submit(job)
     }
 
@@ -258,7 +258,7 @@ impl App {
             }
             let node = request.node;
             let generation = request.generation;
-            let job = Job { epoch: self.script_epoch, slot: Slot::ScriptImage, request: request.clone(), blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
+            let job = Job { epoch: self.script_epoch, slot: Slot::ScriptImage, request: request.clone(), blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
             match self.dynamic_images.as_ref().unwrap().submit(job) {
                 Ok(()) => { self.pending_images.insert(node, generation); }
                 Err(error) => self.finish_dynamic_image(&request, Err(error)),
@@ -301,7 +301,7 @@ impl App {
         if self.dynamic_images.is_none() {
             self.dynamic_images = Some(Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone())?);
         }
-        let job = Job { epoch: self.script_epoch, slot: Slot::ResponsiveImage, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
+            let job = Job { epoch: self.script_epoch, slot: Slot::ResponsiveImage, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
         self.dynamic_images.as_ref().unwrap().submit(job)
     }
 
