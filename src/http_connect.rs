@@ -149,8 +149,14 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             if ip.is_unspecified() || ip.is_loopback() {
                 return AddressSpace::Loopback;
             }
-            let [first, second, ..] = ip.segments();
-            if (0xfc00..=0xfdff).contains(&first)
+            let [first, second, third, fourth, ..] = ip.segments();
+            // IANA marks the discard/dummy prefixes, benchmarking /48 and
+            // SRv6 SID /16 non-global. A public page must still pass local
+            // network admission before it reaches these destinations.
+            if (first == 0x0100 && second == 0 && third == 0 && fourth <= 1)
+                || (first == 0x2001 && second == 2 && third == 0)
+                || first == 0x5f00
+                || (0xfc00..=0xfdff).contains(&first)
                 || (0xfe80..=0xfebf).contains(&first)
                 || (0xfec0..=0xfeff).contains(&first)
                 || (first == 0x2001 && second == 0x0db8)
