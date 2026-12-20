@@ -320,12 +320,113 @@ pub(super) fn is_media(prelude: &str) -> Option<&str> {
     name.eq_ignore_ascii_case("media").then(|| trim(rest))
 }
 
-/// Each container and leaf is charged, even when its condition does not match.
-/// The only stack is an on-demand Vec of parent activity flags; its depth and
-/// total work are bounded by the admitted block count and complete input bytes.
-/// Unknown at-rules retain their existing opaque/top-level behavior.
+/// Layer identities span the document's author sheets. Zero is the implicit
+/// outer layer. Each parent keeps its children in first-declaration order.
+#[derive(Default)]
+pub(super) struct Layers {
+    names: std::collections::HashMap<(usize, String), usize>,
+    children: Vec<Vec<usize>>,
+}
+
+impl Layers {
+    fn child(&mut self, parent: usize, name: Option<&str>) -> usize {
+        if self.children.is_empty() {
+            self.children.push(Vec::new());
+        }
+        let next = self.children.len();
+        if let Some(name) = name {
+            let id = *self.names.entry((parent, name.to_owned())).or_insert(next);
+            if id != next {
+                return id;
+            }
+        }
+        self.children[parent].push(next);
+        self.children.push(Vec::new());
+        next
+    }
+
+    fn register(&mut self, parent: usize, name: &str) -> usize {
+        if name.is_empty() {
+            return self.child(parent, None);
+        }
+        name.split('.').fold(parent, |layer, part| self.child(layer, Some(part)))
+    }
+
+    // A layer's own rules follow all its nested layers. Assign compact
+    // priorities without recursion, even for deeply nested dotted names.
+    pub(super) fn finish(self, rules: &mut [super::Rule]) {
+        if self.children.is_empty() {
+            return;
+        }
+        let mut ranks = vec![0; self.children.len()];
+        let mut stack = vec![(0, false)];
+        let mut rank = 0;
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                ranks[id] = rank;
+                rank += 1;
+            } else {
+                stack.push((id, true));
+                stack.extend(self.children[id].iter().rev().map(|&child| (child, false)));
+            }
+        }
+        for rule in rules {
+            rule.layer = ranks[rule.layer];
+        }
+    }
+}
+
+fn layer_names(prelude: &str, statement: bool) -> Option<&str> {
+    let text = trim(prelude);
+    if !text.get(..6)?.eq_ignore_ascii_case("@layer") {
+        return None;
+    }
+    let rest = &text[6..];
+    if rest.as_bytes().first().is_some_and(|b| !space(*b)) {
+        return None;
+    }
+    let names = trim(rest);
+    if names.is_empty() {
+        return (!statement).then_some(names);
+    }
+    if !statement && names.contains(',') {
+        return None;
+    }
+    for part in names.split(',').flat_map(|name| trim(name).split('.')) {
+        let first = part.strip_prefix('-').unwrap_or(part).as_bytes().first()?;
+        if !(first.is_ascii_alphabetic() || matches!(*first, b'_' | b'-') || !first.is_ascii())
+            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || !b.is_ascii())
+            || ["initial", "inherit", "unset", "revert", "revert-layer", "default"]
+                .iter().any(|word| part.eq_ignore_ascii_case(word))
+        {
+            return None;
+        }
+    }
+    Some(names)
+}
+
+// A dotted path or statement can introduce many layers without another
+// opening brace. Charge every component to the same document rule budget.
+fn charge_layers(names: &str, blocks: &mut usize, maximum: usize, block: bool) -> Result<(), String> {
+    let count = names.bytes().filter(|b| matches!(*b, b'.' | b',')).count() + usize::from(!block);
+    *blocks = blocks.checked_add(count).filter(|n| *n <= maximum)
+        .ok_or_else(|| format!("Complete stylesheet refused: document parser block allowance {maximum} reached."))?;
+    Ok(())
+}
+
+/// Admission visits every container and leaf, including inactive rules,
+/// without needing a registry of layer names.
 pub(super) fn walk(source: &str, maximum_blocks: usize, environment: Option<MediaEnvironment>,
     mut visit: impl FnMut(&str, &str, bool) -> bool) -> Result<usize, String> {
+    walk_layered(source, maximum_blocks, environment, None, |prelude, body, active, _| {
+        visit(prelude, body, active)
+    })
+}
+
+pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Option<MediaEnvironment>,
+    mut layers: Option<&mut Layers>,
+    mut visit: impl FnMut(&str, &str, bool, usize) -> bool) -> Result<usize, String> {
+    let mut layer = 0;
     let text = source;
     let bytes = text.as_bytes();
     let mut at = 0usize;
@@ -339,7 +440,7 @@ pub(super) fn walk(source: &str, maximum_blocks: usize, environment: Option<Medi
         }
         if at == bytes.len() { break; }
         if bytes[at] == b'}' {
-            if let Some(parent) = parents.pop() { active = parent; }
+            if let Some(parent) = parents.pop() { (active, layer) = parent; }
             at += 1;
             continue;
         }
@@ -363,17 +464,42 @@ pub(super) fn walk(source: &str, maximum_blocks: usize, environment: Option<Medi
             at += 1;
         }
         if at == bytes.len() { break; }
-        if bytes[at] != b'{' { if bytes[at] == b';' { at += 1; } continue; }
+        if bytes[at] != b'{' {
+            if bytes[at] == b';' {
+                if bytes[start] == b'@' {
+                    let header = super::without_comments(&text[start..at]);
+                    if let Some(names) = layer_names(&header, true) {
+                        charge_layers(names, &mut blocks, maximum_blocks, false)?;
+                        if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
+                            for name in names.split(',') {
+                                registry.register(layer, trim(name));
+                            }
+                        }
+                    }
+                }
+                at += 1;
+            }
+            continue;
+        }
         let prelude = &text[start..at];
         at += 1;
         blocks = blocks.checked_add(1).filter(|count| *count <= maximum_blocks)
             .ok_or_else(|| format!("Complete stylesheet refused: document parser block allowance {maximum_blocks} reached."))?;
         let media_prelude = prelude.starts_with('@').then(|| super::without_comments(prelude));
-        if let Some(condition) = media_prelude.as_deref().and_then(is_media) {
-            if !visit(prelude, "", active) { return Ok(blocks); }
+        let condition = media_prelude.as_deref().and_then(is_media);
+        let name = media_prelude.as_deref().and_then(|p| layer_names(p, false));
+        if condition.is_some() || name.is_some() {
+            if !visit(prelude, "", active, layer) { return Ok(blocks); }
             parents.try_reserve(1).map_err(|_| "CSS conditional stack allocation failed.")?;
-            parents.push(active);
-            active = active && matches(condition, environment);
+            parents.push((active, layer));
+            if let Some(condition) = condition {
+                active = active && matches(condition, environment);
+            } else if let Some(name) = name {
+                charge_layers(name, &mut blocks, maximum_blocks, true)?;
+                if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
+                    layer = registry.register(layer, name);
+                }
+            }
             continue;
         }
         let body_start = at;
@@ -393,7 +519,7 @@ pub(super) fn walk(source: &str, maximum_blocks: usize, environment: Option<Medi
         }
         let body_end = at;
         at = at.saturating_add(1).min(bytes.len());
-        if !visit(prelude, &text[body_start..body_end], active) { return Ok(blocks); }
+        if !visit(prelude, &text[body_start..body_end], active, layer) { return Ok(blocks); }
     }
     Ok(blocks)
 }

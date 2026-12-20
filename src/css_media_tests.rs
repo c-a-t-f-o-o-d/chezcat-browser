@@ -280,3 +280,58 @@ fn css_media_orientation_and_boolean_features_use_the_current_viewport() {
     assert!(!query_applies("(height)", environment(640, 0, Hover::Hover)));
     assert!(!media_query_list_matches("(orientation: portrait)", None));
 }
+
+#[test]
+fn cascade_layers_order_across_sheets_before_specificity_and_reverse_important() {
+    let doc = crate::html::parse("<style>@layer base, theme;</style>\
+        <link id=sheet rel=stylesheet href=theme.css>\
+        <style>@layer base{div{color:red!important}#item{--pad:3px;height:10px!important;\
+            width:90px;min-width:40px}}\
+        div{width:120px;color:green!important;min-width:10px!important}\
+        </style><div id=item style='height:20px!important'></div>");
+    let external = HashMap::from([(node(&doc, "sheet"), String::from(
+        "@layer theme{#item{color:blue!important}div{--pad:11px;padding-inline:var(--pad);\
+            width:100px;height:15px!important;min-width:60px}}"
+    ))]);
+    let styles = compute(&doc, &external);
+    let item = &styles[node(&doc, "item")];
+    assert_eq!(item.padding[3], Length::Px(11.0));
+    assert_eq!(item.color, 0xff0000);
+    assert_eq!(item.width, Length::Px(120.0));
+    assert_eq!(item.height, Length::Px(20.0));
+    assert_eq!(item.min_width, Length::Px(10.0));
+}
+
+#[test]
+fn cascade_layers_nested_reopened_and_anonymous_keep_their_own_order() {
+    let doc = crate::html::parse("<style>\
+        @layer shell.layout{#item{width:180px;height:10px!important}}\
+        @layer shell{div{width:200px;height:20px!important}\
+            @layer layout{#item{height:15px!important}}}\
+        @layer {#item{margin:2px;padding:4px!important}}\
+        @layer {div{margin:8px;padding:6px!important}}\
+        @layer outer, invalid {div{width:300px}}\
+        @layer 123 {div{width:400px}}\
+        </style><div id=item></div>");
+    let styles = compute(&doc, &HashMap::new());
+    let item = &styles[node(&doc, "item")];
+    assert_eq!(item.width, Length::Px(200.0));
+    assert_eq!(item.height, Length::Px(15.0));
+    assert_eq!(item.margin, [Length::Px(8.0); 4]);
+    assert_eq!(item.padding, [Length::Px(4.0); 4]);
+}
+
+#[test]
+fn cascade_layers_register_only_active_names_and_charge_inactive_descendants() {
+    let source = "@media print{@layer last{div{height:12px}}}\
+        @layer first{#item{color:red}}@layer last{div{color:blue}}";
+    let doc = crate::html::parse(&format!("<style>{source}</style><div id=item></div>"));
+    let styles = compute(&doc, &HashMap::new());
+    let item = &styles[node(&doc, "item")];
+    assert_eq!(item.color, 0x0000ff);
+    assert_eq!(item.height, Length::Auto);
+    let limits = StylesheetLimits { rules: 6, ..StylesheetLimits::default() };
+    assert!(limits.accept(source, StylesheetUsage::default()).is_err());
+    assert!(limits.accept("@layer a.b.c, d.e, f.g;", StylesheetUsage::default()).is_err());
+    assert!(limits.accept("@layer a.b.c, d.e, f;", StylesheetUsage::default()).is_ok());
+}
