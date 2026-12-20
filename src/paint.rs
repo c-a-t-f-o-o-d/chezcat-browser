@@ -1068,15 +1068,18 @@ impl Canvas {
                 f64::from(presentation.natural.0),
                 f64::from(presentation.natural.1),
             ),
-            ObjectFit::ScaleDown => {
+            ObjectFit::ScaleDown | ObjectFit::ContainScaleDown | ObjectFit::CoverScaleDown => {
                 let (nw, nh) = (
                     f64::from(presentation.natural.0),
                     f64::from(presentation.natural.1),
                 );
-                if nw <= sw * contain && nh <= sh * contain {
+                let scale = if presentation.fit == ObjectFit::CoverScaleDown {
+                    (bw / sw).max(bh / sh)
+                } else { contain };
+                if nw <= sw * scale && nh <= sh * scale {
                     (nw, nh)
                 } else {
-                    (sw * contain, sh * contain)
+                    (sw * scale, sh * scale)
                 }
             }
             ObjectFit::Fill => (bw, bh),
@@ -1720,6 +1723,17 @@ mod tests {
             render(ObjectFit::ScaleDown, center, (8.0, 4.0)).pixels,
             contain.pixels
         );
+        // Natural density can make the original raster larger or smaller than
+        // either fit constraint. Preserve asymmetric crop pixels and clipping.
+        for natural in [(2.0, 1.0), (4.0, 2.0), (8.0, 4.0), (16.0, 8.0)] {
+            for position in [center, [(0.0, 0.0), (1.0, -1.0)]] {
+                assert_eq!(render(ObjectFit::ContainScaleDown, position, natural).pixels,
+                    render(ObjectFit::ScaleDown, position, natural).pixels);
+                let expected = if natural.0 <= 8.0 { ObjectFit::None } else { ObjectFit::Cover };
+                assert_eq!(render(ObjectFit::CoverScaleDown, position, natural).pixels,
+                    render(expected, position, natural).pixels);
+            }
+        }
         let offset = render(ObjectFit::None, [(1.0, -1.0), (0.0, 0.0)], (4.0, 2.0));
         assert_eq!(
             &offset.pixels[2 * 8 + 2..2 * 8 + 6],
