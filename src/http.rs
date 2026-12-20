@@ -35,7 +35,8 @@ mod field_capacity_tests;
 
 #[path = "http_connect.rs"]
 mod connection;
-use connection::connect;
+use connection::{connect, lna_address_space};
+pub(crate) use connection::AddressSpace;
 
 #[path = "http_hsts.rs"]
 pub(crate) mod hsts;
@@ -1270,6 +1271,179 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
     ))
 }
 
+/// Memory-only permission owner for one tab. A document trace pins the source
+/// origin and connected address space; the native window alone answers prompts.
+pub(crate) struct LocalNetworkAccess {
+    state: Mutex<LocalAccessState>,
+    ready: Condvar,
+    wake: Mutex<crate::loader::Wake>,
+}
+
+#[derive(Debug)]
+struct LocalAccessState {
+    decisions: Vec<(HttpUrl, AddressSpace, bool)>,
+    prompts: std::collections::VecDeque<LocalAccessPrompt>,
+    next: u64,
+    generation: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LocalAccessPrompt {
+    pub(crate) token: u64,
+    pub(crate) origin: HttpUrl,
+    pub(crate) target: AddressSpace,
+    shown: bool,
+    waiters: usize,
+}
+
+impl std::fmt::Debug for LocalNetworkAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalNetworkAccess")
+    }
+}
+
+impl Default for LocalNetworkAccess {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(LocalAccessState { decisions: Vec::new(), prompts: std::collections::VecDeque::new(), next: 0, generation: 0 }),
+            ready: Condvar::new(),
+            wake: Mutex::new(Arc::new(|| {})),
+        }
+    }
+}
+
+impl LocalNetworkAccess {
+    pub(crate) fn generation(&self) -> Result<u64, String> {
+        self.state.lock().map(|state| state.generation)
+            .map_err(|_| "Local-network permission is unavailable.".into())
+    }
+
+    pub(crate) fn retire_document(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.generation = state.generation.saturating_add(1);
+            state.prompts.clear();
+            self.ready.notify_all();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activate_document(&self) -> u64 {
+        let Ok(mut state) = self.state.lock() else { return u64::MAX; };
+        state.generation = state.generation.saturating_add(1);
+        state.prompts.clear();
+        self.ready.notify_all();
+        state.generation
+    }
+
+    pub(crate) fn set_wake(&self, wake: crate::loader::Wake) {
+        if let Ok(mut slot) = self.wake.lock() { *slot = wake; }
+    }
+
+    pub(crate) fn take_prompt(&self) -> Option<LocalAccessPrompt> {
+        let mut state = self.state.lock().ok()?;
+        let prompt = state.prompts.iter_mut().find(|prompt| !prompt.shown)?;
+        prompt.shown = true;
+        Some(prompt.clone())
+    }
+
+    pub(crate) fn prompt_pending(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.prompts.iter().any(|prompt| !prompt.shown))
+    }
+
+    pub(crate) fn confirm(&self, token: u64, allow: bool) {
+        let Ok(mut state) = self.state.lock() else { return; };
+        if let Some(index) = state.prompts.iter().position(|prompt| prompt.token == token && prompt.shown) {
+            let prompt = state.prompts.remove(index).unwrap();
+            state.decisions.retain(|(origin, target, _)| !origin.same_origin(&prompt.origin) || *target != prompt.target);
+            state.decisions.push((prompt.origin, prompt.target, allow));
+            self.ready.notify_all();
+        }
+    }
+
+    pub(crate) fn revoke_all(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.decisions.clear();
+            state.prompts.clear();
+            self.ready.notify_all();
+        }
+    }
+
+    fn check(&self, generation: u64, origin: &HttpUrl, source: AddressSpace, target: AddressSpace,
+        cancel: &AtomicBool, deadline: Deadline<'_>) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "Local-network permission is unavailable.")?;
+        if state.generation != generation || generation == u64::MAX {
+            return Err("The source document's local-network authority was retired.".into());
+        }
+        // This permission boundary targets public pages. Local-to-loopback
+        // restrictions need a separate compatibility decision.
+        if source != AddressSpace::Public || target == AddressSpace::Public { return Ok(()); }
+        if !origin.secure {
+            return Err("An insecure page cannot access a more private network address.".into());
+        }
+        if let Some((_, _, allowed)) = state.decisions.iter().find(|(saved, space, _)|
+            saved.same_origin(origin) && *space == target) {
+            return if *allowed { Ok(()) } else { Err("Local-network permission was denied.".into()) };
+        }
+        let token = if let Some(existing) = state.prompts.iter_mut().find(|prompt|
+            prompt.origin.same_origin(origin) && prompt.target == target) {
+            existing.waiters = existing.waiters.saturating_add(1);
+            existing.token
+        } else {
+            if state.prompts.len() >= 8 || state.decisions.len() >= 32 {
+                return Err("Local-network permission capacity was reached.".into());
+            }
+            state.next = state.next.checked_add(1).ok_or("Local-network permission identity exhausted.")?;
+            let token = state.next;
+            state.prompts.push_back(LocalAccessPrompt { token, origin: origin.clone(), target, shown: false, waiters: 1 });
+            drop(state);
+            if let Ok(wake) = self.wake.lock() { wake(); }
+            state = self.state.lock().map_err(|_| "Local-network permission is unavailable.")?;
+            token
+        };
+        loop {
+            if state.generation != generation {
+                return Err("The source document's local-network authority was retired.".into());
+            }
+            if let Err(error) = check(cancel, deadline) {
+                if let Some(index) = state.prompts.iter().position(|prompt| prompt.token == token) {
+                    if state.prompts[index].waiters > 1 {
+                        state.prompts[index].waiters -= 1;
+                    } else {
+                        state.prompts.remove(index);
+                        self.ready.notify_all();
+                    }
+                }
+                return Err(error);
+            }
+            if let Some((_, _, allowed)) = state.decisions.iter().find(|(saved, space, _)|
+                saved.same_origin(origin) && *space == target) {
+                return if *allowed { Ok(()) } else { Err("Local-network permission was denied.".into()) };
+            }
+            if !state.prompts.iter().any(|prompt| prompt.token == token) {
+                return Err("Local-network permission was revoked.".into());
+            }
+            let remaining = deadline.hard.saturating_duration_since(Instant::now());
+            let (next, _) = self.ready.wait_timeout(state, POLL_TIMEOUT.min(remaining))
+                .map_err(|_| "Local-network permission is unavailable.")?;
+            state = next;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DocumentAccess {
+    pub(crate) owner: Arc<LocalNetworkAccess>,
+    pub(crate) origin: HttpUrl,
+    pub(crate) source: AddressSpace,
+    pub(crate) generation: u64,
+}
+
+impl DocumentAccess {
+    fn check(&self, peer: IpAddr, cancel: &AtomicBool, deadline: Deadline<'_>) -> Result<(), String> {
+        self.owner.check(self.generation, &self.origin, self.source, lna_address_space(peer), cancel, deadline)
+    }
+}
+
 /// Connections belong to one document load and one immutable trust store.
 /// Cancellation applies to that entire load; request deadlines are renewed on
 /// checkout. No connection or response survives navigation/reload.
@@ -1287,6 +1461,7 @@ pub struct Pool<'a> {
     navigation_initiator: NavigationInitiator,
     document_origin: Option<HttpUrl>,
     public_document: bool,
+    document_peer_ip: Mutex<Option<IpAddr>>,
     document_filter: Option<&'a ResourceFilter<'a>>,
     hop_timeout: Duration,
     overall_timeout: Duration,
@@ -1335,6 +1510,7 @@ impl<'a> Pool<'a> {
             navigation_initiator: NavigationInitiator::Direct,
             document_origin: None,
             public_document: false,
+            document_peer_ip: Mutex::new(None),
             document_filter: None,
             hop_timeout: REQUEST_TIMEOUT,
             overall_timeout: OVERALL_TIMEOUT,
@@ -1416,6 +1592,15 @@ impl<'a> Pool<'a> {
 
     pub fn network_trace(&self) -> &network_trace::Trace {
         &self.network
+    }
+
+    /// The final document response's actual socket, after redirects. A URL
+    /// hostname alone cannot establish its Local Network Access address space.
+    pub(crate) fn document_address_space(&self) -> Result<AddressSpace, String> {
+        self.document_peer_ip.lock()
+            .map_err(|_| "Document peer-address state is unavailable.".to_owned())?
+            .map(lna_address_space)
+            .ok_or_else(|| "No verified document socket address is available.".to_owned())
     }
 
     pub fn check_resource(&self, url: &HttpUrl) -> Result<(), String> {
@@ -1717,6 +1902,7 @@ impl<'a> Pool<'a> {
         deadline: Deadline<'a>,
         allow_reuse: bool,
         public_only: bool,
+        document: bool,
         events: &mut Vec<String>,
         trace: &network_trace::Ticket,
     ) -> Result<Lease<'_, 'a>, String> {
@@ -1796,6 +1982,7 @@ impl<'a> Pool<'a> {
                     events,
                     trace,
                     public_only,
+                    self.network.document_access(document)?.as_ref(),
                 )?;
                 io.reset(); // Handshake bytes are not HTTP response bytes.
                 lease.connection = Some(Connection {
@@ -1838,7 +2025,7 @@ impl<'a> Pool<'a> {
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.trace_method(), &url.display(), kind);
             let mut lease =
-                match self.acquire(url, deadline, attempt == 0 && retain, document && self.public_document, events, &trace) {
+                match self.acquire(url, deadline, attempt == 0 && retain, document && self.public_document, document, events, &trace) {
                     Ok(lease) => lease,
                     Err(error) => {
                         trace.fail(&error);
@@ -1850,6 +2037,11 @@ impl<'a> Pool<'a> {
             let protocol = connection.stream.protocol();
             trace.connection(reused, protocol);
             let result = (|| {
+                if let Some(access) = self.network.document_access(document)
+                    .map_err(ResponseFailure::before_response)? {
+                    access.check(connection.stream.peer_ip().map_err(ResponseFailure::before_response)?,
+                        self.cancel, deadline).map_err(ResponseFailure::before_response)?;
+                }
                 trace.phase(PhaseKind::Send);
                 send(
                     &mut connection.stream,
@@ -1894,6 +2086,7 @@ impl<'a> Pool<'a> {
             match result {
                 Ok(message) => {
                     let redirect = message.redirect_body_skipped;
+                    let peer_ip = connection.stream.peer_ip()?;
                     trace.complete(
                         message.status,
                         (!redirect).then_some(message.encoded_bytes),
@@ -1921,6 +2114,10 @@ impl<'a> Pool<'a> {
                         }
                         Ok(())
                     })?;
+                    if document {
+                        *self.document_peer_ip.lock()
+                            .map_err(|_| "Document peer-address state is unavailable.")? = Some(peer_ip);
+                    }
                     return Ok((message, protocol));
                 }
                 Err(error) => {
@@ -2083,6 +2280,16 @@ impl Write for NetworkStream<'_> {
 }
 
 impl NetworkStream<'_> {
+    fn peer_ip(&self) -> Result<IpAddr, String> {
+        let socket = match self {
+            Self::Plain(socket) => socket,
+            Self::Encrypted(stream) => stream.get_ref(),
+        };
+        socket.stream.peer_addr()
+            .map(|address| address.ip())
+            .map_err(|error| format!("Cannot inspect connected HTTP peer: {error}"))
+    }
+
     fn reusable(&self) -> bool {
         match self {
             Self::Plain(_) => true,
@@ -2140,10 +2347,11 @@ fn open<'a>(
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
     public_only: bool,
+    access: Option<&DocumentAccess>,
 ) -> Result<NetworkStream<'a>, String> {
     if !url.secure {
         return Ok(NetworkStream::Plain(Socket {
-            stream: connect(url, cancel, deadline, events, trace, public_only)?,
+            stream: connect(url, cancel, deadline, events, trace, public_only, access)?,
             io,
         }));
     }
@@ -2153,7 +2361,7 @@ fn open<'a>(
     let mut entropy = [0u8; 64];
     random::fill(&mut entropy)?;
     let stream = Socket {
-        stream: connect(url, cancel, deadline, events, trace, public_only)?,
+        stream: connect(url, cancel, deadline, events, trace, public_only, access)?,
         io,
     };
     let deadline_check: DeadlineCheck<'a> = Box::new(move || {

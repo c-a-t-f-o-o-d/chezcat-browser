@@ -22,7 +22,7 @@ impl App {
             blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)),
             policy: self.document_policy.clone(),
             policy_scope,
-            network: self.network.clone(),
+            network: self.resource_network.clone(),
         })
     }
     pub(in crate::app) fn embedded_video_retired(&self) -> bool {
