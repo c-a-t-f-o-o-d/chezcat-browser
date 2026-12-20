@@ -331,6 +331,125 @@ pub(crate) fn parse_webm_cluster(data:&[u8],init:&WebmInit)->Result<WebmCluster,
     }
     Ok(WebmCluster{packets})
 }
+
+const WEBM_INIT_LIMIT: usize = 1024 * 1024;
+const WEBM_APPEND_LIMIT: usize = 16 * 1024 * 1024;
+const WEBM_CLUSTERS_PER_APPEND: usize = 256;
+
+fn stream_vint(data: &[u8], at: &mut usize, id: bool) -> Result<Option<u64>, String> {
+    match vint(data, at, id) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.starts_with("Truncated ") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn stream_size(data: &[u8], at: &mut usize) -> Result<Option<Option<usize>>, String> {
+    match webm_size(data, at) {
+        Ok(size) => Ok(Some(size)),
+        Err(error) if error.starts_with("Truncated ") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn stream_element(data: &[u8], start: usize, limit: usize) -> Result<Option<Element>, String> {
+    let mut at = start;
+    let Some(id) = stream_vint(data, &mut at, true)? else { return Ok(None) };
+    let Some(size) = stream_size(data, &mut at)? else { return Ok(None) };
+    let size = size.ok_or("Unknown size is only supported on the WebM Segment in incremental input.")?;
+    let end = at.checked_add(size).filter(|&end| end <= limit)
+        .ok_or("Incremental WebM element exceeds its size allowance.")?;
+    if end > data.len() { return Ok(None) }
+    Ok(Some(Element { id, body: at..end }))
+}
+
+fn stream_init_end(data: &[u8]) -> Result<Option<usize>, String> {
+    let Some(header) = stream_element(data, 0, WEBM_INIT_LIMIT)? else { return Ok(None) };
+    if header.id != 0x1a45dfa3 { return Err("Missing WebM EBML header.".into()) }
+    let mut at = header.body.end;
+    let Some(segment) = stream_vint(data, &mut at, true)? else { return Ok(None) };
+    if segment != 0x18538067 { return Err("Missing WebM Segment header.".into()) }
+    let Some(_) = stream_size(data, &mut at)? else { return Ok(None) };
+    loop {
+        if at >= WEBM_INIT_LIMIT { return Err("WebM initialization exceeds 1 MiB.".into()) }
+        let Some(element) = stream_element(data, at, WEBM_INIT_LIMIT)? else { return Ok(None) };
+        if element.id == 0x1f43b675 { return Err("WebM Cluster precedes initialization tracks.".into()) }
+        at = element.body.end;
+        if element.id == 0x1654ae6b { return Ok(Some(at)) }
+    }
+}
+
+/// Owns complete cluster bytes so each packet range stays valid after the next append.
+/// This is container ingestion only; VP9 and Opus capability probes remain false.
+pub(crate) struct WebmIngestCluster {
+    pub bytes: Vec<u8>,
+    pub cluster: WebmCluster,
+}
+
+#[derive(Default)]
+pub(crate) struct WebmIngest {
+    pending: Vec<u8>,
+    init: Option<WebmInit>,
+    last_presentation: Option<Duration>,
+    failed: bool,
+}
+
+impl WebmIngest {
+    pub fn initialization(&self) -> Option<&WebmInit> { self.init.as_ref() }
+
+    /// Accept arbitrary byte boundaries while keeping one bounded incomplete unit.
+    /// A malformed append retires the stream; callers must create a new owner.
+    pub fn append(&mut self, input: &[u8]) -> Result<Vec<WebmIngestCluster>, String> {
+        if self.failed { return Err("WebM ingest owner is retired after an invalid append.".into()) }
+        let result = self.append_checked(input);
+        if result.is_err() {
+            self.failed = true;
+            self.pending = Vec::new();
+            self.init = None;
+        }
+        result
+    }
+
+    fn append_checked(&mut self, input: &[u8]) -> Result<Vec<WebmIngestCluster>, String> {
+        let total = self.pending.len().checked_add(input.len())
+            .filter(|&total| total <= WEBM_APPEND_LIMIT)
+            .ok_or("Incremental WebM append exceeds 16 MiB.")?;
+        self.pending.try_reserve_exact(input.len())
+            .map_err(|_| "Could not reserve incremental WebM input.")?;
+        if self.pending.capacity() > WEBM_APPEND_LIMIT {
+            return Err("Incremental WebM backing exceeds 16 MiB.".into());
+        }
+        self.pending.extend_from_slice(input);
+        debug_assert_eq!(self.pending.len(), total);
+        if self.init.is_none() {
+            let Some(end) = stream_init_end(&self.pending)? else { return Ok(Vec::new()) };
+            let init = parse_webm_init(&self.pending[..end])?;
+            self.pending.drain(..end);
+            self.init = Some(init);
+        }
+        let mut completed = Vec::new();
+        while !self.pending.is_empty() {
+            let Some(element) = stream_element(&self.pending, 0, WEBM_APPEND_LIMIT)? else { break };
+            if element.id != 0x1f43b675 {
+                return Err("Expected a WebM Cluster after initialization.".into());
+            }
+            if completed.len() >= WEBM_CLUSTERS_PER_APPEND {
+                return Err("Too many WebM Clusters in one append.".into());
+            }
+            let end = element.body.end;
+            let cluster = parse_webm_cluster(&self.pending[..end], self.init.as_ref().unwrap())?;
+            if self.last_presentation.is_some_and(|last| cluster.packets[0].presentation < last) {
+                return Err("WebM Cluster timestamps moved backwards.".into());
+            }
+            self.last_presentation = cluster.packets.last().map(|packet| packet.presentation);
+            let tail = self.pending.split_off(end);
+            let bytes = std::mem::replace(&mut self.pending, tail);
+            completed.push(WebmIngestCluster { bytes, cluster });
+        }
+        Ok(completed)
+    }
+}
+
 #[derive(Default)]
 struct Track {
     number: Option<u64>,
@@ -769,6 +888,51 @@ mod webm_init_tests {
         let mut empty=vec![0x1f,0x43,0xb6,0x75,0xff];
         empty.extend(element(&[0xe7],&[7]));
         assert!(parse_webm_cluster(&empty,&init).is_err());
+    }
+
+    #[test]
+    fn webm_incremental_ingest_preserves_split_packet_ranges_and_timestamps() {
+        let initialization=init();
+        let mut first=element(&[0xe7],&[7]);
+        first.extend(block(1,2,0x80,&[0x12,0x34]));
+        first.extend(block(2,3,0x80,&[0x56,0x78]));
+        let first=element(&[0x1f,0x43,0xb6,0x75],&first);
+        let mut second=element(&[0xe7],&[11]);
+        second.extend(block(1,0,0x80,&[0x9a]));
+        let second=element(&[0x1f,0x43,0xb6,0x75],&second);
+        let mut bytes=initialization.clone();
+        bytes.extend(&first);
+        bytes.extend(&second);
+        let mut ingest=WebmIngest::default();
+        let mut chunks=Vec::new();
+        for part in bytes.chunks(3) {
+            chunks.extend(ingest.append(part).unwrap());
+        }
+        assert_eq!(ingest.initialization().unwrap().tracks.len(),2);
+        assert_eq!(chunks.len(),2);
+        assert_eq!(chunks[0].bytes,first);
+        assert_eq!(chunks[1].bytes,second);
+        let packets=&chunks[0].cluster.packets;
+        assert_eq!(packets.len(),2);
+        assert_eq!(packets[0].presentation,Duration::from_millis(9));
+        assert_eq!(packets[1].presentation,Duration::from_millis(10));
+        assert_eq!(&chunks[0].bytes[packets[0].body.clone()],&[0x12,0x34]);
+        assert_eq!(&chunks[0].bytes[packets[1].body.clone()],&[0x56,0x78]);
+        assert_eq!(chunks[1].cluster.packets[0].presentation,Duration::from_millis(11));
+        let mut reversed=element(&[0xe7],&[8]);
+        reversed.extend(block(1,0,0x80,&[0x12]));
+        assert!(ingest.append(&element(&[0x1f,0x43,0xb6,0x75],&reversed)).is_err());
+        assert!(ingest.append(&first).is_err(),"invalid stream must remain retired");
+    }
+
+    #[test]
+    fn webm_incremental_ingest_rejects_oversize_and_unknown_cluster_boundaries() {
+        let mut ingest=WebmIngest::default();
+        assert!(ingest.append(&vec![0;WEBM_APPEND_LIMIT+1]).is_err());
+        assert!(ingest.append(&init()).is_err(),"oversize must retire owner");
+        let mut ingest=WebmIngest::default();
+        ingest.append(&init()).unwrap();
+        assert!(ingest.append(&[0x1f,0x43,0xb6,0x75,0xff]).is_err());
     }
 }
 
