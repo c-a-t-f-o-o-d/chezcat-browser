@@ -53,21 +53,59 @@ fn css_radius_refused_substitution_never_becomes_a_supported_circle() {
 }
 
 #[test]
-fn css_radius_grouped_unsupported_math_wins_without_reviving_a_lower_circle() {
+fn css_radius_grouped_supported_math_and_unavailable_shapes_keep_cascade_order() {
     let (doc, styles) = computed(
         "#spaces{border-radius:8px;border-radius:calc(8px + 2px)}#division{border-radius:8px;border-radius:calc(8px / 2)}#axes{border-radius:8px;border-radius:calc(8px / 2) / calc(4px + 2px)}#longhand{border-radius:8px;border-top-left-radius:calc(8px / 2)}#variable{--r:calc(8px + 2px);border-radius:8px;border-radius:var(--r)}#malformed{border-radius:8px;border-radius:calc();border-radius:unknown(8px);border-radius:8px / / 8px}#malformed-longhand{border-radius:8px;border-top-left-radius:calc()}",
         "<div id=spaces></div><div id=division></div><div id=axes></div><div id=longhand></div><div id=variable></div><div id=malformed></div><div id=malformed-longhand></div>",
     );
-    for id in ["spaces", "division", "axes", "longhand", "variable"] {
+    for (id, radius) in [("spaces", 10.0), ("division", 4.0), ("variable", 10.0)] {
+        assert_eq!(at(&doc, &styles, id).circular_radius(), Some(radius), "{id}");
+    }
+    for id in ["axes", "longhand"] {
         assert_eq!(at(&doc, &styles, id).circular_radius(), None, "{id}");
     }
-    assert_eq!(at(&doc, &styles, "spaces").border_radius, [None; 4]);
+    assert_eq!(at(&doc, &styles, "spaces").border_radius, [Some(Length::Px(10.0)); 4]);
     assert_eq!(at(&doc, &styles, "longhand").border_radius,
-        [None, Some(Length::Px(8.0)), Some(Length::Px(8.0)), Some(Length::Px(8.0))]);
+        [Some(Length::Px(4.0)), Some(Length::Px(8.0)), Some(Length::Px(8.0)), Some(Length::Px(8.0))]);
     for id in ["malformed", "malformed-longhand"] {
         assert_eq!(at(&doc, &styles, id).circular_radius(), Some(8.0), "{id}");
     }
     assert!(radii("calc(8px / 2", false).is_none());
     assert!(radii("calc(8px / 2))", false).is_none());
     assert_eq!(radii(&"calc(".repeat(9), false), Some([None; 4]), "Depth refusal remains unavailable");
+}
+
+
+#[test]
+fn css_radius_calculated_percentage_winners_keep_unavailable_reference_state() {
+    for value in ["calc(50% + 8px)", "calc(-50% + 8px)", "calc(0% + 8px)",
+        "calc(50% - 50% + 8px)", "calc(0 * 50% + 8px)", "calc(1em + 0%)"] {
+        assert!(valid("border-radius", value), "{value}: specified grammar stays admitted");
+        assert_eq!(radii(value, false), Some([None; 4]), "{value}");
+        let (doc, styles)=computed(&format!("#direct{{border-radius:8px;border-radius:{value}}}#variable{{--r:{value};border-radius:8px;border-radius:var(--r)}}#corner{{border-radius:8px;border-top-left-radius:{value}}}#important{{border-radius:{value}!important;border-radius:8px}}#parent{{border-radius:{value}}}#child{{border-radius:inherit}}"),
+            "<div id=direct></div><div id=variable></div><div id=corner></div><div id=important></div><div id=parent><div id=child></div></div>");
+        for name in ["direct","variable","important","parent","child"] {
+            assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}: {value}");
+        }
+        assert_eq!(at(&doc,&styles,"corner").border_radius,
+            [None,Some(Length::Px(8.0)),Some(Length::Px(8.0)),Some(Length::Px(8.0))],"{value}");
+    }
+}
+
+#[test]
+fn css_radius_absolute_calculations_resolve_fonts_and_clamp_final_range() {
+    let (doc,styles)=computed("html{font-size:20px}#font{font-size:24px;border-radius:calc(.5em + .4rem)}#negative{font-size:24px;border-radius:8px;border-radius:calc(2px - 1em)}#parent{border-radius:8px;border-radius:calc(-4px)}#inherited{border-radius:inherit}#literal{border-radius:8px;border-radius:-4px}#viewport{border-radius:8px;border-radius:calc(1vw + 4px)}#invalid{border-radius:8px;border-radius:calc(4px / 0);border-radius:calc(1px + 1)}",
+        "<div id=font></div><div id=negative></div><div id=parent><div id=inherited></div></div><div id=literal></div><div id=viewport></div><div id=invalid></div>");
+    assert_eq!(at(&doc,&styles,"font").border_radius,[Some(Length::Px(20.0));4]);
+    for name in ["negative","parent","inherited"] {
+        assert_eq!(at(&doc,&styles,name).border_radius,[Some(Length::Px(0.0));4],"{name}");
+    }
+    assert_eq!(at(&doc,&styles,"literal").circular_radius(),Some(8.0));
+    // Balanced arithmetic outside the shared evaluator retains its existing
+    // unavailable state; this does not claim complete math type validation.
+    for name in ["viewport","invalid"] {
+        assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}: preserve existing capability refusal");
+    }
+    assert!(!valid("border-radius","-4px"));
+    assert!(valid("border-radius","calc(-4px)"));
 }
