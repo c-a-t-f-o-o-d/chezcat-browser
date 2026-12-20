@@ -14,14 +14,14 @@ fn public_address_excludes_local_reserved_and_transition_ranges() {
         "198.18.0.0", "198.19.255.255", "198.51.100.41", "203.0.113.1",
         "224.0.0.1", "239.255.255.254", "240.0.0.1", "255.255.255.255",
         "::", "::1", "::127.0.0.1", "::ffff:127.0.0.1", "::ffff:192.168.1.1",
-        "64:ff9b::7f00:1", "64:ff9b:1::1", "100::1", "2001::1", "2001:2::1",
+        "64:ff9b::7f00:1", "64:ff9b::c0a8:104", "64:ff9b::c000:201", "64:ff9b:1::1", "100::1", "2001::1", "2001:2::1",
         "2001:1ff::1", "2001:db8::1", "2002:7f00:1::1", "3fff:fff::1",
         "fc00::1", "fdff::1", "fe80::1", "fec0::1", "ff02::1",
     ] {
         assert!(!public_address(&endpoint(ip)), "{ip}");
     }
     for ip in [
-        "1.1.1.1", "100.63.255.255", "100.128.0.1", "172.15.255.255",
+        "1.1.1.1", "64:ff9b::101:101", "100.63.255.255", "100.128.0.1", "172.15.255.255",
         "172.32.0.1", "198.20.0.1", "2001:4860:4860::8888", "2606:4700:4700::1111",
     ] {
         assert!(public_address(&endpoint(ip)), "{ip}");
@@ -84,6 +84,21 @@ fn public_address_checks_real_candidates_before_every_attempt() {
 }
 
 #[test]
+fn public_nat64_navigation_accepts_only_embedded_public_ipv4() {
+    let url = "https://public.example/";
+    let public = endpoint("64:ff9b::101:101");
+    let local = endpoint("64:ff9b::c0a8:104");
+    let loopback = endpoint("64:ff9b::7f00:1");
+    let documentation = endpoint("64:ff9b::c000:201");
+    assert_eq!(simulate(url, &[public], true).0, [public]);
+    assert_eq!(simulate(url, &[local, loopback, documentation], true).0, []);
+    assert_eq!(simulate(url, &[local, public, loopback], true).0, [public]);
+    let mut scoped = public;
+    if let SocketAddr::V6(v6) = &mut scoped { v6.set_scope_id(7); }
+    assert!(simulate(url, &[scoped], true).0.is_empty());
+}
+
+#[test]
 fn public_address_rejections_count_toward_the_resolver_scan_limit() {
     let mut answers = vec![endpoint("10.0.0.1"); MAX_RESOLVER_SCAN];
     let public = endpoint("1.1.1.1");
@@ -106,7 +121,7 @@ fn lna_address_space_matches_current_nonpublic_table() {
         "feff::1", "2001:db8::1", "3fff:fff::1", "::ffff:10.0.0.1"] {
         assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Local, "{ip}");
     }
-    for ip in ["1.1.1.1", "100.63.255.255", "100.128.0.1",
+    for ip in ["1.1.1.1", "64:ff9b::101:101", "100.63.255.255", "100.128.0.1",
         "172.15.255.255", "172.32.0.1", "198.20.0.1", "2001:4860::1",
         "3fff:1000::1", "::ffff:8.8.8.8"] {
         assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Public, "{ip}");
