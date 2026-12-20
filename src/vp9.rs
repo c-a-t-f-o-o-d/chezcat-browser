@@ -1,5 +1,5 @@
-//! Original bounded VP9 keyframe header inspection. This does not decode
-//! pixels, reference frames or entropy-coded data and cannot admit playback.
+//! Original bounded VP9 keyframe syntax and 4×4 reconstruction primitives.
+//! Complete tiles and frames, reference pictures, and playback remain absent.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeyframeHeader {
@@ -222,6 +222,58 @@ pub(crate) fn reconstruct_keyframe_dct4x4(
 )->Result<[u8;16],String> {
     let (dc,ac)=frame_quantizers_8bit(prefix,effective_qindex,plane)?;
     reconstruct_dct4x4(tokens,dc,ac,prediction)
+}
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(crate) enum Intra4x4Mode { Dc, Vertical, Horizontal, TrueMotion }
+
+/// Predict one 8-bit 4×4 intra block from already reconstructed neighbors.
+/// At frame edges VP9 substitutes 127 above, 129 to the left and a defined
+/// top-left sample. The caller supplies only neighbors valid at this block.
+pub(crate) fn predict_intra4x4(
+    mode:Intra4x4Mode,above:Option<[u8;4]>,left:Option<[u8;4]>,
+    top_left:Option<u8>,
+)->Result<[u8;16],String> {
+    if mode==Intra4x4Mode::TrueMotion && above.is_some() && left.is_some()
+        && top_left.is_none() {
+        return Err("Missing VP9 top-left intra sample.".into());
+    }
+    let top_left=if above.is_some() && left.is_some() {
+        top_left.unwrap_or(128)
+    } else if above.is_some() {129} else {127};
+    let above_values=above.unwrap_or([127;4]);
+    let left_values=left.unwrap_or([129;4]);
+    let dc=match (above,left) {
+        (Some(a),Some(l)) => {
+            let sum:u32=a.into_iter().chain(l).map(u32::from).sum();
+            ((sum+4)>>3) as u8
+        }
+        (Some(a),None)|(None,Some(a)) => {
+            let sum:u32=a.into_iter().map(u32::from).sum();
+            ((sum+2)>>2) as u8
+        }
+        (None,None)=>128,
+    };
+    Ok(std::array::from_fn(|index| {
+        let row=index/4;let col=index%4;
+        match mode {
+            Intra4x4Mode::Dc=>dc,
+            Intra4x4Mode::Vertical=>above_values[col],
+            Intra4x4Mode::Horizontal=>left_values[row],
+            Intra4x4Mode::TrueMotion=>(i16::from(above_values[col])
+                +i16::from(left_values[row])-i16::from(top_left)).clamp(0,255) as u8,
+        }
+    }))
+}
+
+/// Apply the frame's 8-bit quantizers and DCT residual to an intra predictor.
+pub(crate) fn reconstruct_intra_dct4x4(
+    tokens:[i32;16],prefix:&KeyframeDecodePrefix,effective_qindex:u8,
+    plane:u8,mode:Intra4x4Mode,above:Option<[u8;4]>,
+    left:Option<[u8;4]>,top_left:Option<u8>,
+)->Result<[u8;16],String> {
+    let prediction=predict_intra4x4(mode,above,left,top_left)?;
+    reconstruct_keyframe_dct4x4(tokens,prefix,effective_qindex,plane,prediction)
 }
 /// Read the magnitude for a nonzero VP9 coefficient token in an 8-bit stream.
 /// Token 1..4 is literal; 5..10 selects one of the specified extra-bit
@@ -1021,6 +1073,37 @@ mod tests {
         let mut tokens=[0;16];tokens[0]=16;
         assert_eq!(reconstruct_keyframe_dct4x4(tokens,&prefix,0,0,[100;16]).unwrap(),[102;16]);
         assert!(reconstruct_keyframe_dct4x4(tokens,&prefix,0,3,[100;16]).is_err());
+    }
+    #[test]
+    fn intra4x4_dc_vertical_and_horizontal_predict_from_valid_edges() {
+        let above=[10,20,30,40];let left=[50,60,70,80];
+        assert_eq!(predict_intra4x4(Intra4x4Mode::Dc,Some(above),Some(left),Some(25)).unwrap(),[45;16]);
+        assert_eq!(predict_intra4x4(Intra4x4Mode::Dc,Some(above),None,None).unwrap(),[25;16]);
+        assert_eq!(predict_intra4x4(Intra4x4Mode::Dc,None,Some(left),None).unwrap(),[65;16]);
+        assert_eq!(predict_intra4x4(Intra4x4Mode::Dc,None,None,None).unwrap(),[128;16]);
+        let vertical=predict_intra4x4(Intra4x4Mode::Vertical,Some(above),None,None).unwrap();
+        for row in vertical.chunks_exact(4) {assert_eq!(row,&above);}
+        let horizontal=predict_intra4x4(Intra4x4Mode::Horizontal,None,Some(left),None).unwrap();
+        for row in 0..4 {assert_eq!(&horizontal[row*4..row*4+4],&[left[row];4]);}
+        assert_eq!(predict_intra4x4(Intra4x4Mode::Vertical,None,None,None).unwrap(),[127;16]);
+        assert_eq!(predict_intra4x4(Intra4x4Mode::Horizontal,None,None,None).unwrap(),[129;16]);
+    }
+    #[test]
+    fn intra4x4_true_motion_clips_and_combines_with_residual() {
+        let above=[0,255,0,255];let left=[0,255,255,0];
+        let predicted=predict_intra4x4(Intra4x4Mode::TrueMotion,Some(above),Some(left),Some(128)).unwrap();
+        assert_eq!(&predicted[..4],&[0,127,0,127]);
+        assert_eq!(&predicted[4..8],&[127,255,127,255]);
+        assert!(predict_intra4x4(Intra4x4Mode::TrueMotion,Some(above),Some(left),None).is_err());
+        assert!(predict_intra4x4(Intra4x4Mode::Dc,Some(above),Some(left),None).is_ok());
+        let prefix=KeyframeDecodePrefix {
+            frame_context:0,loop_filter_level:0,loop_filter_sharpness:0,
+            loop_filter_delta_enabled:false,base_quantizer:0,
+            y_dc_delta:0,uv_dc_delta:0,uv_ac_delta:0,bits_consumed:0,
+        };
+        let mut tokens=[0;16];tokens[0]=16;
+        assert_eq!(reconstruct_intra_dct4x4(tokens,&prefix,0,0,Intra4x4Mode::Dc,
+            None,None,None).unwrap(),[130;16]);
     }
     #[test]
     fn coefficient_categories_decode_specified_magnitude_endpoints() {
