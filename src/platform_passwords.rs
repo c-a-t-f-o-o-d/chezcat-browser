@@ -23,19 +23,47 @@ const RETRY_MILLIS: u32 = 1_000;
 #[derive(Clone, Copy)]
 struct Lease {
     window: usize,
+    timer: usize,
     sequence: u32,
     deadline: Instant,
 }
 
 impl Lease {
+    fn with_timer(self, timer: Handle) -> Self {
+        Self { timer: timer as usize, ..self }
+    }
+
     fn matches(self, window: Handle, owner: Handle, sequence: u32) -> bool {
-        sequence != 0 && self.window == window as usize
-            && owner as usize == self.window && self.sequence == sequence
+        sequence != 0 && self.timer == window as usize && self.sequence == sequence
+            && (owner as usize == self.window
+                || (self.timer != self.window && owner.is_null()))
     }
 }
 
 thread_local! {
     static COPIED: Cell<Option<Lease>> = const { Cell::new(None) };
+    #[cfg(test)]
+    static TEST_CLEAR_LEASE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+// The hidden-window regression injects only a clear outcome; it never opens
+// or changes the user's actual clipboard.
+#[cfg(test)]
+pub(super) fn test_clear_result(result: Option<bool>) {
+    TEST_CLEAR_LEASE.with(|slot| slot.set(result));
+}
+
+#[cfg(test)]
+pub(super) fn test_install_lease(window: Handle) {
+    COPIED.with(|slot| slot.set(Some(Lease {
+        window: window as usize, timer: window as usize, sequence: 44,
+        deadline: Instant::now() - Duration::from_millis(1),
+    })));
+}
+
+#[cfg(test)]
+pub(super) fn test_timer_host() -> Option<usize> {
+    COPIED.with(Cell::get).map(|lease| lease.timer)
 }
 
 struct ExpiryTimer { window: Handle, armed: bool, previous: Option<Lease> }
@@ -48,7 +76,7 @@ impl ExpiryTimer {
         if SetTimer(window, EXPIRY_TIMER, EXPIRY.as_millis() as u32, None) == 0 {
             return Err("Windows could not schedule password clipboard expiry; the password was not copied.".into());
         }
-        let previous = COPIED.with(Cell::get).filter(|lease| lease.window == window as usize);
+        let previous = COPIED.with(Cell::get).filter(|lease| lease.timer == window as usize);
         Ok(Self { window, armed: true, previous })
     }
     fn retain(&mut self) { self.armed = false; }
@@ -75,6 +103,8 @@ impl Drop for ExpiryTimer {
 /// Clear only a clipboard still owned by this copy. Recheck after opening it:
 /// another application's write can race a pre-open sequence observation.
 unsafe fn clear_lease(lease: Lease, window: Handle) -> bool {
+    #[cfg(test)]
+    if let Some(result) = TEST_CLEAR_LEASE.with(Cell::get) { return result; }
     let before = GetClipboardSequenceNumber();
     if before == 0 { return false; }
     if !lease.matches(window, GetClipboardOwner(), before) {
@@ -102,7 +132,7 @@ pub(super) unsafe fn expire(window: Handle) {
         KillTimer(window, EXPIRY_TIMER);
         return;
     };
-    if lease.window != window as usize {
+    if lease.timer != window as usize {
         KillTimer(window, EXPIRY_TIMER);
         return;
     }
@@ -119,14 +149,34 @@ pub(super) unsafe fn expire(window: Handle) {
     }
 }
 
-/// Closing the owner window ends its copy lease early. A busy clipboard may
-/// resist this final attempt; no other owner's clipboard data is removed.
+/// Closing a timer host attempts immediate removal. When the clipboard is
+/// briefly busy, a surviving main window retains the same sequence-checked
+/// expiry lease. The final process window has no later timer host.
 pub(super) unsafe fn retire_window(window: Handle) {
-    let lease = COPIED.with(Cell::get);
-    if let Some(lease) = lease.filter(|lease| lease.window == window as usize) {
-        let _ = clear_lease(lease, window);
-        COPIED.with(|slot| slot.set(None));
+    let Some(lease) = COPIED.with(Cell::get) else {
+        KillTimer(window, EXPIRY_TIMER);
+        return;
+    };
+    if lease.timer != window as usize {
+        KillTimer(window, EXPIRY_TIMER);
+        return;
     }
+    if clear_lease(lease, window) {
+        COPIED.with(|slot| slot.set(None));
+        KillTimer(window, EXPIRY_TIMER);
+        return;
+    }
+    let remaining = lease.deadline.checked_duration_since(Instant::now())
+        .map_or(RETRY_MILLIS, |duration| duration.as_millis().clamp(1, u32::MAX as u128) as u32);
+    let transferred = super::session_window::all_routes().into_iter()
+        .filter(|route| route.hwnd != 0 && route.hwnd != window as usize
+            && !route.closing && matches!(route.owner, super::session_window::Owner::Main(_)))
+        .find_map(|route| {
+            if !super::session_window::native_matches(route) { return None; }
+            let timer = route.hwnd as Handle;
+            (SetTimer(timer, EXPIRY_TIMER, remaining, None) != 0).then_some(timer)
+        });
+    COPIED.with(|slot| slot.set(transferred.map(|timer| lease.with_timer(timer))));
     KillTimer(window, EXPIRY_TIMER);
 }
 
@@ -304,7 +354,7 @@ pub(super) unsafe fn copy_password(window: Handle, text: &str) -> Result<(), Str
         return Err("The password was copied, but Windows could not track its clipboard expiry. Replace the clipboard contents now.".into());
     }
     COPIED.with(|slot| slot.set(Some(Lease {
-        window: window as usize, sequence, deadline: Instant::now() + EXPIRY,
+        window: window as usize, timer: window as usize, sequence, deadline: Instant::now() + EXPIRY,
     })));
     expiry.retain();
     close_result
@@ -325,7 +375,7 @@ mod tests {
     #[test]
     fn expiry_identity_preserves_replacement_clipboard_items() {
         let now = Instant::now();
-        let lease = Lease { window: 7, sequence: 44, deadline: now + EXPIRY };
+        let lease = Lease { window: 7, timer: 7, sequence: 44, deadline: now + EXPIRY };
         let owner = 7usize as Handle;
         assert!(lease.matches(owner, owner, 44));
         assert!(!lease.matches(owner, owner, 45));
@@ -333,6 +383,19 @@ mod tests {
         assert!(!lease.matches(owner, owner, 0));
         assert!(lease.deadline.checked_duration_since(now).is_some());
         assert!(lease.deadline.checked_duration_since(now + EXPIRY + Duration::from_millis(1)).is_none());
+    }
+
+    #[test]
+    fn retired_owner_keeps_only_unchanged_unowned_clipboard_identity() {
+        let owner = 7usize as Handle;
+        let timer = 9usize as Handle;
+        let lease = Lease { window: owner as usize, timer: owner as usize, sequence: 44, deadline: Instant::now() + EXPIRY };
+        let retired = lease.with_timer(timer);
+        assert!(retired.matches(timer, null_mut(), 44));
+        assert!(retired.matches(timer, owner, 44));
+        assert!(!retired.matches(timer, null_mut(), 45));
+        assert!(!retired.matches(timer, 10usize as Handle, 44));
+        assert!(!retired.matches(owner, null_mut(), 44));
     }
 
     #[test]
