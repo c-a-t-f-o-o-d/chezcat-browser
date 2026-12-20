@@ -337,6 +337,20 @@ fn calculation(source: &str, physical_units: bool) -> Option<Value> {
     expression(body, physical_units)
 }
 
+// Opacity accepts either a number or a percentage, never a length-percentage.
+// Retain the percentage type through arithmetic and specified serialization;
+// conversion to the unit interval belongs to the opacity computed-value stage.
+pub(super) fn opacity(source: &str) -> Option<(f64, bool)> {
+    if source.as_bytes().contains(&0x0b)
+        || !source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc("))
+    { return None; }
+    match calculation(source, true)? {
+        Value::Number(value) => Some((value, false)),
+        Value::Length(c, units) if units == 2 => Some((c[1], true)),
+        _ => None,
+    }
+}
+
 pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
     let Value::Length(c, units) = calculation(source, true)? else { return None; };
     length_value(c, units, negative)
