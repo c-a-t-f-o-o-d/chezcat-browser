@@ -382,6 +382,7 @@ pub struct App {
     events: Vec<String>,
     last_failed_navigation: Option<String>,
     scripts_enabled: bool,
+    script_report_requested: bool,
     images_enabled: bool,
     bookmark_bar_visible: bool,
     profile: crate::profile::View,
@@ -542,6 +543,7 @@ impl App {
             events: vec!["Loaded bundled start page (no external resources).".to_owned()],
             last_failed_navigation: None,
             scripts_enabled: true,
+            script_report_requested: cfg!(test),
             images_enabled: true,
             bookmark_bar_visible: true,
             profile: crate::profile::View::default(),
@@ -814,6 +816,9 @@ impl App {
             }
             self.reload();
         }
+    }
+    pub fn set_script_report_requested(&mut self, requested: bool) {
+        self.script_report_requested = requested;
     }
     pub fn set_images_enabled(&mut self, enabled: bool) {
         if self.images_enabled != enabled {

@@ -556,6 +556,7 @@ pub(crate) struct ViewportRequest {
     alternate: Option<AlternatePage>,
     environment: crate::css::MediaEnvironment,
     script_notice: Option<String>,
+    script_report_requested: bool,
     inspection: Option<inspector::InspectionRequest>,
     epoch: u64,
     revision: u64,
@@ -770,6 +771,8 @@ impl App {
                     .as_ref()
                     .map(|reason| format!("JavaScript is blocked: {reason}"))
             },
+            script_report_requested: self.script_report_requested || self.view == View::Resources
+                || self.inspector.inspection_request().is_some(),
             inspection: self.inspector.inspection_request(),
             epoch: self.script_epoch,
             revision,
@@ -835,6 +838,7 @@ impl ViewportRequest {
         let height = (raster.bottom - raster.top).max(1);
         page.document.media_environment = Some(self.environment);
         let script_report = self.script_notice.as_deref().map(Arc::<str>::from).or_else(|| {
+            if !self.script_report_requested && !self.password_verification { return None; }
             let realm = page.scripting.as_ref()?;
             // A fill can run author handlers between private paint checks.
             // Never carry an intermediate report into the published frame.
