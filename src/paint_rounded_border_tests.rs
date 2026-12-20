@@ -198,3 +198,36 @@ fn transparent_border_admission_preserves_opaque_color_compositing() {
         assert_eq!(actual.pixels,previous.pixels,"Existing opaque material remains exact: radius={radius},width={width},alpha={alpha}");
     }}}
 }
+
+#[test]
+fn transparent_ring_matches_unchanged_opaque_material_over_patterned_clips() {
+    // With an opaque backing color equal to the original destination at each
+    // pixel, the existing opaque primitive is an independent material oracle:
+    // its backing and destination weights combine to the transparent result.
+    // Keep that primitive unchanged while omitting transparent interior work.
+    for alpha in [0,1,127,128,254,255] {for radius in [0.0,0.5,3.5,8.0,1000.0] {
+        for width in [0,1,4,12] {for (x,y) in [(3,2),(-3,-2)] {
+            for insets in [[0;4],[1;4],[3,1,2,4]] {for clip in [
+                ClipRect::new(0,0,28,24),ClipRect::new(5,4,13,11),
+            ] {
+                let mut actual=canvas(28,24,0);
+                for(i,p)in actual.pixels.iter_mut().enumerate(){
+                    *p=(i as u32).wrapping_mul(0x010307)&0xffffff;
+                }
+                let original=actual.pixels.clone();
+                let mut reference=canvas(28,24,0);reference.pixels.clone_from(&original);
+                actual.set_clip(Some(clip));let admitted_clip=actual.clip();
+                let border=UniformBorder{width,color:0x1464dc,alpha};
+                actual.fill_color_box(x,y,20,16,radius,0xabcdef,0,insets,Some(border));
+                for row in 0..24 {for col in 0..28 {
+                    reference.set_clip(Some(ClipRect::new(col,row,1,1).intersect(admitted_clip)));
+                    reference.fill_rounded_border_rect(x,y,20,16,radius,
+                        original[row as usize*28+col as usize],border);
+                }}
+                assert_eq!(actual.pixels,reference.pixels,
+                    "Patterned material: alpha={alpha},radius={radius},width={width},origin=({x},{y}),insets={insets:?},clip={clip:?}");
+                assert_eq!(actual.clip(),admitted_clip);
+            }}
+        }}
+    }}
+}
