@@ -1,4 +1,22 @@
 use crate::{forms::Forms, html, scripting::Page};
+use super::finite_ivf_complete;
+
+#[test]
+fn finite_ivf_readiness_requires_all_declared_packet_bytes() {
+    let source=include_bytes!("../tools/fixtures/scene-intra.ivf");
+    assert!(finite_ivf_complete(source));
+    for end in [0,31,32,source.len()-1] {
+        assert!(!finite_ivf_complete(&source[..end]));
+    }
+    let mut unknown_count=source.to_vec();
+    unknown_count[24..28].copy_from_slice(&0u32.to_le_bytes());
+    assert!(!finite_ivf_complete(&unknown_count));
+    let mut extra=source.to_vec();extra.push(0);
+    assert!(!finite_ivf_complete(&extra));
+    let mut absent=source.to_vec();
+    absent[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(!finite_ivf_complete(&absent));
+}
 
 #[test]
 fn media_source_has_closed_identity_and_truthful_unsupported_formats() {
