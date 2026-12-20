@@ -4072,6 +4072,10 @@ impl Bridge<'_> {
             | "copy" | "cut" | "paste" | "beforeinput" | "keypress"
             | "scroll" | "scrollend"
             | "drag" | "dragstart" | "dragend" | "dragover" | "dragleave" | "dragenter" | "drop"
+            | "animationcancel" | "animationend" | "animationiteration" | "animationstart"
+            | "transitioncancel" | "transitionend" | "transitionrun" | "transitionstart"
+            | "webkitanimationend" | "webkitanimationiteration" | "webkitanimationstart"
+            | "webkittransitionend"
         ) && self.attr_element_receiver(handle)
             && node_index(handle).is_some_and(|node| self.doc.nodes.get(node)
                 .is_some_and(|n| n.namespace == crate::html::Namespace::Html))

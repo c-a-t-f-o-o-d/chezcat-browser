@@ -920,7 +920,7 @@ impl Forms {
                 text_state,
                 dirty_value: false, last_value_change_user: false,
                 name: name.chars().take(MAX_QUERY).collect(),
-                caption: if matches!(kind, Kind::Select | Kind::Text | Kind::Hidden) {
+                caption: if matches!(kind, Kind::Select | Kind::Text | Kind::Hidden | Kind::Checkbox | Kind::Radio) {
                     String::new()
                 } else {
                     caption(doc, node, kind)
@@ -2069,7 +2069,7 @@ mod tests {
         plan.commit(&mut forms);
         assert_eq!(forms.controls[&node].initial, "s");
         assert_eq!(forms.controls[&node].value.text(), "s");
-        assert_eq!(forms.controls[&node].caption, "s");
+        assert_eq!(forms.controls[&node].caption, "");
         assert_eq!(forms.text_payload(None).unwrap(), MAX_TOTAL_VALUE_BYTES - (MAX_VALUE_UNITS - 2));
         assert!(!forms.controls[&node].checked && forms.controls[&node].initially_checked);
         assert!(forms.controls[&node].dirty_checked && !forms.controls[&node].dirty_value);

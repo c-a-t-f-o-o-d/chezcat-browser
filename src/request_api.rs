@@ -818,7 +818,7 @@ impl Runtime {
         let data_url = fields.url.starts_with("data:");
         let method = ScriptMethod::from_fetch(std::mem::take(&mut fields.method));
         if !matches!(fields.mode, "same-origin" | "cors" | "no-cors")
-            || !matches!(fields.cache, "default" | "reload")
+            || !matches!(fields.cache, "default" | "reload" | "no-store")
             || fields.keepalive
         {
             return Err(type_error("The requested Fetch options are unavailable."));
@@ -826,10 +826,10 @@ impl Runtime {
         let inherit_document_referrer =
             !fields.referrer.is_empty() && fields.referrer_policy.is_empty();
         let read = matches!(method, ScriptMethod::Get | ScriptMethod::Head);
-        let cache_mode = if fields.cache == "reload" {
-            crate::http::FetchMode::FullReload
-        } else {
-            crate::http::FetchMode::Normal
+        let cache_mode = match fields.cache {
+            "reload" => crate::http::FetchMode::FullReload,
+            "no-store" => crate::http::FetchMode::NoStore,
+            _ => crate::http::FetchMode::Normal,
         };
         let referrer_policy = if data_url || fields.referrer.is_empty() || fields.referrer_policy == "no-referrer"
             || inherit_document_referrer
@@ -844,10 +844,13 @@ impl Runtime {
         let origin_header = if !data_url && fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
             // Referrer suppression by an empty URL does not determine the
             // policy that Fetch uses to serialize Origin.
-            if fields.referrer_policy != "no-referrer" {
+            if fields.mode == "same-origin" {
+                ScriptOriginHeader::Owner
+            } else if fields.referrer_policy == "no-referrer" {
+                ScriptOriginHeader::Null
+            } else {
                 return Err(type_error("This Fetch mode requires an explicit no-referrer policy for Origin."));
             }
-            ScriptOriginHeader::Null
         } else {
             ScriptOriginHeader::Owner
         };

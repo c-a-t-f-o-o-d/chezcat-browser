@@ -139,3 +139,45 @@ box.oninput=function(){events+='input;';};box.onchange=function(){events+='chang
     assert_eq!(result.errors,0,"{}",page.report());assert_eq!(page.error_count(),0,"{}",page.report());
     assert!(!page.has_navigation_request());
 }
+
+#[test]
+fn checkable_values_stay_out_of_generic_captions_during_app_use() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-checkable-caption-{}-{}.html", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    std::fs::write(&fixture.0, r#"<!doctype html><title>Checkable ready</title><form id=f action='/submit'>
+<input id=parsed type=checkbox name=parsed value=parsedsecret checked>
+<input id=radio type=radio name=choice value=radiosecret checked>
+<input id=transition name=changed value=transitionsecret><div id=host></div></form>
+<script>
+var f=document.getElementById('f'), created=document.createElement('input');
+created.id='created';created.type='checkbox';created.name='created';created.value='createdsecret';f.appendChild(created);
+var transition=document.getElementById('transition');transition.type='radio';
+var clone=document.getElementById('parsed').cloneNode(true);clone.id='clone';clone.name='copy';f.appendChild(clone);
+</script>"#).unwrap();
+    let mut app=App::new();app.resize(640,480);app.set_javascript_enabled(true);app.open(&fixture.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    let page=app.scripting.as_ref().unwrap();
+    assert_eq!(page.error_count(),0,"{}",page.report());
+    for name in ["parsed","radio","transition","created","clone"] {
+        let node=id(&app,name);
+        let control=&app.forms.controls[&node];
+        assert!(matches!(control.kind,Kind::Checkbox|Kind::Radio),"{name}");
+        assert!(control.caption.is_empty(),"{name} retained a redundant checkable value caption");
+    }
+    app.activate_control(id(&app,"created"));
+    app.activate_control(id(&app,"transition"));
+    assert!(app.forms.controls[&id(&app,"created")].checked);
+    assert!(app.forms.controls[&id(&app,"transition")].checked);
+    let current=crate::navigation::address("http://fixture.test/start",&crate::navigation::Location::home()).unwrap();
+    let request=app.forms.submit_request(&app.document,id(&app,"f"),None,&current,&current).unwrap();
+    let query=request.location.url.unwrap().query.unwrap();
+    for value in ["parsed=parsedsecret","choice=radiosecret","changed=transitionsecret","created=createdsecret","copy=parsedsecret"] {
+        assert!(query.contains(value),"missing {value} in {query}");
+    }
+}
