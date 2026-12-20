@@ -99,3 +99,58 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
     app.pointer_up(115, y);
     assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
+
+#[test]
+fn repository_row_keeps_clipped_label_action_and_separator_in_sync() {
+    let path = std::env::temp_dir().join(format!(
+        "chezcat-file-row-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&path, r#"<!doctype html><style>
+html,body{margin:0;background:#fff}
+.row{display:flex;box-sizing:content-box;width:320px}
+.label{flex:1 1 auto;overflow:hidden;height:32px}
+.long{width:480px;height:24px}
+a{display:block;flex:0 0 80px;height:32px;background:#20a040}
+#actual{--inset:12px;padding-inline:var(--inset);padding-block:8px;border-bottom:2px solid #0008}
+#control{padding:8px 12px;border-bottom:2px solid rgba(0,0,0,0.533333)}
+#control .label{min-width:0}
+</style><body>
+<div class=row id=actual><div class=label id=file><div class=long>Long filename</div></div><a id=action href=#end>History</a></div>
+<div class=row id=control><div class=label id=ref><div class=long>Long filename</div></div><a id=other href=#end>History</a></div>
+<div id=end></div></body>"#).unwrap();
+    let mut app = App::new();
+    app.resize(640, 420);
+    app.open(&path);
+    std::fs::remove_file(path).unwrap();
+    assert!(!app.failed && !app.is_loading(), "{}", app.status);
+    let canvas = app.draw();
+    let pixel = |x: i32, y: i32| {
+        let row = (app.content_top() + y - app.scroll) as usize;
+        canvas.pixels[row * canvas.width + x as usize] & 0xffffff
+    };
+    let id = |name: &str| {
+        (0..app.document.nodes.len())
+            .find(|&n| app.document.attr(n, "id") == Some(name))
+            .unwrap()
+    };
+    let measure = |row: &str, label: &str, action: &str| {
+        let r = app.page.border_rects[id(row)].unwrap();
+        let f = app.page.border_rects[id(label)].unwrap();
+        let a = app.page.border_rects[id(action)].unwrap();
+        let (x, y) = (r.x + 326, r.y + 36);
+        let hit = app.page.link_node_at(x, y) == Some(id(action));
+        let separator = pixel(r.x + 4, r.y + r.height - 1);
+        (
+            (r.width, r.height, f.x - r.x, f.width),
+            (a.x - r.x, a.y - r.y, a.width),
+            (hit, pixel(x, y), separator),
+        )
+    };
+    let actual = measure("actual", "file", "action");
+    let control = measure("control", "ref", "other");
+    assert_eq!(control.0, (344, 50, 12, 240));
+    assert_eq!(control.1, (252, 8, 80));
+    assert_eq!(control.2, (true, 0x20a040, 0x777777));
+    assert_eq!(actual, control);
+}

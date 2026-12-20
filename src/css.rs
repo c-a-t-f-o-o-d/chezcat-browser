@@ -613,6 +613,7 @@ pub struct Style {
     pub(crate) word_spacing_known: bool,
     pub(crate) letter_spacing: Length,
     pub(crate) letter_spacing_known: bool,
+    pub(crate) spacing_rtl: bool,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
     pub scroll_padding: [Length; 4],
@@ -700,6 +701,7 @@ impl Default for Style {
             word_spacing_known: true,
             letter_spacing: Length::Px(0.0),
             letter_spacing_known: true,
+            spacing_rtl: false,
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
             scroll_padding: [Length::Auto; 4],
@@ -770,6 +772,7 @@ impl Style {
             letter_spacing_known: parent.letter_spacing_known,
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
+            spacing_rtl: parent.spacing_rtl,
             ..Self::default()
         }
     }
@@ -1382,6 +1385,7 @@ fn compute_cascade(
         }
         let mut applicable = Vec::new();
         let mut has_transform = false;
+        let mut has_direction = false;
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
         } else { rule_candidates::Candidates::All(0..rules.len()) };
@@ -1420,6 +1424,7 @@ fn compute_cascade(
                 }
                 for (declaration_order, declaration) in rule.declarations.iter().enumerate() {
                     has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
+                    has_direction |= declaration.name == "direction";
                     applicable.push((
                         (
                             declaration.important,
@@ -1450,6 +1455,7 @@ fn compute_cascade(
             } else { Vec::new() }
         } else { Vec::new() };
         for (order, declaration) in inline.iter().enumerate() {
+            has_direction |= declaration.name == "direction";
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 has_transform = true;
                 if transform_meter.is_some() {
@@ -1502,6 +1508,40 @@ fn compute_cascade(
         };
         style.position = computed_position;
         position_known[index] = known;
+        // Map logical spacing against the winning direction, even if it is
+        // declared after a physical or logical edge in the same rule.
+        if node.namespace == crate::html::Namespace::Html {
+            if let Some(dir) = doc.attr(index, "dir") {
+                if dir.eq_ignore_ascii_case("rtl") || dir.eq_ignore_ascii_case("ltr") {
+                    style.spacing_rtl = dir.eq_ignore_ascii_case("rtl");
+                }
+            }
+        }
+        if has_direction {
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+            } else if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+            }
+            for (_, declaration) in applicable.iter().rev().filter(|(_, d)| d.name == "direction") {
+                let resolve = |budget: &mut custom_properties::Budget| {
+                    box_spacing::direction(&declaration.value, parent.spacing_rtl, &variables[index], budget)
+                };
+                let rtl = if let Some(meter) = meter.as_deref_mut() {
+                    meter.source(declaration.value.len())?;
+                    meter.variables(&mut variable_budget, resolve)?
+                } else if let Some(meter) = transform_meter.as_deref_mut() {
+                    meter.source(declaration.value.len())?;
+                    meter.variables(&mut variable_budget, resolve)?
+                } else {
+                    resolve(&mut variable_budget)
+                };
+                if let Some(rtl) = rtl {
+                    style.spacing_rtl = rtl;
+                    break;
+                }
+            }
+        }
         let mut has_radius = false;
         let mut sheet_background_clip = Some(BackgroundClip::BorderBox);
         let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
@@ -1536,7 +1576,7 @@ fn compute_cascade(
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 continue;
             }
-            if declaration.name == "position" { continue; }
+            if matches!(declaration.name.as_str(), "position" | "direction") { continue; }
             if let Some(meter) = meter.as_deref_mut() { meter.source(declaration.name.len().saturating_add(declaration.value.len()))?; }
             if radius::property(&declaration.name) { has_radius = true; continue; }
             if declaration.name == "place-items" {
@@ -4725,6 +4765,16 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         name => {
+            if let Some(sides) = box_spacing::logical_sides(name, style.spacing_rtl) {
+                let margin = name.starts_with("margin-");
+                if let Some(values) = box_spacing::logical_values(&value, margin, sides.len()) {
+                    let edges = if margin { &mut style.margin } else { &mut style.padding };
+                    for (&side, value) in sides.iter().zip(values) {
+                        edges[side] = value;
+                    }
+                }
+                return;
+            }
             for (side, index) in [("top", 0), ("right", 1), ("bottom", 2), ("left", 3)] {
                 if name == format!("margin-{side}") {
                     if let Some(value) = box_spacing::length(&value, true) {
@@ -4817,6 +4867,10 @@ fn rgba_number(text:&str)->Option<f64> {
 fn border_color_value(value:&str)->Option<(Option<u32>,u8)> {
     if value=="currentcolor" {return Some((None,255));}
     if value=="transparent" {return Some((Some(0),0));}
+    if value.starts_with('#') && matches!(value.len(), 5 | 9) {
+        let ParsedColor::Solid(argb) = parse_solid_color(value)? else { return None; };
+        return Some((Some(argb & 0xffffff), (argb >> 24) as u8));
+    }
     if let Some(body)=value.strip_prefix("rgba(").and_then(|body|body.strip_suffix(')')) {
         if value.len()>2048 {return None;}
         let mut fields=body.split(',').map(|field|field.trim_matches(|ch:char|ch.is_ascii_whitespace()));
