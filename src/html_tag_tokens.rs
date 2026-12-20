@@ -118,7 +118,9 @@ pub(super) fn read(input: &str, start: usize, checked: bool, check: Cancel<'_>)
     }
     let name = normalize(&input[name_start..scan.position], true, check)?;
     let checked_native_fragment = checked && matches!(name.as_str(), "table" | "textarea");
-    let strict = svg_namespace::shape_element(&name) || checked_native_fragment;
+    // The tree builder checks title syntax separately from transferable shapes.
+    let strict = svg_namespace::shape_element(&name) || (!checked && name == "title")
+        || checked_native_fragment;
     let mut clean_syntax = true;
     let mut self_closing = false;
     let mut attrs: Vec<(String, String)> = Vec::new();
