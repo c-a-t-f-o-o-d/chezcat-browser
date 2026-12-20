@@ -172,6 +172,46 @@ fn local_use_nat64_embedded_private_requires_lna_before_connector() {
 }
 
 #[test]
+fn six_to_four_private_tunnel_requires_lna_before_connector() {
+    let peer = endpoint("2002:c0a8:104::1");
+    for (ip, class) in [
+        ("2002:7f00:1::1", AddressSpace::Loopback),
+        ("2002:c0a8:104::1", AddressSpace::Local),
+        ("2002:a00:1::1", AddressSpace::Local),
+        ("2002:808:808::1", AddressSpace::Public),
+        ("2003:c0a8:104::1", AddressSpace::Public),
+    ] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
+    }
+    assert!(!public_address(&peer));
+    assert!(!public_address(&endpoint("2002:808:808::1")));
+    let target = crate::url::parse("https://alias.example/device").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let access = DocumentAccess {
+        owner: owner.clone(),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(peer)), &mut connector, false, Some(&access)).unwrap_err();
+    assert!(error.contains("insecure page"), "{error}");
+    assert!(connector.0.is_empty(), "6to4 private tunnel reached connector");
+    assert!(owner.take_prompt().is_none());
+    let public = endpoint("2002:808:808::1");
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut public_connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut public_connector, false, Some(&access)).is_err());
+    assert_eq!(public_connector.0, [public], "public 6to4 endpoint remains reachable");
+}
+
+#[test]
 fn nat64_embedded_ipv4_preserves_lna_classes_before_socket_attempt() {
     for (ip, class) in [
         ("64:ff9b::7f00:1", AddressSpace::Loopback),

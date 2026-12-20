@@ -70,6 +70,20 @@ fn local_use_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     ))
 }
 
+fn six_to_four_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let segments = ip.segments();
+    // RFC 3056 embeds the IPv4 tunnel endpoint immediately after 2002::/16.
+    if segments[0] != 0x2002 {
+        return None;
+    }
+    Some(std::net::Ipv4Addr::new(
+        (segments[1] >> 8) as u8,
+        segments[1] as u8,
+        (segments[2] >> 8) as u8,
+        segments[2] as u8,
+    ))
+}
+
 pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
     match address {
         IpAddr::V4(ip) => match ip.octets() {
@@ -84,10 +98,12 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             }
             // The well-known NAT64 /96 prefix embeds an IPv4 destination.
             // Apply the same LNA class before a translator can route it to a
-            // loopback or local service. Adjacent IPv6 and public IPv4 remain
-            // under their existing policies.
+            // loopback or local service. RFC 3056 6to4 addresses also embed
+            // an IPv4 tunnel endpoint; apply its LNA class before connect.
+            // Adjacent IPv6 and public IPv4 retain their existing policies.
             if let Some(embedded) = well_known_nat64_ipv4(ip)
                 .or_else(|| local_use_nat64_ipv4(ip))
+                .or_else(|| six_to_four_ipv4(ip))
             {
                 return lna_address_space(IpAddr::V4(embedded));
             }
