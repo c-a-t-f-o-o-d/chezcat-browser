@@ -8,7 +8,7 @@ pub(crate) enum InputPlan {
     Name { node: usize, name: String },
     RadioName { node: usize, name: String, uncheck: Vec<usize> },
     Live { node: usize, value: Option<Editor> },
-    CheckableValue { node: usize, initial: String, value: Editor, transition: Option<(Kind, Vec<usize>)> },
+    CheckableValue { node: usize, initial: String, value: Editor, transition: Option<(Kind, Vec<usize>)>, native_growth: usize },
     CheckableType { node: usize, kind: Kind, uncheck: Vec<usize> },
     CheckableText { node: usize, initial: String, value: Editor, state: TextInputState, password: bool },
     CheckableHidden { node: usize, initial: String, value: Editor },
@@ -17,7 +17,7 @@ pub(crate) enum InputPlan {
 }
 impl InputPlan {
     pub(crate) fn retained_bytes(&self) -> usize {
-        match self { Self::CheckableHidden { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
+        match self { Self::CheckableHidden { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), Self::CheckableValue { native_growth, .. } => *native_growth, _ => 0 }
     }
     pub(crate) fn commit(self, forms: &mut Forms) {
         match self {
@@ -39,7 +39,7 @@ impl InputPlan {
                 control.dirty_value = true;
                 control.last_value_change_user=false;
             }
-            Self::CheckableValue { node, initial, value, transition } => {
+            Self::CheckableValue { node, initial, value, transition, .. } => {
                 let control = forms.controls.get_mut(&node).expect("Prepared checkable INPUT");
                 control.initial = initial;
                 control.value = value;
@@ -282,13 +282,29 @@ impl Forms {
             return Err("A checkable INPUT value is limited to 4096 UTF-16 units.".into());
         }
         self.text_payload(Some((node, &control.name, text.len(), text.len())))?;
-        let initial = copy_text(text)?;
+        let mut initial = copy_text(text)?;
         let mut value = Editor::default();
         value.chars.try_reserve(text.chars().count()).map_err(|_| "Checkable INPUT editor reservation failed.")?;
         value.chars.extend(text.chars());
+        if transition.is_none() {
+            // Replacements reuse at least the old capacity. A shorter value
+            // cannot make a later regrowth consume the same allowance twice.
+            initial.try_reserve(control.initial.capacity().saturating_sub(initial.len()))
+                .map_err(|_| "Checkable INPUT initial reservation failed.")?;
+            value.chars.try_reserve(control.value.chars.capacity().saturating_sub(value.chars.len()))
+                .map_err(|_| "Checkable INPUT editor reservation failed.")?;
+        }
         value.cursor = value.chars.len();
         value.anchor = value.cursor;
-        Ok(InputPlan::CheckableValue { node, initial, value, transition })
+        // An existing checkable value can grow its native editor even when
+        // the replacement attribute occupies the same UTF-8 bytes. Charge
+        // only positive native capacity growth to the DOM preflight.
+        let native_growth = if transition.is_none() {
+            let previous = control.initial.capacity().saturating_add(control.value.chars.capacity().saturating_mul(std::mem::size_of::<char>()));
+            let prepared = initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>()));
+            prepared.saturating_sub(previous)
+        } else { 0 };
+        Ok(InputPlan::CheckableValue { node, initial, value, transition, native_growth })
     }
 
     pub(crate) fn prepare_created_input(&self, doc: &Document, node: usize,
