@@ -237,11 +237,27 @@ fn write_trace(report: &mut impl Write, snapshot: &network_trace::Snapshot) -> R
         field(report, "  URL", &safe_url)?;
         // A failure reason can repeat its exchange address. The report is a
         // shareable disk artifact, so the note must keep the same URL boundary.
-        let safe_note = if row.url.is_empty() {
+        let mut safe_note = if row.url.is_empty() {
             row.note.clone()
         } else {
             row.note.replace(&row.url, &safe_url)
         };
+        // Trace storage bounds URLs and notes independently. A long URL may
+        // fill the note before its full row URL appears, leaving only a prefix
+        // of that address. Redact that exact matching suffix too.
+        if safe_note == row.note && row.url.len() > row.note.len() {
+            let scheme = if row.url.starts_with("https://") {
+                "https://"
+            } else {
+                "http://"
+            };
+            for (start, _) in row.note.match_indices(scheme) {
+                if row.url.starts_with(&row.note[start..]) {
+                    safe_note.replace_range(start.., &safe_url);
+                    break;
+                }
+            }
+        }
         field(report, "  Note", &safe_note)?;
         for phase in &row.phases {
             writeln!(
