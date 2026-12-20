@@ -283,7 +283,7 @@ fn css_media_orientation_and_boolean_features_use_the_current_viewport() {
 
 #[test]
 fn cascade_layers_order_across_sheets_before_specificity_and_reverse_important() {
-    let doc = crate::html::parse("<style>@layer base, theme;</style>\
+    let doc = crate::html::parse("<style>@layer base, theme</style>\
         <link id=sheet rel=stylesheet href=theme.css>\
         <style>@layer base{div{color:red!important}#item{--pad:3px;height:10px!important;\
             width:90px;min-width:40px}}\
