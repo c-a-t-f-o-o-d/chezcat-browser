@@ -328,7 +328,9 @@ impl Bridge<'_> {
                 }
                 if name == "script" { scripts.push(base + local - 1); }
                 if name == "img" {
-                    if staged.attr(local, "srcset").is_some() { return Err("Dynamic responsive image selection is not implemented.".into()); }
+                    if staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens) {
+                        return Err("Dynamic responsive image selection is not implemented.".into());
+                    }
                     if connected {
                         images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned),
                             staged.attr(local, "crossorigin").is_none()));
