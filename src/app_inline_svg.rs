@@ -626,8 +626,12 @@ mod tests {
         let id = |name: &str| (0..app.document.nodes.len())
             .find(|&i| app.document.attr(i, "id") == Some(name)).unwrap();
         let icon = id("icon");
-        // Admission for rendering alone must not enable import or adoption.
-        assert!(!crate::html::svg_dom_transfer(&app.document.nodes[icon]));
+        // SVG 1.1 root metadata is transferable. Paint-only values stay local.
+        assert!(crate::html::svg_dom_transfer(&app.document.nodes[icon]));
+        let other = crate::html::parse("<svg id='other' version='2.0'></svg>");
+        let root = (0..other.nodes.len())
+            .find(|&i| other.attr(i, "id") == Some("other")).unwrap();
+        assert!(!crate::html::svg_dom_transfer(&other.nodes[root]));
         assert!(!crate::html::svg_dom_transfer(&app.document.nodes[id("shape")]));
         let image = &app.images[&icon];
         assert_eq!(image.pixels[10 * image.width + 70], 0x800000ff);
