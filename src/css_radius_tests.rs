@@ -72,7 +72,7 @@ fn css_radius_grouped_supported_math_and_unavailable_shapes_keep_cascade_order()
     }
     assert!(radii("calc(8px / 2", false).is_none());
     assert!(radii("calc(8px / 2))", false).is_none());
-    assert_eq!(radii(&"calc(".repeat(9), false), Some([None; 4]), "Depth refusal remains unavailable");
+    assert_eq!(radii(&"calc(".repeat(9), false), Some([(None, None); 4]), "Depth refusal remains unavailable");
 }
 
 
@@ -81,7 +81,7 @@ fn css_radius_calculated_percentage_winners_keep_unavailable_reference_state() {
     for value in ["calc(50% + 8px)", "calc(-50% + 8px)", "calc(0% + 8px)",
         "calc(50% - 50% + 8px)", "calc(0 * 50% + 8px)", "calc(1em + 0%)"] {
         assert!(valid("border-radius", value), "{value}: specified grammar stays admitted");
-        assert_eq!(radii(value, false), Some([None; 4]), "{value}");
+        assert_eq!(radii(value, false), Some([(None, None); 4]), "{value}");
         let (doc, styles)=computed(&format!("#direct{{border-radius:8px;border-radius:{value}}}#variable{{--r:{value};border-radius:8px;border-radius:var(--r)}}#corner{{border-radius:8px;border-top-left-radius:{value}}}#important{{border-radius:{value}!important;border-radius:8px}}#parent{{border-radius:{value}}}#child{{border-radius:inherit}}"),
             "<div id=direct></div><div id=variable></div><div id=corner></div><div id=important></div><div id=parent><div id=child></div></div>");
         for name in ["direct","variable","important","parent","child"] {
