@@ -779,6 +779,27 @@ mod tests {
         assert!(!player.paused && player.displayed>0);
         assert_reference_frame(&app,player.displayed);
     }
+    #[test]
+    fn finite_ivf_source_buffer_starts_before_end_of_stream() {
+        let mut app=open("authored-video.html");app.wait_for_load();
+        eval(&mut app,"var mse=new MediaSource();video.src=URL.createObjectURL(mse);");
+        assert!(app.process_media_selection());
+        eval(&mut app,"var sb=mse.addSourceBuffer('video/x-ivf');");
+        let source=include_bytes!("../tools/fixtures/scene-intra.ivf");
+        for chunk in source[..source.len()-1].chunks(257) {
+            eval(&mut app,&format!("sb.appendBuffer(new Uint8Array({:?}));",chunk));
+            assert!(!app.process_media_selection(),"partial IVF bytes must not reach the decoder");
+            assert!(app.media.is_none());
+        }
+        eval(&mut app,&format!("sb.appendBuffer(new Uint8Array({:?}));",&source[source.len()-1..]));
+        assert!(app.process_media_selection());
+        let player=app.media.as_ref().expect("complete finite IVF starts before endOfStream");
+        assert_eq!(player.clip.frame_count(),6);
+        assert_reference_frame(&app,0);
+        eval(&mut app,"if(mse.readyState!=='open'||video.readyState!==4)throw 'early real decode';var refused=false;try{sb.appendBuffer(new Uint8Array([1]))}catch(e){refused=e.name==='InvalidStateError'}if(!refused)throw 'completed append accepted';mse.endOfStream();if(mse.readyState!=='ended')throw 'end after early decode';");
+        assert!(!app.process_media_selection());
+        assert!(app.media.is_some());
+    }
     fn open(name: &str) -> App {
         let mut app = App::new();
         app.scripts_enabled = true;
