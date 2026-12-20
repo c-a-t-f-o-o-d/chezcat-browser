@@ -672,7 +672,7 @@ mod forms_length_validation;
 mod forms_pattern_validation;
 #[path="forms_email_url.rs"]
 mod forms_email_url;
-pub(crate) use forms_email_url::TextInputState;
+pub(crate) use forms_email_url::{email_address, TextInputState};
 pub(crate) use forms_validation::{ValidationSnapshot,validation_candidate,validation_candidate_attributes,validation_attribute_work};
 
 #[derive(Default)]

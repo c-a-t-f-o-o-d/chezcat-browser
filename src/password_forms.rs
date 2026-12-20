@@ -39,6 +39,7 @@ pub struct FormTarget {
     username_name: Option<String>,
     password_name: String,
     username_max_length: Option<usize>,
+    username_email: bool,
     password_max_length: usize,
 }
 
@@ -248,9 +249,13 @@ pub fn inspect(
     if let Some(node) = username_node {
         let username = &forms.controls[&node];
         let input_type = doc.attr(node, "type").unwrap_or("text");
+        let email = input_type.eq_ignore_ascii_case("email")
+            && username.text_state == crate::forms::TextInputState::Email { multiple: false };
         if !username.editable() || username.kind != Kind::Text || username.password
             || username.name.is_empty() || autocomplete_blocked(doc, node)
-            || !(input_type.is_empty() || input_type.eq_ignore_ascii_case("text")) {
+            || !(input_type.is_empty() || input_type.eq_ignore_ascii_case("text") || email)
+            || email && !username.value.chars.is_empty()
+                && !crate::forms::email_address(&username.value.chars) {
             return Err("This username field is not supported for password saving or filling.".into());
         }
     }
@@ -263,6 +268,9 @@ pub fn inspect(
         username_name: username_node.map(|node| forms.controls[&node].name.clone()),
         password_name: password.name.clone(),
         username_max_length: username_node.map(|node| forms.controls[&node].max_length),
+        username_email: username_node.is_some_and(|node|
+            doc.attr(node, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("email"))
+                && forms.controls[&node].text_state == crate::forms::TextInputState::Email { multiple: false }),
         password_max_length: password.max_length,
     })
 }
@@ -311,7 +319,7 @@ pub fn capture(
         }
         _ => String::new(),
     };
-    if username.contains('\0') {
+    if username.contains('\0') || target.username_email && username.is_empty() {
         return None;
     }
     Some(Candidate { origin: target.origin, username, secret: password.iter().collect::<String>().into_bytes() })
@@ -365,14 +373,19 @@ impl FillTarget {
         if crate::password_store::canonical_origin(origin)? != self.form.origin {
             return Err("This saved password belongs to a different origin.".into());
         }
-        match self.form.username_max_length {
+        let username_fit: Result<(), String> = match self.form.username_max_length {
             Some(_) if !self.username_before.is_empty() && self.username_before != username =>
                 Err("The form already contains a different username.".into()),
             Some(limit) if username.encode_utf16().count() > limit =>
                 Err("This username does not fit the form field.".into()),
             None if !username.is_empty() => Err("This form has no matching username field.".into()),
             _ => Ok(()),
+        };
+        username_fit?;
+        if self.form.username_email && !crate::forms::email_address(&username.chars().collect::<Vec<_>>()) {
+            return Err("The saved username is not a valid single email address.".into());
         }
+        Ok(())
     }
 }
 
@@ -427,6 +440,36 @@ mod tests {
             let submission = self.forms.submit_request(&self.doc, owner, None, &self.current, &self.base).ok()?;
             capture(&self.doc, &self.forms, &self.visible, &self.current, &self.base, owner, None, &submission, user_initiated)
         }
+    }
+
+    #[test]
+    fn single_email_username_is_eligible_for_saved_passwords() {
+        let source = LOGIN.replace("<input id=u", "<input type=email id=u");
+        let mut fixture = Fixture::new(&source);
+        let user = fixture.node("u");
+        let password = fixture.node("p");
+        fixture.forms.script_set_value(user, "alice@example.test").unwrap();
+        assert!(fixture.fill("https://login.example.test", "alice@example.test").is_ok());
+        assert!(fixture.fill("https://login.example.test", "not-an-email").is_err());
+        assert!(Fixture::new(&source).fill("https://login.example.test", "not-an-email").is_err());
+        fixture.forms.script_set_value(password, "correct secret").unwrap();
+        let candidate = fixture.capture(true).expect("eligible email sign-in offer");
+        assert_eq!(candidate.username, "alice@example.test");
+        let mut empty = Fixture::new(&source);
+        empty.forms.script_set_value(empty.node("p"), "secret").unwrap();
+        assert!(empty.capture(true).is_none());
+        assert!(empty.fill("https://login.example.test", "").is_err());
+        let mut invalid = Fixture::new(&source);
+        invalid.forms.script_set_value(invalid.node("u"), "not-an-email").unwrap();
+        invalid.forms.script_set_value(invalid.node("p"), "secret").unwrap();
+        assert!(invalid.capture(true).is_none());
+        assert!(invalid.fill("https://login.example.test", "not-an-email").is_err());
+        let multiple = LOGIN.replace("<input id=u", "<input type=email multiple id=u");
+        let mut invalid = Fixture::new(&multiple);
+        invalid.forms.script_set_value(invalid.node("u"), "alice@example.test").unwrap();
+        invalid.forms.script_set_value(invalid.node("p"), "secret").unwrap();
+        assert!(invalid.capture(true).is_none());
+        assert!(invalid.fill("https://login.example.test", "alice@example.test").is_err());
     }
 
     #[test]
@@ -507,7 +550,7 @@ mod tests {
             LOGIN.replace("<form id=f", "<form autocomplete=off id=f"),
             LOGIN.replace("<input id=p", "<input name=other><input id=p"),
             LOGIN.replace("<button", "<input type=password name=confirmation><button"),
-            LOGIN.replace("<input id=u", "<input type=email id=u")] {
+            LOGIN.replace("<input id=u", "<input type=url id=u")] {
             let mut fixture = Fixture::new(&source);
             assert!(fixture.fill("https://login.example.test", "alice").is_err());
             fixture.forms.script_set_value(fixture.node("p"), "secret").unwrap();
