@@ -233,8 +233,16 @@ fn write_trace(report: &mut impl Write, snapshot: &network_trace::Snapshot) -> R
                 .map_or_else(|| "not received".into(), |status| status.to_string())
         )
         .map_err(|error| error.to_string())?;
-        field(report, "  URL", &redacted_report_url(&row.url))?;
-        field(report, "  Note", &row.note)?;
+        let safe_url = redacted_report_url(&row.url);
+        field(report, "  URL", &safe_url)?;
+        // A failure reason can repeat its exchange address. The report is a
+        // shareable disk artifact, so the note must keep the same URL boundary.
+        let safe_note = if row.url.is_empty() {
+            row.note.clone()
+        } else {
+            row.note.replace(&row.url, &safe_url)
+        };
+        field(report, "  Note", &safe_note)?;
         for phase in &row.phases {
             writeln!(
                 report,

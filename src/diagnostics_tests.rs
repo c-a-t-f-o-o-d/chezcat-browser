@@ -396,6 +396,20 @@ fn diagnostic_attachment_body_limit_and_all_target_prevalidation_are_retained() 
 }
 
 #[test]
+fn diagnostic_trace_note_does_not_repeat_sensitive_exchange_url() {
+    let raw = "https://example.test/reset/synthetic-token-1012?code=synthetic-query-1012";
+    let trace = network_trace::Trace::default();
+    trace.blocked(raw, "document", &format!("Policy refused {raw}; reason: blocked."));
+    let mut output = Vec::new();
+    write_trace(&mut output, &trace.snapshot()).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("  URL: https://example.test/[path omitted]?[query omitted]"));
+    assert!(output.contains("reason: blocked."));
+    assert!(!output.contains("synthetic-token-1012"), "{output}");
+    assert!(!output.contains("synthetic-query-1012"), "{output}");
+}
+
+#[test]
 fn diagnostic_metadata_is_single_line_escaped_utf8_and_bounded() {
     let raw = "url\\part\r\nRESULT: forged\t\0\u{85}\u{2028}\u{202e}é";
     let escaped = escaped(raw).unwrap();
