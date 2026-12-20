@@ -295,7 +295,6 @@ pub(crate) fn parse_webm_cluster(data:&[u8],init:&WebmInit)->Result<WebmCluster,
     let mut stamp=None;
     let mut last=None;
     let mut packets=Vec::new();
-    let mut present=0u8;
     while let Some(e)=webm_next(data,&mut at,end)? {
         match e.id {
             0xe7=>{
@@ -308,7 +307,7 @@ pub(crate) fn parse_webm_cluster(data:&[u8],init:&WebmInit)->Result<WebmCluster,
                 let bytes=&data[e.body.clone()];
                 let mut offset=0;
                 let number=vint(bytes,&mut offset,false)?;
-                let track=init.tracks.iter().position(|t|t.number==number)
+                init.tracks.iter().find(|t|t.number==number)
                     .ok_or("WebM SimpleBlock refers to an unknown track.")?;
                 let header=bytes.get(offset..offset+3).ok_or("Truncated WebM SimpleBlock.")?;
                 if header[2]&0x7f!=0 {return Err("Laced/invisible/discardable WebM blocks are not implemented in this slice.".into())}
@@ -321,15 +320,14 @@ pub(crate) fn parse_webm_cluster(data:&[u8],init:&WebmInit)->Result<WebmCluster,
                 last=Some(presentation);
                 let body=e.body.start+offset+3..e.body.end;
                 if body.is_empty()||body.len()>8*1024*1024 {return Err("WebM packet size exceeds allowance.".into())}
-                present|=1<<track;
                 packets.push(WebmPacket{track:number,presentation,keyframe:header[2]&0x80!=0,body});
             }
             0xec=>{},
             _=>return Err("Unsupported WebM Cluster child in this bounded slice.".into()),
         }
     }
-    if stamp.is_none()||packets.is_empty()||present!=(1u8<<init.tracks.len())-1 {
-        return Err("WebM Cluster lacks timecode or a packet from each track.".into())
+    if stamp.is_none()||packets.is_empty() {
+        return Err("WebM Cluster lacks timecode or packets.".into())
     }
     Ok(WebmCluster{packets})
 }
@@ -754,6 +752,23 @@ mod webm_init_tests {
         let flag=laced.windows(4).position(|part|part==[0x81,0,0,0x80]).unwrap()+3;
         laced[flag]=0x82;
         assert!(parse_webm_cluster(&laced,&init).is_err());
+    }
+    #[test]
+    fn webm_cluster_accepts_separate_video_and_audio_streams() {
+        let init=parse_webm_init(&init()).unwrap();
+        for (track,payload) in [(1,&[0x12,0x34][..]),(2,&[0x56,0x78][..])] {
+            let mut cluster=vec![0x1f,0x43,0xb6,0x75,0xff];
+            cluster.extend(element(&[0xe7],&[7]));
+            cluster.extend(block(track,2,0x80,payload));
+            let parsed=parse_webm_cluster(&cluster,&init).unwrap();
+            assert_eq!(parsed.packets.len(),1);
+            assert_eq!(parsed.packets[0].track,u64::from(track));
+            assert_eq!(parsed.packets[0].presentation,Duration::from_millis(9));
+            assert_eq!(&cluster[parsed.packets[0].body.clone()],payload);
+        }
+        let mut empty=vec![0x1f,0x43,0xb6,0x75,0xff];
+        empty.extend(element(&[0xe7],&[7]));
+        assert!(parse_webm_cluster(&empty,&init).is_err());
     }
 }
 
