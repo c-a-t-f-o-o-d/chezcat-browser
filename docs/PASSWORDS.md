@@ -14,7 +14,7 @@ website or username, select a record, and choose the action you need.
 
 | Action | Behavior |
 | :--- | :--- |
-| Add password | Enter a website, username and password, then select Save. Closing or canceling the editor saves nothing. |
+| Add password | Enter a website, username and password, then select Save. Add refuses to replace a saved record for the same site and username; use system-verified Edit for that. Closing or canceling the editor saves nothing. |
 | Show password | Verify the current Windows account password in the system dialog. The selected password is visible for up to 30 seconds. Hide, window/tab changes and navigation hide it sooner. |
 | Copy password | Complete a new system verification. ChezCat places the password on the clipboard with Windows history/cloud exclusion markers and attempts to clear it after 30 seconds if the clipboard is unchanged. Closing that window attempts an earlier clear. |
 | Edit | Complete system verification, then change the website, username or password. Leaving the password field blank keeps its existing value. Save commits the change. |
