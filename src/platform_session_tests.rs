@@ -171,6 +171,25 @@ fn hidden_native_numeric_keys_reenter_close_and_retire_pinned_inspector_without_
 }
 
 #[test]
+fn hidden_password_expiry_survives_busy_owner_retirement_without_os_clipboard() {
+    ui_thread(|| unsafe {
+        let shell = Shell::new(App::new());
+        let (other, _) = mutate(|b| b.session.new_window(700, 500)).unwrap();
+        let peer = create_main(other, false).unwrap();
+        password_clipboard::test_install_lease(shell.hwnd);
+        password_clipboard::test_clear_result(Some(false));
+        SendMessageW(shell.hwnd, 0x0010, 0, 0);
+        assert_eq!(IsWindow(shell.hwnd), 0);
+        assert_eq!(IsWindow(peer), 1);
+        assert_eq!(password_clipboard::test_timer_host(), Some(peer as usize));
+        password_clipboard::test_clear_result(Some(true));
+        SendMessageW(peer, 0x0113, password_clipboard::EXPIRY_TIMER, 0);
+        assert_eq!(password_clipboard::test_timer_host(), None);
+        password_clipboard::test_clear_result(None);
+    });
+}
+
+#[test]
 fn hidden_native_translated_text_is_purged_before_tab_replacement() {
     ui_thread(|| unsafe {
         let shell = Shell::new(App::new());
