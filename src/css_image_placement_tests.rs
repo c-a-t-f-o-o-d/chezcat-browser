@@ -134,11 +134,31 @@ fn image_placement_object_fit_keywords_share_literal_and_variable_behavior() {
     for (value, expected) in [
         ("fill", ObjectFit::Fill), ("contain", ObjectFit::Contain),
         ("cover", ObjectFit::Cover), ("none", ObjectFit::None), ("scale-down", ObjectFit::ScaleDown),
+        ("contain scale-down", ObjectFit::ContainScaleDown), ("scale-down contain", ObjectFit::ContainScaleDown),
+        ("cover scale-down", ObjectFit::CoverScaleDown), ("scale-down cover", ObjectFit::CoverScaleDown),
+        ("CoVeR  SCALE-DOWN", ObjectFit::CoverScaleDown),
     ] {
         for declaration in [value.to_owned(), "var(--value)".to_owned()] {
             let doc = document(&format!("#target{{--value:{value};object-fit:{declaration};object-fit:cover none}}"), "<img id=target>");
             assert_eq!(at(&doc, &compute(&doc, &HashMap::new()), "target").object_fit, expected, "{value}/{declaration}");
         }
+    }
+}
+
+#[test]
+fn image_placement_combined_fit_inheritance_and_invalid_flags_preserve_cascade() {
+    for value in ["contain scale-down", "cover scale-down"] {
+        let expected = if value.starts_with("contain") { ObjectFit::ContainScaleDown } else { ObjectFit::CoverScaleDown };
+        for invalid in ["contain cover", "fill scale-down", "none scale-down", "scale-down scale-down",
+            "contain contain", "cover scale-down none", "contain,scale-down", "containscale-down",
+            "contain\u{000b}scale-down"] {
+            let doc = document(&format!("#parent{{object-fit:{value}}}#child{{object-fit:inherit;object-fit:{invalid}!important}}"),
+                "<div id=parent><img id=child></div>");
+            assert_eq!(at(&doc,&compute(&doc,&HashMap::new()),"child").object_fit,expected,"{value}/{invalid}");
+        }
+        let doc=document(&format!("#parent{{object-fit:{value}}}#child{{object-fit:{value};--invalid:cover contain;object-fit:var(--invalid)}}"),
+            "<div id=parent><img id=child></div>");
+        assert_eq!(at(&doc,&compute(&doc,&HashMap::new()),"child").object_fit,ObjectFit::Fill);
     }
 }
 
