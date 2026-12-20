@@ -330,7 +330,7 @@ impl Session {
         for _ in 0..count {
             self.cursor%=self.tabs.len();let tab=&mut self.tabs[self.cursor];self.cursor+=1;served.push(tab.id);
             let changed=tab.app.poll_load()|tab.app.poll_page_timer()|tab.app.poll_history_maintenance()
-                |tab.app.poll_viewport_reflow();
+                |tab.app.poll_viewport_reflow()|tab.app.local_network_prompt_pending();
             if changed{report.changed.push(tab.id);}
         }
         self.sweep=self.sweep.saturating_sub(count);
@@ -406,3 +406,43 @@ pub(crate) mod window_ui;
 #[cfg(test)]
 #[path="app_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod local_network_route_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn permission_wake_marks_the_owning_tab_for_native_refresh() {
+        let mut session = match Session::adopt(Box::new(App::new()), Limits::default()) {
+            Ok(session) => session,
+            Err((_, error)) => panic!("session admission: {error}"),
+        };
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        let owner = session.observe_tab(tab, |app| app.local_network_access.clone()).unwrap();
+        let trace = crate::network_trace::Trace::default();
+        trace.set_local_network_owner(owner.clone()).unwrap();
+        trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0,
+            crate::http::AddressSpace::Public).unwrap();
+        let cancel = AtomicBool::new(false);
+        let trust = crate::trust::Store::unconfigured();
+        let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
+        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| pool.fetch_kind(&target, 64, None,
+                crate::http::FetchMode::Normal, "image"));
+            let until = Instant::now() + Duration::from_secs(2);
+            while !owner.prompt_pending() {
+                assert!(Instant::now() < until, "permission request was not queued");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let report = session.poll(4).unwrap();
+            assert!(report.changed.contains(&tab), "native window refresh must see the prompt");
+            let prompt = session.with_tab(tab, |app| app.take_local_network_prompt()).unwrap().unwrap();
+            session.with_tab(tab, |app| app.confirm_local_network_prompt(prompt.token, false)).unwrap();
+            assert!(request.join().unwrap().unwrap_err().contains("permission was denied"));
+        });
+    }
+}

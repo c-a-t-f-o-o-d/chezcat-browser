@@ -37,6 +37,41 @@ impl Candidates {
     }
 }
 
+// Local Network Access uses its own address-space table. This is distinct
+// from the stricter public-only navigation subset below.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum AddressSpace { Loopback, Local, Public }
+
+pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
+    match address {
+        IpAddr::V4(ip) => match ip.octets() {
+            [127, ..] | [0, 0, 0, 0] | [198, 18 | 19, ..] => AddressSpace::Loopback,
+            [0 | 10, ..] | [100, 64..=127, ..] | [169, 254, ..]
+                | [172, 16..=31, ..] | [192, 168, ..] => AddressSpace::Local,
+            _ => AddressSpace::Public,
+        },
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return lna_address_space(IpAddr::V4(mapped));
+            }
+            if ip.is_unspecified() || ip.is_loopback() {
+                return AddressSpace::Loopback;
+            }
+            let [first, second, ..] = ip.segments();
+            if (0xfc00..=0xfdff).contains(&first)
+                || (0xfe80..=0xfebf).contains(&first)
+                || (0xfec0..=0xfeff).contains(&first)
+                || (first == 0x2001 && second == 0x0db8)
+                || (first == 0x3fff && second <= 0x0fff)
+            {
+                AddressSpace::Local
+            } else {
+                AddressSpace::Public
+            }
+        }
+    }
+}
+
 // Conservative global unicast subset for automatic cross-origin navigation.
 // Exclude special-use blocks in full, including protocol and transition
 // prefixes. See the IANA IPv4 and IPv6 Special-Purpose Address Registries.
@@ -174,6 +209,17 @@ fn connect_candidates<'a, C: Connector>(
     events: &mut Vec<String>,
     connector: &mut C,
 ) -> Result<C::Stream, String> {
+    connect_candidates_authorized(candidates, cancel, deadline, events, connector, |_| Ok(()))
+}
+
+fn connect_candidates_authorized<'a, C: Connector>(
+    candidates: &Candidates,
+    cancel: &AtomicBool,
+    deadline: impl Into<Deadline<'a>>,
+    events: &mut Vec<String>,
+    connector: &mut C,
+    mut authorize: impl FnMut(&SocketAddr) -> Result<(), String>,
+) -> Result<C::Stream, String> {
     let deadline = deadline.into();
     let started = connector.now();
     let mut attempts = 0;
@@ -182,7 +228,7 @@ fn connect_candidates<'a, C: Connector>(
     let result = (|| {
         check_at(cancel, deadline, connector.now())?;
         let mut last = None;
-        for (index, address) in candidates.addresses.iter().take(MAX_CONNECT_CANDIDATES).enumerate() {
+        'candidates: for (index, address) in candidates.addresses.iter().take(MAX_CONNECT_CANDIDATES).enumerate() {
             let now = connector.now();
             check_at(cancel, deadline, now)?;
             let remaining = deadline.hard.saturating_duration_since(now);
@@ -196,6 +242,10 @@ fn connect_candidates<'a, C: Connector>(
             while attempts < MAX_CONNECT_CANDIDATES {
                 let attempt_started = connector.now();
                 check_at(cancel, deadline, attempt_started)?;
+                if let Err(error) = authorize(address) {
+                    last = Some(error);
+                    continue 'candidates;
+                }
                 let script_end = script_deadline();
                 let attempt_end = script_end.map_or(candidate_end, |end| end.min(candidate_end));
                 let timeout = attempt_end.saturating_duration_since(attempt_started);
@@ -288,6 +338,26 @@ where
     R: FnOnce(&str, u16) -> io::Result<I>,
     C: Connector,
 {
+    connect_using_policy_access(url, cancel, deadline, events, trace, resolve, connector, public_only, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn connect_using_policy_access<'a, I, R, C>(
+    url: &HttpUrl,
+    cancel: &AtomicBool,
+    deadline: impl Into<Deadline<'a>>,
+    events: &mut Vec<String>,
+    trace: &network_trace::Ticket,
+    resolve: R,
+    connector: &mut C,
+    public_only: bool,
+    access: Option<&DocumentAccess>,
+) -> Result<C::Stream, String>
+where
+    I: Iterator<Item = SocketAddr>,
+    R: FnOnce(&str, u16) -> io::Result<I>,
+    C: Connector,
+{
     let deadline = deadline.into();
     check_at(cancel, deadline, connector.now())?;
     let started = connector.now();
@@ -326,7 +396,11 @@ where
         return Err("Automatic cross-origin navigation requires a public network address.".into());
     }
     trace.phase(PhaseKind::Connect);
-    let result = connect_candidates(&candidates, cancel, deadline, events, connector);
+    let result = connect_candidates_authorized(&candidates, cancel, deadline, events, connector,
+        |address| match access {
+            Some(access) => access.check(address.ip(), cancel, deadline),
+            None => Ok(()),
+        });
     trace.end_phase();
     result
 }
@@ -338,9 +412,10 @@ pub(super) fn connect(
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
     public_only: bool,
+    access: Option<&DocumentAccess>,
 ) -> Result<TcpStream, String> {
     // Only transport addresses vary. The caller retains the original URL and
     // hostname for TLS/SNI/certificates, Host, origins, cookies and redirects.
-    connect_using_policy(url, cancel, deadline, events, trace,
-        |host, port| (host, port).to_socket_addrs(), &mut NativeConnector, public_only)
+    connect_using_policy_access(url, cancel, deadline, events, trace,
+        |host, port| (host, port).to_socket_addrs(), &mut NativeConnector, public_only, access)
 }

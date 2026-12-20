@@ -91,6 +91,9 @@ pub struct LoadOptions {
     pub(crate) navigation_initiator: http::NavigationInitiator,
     /// Committed source of an automatic document navigation, independent of its destination.
     pub script_origin: Option<crate::url::HttpUrl>,
+    /// Verified source for a page-initiated document request. Direct address-bar
+    /// navigation has no source document and remains browser initiated.
+    pub(crate) local_network_source: Option<(crate::url::HttpUrl, http::AddressSpace)>,
     /// The initiating document's CSP for a form submission.
     pub form_policy: Option<Arc<csp::PolicySet>>,
 }
@@ -137,6 +140,7 @@ impl Default for LoadOptions {
             cookie_same_site: None,
             navigation_initiator: http::NavigationInitiator::Direct,
             script_origin: None,
+            local_network_source: None,
             form_policy: None,
         }
     }
@@ -380,6 +384,7 @@ pub struct Loaded {
     /// A local desktop navigation retains parser images before document startup.
     pub(crate) assembled_local: bool,
     pub document_timing:Option<crate::network_trace::DocumentTiming>,
+    pub document_address_space: Option<http::AddressSpace>,
     pub media: Option<crate::media::Asset>,
     pub media_node: Option<usize>,
     pub audio: Option<Arc<crate::audio::Clip>>,
@@ -494,6 +499,7 @@ struct Request {
 }
 struct WorkerState {
     network: Option<(u64, crate::network_trace::Trace)>,
+    local_network_owner: Option<Arc<http::LocalNetworkAccess>>,
     download: Option<(u64, http::Response)>,
     request: Option<Request>,
     active: Option<Arc<AtomicBool>>,
@@ -543,6 +549,7 @@ impl Worker {
         let shared = Arc::new((
             Mutex::new(WorkerState {
                 network: None,
+                local_network_owner: None,
                 download: None,
                 request: None,
                 active: None,
@@ -561,6 +568,10 @@ impl Worker {
         let worker = Self { shared, trust, cookies };
         worker.start_loader()?;
         Ok(worker)
+    }
+
+    pub(crate) fn set_local_network_owner(&self, owner: Arc<http::LocalNetworkAccess>) {
+        self.shared.0.lock().unwrap().local_network_owner = Some(owner);
     }
 
     fn start_loader(&self) -> Result<(), String> {
@@ -756,6 +767,21 @@ impl Worker {
             queued.cancel.store(true, Ordering::Relaxed);
         }
         let network = crate::network_trace::Trace::default();
+        if let Some(owner) = &state.local_network_owner {
+            if let Err(error) = network.set_local_network_owner(owner.clone()) {
+                state.network = Some((id, network));
+                state.request = None;
+                state.download = None;
+                state.document = None;
+                state.images = None;
+                state.progress = None;
+                state.completed = Some(Completion { id, result: Err(error) });
+                let wake = state.wake.clone();
+                drop(state);
+                wake();
+                return;
+            }
+        }
         state.network = Some((id, network.clone()));
         state.request = Some(Request {
             network,
@@ -877,6 +903,7 @@ mod completed_document_handoff_tests {
             cookies: Arc::new(crate::cookies::Session::default()),
             shared: Arc::new((Mutex::new(WorkerState {
             network: Some((7, crate::network_trace::Trace::default())),
+            local_network_owner: None,
             download: None, request: None, active: None, standby_started: false, document: None,
             images: Some((7, ImageUpdate {
                 images: HashMap::new(), animations: HashMap::new(),
@@ -1132,6 +1159,9 @@ fn load_request_progressively(
     let upgrade_form_redirects = options.form_policy.as_ref()
         .map(|policy| policy.upgrades_insecure_requests(usize::MAX))
         .transpose()?.unwrap_or(false);
+    if let Some((origin, space)) = &options.local_network_source {
+        network.bind_document_address(origin.clone(), *space)?;
+    }
     let pool = http::Pool::new(cancel, trust)
         .with_resource_filter(&resource_filter)
         .with_network_trace(network.clone())
@@ -1155,6 +1185,7 @@ fn load_request_progressively(
     let mut document_media = None;
     let mut document_audio = None;
     let mut document_timing=None;
+    let mut document_address_space=None;
     let mut image_document = false;
     let mut document_encoding = crate::text_codec::Encoding::UTF8;
     let mut document_type = "text/html".to_owned();
@@ -1166,6 +1197,8 @@ fn load_request_progressively(
     let raw = if let Some(url) = &effective_initial.url {
         progress(format!("Loading {}", url.display()));
         let response = pool.fetch_document_upgraded(url, request, mode, upgrade_form_redirects)?;
+        document_address_space=Some(pool.document_address_space()?);
+        network.bind_document_address(response.url.clone(), document_address_space.unwrap())?;
         document_timing=response.document_timing;
         document_redirected = response.redirected;
         response_referrer_policy = http::script_referrer::Policy::from_headers(&response.headers);
@@ -1363,6 +1396,7 @@ fn load_request_progressively(
     let mut loaded = Loaded {
         assembled_local: false,
         document_timing,
+        document_address_space,
         media: document_media,
         media_node,
         audio: document_audio,
