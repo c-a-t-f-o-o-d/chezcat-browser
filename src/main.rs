@@ -471,6 +471,7 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     }
     let headless = render.is_some() || activity_report.is_some() || save_source.is_some() || input_script.is_some();
     let mut browser = app::App::new();
+    browser.set_script_report_requested(activity_report.is_some() || input_script.is_some());
     browser.use_system_fonts();
     // Headless output is independent of personal settings unless a profile
     // folder is explicitly requested. Diagnostics returned above never read it.
