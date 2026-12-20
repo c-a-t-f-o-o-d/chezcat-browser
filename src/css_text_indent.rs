@@ -37,10 +37,3 @@ pub(super) fn apply_known(style:&mut Style,parent:&Style,declaration:&Declaratio
  if accepted&&!inline{*sheet=(style.text_indent,style.text_indent_known);}
  Ok(accepted)
 }
-// Existing direct parser tests use a value-only checkpoint.
-#[cfg(test)]
-pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,inline:bool,sheet:&mut TextIndent,variables:&custom_properties::Variables,budget:&mut custom_properties::Budget,has_parent:bool)->Result<bool,()> {
- let mut checkpoint=(*sheet,true);
- let result=apply_known(style,parent,declaration,inline,&mut checkpoint,variables,budget,has_parent);
- *sheet=checkpoint.0;result
-}
