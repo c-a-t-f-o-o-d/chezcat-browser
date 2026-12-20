@@ -425,8 +425,8 @@ fn opacity_paint_actual_app_resource_refusal_keeps_chrome_inspector_and_diagnost
 
 // Original matched native-App observer, frozen before production edits.
 #[test]
-fn half_opacity_original_app_pixels_interactions_scroll_resize_and_draw_cost() {
-    let workload = std::env::var("CHEZCAT_OPACITY_WORKLOAD").unwrap_or_else(|_| "half".into());
+fn group_opacity_original_app_pixels_interactions_scroll_resize_and_draw_cost() {
+    let workload = std::env::var("CHEZCAT_OPACITY_WORKLOAD").unwrap_or_else(|_| "quarter".into());
     if workload == "existing" {
         let fixture = Fixture::new();
         let app = fixture.open();
@@ -444,7 +444,7 @@ fn half_opacity_original_app_pixels_interactions_scroll_resize_and_draw_cost() {
         println!("opacity witness: workload=existing median_us={} draws=3", times[3]);
         return;
     }
-    let opacity = match workload.as_str() { "half" => 0.5, "quarter" => 0.25, "full" => 1.0, _ => panic!("unknown workload") };
+    let opacity = match workload.as_str() { "half" => 0.5, "quarter" => 0.25, "three-quarter" => 0.75, "full" => 1.0, _ => panic!("unknown workload") };
     let fixture = Fixture::new();
     std::fs::write(&fixture.0, format!(r#"<!doctype html><title>Opacity_overlay_ready</title>
 <style>html,body{{margin:0;padding:0;background:#ffffff;color:#010101}}
