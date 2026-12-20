@@ -524,12 +524,32 @@ impl Engine<'_> {
                 continue;
             }
             let mut current = Some(node);
+            let mut unknown_height = true;
+            let mut unknown_width = true;
             for _ in 0..=MAX_DEPTH {
                 let Some(parent) = current else {
                     break;
                 };
-                self.layout.scroll_heights[parent] = None;
-                self.layout.scroll_widths[parent] = None;
+                if unknown_height {
+                    self.layout.scroll_heights[parent] = None;
+                }
+                if unknown_width {
+                    self.layout.scroll_widths[parent] = None;
+                }
+                // A measured clipping edge contains any visual overflow from
+                // this descendant. The clipper's own scroll area remains
+                // uncertain, but that uncertainty cannot reach its parent.
+                if let (Some(_), Some(_), Ok(Some(overflow))) = (
+                    self.layout.client_boxes[parent],
+                    self.layout.border_rects[parent],
+                    self.layout.computed_properties.read_overflow(parent),
+                ) {
+                    unknown_height &= !overflow.clips_y();
+                    unknown_width &= !overflow.clips_x();
+                    if !unknown_height && !unknown_width {
+                        break;
+                    }
+                }
                 current = self.clip_parent(parent);
             }
         }
