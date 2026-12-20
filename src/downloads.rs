@@ -21,6 +21,9 @@ pub const MAX_ACTIVE: usize = 3;
 const MAX_NAME_BYTES: usize = 160;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_COLLISIONS: usize = 1000;
+const INTERNET_ZONE_MARKER: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+#[cfg(windows)]
+const MAX_ZONE_METADATA_BYTES: usize = 64 * 1024;
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[path = "downloads_shared.rs"]
@@ -496,7 +499,11 @@ fn perform(
                 total: length,
             });
             wake();
-            save_reader_guarded(file, folder, folder_guard, &name, false, cancel, send, wake)
+            #[cfg(windows)]
+            let source_zone = read_local_zone(&file, &canonical)?;
+            #[cfg(not(windows))]
+            let source_zone: Option<Vec<u8>> = None;
+            save_reader_guarded(file, folder, folder_guard, &name, source_zone.as_deref(), cancel, send, wake)
         }
         Task::Request(location, suggested) => {
             let url = location
@@ -569,6 +576,45 @@ fn open_local_source(path: &Path, root: Option<&Path>) -> Result<(File, u64), St
 }
 
 #[cfg(windows)]
+fn check_named_local_source_identity(source: &File, path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options.access_mode(0x80).custom_flags(0x0020_0000); // FILE_READ_ATTRIBUTES | OPEN_REPARSE_POINT
+    let named = options.open(path).map_err(|e| format!("Cannot inspect the named local source: {e}"))?;
+    let metadata = named.metadata().map_err(|e| format!("Cannot inspect the named local source: {e}"))?;
+    if is_link(&metadata) || !metadata.is_file() || file_identity(source)? != file_identity(&named)? {
+        return Err("The local source changed while its Windows origin metadata was checked.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_local_zone(source: &File, path: &Path) -> Result<Option<Vec<u8>>, String> {
+    check_named_local_source_identity(source, path)?;
+    let mut stream_name = path.as_os_str().to_os_string();
+    stream_name.push(":Zone.Identifier");
+    let stream = match File::open(PathBuf::from(stream_name)) {
+        Ok(stream) => stream,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            check_named_local_source_identity(source, path)?;
+            return Ok(None);
+        }
+        Err(error) => return Err(format!("Cannot inspect local source Internet-zone metadata: {error}")),
+    };
+    if file_identity(source)? != file_identity(&stream)? {
+        return Err("The local source Internet-zone stream belongs to another file.".into());
+    }
+    let mut bytes = Vec::new();
+    stream.take((MAX_ZONE_METADATA_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read local source Internet-zone metadata: {error}"))?;
+    if bytes.len() > MAX_ZONE_METADATA_BYTES {
+        return Err("The local source Internet-zone metadata exceeds 64 KiB.".into());
+    }
+    check_named_local_source_identity(source, path)?;
+    Ok(Some(bytes))
+}
+
+#[cfg(windows)]
 fn opened_source_path(file: &File, _path: &Path) -> Result<PathBuf, String> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
@@ -631,7 +677,7 @@ fn save_response(
         total: response.body.len() as u64,
     });
     wake();
-    save_reader_guarded(response.body.as_slice(), folder, folder_guard, &name, true, cancel, send, wake)
+    save_reader_guarded(response.body.as_slice(), folder, folder_guard, &name, Some(INTERNET_ZONE_MARKER), cancel, send, wake)
 }
 
 struct Partial {
@@ -758,40 +804,43 @@ fn check_partial_identity(partial: &Partial, expected_bytes: u64) -> Result<(), 
 }
 
 #[cfg(windows)]
-fn mark_internet_zone(partial: &Partial, expected_bytes: u64) -> Result<(), String> {
+fn mark_zone(partial: &Partial, expected_bytes: u64, zone: &[u8]) -> Result<(), String> {
     // Windows uses this stream for downloaded-file safety decisions. Create it
     // on the owned stage before the handle-based rename can publish the file.
-    const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
     check_partial_identity(partial, expected_bytes)?;
     let mut stream_name = partial.path.as_os_str().to_os_string();
     stream_name.push(":Zone.Identifier");
     let stream_path = PathBuf::from(stream_name);
     let mut stream = OpenOptions::new().write(true).create_new(true).open(&stream_path)
-        .map_err(|error| format!("Cannot protect the network download with Windows Internet-zone metadata: {error}"))?;
-    stream.write_all(ZONE).and_then(|()| stream.sync_all())
-        .map_err(|error| format!("Cannot finish Internet-zone metadata for the network download: {error}"))?;
+        .map_err(|error| format!("Cannot preserve Windows Internet-zone metadata on the download: {error}"))?;
+    stream.write_all(zone).and_then(|()| stream.sync_all())
+        .map_err(|error| format!("Cannot finish Windows Internet-zone metadata for the download: {error}"))?;
     drop(stream);
-    verify_internet_zone(&partial.path)?;
+    verify_zone(&partial.path, zone)?;
     check_partial_identity(partial, expected_bytes)
 }
 
 #[cfg(windows)]
-fn verify_internet_zone(path: &Path) -> Result<(), String> {
-    const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+fn verify_zone(path: &Path, zone: &[u8]) -> Result<(), String> {
     let mut stream_name = path.as_os_str().to_os_string();
     stream_name.push(":Zone.Identifier");
     let verified = File::open(PathBuf::from(stream_name))
         .and_then(|mut stream| {
-            let mut marker = vec![0u8; ZONE.len()];
+            let mut marker = vec![0u8; zone.len()];
             stream.read_exact(&mut marker)?;
             let mut extra = [0u8; 1];
-            Ok(marker == ZONE && stream.read(&mut extra)? == 0)
+            Ok(marker == zone && stream.read(&mut extra)? == 0)
         })
         .unwrap_or(false);
     if !verified {
-        return Err("Windows could not verify the network download's Internet-zone metadata.".into());
+        return Err("Windows could not verify the download's Internet-zone metadata.".into());
     }
     Ok(())
+}
+
+#[cfg(all(windows, test))]
+fn verify_internet_zone(path: &Path) -> Result<(), String> {
+    verify_zone(path, INTERNET_ZONE_MARKER)
 }
 
 #[cfg(test)]
@@ -803,7 +852,7 @@ fn save_reader(
     send: &mpsc::SyncSender<Update>,
     wake: &Wake,
 ) -> Result<Saved, String> {
-    save_reader_guarded(reader, folder, None, name, false, cancel, send, wake)
+    save_reader_guarded(reader, folder, None, name, None, cancel, send, wake)
 }
 
 fn save_reader_guarded(
@@ -811,7 +860,7 @@ fn save_reader_guarded(
     folder: &Path,
     folder_guard: Option<&File>,
     name: &str,
-    internet_zone: bool,
+    zone: Option<&[u8]>,
     cancel: &AtomicBool,
     send: &mpsc::SyncSender<Update>,
     wake: &Wake,
@@ -893,11 +942,11 @@ fn save_reader_guarded(
     drop(partial.file.take());
     check_cancel(cancel)?;
     #[cfg(windows)]
-    if internet_zone {
-        mark_internet_zone(&partial, count)?;
+    if let Some(zone) = zone {
+        mark_zone(&partial, count, zone)?;
     }
     #[cfg(not(windows))]
-    let _ = internet_zone;
+    let _ = zone;
     check_folder(folder, false)?;
     #[cfg(windows)]
     if let Some(selected) = folder_guard {
@@ -919,8 +968,8 @@ fn save_reader_guarded(
         match publish_no_replace(&partial, &path) {
             Ok(()) => {
                 #[cfg(windows)]
-                if internet_zone {
-                    verify_internet_zone(&path)?;
+                if let Some(zone) = zone {
+                    verify_zone(&path, zone)?;
                 }
                 return Ok(finish_published(partial, path, count));
             },
