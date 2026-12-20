@@ -21,6 +21,8 @@ const MAX_DEPTH: usize = 128;
 const MAX_FLEX_ITEMS: usize = 2_048;
 const MAX_FLEX_WORK: usize = 4_000_000;
 const MAX_POSITIONED: usize = 2_048;
+#[path = "layout_button_icon.rs"]
+mod button_icon;
 #[path="layout_scroll.rs"]
 mod scrolling;
 #[path = "layout_offset_parent.rs"]
@@ -540,6 +542,7 @@ pub struct ViewportLayout {
     pub anchors: Vec<(String, i32)>,
     anchor_nodes: Vec<usize>,
     pub controls: Vec<ControlBox>,
+    pub(crate) button_icons: HashMap<usize, button_icon::ButtonIcon>,
     pub(crate) rendered_summaries: Vec<usize>,
     targets: Vec<String>,
     target_nodes: Vec<usize>,
@@ -1757,6 +1760,7 @@ fn format_viewport(
         anchors: Vec::new(),
         anchor_nodes: Vec::new(),
         controls: Vec::new(),
+        button_icons: HashMap::new(),
         rendered_summaries: Vec::new(),
         targets: Vec::new(),
         target_nodes: Vec::new(),
@@ -2069,6 +2073,7 @@ fn format_viewport(
     engine.build_hits();
     engine.restore_source_order(budget.as_deref_mut())?;
     engine.finish_visibility_outputs(budget.as_deref_mut())?;
+    engine.place_button_icons(budget.as_deref_mut())?;
     engine.layout.build_paint_chunks();
     check()?;
     let indices = |flags: &[bool]| {

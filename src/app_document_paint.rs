@@ -39,6 +39,26 @@ pub(super) struct DocumentPainter<'a> {
 }
 
 impl DocumentPainter<'_> {
+    fn paint_button_icon(&self, canvas: &mut Canvas, rect: &layout::ControlBox, y: i32) {
+        let Some(icon) = self.page.button_icons.get(&rect.node) else { return };
+        let Some(bitmap) = self.images.get(&icon.node) else { return };
+        let [top, right, bottom, left] = rect.padding;
+        let width = rect.width - left - right;
+        let height = rect.height - top - bottom;
+        let x = rect.x + left + (width - icon.width) / 2;
+        let icon_y = y + top + (height - icon.height) / 2;
+        // Preserve the native one-pixel frame and two-pixel focus underline.
+        let lower_edge = if self.focus == Focus::Control(rect.node) { 2 } else { 1 };
+        let clip = canvas.clip();
+        let frame = ClipRect::new(
+            rect.x + 1, y + 1, (rect.width - 2).max(0), (rect.height - 1 - lower_edge).max(0),
+        );
+        let content = ClipRect::new(rect.x + left, y + top, width, height);
+        canvas.set_clip(Some(clip.intersect(frame).intersect(content)));
+        canvas.fitted_image(ClipRect::new(x, icon_y, icon.width, icon.height), bitmap, icon.presentation);
+        canvas.set_clip(Some(clip));
+    }
+
     #[inline]
     fn needs_paint_clip(&self, item: &PaintItem) -> bool {
         #[cfg(test)]
@@ -192,6 +212,9 @@ impl DocumentPainter<'_> {
                             self.images.get(&rect.node).map(|bitmap| bitmap.as_ref()),
                             self.backgrounds.get(&rect.node).map(|bitmap| bitmap.as_ref()),
                         );
+                        if control.caption.is_empty() && !self.page.button_icons.is_empty() {
+                            self.paint_button_icon(&mut canvas, rect, y);
+                        }
                     }
                 }
                 PaintItem::Rect {
@@ -725,5 +748,106 @@ mod horizontal_text_bench_tests {
         measure_horizontal_text_clip_setup(&app, checksums[0]);
         eprintln!("wide text paint checksum={} runs={} offscreen_runs={} offscreen_fallback_runs={}",
             checksums[0], app.page.runs.len(), offscreen_runs, offscreen_fallback_runs);
+    }
+}
+
+#[cfg(test)]
+mod button_icon_tests {
+    use super::*;
+
+    const ICON: &str = r##"<svg id="icon" width="24" height="24" viewBox="0 0 24 24">
+        <path fill="#1976b2" d="M2 2H16V16H2Z M16 16H22V22H16Z"/>
+    </svg>"##;
+
+    fn button(inner: &str, css: &str) -> App {
+        let mut app = App::new();
+        app.document = crate::html::parse(&format!(r#"<!doctype html><html><head><style>
+            body{{margin:0;background:white}}
+            button{{width:48px;height:40px;padding:0;background:white}}
+            {css}</style></head><body><form>
+            <button type="submit" aria-label="Search">{inner}</button>
+            </form></body></html>"#));
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        app
+    }
+
+    #[test]
+    fn native_button_icon_pixels_keep_the_submit_hit_target() {
+        for inner in [ICON.to_owned(), format!(" <span><search-icon><div>{ICON}</div></search-icon></span> ")] {
+            let mut app = button(&inner, "");
+            let svg = (0..app.document.nodes.len())
+                .find(|&i| app.document.attr(i, "id") == Some("icon")).unwrap();
+            assert!(app.images.contains_key(&svg), "{}", app.status);
+            assert_eq!(app.page.controls.len(), 1);
+            let rect = &app.page.controls[0];
+            let (cx, cy) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+            assert_eq!(app.page.control_at(cx, cy), Some(rect.node));
+            let top = app.content_top() - app.scroll;
+            let canvas = app.draw();
+            let pixel = |dx: i32, dy: i32| canvas.pixels[
+                (top + cy + dy) as usize * canvas.width + (cx + dx) as usize
+            ] & 0xffffff;
+            assert_eq!(pixel(-3, -3), 0x1976b2, "icon body");
+            assert_eq!(pixel(7, 7), 0x1976b2, "icon handle");
+            assert_eq!(pixel(-7, 7), 0xffffff, "transparent area");
+        }
+    }
+
+    #[test]
+    fn native_button_icon_obeys_wrappers_and_keeps_mixed_captions() {
+        for inner in [
+            format!("Search {ICON}"),
+            format!("{ICON}{ICON}"),
+            format!("<span style='display:none'>{ICON}</span>"),
+            format!("<div style='visibility:hidden'>{ICON}</div>"),
+            format!("<span style='opacity:0'>{ICON}</span>"),
+            format!("<template>{ICON}</template>"),
+            "<svg><use href='/external'/></svg>".into(),
+        ] {
+            let mut app = button(&inner, "");
+            assert!(app.page.button_icons.is_empty(), "{inner}");
+            let control = &app.page.controls[0];
+            if inner.starts_with("Search") {
+                assert_eq!(app.forms.controls[&control.node].caption, "Search");
+            }
+            let top = app.content_top() - app.scroll + control.y;
+            let (x, w, h) = (control.x, control.width, control.height);
+            let canvas = app.draw();
+            for y in top..top + h {
+                let start = y as usize * canvas.width + x as usize;
+                assert!(canvas.pixels[start..start + w as usize].iter()
+                    .all(|p| *p & 0xffffff != 0x1976b2), "{inner}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_button_icon_uses_content_size_and_preserves_focus_frame() {
+        let mut app = button(
+            &format!("<span>{ICON}</span>"),
+            "button{box-sizing:border-box;padding:0 0 0 8px} span{width:12px;height:12px}
+             svg{width:100%;height:100%}",
+        );
+        let rect = &app.page.controls[0];
+        let icon = &app.page.button_icons[&rect.node];
+        assert_eq!((icon.width, icon.height), (12, 12));
+        let cx = rect.x + (rect.width + 8) / 2;
+        let cy = app.content_top() - app.scroll + rect.y + rect.height / 2;
+        let canvas = app.draw();
+        assert_eq!(canvas.pixels[(cy - 2) as usize * canvas.width + (cx - 2) as usize] & 0xffffff, 0x1976b2);
+        assert_eq!(canvas.pixels[(cy - 2) as usize * canvas.width + (cx - 8) as usize] & 0xffffff, 0xffffff);
+
+        let mut app = button(ICON, "button{width:14px;height:14px} svg{width:64px;height:64px}");
+        let rect = &app.page.controls[0];
+        let (x, y) = (rect.x + rect.width / 2, app.content_top() - app.scroll + rect.y);
+        let height = rect.height;
+        app.focus = Focus::Control(rect.node);
+        let canvas = app.draw();
+        let pixel = |row: i32| canvas.pixels[row as usize * canvas.width + x as usize] & 0xffffff;
+        assert_eq!(pixel(y), 0x178b78);
+        assert_eq!(pixel(y + height / 2), 0x1976b2);
+        assert_eq!(pixel(y + height - 2), 0x178b78);
+        assert_eq!(pixel(y + height - 1), 0x178b78);
     }
 }
