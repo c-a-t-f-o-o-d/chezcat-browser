@@ -65,6 +65,23 @@ impl Site {
                             bytes.extend(std::iter::repeat_n(color, w * h).flatten());
                             bytes
                         }
+                        "/gallery" | "/gallery-blocked" => {
+                            if path == "/gallery-blocked" {
+                                headers = "Content-Security-Policy: img-src 'none'\r\n".into();
+                            }
+                            br#"<html><head><style>body{margin:0}img{position:absolute;top:20px;width:60px;height:48px}</style></head><body>
+                            <img id="a" style="left:10px" src="/one.ppm" data-src="/tile-a.ppm">
+                            <img id="b" style="left:90px" src="/one.ppm" data-src="/tile-b.ppm">
+                            <img id="c" style="left:170px" src="/one.ppm" data-src="/tile-c.ppm">
+                            <img id="d" style="left:250px" src="/one.ppm" data-src="/tile-d.ppm" srcset=" ,  ">
+                            <div id="more"></div></body></html>"#.to_vec()
+                        }
+                        "/tile-a.ppm" | "/tile-b.ppm" | "/tile-c.ppm" | "/tile-d.ppm" => {
+                            mime = "image/x-portable-pixmap";
+                            let mut bytes = b"P6\n80 64\n255\n".to_vec();
+                            bytes.extend(std::iter::repeat_n([20, 150, 90], 80 * 64).flatten());
+                            bytes
+                        }
                         "/motion.gif" => { mime = "image/gif"; include_bytes!("../pages/images/format-animated.gif").to_vec() }
                         "/bad.ppm" => { mime = "image/x-portable-pixmap"; b"not an image".to_vec() }
                         "/missing.ppm" => { status = "404 Not Found"; b"missing".to_vec() }
@@ -289,6 +306,122 @@ fn attribute_metadata_attribution_remains_inert_while_real_image_requests_stay_s
     eval(&mut app,"img.setAttribute('attributionsrc','/must-not-report');var attr=document.createAttribute('attributionsrc');attr.value='/must-not-report-either';var old=img.setAttributeNode(attr);if(old.value!=='/must-not-report'||img.getAttribute('attributionsrc')!=='/must-not-report-either'||'attributionSrc' in img)throw 'inert metadata/capability';img.src='/two.ppm';");
     wait(&mut app,|app|!app.is_loading());
     assert_eq!(app.images[&image(&app)].pixels,[0xff00ff00;3]);assert!(!site.requested("/must-not-report")&&!site.requested("/must-not-report-either"));
+}
+
+fn update_gallery(app: &mut App) -> [usize; 4] {
+    [
+        "var a=document.getElementById('a');a.loading='lazy';a.src=a.dataset.src;",
+        "var b=document.getElementById('b');b.setAttribute('decoding','async');b.src=b.dataset.src;",
+        "var c=document.getElementById('c');c.fetchPriority='high';c.src=c.dataset.src;",
+        "var d=document.getElementById('d');d.setAttribute('src',d.dataset.src);",
+    ].map(|script| {
+        let result = app.scripting.as_mut().unwrap().console_eval(&mut app.document, &mut app.forms, script);
+        if result.layout_changed { app.reflow(); }
+        app.poll_load();
+        wait(app, |app| !app.is_loading());
+        result.errors as usize
+    })
+}
+
+fn gallery_pixels(app: &App) -> [u32; 4] {
+    let canvas = app.draw();
+    let row = (app.content_top() - app.scroll + 44) as usize * canvas.width;
+    [40, 120, 200, 280].map(|x| canvas.pixels[row + x] & 0xffffff)
+}
+
+#[test]
+fn gallery_loads_real_thumbnails_after_hints_and_empty_candidates() {
+    let site = Site::new();
+    let mut app = open(&site, "/gallery");
+    wait(&mut app, |app| !app.is_loading());
+    assert_eq!(gallery_pixels(&app), [0xff0000; 4]);
+    let errors = update_gallery(&mut app);
+    let requests = ["/tile-a.ppm", "/tile-b.ppm", "/tile-c.ppm", "/tile-d.ppm"]
+        .map(|path| site.requests.lock().unwrap().iter().filter(|url| *url == path).count());
+    assert_eq!(errors, [0; 4]);
+    assert_eq!(requests, [1; 4]);
+    assert_eq!(gallery_pixels(&app), [0x14965a; 4]);
+    eval(&mut app, r#"
+        for (var tile of [a,b,c,d]) {
+            if (!tile.complete || tile.naturalWidth!==80 || tile.naturalHeight!==64 ||
+                tile.currentSrc!==location.origin+tile.dataset.src) throw 'thumbnail source';
+        }
+    "#);
+    app.resize(700, 500);
+    wait(&mut app, |app| !app.is_loading());
+    assert_eq!(gallery_pixels(&app), [0x14965a; 4]);
+    assert_eq!(site.requests.lock().unwrap().iter().filter(|url| url.starts_with("/tile-")).count(), 4);
+}
+
+#[test]
+fn gallery_hints_preserve_attributes_without_requesting_sources() {
+    let site = Site::new();
+    let mut app = open(&site, "/gallery");
+    wait(&mut app, |app| !app.is_loading());
+    let before = site.requests.lock().unwrap().clone();
+    eval(&mut app, r#"
+        var img=document.getElementById('a'),box=document.getElementById('more');
+        if(!('loading' in img)||!('decoding' in img)||!('fetchPriority' in img)||
+            img.loading!=='eager'||img.decoding!=='auto'||img.fetchPriority!=='auto')throw 'defaults';
+        img.setAttribute('loading','LaZy');img.decoding='AsYnC';img.fetchPriority='LOW';
+        if(img.loading!=='lazy'||img.decoding!=='async'||img.fetchPriority!=='low'||
+            img.getAttribute('decoding')!=='AsYnC'||img.getAttribute('fetchpriority')!=='LOW')throw 'keywords';
+        var attr=img.getAttributeNode('loading'),calls=0;
+        img.loading={toString:function(){calls++;return 'unknown';}};
+        if(calls!==1||attr.value!=='unknown'||img.loading!=='eager')throw 'reflection';
+        img.decoding=' sync ';img.fetchPriority='fast';
+        if(img.decoding!=='auto'||img.fetchPriority!=='auto')throw 'invalid';
+        img.decoding='SYNC';img.removeAttribute('loading');
+        if(img.decoding!=='sync'||img.loading!=='eager'||img.hasAttribute('loading'))throw 'reset';
+        var marker={},caught=false;
+        try{img.decoding={toString:function(){throw marker;}};}catch(x){caught=x===marker;}
+        if(!caught||img.decoding!=='sync'||'loading' in box)throw 'conversion or receiver';
+    "#);
+    wait(&mut app, |app| !app.is_loading());
+    assert_eq!(*site.requests.lock().unwrap(), before);
+    assert_eq!(gallery_pixels(&app), [0xff0000; 4]);
+}
+
+#[test]
+fn gallery_empty_sets_allow_fragment_and_template_fallback_only_on_connection() {
+    let site = Site::new();
+    let mut app = open(&site, "/gallery");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, r#"
+        var box=document.getElementById('more'),t=document.createElement('template');
+        t.innerHTML='<img srcset="" loading=lazy src="/tile-a.ppm">';
+        var frag=document.importNode(t.content,true),first=frag.firstChild;
+        if(first.isConnected||first.currentSrc!==''||first.loading!=='lazy')throw 'inert';
+    "#);
+    assert!(!site.requested("/tile-a.ppm"));
+    eval(&mut app, r#"
+        box.innerHTML='<img srcset=" , " decoding=async src="/tile-b.ppm">';
+        var second=box.firstChild;
+        box.appendChild(frag);
+    "#);
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, "if(first.naturalWidth!==80||second.naturalHeight!==64)throw 'fallback';");
+    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,
+        r#"box.innerHTML='<img srcset="/forbidden.ppm 2x" src="/bad.ppm">';"#);
+    assert_eq!(result.errors, 1);
+    assert!(!site.requested("/forbidden.ppm") && !site.requested("/bad.ppm"));
+    eval(&mut app, "if(first.parentNode!==box||second.parentNode!==box)throw 'partial update';");
+}
+
+#[test]
+fn gallery_image_updates_still_obey_policy_and_image_settings() {
+    for (path, enabled) in [("/gallery-blocked", true), ("/gallery", false)] {
+        let site = Site::new();
+        let mut app = App::new();
+        app.resize(640, 480);
+        app.images_enabled = enabled;
+        app.navigate_location(site.location(path), true);
+        wait(&mut app, |app| !app.is_loading());
+        assert_eq!(update_gallery(&mut app), [0; 4]);
+        assert!(app.images.is_empty());
+        assert!(!site.requested("/one.ppm"));
+        assert!(!site.requests.lock().unwrap().iter().any(|url| url.starts_with("/tile-")));
+    }
 }
 
 #[test]

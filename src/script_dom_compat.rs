@@ -118,6 +118,9 @@ impl Bridge<'_> {
         match name {
             "dir"=>Some("dir"),"lang"=>Some("lang"),
             "name" if tag(self.doc, node) == "slot" => Some("name"),
+            "loading" if tag(self.doc, node) == "img" => Some("loading"),
+            "decoding" if tag(self.doc, node) == "img" => Some("decoding"),
+            "fetchPriority" if tag(self.doc, node) == "img" => Some("fetchpriority"),
             "useMap" if matches!(tag(self.doc,node),"img"|"input"|"object")=>Some("usemap"),
             "align" if matches!(tag(self.doc,node),"div"|"p"|"h1"|"h2"|"h3"|"h4"|"h5"|"h6"|"hr"|"img"|"input"|"iframe"|"object"|"embed"|"table"|"caption"|"thead"|"tbody"|"tfoot"|"tr"|"td"|"th"|"col"|"colgroup")=>Some("align"),
             _=>None,
@@ -128,7 +131,18 @@ impl Bridge<'_> {
         let Some(attribute)=self.html_text_reflection(node,name) else {return Ok(Value::Undefined);};
         let NodeKind::Element{attrs,..}=&self.doc.nodes[node].kind else {unreachable!()};self.state.work(attrs.len())?;
         let value=self.doc.attr(node,attribute).unwrap_or("");
-        let value=if name=="dir" {["ltr","rtl","auto"].into_iter().find(|known|value.eq_ignore_ascii_case(known)).unwrap_or("")}else{value};
+        // The properties expose canonical keywords. The content attributes
+        // retain the author's spelling and do not initiate image requests.
+        let value = match name {
+            "dir" => ["ltr","rtl","auto"].into_iter().find(|known|value.eq_ignore_ascii_case(known)).unwrap_or(""),
+            "loading" if value.eq_ignore_ascii_case("lazy") => "lazy",
+            "loading" => "eager",
+            "decoding" => ["sync", "async"].into_iter()
+                .find(|known| value.eq_ignore_ascii_case(known)).unwrap_or("auto"),
+            "fetchPriority" => ["high", "low"].into_iter()
+                .find(|known| value.eq_ignore_ascii_case(known)).unwrap_or("auto"),
+            _ => value,
+        };
         if value.len()>self.state.limits.host.string_bytes {return Err("Reflected HTML value exceeds the DOM string allowance.".into());}
         self.state.copies(value.len())?;Ok(Value::String(value.to_owned()))
     }
