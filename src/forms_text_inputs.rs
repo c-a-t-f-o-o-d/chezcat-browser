@@ -8,7 +8,7 @@ pub(crate) enum InputPlan {
     Name { node: usize, name: String },
     RadioName { node: usize, name: String, uncheck: Vec<usize> },
     Live { node: usize, value: Option<Editor> },
-    CheckableValue { node: usize, initial: String, value: Editor, caption: String, transition: Option<(Kind, Vec<usize>)> },
+    CheckableValue { node: usize, initial: String, value: Editor, transition: Option<(Kind, Vec<usize>)> },
     CheckableType { node: usize, kind: Kind, uncheck: Vec<usize> },
     CheckableText { node: usize, initial: String, value: Editor, state: TextInputState, password: bool },
     CheckableHidden { node: usize, initial: String, value: Editor },
@@ -17,7 +17,7 @@ pub(crate) enum InputPlan {
 }
 impl InputPlan {
     pub(crate) fn retained_bytes(&self) -> usize {
-        match self { Self::CheckableHidden { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, caption, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(caption.capacity()).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
+        match self { Self::CheckableHidden { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::CheckableType { uncheck, .. } => uncheck.capacity().saturating_mul(std::mem::size_of::<usize>()), Self::CheckableText { initial, value, .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())), Self::Admit { retained_bytes, .. } => *retained_bytes, Self::CheckableValue { initial, value, transition: Some((_, peers)), .. } => initial.capacity().saturating_add(value.chars.capacity().saturating_mul(std::mem::size_of::<char>())).saturating_add(peers.capacity().saturating_mul(std::mem::size_of::<usize>())), _ => 0 }
     }
     pub(crate) fn commit(self, forms: &mut Forms) {
         match self {
@@ -39,11 +39,11 @@ impl InputPlan {
                 control.dirty_value = true;
                 control.last_value_change_user=false;
             }
-            Self::CheckableValue { node, initial, value, caption, transition } => {
+            Self::CheckableValue { node, initial, value, transition } => {
                 let control = forms.controls.get_mut(&node).expect("Prepared checkable INPUT");
                 control.initial = initial;
                 control.value = value;
-                control.caption = caption;
+                control.caption.clear();
                 if let Some((kind, uncheck)) = transition {
                     control.kind = kind; control.password = false;
                     for peer in uncheck { forms.controls.get_mut(&peer).expect("Prepared radio transition peer").checked = false; }
@@ -288,12 +288,7 @@ impl Forms {
         value.chars.extend(text.chars());
         value.cursor = value.chars.len();
         value.anchor = value.cursor;
-        let caption_text = attribute.unwrap_or("");
-        let caption_bytes = caption_text.chars().take(256).map(char::len_utf8).sum();
-        let mut caption = String::new();
-        caption.try_reserve(caption_bytes).map_err(|_| "Checkable INPUT caption reservation failed.")?;
-        caption.extend(caption_text.chars().take(256));
-        Ok(InputPlan::CheckableValue { node, initial, value, caption, transition })
+        Ok(InputPlan::CheckableValue { node, initial, value, transition })
     }
 
     pub(crate) fn prepare_created_input(&self, doc: &Document, node: usize,
