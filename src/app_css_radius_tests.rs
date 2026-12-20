@@ -615,3 +615,98 @@ fn calculated_radius_original_app_pixels_links_scroll_resize_and_draw_cost() {
 fn calculated_radius_actual_app_requires_reference_guard() {
     calculated_radius_original_app_observation(true);
 }
+
+// Original native App comparison, frozen before production edits.
+fn computed_axis_original_app_observation(require_equivalent_axes: bool) {
+    let fixture = Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432;font-size:20px}
+img{display:block;position:absolute;width:160px;height:64px;border:0;padding:0;object-fit:fill}
+#reference{left:20px;top:80px;border-radius:16px}
+#em-pair{left:240px;top:80px;font-size:16px;border-radius:1em / 16px}
+#calc-pair{left:20px;top:180px;border-radius:calc(.5em + .3rem) / calc(8px + 8px)}
+#rem-pair{left:240px;top:180px;font-size:24px;border-radius:.8rem / 16px}
+#longhand{left:20px;top:280px;font-size:16px;border-radius:16px;border-top-left-radius:1em 16px;border-top-right-radius:.8rem 16px;border-bottom-right-radius:calc(8px + 8px) 16px;border-bottom-left-radius:16px calc(4px * 4)}
+#variable{left:240px;top:280px;--rx:calc(.5em + .3rem);--ry:16px;border-radius:var(--rx) / var(--ry)}
+#unequal{left:20px;top:380px;font-size:16px;border-radius:1em / 8px}
+#percentage{left:240px;top:380px;border-radius:calc(0% + 16px) / 16px}
+#tail{height:1800px}
+</style></head><body>
+<img id=reference alt='Literal circular card'>
+<a id=link href=#target><img id=em-pair alt='Equivalent font and pixel axes'></a>
+<img id=calc-pair alt='Equivalent calculated axes'><img id=rem-pair alt='Equivalent root font and pixel axes'>
+<img id=longhand alt='Equivalent corner longhands'><img id=variable alt='Equivalent variable axes'>
+<img id=unequal alt='Unsupported unequal axes'><img id=percentage alt='Unsupported percentage axes'>
+<div id=tail></div><script>var clicks=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted axis card';e.preventDefault();clicks++;document.title='Axis card '+clicks;};</script>
+</body></html>"#);
+    let mut app=fixture.open(640);
+    app.resize(640,720);
+    let bitmap=std::sync::Arc::new(Bitmap{width:128,height:64,pixels:vec![0xff1464dc;128*64]});
+    for name in ["reference","em-pair","calc-pair","rem-pair","longhand","variable","unequal","percentage"] {
+        app.images.insert(id(&app,name),bitmap.clone());
+    }
+    app.reflow();
+    let check=|a: &App| {
+        let canvas=a.draw();
+        let mut corner_defects=0;
+        let mut mismatching_pixels=0;
+        for(index,name)in ["reference","em-pair","calc-pair","rem-pair","longhand","variable","unequal","percentage"].into_iter().enumerate() {
+            let r=rect(a,name);
+            assert_eq!((r.x,r.y,r.width,r.height),(20+220*(index as i32%2),80+100*(index as i32/2),160,64),"{name}");
+            assert_eq!(pixel(a,&canvas,r.x+80,r.y+32),0x1464dc,"{name}: decoded center");
+            assert_eq!(pixel(a,&canvas,r.x-1,r.y+32),0xc86432,"{name}: exterior");
+            for(x,y)in [(r.x,r.y),(r.x+159,r.y),(r.x,r.y+63),(r.x+159,r.y+63)] {
+                let actual=pixel(a,&canvas,x,y);
+                match name {
+                    "reference"=>assert_eq!(actual,0xc86432,"literal circular reference"),
+                    "unequal"|"percentage"=>assert_eq!(actual,0x1464dc,"{name}: unchanged unsupported fallback"),
+                    _=>corner_defects+=usize::from(actual!=0xc86432),
+                }
+            }
+        }
+        let reference=rect(a,"reference");
+        for name in ["em-pair","calc-pair","rem-pair","longhand","variable"] {
+            let r=rect(a,name);
+            for y in 0..64 {for x in 0..160 {
+                mismatching_pixels+=usize::from(pixel(a,&canvas,r.x+x,r.y+y)!=pixel(a,&canvas,reference.x+x,reference.y+y));
+            }}
+        }
+        assert_eq!(a.page.link_node_at(320,112),Some(id(a,"link")));
+        println!("computed axis witness: corner_defects={corner_defects} mismatching_pixels={mismatching_pixels} controls_centers_geometry_links=PASS");
+        if require_equivalent_axes {
+            assert_eq!(corner_defects,0,"Equivalent computed axes must retain the supported circular clip");
+            assert_eq!(mismatching_pixels,0,"All five complete image regions must match the literal circular reference");
+        }
+        canvas
+    };
+    let original=check(&app);
+    let mut times=Vec::new();
+    for _ in 0..7 {
+        let start=std::time::Instant::now();
+        let mut last=None;
+        for _ in 0..3 {last=Some(std::hint::black_box(app.draw()));}
+        times.push(start.elapsed().as_micros());
+        assert_eq!(last.unwrap().pixels,original.pixels);
+    }
+    times.sort_unstable();
+    println!("computed axis witness: median_us_per_3_draws={} batches={times:?}",times[3]);
+    for(width,height)in [(600,760),(640,720)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);let _=check(&app);
+        let(x,y)=(320,app.content_top()+112-app.scroll);
+        let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Axis card 2");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
+
+#[test]
+fn computed_axis_original_app_pixels_links_scroll_resize_and_draw_cost() {
+    computed_axis_original_app_observation(false);
+}
+
+#[test]
+fn computed_axis_actual_app_requires_equivalent_circular_images() {
+    computed_axis_original_app_observation(true);
+}

@@ -52,17 +52,19 @@ fn axis(source: &str) -> Option<[Option<Length>; 4]> {
     four(&lengths[..parts.len()])
 }
 
-fn radii(source: &str, single_corner: bool) -> Option<[Option<Length>; 4]> {
+type RadiusAxes = (Option<Length>, Option<Length>);
+
+fn radii(source: &str, single_corner: bool) -> Option<[RadiusAxes; 4]> {
     // Keep the existing grouped border-component limits. A refused source is
     // unavailable, rather than permission to resurrect a lower circular value.
-    if source.len() > 2048 { return Some([None; 4]); }
+    if source.len() > 2048 { return Some([(None, None); 4]); }
     let mut depth = 0usize;
     let mut slash = None;
     for (index, byte) in source.bytes().enumerate() {
         match byte {
             b'(' => {
                 depth += 1;
-                if depth > 8 { return Some([None; 4]); }
+                if depth > 8 { return Some([(None, None); 4]); }
             }
             b')' => depth = depth.checked_sub(1)?,
             b'/' if depth == 0 => {
@@ -83,7 +85,7 @@ fn radii(source: &str, single_corner: bool) -> Option<[Option<Length>; 4]> {
             [x, y] => (length(x)?, length(y)?),
             _ => return None,
         };
-        return Some([if x == y { x } else { None }; 4]);
+        return Some([(x, y); 4]);
     }
     let (horizontal, vertical) = if let Some(index) = slash {
         (axis(&source[..index])?, axis(&source[index + 1..])?)
@@ -91,9 +93,9 @@ fn radii(source: &str, single_corner: bool) -> Option<[Option<Length>; 4]> {
         let horizontal = axis(source)?;
         (horizontal, horizontal)
     };
-    Some(std::array::from_fn(|index| {
-        if horizontal[index] == vertical[index] { horizontal[index] } else { None }
-    }))
+    // Authored units and calculation structure need not match for the final
+    // absolute axes to describe the same circle. Retain both until computation.
+    Some(std::array::from_fn(|index| (horizontal[index], vertical[index])))
 }
 
 pub(super) fn cascade<'a>(
@@ -107,6 +109,7 @@ pub(super) fn cascade<'a>(
     let mut result = [Some(Length::Px(0.0)); 4];
     let mut done = [false; 4];
     let mut skip_inline = [false; 4];
+    let initial = [(Some(Length::Px(0.0)), Some(Length::Px(0.0))); 4];
     for (declaration, is_inline) in declarations {
         if !property(&declaration.name) { continue; }
         let affected: [bool; 4] = std::array::from_fn(|index| {
@@ -134,17 +137,29 @@ pub(super) fn cascade<'a>(
             continue;
         }
         let value = match text.as_str() {
-            "inherit" => Some(parent),
-            "initial" | "unset" | "revert" | "revert-layer" => Some([Some(Length::Px(0.0)); 4]),
+            "inherit" => Some(parent.map(|radius| (radius, radius))),
+            "initial" | "unset" | "revert" | "revert-layer" => Some(initial),
             _ => radii(&text, corner(&declaration.name).is_some()),
         };
-        let Some(value) = value.or_else(|| substituted.then_some([Some(Length::Px(0.0)); 4])) else { continue; };
+        let Some(value) = value.or_else(|| substituted.then_some(initial)) else { continue; };
         for index in 0..4 {
             if affected[index] {
-                // Clamp the final calculated radius to its nonnegative range
-                // after resolving fonts, without reviving a lower declaration.
-                result[index] = value[index].and_then(|length| length.resolve(0.0, font, root_font))
-                    .map(|value| Length::Px(value.max(0.0)));
+                let (x, y) = value[index];
+                let resolve = |length: Option<Length>| length
+                    .and_then(|length| length.resolve(0.0, font, root_font))
+                    .map(|value| value.max(0.0));
+                let horizontal = resolve(x);
+                result[index] = if x == y {
+                    // Preserve the existing identical-axis path and bounds.
+                    horizontal.map(Length::Px)
+                } else {
+                    // Compare computed lengths, after fonts and nonnegative
+                    // calculation range. Saturation at the coordinate bound
+                    // cannot establish equality of previously different axes.
+                    horizontal.zip(resolve(y))
+                        .filter(|(x, y)| x == y && *x < 100_000.0)
+                        .map(|(value, _)| Length::Px(value))
+                };
                 done[index] = true;
             }
         }
