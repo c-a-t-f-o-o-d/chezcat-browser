@@ -463,22 +463,22 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
             else if parentheses == 0 && brackets == 0 && matches!(byte, b'{' | b';' | b'}') { break; }
             at += 1;
         }
-        if at == bytes.len() { break; }
-        if bytes[at] != b'{' {
-            if bytes[at] == b';' {
-                if bytes[start] == b'@' {
-                    let header = super::without_comments(&text[start..at]);
-                    if let Some(names) = layer_names(&header, true) {
-                        charge_layers(names, &mut blocks, maximum_blocks, false)?;
-                        if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
-                            for name in names.split(',') {
-                                registry.register(layer, trim(name));
-                            }
+        if bytes.get(at) != Some(&b'{') {
+            // A statement may end at EOF or at the end of its parent block.
+            // Leave the closing brace for the parent stack on the next pass.
+            let semicolon = bytes.get(at) == Some(&b';');
+            if bytes[start] == b'@' && (semicolon || at == bytes.len() || !parents.is_empty()) {
+                let header = super::without_comments(&text[start..at]);
+                if let Some(names) = layer_names(&header, true) {
+                    charge_layers(names, &mut blocks, maximum_blocks, false)?;
+                    if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
+                        for name in names.split(',') {
+                            registry.register(layer, trim(name));
                         }
                     }
                 }
-                at += 1;
             }
+            if semicolon { at += 1; }
             continue;
         }
         let prelude = &text[start..at];
