@@ -144,3 +144,46 @@ fn explicit_grid_block_contributions_keep_flex_percent_and_positioned_cases_sepa
         assert_eq!(rect(&doc,&layout,"wide")[2],child_width,"{parent}; {child}");
     }
 }
+
+#[test]
+fn explicit_grid_variable_span_preserves_room_for_padded_headings() {
+    let markup = "<div id=g><div id=hero><div id=inner><h1 id=heading>Wide heading</h1></div></div></div>";
+    let rules = "@layer base{*{box-sizing:border-box}}\
+        #g{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));--wide:12}\
+        #hero{grid-column:auto / span var(--wide);min-width:0;display:flex;flex-direction:column}\
+        #inner{padding-inline:60px}#heading{margin:0;font-size:32px}";
+    for width in [480, 1280] {
+        let (doc, layout) = page(markup, rules, width, 1.0);
+        assert_eq!(rect(&doc, &layout, "hero")[2], width);
+        let heading = rect(&doc, &layout, "heading");
+        assert_eq!((heading[0], heading[2]), (60, width - 120));
+        assert!(heading[3] > 0 && heading[3] < 120);
+    }
+}
+
+#[test]
+fn explicit_grid_spans_include_gaps_and_advance_the_row_cursor() {
+    let rules = "#g{display:grid;width:430px;grid-template-columns:repeat(4,1fr);gap:6px 10px}\
+        #g div{height:20px;min-width:0}#a{grid-column:span 2}#b{grid-column:3 / -1}\
+        #c{grid-column-start:2;grid-column-end:span 2}#d{grid-column:span 2}";
+    let (doc, layout) = page(FOUR, rules, 600, 1.0);
+    for (id, expected) in [
+        ("a",[0,0,210,20]), ("b",[220,0,210,20]),
+        ("c",[110,26,210,20]), ("d",[0,52,210,20]),
+    ] {
+        assert_eq!(rect(&doc, &layout, id), expected, "{id}");
+    }
+    assert_eq!(rect(&doc, &layout, "after")[1], 72);
+}
+
+#[test]
+fn explicit_grid_line_pairs_keep_invalid_declarations_atomic() {
+    let rules = "#g{display:grid;grid-template-columns:repeat(4,100px)}#g div{height:16px}\
+        #a{grid-column:1/-1;grid-column:2/span 0}#b{grid-column:span 2 / 3}\
+        #c{grid-column:span 2;grid-column:var(--missing)}#d{grid-column:span 999999999}";
+    let (doc, layout) = page(FOUR, rules, 600, 1.0);
+    assert_eq!(rect(&doc, &layout, "a"), [0,0,400,16]);
+    assert_eq!(rect(&doc, &layout, "b"), [0,16,200,16]);
+    assert_eq!(rect(&doc, &layout, "c"), [200,16,100,16]);
+    assert_eq!(rect(&doc, &layout, "d"), [300,16,100,16]);
+}

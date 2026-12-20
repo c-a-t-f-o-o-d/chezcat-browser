@@ -375,6 +375,9 @@ fn valid_box(name:&str,value:&str)->bool {
         return matches!(value,"none"|"currentcolor") || background_color_value(value).is_some();
     }
     if matches!(name,"margin"|"padding") {return box_spacing::shorthand(value,name=="margin").is_some();}
+    if let Some(sides) = box_spacing::logical_sides(name, false) {
+        return box_spacing::logical_values(value, name.starts_with("margin-"), sides.len()).is_some();
+    }
     if name.starts_with("margin-") || name.starts_with("padding-") {
         return box_spacing::length(value,name.starts_with("margin-")).is_some();
     }
@@ -418,6 +421,17 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
             style.background_repeat=source.background_repeat;
             style.background_position=source.background_position;
             style.background_size=source.background_size;
+        }
+        return;
+    }
+    if let Some(sides) = box_spacing::logical_sides(name, style.spacing_rtl) {
+        let from = box_spacing::logical_sides(name, source.spacing_rtl).unwrap();
+        for (&to, &from) in sides.iter().zip(from) {
+            if name.starts_with("margin-") {
+                style.margin[to] = length(source.margin[from]);
+            } else {
+                style.padding[to] = length(source.padding[from]);
+            }
         }
         return;
     }

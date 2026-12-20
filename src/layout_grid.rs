@@ -15,6 +15,8 @@ pub(super) struct GridEntry {
     pub(super) nodes: std::ops::Range<usize>,
     pub(super) element: bool,
     pub(super) positioned: bool,
+    pub(super) columns: std::ops::Range<usize>,
+    pub(super) row: usize,
 }
 
 pub(super) struct GridGroup {
@@ -510,8 +512,9 @@ impl Engine<'_> {
                 self.walk(child, link, depth + 1); continue;
             }
             if group.rows.len() == MAX_FLEX_ITEMS { group.complete = false; break; }
-            let column = &columns[group.rows.len() % columns.len()];
-            let row = group.rows.len() / columns.len();
+            let column = &columns[entry.columns.start];
+            let last = &columns[entry.columns.end - 1];
+            let row = entry.row;
             if row == group.row_heights.len() {
                 if row > 0 {
                     group.natural_height = group.natural_height.saturating_add(group.row_heights[row - 1]).saturating_add(gap).min(MAX_HEIGHT);
@@ -521,7 +524,8 @@ impl Engine<'_> {
             let offset = group.natural_height;
             let item_top = top.saturating_add(offset).clamp(-MAX_HEIGHT, MAX_HEIGHT);
             let item_left = left.saturating_add(column.left).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-            let width = column.width;
+            // Both edges use the same rounded track positions as single items.
+            let width = last.left.saturating_add(last.width).saturating_sub(column.left).clamp(0, MAX_WIDTH);
             let item_width = if entry.element { width } else {
                 match self.grid_anonymous_width(&children[entry.nodes.clone()], style, width) {
                     Ok(value) => value,

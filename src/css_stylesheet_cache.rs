@@ -182,6 +182,7 @@ fn parse_sources<C>(
         .or_else(|| transform_meter.as_deref().and_then(CssBudget::deadline));
     let (sources, errors, _) = admit_stylesheets(doc, sources, deadline)?;
     let mut rules = Vec::new();
+    let mut layers = media::Layers::default();
     let mut complete = errors.is_empty();
     let mut has_transform = false;
     let mut has_hover=false;
@@ -195,6 +196,7 @@ fn parse_sources<C>(
             meter.as_deref_mut(),
             transform_meter.as_deref_mut(),
             deadline,
+            &mut layers,
         ) {
             Err(SheetParseFailure::Budget(error)) => return Err(error),
             Err(_) => complete = false,
@@ -208,6 +210,7 @@ fn parse_sources<C>(
             }
         }
     }
+    layers.finish(&mut rules);
     // Refused or partially parsed source sets never become reusable syntax.
     if !retain || !complete || sources.is_empty() {
         return Ok(ParsedSheets {
