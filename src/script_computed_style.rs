@@ -343,6 +343,7 @@ pub(super) struct Declaration {
 #[derive(Clone, Copy)]
 enum ComputedProperty {
     ObjectFit,
+    ObjectPosition,
     Display,
     Color,
     Visibility,
@@ -373,6 +374,7 @@ impl ComputedProperty {
     fn attribute(name: &str) -> Option<Self> {
         match name {
             "objectFit" | "object-fit" => Some(Self::ObjectFit),
+            "objectPosition" | "object-position" => Some(Self::ObjectPosition),
             "display"=>Some(Self::Display),
             "color"=>Some(Self::Color),
             "visibility"=>Some(Self::Visibility),
@@ -403,6 +405,7 @@ impl ComputedProperty {
     }
     fn css_name(name: &str) -> Option<Self> {
         if name.eq_ignore_ascii_case("object-fit") { return Some(Self::ObjectFit); }
+        if name.eq_ignore_ascii_case("object-position") { return Some(Self::ObjectPosition); }
         if name.eq_ignore_ascii_case("justify-items") { return Some(Self::JustifyItems); }
         if name.eq_ignore_ascii_case("justify-self") { return Some(Self::JustifySelf); }
         if name.eq_ignore_ascii_case("tab-size") { return Some(Self::TabSize); }
@@ -665,9 +668,16 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
+            if matches!(property,ComputedProperty::ObjectPosition){
+                self.state.work(128)?;
+                let text=object_position_text(presentation.object_position)?;
+                self.state.copies(text.text().len())?;
+                let mut result=String::new();result.try_reserve_exact(text.text().len()).map_err(|_|"Computed object-position reservation failed.")?;
+                result.push_str(text.text());return Ok(Value::String(result));
+            }
             if matches!(property,ComputedProperty::TabSize){
                 self.state.work(64)?;
                 let text=tab_size_text(presentation.tab_size)?;
@@ -725,7 +735,7 @@ impl Bridge<'_> {
             return Ok(Value::String(result));
         }
         let (first, second) = match property {
-            ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;
@@ -829,3 +839,20 @@ mod overflow_wrap_tests;
 #[cfg(test)]
 #[path="script_computed_object_fit_tests.rs"]
 mod object_fit_tests;
+
+fn object_position_text(axes:[Option<(f32,f32)>;2])->Result<transform::NumberText,String>{
+    use std::fmt::Write;
+    let mut text=transform::NumberText::new();
+    for (index,axis) in axes.into_iter().enumerate(){
+        let (pixels,percent)=axis.ok_or("Computed object-position source unavailable.")?;
+        if !pixels.is_finite()||!percent.is_finite(){return Err("Computed object-position is not finite.".into());}
+        let pixels=if pixels==0.0{0.0}else{pixels};let percent=if percent==0.0{0.0}else{percent};
+        let result=if index==1{text.write_char(' ')}else{Ok(())};result.map_err(|_|"Computed object-position serialization overflow.")?;
+        let result=if pixels==0.0{write!(&mut text,"{percent}%")}else if percent==0.0{write!(&mut text,"{pixels}px")}else if pixels<0.0{write!(&mut text,"calc({percent}% - {}px)",-pixels)}else{write!(&mut text,"calc({percent}% + {pixels}px)")};
+        result.map_err(|_|"Computed object-position serialization overflow.")?;
+    }
+    Ok(text)
+}
+#[cfg(test)]
+#[path="script_computed_object_position_tests.rs"]
+mod object_position_tests;
