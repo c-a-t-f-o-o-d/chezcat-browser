@@ -160,6 +160,20 @@ impl Bridge<'_> {
             && self.doc.attr(node, "charset").is_none())
     }
 
+    pub(super) fn movable_inert_origin_trial_meta(&mut self, node: usize) -> Result<bool, String> {
+        let element = &self.doc.nodes[node];
+        let NodeKind::Element { attrs, .. } = &element.kind else {
+            return Ok(false);
+        };
+        self.state.work(attrs.len().saturating_mul(4))?;
+        // Origin-trial tokens are not interpreted by this engine. Admit a fresh
+        // element for DOM compatibility without granting any trial capability.
+        Ok(element.namespace == crate::html::Namespace::Html && element.children.is_empty()
+            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
+            && self.doc.attr(node, "http-equiv").is_some_and(|value| value.eq_ignore_ascii_case("origin-trial"))
+            && self.doc.attr(node, "charset").is_none())
+    }
+
     pub(super) fn referrer_meta_content_policy(&self, node: usize) -> Option<Policy> {
         self.doc.attr(node, "content").and_then(Policy::from_meta_content)
     }
@@ -257,6 +271,27 @@ if(records.length!==1||records[0].target!==head||records[0].addedNodes[0]!==view
         assert!(page.report().contains("metadata requires document processing"), "{}", page.report());
         let stable = page.console_eval(&mut doc, &mut forms, "if(policy.parentNode!==null||observer.takeRecords().length)throw 'policy guard';");
         assert_eq!(stable.errors, 0, "{}", page.report());
+        assert!(doc.meta_referrer_policy.is_none());
+    }
+
+    #[test]
+    fn detached_origin_trial_meta_appends_without_admitting_policy_metadata() {
+        let (mut doc, mut forms, mut page) = fixture();
+        let inserted = page.console_eval(&mut doc, &mut forms, r#"
+var head=document.getElementsByTagName('head')[0], observer=new MutationObserver(function(){});
+observer.observe(head,{childList:true});
+var trial=document.createElement('meta');trial.httpEquiv='origin-trial';trial.content='opaque-token';
+if(head.appendChild(trial)!==trial||trial.parentNode!==head)throw 'trial insertion';
+var records=observer.takeRecords();
+if(records.length!==1||records[0].target!==head||records[0].addedNodes[0]!==trial)throw 'trial record';
+"#);
+        assert_eq!(inserted.errors, 0, "{}", page.report());
+        let denied = page.console_eval(&mut doc, &mut forms,
+            "var policy=document.createElement('meta');policy.httpEquiv='content-security-policy';policy.content=\"script-src 'none'\";head.appendChild(policy);");
+        assert_eq!(denied.errors, 1, "{}", page.report());
+        assert!(page.report().contains("metadata requires document processing"), "{}", page.report());
+        assert_eq!(page.console_eval(&mut doc, &mut forms,
+            "if(policy.parentNode!==null||observer.takeRecords().length)throw 'policy guard';").errors, 0);
         assert!(doc.meta_referrer_policy.is_none());
     }
 }
