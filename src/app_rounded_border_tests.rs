@@ -85,7 +85,7 @@ html,body{margin:0;padding:0;background:white}
 }
 
 #[test]
-fn rounded_border_actual_app_nonwhite_boundary_and_transparent_background_fallback() {
+fn rounded_border_actual_app_nonwhite_boundary_and_transparent_background() {
     let fixture = Fixture::new(r#"<!doctype html><html><head><style>
 html,body{margin:0;padding:0;background:#c86432}
 .box{display:block;position:absolute;box-sizing:border-box;top:20px;width:80px;height:40px;border-radius:8px}
@@ -114,11 +114,15 @@ html,body{margin:0;padding:0;background:#c86432}
         assert_eq!(pixel(&app, &canvas, 120 + x, 20 + y), expected,
             "Equal RGB background/stroke must remain invariant under border alpha, including antialiased edges");
         partial |= expected != 0x1464dc && expected != 0xc86432;
-        assert_eq!(pixel(&app, &canvas, 20 + x, 100 + y), pixel(&app, &canvas, 120 + x, 100 + y),
-            "Default transparent backgrounds retain the existing square fallback");
+        if (8..72).contains(&x) || (8..32).contains(&y) {
+            assert_eq!(pixel(&app, &canvas, 20 + x, 100 + y), pixel(&app, &canvas, 120 + x, 100 + y),
+                "Straight border spans and the transparent interior preserve their original material");
+        }
     }}
     assert!(partial, "The invariant must exercise actual partial boundary coverage");
-    assert_eq!(pixel(&app, &canvas, 20, 100), 0x29527a);
+    assert_eq!(pixel(&app, &canvas, 20, 100), 0x336699, "Excluded outer corner exposes the actual underlying element");
+    assert_eq!(pixel(&app, &canvas, 22, 102), 0x2c5783, "Partial ring coverage composites once over the underlying color");
+    assert_eq!(pixel(&app, &canvas, 60, 100), 0x29527a);
     assert_eq!(pixel(&app, &canvas, 60, 120), 0x336699);
     assert_eq!(app.page.link_node_at(60, 120), Some(id(&app, "under")), "Pointer-disabled decoration must not introduce a hit occluder");
     assert_eq!(app.page.link_node_at(160, 120), Some(id(&app, "under2")));
