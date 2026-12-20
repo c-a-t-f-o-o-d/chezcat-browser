@@ -1,5 +1,5 @@
 //! Checked persistent/transient roots and conservative Script-entry reclamation.
-//! Objects remain append-only; only proven dead candidate functions/environments retire.
+//! Audited entries may reuse proven dead plain-object slots and candidate functions/environments.
 use super::*;
 
 #[cfg(test)]
@@ -30,6 +30,84 @@ mod weak_map_gc_tests;
 #[path = "proxy_object_gc_tests.rs"]
 mod proxy_object_gc_tests;
 
+#[cfg(test)]
+mod plain_object_retirement_tests {
+    use super::*;
+
+    struct NoHost;
+    impl Host for NoHost {
+        fn allow_eval(&mut self) -> Result<bool, String> { Ok(true) }
+        fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected get") }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected set") }
+        fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected call") }
+    }
+
+    #[test]
+    fn audited_entry_reuses_dead_objects_and_preserves_exported_aliases() {
+        let mut runtime = Runtime::for_test();
+        runtime.limits.heap.objects = runtime.objects.len() + 3;
+        let live = runtime.new_object(None).unwrap();
+        let dead = runtime.new_object(None).unwrap();
+        let alias = runtime.new_object(None).unwrap();
+        runtime.set_property(live, "alias".into(), Value::Object(alias)).unwrap();
+        runtime.set_property(dead, "payload".into(), Value::String("discard".into())).unwrap();
+        runtime.exported_object_roots.insert(live);
+        let before = (runtime.properties, runtime.value_bytes);
+
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+
+        assert!(!runtime.objects[live].retired);
+        assert!(!runtime.objects[alias].retired);
+        assert!(runtime.objects[dead].retired);
+        assert_eq!(runtime.properties, before.0 - 1);
+        assert_eq!(runtime.value_bytes, before.1 - "payload".len() - "discard".len());
+        let reused = runtime.new_object(None).unwrap();
+        assert_eq!(reused, dead);
+        assert_eq!(runtime.objects[reused].properties.len(), 0);
+        assert!(matches!(runtime.get_property(live, "alias").unwrap(), Value::Object(id) if id == alias));
+    }
+
+    #[test]
+    fn native_foreach_callbacks_reclaim_dead_objects_without_losing_live_values() {
+        let mut runtime = Runtime::for_test();
+        let baseline = runtime.objects.len();
+        runtime.limits.heap.objects = baseline + 120;
+        let result = runtime.execute(r#"
+            function run() {
+                var items = Array(400).fill(1);
+                var receiver = {value: 17};
+                var total = 0;
+                items.forEach(function (item) {
+                    var temporary = {payload: item};
+                    total += temporary.payload + this.value;
+                }, receiver);
+                return total;
+            }
+            run();
+        "#, &mut NoHost).unwrap();
+        assert_eq!(result.to_number(), 400.0 * 18.0);
+        assert!(runtime.objects.len() <= runtime.limits.heap.objects);
+        assert!(!runtime.free_objects.is_empty() || runtime.objects.len() < baseline + 120);
+    }
+
+    #[test]
+    fn retired_weak_key_does_not_alias_a_reused_object_slot() {
+        let mut runtime = Runtime::for_test();
+        let baseline = runtime.objects.len();
+        runtime.limits.heap.objects = baseline + 130;
+        let result = runtime.execute(r#"
+            var map = new WeakMap();
+            var key = {value: 91};
+            map.set(key, key.value);
+            key = null;
+            Array(400).fill(1).forEach(function () { var trash = {}; });
+            var fresh = {};
+            map.has(fresh) || map.get(fresh) !== undefined;
+        "#, &mut NoHost).unwrap();
+        assert_eq!(result.to_text(), "false");
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Edge { Object(usize), Function(usize), Environment(usize) }
 
@@ -54,6 +132,7 @@ impl Edge {
 
 struct Graph {
     objects: Vec<bool>,
+    occupied_objects: Vec<bool>,
     functions: Vec<bool>,
     occupied_functions: Vec<bool>,
     environments: Vec<bool>,
@@ -61,6 +140,8 @@ struct Graph {
     // IDs only, reserved before tracing. Weak payloads never become seed roots.
     weak_collections: Vec<usize>,
     invalid: bool,
+    origin: &'static str,
+    source: Option<Edge>,
 }
 
 // Charge ID/slot traversal to the existing step/deadline allowance, without
@@ -98,8 +179,10 @@ impl Graph {
         let mut weak_collections = Vec::new();
         let nonempty_weak_collections = runtime.weak_collection_count.min(runtime.collection_entries);
         weak_collections.try_reserve_exact(nonempty_weak_collections).map_err(|_| "Unable to allocate bounded weak collection reachability scratch.")?;
-        Ok(Self { objects: bitmap(runtime.objects.len())?, functions: bitmap(runtime.functions.len())?, occupied_functions,
-            environments: bitmap(runtime.environments.len())?, pending, weak_collections, invalid: false })
+        let mut occupied_objects = bitmap(runtime.objects.len())?;
+        for (id, object) in runtime.objects.iter().enumerate() { occupied_objects[id] = !object.retired; }
+        Ok(Self { objects: bitmap(runtime.objects.len())?, occupied_objects, functions: bitmap(runtime.functions.len())?, occupied_functions,
+            environments: bitmap(runtime.environments.len())?, pending, weak_collections, invalid: false, origin: "seed", source: None })
     }
 
     fn weak_key_live(&self, key: collections::WeakKey) -> bool {
@@ -113,8 +196,21 @@ impl Graph {
     }
 
     fn add(&mut self, edge: Edge) {
+        if let Edge::Object(id) = edge {
+            if !self.occupied_objects.get(id).copied().unwrap_or(false) {
+                if !self.invalid {
+                    eprintln!("reachability diagnostic: invalid object id={id}, origin={}, source={:?}", self.origin, self.source);
+                }
+                self.invalid = true;
+                return;
+            }
+        }
         if let Edge::Function(id) = edge {
-            if !self.occupied_functions.get(id).copied().unwrap_or(false) { self.invalid = true; return; }
+            if !self.occupied_functions.get(id).copied().unwrap_or(false) {
+                eprintln!("reachability diagnostic: invalid function id={id}");
+                self.invalid = true;
+                return;
+            }
         }
         let slot = match edge {
             Edge::Object(id) => self.objects.get_mut(id),
@@ -179,7 +275,74 @@ impl Runtime {
     }
 
     #[inline(never)]
+    pub(super) fn collect_plain_object_candidates_at_entry(&mut self) -> Result<(), Fault> {
+        let identity_pressure = self.objects.len() >= self.limits.heap.objects - self.limits.heap.objects / 8
+            && self.free_objects.is_empty();
+        let value_pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 8
+            && self.value_bytes >= self.next_object_collection_at_bytes;
+        if (!identity_pressure && !value_pressure) || !self.active_roots_are_audited() {
+            return Ok(());
+        }
+        let mut meter = Meter { remaining: Some(self.steps), deadline: self.job_deadline };
+        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, false, &mut meter);
+        self.steps = meter.remaining.unwrap();
+        let graph = traced.map_err(Fault::new)?;
+        let prepared = (|| {
+            let weak_refund = self.prepare_weak_collection_sweep(&graph, &mut meter)?;
+            meter.charge(self.objects.len().saturating_mul(2)).map_err(Fault::new)?;
+            let mut count = 0usize;
+            let mut properties = 0usize;
+            let mut bytes = weak_refund.1;
+            for (id, object) in self.objects.iter().enumerate() {
+                if object.retired || graph.objects[id] { continue; }
+                if !Self::plain_array_storage(object) { continue; }
+                let property_count = object.properties.len().checked_add(object.symbol_properties.len())
+                    .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
+                meter.charge(property_count.saturating_mul(2)).map_err(Fault::new)?;
+                count = count.checked_add(1).ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
+                properties = properties.checked_add(property_count).ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
+                for (name, property) in object.properties.iter() {
+                    bytes = bytes.checked_add(name.byte_len()).and_then(|total| total.checked_add(property.value.bytes()))
+                        .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
+                }
+                for property in object.symbol_properties.values() {
+                    bytes = bytes.checked_add(property.value.bytes())
+                        .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
+                }
+            }
+            if properties > self.properties || bytes > self.value_bytes {
+                return Err(Fault::new("Object retirement refunds exceed retained payload accounting."));
+            }
+            Ok((count, properties, bytes, weak_refund))
+        })();
+        self.steps = meter.remaining.unwrap();
+        let (count, properties, bytes, weak_refund) = prepared?;
+        self.free_objects.try_reserve_exact(count)
+            .map_err(|_| Fault::new("Unable to reserve bounded object retirement slots."))?;
+        if Instant::now() >= self.job_deadline {
+            self.steps = 0;
+            return Err(Fault::new("Execution time limit reached during reachability."));
+        }
+        self.commit_weak_collection_sweep(&graph, weak_refund);
+        for (id, object) in self.objects.iter_mut().enumerate() {
+            if object.retired || graph.objects[id] || !Self::plain_array_storage(object) { continue; }
+            object.properties = StringProperties::new();
+            object.symbol_properties = BTreeMap::new();
+            object.prototype = None;
+            object.realm = None;
+            object.length = None;
+            object.retired = true;
+            self.free_objects.push(id);
+        }
+        self.properties -= properties;
+        self.value_bytes -= bytes - weak_refund.1;
+        self.next_object_collection_at_bytes = self.value_bytes.saturating_add(8 * 1024 * 1024);
+        Ok(())
+    }
+
+    #[inline(never)]
     pub(super) fn collect_function_candidates_at_entry(&mut self) -> Result<(), Fault> {
+        self.collect_plain_object_candidates_at_entry()?;
         self.collect_function_candidates(false)
     }
 
@@ -370,15 +533,16 @@ impl Runtime {
                 // Never re-seed discarded arrays: their unreachable slots may
                 // now contain retired IDs, like unreachable plain objects.
                 let arrays = self.objects.iter().filter(|object| object.length.is_some() && Self::plain_array_storage(object)).count();
-                let array_comparison = format!("Ordinary arrays follow traced references: arrays={arrays}; other exotic seed roots retained. Array/object slots remain append-only.\n{scope_comparison}");
+                let array_comparison = format!("Ordinary arrays follow traced references: arrays={arrays}; other exotic seed roots retained. Proven-dead plain array/object slots may be reused at audited entries; free slots={}.\n{scope_comparison}", self.free_objects.len());
                 let program_retention = format!("Program retention: programs={}; source-bytes={}; AST-nodes={}; regexp-accounting-bytes={}; pressure passes={}; programs retired={}. Regexp charges retained.",
                     self.programs.len(), self.retained_source, self.retained_ast, self.retained_regexp,
                     self.program_allocation.passes, self.program_allocation.retired);
                 let history = if self.function_arena.collections == 0 { "No collection or slot reuse has occurred." } else { "Candidate function slots may be reused." };
-                format!("Callable reachability (inactive stack; conservative native/Promise/API roots): Script allocated={allocated}; reachable={reachable}; exported function/object pins={}/{}. Object-assigned closure candidates={candidates}; unmarked with other functions/non-array exotic objects rooted={unmarked}. Conservative Script-entry collection: passes={}; functions retired={}; environments retired={}; occupied/high-water={}/{}; Script creations={}; slot allocations={}; Function-literal passes={}. {history} Objects remain append-only.\n{array_comparison}\n{program_retention}\nEvaluator root snapshots: {}; call-root scopes={}; completion-root scopes={}; peak ID references={}; active registrations=0. Script entries={}; uninhibited={}.\n",
+                format!("Callable reachability (inactive stack; conservative native/Promise/API roots): Script allocated={allocated}; reachable={reachable}; exported function/object pins={}/{}. Object-assigned closure candidates={candidates}; unmarked with other functions/non-array exotic objects rooted={unmarked}. Conservative Script-entry collection: passes={}; functions retired={}; environments retired={}; occupied/high-water={}/{}; Script creations={}; slot allocations={}; Function-literal passes={}. {history} Object occupied/high-water={}/{}.\n{array_comparison}\n{program_retention}\nEvaluator root snapshots: {}; call-root scopes={}; completion-root scopes={}; peak ID references={}; active registrations=0. Script entries={}; uninhibited={}.\n",
                     self.exported_function_roots.len(), self.exported_object_roots.len(), self.function_arena.collections, self.function_arena.retired,
                     self.function_arena.environments_retired, self.function_arena.occupied, self.functions.len(), self.function_arena.script_created,
                     self.function_arena.allocations, self.function_arena.demand_collections,
+                    self.objects.len() - self.free_objects.len(), self.objects.len(),
                     self.transient_roots.snapshots, self.transient_roots.call_scopes, self.transient_roots.completion_scopes, self.transient_roots.peak, self.transient_roots.script_entries, self.transient_roots.uninhibited_script_entries)
             }
             Err(message) => format!("Callable reachability unavailable: {message}\n"),
@@ -419,7 +583,7 @@ impl Runtime {
     }
 
     fn plain_array_storage(object: &Object) -> bool {
-        object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.media_source.is_none() && object.source_buffer.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.writable_stream.is_none() && object.stream_strategy.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
+        !object.error_data && !object.window_named_properties && object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.media_source.is_none() && object.source_buffer.is_none() && object.file_reader.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.writable_stream.is_none() && object.stream_strategy.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
             && object.promise.is_none() && object.arguments.is_none() && object.binary.is_none() && object.collection.is_none()
             && object.iterator.is_none() && object.generator.is_none() && object.text.is_none() && object.regexp.is_none() && object.error_name.is_none()
             && object.proxy.is_none()
@@ -455,13 +619,17 @@ impl Runtime {
             + (1 + usize::from(self.parked_main_roots.is_some()) + self.intrinsic_realms.len()) * 256
             + self.host_objects.len() + self.native_symbol_backings.len() + self.host_method_values.len() + exported.len()
             + self.exported_function_roots.len() + self.exported_object_roots.len())?;
+        graph.origin = "transient";
         if transient { for &edge in &self.transient_roots.roots { graph.add(edge); } }
+        graph.origin = "invocation";
         if let Some(context) = self.invocation {
             graph.add(Edge::Environment(context.environment));
         }
+        graph.origin = "environments";
         graph.add(Edge::Environment(0));
         graph.add(Edge::Environment(self.global_environment));
         for realm in &self.intrinsic_realms { graph.add(Edge::Environment(realm.global_environment)); }
+        graph.origin = "function seeds";
         for (id, function) in self.functions.iter().enumerate() {
             meter.charge(1)?;
             if !matches!(function, Function::Vacant) && (!matches!(function, Function::Script { .. }) || conservative_candidates && !(self.object_assigned_closures.contains(&id)
@@ -469,16 +637,22 @@ impl Runtime {
                 graph.add(Edge::Function(id));
             }
         }
+        graph.origin = "host objects";
         for &id in self.host_objects.values() { graph.add(Edge::Object(id)); }
+        graph.origin = "native symbol backings";
         for &(_,_,id) in &self.native_symbol_backings { graph.add(Edge::Object(id)); }
+        graph.origin = "host method values";
         for value in self.host_method_values.values().chain(exported) { Edge::value(value, &mut |edge| graph.add(edge)); }
+        graph.origin = "history cache";
         if let Some(state) = &self.history_graph_cache { Edge::value(&state.value, &mut |edge| graph.add(edge)); }
+        graph.origin = "exports";
         if include_registered_exports {
             for &id in &self.exported_function_roots { graph.add(Edge::Function(id)); }
             for &id in &self.exported_object_roots { graph.add(Edge::Object(id)); }
         }
         // Conservatively preserve all Promise metadata and pending rejection
         // reporting. This is intentionally broader than eventual precise roots.
+        graph.origin = "conservative objects";
         for (id, object) in self.objects.iter().enumerate() {
             meter.charge(1)?;
             if self.weak_collection_count != 0 && object.collection.as_ref().is_some_and(collections::Data::is_weak_collection) {
@@ -498,12 +672,16 @@ impl Runtime {
             let plain = (object.length.is_none() || !keep_array_seeds) && Self::plain_array_storage(object);
             if object.promise.is_some() || conservative_candidates && !plain { graph.add(Edge::Object(id)); }
         }
+        graph.origin = "promises";
         meter.charge(self.promises.reachability_cost())?;
         self.promises.reachability_edges(&mut |edge| graph.add(edge));
+        graph.origin = "body reads";
         meter.charge(self.body_read_tasks.len().saturating_mul(3))?;
         self.body_read_tasks.reachability_edges(&mut |edge| graph.add(edge));
+        graph.origin = "mutations";
         meter.charge(self.mutations.reachability_cost())?;
         self.mutations.reachability_edges(&mut |edge| graph.add(edge));
+        graph.origin = "walkers";
         if let Some(prototype) = self.walkers.prototype {
             meter.charge(1)?;
             graph.add(Edge::Object(prototype));
@@ -512,6 +690,7 @@ impl Runtime {
             meter.charge(1)?;
             graph.add(Edge::Object(prototype));
         }
+        graph.origin = "intrinsics";
         self.reachability_intrinsic_edges(&mut |edge| graph.add(edge));
         loop {
             self.trace_strong_edges(&mut graph, meter)?;
@@ -525,6 +704,8 @@ impl Runtime {
     fn trace_strong_edges(&self, graph: &mut Graph, meter: &mut Meter) -> Result<(), &'static str> {
         while let Some(edge) = graph.pending.pop() {
             meter.charge(1)?;
+            graph.origin = "strong edge";
+            graph.source = Some(edge);
             let mut add = |edge| graph.add(edge);
             match edge {
                 Edge::Environment(id) => {
