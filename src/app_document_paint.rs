@@ -850,4 +850,39 @@ mod button_icon_tests {
         assert_eq!(pixel(y + height - 2), 0x178b78);
         assert_eq!(pixel(y + height - 1), 0x178b78);
     }
+
+    #[test]
+    fn native_button_icon_reflows_at_the_used_svg_viewport() {
+        for view_box in [true, false] {
+            let mut svg = ICON.replace("<svg ", "<svg style='width:24px;height:24px' ");
+            if !view_box {
+                svg = svg.replace(" viewBox=\"0 0 24 24\"", "");
+            }
+            let mut app = button(&svg, "button{width:60px}");
+            let node = app.page.button_icons[&app.page.controls[0].node].node;
+            let bitmap = &app.images[&node];
+            assert_eq!((bitmap.width, bitmap.height), (24, 24));
+            let crate::html::NodeKind::Element { attrs, .. } = &mut app.document.nodes[node].kind
+                else { unreachable!() };
+            attrs.iter_mut().find(|a| a.name.qualified == "style").unwrap().value =
+                "width:48px;height:24px".into();
+            app.reflow();
+            let bitmap = &app.images[&node];
+            assert_eq!((bitmap.width, bitmap.height), (48, 24));
+            let rect = &app.page.controls[0];
+            let x = rect.x + rect.width / 2 - 24;
+            let y = app.content_top() - app.scroll + rect.y + rect.height / 2 - 3;
+            let canvas = app.draw();
+            let pixel = |dx: usize| canvas.pixels[y as usize * canvas.width + x as usize + dx] & 0xffffff;
+            if view_box {
+                // The square viewBox is centered with twelve pixels of margin.
+                assert_eq!(pixel(9), 0xffffff);
+                assert_eq!(pixel(21), 0x1976b2);
+            } else {
+                // Without a viewBox the original x coordinates are absolute.
+                assert_eq!(pixel(9), 0x1976b2);
+                assert_eq!(pixel(21), 0xffffff);
+            }
+        }
+    }
 }
