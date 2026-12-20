@@ -45,6 +45,27 @@ fn report(app: &App) -> String {
 }
 
 #[test]
+fn nested_inline_custom_elements_expose_final_child_bounds_to_visibility_scripts() {
+    let fixture = Fixture::new();
+    let app = fixture.open(r#"<!doctype html><style>body{margin:0}</style>
+<yt-formatted-string id=label><span>Visible result</span></yt-formatted-string>
+<yt-image id=picture><img width=40 height=20 alt="preview"></yt-image>
+<script>
+var label=document.getElementById('label').getBoundingClientRect();
+var picture=document.getElementById('picture').getBoundingClientRect();
+if(label.width<=0||label.height<=0||picture.width<40||picture.height<20)throw 'nested inline bounds';
+document.title='nested-inline-bounds-ok';
+</script>"#);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "nested-inline-bounds-ok");
+    for name in ["label", "picture"] {
+        let node = id(&app, name);
+        assert!(!app.page.visual_unavailable[node], "{name} visual bounds");
+        assert!(app.page.visual_border_rects[node].unwrap().width > 0.0);
+    }
+}
+
+#[test]
 fn measured_scroll_height_uses_real_body_padding_overflow_hidden_root_and_live_mutation(){
     let fixture=Fixture::new();let app=fixture.open(r#"<html><head><style>body{margin:0}#box{height:40px;padding-bottom:50px;overflow:hidden}#child{height:150px}</style></head><body><div id=box><div id=child></div></div><div id=hidden style='display:none;height:900px'></div><script>
 var box=document.getElementById('box'),child=document.getElementById('child'),viewport=document.documentElement.clientHeight;
