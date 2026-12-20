@@ -2365,3 +2365,113 @@ fitCard.style.lineHeight=fitCard.getAttribute('data-fit-method');
     println!("computed caption witness: case={case} copied_method={method:?} copied_member={member:?} expected={expected:?}");
     assert_eq!((differences,method,member),(0,expected,expected),"computed caption line height must match live canonical readback and preview pixels");
 }
+
+// Original script-driven image preview, frozen before production edits.
+#[test]
+fn computed_text_indent_original_app_paragraph_pixels_input_scroll_resize_and_draw_cost() {
+    let case = std::env::var("CHEZCAT_COMPUTED_TEXT_INDENT_CASE").unwrap_or_else(|_| "pixels".into());
+    let (authored, expected) = match case.as_str() {
+        "pixels" => ("24px", "24px"),
+        "percentage" => ("15%", "15%"),
+        "em" => ("1.5em", "24px"),
+        "calc" => ("calc(10% + 8px)", "calc(10% + 8px)"),
+        "hanging" => ("24px hanging", "24px hanging"),
+        "each-line" => ("24px each-line", "24px each-line"),
+        "hanging-each-line" => ("24px hanging each-line", "24px hanging each-line"),
+        "zero-control" => ("0px", "control"),
+        _ => panic!("unknown original paragraph workload"),
+    };
+    let copied = !case.ends_with("control");
+    let initial = "0px";
+    let reference = authored;
+    let (width,height)=(160,110);
+    struct Files(std::path::PathBuf);
+    impl Drop for Files {
+        fn drop(&mut self) {
+            for name in ["index.html", "fit.ppm"] { let _ = std::fs::remove_file(self.0.join(name)); }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let files = Files(std::env::temp_dir().join(format!("chezcat-original-computed-indent-{}-{unique}", std::process::id())));
+    std::fs::create_dir(&files.0).unwrap();
+    let mut bitmap = b"P6\n80 64\n255\n".to_vec();
+    for y in 0..64 { for x in 0..80 {
+        bitmap.extend_from_slice(if y % 16 < 8 { if x < 40 { &[220, 30, 60] } else { &[20, 160, 80] } }
+            else if x < 40 { &[30, 80, 210] } else { &[220, 170, 30] });
+    }}
+    std::fs::write(files.0.join("fit.ppm"), bitmap).unwrap();
+    std::fs::write(files.0.join("index.html"), format!(r#"<!doctype html><title>Image_card_ready</title>
+<style>html,body{{margin:0;padding:0;background:#ffffff;color:#010101}}
+img{{position:absolute;top:70px;width:80px;height:48px;object-fit:cover;image-rendering:pixelated}}
+#actual-image{{left:20px}}#reference-image{{left:220px}}
+#actual,#reference{{position:absolute;top:130px;width:160px;font-size:16px;background:#e0e0e0;border-bottom:3px solid #406080}}
+#actual{{left:20px;text-indent:{initial}}}#reference{{left:220px;text-indent:{reference}}}
+#neighbor{{position:absolute;left:20px;top:20px;width:180px;height:28px;margin:0}}
+#activate{{position:absolute;left:20px;top:250px;width:180px;height:30px;margin:0}}
+#link{{display:block;position:absolute;left:20px;top:300px;width:180px;height:30px;background:#204060}}
+#destination{{position:absolute;left:20px;top:1000px;width:180px;height:30px}}
+</style><input id=neighbor value=seed><img id=actual-image src=fit.ppm><img id=reference-image src=fit.ppm><div id=actual>Harbor<br>Morning<br>Walk</div><div id=reference>Harbor<br>Morning<br>Walk</div>
+<button id=activate type=button>Activate image card</button><a id=link href='#destination'>Image destination</a><div id=destination></div>
+<script>if({copied}){{
+var fitSource=document.createElement('div');fitSource.style.fontSize='16px';fitSource.style.textIndent='{authored}';document.body.appendChild(fitSource);
+var fitComputed=getComputedStyle(fitSource),fitCard=document.getElementById('actual');
+fitCard.setAttribute('data-fit-method',fitComputed.getPropertyValue('TEXT-INDENT'));
+fitCard.setAttribute('data-fit-member',String(fitComputed.textIndent));
+fitCard.style.textIndent=fitCard.getAttribute('data-fit-method');
+}}document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.currentTarget!==this)throw 'trusted image-card action';document.title='Image_card_activated';}};</script>"#)).unwrap();
+    let mut app = App::new(); app.resize(640, 480); app.set_javascript_enabled(true);
+    let start = Instant::now(); app.open(&files.0.join("index.html"));
+    wait(&mut app, |app| !app.is_loading());
+    println!("computed indentation witness: case={case} load_us={}", start.elapsed().as_micros());
+    let id = |app: &App, name: &str| (0..app.document.nodes.len()).find(|&node| app.document.attr(node,"id")==Some(name)).unwrap();
+    for name in ["actual-image", "reference-image"] {
+        let image = &app.images[&id(&app, name)]; assert_eq!((image.width,image.height),(80,64));
+    }
+    let check = |app: &App| {
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+        let canvas = app.draw(); let mut different=0; let mut hash=0xcbf29ce484222325u64;
+        for dy in 0..height { for dx in 0..width {
+            let row=(app.content_top()+130+dy-app.scroll)as usize*canvas.width;
+            let actual=canvas.pixels[row+(20+dx)as usize];let expected=canvas.pixels[row+(220+dx)as usize];
+            different+=usize::from(actual!=expected);hash=(hash^u64::from(actual)).wrapping_mul(0x100000001b3);
+        }}
+        println!("computed indentation witness: case={case} viewport={}x{} scroll={} differing_pixels={different} region_hash={hash:016x}",app.width,app.height,app.scroll);
+        (different,canvas.pixels)
+    };
+    let (mut differences, expected_pixels)=check(&app);
+    let mut times=Vec::new();
+    for _ in 0..7 {
+        let start=Instant::now();let mut last=None;
+        for _ in 0..3 { last=Some(std::hint::black_box(app.draw())); }
+        times.push(start.elapsed().as_micros());assert_eq!(last.unwrap().pixels,expected_pixels);
+    }
+    times.sort_unstable();println!("computed indentation witness: case={case} median_us={} draws=3",times[3]);
+    let click=|app:&mut App,name:&str| {
+        let node=id(app,name);let rect=app.page.controls.iter().find(|r|r.node==node).unwrap();
+        let(x,y)=(rect.x+rect.width/2,rect.y+rect.height/2);
+        assert_eq!(app.page.control_at(x,y),Some(node));let y=y+app.content_top()-app.scroll;
+        app.pointer_down(x,y,false);app.pointer_up(x,y);
+    };
+    click(&mut app,"neighbor");app.key(0x41,true,false,false);app.paste("image neighbor kept");
+    let neighbor=id(&app,"neighbor");assert_eq!(app.forms.controls[&neighbor].value.text(),"image neighbor kept");
+    let action_start=Instant::now();click(&mut app,"activate");
+    assert_eq!(app.document.title,"Image_card_activated");
+    println!("computed indentation witness: case={case} activation_us={}",action_start.elapsed().as_micros());
+    for (width,height) in [(700,520),(640,480)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);
+        differences+=check(&app).0;assert_eq!(app.forms.controls[&neighbor].value.text(),"image neighbor kept");
+    }
+    assert_eq!(app.page.link_node_at(40,315),Some(id(&app,"link")));
+    let y=app.content_top()+315-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);
+    assert_eq!(app.location.fragment.as_deref(),Some("destination"));
+    assert_eq!(app.forms.controls[&neighbor].value.text(),"image neighbor kept");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+    println!("computed indentation witness: case={case} trusted_action=PASS input=PASS scroll_resize=PASS link=PASS total_differing_pixels={differences}");
+    let actual = id(&app,"actual");
+    let method = app.document.attr(actual,"data-fit-method").unwrap_or("control");
+    let member = app.document.attr(actual,"data-fit-member").unwrap_or("control");
+    println!("computed indentation witness: case={case} copied_method={method:?} copied_member={member:?} expected={expected:?}");
+    assert_eq!((differences,method,member),(0,expected,expected),"computed paragraph indentation must match live canonical readback and preview pixels");
+}

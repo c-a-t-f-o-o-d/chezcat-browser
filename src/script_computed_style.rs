@@ -344,6 +344,7 @@ pub(super) struct Declaration {
 enum ComputedProperty {
     ObjectFit,
     ObjectPosition,
+    TextIndent,
     LineHeight,
     Display,
     Color,
@@ -376,6 +377,7 @@ impl ComputedProperty {
         match name {
             "objectFit" | "object-fit" => Some(Self::ObjectFit),
             "objectPosition" | "object-position" => Some(Self::ObjectPosition),
+            "textIndent" | "text-indent" => Some(Self::TextIndent),
             "lineHeight" | "line-height" => Some(Self::LineHeight),
             "display"=>Some(Self::Display),
             "color"=>Some(Self::Color),
@@ -408,6 +410,7 @@ impl ComputedProperty {
     fn css_name(name: &str) -> Option<Self> {
         if name.eq_ignore_ascii_case("object-fit") { return Some(Self::ObjectFit); }
         if name.eq_ignore_ascii_case("object-position") { return Some(Self::ObjectPosition); }
+        if name.eq_ignore_ascii_case("text-indent") { return Some(Self::TextIndent); }
         if name.eq_ignore_ascii_case("line-height") { return Some(Self::LineHeight); }
         if name.eq_ignore_ascii_case("justify-items") { return Some(Self::JustifyItems); }
         if name.eq_ignore_ascii_case("justify-self") { return Some(Self::JustifySelf); }
@@ -671,14 +674,21 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
             if matches!(property,ComputedProperty::ObjectPosition){
                 self.state.work(128)?;
                 let text=object_position_text(presentation.object_position)?;
                 self.state.copies(text.text().len())?;
                 let mut result=String::new();result.try_reserve_exact(text.text().len()).map_err(|_|"Computed object-position reservation failed.")?;
+                result.push_str(text.text());return Ok(Value::String(result));
+            }
+            if matches!(property,ComputedProperty::TextIndent){
+                self.state.work(128)?;
+                let text=text_indent_text(presentation.text_indent)?;
+                self.state.copies(text.text().len())?;
+                let mut result=String::new();result.try_reserve_exact(text.text().len()).map_err(|_|"Computed text-indent reservation failed.")?;
                 result.push_str(text.text());return Ok(Value::String(result));
             }
             if matches!(property,ComputedProperty::LineHeight){
@@ -745,7 +755,7 @@ impl Bridge<'_> {
             return Ok(Value::String(result));
         }
         let (first, second) = match property {
-            ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;
@@ -883,3 +893,30 @@ fn object_position_text(axes:[Option<(f32,f32)>;2])->Result<transform::NumberTex
 #[cfg(test)]
 #[path="script_computed_object_position_tests.rs"]
 mod object_position_tests;
+
+fn text_indent_text(value:Option<crate::css::TextIndent>)->Result<transform::NumberText,String>{
+    use std::fmt::Write;
+    let value=value.ok_or("Computed text-indent source unavailable.")?;
+    let (pixels,percent)=match value.length {
+        crate::css::Length::Px(number)=>(number,None),
+        crate::css::Length::Percent(number)=>(0.0,Some(number)),
+        crate::css::Length::Calc(value) if value.coefficients[2..].iter().all(|number|*number==0.0)=>(value.coefficients[0],value.percentage.then_some(value.coefficients[1])),
+        _=>return Err("Computed text-indent length unavailable.".into()),
+    };
+    if !pixels.is_finite()||percent.is_some_and(|number|!number.is_finite()){return Err("Computed text-indent is not finite.".into());}
+    let pixels=if pixels==0.0{0.0}else{pixels};let percent=percent.map(|number|if number==0.0{0.0}else{number});
+    let mut text=transform::NumberText::new();
+    let result=match percent {
+        None=>write!(&mut text,"{pixels}px"),
+        Some(percent) if pixels==0.0=>write!(&mut text,"{percent}%"),
+        Some(percent) if pixels<0.0=>write!(&mut text,"calc({percent}% - {}px)",-pixels),
+        Some(percent)=>write!(&mut text,"calc({percent}% + {pixels}px)"),
+    };
+    result.map_err(|_|"Computed text-indent serialization overflow.")?;
+    if value.hanging{text.write_str(" hanging").map_err(|_|"Computed text-indent serialization overflow.")?;}
+    if value.each_line{text.write_str(" each-line").map_err(|_|"Computed text-indent serialization overflow.")?;}
+    Ok(text)
+}
+#[cfg(test)]
+#[path="script_computed_text_indent_tests.rs"]
+mod text_indent_tests;
