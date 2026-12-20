@@ -182,6 +182,7 @@ pub(super) fn image(
             256
         };
         for y in top..bottom {
+            let mask_row = mask.map(|mask| mask.row(y, left, right));
             output.fill(Sum::default());
             let mut add_row = |source_y, weight| {
                 if weight != 0 {
@@ -210,7 +211,7 @@ pub(super) fn image(
             }
             for (x, sum) in (left..right).zip(&output) {
                 let destination = &mut canvas.pixels[y * canvas.width + x];
-                *destination = if let Some(mask) = mask { sum.over_coverage(bitmap.width as u64 * y_weight, *destination, mask.coverage(x, y)) }
+                *destination = if let Some(row) = &mask_row { sum.over_coverage(bitmap.width as u64 * y_weight, *destination, row.coverage(x)) }
                     else { sum.over(bitmap.width as u64 * y_weight, *destination) };
             }
         }
@@ -231,6 +232,7 @@ pub(super) fn image(
             return false;
         };
         for y in top..bottom {
+            let mask_row = mask.map(|mask| mask.row(y, left, right));
             row.fill(Sum::default());
             let span = Span::new(offset_y(y), bitmap.height, height);
             for source_y in span.first..span.end {
@@ -248,7 +250,7 @@ pub(super) fn image(
                 );
                 sum.add(row[horizontal.second - first], u64::from(horizontal.weight));
                 let destination = &mut canvas.pixels[y * canvas.width + x];
-                *destination = if let Some(mask) = mask { sum.over_coverage(bitmap.height as u64 * 256, *destination, mask.coverage(x, y)) }
+                *destination = if let Some(row) = &mask_row { sum.over_coverage(bitmap.height as u64 * 256, *destination, row.coverage(x)) }
                     else { sum.over(bitmap.height as u64 * 256, *destination) };
             }
         }

@@ -286,3 +286,53 @@ img{display:block;position:absolute;top:20px;width:80px;height:40px;border:0;pad
         assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
     }
 }
+
+#[test]
+fn rounded_native_thumbnail_grid_original_app_pixels_links_scroll_resize_and_draw_cost() {
+    let mut source = String::from(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+img{display:block;position:absolute;width:64px;height:48px;border:0;padding:0;object-fit:fill;border-radius:12px}
+#thumb0{border-radius:0}#tail{height:1800px}
+</style></head><body>"#);
+    for n in 0..64 {
+        let image = format!("<img id=thumb{n} alt='Thumbnail {n}' style='left:{}px;top:{}px'>", 20 + (n % 8) * 68, 100 + (n / 8) * 56);
+        if n == 1 { source.push_str("<a id=gridlink href=#target>"); }
+        source.push_str(&image);
+        if n == 1 { source.push_str("</a>"); }
+    }
+    source.push_str(r#"<div id=tail></div><script>var clicks=0;document.getElementById('gridlink').onclick=function(e){if(!e.isTrusted)throw 'trusted thumbnail link';e.preventDefault();clicks++;document.title='Grid link '+clicks;};</script></body></html>"#);
+    let fixture = Fixture::new(&source);
+    let mut app = fixture.open(640); app.resize(640,720);
+    let opaque = std::sync::Arc::new(Bitmap {width:64,height:48,pixels:vec![0xff1464dc;64*48]});
+    for n in 0..64 {
+        let bitmap = if n == 2 || n == 3 { std::sync::Arc::new(Bitmap {width:64,height:48,pixels:vec![if n==2 {0x801464dc} else {0x001464dc};64*48]}) } else { opaque.clone() };
+        app.images.insert(id(&app,&format!("thumb{n}")),bitmap);
+    }
+    app.reflow();
+    let check = |a:&App| {
+        let canvas = a.draw();
+        for n in 0..64 {
+            let r=rect(a,&format!("thumb{n}"));let x=20+(n%8)*68;let y=100+(n/8)*56;
+            assert_eq!((r.x,r.y,r.width,r.height),(x,y,64,48));
+            let center=if n==2 {0x6e6487} else if n==3 {0xc86432} else {0x1464dc};
+            assert_eq!(pixel(a,&canvas,x+32,y+24),center,"center {n}");
+            for (dx,dy) in [(0,0),(63,0),(0,47),(63,47)] {assert_eq!(pixel(a,&canvas,x+dx,y+dy),if n==0 {0x1464dc} else {0xc86432},"corner {n}");}
+        }
+        assert_eq!(a.page.link_node_at(120,124),Some(id(a,"gridlink")));
+        let mut hash=0xcbf29ce484222325u64;
+        for y in 100..540 { for x in 0..580 {hash=(hash^u64::from(pixel(a,&canvas,x,y))).wrapping_mul(0x100000001b3);} }
+        println!("native thumbnail witness: image_region_hash={hash:016x} thumbnails=64 corners_centers_geometry_links=PASS");
+        (canvas,hash)
+    };
+    let (original,hash)=check(&app);let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();let mut last=None;for _ in 0..3 {last=Some(std::hint::black_box(app.draw()));}times.push(start.elapsed().as_micros());assert_eq!(last.unwrap().pixels,original.pixels);}
+    times.sort_unstable();println!("native thumbnail witness: median_us_per_3_draws={} batches={times:?}",times[3]);
+    for (width,height) in [(600,760),(640,720)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);assert_eq!(check(&app).1,hash);
+        let (x,y)=(120,app.content_top()+124-app.scroll);let (action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Grid link 2");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
