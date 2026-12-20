@@ -15,12 +15,20 @@ pub(super) fn property(name: &str) -> bool {
 }
 
 fn fit(value: &str) -> Option<ObjectFit> {
-    Some(match value {
-        "fill" => ObjectFit::Fill,
-        "contain" => ObjectFit::Contain,
-        "cover" => ObjectFit::Cover,
-        "none" => ObjectFit::None,
-        "scale-down" => ObjectFit::ScaleDown,
+    // Images 4 permits the scale-down flag in either order with contain/cover.
+    // Keep the two-keyword form distinct from the standalone specified value.
+    let mut words = value.split_ascii_whitespace();
+    let first = words.next()?;
+    let second = words.next();
+    if words.next().is_some() { return None; }
+    Some(match (first, second) {
+        ("fill", None) => ObjectFit::Fill,
+        ("contain", None) => ObjectFit::Contain,
+        ("cover", None) => ObjectFit::Cover,
+        ("none", None) => ObjectFit::None,
+        ("scale-down", None) => ObjectFit::ScaleDown,
+        ("contain", Some("scale-down")) | ("scale-down", Some("contain")) => ObjectFit::ContainScaleDown,
+        ("cover", Some("scale-down")) | ("scale-down", Some("cover")) => ObjectFit::CoverScaleDown,
         _ => return None,
     })
 }
