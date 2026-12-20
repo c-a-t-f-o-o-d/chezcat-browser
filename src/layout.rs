@@ -1261,12 +1261,12 @@ fn ascii_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'"' | b'\'' | b'#' | b'&' | b'*' | b'<' | b'=' | b'>' | b'@' | b'^' | b'_' | b'`' | b'~')
 }
 
-// Extend collapsed and preserved word segments to admitted Latin-1 AL scalars
-// and NBSP glue. ASCII quotes retain QU continuity within these segments. This is not a general Unicode line-break classifier;
-// other Unicode classes and language-sensitive breaking stay separate.
+// Join admitted Latin-1 AL scalars, default-resolved AI scalars and NBSP.
+// ASCII quotes retain QU continuity within these bounded word segments.
+// This is not a general Unicode classifier or language-specific tailoring.
 fn collapsed_word_character(character: char) -> bool {
     (character.is_ascii() && ascii_word_byte(character as u8))
-        || matches!(character, '\u{a0}' | '\u{a6}' | '\u{a9}' | '\u{ac}' | '\u{ae}' | '\u{af}' | '\u{b5}' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
+        || matches!(character, '\u{a0}' | '\u{a6}'..='\u{aa}' | '\u{ac}' | '\u{ae}'..='\u{af}' | '\u{b2}'..='\u{b3}' | '\u{b5}'..='\u{b6}' | '\u{b8}'..='\u{ba}' | '\u{bc}'..='\u{be}' | '\u{c0}'..='\u{ff}')
 }
 
 // Preserve the ASCII producer and admit only the bounded non-ASCII subset.
@@ -9743,3 +9743,7 @@ mod quote_word_break_tests;
 #[cfg(test)]
 #[path="layout_latin1_symbol_word_break_tests.rs"]
 mod latin1_symbol_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_latin1_ambiguous_word_break_tests.rs"]
+mod latin1_ambiguous_word_break_tests;
