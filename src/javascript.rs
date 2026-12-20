@@ -671,6 +671,9 @@ const MAX_ARRAY_LENGTH: usize = limits::REGRESSION_HEAP.array_length;
 #[cfg(test)]
 const MAX_PROPERTY_BYTES: usize = 256;
 
+/// The sole host object with the HTMLDDA legacy coercion rules.
+pub(crate) const DOCUMENT_ALL_HANDLE: u32 = 18;
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Undefined,
@@ -698,6 +701,7 @@ impl Value {
             Self::BigInt(value) => value.as_ref() != "0",
             Self::String(value) => !value.is_empty(),
             Self::StringUnits(_) => true,
+            Self::Host(DOCUMENT_ALL_HANDLE) => false,
             Self::Symbol(_) | Self::Function(_) | Self::Object(_) | Self::Host(_) => true,
         }
     }
@@ -10313,7 +10317,7 @@ impl Runtime {
                     "void" => Ok(Value::Undefined),
                     "typeof" => Ok(Value::String(
                         match value {
-                            Value::Undefined => "undefined",
+                            Value::Undefined | Value::Host(DOCUMENT_ALL_HANDLE) => "undefined",
                             Value::Null | Value::Object(_) | Value::Host(_) => "object",
                             Value::Bool(_) => "boolean",
                             Value::Number(_) => "number",
@@ -13449,7 +13453,9 @@ fn loose_equal(left: &Value, right: &Value) -> Result<bool, Fault> {
         return Ok(true);
     }
     match (left, right) {
-        (Value::Undefined, Value::Null) | (Value::Null, Value::Undefined) => Ok(true),
+        (Value::Undefined, Value::Null) | (Value::Null, Value::Undefined)
+        | (Value::Host(DOCUMENT_ALL_HANDLE), Value::Undefined | Value::Null)
+        | (Value::Undefined | Value::Null, Value::Host(DOCUMENT_ALL_HANDLE)) => Ok(true),
         (Value::Number(_), Value::String(_)) | (Value::String(_), Value::Number(_)) => {
             Ok(left.script_number()? == right.script_number()?)
         }
@@ -13474,6 +13480,24 @@ mod host_apply_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_all_has_html_dda_identity_and_coercions() {
+        struct NoHostCalls;
+        impl Host for NoHostCalls {
+            fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { unreachable!() }
+            fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { unreachable!() }
+            fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { unreachable!() }
+        }
+        let mut runtime = Runtime::for_test();
+        runtime.define_global("all", Value::Host(DOCUMENT_ALL_HANDLE)).unwrap();
+        runtime.execute(r#"
+            if (typeof all !== 'undefined' || Boolean(all) || all === undefined || all === null)
+                throw 'primitive identity';
+            if (all != undefined || all != null || all !== all || undefined === all || null === all)
+                throw 'HTMLDDA equality';
+        "#, &mut NoHostCalls).unwrap();
+    }
 
     #[test]
     fn default_namespace_nullable_host_conversion_only_preserves_original_nullish_values() {

@@ -8,7 +8,7 @@
 use super::optional_chaining::{CallTarget, Completion, Step};
 use super::{
     logical_short_circuits, Argument, ExprId, ExprKind, Fault, Host, Program, PropertyKey, Reference,
-    Runtime, Value,
+    Runtime, Value, DOCUMENT_ALL_HANDLE,
 };
 #[cfg(test)]
 use super::MAX_EVALUATION_FRAME_SLOTS;
@@ -1097,7 +1097,8 @@ impl Runtime {
             "!" => Ok(Value::Bool(!value.truthy())),
             "void" => Ok(Value::Undefined),
             "typeof" => Ok(Value::String(match value {
-                Value::Undefined => "undefined", Value::Null | Value::Object(_) | Value::Host(_) => "object",
+                Value::Undefined | Value::Host(DOCUMENT_ALL_HANDLE) => "undefined",
+                Value::Null | Value::Object(_) | Value::Host(_) => "object",
                 Value::Bool(_) => "boolean", Value::Number(_) => "number", Value::BigInt(_) => "bigint",
                 Value::String(_) | Value::StringUnits(_) => "string",
                 Value::Symbol(_) => "symbol", Value::Function(_) => "function",
