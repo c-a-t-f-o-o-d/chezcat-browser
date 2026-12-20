@@ -246,6 +246,59 @@ fn six_to_four_private_tunnel_requires_lna_before_connector() {
 }
 
 #[test]
+fn teredo_embedded_private_endpoint_requires_lna_before_connector() {
+    // RFC 4380 places the server IPv4 in bytes 4..8 and the complemented
+    // mapped client IPv4 in bytes 12..16.
+    let server_local = endpoint("2001:0:7f00:1:0:0:fefe:fefe");
+    let client_local = endpoint("2001:0:808:808:0:0:3f57:fefb");
+    let public = endpoint("2001:0:808:808:0:0:fefe:fefe");
+    for (ip, class) in [
+        ("2001:0:7f00:1:0:0:fefe:fefe", AddressSpace::Loopback),
+        ("2001:0:808:808:0:0:3f57:fefb", AddressSpace::Local),
+        ("2001:0:808:808:0:0:fefe:fefe", AddressSpace::Public),
+        ("2001:1:7f00:1:0:0:fefe:fefe", AddressSpace::Public),
+    ] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
+    }
+    for peer in [server_local, client_local] {
+        assert!(!public_address(&peer));
+        let target = crate::url::parse("https://alias.example/device").unwrap().0;
+        let owner = Arc::new(LocalNetworkAccess::default());
+        let access = DocumentAccess {
+            owner: owner.clone(),
+            origin: crate::url::parse("http://public.example/").unwrap().0,
+            source: AddressSpace::Public,
+            generation: 0,
+        };
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(peer)), &mut connector, false, Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{error}");
+        assert!(connector.0.is_empty(), "private Teredo destination reached connector");
+        assert!(owner.take_prompt().is_none());
+    }
+    assert!(!public_address(&public));
+    let target = crate::url::parse("https://alias.example/device").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let access = DocumentAccess {
+        owner,
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut connector, false, Some(&access)).is_err());
+    assert_eq!(connector.0, [public], "public Teredo endpoint remains reachable");
+}
+
+#[test]
 fn nat64_embedded_ipv4_preserves_lna_classes_before_socket_attempt() {
     for (ip, class) in [
         ("64:ff9b::7f00:1", AddressSpace::Loopback),
