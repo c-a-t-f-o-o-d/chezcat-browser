@@ -1163,6 +1163,27 @@ fn check_image_embedder_corp(
     }
 }
 
+/// A public HTTPS image can be embedded without making its bytes available
+/// to scripts. Admit one raster media type before consuming a response body.
+/// The native decoder still has to validate the image data.
+fn display_image_response(
+    status: u16,
+    headers: &[(String, String)],
+) -> Result<bool, String> {
+    if is_redirect(status) {
+        // The caller skips this body and pins the next request to the asset origin.
+        return Ok(unique_header(headers, "location")?.is_some());
+    }
+    let Some(value) = unique_header(headers, "content-type")? else { return Ok(false) };
+    if !(200..300).contains(&status) || comma_separated_field_members(value).nth(1).is_some() {
+        return Ok(false);
+    }
+    let mime = value.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
+    Ok(["image/jpeg", "image/png", "image/apng", "image/gif", "image/webp",
+        "image/bmp", "image/tiff", "image/x-icon", "image/vnd.microsoft.icon"]
+        .iter().any(|kind| mime.eq_ignore_ascii_case(kind)))
+}
+
 pub(crate) fn redacted_activity_url(url: &HttpUrl) -> Result<String, String> {
     // Activity is returned on successful responses as well as failures. A
     // path or query can contain reset tokens, credentials, or form values.
@@ -1503,6 +1524,7 @@ struct PoolState<'a> {
 
 struct Connection<'a> {
     origin: HttpUrl,
+    public_address_checked: bool,
     stream: NetworkStream<'a>,
     deadline: Arc<Mutex<Deadline<'a>>>,
     io: Arc<ExchangeIo>,
@@ -1739,7 +1761,7 @@ impl<'a> Pool<'a> {
         )
     }
 
-    /// Same-origin images keep their existing transport. A named foreign
+    /// Same-origin images keep their existing transport. A foreign
     /// image is pinned to its first asset origin across redirects. It neither
     /// sends nor accepts cookies and never sends the document origin.
     #[allow(clippy::too_many_arguments)]
@@ -1937,12 +1959,14 @@ impl<'a> Pool<'a> {
                 .state
                 .lock()
                 .map_err(|_| "HTTP connection pool failed.")?;
-            // An idle connection may have been established without address screening.
-            if allow_reuse && !public_only {
+            // Public-only navigations still open a fresh connection. A batch
+            // of images can share a socket screened by the same address filter.
+            if allow_reuse && !(document && public_only) {
                 if let Some(index) = state
                     .idle
                     .iter()
-                    .position(|entry| entry.origin.same_origin(url))
+                    .position(|entry| (!public_only || entry.public_address_checked)
+                        && entry.origin.same_origin(url))
                 {
                     let connection = state.idle.swap_remove(index);
                     drop(state);
@@ -2011,6 +2035,7 @@ impl<'a> Pool<'a> {
                 io.reset(); // Handshake bytes are not HTTP response bytes.
                 lease.connection = Some(Connection {
                     origin: url.clone(),
+                    public_address_checked: public_only,
                     stream,
                     deadline: clock,
                     io,
@@ -2046,10 +2071,14 @@ impl<'a> Pool<'a> {
         redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Message, Option<&'static str>), String> {
+        // Screen every resolved address, including retries and redirected
+        // hops. A public-looking hostname alone cannot authorize a socket.
+        let public_only = (document && self.public_document)
+            || (public_image_origin.is_some() && url.secure);
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.trace_method(), &url.display(), kind);
             let mut lease =
-                match self.acquire(url, deadline, attempt == 0 && retain, document && self.public_document, document, events, &trace) {
+                match self.acquire(url, deadline, attempt == 0 && retain, public_only, document, events, &trace) {
                     Ok(lease) => lease,
                     Err(error) => {
                         trace.fail(&error);
@@ -2901,7 +2930,12 @@ fn read_response_observed<'a, R: Read>(
                 if unique_header(&headers, "access-control-allow-origin")? != Some("*")
                     && !corp_grant.as_ref().is_some_and(Result::is_ok)
                 {
-                    return Err("Cross-origin image requires a public wildcard response.".into());
+                    if require_corp || !crate::csp::public_https_image(origin, target) {
+                        return Err("Cross-origin image requires a public wildcard response.".into());
+                    }
+                    if !display_image_response(status, &headers)? {
+                        return Err("Public HTTPS image needs a successful raster image response.".into());
+                    }
                 }
             }
             let framing = framing(status, version_10, &headers, head_response)?;
@@ -3507,6 +3541,40 @@ mod tests {
         let mut duplicate = headers("cross-origin");
         duplicate.extend(headers("same-origin"));
         assert!(check_resource_corp(&origin, &other, &duplicate).is_err());
+    }
+
+    #[test]
+    fn public_image_https_response_allows_display_without_bypassing_embedding_policy() {
+        let origin = crate::url::parse("https://page.test/").unwrap().0;
+        let target = crate::url::parse("https://assets.other.test/images?q=tile").unwrap().0;
+        let read = |status: u16, fields: &str, require_corp: bool| {
+            let wire = format!("HTTP/1.1 {status} Test\r\n{fields}Content-Length: 3\r\n\r\nabc");
+            read_response_observed(
+                wire.as_bytes(), BodyLimits::uniform(8192), &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(2), RedirectBody::SkipWithLocation,
+                None, false, false, None, Some((&origin, &target, require_corp)),
+            )
+        };
+        for mime in ["image/jpeg", "Image/PNG; name=\"one,two\"", "image/webp", "image/gif"] {
+            let header = format!("Content-Type: {mime}\r\n");
+            assert_eq!(read(200, &header, false).unwrap().body, b"abc");
+            assert!(read(403, &header, false).is_err());
+            assert!(read(200, &header, true).unwrap_err().text.contains("require-corp"));
+        }
+        for fields in ["", "Content-Type: text/html\r\n", "Content-Type: image/svg+xml\r\n",
+                       "Content-Type: image/jpeg, text/html\r\n",
+                       "Content-Type: image/jpeg\r\nContent-Type: image/png\r\n",
+                       "Content-Type: image/png\r\nCross-Origin-Resource-Policy: same-origin\r\n",
+                       "Content-Type: image/png\r\nCross-Origin-Resource-Policy: same-site\r\n",
+                       "Content-Type: image/png\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n"] {
+            assert!(read(200, fields, false).is_err(), "{fields:?}");
+        }
+        let granted = "Content-Type: image/jpeg\r\nCross-Origin-Resource-Policy: cross-origin\r\n";
+        assert_eq!(read(200, granted, true).unwrap().body, b"abc");
+        let redirect = read(302, "Location: /next\r\n", false).unwrap();
+        assert!(redirect.redirect_body_skipped && redirect.body.is_empty());
+        assert!(read(302, "", false).is_err());
+        assert!(read(302, "Location: /next\r\nCross-Origin-Resource-Policy: same-origin\r\n", false).is_err());
     }
 
     #[test]
