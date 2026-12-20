@@ -475,3 +475,23 @@ document.title='hidden-width-widget-ready';
     assert!(report(&guarded).contains("unsupported scrolling-area origin geometry"));
     assert_ne!(guarded.document.title, "unmeasured");
 }
+
+#[test]
+fn clipped_unknown_transform_keeps_outer_scroll_area_measurable() {
+    let fixture = Fixture::new();
+    let app = fixture.open(r#"<!doctype html><html><head><style>
+body { margin: 0 }
+#section { width: 100px; height: 60px }
+#clip { width: 14px; height: 28px; overflow: hidden }
+#circle { width: 28px; height: 0; transform: rotate(45deg) }
+</style></head><body><div id=section><div id=clip><div id=circle></div></div></div><script>
+var section=document.getElementById('section');
+if(section.scrollHeight!==60||section.scrollWidth!==100)throw 'clipped outer area';
+document.title='clipped-unknown-transform-ready';
+</script></body></html>"#);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "clipped-unknown-transform-ready");
+    let guarded = fixture.open("<!doctype html><html><body><div id=section><div style='width:28px;height:28px;transform:rotate(45deg)'></div></div><script>document.getElementById('section').scrollHeight;document.title='unmeasured';</script></body></html>");
+    assert_eq!(guarded.scripting.as_ref().unwrap().error_count(), 1, "{}", report(&guarded));
+    assert!(report(&guarded).contains("unsupported scrolling-area origin geometry"));
+}
