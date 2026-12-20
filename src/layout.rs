@@ -6282,15 +6282,11 @@ impl<'a> Engine<'a> {
             .x
             .saturating_add(padding[1] + border[1] + margin[1])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        // A direct text inline uses its own font and line atoms throughout.
-        // Nested inline boxes require their own fragment and baseline metrics.
+        // Final atom positions include descendants of a nested inline. Use
+        // their union for the inline's bounding readback, including wrappers
+        // that contain only child elements and no direct text node.
         if self.doc.scripting_enabled && start < self.atoms.len() && !self.finished()
             && self.doc.nodes[index].namespace == crate::html::Namespace::Html
-            && self.layout_children(index).iter().all(|&child| {
-                self.doc.nodes.get(child).is_some_and(|child| {
-                    matches!(child.kind, NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. })
-                })
-            })
         {
             self.text_inline_boxes.push(TextInlineBox {
                 node: index,
