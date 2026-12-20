@@ -118,8 +118,14 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
     match address {
         IpAddr::V4(ip) => match ip.octets() {
             [127, ..] | [0, 0, 0, 0] | [198, 18 | 19, ..] => AddressSpace::Loopback,
+            // Two protocol-assignment anycast addresses remain globally
+            // reachable even though the rest of 192.0.0.0/24 is not.
+            [192, 0, 0, 9 | 10] => AddressSpace::Public,
             [0 | 10, ..] | [100, 64..=127, ..] | [169, 254, ..]
-                | [172, 16..=31, ..] | [192, 168, ..] => AddressSpace::Local,
+                | [172, 16..=31, ..] | [192, 168, ..]
+                | [192, 0, 0 | 2, _] | [192, 88, 99, _]
+                | [198, 51, 100, _] | [203, 0, 113, _]
+                | [224..=255, ..] => AddressSpace::Local,
             _ => AddressSpace::Public,
         },
         IpAddr::V6(ip) => {

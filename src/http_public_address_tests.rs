@@ -299,6 +299,52 @@ fn teredo_embedded_private_endpoint_requires_lna_before_connector() {
 }
 
 #[test]
+fn non_global_ipv4_answers_require_lna_before_connector() {
+    for (ip, class) in [
+        ("192.0.0.1", AddressSpace::Local),
+        ("192.0.0.8", AddressSpace::Local),
+        ("192.0.0.170", AddressSpace::Local),
+        ("192.0.2.7", AddressSpace::Local),
+        ("192.88.99.2", AddressSpace::Local),
+        ("198.51.100.9", AddressSpace::Local),
+        ("203.0.113.9", AddressSpace::Local),
+        ("224.0.0.1", AddressSpace::Local),
+        ("255.255.255.255", AddressSpace::Local),
+        ("192.0.0.9", AddressSpace::Public),
+        ("192.0.0.10", AddressSpace::Public),
+        ("192.31.196.1", AddressSpace::Public),
+        ("198.20.0.1", AddressSpace::Public),
+    ] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
+    }
+    let peer = endpoint("192.0.2.7");
+    let target = crate::url::parse("https://alias.example/device").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let access = DocumentAccess {
+        owner: owner.clone(),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(peer)), &mut connector, false, Some(&access)).unwrap_err();
+    assert!(error.contains("insecure page"), "{error}");
+    assert!(connector.0.is_empty(), "non-global IPv4 destination reached connector");
+    assert!(owner.take_prompt().is_none());
+    let public = endpoint("192.0.0.9");
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut public_connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut public_connector, false, Some(&access)).is_err());
+    assert_eq!(public_connector.0, [public], "globally reachable IPv4 remains eligible");
+}
+
+#[test]
 fn nat64_embedded_ipv4_preserves_lna_classes_before_socket_attempt() {
     for (ip, class) in [
         ("64:ff9b::7f00:1", AddressSpace::Loopback),
