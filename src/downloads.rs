@@ -738,10 +738,31 @@ fn remove_owned_partial(file: &File) -> std::io::Result<()> {
     }
 }
 
-fn finish_published(mut partial: Partial, path: PathBuf, bytes: u64) -> Saved {
+fn finish_published(mut partial: Partial, path: PathBuf, bytes: u64) -> Result<Saved, String> {
+    #[cfg(windows)]
+    check_published_identity(&partial, &path, bytes)?;
     partial.published = true;
     drop(partial);
-    Saved { path, bytes }
+    Ok(Saved { path, bytes })
+}
+
+#[cfg(windows)]
+fn check_published_identity(partial: &Partial, path: &Path, expected_bytes: u64) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let owned = partial.file.as_ref()
+        .ok_or("The download handle was closed before completion.")?;
+    let mut options = OpenOptions::new();
+    options.access_mode(0x80).custom_flags(0x0020_0000); // FILE_READ_ATTRIBUTES | OPEN_REPARSE_POINT
+    let named = options.open(path)
+        .map_err(|e| format!("Cannot inspect the published download: {e}"))?;
+    let metadata = named.metadata()
+        .map_err(|e| format!("Cannot inspect the published download: {e}"))?;
+    if is_link(&metadata) || !metadata.is_file() || metadata.len() != expected_bytes
+        || file_identity(owned)? != file_identity(&named)?
+    {
+        return Err("The published download path no longer names the browser-owned file.".into());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -971,7 +992,7 @@ fn save_reader_guarded(
                 if let Some(zone) = zone {
                     verify_zone(&path, zone)?;
                 }
-                return Ok(finish_published(partial, path, count));
+                return finish_published(partial, path, count);
             },
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("Cannot publish the download without overwriting another file: {error}. Choose another local download folder.")),
