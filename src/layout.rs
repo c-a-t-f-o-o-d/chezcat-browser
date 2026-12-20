@@ -375,6 +375,9 @@ pub enum PaintItem {
         width: i32,
         height: i32,
         presentation: crate::paint::ImagePresentation,
+        /// Existing equal circular radius for decoded HTML images without edges.
+        /// Normalize at final content size after flex/positioned sizing.
+        radius: f32,
     },
     /// Interactive box geometry participates in hit order but paints no pixels.
     HitBox {
@@ -7568,6 +7571,10 @@ impl<'a> Engine<'a> {
             width,
             height,
             presentation: self.image_presentation(node, style),
+            radius: if padding == [0; 4] && border == [0; 4]
+                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+            { style.circular_radius().unwrap_or(0.0) * self.zoom } else { 0.0 },
         });
         // Keep resolved edges here; finish_client_boxes adds the final content
         // dimensions, which flex layout may still change.
