@@ -496,7 +496,7 @@ fn perform(
                 total: length,
             });
             wake();
-            save_reader_guarded(file, folder, folder_guard, &name, cancel, send, wake)
+            save_reader_guarded(file, folder, folder_guard, &name, false, cancel, send, wake)
         }
         Task::Request(location, suggested) => {
             let url = location
@@ -631,7 +631,7 @@ fn save_response(
         total: response.body.len() as u64,
     });
     wake();
-    save_reader_guarded(response.body.as_slice(), folder, folder_guard, &name, cancel, send, wake)
+    save_reader_guarded(response.body.as_slice(), folder, folder_guard, &name, true, cancel, send, wake)
 }
 
 struct Partial {
@@ -757,6 +757,35 @@ fn check_partial_identity(partial: &Partial, expected_bytes: u64) -> Result<(), 
     Ok(())
 }
 
+#[cfg(windows)]
+fn mark_internet_zone(partial: &Partial, expected_bytes: u64) -> Result<(), String> {
+    // Windows uses this stream for downloaded-file safety decisions. Create it
+    // on the owned stage before the handle-based rename can publish the file.
+    const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    check_partial_identity(partial, expected_bytes)?;
+    let mut stream_name = partial.path.as_os_str().to_os_string();
+    stream_name.push(":Zone.Identifier");
+    let stream_path = PathBuf::from(stream_name);
+    let mut stream = OpenOptions::new().write(true).create_new(true).open(&stream_path)
+        .map_err(|error| format!("Cannot protect the network download with Windows Internet-zone metadata: {error}"))?;
+    stream.write_all(ZONE).and_then(|()| stream.sync_all())
+        .map_err(|error| format!("Cannot finish Internet-zone metadata for the network download: {error}"))?;
+    drop(stream);
+    verify_internet_zone(&partial.path)?;
+    check_partial_identity(partial, expected_bytes)
+}
+
+#[cfg(windows)]
+fn verify_internet_zone(path: &Path) -> Result<(), String> {
+    const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    let mut stream_name = path.as_os_str().to_os_string();
+    stream_name.push(":Zone.Identifier");
+    if !fs::read(PathBuf::from(stream_name)).map(|bytes| bytes == ZONE).unwrap_or(false) {
+        return Err("Windows could not verify the network download's Internet-zone metadata.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 fn save_reader(
     reader: impl Read,
@@ -766,7 +795,7 @@ fn save_reader(
     send: &mpsc::SyncSender<Update>,
     wake: &Wake,
 ) -> Result<Saved, String> {
-    save_reader_guarded(reader, folder, None, name, cancel, send, wake)
+    save_reader_guarded(reader, folder, None, name, false, cancel, send, wake)
 }
 
 fn save_reader_guarded(
@@ -774,6 +803,7 @@ fn save_reader_guarded(
     folder: &Path,
     folder_guard: Option<&File>,
     name: &str,
+    internet_zone: bool,
     cancel: &AtomicBool,
     send: &mpsc::SyncSender<Update>,
     wake: &Wake,
@@ -854,6 +884,12 @@ fn save_reader_guarded(
     #[cfg(not(windows))]
     drop(partial.file.take());
     check_cancel(cancel)?;
+    #[cfg(windows)]
+    if internet_zone {
+        mark_internet_zone(&partial, count)?;
+    }
+    #[cfg(not(windows))]
+    let _ = internet_zone;
     check_folder(folder, false)?;
     #[cfg(windows)]
     if let Some(selected) = folder_guard {
@@ -873,7 +909,13 @@ fn save_reader_guarded(
         // Publication never opts into overwriting an existing path, including
         // symlinks. The usual std::fs::rename would replace existing files.
         match publish_no_replace(&partial, &path) {
-            Ok(()) => return Ok(finish_published(partial, path, count)),
+            Ok(()) => {
+                #[cfg(windows)]
+                if internet_zone {
+                    verify_internet_zone(&path)?;
+                }
+                return Ok(finish_published(partial, path, count));
+            },
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("Cannot publish the download without overwriting another file: {error}. Choose another local download folder.")),
         }
