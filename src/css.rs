@@ -487,6 +487,8 @@ pub enum ObjectFit {
     Cover,
     None,
     ScaleDown,
+    ContainScaleDown,
+    CoverScaleDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
