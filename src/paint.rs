@@ -489,10 +489,24 @@ impl Canvas {
                 let source = &bitmap.pixels[source_row + source_left
                     ..source_row + source_left + right - left];
                 let destination = &mut self.pixels[py * self.width + left..py * self.width + right];
-                for (column, (dst, &pixel)) in destination.iter_mut().zip(source).enumerate() {
-                    *dst = if let Some(mask) = mask {
-                        image_mix_coverage([pixel; 4], 0, 0, *dst, mask.coverage(left + column, py), None)
-                    } else { image_source_over(pixel, *dst) };
+                if let Some(mask) = mask {
+                    let row = mask.row(py, left, right);
+                    let start = row.full_left - left;
+                    let end = row.full_right - left;
+                    for (dst, &pixel) in destination[start..end].iter_mut().zip(&source[start..end]) {
+                        *dst = image_source_over(pixel, *dst);
+                    }
+                    for range in [0..start, end..right - left] {
+                        for column in range {
+                            let dst = &mut destination[column];
+                            *dst = image_mix_coverage([source[column]; 4], 0, 0, *dst,
+                                mask.coverage(left + column, py), None);
+                        }
+                    }
+                } else {
+                    for (dst, &pixel) in destination.iter_mut().zip(source) {
+                        *dst = image_source_over(pixel, *dst);
+                    }
                 }
             }
             return;
@@ -529,6 +543,7 @@ impl Canvas {
             }
         }
         for py in top..bottom {
+            let row = mask.map(|mask| mask.row(py, left, right));
             let vertical = image_axis(
                 (py as i64 - i64::from(y)) as u64,
                 h as u64,
@@ -551,8 +566,8 @@ impl Canvas {
                     bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
                     bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
                 ];
-                *dst = if let Some(mask) = mask {
-                    image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, mask.coverage(px, py), None)
+                *dst = if let Some(row) = &row {
+                    image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, row.coverage(px), None)
                 } else { image_mix(samples, horizontal.weight, vertical.weight, *dst) };
             }
         }
@@ -565,7 +580,42 @@ struct RoundedImageClip {
     radius: f64,
 }
 
+// A conservative central bar has exactly full coverage. Cache its visible
+// interval once per row; curved corners keep the original scalar arithmetic.
+#[derive(Clone, Copy)]
+struct RoundedImageRow {
+    clip: RoundedImageClip,
+    y: usize,
+    full_left: usize,
+    full_right: usize,
+}
+
+impl RoundedImageRow {
+    fn coverage(&self, x: usize) -> u32 {
+        if x >= self.full_left && x < self.full_right { 255 }
+        else { self.clip.coverage(x, self.y) }
+    }
+}
+
 impl RoundedImageClip {
+    fn row(self, y: usize, left: usize, right: usize) -> RoundedImageRow {
+        let py = (y as i64 - i64::from(self.rect.top)) as f64 + 0.5;
+        let width = f64::from(self.rect.right.saturating_sub(self.rect.left));
+        let height = f64::from(self.rect.bottom.saturating_sub(self.rect.top));
+        let (full_left, full_right) = if py >= 0.0 && py < height {
+            let pad = if py >= self.radius && py <= height - self.radius { 0.0 }
+                else { self.radius };
+            // Centers on either inclusive central-bar boundary are fully
+            // covered, including half-integer radii in odd-sized boxes.
+            let start = (f64::from(self.rect.left) + pad - 0.5).ceil()
+                .clamp(left as f64, right as f64) as usize;
+            let end = ((f64::from(self.rect.left) + width - pad - 0.5).floor() + 1.0)
+                .clamp(start as f64, right as f64) as usize;
+            (start, end)
+        } else { (left, left) };
+        RoundedImageRow { clip: self, y, full_left, full_right }
+    }
+
     fn coverage(self, x: usize, y: usize) -> u32 {
         radius::rounded_coverage(
             (x as i64 - i64::from(self.rect.left)) as f64 + 0.5,
