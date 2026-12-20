@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "text_latin_tracking_tests.rs"]
+mod latin_tracking_tests;
+
 pub(crate) fn fixture() -> FontSpec {
     let mut book = Book::empty();
     let font = Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap());
