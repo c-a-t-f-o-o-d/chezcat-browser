@@ -285,7 +285,8 @@ fn fetch(
         "DYNAMIC STYLESHEET node {}: received {} encoded bytes from {}",
         job.request.node,
         response.body.len(),
-        response.url.display()
+        crate::http::redacted_activity_url(&response.url)
+            .unwrap_or_else(|_| "[address omitted]".to_owned())
     ));
     Ok(FetchedStylesheet { bytes: response.body, content_type, base: Location {
         url: Some(response.url), path: None, root: None, fragment: None,
@@ -576,6 +577,9 @@ mod tests {
                                 "#target{display:block;width:123px;height:22px;color:#123456}".to_owned()
                             }
                             "/next.css" => { mime="text/css"; "#target{display:block;width:77px;height:19px}".to_owned() }
+                            "/private/reset-token.css?credential=hidden" => {
+                                mime="text/css"; "#target{display:block;width:123px;height:22px}".to_owned()
+                            }
                             "/cross-ordinary" => format!("<html><head><title>Waiting</title></head><body><div id=target>Foreign target</div><script>var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='http://localhost:{}/foreign/theme.css';sheet.onload=function(){{if(document.getElementById('target').clientWidth!==147)throw 'foreign CSS geometry';if(('sheet' in sheet)||('cssRules' in sheet)||('styleSheets' in document)||document.styleSheets!==undefined)throw 'foreign CSS source exposed';document.title='Foreign stylesheet applied';}};sheet.onerror=function(){{throw 'ordinary foreign stylesheet refused';}};document.head.appendChild(sheet);</script></body></html>",address.port()),
                             "/foreign/theme.css" => {mime="text/css";"#target{display:block;width:147px;height:23px;background-color:#4521cd}".into()}
                             "/held-redirect.css" => {
@@ -904,6 +908,24 @@ document.head.appendChild(sheet);
         assert_eq!(app.styles.len(), 1);
         eval(&mut app, "document.head.removeChild(sheet);");
         assert!(app.styles.is_empty());
+    }
+
+    #[test]
+    fn dynamic_stylesheet_activity_omits_secret_url_parts_after_success() {
+        let site = Site::new();
+        let mut app = open(&site, "/home");
+        wait(&mut app, |app| !app.is_loading());
+        eval(&mut app, "sheet.href='/private/reset-token.css?credential=hidden';");
+        wait(&mut app, |app| !app.is_loading());
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0);
+        assert_eq!(app.styles.len(), 1);
+        assert!(site.requests.lock().unwrap().iter().any(
+            |path| path == "/private/reset-token.css?credential=hidden"
+        ));
+        let activity = app.events.join("\n");
+        assert!(activity.contains("DYNAMIC STYLESHEET"), "{activity}");
+        assert!(activity.contains("/[path omitted]?[query omitted]"), "{activity}");
+        assert!(!activity.contains("reset-token") && !activity.contains("credential=hidden"), "{activity}");
     }
 
     #[test]
