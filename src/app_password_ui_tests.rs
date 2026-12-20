@@ -478,6 +478,21 @@ fn password_fill_requires_authentication_and_never_submits_the_form() {
 }
 
 #[test]
+fn password_email_username_fill_still_requires_native_authentication() {
+    let fixture = Fixture::new();
+    let source = LOGIN.replace("<input id=u", "<input type=email id=u");
+    let mut app = fixture.page(&source);
+    add_record(&mut app, SITE, "alice@example.test", SECRET);
+    app.show_passwords();
+    let request = authentication(&mut app, Command::Fill, PasswordOperation::Fill);
+    assert_eq!((value(&app, "u"), value(&app, "p")), (String::new(), String::new()));
+    assert!(matches!(approve(&mut app, request), Some(PlatformAction::None)));
+    assert_eq!(value(&app, "u"), "alice@example.test");
+    assert_eq!(value(&app, "p"), SECRET);
+    assert!(app.browser_panel.is_none());
+}
+
+#[test]
 fn password_forms_require_visible_paint_inside_viewport_and_overflow_clip() {
     let fixture = Fixture::new();
     for (name, source) in [
