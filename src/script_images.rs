@@ -179,9 +179,12 @@ impl Bridge<'_> {
             needs_selection = picture.namespace != crate::html::Namespace::Html
                 || picture.children.iter().any(|&child| tag(self.doc, child) == "source");
         }
+        if let Some(list) = self.doc.attr(node, "srcset") {
+            self.state.work(list.len())?;
+            needs_selection |= crate::image_selection::has_srcset_tokens(list);
+        }
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html
             || self.state.dom.connected[node] && !self.state.tree.active[node]
-            || self.doc.attr(node, "srcset").is_some()
             || needs_selection {
             return Err("Dynamic image source updates for foreign, srcset or picture selection are not implemented.".into());
         }

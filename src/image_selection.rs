@@ -182,7 +182,7 @@ impl<'a> Selector<'a> {
         }
         let value = self.document.attr(node, "srcset").unwrap_or("");
         let mut candidates = parse_srcset(value, &mut result.diagnostics);
-        let responsive = self.document.attr(node, "srcset").is_some();
+        let responsive = has_srcset_tokens(value);
         let has_width = candidates
             .iter()
             .any(|c| matches!(c.descriptor, Descriptor::Width(_)));
@@ -210,7 +210,7 @@ impl<'a> Selector<'a> {
     /// A picture's initial fallback can still change when its media matches.
     pub(crate) fn environment_sensitive(&self, node: usize) -> bool {
         self.tag(node, "img")
-            && (self.document.attr(node, "srcset").is_some()
+            && (self.document.attr(node, "srcset").is_some_and(has_srcset_tokens)
                 || self.parents.get(node).copied().flatten()
                     .is_some_and(|parent| self.tag(parent, "picture")))
     }
@@ -275,6 +275,12 @@ pub fn supported_mime(value: &str) -> bool {
 fn whitespace(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
+/// A list containing only candidate separators cannot override the fallback.
+/// Leave every other list to the responsive selector, even when malformed.
+pub(crate) fn has_srcset_tokens(value: &str) -> bool {
+    value.len() > MAX_ATTRIBUTE || value.bytes().any(|b| !whitespace(b) && b != b',')
+}
+
 fn trim(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_ascii() && whitespace(c as u8))
 }

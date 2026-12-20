@@ -846,6 +846,10 @@ impl Bridge<'_> {
         };
         let node = self.dom_node(node_handle(node))?;
         if property=="charset" && self.resource_charset_element(node) {return Ok(Some(true));}
+        if matches!(property, "loading" | "decoding" | "fetchPriority")
+            && self.html_text_reflection(node, property).is_some() {
+            return Ok(Some(true));
+        }
         if self.anchor_url_property(node, property) { return Ok(Some(true)); }
         if self.style_text_attribute(object, property) { return Ok(Some(true)); }
         if property=="src"&&tag(self.doc,node)=="script"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html {return Ok(Some(true));}
@@ -956,7 +960,11 @@ impl Bridge<'_> {
         }
         if property=="src"&&tag(self.doc,node)=="script"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html {return self.image_source(node).map(Some);}
         if property=="href"&&tag(self.doc,node)=="link"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html {return self.reflected_url(node,"href").map(Some);}
-        if matches!(property,"dir"|"lang"|"align"|"useMap") {return self.html_text_reflection_get(node,property).map(Some);}
+        if matches!(property,"dir"|"lang"|"align"|"useMap")
+            || matches!(property, "loading" | "decoding" | "fetchPriority")
+                && self.html_text_reflection(node, property).is_some() {
+            return self.html_text_reflection_get(node,property).map(Some);
+        }
         if matches!(property, "innerHTML" | "outerHTML") && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
             return self.serialize_html(node, property == "outerHTML").map(Some);
         }
