@@ -183,7 +183,7 @@ pub enum PlatformAction {
     CopyPassword(browser_ui::password_ui::SecretText),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasswordOperation { Reveal, Copy, Edit, Fill }
+pub enum PasswordOperation { Reveal, Copy, Edit, Fill, Delete }
 
 struct PasswordOffer {
     candidate: crate::password_forms::Candidate,

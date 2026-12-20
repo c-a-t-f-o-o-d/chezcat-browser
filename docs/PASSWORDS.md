@@ -18,7 +18,7 @@ website or username, select a record, and choose the action you need.
 | Show password | Verify the current Windows account password in the system dialog. The selected password is visible for up to 30 seconds. Hide, window/tab changes and navigation hide it sooner. |
 | Copy password | Complete a new system verification. ChezCat places the password on the clipboard with Windows history/cloud exclusion markers and attempts to clear it after 30 seconds if the clipboard is unchanged. Closing that window attempts an earlier clear. |
 | Edit | Complete system verification, then change the website, username or password. Leaving the password field blank keeps its existing value. Save commits the change. |
-| Delete | Confirm removal of the selected local record. This does not delete the website account. |
+| Delete | Confirm removal, then verify the current Windows account password in the system dialog. Only that selected local record is removed. This does not delete the website account. |
 | Fill on this page | Complete system verification. ChezCat fills an eligible form for the exact saved site and leaves submission to you. |
 | Reload | Reopen the local vault after another browser window changes it or after resolving an access error. |
 
@@ -95,7 +95,7 @@ as an error; it is never silently replaced with an empty writable store.
 
 The system prompt verifies a nonempty password for the **current Windows
 account**, not another account. Each successful prompt authorizes only the
-selected reveal, copy, edit or fill operation in its original tab and panel.
+selected reveal, copy, edit, fill or confirmed delete operation in its original tab and panel.
 Cancellation and stale results confer no authorization. Windows Hello/PIN and
 non-password credential providers are not supported by this first implementation.
 
