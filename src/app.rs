@@ -55,16 +55,18 @@ fn redact_activity_export_text(value: &str) -> String {
         let opaque_boundary = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
         let local_url = starts_scheme(b"file://") || opaque_boundary
             && (starts_scheme(b"data:") || starts_scheme(b"blob:"));
+        let private_uri = opaque_boundary && (starts_scheme(b"javascript:")
+            || starts_scheme(b"mailto:") || starts_scheme(b"tel:"));
         let drive_path = rest.len() >= 3 && bytes[at].is_ascii_alphabetic()
             && bytes[at + 1] == b':' && matches!(bytes[at + 2], b'\\' | b'/');
         let unc_path = opaque_boundary && rest.starts_with(b"\\\\")
             && rest.get(2).is_some_and(|next| !next.is_ascii_whitespace() && !matches!(next, b'\\' | b'/'));
-        if scheme.is_none() && !local_url && !drive_path && !unc_path {
+        if scheme.is_none() && !local_url && !private_uri && !drive_path && !unc_path {
             at += 1;
             continue;
         }
         out.push_str(&value[copied..at]);
-        let end = if drive_path || unc_path {
+        let end = if drive_path || unc_path || private_uri {
             value[at..].find(['\r', '\n']).map_or(value.len(), |offset| at + offset)
         } else {
             value[at..].find(char::is_whitespace)
@@ -6555,6 +6557,23 @@ mod tests {
         let saved = app.activity_report_export();
         assert!(!saved.contains("private-UNC967"), "{saved}");
         assert!(saved.contains("[local path omitted]"));
+    }
+
+    #[test]
+    fn saved_activity_export_redacts_unsupported_script_and_contact_addresses() {
+        let mut app = App::new();
+        app.events.push("Blocked JAVASCRIPT:private-CODE969 + private-TAIL969".into());
+        app.events.push("Contact MAILTO:private-MAIL969@example.test".into());
+        app.events.push("Call TEL:+1555-private-TEL969".into());
+        let interactive = app.activity_report();
+        for marker in ["private-CODE969", "private-TAIL969", "private-MAIL969", "private-TEL969"] {
+            assert!(interactive.contains(marker));
+        }
+        let saved = app.activity_report_export();
+        for marker in ["private-CODE969", "private-TAIL969", "private-MAIL969", "private-TEL969"] {
+            assert!(!saved.contains(marker), "{marker}: {saved}");
+        }
+        assert!(saved.contains("Status:"));
     }
 
     #[test]
