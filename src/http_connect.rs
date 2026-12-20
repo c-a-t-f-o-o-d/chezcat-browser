@@ -53,6 +53,23 @@ fn well_known_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
         (high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8,
     ))
 }
+
+fn local_use_nat64_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let segments = ip.segments();
+    // RFC 6052 /48 splits the IPv4 address around a reserved zero octet.
+    // RFC 8215 also permits other translation formats under this prefix;
+    // infer an IPv4 destination only for this exact encoding.
+    if segments[..3] != [0x0064, 0xff9b, 0x0001] || segments[4] & 0xff00 != 0 {
+        return None;
+    }
+    Some(std::net::Ipv4Addr::new(
+        (segments[3] >> 8) as u8,
+        segments[3] as u8,
+        segments[4] as u8,
+        (segments[5] >> 8) as u8,
+    ))
+}
+
 pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
     match address {
         IpAddr::V4(ip) => match ip.octets() {
@@ -69,7 +86,9 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             // Apply the same LNA class before a translator can route it to a
             // loopback or local service. Adjacent IPv6 and public IPv4 remain
             // under their existing policies.
-            if let Some(embedded) = well_known_nat64_ipv4(ip) {
+            if let Some(embedded) = well_known_nat64_ipv4(ip)
+                .or_else(|| local_use_nat64_ipv4(ip))
+            {
                 return lna_address_space(IpAddr::V4(embedded));
             }
             if ip.is_unspecified() || ip.is_loopback() {
