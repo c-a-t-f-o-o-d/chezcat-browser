@@ -455,6 +455,24 @@ fn failed_stage_cleanup_must_not_delete_a_substituted_vault_file() {
         "failed vault stage cleanup removed a different file");
 }
 
+#[cfg(windows)]
+#[test]
+fn substituted_stage_name_must_not_install_foreign_vault_bytes() {
+    let fixture = Fixture::new();
+    let vault = fixture.path();
+    let mut stage = Temporary::create(&vault).unwrap();
+    stage.file.as_mut().unwrap().write_all(b"owned encrypted bytes").unwrap();
+    stage.file.as_ref().unwrap().sync_all().unwrap();
+    let moved = fixture.root.join("moved-owned-stage");
+    fs::rename(&stage.path, &moved).unwrap();
+    fs::write(&stage.path, b"foreign staged bytes").unwrap();
+    let replacement = stage.path.clone();
+
+    install_owned_stage(&mut stage, &vault).unwrap();
+    assert_eq!(fs::read(&vault).unwrap(), b"owned encrypted bytes");
+    assert_eq!(fs::read(&replacement).unwrap(), b"foreign staged bytes");
+}
+
 #[test]
 fn profile_filenames_are_distinct_and_reading_missing_vaults_has_no_side_effects() {
     let fixture = Fixture::new();
