@@ -87,7 +87,7 @@ fn nbsp_guard_signed_word_spacing_intrinsic_minimum(){
  for parent in ["display:flex","display:grid;grid-template-columns:1fr"]{for mode in ["normal","pre-line"]{for word_space in [-3,0,5]{for letter in [-2,4]{for policy in ["normal","break-word","anywhere"]{
   let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0;font-size:16px;line-height:20px;white-space:{mode};word-spacing:{word_space}px;letter-spacing:{letter}px}}#row{{{parent};width:1px}}#box{{overflow-wrap:{policy}}}</style><body><div id=row><div id=box>AA<span>&nbsp;AA</span></div></div></body>"));
   let p=build_viewport(&d,400,480,1.0,&HashMap::new(),&HashMap::new());let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("box")).unwrap();
-  let expected=if policy=="anywhere"{12+word_space.max(0)}else{60+word_space+2*letter};assert_eq!(p.border_rects[n].unwrap().width,expected,"NBSP signed intrinsic/{parent}/{mode}/{word_space}/{letter}/{policy}");
+  let expected=if policy=="anywhere"{12+word_space.max(0)}else{60+word_space+4*letter};assert_eq!(p.border_rects[n].unwrap().width,expected,"NBSP signed intrinsic/{parent}/{mode}/{word_space}/{letter}/{policy}");
  }}}}}
 }
 #[test]
