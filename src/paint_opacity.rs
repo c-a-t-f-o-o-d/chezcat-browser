@@ -183,6 +183,23 @@ impl<'a> OpacityPainter<'a> {
             return;
         }
         let width = (group.rect.right - group.rect.left) as usize;
+        if group.opacity == 0.5 {
+            // Each RGB byte is ceil((source + backdrop) / 2). Halve the
+            // even parts first so packed addition cannot carry across bytes.
+            for (row, y) in (group.rect.top as usize..group.rect.bottom as usize).enumerate() {
+                let start = y * canvas.width + group.rect.left as usize;
+                let offset = group.offset + row * width;
+                for (pixel, &before) in canvas.pixels[start..start + width].iter_mut()
+                    .zip(&self.snapshots[offset..offset + width])
+                {
+                    *pixel = ((*pixel & 0x00fe_fefe) >> 1)
+                        + ((before & 0x00fe_fefe) >> 1)
+                        + ((*pixel | before) & 0x0001_0101);
+                }
+            }
+            self.used = group.offset;
+            return;
+        }
         for (row, y) in (group.rect.top as usize..group.rect.bottom as usize).enumerate() {
             for x in 0..width {
                 let pixel = &mut canvas.pixels[y * canvas.width + group.rect.left as usize + x];
@@ -337,6 +354,38 @@ mod tests {
                         0xffffff
                     }
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn opacity_paint_half_all_byte_pairs_and_neighboring_opacities_match_scalar_rounding() {
+        for opacity in [0.5, f64::from_bits(0.5f64.to_bits() - 1),
+            f64::from_bits(0.5f64.to_bits() + 1), 0.25, 0.75]
+        {
+            let mut canvas = Canvas::new(256, 256);
+            for a in 0u32..256 { for b in 0u32..256 {
+                canvas.pixels[(a * 256 + b) as usize] = (b << 16) | (a << 8) | b;
+            }}
+            let original = canvas.pixels.clone();
+            let groups = [OpacityGroup { start: 0, end: 1, opacity }];
+            let regions = [Some(canvas.clip())];
+            let mut paint = OpacityPainter::new(&canvas, &groups, &regions, canvas.clip(), 1, 0).unwrap();
+            paint.advance(&mut canvas, 0);
+            for a in 0u32..256 { for b in 0u32..256 {
+                canvas.pixels[(a * 256 + b) as usize] = (a << 16) | (b << 8) | a;
+            }}
+            let painted = canvas.pixels.clone();
+            paint.finish(&mut canvas);
+            assert_eq!(paint.used, 0);
+            for ((&actual, &source), &backdrop) in canvas.pixels.iter().zip(&painted).zip(&original) {
+                let mut expected = 0;
+                for shift in [0, 8, 16] {
+                    let source = f64::from((source >> shift) & 255);
+                    let backdrop = f64::from((backdrop >> shift) & 255);
+                    expected |= ((source * opacity + backdrop * (1.0 - opacity)).round() as u32) << shift;
+                }
+                assert_eq!(actual, expected, "opacity={opacity:?}");
             }
         }
     }
