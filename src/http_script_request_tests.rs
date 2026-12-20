@@ -1541,3 +1541,56 @@ fn local_network_redirect_rechecks_permission_after_revocation() {
     server.join().unwrap();
     assert_eq!(next.count(), 0, "redirect destination saw no request after revocation");
 }
+
+#[test]
+fn local_network_reused_socket_rechecks_revoked_permission() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+            assert!(head.len() < 4096);
+        }
+        assert!(head.starts_with(b"GET /touch HTTP/1.1\r\n"));
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+        let mut next = [0u8; 1];
+        match stream.read(&mut next) {
+            Ok(0) => {}
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            other => panic!("revoked pooled socket received request data: {other:?}"),
+        }
+    });
+    let source = crate::url::parse("https://public.example/").unwrap().0;
+    let target = crate::url::parse(&format!("http://127.0.0.1:{port}/touch")).unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner.clone()).unwrap();
+    trace.bind_document_address(source, AddressSpace::Public).unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_network_trace(trace.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| pool.fetch_kind(&target, 128, None, FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, true);
+        assert_eq!(first.join().unwrap().unwrap().body, b"ok");
+        owner.revoke_all();
+        let second = scope.spawn(|| pool.fetch_kind(&target, 128, None, FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, false);
+        assert!(second.join().unwrap().unwrap_err().contains("permission was denied"));
+    });
+    peer.join().unwrap();
+    let rows = trace.snapshot().rows;
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].reused_connection, "revocation must screen the idle pooled socket");
+}
