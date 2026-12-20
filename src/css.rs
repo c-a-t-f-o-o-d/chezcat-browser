@@ -558,6 +558,8 @@ pub enum LineHeight {
 #[derive(Clone, Debug)]
 pub struct Style {
     pub display: Display,
+    /// Empty block ::before with a supported top padding, resolved in layout.
+    pub before_block_padding_top: Option<Length>,
     pub(crate) display_alias:Option<&'static str>,
     pub(crate) skip_contents: bool,
     pub position: Position,
@@ -659,6 +661,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             display: Display::Inline,
+            before_block_padding_top: None,
             display_alias:None,
             skip_contents: false,
             position: Position::Static,
@@ -1387,6 +1390,7 @@ fn compute_cascade(
             }
         }
         let mut applicable = Vec::new();
+        let mut before_applicable = Vec::new();
         let mut has_transform = false;
         let mut has_direction = false;
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
@@ -1413,6 +1417,10 @@ fn compute_cascade(
                 .filter(|selector| matches_selector(selector, index, &match_context, &mut rule_budget))
                 .map(|selector| selector.specificity)
                 .max();
+            let before_specificity = rule.selectors.iter()
+                .filter(|selector| selector.target==SelectorTarget::Before)
+                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::Before))
+                .map(|selector| selector.specificity).max();
             let spent = before - rule_budget;
             budget -= spent;
             if let Some(meter) = meter.as_deref_mut() {
@@ -1438,6 +1446,17 @@ fn compute_cascade(
                         ),
                         declaration,
                     ));
+                }
+            }
+            if let Some(specificity) = before_specificity {
+                if let Some(meter) = meter.as_deref_mut() {
+                    meter.work(rule.declarations.len())?;
+                    meter.copies(rule.declarations.len().saturating_mul(128))?;
+                }
+                for (declaration_order,declaration) in rule.declarations.iter().enumerate() {
+                    if matches!(declaration.name.as_str(),"content"|"display"|"padding-top") {
+                        before_applicable.push(((declaration.important,specificity,order,declaration_order),declaration));
+                    }
                 }
             }
         }
@@ -1935,6 +1954,29 @@ fn compute_cascade(
             else if let Some(meter) = transform_meter.as_deref_mut() { meter.opacity(first)?; }
             opacities.try_reserve(1).map_err(|_| "Opacity snapshot reservation failed.")?;
             opacities.insert(index, opacity_known.then_some(style.opacity));
+        }
+        if !before_applicable.is_empty() {
+            if let Some(meter)=meter.as_deref_mut() {
+                let count=before_applicable.len();
+                meter.work(count.saturating_mul(usize::BITS as usize-count.leading_zeros() as usize))?;
+            }
+            before_applicable.sort_by_key(|&(priority,_)| {
+                let layer=rules[priority.2].layer;
+                let rank=if priority.0 {usize::MAX-layer}else{layer};
+                (priority.0,rank,priority.1,priority.2,priority.3)
+            });
+            let (mut content,mut display,mut padding_top)=(None,None,None);
+            for (_,declaration) in before_applicable {
+                match declaration.name.as_str() {
+                    "content"=>content=Some(matches!(declaration.value.trim(),"\"\""|"''")),
+                    "display"=>display=Some(declaration.value.trim().eq_ignore_ascii_case("block")),
+                    "padding-top"=>padding_top=Some(parse_length(declaration.value.trim(),false,false)),
+                    _=>{}
+                }
+            }
+            if content==Some(true)&&display==Some(true) {
+                style.before_block_padding_top=padding_top.flatten();
+            }
         }
         computed[index] = style;
     }
@@ -2955,7 +2997,16 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         position += 1;
                     }
                     let name=&source[start..position];
-                    if name.eq_ignore_ascii_case("not") || name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where") {
+                    if name.eq_ignore_ascii_case("before") || name.eq_ignore_ascii_case("after") {
+                        // CSS 2 legacy spelling is still used by major sites.
+                        // Like ::before/::after, it is terminal and never a DOM target.
+                        if state.in_has { return None; }
+                        target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else {SelectorTarget::After};
+                        skip_selector_space(bytes,&mut position);
+                        if position!=bytes.len() {return None;}
+                        specificity.2+=1;
+                        break;
+                    } else if name.eq_ignore_ascii_case("not") || name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where") {
                         let negation = name.eq_ignore_ascii_case("not");
                         let arguments = selector_groups::arguments(source, &mut position, depth, !negation, state)?;
                         if !name.eq_ignore_ascii_case("where") {
@@ -3328,9 +3379,18 @@ fn matches_selector(
     context: &MatchContext<'_>,
     budget: &mut usize,
 ) -> bool {
-    if selector.target!=SelectorTarget::Element {
-        // Recognizing a valid pseudo target preserves atomic style lists; no
-        // generated node exists in this renderer and none matches an Element.
+    matches_selector_target(selector,node,context,budget,SelectorTarget::Element)
+}
+
+fn matches_selector_target(
+    selector: &Selector,
+    node: usize,
+    context: &MatchContext<'_>,
+    budget: &mut usize,
+    target: SelectorTarget,
+) -> bool {
+    if selector.target!=target {
+        // Generated boxes never enter DOM selector results or element styles.
         if *budget!=0 {*budget-=1;}
         return false;
     }

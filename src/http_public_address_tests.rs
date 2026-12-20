@@ -137,8 +137,8 @@ fn local_use_nat64_embedded_private_requires_lna_before_connector() {
         ("64:ff9b:1:7f00:0:100::", AddressSpace::Loopback),
         ("64:ff9b:1:c0a8:1:400::", AddressSpace::Local),
         ("64:ff9b:1:c0a8:1:4ff:1:2", AddressSpace::Local),
-        ("64:ff9b:1:808:8:800::", AddressSpace::Public),
-        ("64:ff9b:1:c0a8:101:400::", AddressSpace::Public),
+        ("64:ff9b:1:808:8:800::", AddressSpace::Local),
+        ("64:ff9b:1:c0a8:101:400::", AddressSpace::Local),
         ("64:ff9b:2:c0a8:1:400::", AddressSpace::Public),
     ] {
         assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
@@ -162,13 +162,47 @@ fn local_use_nat64_embedded_private_requires_lna_before_connector() {
     assert!(error.contains("insecure page"), "{error}");
     assert!(connector.0.is_empty(), "local-use translated private destination reached connector");
     assert!(owner.take_prompt().is_none());
-    let public = endpoint("64:ff9b:1:808:8:800::");
+    let public = endpoint("64:ff9b::808:808");
     let ticket = trace.begin("GET", &target.display(), "image");
     let mut public_connector = RecordingConnector::default();
     assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
         Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
         |_, _| Ok(std::iter::once(public)), &mut public_connector, false, Some(&access)).is_err());
-    assert_eq!(public_connector.0, [public], "translated public IPv4 remains reachable");
+    assert_eq!(public_connector.0, [public], "well-known NAT64 public IPv4 remains reachable");
+}
+
+#[test]
+fn local_use_nat64_other_prefix_lengths_require_network_admission() {
+    // RFC 6052 permits /56, /64 and /96 encodings below the RFC 8215
+    // local-use /48. Each encodes 192.168.1.4 or 127.0.0.1.
+    for (ip, expected) in [
+        ("64:ff9b:1:56c0:a8:104::", AddressSpace::Local),
+        ("64:ff9b:1:567f:0:1::", AddressSpace::Loopback),
+        ("64:ff9b:1:6400:c0:a801:400::", AddressSpace::Local),
+        ("64:ff9b:1:6400:7f:0:100::", AddressSpace::Loopback),
+        ("64:ff9b:1:9600:0:0:c0a8:104", AddressSpace::Local),
+        ("64:ff9b:1:9600:0:0:7f00:1", AddressSpace::Loopback),
+    ] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), expected, "{ip}");
+        let target = crate::url::parse("https://alias.example/device").unwrap().0;
+        let owner = Arc::new(LocalNetworkAccess::default());
+        let access = DocumentAccess {
+            owner: owner.clone(),
+            origin: crate::url::parse("http://public.example/").unwrap().0,
+            source: AddressSpace::Public,
+            generation: 0,
+        };
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(endpoint(ip))), &mut connector, false,
+            Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{ip}: {error}");
+        assert!(connector.0.is_empty(), "{ip} reached the connector before LNA");
+        assert!(owner.take_prompt().is_none());
+    }
 }
 
 #[test]
