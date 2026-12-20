@@ -6,6 +6,7 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Value {
     Number(f64),
+    Calculated(f64, bool),
     Initial(&'static str),
     Inherit,
     RevertLayer,
@@ -26,9 +27,11 @@ fn value(source: &str) -> Option<Value> {
         return Some(Value::RevertLayer);
     }
     if source.contains('(') {
-        return translate::math_value(source)
-            .ok()
-            .map(|_| Value::Unsupported);
+        translate::math_value(source).ok()?;
+        return Some(match sizing_math::opacity(source) {
+            Some((number, percentage)) => Value::Calculated(number, percentage),
+            None => Value::Unsupported,
+        });
     }
     let end = translate::number_end(source)?;
     let percentage = &source[end..] == "%";
@@ -44,6 +47,7 @@ fn value(source: &str) -> Option<Value> {
 
 pub(crate) enum Specified<'a> {
     Number(f64),
+    Calculated(f64, bool),
     Text(&'a str),
     Unsupported,
 }
@@ -52,6 +56,9 @@ impl Specified<'_> {
     pub(crate) fn serialize(&self) -> Result<String, String> {
         match self {
             Self::Number(n) if n.is_finite() => Ok(n.to_string()),
+            Self::Calculated(n, percentage) if n.is_finite() =>
+                Ok(format!("calc({}{})", if *n == 0.0 { 0.0 } else { *n },
+                    if *percentage { "%" } else { "" })),
             Self::Text(text) => Ok((*text).to_owned()),
             _ => Err("The specified opacity exceeds the supported numeric serialization.".into()),
         }
@@ -61,6 +68,7 @@ impl Specified<'_> {
 pub(crate) fn specified(source: &str) -> Option<Specified<'_>> {
     match value(source) {
         Some(Value::Number(n)) => Some(Specified::Number(n)),
+        Some(Value::Calculated(n, percentage)) => Some(Specified::Calculated(n, percentage)),
         Some(Value::Initial(s)) => Some(Specified::Text(s)),
         Some(Value::Inherit) => Some(Specified::Text("inherit")),
         Some(Value::RevertLayer) => Some(Specified::Text("revert-layer")),
@@ -71,7 +79,25 @@ pub(crate) fn specified(source: &str) -> Option<Specified<'_>> {
 }
 
 pub(super) fn valid_declaration(source: &str) -> bool {
-    value(source).is_some() || custom_properties::has_var(source)
+    // Admission keeps the established capability boundary without allocating
+    // arithmetic stacks before the cascade or CSSOM caller charges them.
+    if source.contains('(') {
+        return translate::math_value(source.trim_matches(|ch|
+            matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000c}'))).is_ok()
+            || custom_properties::has_var(source);
+    }
+    value(source).is_some()
+}
+
+fn budgeted_value(source: &str, budget: &mut custom_properties::Budget) -> Option<Value> {
+    let source = source.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000c}'));
+    if source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) {
+        let (work, copies) = sizing_math::cost(source);
+        if budget.work(work).and_then(|_| budget.copy(copies)).is_err() {
+            return Some(Value::Unsupported);
+        }
+    }
+    value(source)
 }
 
 /// The existing priority-ordered pass supplies the stylesheet checkpoint.
@@ -91,15 +117,17 @@ pub(super) fn apply(
     let substituted = custom_properties::has_var(&declaration.value);
     let parsed = if substituted {
         match variables.substitute(&declaration.value, budget) {
-            Ok(Some(text)) => value(&text).or(Some(Value::Initial("initial"))),
+            Ok(Some(text)) => budgeted_value(&text, budget).or(Some(Value::Initial("initial"))),
             Ok(None) => Some(Value::Initial("initial")),
             Err(()) => Some(Value::Unsupported),
         }
     } else {
-        value(&declaration.value)
+        budgeted_value(&declaration.value, budget)
     };
     let computed = match parsed {
         Some(Value::Number(number)) => (number.clamp(0.0, 1.0), true),
+        Some(Value::Calculated(number, percentage)) =>
+            ((if percentage { number / 100.0 } else { number }).clamp(0.0, 1.0), true),
         Some(Value::Initial(_)) => (1.0, true),
         Some(Value::Inherit) => parent,
         Some(Value::RevertLayer) if inline => *sheet,

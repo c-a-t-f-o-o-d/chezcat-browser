@@ -243,7 +243,7 @@ fn opacity_paint_actual_app_unsupported_element_retains_fallback_and_independent
     std::fs::write(&fixture.0, r#"<!doctype html><title>Opacity_unsupported_ready</title>
 <style>html,body{margin:0;background:white}.tile{position:absolute;top:80px;width:72px;height:48px;background:#010101}#bad{left:20px}#half{left:120px;opacity:.5}#neighbor{position:absolute;left:20px;top:20px;width:200px;height:28px}#toggle{position:absolute;left:280px;top:20px;width:180px;height:32px}</style>
 <form id=f><input id=neighbor value='neighbor seed'><button id=toggle type=button>Change supported group</button></form>
-<div id=bad class=tile style='opacity:calc(.5)'></div><div id=half class=tile></div>
+<div id=bad class=tile style='opacity:min(.5,.75)'></div><div id=half class=tile></div>
 <script>getComputedStyle(document.getElementById('bad')).opacity;document.title='Unreached_unsupported';</script>
 <script>
 if(document.title!=='Opacity_unsupported_ready'||getComputedStyle(document.getElementById('half')).opacity!=='0.5')throw 'independent following script and computed value';
@@ -496,6 +496,138 @@ fn group_opacity_original_app_pixels_interactions_scroll_resize_and_draw_cost() 
     }
     times.sort_unstable();
     println!("opacity witness: workload={workload} median_us={} draws=3", times[3]);
+    click(&mut app, "neighbor");
+    app.key(0x41, true, false, false);
+    app.paste("neighbor kept");
+    let neighbor = id(&app, "neighbor");
+    assert_eq!(app.forms.controls[&neighbor].value.text(), "neighbor kept");
+    click(&mut app, "activate");
+    assert_eq!(app.document.title, "Opacity_overlay_activated");
+    // Keep the compared buttons in the same unfocused state after activation.
+    click(&mut app, "neighbor");
+    for (width, height) in [(1100, 720), (1100, 780)] {
+        app.resize(width, height);
+        app.set_scroll(30);
+        assert_eq!(app.scroll, 30);
+        let _ = check(&app);
+        assert_eq!(app.forms.controls[&neighbor].value.text(), "neighbor kept");
+        clean(&app);
+    }
+}
+
+// Original matched native-App observer, frozen before production edits.
+#[test]
+fn calculated_opacity_original_app_pixels_interactions_scroll_resize_and_draw_cost() {
+    let workload = std::env::var("CHEZCAT_CALC_OPACITY_WORKLOAD").unwrap_or_else(|_| "calc-half".into());
+    if workload == "existing" {
+        let fixture = Fixture::new();
+        let app = fixture.open();
+        let expected = app.draw().pixels;
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..3 {
+                let canvas = std::hint::black_box(app.draw());
+                assert_eq!(canvas.pixels, expected);
+            }
+            times.push(start.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        println!("calculated opacity witness: workload=existing median_us={} draws=3", times[3]);
+        return;
+    }
+    let calculated = workload.starts_with("calc-");
+    let kind = workload.strip_prefix("calc-").unwrap_or(&workload);
+    let opacity = match kind { "half" => 0.5, "quarter" => 0.25, "three-quarter" => 0.75, "full" => 1.0, _ => panic!("unknown workload") };
+    let authored = if calculated { match kind {
+        "half" => "calc(.25 + .25)", "quarter" => "calc(50% / 2)",
+        "three-quarter" => "calc(100% - 25%)", "full" => "calc(200% - 50%)",
+        _ => panic!("unknown calculated workload"),
+    }} else { match kind {
+        "half" => ".5", "quarter" => ".25", "three-quarter" => ".75",
+        "full" => "1", _ => panic!("unknown literal workload"),
+    }};
+    let fixture = Fixture::new();
+    std::fs::write(&fixture.0, format!(r#"<!doctype html><title>Opacity_overlay_ready</title>
+<style>html,body{{margin:0;padding:0;background:#ffffff;color:#010101}}
+.panel{{position:absolute;top:80px;width:480px;height:280px;background:#123456}}
+#overlay{{left:20px;opacity:{authored}}}#reference{{left:540px}}
+.panel p{{position:absolute;left:12px;top:8px;margin:0;font-size:16px;line-height:22px;color:#e0c080}}
+.patch{{position:absolute;left:30px;top:70px;width:350px;height:140px;background:#b24d81}}
+.nested{{position:absolute;left:80px;top:95px;width:300px;height:160px;background:#4387c1;opacity:.5}}
+.panel button{{position:absolute;left:15px;top:235px;width:180px;height:30px;margin:0;padding:0}}
+#neighbor{{position:absolute;left:20px;top:20px;width:220px;height:28px;margin:0}}
+#bottom{{position:absolute;left:20px;top:1000px;width:480px;height:40px;background:#cccccc}}
+</style><form id=f><input id=neighbor value='neighbor seed'></form>
+<div id=overlay class=panel><p>Translucent overlay with real glyphs</p><div class=patch></div><div class=nested></div><button id=activate type=button>Activate overlay</button></div>
+<div id=reference class=panel><p>Translucent overlay with real glyphs</p><div class=patch></div><div class=nested></div><button type=button>Activate overlay</button></div><div id=bottom></div>
+<script>getComputedStyle(document.getElementById('overlay')).opacity;</script>
+<script>document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.currentTarget!==this)throw 'trusted owned overlay action';document.title='Opacity_overlay_activated';}};</script>"#)).unwrap();
+    fn expected_faults() -> usize {
+        usize::from(std::env::var("CHEZCAT_CALC_BASELINE").is_ok() &&
+            std::env::var("CHEZCAT_CALC_OPACITY_WORKLOAD").unwrap_or_else(|_| "calc-half".into()).starts_with("calc-"))
+    }
+    fn clean(app: &App) {
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        let page = app.scripting.as_ref().unwrap();
+        assert_eq!(page.error_count(), expected_faults(), "{}", page.report());
+        if expected_faults() == 1 { assert!(page.report().contains("Computed opacity unavailable within the CSS cascade limits."), "{}", page.report()); }
+        assert!(!page.has_navigation_request());
+    }
+    fn click(app: &mut App, name: &str) {
+        let node = id(app, name);
+        let r = app.page.controls.iter().find(|r| r.node == node).unwrap();
+        let (x,y) = (r.x+r.width/2,r.y+r.height/2);
+        assert_eq!(app.page.control_at(x,y),Some(node));
+        let py=y+app.content_top()-app.scroll;
+        assert!(matches!(app.pointer_down(x,py,false),PlatformAction::None));
+        assert!(matches!(app.pointer_up(x,py),PlatformAction::None));
+        clean(app);
+    }
+    let mut app = App::new();
+    app.resize(1100, 780);
+    app.set_javascript_enabled(true);
+    let load_start = std::time::Instant::now();
+    app.open(&fixture.0);
+    println!("calculated opacity witness: workload={workload} load_us={} script_errors={}", load_start.elapsed().as_micros(), app.scripting.as_ref().unwrap().error_count());
+    clean(&app);
+    assert_eq!(rect(&app, "overlay"), (20, 80, 480, 280));
+    assert_eq!(rect(&app, "reference"), (540, 80, 480, 280));
+    let check = |app: &App| {
+        let read = app.page.computed_properties.read_opacity(id(app, "overlay"));
+        if expected_faults() == 1 { assert!(read.is_err()); }
+        else { assert_eq!(read, Ok(Some(opacity))); }
+        let canvas = app.draw();
+        assert!(!app.page.opacity_draw_refused.get());
+        let mut hash = 0xcbf29ce484222325u64;
+        let mut differing = 0usize;
+        for dy in 0..280 { for dx in 0..480 {
+            let source = pixel(app, &canvas, 540 + dx, 80 + dy);
+            let mut expected = 0;
+            for shift in [0, 8, 16] {
+                expected |= ((f64::from((source >> shift) & 255) * opacity + 255.0 * (1.0 - opacity)).round() as u32) << shift;
+            }
+            let actual = pixel(app, &canvas, 20 + dx, 80 + dy);
+            differing += usize::from(actual != expected);
+            let baseline_expected = if expected_faults() == 1 { source } else { expected };
+            assert_eq!(actual, baseline_expected, "{workload} overlay {dx},{dy}");
+            hash = (hash ^ u64::from(actual)).wrapping_mul(0x100000001b3);
+        }}
+        println!("calculated opacity witness: workload={workload} size={}x{} scroll={} region_hash={hash:016x} differing_pixels={differing}", app.width, app.height, app.scroll);
+        canvas.pixels
+    };
+    let expected = check(&app);
+    let mut times = Vec::new();
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        for _ in 0..3 { last = Some(std::hint::black_box(app.draw())); }
+        let elapsed = start.elapsed().as_micros();
+        assert_eq!(last.unwrap().pixels, expected, "stable complete native frame");
+        times.push(elapsed);
+    }
+    times.sort_unstable();
+    println!("calculated opacity witness: workload={workload} median_us={} draws=3", times[3]);
     click(&mut app, "neighbor");
     app.key(0x41, true, false, false);
     app.paste("neighbor kept");

@@ -236,3 +236,24 @@ fn computed_opacity_cached_read_charges_exact_serialization_and_refuses_exhausti
     assert!(bridge.get(handle, "opacity").is_err());
     assert_eq!(bridge.state.dom_commits, commits);
 }
+
+#[test]
+fn calculated_opacity_inline_cssom_preserves_math_type_range_and_live_readback() {
+    let (mut doc,mut forms,mut page)=fixture();
+    run(&mut doc,&mut forms,&mut page,r#"
+var root=document.documentElement, style=root.style, computed=getComputedStyle(root);
+style.opacity='calc(.25 + .25)';
+if(style.opacity!=='calc(0.5)' || computed.opacity!=='0.5')throw 'specified number math or live computed value';
+style.setProperty('OPACITY','CaLc(25% + 25%)','important');
+if(style.opacity!=='calc(50%)' || computed.opacity!=='0.5')throw 'percentage math type';
+var raw='color:red;opacity:calc(200% - 50%)';
+root.setAttribute('style',raw);
+if(style.opacity!=='calc(150%)' || computed.opacity!=='1' || root.getAttribute('style')!==raw)
+    throw 'specified range, computed clamp or raw attribute';
+root.setAttribute('style','--alpha:25%;opacity:calc(var(--alpha) * 2)');
+if(style.opacity.indexOf('var(')<0 || computed.opacity!=='0.5')throw 'substitution and specified preservation';
+if(getComputedStyle(document.getElementById('neighbor')).opacity!=='1')throw 'native noninheritance';
+style.opacity='calc(-25% * 2)';
+if(style.opacity!=='calc(-50%)' || computed.opacity!=='0')throw 'negative specified and computed stages';
+"#);
+}

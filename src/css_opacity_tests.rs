@@ -138,8 +138,8 @@ fn css_opacity_unknown_winners_are_local_and_overrides_restore_certainty() {
     let (doc,out)=cascade(&format!("#parent{{--huge:{huge};opacity:var(--huge)}}#overridden{{--huge:{huge};opacity:var(--huge);opacity:.75}}"),concat!(
         "<div id=parent><div id=inherit style='opacity:inherit'></div><div id=normal></div></div>",
         "<div id=sibling style='opacity:.5'></div><div id=overridden></div>",
-        "<div id=math style='opacity:.25;opacity:calc(.25 + .25)'></div>",
-        "<div id=restored style='opacity:calc(.25 + .25);opacity:1'></div>"
+        "<div id=math style='opacity:.25;opacity:min(.25,.5)'></div>",
+        "<div id=restored style='opacity:min(.25,.5);opacity:1'></div>"
     ));
     for id in ["parent", "inherit", "math"] {
         assert_eq!(
@@ -283,5 +283,52 @@ fn css_opacity_number_serialization_is_bounded_fixed_decimal_without_negative_ze
     }
     for value in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
         assert!(serialize(value).is_none());
+    }
+}
+
+#[test]
+fn css_opacity_typed_calculations_preserve_ranges_units_variables_and_noninheritance() {
+    for (text, specified, expected) in [
+        ("calc(.25 + .25)", "calc(0.5)", 0.5),
+        ("CaLc(25% + 25%)", "calc(50%)", 0.5),
+        ("calc(100% / 4)", "calc(25%)", 0.25),
+        ("calc((1 - .25) * 2)", "calc(1.5)", 1.0),
+        ("calc(200% - 50%)", "calc(150%)", 1.0),
+        ("calc(-25% * 2)", "calc(-50%)", 0.0),
+        ("calc(1% - 1%)", "calc(0%)", 0.0),
+        ("calc(2 * calc(.5 / 2))", "calc(0.5)", 0.5),
+    ] {
+        assert_eq!(specified_opacity(text).unwrap().serialize().unwrap(), specified);
+        let (doc,out)=cascade("",&format!("<div id=target style='opacity:{text}'><div id=child></div><div id=inherited style='opacity:inherit'></div></div>"));
+        values(&doc,&out,&[("target",expected),("child",1.0),("inherited",expected)]);
+        let (doc,out)=cascade("",&format!("<div id=target style='--alpha:{text};opacity:var(--alpha)'></div>"));
+        values(&doc,&out,&[("target",expected)]);
+    }
+    // Expressions outside the existing finite typed evaluator retain its explicit
+    // capability refusal; do not silently mix numbers/percentages or erase units.
+    for text in ["calc(.25 + 25%)","calc(1px - 1px)","calc(0 * 1px)",
+        "calc(.5 / 0)","calc(1e999)","min(.25,.5)","calc(1\u{000b}+ 1)"] {
+        let (doc,out)=cascade("",&format!("<div id=target style='opacity:{text}'></div>"));
+        assert_eq!(out.computed_properties.read_opacity(node(&doc,"target")),Err(ComputedStyleUnavailable),"{text}");
+    }
+}
+
+#[test]
+fn css_opacity_calculated_work_and_copy_refusals_are_unknown_and_fresh_budget_recovers() {
+    use custom_properties::{Budget,Variables};
+    let vars=Variables::default();
+    let declaration=Declaration{name:"opacity".into(),value:"CaLc(100% / 2)".into(),important:false,stylesheet:None};
+    let (work,copies)=sizing_math::cost(&declaration.value);
+    for (w,c) in [(work+copies-1,usize::MAX),(usize::MAX,copies-1)] {
+        let mut style=Style::default();style.opacity=0.25;
+        let mut sheet=(0.75,true);let mut known=true;
+        let mut budget=Budget::with_remaining(w,c);
+        apply(&mut style,&declaration,false,&mut sheet,(0.6,true),&mut known,&vars,&mut budget);
+        assert!(!known);
+        let(_,_,wr,cr)=budget.usage();assert!(wr||cr);
+        let mut fresh=Budget::with_remaining(work+copies,copies);
+        apply(&mut style,&declaration,false,&mut sheet,(0.6,true),&mut known,&vars,&mut fresh);
+        assert!(known);assert_eq!(style.opacity,0.5);assert_eq!(sheet,(0.5,true));
+        assert_eq!(fresh.remaining(),(0,0));
     }
 }
