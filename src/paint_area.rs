@@ -37,6 +37,22 @@ impl Sum {
         }
     }
 
+    fn over_coverage(self, weight: u64, background: u32, coverage: u32) -> u32 {
+        if coverage == 255 { return self.over(weight, background); }
+        if coverage == 0 || self.alpha == 0 { return background; }
+        // Keep premultiplied sums unrounded through geometric coverage. The
+        // existing bounded normalization times 255 remains safely inside u64.
+        let denominator = 65_025 * weight;
+        let remaining = denominator - self.alpha * u64::from(coverage);
+        let mut output = 0;
+        for (color, shift) in self.rgb.into_iter().zip([0, 8, 16]) {
+            let value = (color * u64::from(coverage)
+                + u64::from((background >> shift) & 255) * remaining + denominator / 2) / denominator;
+            output |= (value as u32) << shift;
+        }
+        output
+    }
+
     fn over(self, weight: u64, background: u32) -> u32 {
         if self.alpha == 0 {
             return background;
@@ -135,6 +151,7 @@ pub(super) fn image(
     size: (usize, usize),
     bitmap: &Bitmap,
     visible: (usize, usize, usize, usize),
+    mask: Option<super::RoundedImageClip>,
 ) -> bool {
     let (left, top, right, bottom) = visible;
     let (width, height) = size;
@@ -193,7 +210,8 @@ pub(super) fn image(
             }
             for (x, sum) in (left..right).zip(&output) {
                 let destination = &mut canvas.pixels[y * canvas.width + x];
-                *destination = sum.over(bitmap.width as u64 * y_weight, *destination);
+                *destination = if let Some(mask) = mask { sum.over_coverage(bitmap.width as u64 * y_weight, *destination, mask.coverage(x, y)) }
+                    else { sum.over(bitmap.width as u64 * y_weight, *destination) };
             }
         }
     } else {
@@ -230,7 +248,8 @@ pub(super) fn image(
                 );
                 sum.add(row[horizontal.second - first], u64::from(horizontal.weight));
                 let destination = &mut canvas.pixels[y * canvas.width + x];
-                *destination = sum.over(bitmap.height as u64 * 256, *destination);
+                *destination = if let Some(mask) = mask { sum.over_coverage(bitmap.height as u64 * 256, *destination, mask.coverage(x, y)) }
+                    else { sum.over(bitmap.height as u64 * 256, *destination) };
             }
         }
     }

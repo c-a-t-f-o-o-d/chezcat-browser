@@ -444,6 +444,14 @@ impl Canvas {
         bitmap: &crate::image::Bitmap,
         rendering: crate::css::ImageRendering,
     ) {
+        self.image_filtered_with_clip(x, y, w, h, bitmap, rendering, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn image_filtered_with_clip(
+        &mut self, x: i32, y: i32, w: i32, h: i32, bitmap: &crate::image::Bitmap,
+        rendering: crate::css::ImageRendering, mask: Option<RoundedImageClip>,
+    ) {
         if w <= 0 || h <= 0 || bitmap.width == 0 || bitmap.height == 0 || self.pixels.is_empty() {
             return;
         }
@@ -481,8 +489,10 @@ impl Canvas {
                 let source = &bitmap.pixels[source_row + source_left
                     ..source_row + source_left + right - left];
                 let destination = &mut self.pixels[py * self.width + left..py * self.width + right];
-                for (dst, &pixel) in destination.iter_mut().zip(source) {
-                    *dst = image_source_over(pixel, *dst);
+                for (column, (dst, &pixel)) in destination.iter_mut().zip(source).enumerate() {
+                    *dst = if let Some(mask) = mask {
+                        image_mix_coverage([pixel; 4], 0, 0, *dst, mask.coverage(left + column, py), None)
+                    } else { image_source_over(pixel, *dst) };
                 }
             }
             return;
@@ -499,6 +509,7 @@ impl Canvas {
                 (w as usize, h as usize),
                 bitmap,
                 (left, top, right, bottom),
+                mask,
             )
         {
             return;
@@ -540,9 +551,28 @@ impl Canvas {
                     bitmap.pixels[vertical.second * bitmap.width + horizontal.first],
                     bitmap.pixels[vertical.second * bitmap.width + horizontal.second],
                 ];
-                *dst = image_mix(samples, horizontal.weight, vertical.weight, *dst);
+                *dst = if let Some(mask) = mask {
+                    image_mix_coverage(samples, horizontal.weight, vertical.weight, *dst, mask.coverage(px, py), None)
+                } else { image_mix(samples, horizontal.weight, vertical.weight, *dst) };
             }
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RoundedImageClip {
+    rect: ClipRect,
+    radius: f64,
+}
+
+impl RoundedImageClip {
+    fn coverage(self, x: usize, y: usize) -> u32 {
+        radius::rounded_coverage(
+            (x as i64 - i64::from(self.rect.left)) as f64 + 0.5,
+            (y as i64 - i64::from(self.rect.top)) as f64 + 0.5,
+            f64::from(self.rect.right.saturating_sub(self.rect.left)),
+            f64::from(self.rect.bottom.saturating_sub(self.rect.top)), self.radius,
+        )
     }
 }
 
@@ -961,6 +991,14 @@ impl Canvas {
         bitmap: &crate::image::Bitmap,
         presentation: ImagePresentation,
     ) {
+        self.rounded_fitted_image(rect, bitmap, presentation, 0.0);
+    }
+
+    pub(crate) fn rounded_fitted_image(
+        &mut self, rect: ClipRect, bitmap: &crate::image::Bitmap,
+        presentation: ImagePresentation, radius: f32,
+    ) {
+        if !radius.is_finite() { return; }
         let width = rect.right.saturating_sub(rect.left);
         let height = rect.bottom.saturating_sub(rect.top);
         if width <= 0 || height <= 0 || bitmap.width == 0 || bitmap.height == 0 {
@@ -1010,11 +1048,11 @@ impl Canvas {
         self.set_clip(Some(clip.intersect(rect)));
         let width = dw.round().clamp(1.0, 1_000_000_000.0) as i32;
         let height = dh.round().clamp(1.0, 1_000_000_000.0) as i32;
-        if presentation.rendering == crate::css::ImageRendering::Auto {
-            self.image(x, y, width, height, bitmap);
-        } else {
-            self.image_filtered(x, y, width, height, bitmap, presentation.rendering);
-        }
+        let mask = (radius > 0.0).then(|| RoundedImageClip { rect,
+            radius: f64::from(radius).min(f64::from(rect.right.saturating_sub(rect.left)
+                .min(rect.bottom.saturating_sub(rect.top))) * 0.5),
+        });
+        self.image_filtered_with_clip(x, y, width, height, bitmap, presentation.rendering, mask);
         self.set_clip(Some(clip));
     }
 }

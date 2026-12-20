@@ -361,3 +361,127 @@ fn enormous_css_expansion_is_bounded_by_visible_pixels_and_invalid_bitmaps_are_i
     );
     assert_eq!(canvas.pixels, before);
 }
+
+fn rounded_image_covered_reference(
+    bitmap: &Bitmap,
+    px: usize,
+    py: usize,
+    width: usize,
+    height: usize,
+    background: u32,
+    coverage: u32,
+) -> u32 {
+    fn weights(offset: usize, source: usize, destination: usize) -> Vec<(usize, f64)> {
+        if destination < source {
+            let left = offset as f64 * source as f64 / destination as f64;
+            let right = (offset + 1) as f64 * source as f64 / destination as f64;
+            (0..source)
+                .filter_map(|index| {
+                    let covered = right.min(index as f64 + 1.0) - left.max(index as f64);
+                    (covered > 0.0).then_some((index, covered / (right - left)))
+                })
+                .collect()
+        } else {
+            let center = ((offset as f64 + 0.5) * source as f64 / destination as f64 - 0.5)
+                .clamp(0.0, source as f64 - 1.0);
+            let first = center.floor() as usize;
+            let fraction = center - first as f64;
+            vec![
+                (first, 1.0 - fraction),
+                ((first + 1).min(source - 1), fraction),
+            ]
+        }
+    }
+    let columns = weights(px, bitmap.width, width);
+    let rows = weights(py, bitmap.height, height);
+    let mut alpha = 0.0;
+    let mut rgb = [0.0; 3];
+    for (y, wy) in rows {
+        for &(x, wx) in &columns {
+            let pixel = bitmap.pixels[y * bitmap.width + x];
+            let a = (pixel >> 24) as f64 / 255.0;
+            alpha += a * wx * wy;
+            for (channel, shift) in rgb.iter_mut().zip([0, 8, 16]) {
+                *channel += ((pixel >> shift) & 255) as f64 * a * wx * wy;
+            }
+        }
+    }
+    let mut output = 0;
+    for (value, shift) in rgb.into_iter().zip([0, 8, 16]) {
+        let fraction = f64::from(coverage) / 255.0;
+        let channel = (value * fraction + ((background >> shift) & 255) as f64 * (1.0 - alpha * fraction)).round() as u32;
+        output |= channel << shift;
+    }
+    output
+}
+
+fn rounded_image_test_coverage(rect: ClipRect, x: usize, y: usize, radius: f32) -> u32 {
+    let (width,height)=((rect.right-rect.left) as f64,(rect.bottom-rect.top) as f64);
+    let r=f64::from(radius.max(0.0)).min(width.min(height)/2.0);
+    let (px,py)=(x as f64+0.5-f64::from(rect.left),y as f64+0.5-f64::from(rect.top));
+    if px<0.0||py<0.0||px>=width||py>=height{return 0;}
+    if r==0.0 || (px>=r && px<=width-r) || (py>=r && py<=height-r) { return 255; }
+    let cx=px.clamp(r,width-r);let cy=py.clamp(r,height-r);
+    ((r+0.5-(px-cx).hypot(py-cy)).clamp(0.0,1.0)*255.0).round() as u32
+}
+
+#[test]
+fn rounded_image_content_fitting_filter_alpha_and_clip_matrix() {
+    let bitmap=asymmetric();let background=0xc86432;let mut cases=0;
+    for fit in [ObjectFit::Fill,ObjectFit::Contain,ObjectFit::Cover,ObjectFit::None,ObjectFit::ScaleDown] {
+        for rendering in [ImageRendering::Auto,ImageRendering::Smooth,ImageRendering::HighQuality,ImageRendering::CrispEdges,ImageRendering::Pixelated] {
+            for (width,height) in [(3,2),(12,8),(2,1),(5,13)] {
+                let rect=ClipRect::new(2,3,width,height);
+                let presentation=ImagePresentation{fit,rendering,position:[(0.8,-1.0),(0.2,1.0)],natural:(3.0,2.0)};
+                for radius in [0.25,2.5,1000.0] {for clip in [ClipRect::new(0,0,18,18),ClipRect::new(3,4,7,6)] {
+                    let mut square=Canvas::new(18,18);square.fill_rect(0,0,18,18,background);square.set_clip(Some(clip));
+                    let mut rounded=Canvas::new(18,18);rounded.fill_rect(0,0,18,18,background);rounded.set_clip(Some(clip));
+                    square.fitted_image(rect,&bitmap,presentation);rounded.rounded_fitted_image(rect,&bitmap,presentation,radius);
+                    assert_eq!(rounded.clip(),clip);
+                    for y in 0..18 {for x in 0..18 {
+                        let coverage=if clip.contains(x as i32,y as i32){rounded_image_test_coverage(rect,x,y,radius)}else{0};
+                        let source=square.pixels[y*18+x];let actual=rounded.pixels[y*18+x];
+                        let mut expected=0;
+                        for shift in [0,8,16] { expected|=((((source>>shift)&255)*coverage+((background>>shift)&255)*(255-coverage)+127)/255)<<shift; }
+                        // One final composite can differ by one level from the
+                        // independently rounded square control followed by coverage.
+                        assert_channels_close(actual,expected);
+                        if coverage==255 {assert_eq!(actual,source,"Full coverage preserves exact existing filter output");}
+                        if coverage==0 {assert_eq!(actual,background);}
+                    }}
+                    cases+=1;
+                }}
+            }
+        }
+    }
+    assert_eq!(cases,600);
+}
+
+#[test]
+fn rounded_image_content_area_matches_independent_covered_reference() {
+    let bitmap=asymmetric();let background=0x324b65;
+    for (width,height) in [(3,2),(9,7),(2,1),(1,1),(7,1),(1,8)] {
+        let rect=ClipRect::new(0,0,width,height);
+        for radius in [0.25,1.5,1000.0] {
+            let mut canvas=Canvas::new(width as usize,height as usize);canvas.fill_rect(0,0,width,height,background);
+            canvas.rounded_fitted_image(rect,&bitmap,ImagePresentation{fit:ObjectFit::Fill,rendering:ImageRendering::Auto,position:[(0.5,0.0);2],natural:(3.0,2.0)},radius);
+            for y in 0..height as usize {for x in 0..width as usize {
+                let coverage=rounded_image_test_coverage(rect,x,y,radius);
+                assert_channels_close(canvas.pixels[y*width as usize+x],rounded_image_covered_reference(&bitmap,x,y,width as usize,height as usize,background,coverage));
+            }}
+        }
+    }
+}
+
+#[test]
+fn rounded_image_content_zero_radius_invalid_radius_and_extremes_are_bounded() {
+    let bitmap=asymmetric();let presentation=ImagePresentation{fit:ObjectFit::Fill,rendering:ImageRendering::Auto,position:[(0.5,0.0);2],natural:(3.0,2.0)};
+    let rect=ClipRect::new(-2,-1,13,11);
+    let mut plain=Canvas::new(10,10);plain.fill_rect(0,0,10,10,0xc86432);
+    let mut zero=Canvas::new(10,10);zero.fill_rect(0,0,10,10,0xc86432);
+    plain.fitted_image(rect,&bitmap,presentation);zero.rounded_fitted_image(rect,&bitmap,presentation,0.0);assert_eq!(plain.pixels,zero.pixels);
+    let before=zero.pixels.clone();let clip=zero.clip();
+    for (rect,radius) in [(rect,f32::NAN),(rect,f32::INFINITY),(ClipRect::new(i32::MAX,i32::MAX,20,20),4.0),(ClipRect::new(i32::MIN,i32::MIN,20,20),4.0)] {
+        zero.rounded_fitted_image(rect,&bitmap,presentation,radius);assert_eq!(zero.pixels,before);assert_eq!(zero.clip(),clip);
+    }
+}

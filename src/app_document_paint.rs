@@ -277,6 +277,7 @@ impl DocumentPainter<'_> {
                     width,
                     height,
                     presentation,
+                    radius,
                 } => {
                     let y = y + top - self.scroll;
                     if y >= bottom || y.saturating_add(height) <= top
@@ -300,10 +301,11 @@ impl DocumentPainter<'_> {
                             continue;
                         }
                         if let Some(bitmap) = self.images.get(&node) {
-                            canvas.fitted_image(
+                            canvas.rounded_fitted_image(
                                 crate::paint::ClipRect::new(x, y, width, height),
                                 bitmap,
                                 presentation,
+                                radius,
                             );
                             continue;
                         }
