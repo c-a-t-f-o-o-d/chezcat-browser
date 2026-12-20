@@ -1,4 +1,4 @@
-//! Explicit, non-spanning grid columns shared by styles and CSSOM writes.
+//! Explicit grid column tracks and numeric row-flow placement.
 //! https://www.w3.org/TR/2025/CRD-css-grid-2-20250326/#track-sizing
 use super::*;
 use std::rc::Rc;
@@ -135,9 +135,79 @@ fn parse(source: &str, budget: &mut custom_properties::Budget) -> Result<Option<
     list(&value, true, budget).map(|value| value.map(|tracks| GridColumns(Some(Rc::new(tracks)))))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GridLine {
+    #[default]
+    Auto,
+    Line(i32),
+    Span(usize),
+}
+
+fn grid_line(value: &str) -> Option<GridLine> {
+    let mut parts = value.split_ascii_whitespace();
+    let first = parts.next()?;
+    let second = parts.next();
+    if parts.next().is_some() { return None; }
+    match (first, second) {
+        ("auto", None) => Some(GridLine::Auto),
+        (n, None) => n.parse::<i32>().ok().filter(|n| *n != 0).map(GridLine::Line),
+        ("span", Some(n)) | (n, Some("span")) => {
+            n.parse::<usize>().ok().filter(|n| *n > 0).map(GridLine::Span)
+        }
+        _ => None,
+    }
+}
+
+fn placement(name: &str, value: &str, mut lines: [GridLine; 2]) -> Option<[GridLine; 2]> {
+    match name {
+        "grid-column-start" => lines[0] = grid_line(value)?,
+        "grid-column-end" => lines[1] = grid_line(value)?,
+        "grid-column" => {
+            let mut parts = value.split('/');
+            lines[0] = grid_line(parts.next()?)?;
+            lines[1] = match parts.next() {
+                Some(end) => grid_line(end)?,
+                None => GridLine::Auto,
+            };
+            if parts.next().is_some() { return None; }
+        }
+        _ => return None,
+    }
+    Some(lines)
+}
+
+fn apply_placement(
+    style: &mut Style, parent: &Style, name: &str, value: &str, variable: bool,
+    inline: bool, sheet: &mut [GridLine; 2],
+) {
+    let mut next = style.grid_column;
+    if !wide(value) {
+        if let Some(parsed) = placement(name, value, next) {
+            next = parsed;
+        } else if !variable {
+            return;
+        } else {
+            next = placement(name, "auto", next).unwrap();
+        }
+    } else {
+        let source = match value {
+            "inherit" => parent.grid_column,
+            "revert-layer" if inline => *sheet,
+            _ => [GridLine::Auto; 2],
+        };
+        match name {
+            "grid-column-start" => next[0] = source[0],
+            "grid-column-end" => next[1] = source[1],
+            _ => next = source,
+        }
+    }
+    style.grid_column = next;
+    if !inline { *sheet = next; }
+}
+
 pub(super) fn apply(
     style: &mut Style, parent: &Style, declaration: &Declaration, inline: bool,
-    sheet: &mut GridColumns, variables: &custom_properties::Variables,
+    sheet: &mut GridColumns, placement_sheet: &mut [GridLine; 2], variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> Result<(), ()> {
     let variable = custom_properties::has_var(&declaration.value);
@@ -149,6 +219,10 @@ pub(super) fn apply(
     budget.work(source.len())?;
     budget.copy(source.len())?;
     let value = source.trim_ascii().to_ascii_lowercase();
+    if declaration.name != "grid-template-columns" {
+        apply_placement(style, parent, &declaration.name, &value, variable, inline, placement_sheet);
+        return Ok(());
+    }
     let next = if value == "inherit" { Some(parent.grid_columns.clone()) }
         else if inline && value == "revert-layer" { Some(sheet.clone()) }
         else if wide(&value) { Some(GridColumns::default()) }

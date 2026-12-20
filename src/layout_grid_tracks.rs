@@ -1,4 +1,4 @@
-//! Track sizing for independent, row-flow grid items with no spanning.
+//! Numeric column placement and track sizing for row-flow grids.
 //! Track bases, growth limits and flexible fractions remain distinct phases.
 use super::*;
 use super::grid::GridEntry;
@@ -26,6 +26,29 @@ struct Size {
     auto: bool,
     preferred: f64,
     frozen: bool,
+}
+
+// Resolve numeric lines within the explicit grid. A negative line counts
+// back from the final edge. Out-of-grid placements still use auto flow.
+fn placement(lines: [css::grid_tracks::GridLine; 2], count: usize) -> Option<(Option<usize>, usize)> {
+    use css::grid_tracks::GridLine::{Auto, Line, Span};
+    let edge = |line: i32| {
+        let index = if line > 0 { i64::from(line) - 1 } else { count as i64 + 1 + i64::from(line) };
+        usize::try_from(index).ok().filter(|&n| n <= count)
+    };
+    let (start, span) = match lines {
+        [Line(a), Line(b)] => {
+            let (a, b) = (edge(a)?, edge(b)?);
+            (Some(a.min(b)), a.abs_diff(b).max(1))
+        }
+        [Line(a), Span(n)] => (Some(edge(a)?), n),
+        [Line(a), Auto] => (Some(edge(a)?), 1),
+        [Span(n), Line(b)] => (Some(edge(b)?.checked_sub(n)?), n),
+        [Auto, Line(b)] => (Some(edge(b)?.checked_sub(1)?), 1),
+        [Span(n), _] | [Auto, Span(n)] => (None, n),
+        [Auto, Auto] => (None, 1),
+    };
+    (span > 0 && start.unwrap_or(0).checked_add(span)? <= count).then_some((start, span))
 }
 
 impl Engine<'_> {
@@ -64,11 +87,30 @@ impl Engine<'_> {
                 }
                 if !has_text { continue; }
             }
-            entries.push(GridEntry { nodes: start..cursor, element, positioned });
+            entries.push(GridEntry { nodes: start..cursor, element, positioned, columns: 0..1, row: 0 });
         }
         if self.item_order.reorders(node) {
             if !self.grid_work(entries.len().saturating_mul(entries.len().max(1).ilog2() as usize + 2)) { return None; }
             entries.sort_unstable_by_key(|entry| self.item_order.visual_rank(children[entry.nodes.start]));
+        }
+        // Retain the same placement for intrinsic sizing and final layout.
+        // Positioned children do not consume cells in the sparse row cursor.
+        let count = self.styles[node].grid_columns.tracks().map_or(1, |tracks| tracks.len());
+        let mut row = 0;
+        let mut cursor = 0;
+        for entry in &mut entries {
+            if entry.positioned { continue; }
+            let (start, span) = if entry.element && count > 1 {
+                placement(self.styles[children[entry.nodes.start]].grid_column, count).unwrap_or((None, 1))
+            } else { (None, 1) };
+            let mut column = start.unwrap_or(cursor);
+            if column < cursor || column + span > count {
+                row += 1;
+                column = start.unwrap_or(0);
+            }
+            cursor = column + span;
+            entry.columns = column..cursor;
+            entry.row = row;
         }
         Some(entries)
     }
@@ -137,10 +179,30 @@ impl Engine<'_> {
         let mut contributions = Vec::new();
         contributions.try_reserve_exact(count).ok()?;
         contributions.resize(count, Contribution::default());
-        let mut item = 0;
+        let gap = if width.is_none() && style.gap[1].has_percentage() { 0 }
+            else { self.length(style.gap[1], width.unwrap_or(0), style).unwrap_or(0).max(0) };
         for entry in entries {
             if entry.positioned { continue; }
-            let column = item % count;
+            let column = entry.columns.start;
+            let span = entry.columns.len();
+            if span > 1 {
+                if !self.grid_work(span) { return None; }
+                let value = self.grid_contribution(node, entry, None, depth)?;
+                let gaps = f64::from(gap) * (span - 1) as f64;
+                let share = |value: f64| (value - gaps).max(0.0) / span as f64;
+                // A multi-track item crossing a flexible track does not
+                // impose its automatic minimum separately on each track.
+                let flexible = tracks[entry.columns.clone()].iter().any(|t| matches!(t.max, Breadth::Flex(_)));
+                for track in &mut contributions[entry.columns.clone()] {
+                    if !flexible {
+                        track.minimum = track.minimum.max(share(value.minimum));
+                    }
+                    track.min_content = track.min_content.max(share(value.min_content));
+                    track.limited_min_content = track.limited_min_content.max(share(value.limited_min_content));
+                    track.max_content = track.max_content.max(share(value.max_content));
+                }
+                continue;
+            }
             let maximum = match tracks[column].max {
                 Breadth::Length(length) if width.is_some() || !length.has_percentage() =>
                     self.length(length, width.unwrap_or(0), style).map(|value| value.max(0)),
@@ -152,7 +214,6 @@ impl Engine<'_> {
             value.min_content = value.min_content.max(contribution.min_content);
             value.limited_min_content = value.limited_min_content.max(contribution.limited_min_content);
             value.max_content = value.max_content.max(contribution.max_content);
-            item += 1;
         }
         let mut sizes = Vec::new();
         sizes.try_reserve_exact(count).ok()?;
@@ -178,8 +239,6 @@ impl Engine<'_> {
                 auto: track.max == Breadth::Auto || matches!(track.max, Breadth::Length(value) if value.has_percentage() && width.is_none()),
                 preferred: contribution.max_content, frozen: !matches!(track.max, Breadth::Flex(value) if value > 0.0) });
         }
-        let gap = if width.is_none() && style.gap[1].has_percentage() { 0 }
-            else { self.length(style.gap[1], width.unwrap_or(0), style).unwrap_or(0).max(0) };
         let gaps = f64::from(gap) * count.saturating_sub(1) as f64;
         if minimum { return Some(sizes); }
         if let Some(width) = width {
