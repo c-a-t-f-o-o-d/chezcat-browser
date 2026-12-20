@@ -648,8 +648,11 @@ impl App {
             Ok(()) => cleared.push("learned HTTPS rules".into()),
             Err(error) => failed.push(format!("HTTPS rules: {error}")),
         }
-        self.local_network_access.revoke_all();
-        cleared.push("this tab's local-network permissions".into());
+        if self.local_network_access.revoke_all() {
+            cleared.push("this tab's local-network permissions".into());
+        } else {
+            failed.push("local-network permissions: permission state is unavailable".into());
+        }
         if failed.is_empty() {
             self.leave_browser_panel();
             if let Some(panel) = &mut self.browser_panel { panel.error.clear(); }
@@ -2213,9 +2216,13 @@ impl App {
             Action::HistoryClear => self.show_history_clear(),
             Action::PrivacyOptions => self.show_privacy_options(),
             Action::LocalNetworkClear => {
-                self.local_network_access.revoke_all();
-                self.status = "Revoked this tab's local-network permissions.".into();
-                self.leave_browser_panel();
+                if self.local_network_access.revoke_all() {
+                    self.status = "Revoked this tab's local-network permissions.".into();
+                    self.leave_browser_panel();
+                } else {
+                    self.status = "Could not revoke this tab's local-network permissions: permission state is unavailable.".into();
+                    if let Some(panel) = &mut self.browser_panel { panel.error = self.status.clone(); }
+                }
             },
             Action::BrowsingClear => self.show_browsing_clear(),
             Action::ConfirmBrowsingClear => self.confirm_browsing_clear(),
@@ -3626,6 +3633,29 @@ mod local_network_ui_tests {
             app.confirm_local_network_prompt(prompt.token, false);
             assert!(request.join().unwrap().unwrap_err().contains("permission was denied"));
         });
+    }
+
+    #[test]
+    fn privacy_clear_actions_report_unavailable_permission_state() {
+        let mut app = App::new();
+        app.local_network_access.poison_permission_state_for_test();
+        app.show_privacy_options();
+        app.browser_activate(Action::LocalNetworkClear);
+        assert!(app.status.starts_with("Could not revoke this tab's local-network permissions"),
+            "a failed revocation was reported as success: {}", app.status);
+        assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::Privacy));
+        assert_eq!(app.browser_panel.as_ref().unwrap().error, app.status);
+
+        let mut app = App::new();
+        app.local_network_access.poison_permission_state_for_test();
+        app.show_privacy_options();
+        app.show_browsing_clear();
+        app.confirm_browsing_clear();
+        assert!(app.status.starts_with("Partially cleared browsing state"), "{}", app.status);
+        assert!(app.status.contains("failed: local-network permissions: permission state is unavailable"),
+            "combined Privacy clear hid the failed permission revocation: {}", app.status);
+        assert!(matches!(app.browser_panel.as_ref().unwrap().kind, PanelKind::BrowsingClear));
+        assert_eq!(app.browser_panel.as_ref().unwrap().error, app.status);
     }
 
     #[test]

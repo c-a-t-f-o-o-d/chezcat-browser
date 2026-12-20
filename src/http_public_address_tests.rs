@@ -336,7 +336,7 @@ fn local_network_socket_admission_denies_insecure_sources_and_requires_native_gr
     let mut connector = RecordingConnector::default();
     assert!(attempt(&secure, &mut connector).unwrap_err().contains("permission was denied"));
     assert!(connector.0.is_empty());
-    owner.revoke_all();
+    assert!(owner.revoke_all());
     std::thread::scope(|scope| {
         let pending = scope.spawn(|| {
             let mut connector = RecordingConnector::default();
@@ -357,7 +357,7 @@ fn local_network_socket_admission_denies_insecure_sources_and_requires_native_gr
     let mut connector = RecordingConnector::default();
     assert!(attempt(&secure, &mut connector).unwrap_err().contains("retired"));
     assert!(connector.0.is_empty(), "old document authority cannot reuse its grant");
-    owner.revoke_all();
+    assert!(owner.revoke_all());
 }
 
 #[test]
