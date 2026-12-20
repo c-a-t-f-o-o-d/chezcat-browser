@@ -492,8 +492,26 @@ impl App {
     }
     fn save_password(&mut self) {
         let Some(state) = self.passwords() else { return; };
-        let Mode::Edit { id, .. } = state.mode else { return; };
+        let Mode::Edit { id, offered } = state.mode else { return; };
         let site = state.site.text(); let username = state.username.text();
+        // Add is available without system authentication. Do not let it reach
+        // Store::upsert's deliberate existing-record update path.
+        if id.is_none() && !offered {
+            let duplicate = self.password_store.as_ref()
+                .ok_or_else(|| "Password storage is unavailable.".to_owned())
+                .and_then(|store| {
+                    store.ensure_current()?;
+                    Ok(store.matching_origin(&site)?.iter().any(|entry| entry.username == username))
+                });
+            match duplicate {
+                Ok(true) => {
+                    self.password_error("A password is already saved for this site and username. Use Edit after system verification.".into());
+                    return;
+                }
+                Err(error) => { self.password_error(error); return; },
+                Ok(false) => {},
+            }
+        }
         let mut secret = SecretText::new(state.secret.text());
         if secret.as_str().is_empty() {
             if let Some(id) = id {

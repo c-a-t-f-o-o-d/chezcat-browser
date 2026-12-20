@@ -197,6 +197,28 @@ fn password_manual_save_edit_delete_require_explicit_commits() {
 }
 
 #[test]
+fn password_manual_add_duplicate_does_not_replace_saved_secret_without_authentication() {
+    let (mut app, id, _) = seeded();
+    assert!(matches!(click(&mut app, Command::Add), PlatformAction::None));
+    replace_field(&mut app, Command::Site, "https://LOGIN.EXAMPLE.TEST:443/other");
+    replace_field(&mut app, Command::Username, USER);
+    replace_field(&mut app, Command::Secret, "Unauthorized-replacement");
+    assert!(matches!(click(&mut app, Command::Save), PlatformAction::None));
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), SECRET);
+    assert_eq!(app.password_store.as_ref().unwrap().records().len(), 2);
+    assert!(matches!(app.passwords().unwrap().mode, Mode::Edit { id: None, offered: false }));
+    assert!(app.browser_panel.as_ref().unwrap().error.contains("Edit"));
+    click(&mut app, Command::Back);
+    click(&mut app, Command::Add);
+    replace_field(&mut app, Command::Site, SITE);
+    replace_field(&mut app, Command::Username, "another@example.test");
+    replace_field(&mut app, Command::Secret, "New-fixture-secret");
+    click(&mut app, Command::Save);
+    assert_eq!(app.password_store.as_ref().unwrap().records().len(), 3);
+    assert_eq!(app.password_store.as_ref().unwrap().password(id).unwrap(), SECRET);
+}
+
+#[test]
 fn password_masked_editor_refuses_copy_and_cut_and_masks_paint() {
     let mut app = manager();
     click(&mut app, Command::Add);
