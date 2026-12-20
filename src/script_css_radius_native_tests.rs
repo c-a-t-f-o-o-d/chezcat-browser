@@ -33,3 +33,15 @@ fn css_radius_native_supported_calculations_keep_text_and_nonnegative_used_range
         assert_eq!(c[node(&d,"target")].border_radius,[Some(crate::css::Length::Px(used));4],"{value}");
     }
 }
+
+#[test]
+fn css_radius_native_equivalent_axes_keep_specified_text_and_recompute_font_changes() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,"s.cssText='font-size:16px;border-radius:1em / 16px!important';if(s.borderRadius!=='1em / 16px'||s.getPropertyPriority('border-radius')!=='important'||s.length!==5)throw 'equivalent axis metadata';");
+    let target=node(&d,"target");
+    assert_eq!(crate::css::compute(&d,&HashMap::new())[target].border_radius,[Some(crate::css::Length::Px(16.0));4]);
+    run(&mut d,&mut f,&mut p,"s.fontSize='24px';if(s.borderRadius!=='1em / 16px')throw 'specified axis text';");
+    assert_eq!(crate::css::compute(&d,&HashMap::new())[target].border_radius,[None;4]);
+    run(&mut d,&mut f,&mut p,"s.fontSize='16px';");
+    assert_eq!(crate::css::compute(&d,&HashMap::new())[target].border_radius,[Some(crate::css::Length::Px(16.0));4]);
+}
