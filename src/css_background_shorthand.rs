@@ -62,6 +62,7 @@ pub(super) fn parse(value: &str) -> Option<Background> {
         repeat: [true; 2], position: [ObjectPosition::START; 2], size: BackgroundSize::Auto,
         origin: BackgroundOrigin::PaddingBox, clip: BackgroundClip::BorderBox };
     let (mut image, mut color, mut repeat, mut position) = (false, false, false, false);
+    let mut scroll = false;
     let mut boxes = 0;
     let mut index = 0;
     while index < tokens.len() {
@@ -78,6 +79,10 @@ pub(super) fn parse(value: &str) -> Option<Background> {
             if image { return None; }
             result.image = if lower == "none" { None } else { Some(background_image_url(token)?) };
             image = true;
+        } else if lower == "scroll" {
+            // The default attachment already moves with the element.
+            if scroll { return None; }
+            scroll = true;
         } else if let Some(value) = image_placement::repeat(&lower) {
             if repeat { return None; }
             // A two-axis repeat style is one contiguous component. Consume
@@ -89,11 +94,13 @@ pub(super) fn parse(value: &str) -> Option<Background> {
                 image_placement::repeat(&format!("{} {}", lower, tokens[index].to_ascii_lowercase()))?
             } else { value };
             repeat = true;
-        } else if matches!(lower.as_str(), "transparent" | "currentcolor")
-            || opaque_background_color(&lower).is_some() {
+        } else if lower == "currentcolor" {
             if color { return None; }
-            result.color = opaque_background_color(&lower);
-            result.current_color = lower == "currentcolor";
+            result.current_color = true;
+            color = true;
+        } else if let Some(value) = background_color_value(&lower) {
+            if color { return None; }
+            result.color = value;
             color = true;
         } else {
             if position { return None; }
