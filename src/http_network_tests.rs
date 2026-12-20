@@ -665,3 +665,60 @@ fn classic_script_fetch_metadata_matched_wire() {
         assert!(!wire.contains("\r\nSec-Fetch-User:"));
     }
 }
+
+#[test]
+fn bad_http_port_table_covers_service_boundaries_and_keeps_web_ports() {
+    for port in [0, 21, 22, 25, 53, 110, 143, 389, 554, 587, 993, 2049,
+        4190, 5060, 6000, 6665, 6667, 6669, 6679, 6697, 10080] {
+        assert!(bad_http_port(port), "service port {port} must be blocked");
+    }
+    for port in [80, 81, 443, 444, 8080, 8443, 6664, 6670, 10081] {
+        assert!(!bad_http_port(port), "ordinary port {port} must remain eligible");
+    }
+}
+
+#[test]
+fn bad_http_ports_block_direct_and_redirect_before_service_bytes() {
+    let (listener, port) = [10080u16, 6667, 6000].into_iter()
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok().map(|listener| (listener, port)))
+        .expect("an owned bad-port fixture must be available");
+    listener.set_nonblocking(true).unwrap();
+    let service = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let wire = request_head(&mut stream);
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+                    return Some(wire);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    std::thread::sleep(Duration::from_millis(5)),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return None,
+                Err(error) => panic!("owned listener failed: {error}"),
+            }
+        }
+    });
+    let bad_url = crate::url::parse(&format!("http://127.0.0.1:{port}/touch")).unwrap().0;
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let direct = fetch_request(&bad_url, &Request::Get, 128, None, &cancel, &trust, FetchMode::Normal).unwrap_err();
+    assert!(direct.contains("blocked service port"), "{direct}");
+
+    let source = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source_url = crate::url::parse(&format!(
+        "http://127.0.0.1:{}/start", source.local_addr().unwrap().port())).unwrap().0;
+    let location = bad_url.display();
+    let redirect = std::thread::spawn(move || {
+        let (mut stream, _) = source.accept().unwrap();
+        let wire = request_head(&mut stream);
+        let response = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        stream.write_all(response.as_bytes()).unwrap();
+        wire
+    });
+    let redirected = fetch_request(&source_url, &Request::Get, 128, None, &cancel, &trust, FetchMode::Normal).unwrap_err();
+    assert!(redirected.contains("blocked service port"), "{redirected}");
+    assert!(redirect.join().unwrap().starts_with("GET /start HTTP/1.1\r\n"),
+        "the ordinary source port must remain reachable");
+    assert!(service.join().unwrap().is_none(), "neither path may contact the service port");
+}
