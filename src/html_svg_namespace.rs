@@ -12,8 +12,24 @@ pub(super) struct Island {
 pub(super) fn flow_context(name: &str) -> bool {
     matches!(name, "html" | "body" | "main" | "article" | "section" | "aside" | "nav" |
         "header" | "footer" | "figure" | "figcaption" | "div" | "span" | "p" |
+        "search" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" |
         "a" | "form" | "button" | "label" | "ul" | "ol" | "li" | "template")
         || super::valid_custom_element_name(name)
+}
+
+// Only the initial document can recognize this text-only metadata. Keep it
+// separate from transferable shapes and the checked fragment vocabulary.
+pub(super) fn title_start(tag: &Tag) -> bool {
+    tag.name == "title" && tag.clean_syntax && !tag.duplicate_attributes
+        && tag.attrs.iter().all(|(name, _)| name == "id")
+}
+
+pub(super) fn title_content(text: &str, closing: &str) -> bool {
+    // Validate the original spelling before decoding character references.
+    // A literal opening bracket could introduce nested markup.
+    !text.contains('<') && closing.strip_suffix('>').is_some_and(|end| {
+        end.trim_end_matches([' ', '\t', '\n', '\r', '\u{c}']).eq_ignore_ascii_case("</title")
+    })
 }
 
 pub(super) fn shape_element(name: &str) -> bool {
@@ -176,6 +192,46 @@ mod tests {
         ] {
             assert_eq!(node(&parse(markup), "root").namespace, Namespace::UnknownForeign, "{markup}");
         }
+    }
+
+    #[test]
+    fn svg_namespace_title_preserves_dom_text_and_html_title_selection() {
+        let source = "<body><h3><a><svg id=root><title id=label>Find &lt;A&gt; &amp; B</TITLE >\
+            <path id='shape' d='M1 1H4V4Z'/></svg></a></h3><title>Page &amp; results</title></body>";
+        for doc in [parse(source), crate::html::parse_loaded_document(source, &|| Ok(())).unwrap()] {
+            assert_eq!(doc.title, "Page & results");
+            for id in ["root", "label", "shape"] {
+                assert_eq!(node(&doc, id).namespace, Namespace::Svg, "{id}");
+            }
+            let label = node(&doc, "label");
+            let [child] = label.children.as_slice() else { panic!("expected one label text node") };
+            assert!(matches!(&doc.nodes[*child].kind, NodeKind::Text(text) if text == "Find <A> & B"));
+            assert!(!crate::html::svg_dom_transfer(label));
+        }
+        let empty = parse("<title>Page</title><svg id=root><title/><rect id='r'/></svg>");
+        assert_eq!(empty.title, "Page");
+        assert_eq!(node(&empty, "r").namespace, Namespace::Svg);
+    }
+
+    #[test]
+    fn svg_namespace_title_does_not_admit_markup_or_expand_checked_fragments() {
+        for bad in [
+            "<title><b>Nested</b></title>",
+            "<title><script>bad()</script></title>",
+            "<title onclick='bad()'>Label</title>",
+            "<title id='one' id='two'>Label</title>",
+            "<title>Label</title extra>",
+            "<title>Label</title/>",
+            "<title>Label</title><use href='/external'/>",
+        ] {
+            let doc = parse(&format!("<svg id=root><rect id='shape'/>{bad}</svg><title>Page</title>"));
+            assert_eq!(doc.title, "Page", "{bad}");
+            assert_eq!(node(&doc, "root").namespace, Namespace::UnknownForeign, "{bad}");
+            assert_eq!(node(&doc, "shape").namespace, Namespace::UnknownForeign, "{bad}");
+        }
+        let titled = "<svg id=root><title>Label</title><path d='M0 0'/></svg>";
+        assert!(parse_fragment(titled, "template", true).is_err());
+        assert!(crate::html::parse_contextual_fragment(titled, "div", true).is_err());
     }
 
     #[test]

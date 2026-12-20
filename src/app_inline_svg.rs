@@ -116,6 +116,9 @@ fn passive_background_hint(value: &str) -> bool {
 // Rendering a connected shape does not grant permission to transfer or
 // mutate it. Keep references on the DOM allowlist, including their namespaces.
 fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
+    if tag == "title" {
+        return attr.name.html_is("id");
+    }
     if crate::html::svg_dom_attribute(tag, &attr.name, &attr.value) {
         return true;
     }
@@ -169,7 +172,7 @@ fn source(doc: &Document, root: usize, computed:&css::ComputedProperties, interr
             .ok_or("Inline SVG topology is cyclic or duplicated.")?;
         match &node.kind {
             NodeKind::Element { tag, attrs, .. } => {
-                if node.namespace != Namespace::Svg || !crate::html::svg_dom_name(tag) {
+                if node.namespace != Namespace::Svg || (tag != "title" && !crate::html::svg_dom_name(tag)) {
                     return Err(format!(
                         "Node {id} has an unsupported element or namespace. Inline SVG requires supported passive names and local references."
                     ));
@@ -200,6 +203,18 @@ fn source(doc: &Document, root: usize, computed:&css::ComputedProperties, interr
                     append(&mut out, "\"")?;
                 }
                 append(&mut out, ">")?;
+                if tag == "title" {
+                    // Preserve IDs and matching geometry indices in the image tree.
+                    // Text stays in the DOM and never becomes drawing instructions.
+                    if attrs.len() > 1 || !node.children.iter().all(|&child| {
+                        doc.nodes.get(child).is_some_and(|text| text.namespace == Namespace::None
+                            && text.children.is_empty() && matches!(text.kind, NodeKind::Text(_)))
+                    }) {
+                        return Err("Inline SVG title requires plain text.".into());
+                    }
+                    append(&mut out, "</title>")?;
+                    continue;
+                }
                 stack
                     .try_reserve(node.children.len().saturating_add(1))
                     .map_err(|_| "Inline SVG traversal reservation failed.")?;
@@ -518,6 +533,57 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_svg_title_keeps_search_icon_and_native_hit_without_a_caption() {
+        for (container, metadata) in [
+            ("div", ""),
+            ("div", "<title id='label'>Search &amp; find</title>"),
+            ("search", "<title id='label'>Search &amp; find</title>"),
+        ] {
+            let mut app = App::new();
+            let source = format!(r##"<!doctype html><html><head><style>
+                body{{margin:0;background:white}}
+                button{{width:48px;height:40px;padding:0;background:white}}
+                </style></head><body><{container}><form>
+                <button aria-label="Search" type="submit"><span><search-icon>
+                <svg width="24" height="24" viewBox="0 0 24 24">{metadata}
+                  <path fill="#1976b2" d="M2 2H16V16H2Z M16 16H22V22H16Z"/>
+                </svg></search-icon></span></button></form></{container}></body></html>"##);
+            app.document = crate::html::parse_loaded_document_with_scripting(&source, true, &|| Ok(())).unwrap();
+            app.forms = Forms::new(&app.document);
+            app.reflow();
+            let rect = &app.page.controls[0];
+            let (x, y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+            assert_eq!(app.page.control_at(x, y), Some(rect.node));
+            let caption = app.forms.controls[&rect.node].caption.clone();
+            let title = app.document.title.clone();
+            let top = app.content_top() - app.scroll;
+            let canvas = app.draw();
+            let pixel = |dx: i32, dy: i32| canvas.pixels[
+                (top + y + dy) as usize * canvas.width + (x + dx) as usize
+            ] & 0xffffff;
+            assert_eq!(title, "", "{container}");
+            assert_eq!(caption, "", "{container}");
+            assert_eq!(pixel(-3, -3), 0x1976b2, "{container} icon");
+            assert_eq!(pixel(7, 7), 0x1976b2, "{container} handle");
+            assert_eq!(pixel(-7, 7), 0xffffff, "{container} background");
+        }
+    }
+
+    #[test]
+    fn inline_svg_title_does_not_consume_the_visible_button_label() {
+        let mut app = App::new();
+        app.document = crate::html::parse(&format!(
+            "<form><button><svg width='24' height='24'><title>{}</title>\
+             <rect width='20' height='20'/></svg> Find next</button></form>", "x".repeat(300)
+        ));
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let button = app.page.controls[0].node;
+        assert_eq!(app.forms.controls[&button].caption, "Find next");
+        assert!(app.page.button_icons.is_empty());
+    }
 
     #[test]
     fn inline_svg_search_form_paints_the_same_icon_as_a_div() {

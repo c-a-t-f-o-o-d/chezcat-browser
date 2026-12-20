@@ -139,6 +139,9 @@ pub fn caption(doc: &Document, node: usize, kind: Kind) -> String {
                         text.push(ch);
                     }
                 }
+                // An SVG label describes the graphic. It is not a visible caption.
+                NodeKind::Element { tag, .. }
+                    if tag == "title" && doc.nodes[child].namespace == crate::html::Namespace::Svg => {}
                 NodeKind::Element { tag, .. }
                     if !matches!(tag.as_str(), "script" | "style" | "template")
                         && !(doc.scripting_enabled && tag == "noscript") =>
