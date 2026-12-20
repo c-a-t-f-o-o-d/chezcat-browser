@@ -225,7 +225,9 @@ pub(crate) fn reconstruct_keyframe_dct4x4(
 }
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub(crate) enum Intra4x4Mode { Dc, Vertical, Horizontal, TrueMotion }
+pub(crate) enum Intra4x4Mode {
+    Dc, Vertical, Horizontal, TrueMotion, D45, D63, D117, D135, D153, D207,
+}
 
 /// Predict one 8-bit 4×4 intra block from already reconstructed neighbors.
 /// At frame edges VP9 substitutes 127 above, 129 to the left and a defined
@@ -234,8 +236,22 @@ pub(crate) fn predict_intra4x4(
     mode:Intra4x4Mode,above:Option<[u8;4]>,left:Option<[u8;4]>,
     top_left:Option<u8>,
 )->Result<[u8;16],String> {
-    if mode==Intra4x4Mode::TrueMotion && above.is_some() && left.is_some()
-        && top_left.is_none() {
+    predict_intra4x4_with_above_right(mode,above,None,left,top_left)
+}
+
+/// The 4 samples to the right of `above` are supplied only when the caller
+/// knows this block is not on the coded block's right edge. Otherwise VP9
+/// repeats the last above sample. The caller supplies reconstructed neighbors.
+pub(crate) fn predict_intra4x4_with_above_right(
+    mode:Intra4x4Mode,above:Option<[u8;4]>,above_right:Option<[u8;4]>,
+    left:Option<[u8;4]>,top_left:Option<u8>,
+)->Result<[u8;16],String> {
+    if above.is_none() && above_right.is_some() {
+        return Err("VP9 above-right samples without above samples.".into());
+    }
+    let needs_corner=matches!(mode,Intra4x4Mode::TrueMotion|Intra4x4Mode::D117
+        |Intra4x4Mode::D135|Intra4x4Mode::D153);
+    if needs_corner && above.is_some() && left.is_some() && top_left.is_none() {
         return Err("Missing VP9 top-left intra sample.".into());
     }
     let top_left=if above.is_some() && left.is_some() {
@@ -243,6 +259,15 @@ pub(crate) fn predict_intra4x4(
     } else if above.is_some() {129} else {127};
     let above_values=above.unwrap_or([127;4]);
     let left_values=left.unwrap_or([129;4]);
+    let mut extended=[above_values[3];8];
+    extended[..4].copy_from_slice(&above_values);
+    if let Some(right)=above_right {extended[4..].copy_from_slice(&right);}
+    let a=|index:isize|->u32 {
+        if index<0 {u32::from(top_left)} else {u32::from(extended[index as usize])}
+    };
+    let l=|index:usize|->u32 {u32::from(left_values[index])};
+    let round2=|value:u32|->u8 {((value+1)>>1) as u8};
+    let round4=|value:u32|->u8 {((value+2)>>2) as u8};
     let dc=match (above,left) {
         (Some(a),Some(l)) => {
             let sum:u32=a.into_iter().chain(l).map(u32::from).sum();
@@ -254,7 +279,7 @@ pub(crate) fn predict_intra4x4(
         }
         (None,None)=>128,
     };
-    Ok(std::array::from_fn(|index| {
+    let mut predicted=std::array::from_fn(|index| {
         let row=index/4;let col=index%4;
         match mode {
             Intra4x4Mode::Dc=>dc,
@@ -262,8 +287,72 @@ pub(crate) fn predict_intra4x4(
             Intra4x4Mode::Horizontal=>left_values[row],
             Intra4x4Mode::TrueMotion=>(i16::from(above_values[col])
                 +i16::from(left_values[row])-i16::from(top_left)).clamp(0,255) as u8,
+            _=>0,
         }
-    }))
+    });
+    macro_rules! set {($row:expr,$col:expr,$value:expr)=>{predicted[$row*4+$col]=$value};}
+    match mode {
+        Intra4x4Mode::D45=>for row in 0..4 {for col in 0..4 {
+            let index=row+col;
+            let value=if index+2<8 {
+                round4(a(index as isize)+2*a(index as isize+1)+a(index as isize+2))
+            } else {extended[7]};
+            set!(row,col,value);
+        }},
+        Intra4x4Mode::D63=>for row in 0..4 {for col in 0..4 {
+            let index=row/2+col;
+            let value=if row&1==0 {round2(a(index as isize)+a(index as isize+1))}
+                else {round4(a(index as isize)+2*a(index as isize+1)+a(index as isize+2))};
+            set!(row,col,value);
+        }},
+        Intra4x4Mode::D207=>{
+            for col in 0..4 {set!(3,col,left_values[3]);}
+            for row in 0..3 {set!(row,0,round2(l(row)+l(row+1)));}
+            for row in 0..2 {set!(row,1,round4(l(row)+2*l(row+1)+l(row+2)));}
+            set!(2,1,round4(l(2)+3*l(3)));
+            for row in (0..3).rev() {for col in 2..4 {
+                let value=predicted[(row+1)*4+col-2];set!(row,col,value);
+            }}
+        },
+        Intra4x4Mode::D117=>{
+            for col in 0..4 {set!(0,col,round2(a(col as isize-1)+a(col as isize)));}
+            set!(1,0,round4(l(0)+2*a(-1)+a(0)));
+            for col in 1..4 {
+                set!(1,col,round4(a(col as isize-2)+2*a(col as isize-1)+a(col as isize)));
+            }
+            set!(2,0,round4(a(-1)+2*l(0)+l(1)));
+            set!(3,0,round4(l(0)+2*l(1)+l(2)));
+            for row in 2..4 {for col in 1..4 {
+                let value=predicted[(row-2)*4+col-1];set!(row,col,value);
+            }}
+        },
+        Intra4x4Mode::D135=>{
+            set!(0,0,round4(l(0)+2*a(-1)+a(0)));
+            for col in 1..4 {
+                set!(0,col,round4(a(col as isize-2)+2*a(col as isize-1)+a(col as isize)));
+            }
+            set!(1,0,round4(a(-1)+2*l(0)+l(1)));
+            for row in 2..4 {set!(row,0,round4(l(row-2)+2*l(row-1)+l(row)));}
+            for row in 1..4 {for col in 1..4 {
+                let value=predicted[(row-1)*4+col-1];set!(row,col,value);
+            }}
+        },
+        Intra4x4Mode::D153=>{
+            set!(0,0,round2(l(0)+a(-1)));
+            for row in 1..4 {set!(row,0,round2(l(row-1)+l(row)));}
+            set!(0,1,round4(l(0)+2*a(-1)+a(0)));
+            set!(1,1,round4(a(-1)+2*l(0)+l(1)));
+            for row in 2..4 {set!(row,1,round4(l(row-2)+2*l(row-1)+l(row)));}
+            for col in 2..4 {
+                set!(0,col,round4(a(col as isize-3)+2*a(col as isize-2)+a(col as isize-1)));
+            }
+            for row in 1..4 {for col in 2..4 {
+                let value=predicted[(row-1)*4+col-2];set!(row,col,value);
+            }}
+        },
+        _=>{},
+    }
+    Ok(predicted)
 }
 
 /// Apply the frame's 8-bit quantizers and DCT residual to an intra predictor.
@@ -272,7 +361,16 @@ pub(crate) fn reconstruct_intra_dct4x4(
     plane:u8,mode:Intra4x4Mode,above:Option<[u8;4]>,
     left:Option<[u8;4]>,top_left:Option<u8>,
 )->Result<[u8;16],String> {
-    let prediction=predict_intra4x4(mode,above,left,top_left)?;
+    reconstruct_intra_dct4x4_with_above_right(tokens,prefix,effective_qindex,
+        plane,mode,above,None,left,top_left)
+}
+
+pub(crate) fn reconstruct_intra_dct4x4_with_above_right(
+    tokens:[i32;16],prefix:&KeyframeDecodePrefix,effective_qindex:u8,
+    plane:u8,mode:Intra4x4Mode,above:Option<[u8;4]>,above_right:Option<[u8;4]>,
+    left:Option<[u8;4]>,top_left:Option<u8>,
+)->Result<[u8;16],String> {
+    let prediction=predict_intra4x4_with_above_right(mode,above,above_right,left,top_left)?;
     reconstruct_keyframe_dct4x4(tokens,prefix,effective_qindex,plane,prediction)
 }
 /// Read the magnitude for a nonzero VP9 coefficient token in an 8-bit stream.
@@ -1104,6 +1202,49 @@ mod tests {
         let mut tokens=[0;16];tokens[0]=16;
         assert_eq!(reconstruct_intra_dct4x4(tokens,&prefix,0,0,Intra4x4Mode::Dc,
             None,None,None).unwrap(),[130;16]);
+    }
+    #[test]
+    fn directional_intra4x4_modes_match_specified_neighbor_vectors() {
+        let above=[10,20,30,40];let right=[50,60,70,80];
+        let left=[90,100,110,120];let corner=Some(15);
+        let predict=|mode|predict_intra4x4_with_above_right(
+            mode,Some(above),Some(right),Some(left),corner).unwrap();
+        let d45=predict(Intra4x4Mode::D45);
+        assert_eq!((d45[0],d45[3],d45[15]),(20,50,80));
+        let d63=predict(Intra4x4Mode::D63);
+        assert_eq!((d63[0],d63[4],d63[15]),(15,20,60));
+        let d207=predict(Intra4x4Mode::D207);
+        assert_eq!((d207[0],d207[1],d207[2],d207[3],d207[9]),
+            (95,100,105,110,118));
+        let d117=predict(Intra4x4Mode::D117);
+        assert_eq!((d117[0],d117[3],d117[4],d117[9],d117[13]),
+            (13,35,33,13,33));
+        let d135=predict(Intra4x4Mode::D135);
+        assert_eq!((d135[0],d135[1],d135[4],d135[5],d135[15]),
+            (33,14,74,33,33));
+        let d153=predict(Intra4x4Mode::D153);
+        assert_eq!((d153[0],d153[1],d153[2],d153[4],d153[5],d153[6],d153[15]),
+            (53,33,14,95,74,53,100));
+    }
+    #[test]
+    fn directional_intra4x4_repeats_edge_and_rejects_missing_neighbors() {
+        let above=[10,20,30,40];let left=[90,100,110,120];
+        let edge=predict_intra4x4(Intra4x4Mode::D45,Some(above),Some(left),Some(15)).unwrap();
+        assert_eq!(edge[15],40);
+        assert!(predict_intra4x4_with_above_right(Intra4x4Mode::D45,None,
+            Some([50,60,70,80]),Some(left),None).is_err());
+        for mode in [Intra4x4Mode::D117,Intra4x4Mode::D135,Intra4x4Mode::D153] {
+            assert!(predict_intra4x4(mode,Some(above),Some(left),None).is_err());
+            assert!(predict_intra4x4(mode,None,None,None).is_ok());
+        }
+        let prefix=KeyframeDecodePrefix {
+            frame_context:0,loop_filter_level:0,loop_filter_sharpness:0,
+            loop_filter_delta_enabled:false,base_quantizer:0,
+            y_dc_delta:0,uv_dc_delta:0,uv_ac_delta:0,bits_consumed:0,
+        };
+        let pixels=reconstruct_intra_dct4x4_with_above_right([0;16],&prefix,0,0,
+            Intra4x4Mode::D45,Some(above),Some([50,60,70,80]),Some(left),Some(15)).unwrap();
+        assert_eq!((pixels[0],pixels[15]),(20,80));
     }
     #[test]
     fn coefficient_categories_decode_specified_magnitude_endpoints() {
