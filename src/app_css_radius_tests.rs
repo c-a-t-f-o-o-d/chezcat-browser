@@ -374,8 +374,9 @@ img{display:block;position:absolute;top:100px;width:64px;height:48px;padding:14p
             for (dx,dy) in [(0,0),(63,0),(0,47),(63,47)] {
                 let value=pixel(a,&canvas,cx+dx,cy+dy);values.push(value);
                 if name=="square" {assert_eq!(value,center);}else{
-                    assert!(value==center || value==0x32a050,"unexpected content corner {name}: {value:06x}");
-                    if value!=0x32a050 {leaks+=1;}
+                    let backing=if name=="thick"{0xf0d020}else{0x32a050};
+                    assert!(value==center || value==backing,"unexpected content corner {name}: {value:06x}");
+                    if value!=backing {leaks+=1;}
                 }
             }
             assert_eq!(pixel(a,&canvas,x-1,y+38),0xc86432);

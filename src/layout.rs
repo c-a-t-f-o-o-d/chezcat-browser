@@ -2040,13 +2040,8 @@ fn format_viewport(
                 .filter(|decoration| !engine.decoration_layer(decoration.node).1)
                 .flat_map(|decoration| {
                     decoration.items.iter().filter_map(|item| match item {
-                        PaintItem::Rect {
-                            x,
-                            y,
-                            width,
-                            height,
-                            ..
-                        } => clipped_bottom(
+                        PaintItem::Rect { x, y, width, height, .. }
+                        | PaintItem::RoundedRect { x, y, width, height, .. } => clipped_bottom(
                             ClipRect::new(*x, *y, *width, *height),
                             engine.ancestor_clip(decoration.node),
                         ),
@@ -4196,7 +4191,8 @@ impl<'a> Engine<'a> {
         }
         for decoration in &mut self.decorations[span.start.decorations..span.end.decorations] {
             for item in &mut decoration.items {
-                if let PaintItem::Rect { x, y, .. } | PaintItem::HitBox { x, y, .. } = item {
+                if let PaintItem::Rect { x, y, .. } | PaintItem::RoundedRect { x, y, .. }
+                    | PaintItem::HitBox { x, y, .. } = item {
                     shift(x, dx);
                     shift(y, dy);
                 }
