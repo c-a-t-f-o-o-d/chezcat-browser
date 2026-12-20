@@ -260,7 +260,11 @@ impl Store {
         self.save_after_parent(next, || {})
     }
 
-    fn save_after_parent(&mut self, mut next: Data, after_parent: impl FnOnce()) -> Result<(), String> {
+    fn save_after_parent(&mut self, next: Data, after_parent: impl FnOnce()) -> Result<(), String> {
+        self.save_after_stage(next, after_parent, || {})
+    }
+
+    fn save_after_stage(&mut self, mut next: Data, after_parent: impl FnOnce(), after_stage: impl FnOnce()) -> Result<(), String> {
         if let Some(problem) = &self.problem {
             return Err(format!(
                 "This profile is read-only because it could not be loaded: {problem}"
@@ -314,9 +318,15 @@ impl Store {
             ensure_profile_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
             ensure_profile_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
         }
-        fs::rename(&temporary.path, path)
-            .map_err(|error| format!("Cannot replace the profile file: {error}"))?;
-        temporary.installed = true;
+        after_stage();
+        #[cfg(windows)]
+        install_owned_stage(&mut temporary, path)?;
+        #[cfg(not(windows))]
+        {
+            fs::rename(&temporary.path, path)
+                .map_err(|error| format!("Cannot replace the profile file: {error}"))?;
+            temporary.installed = true;
+        }
         self.original = Some(encoded);
         self.data = next;
         Ok(())
@@ -892,6 +902,52 @@ fn remove_owned_sidecar_file(file: &File) -> std::io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn install_owned_stage(temporary: &mut Temporary, destination: &Path) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileRenameInfo {
+        replace_if_exists: u32,
+        root_directory: *mut c_void,
+        file_name_length: u32,
+        file_name: [u16; 1],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: *mut c_void, class: i32, information: *const c_void, length: u32,
+        ) -> i32;
+    }
+    let file = temporary.file.as_ref().ok_or("The opened profile stage is unavailable.")?;
+    let name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+    let name_bytes = (name.len() - 1).checked_mul(std::mem::size_of::<u16>())
+        .ok_or("The profile path is too long.")?;
+    let offset = std::mem::offset_of!(FileRenameInfo, file_name);
+    let buffer_bytes = offset.checked_add(name.len() * std::mem::size_of::<u16>())
+        .ok_or("The profile path is too long.")?;
+    let name_bytes: u32 = name_bytes.try_into().map_err(|_| "The profile path is too long.")?;
+    let buffer_len: u32 = buffer_bytes.try_into().map_err(|_| "The profile path is too long.")?;
+    let mut buffer = vec![0u64; buffer_bytes.div_ceil(std::mem::size_of::<u64>())];
+    let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
+    unsafe {
+        (*info).replace_if_exists = 1;
+        (*info).root_directory = std::ptr::null_mut();
+        (*info).file_name_length = name_bytes;
+        std::ptr::copy_nonoverlapping(name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).file_name).cast::<u16>(), name.len());
+    }
+    // The stage pathname may now name a different file. Move only the opened
+    // browser-owned profile bytes and leave that replacement untouched.
+    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 3, info.cast(), buffer_len) } == 0 {
+        return Err(format!("Cannot replace the profile file: {}", std::io::Error::last_os_error()));
+    }
+    temporary.installed = true;
+    Ok(())
+}
+
 struct WriterLock {
     path: PathBuf,
     file: Option<File>,
@@ -1306,6 +1362,29 @@ mod tests {
         drop(temporary);
         assert_eq!(fs::read(&stage).unwrap(), b"foreign stage");
         assert!(!moved.exists(), "the writer-owned stage was not removed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_stage_substitution_cannot_publish_foreign_settings() {
+        let fixture = Fixture::new();
+        let file = fixture.file();
+        let mut store = Store::open(file.clone()).unwrap();
+        let data = sample();
+        let expected = encode(&data).unwrap();
+        let stage = std::cell::RefCell::new(None);
+        store.save_after_stage(data.clone(), || {}, || {
+            let path = fs::read_dir(&fixture.0).unwrap().map(|entry| entry.unwrap().path())
+                .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("profile.txt.tmp-"))
+                .unwrap();
+            let moved = fixture.0.join("moved-owned-stage");
+            fs::rename(&path, &moved).unwrap();
+            fs::write(&path, b"foreign settings").unwrap();
+            *stage.borrow_mut() = Some(path);
+        }).unwrap();
+        assert!(fs::read(&file).unwrap() == expected, "profile publication installed foreign stage bytes");
+        assert_eq!(fs::read(stage.into_inner().unwrap()).unwrap(), b"foreign settings");
+        assert_eq!(Store::open(file).unwrap().data(), &data);
     }
 
     #[test]
