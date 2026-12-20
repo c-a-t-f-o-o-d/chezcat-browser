@@ -261,6 +261,49 @@ fn local_downloads_publish_complete_unique_files_and_clear_only_the_list() {
         .all(|path| !path.to_string_lossy().ends_with(".part")));
 }
 
+#[cfg(windows)]
+#[test]
+fn marked_local_source_preserves_internet_zone_on_copy() {
+    let temp = Temp::new();
+    let original = temp.0.join("source.bin");
+    fs::write(&original, b"local copy").unwrap();
+    let mut source_zone = original.as_os_str().to_os_string();
+    source_zone.push(":Zone.Identifier");
+    let zone_bytes = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/source\r\n";
+    fs::write(source_zone, zone_bytes).unwrap();
+    let folder = prepare_folder(&temp.folder()).unwrap();
+    let mut manager = Manager::default();
+    manager
+        .start(source(&original), None, &folder, trust(), wake())
+        .unwrap();
+    complete(&mut manager);
+    let saved = folder.join("source.bin");
+    assert_eq!(fs::read(&saved).unwrap(), b"local copy");
+    let mut saved_zone = saved.into_os_string();
+    saved_zone.push(":Zone.Identifier");
+    assert_eq!(fs::read(saved_zone).unwrap(), zone_bytes);
+}
+
+#[cfg(windows)]
+#[test]
+fn oversized_local_zone_metadata_refuses_copy_without_publishing() {
+    let temp = Temp::new();
+    let original = temp.0.join("oversized-zone.bin");
+    fs::write(&original, b"keep source").unwrap();
+    let mut zone = original.as_os_str().to_os_string();
+    zone.push(":Zone.Identifier");
+    let mut marker = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
+    marker.resize(MAX_ZONE_METADATA_BYTES + 1, b'X');
+    fs::write(zone, marker).unwrap();
+    let folder = prepare_folder(&temp.folder()).unwrap();
+    let mut manager = Manager::default();
+    manager.start(source(&original), None, &folder, trust(), wake()).unwrap();
+    complete(&mut manager);
+    assert!(matches!(&manager.entries()[0].status, Status::Failed(error) if error.contains("64 KiB")));
+    assert!(!folder.join("oversized-zone.bin").exists());
+    assert!(temp.files().is_empty());
+}
+
 #[test]
 fn received_post_response_is_saved_without_replaying_it_or_offering_retry() {
     let temp = Temp::new();
