@@ -57,11 +57,16 @@ fn redact_activity_export_text(value: &str) -> String {
             && (starts_scheme(b"data:") || starts_scheme(b"blob:"));
         let private_uri = opaque_boundary && (starts_scheme(b"javascript:")
             || starts_scheme(b"mailto:") || starts_scheme(b"tel:"));
+        let network_url = opaque_boundary && (starts_scheme(b"ws://")
+            || starts_scheme(b"wss://") || starts_scheme(b"ftp://")
+            || rest.starts_with(b"//") && rest.get(2).is_some_and(u8::is_ascii_alphanumeric)
+                && rest[2..].iter().take_while(|byte| !byte.is_ascii_whitespace())
+                    .any(|byte| matches!(byte, b'.' | b'/' | b'?' | b'#')));
         let drive_path = rest.len() >= 3 && bytes[at].is_ascii_alphabetic()
             && bytes[at + 1] == b':' && matches!(bytes[at + 2], b'\\' | b'/');
         let unc_path = opaque_boundary && rest.starts_with(b"\\\\")
             && rest.get(2).is_some_and(|next| !next.is_ascii_whitespace() && !matches!(next, b'\\' | b'/'));
-        if scheme.is_none() && !local_url && !private_uri && !drive_path && !unc_path {
+        if scheme.is_none() && !local_url && !private_uri && !network_url && !drive_path && !unc_path {
             at += 1;
             continue;
         }
@@ -85,6 +90,8 @@ fn redact_activity_export_text(value: &str) -> String {
             } else {
                 out.push_str("[address omitted]");
             }
+        } else if network_url {
+            out.push_str("[network address omitted]");
         } else if drive_path || unc_path {
             out.push_str("[local path omitted]");
         } else {
@@ -6571,6 +6578,22 @@ mod tests {
         }
         let saved = app.activity_report_export();
         for marker in ["private-CODE969", "private-TAIL969", "private-MAIL969", "private-TEL969"] {
+            assert!(!saved.contains(marker), "{marker}: {saved}");
+        }
+        assert!(saved.contains("Status:"));
+    }
+
+    #[test]
+    fn saved_activity_export_redacts_other_network_address_forms() {
+        let mut app = App::new();
+        app.events.push("Socket WSS://media.example.test/live?token=private-WSS972".into());
+        app.events.push("Socket ws://media.example.test/live?token=private-WS972".into());
+        app.events.push("Transfer ftp://media.example.test/private-FTP972".into());
+        app.events.push("Relative //media.example.test/private-REL972?token=one".into());
+        let interactive = app.activity_report();
+        let saved = app.activity_report_export();
+        for marker in ["private-WSS972", "private-WS972", "private-FTP972", "private-REL972"] {
+            assert!(interactive.contains(marker), "{marker}: {interactive}");
             assert!(!saved.contains(marker), "{marker}: {saved}");
         }
         assert!(saved.contains("Status:"));

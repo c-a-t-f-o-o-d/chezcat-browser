@@ -140,7 +140,7 @@ def exercise(browser, root, results):
         for expected in ('Page title: ChezCat activity fixture', 'fixture.js',
                          'ACTIVITY_INLINE_MARKER', 'ACTIVITY_TIMER_MARKER',
                          '1 timer callback(s) executed', 'HTTP 200',
-                         'DOCUMENT: ' + origin + '/fixture.html'):
+                         'DOCUMENT: ' + origin + '/[path omitted]'):
             require(expected in text, f'Report omits {expected!r}')
         require(requests == ['/fixture.html', '/fixture.js'],
                 f'Unexpected loopback requests: {requests}')
@@ -179,7 +179,7 @@ def exercise(browser, root, results):
                     f'{path}: HTTP and script cookies were not transmitted')
         require('Page title: Actual results' in text and '0 error(s)' in text,
                 'Bootstrap navigation did not reach clean results')
-        require('DOCUMENT: ' + origin + '/search?q=test' in text,
+        require('DOCUMENT: ' + origin + '/[path omitted]?[query omitted]' in text,
                 'Report does not identify the final document')
         require(source.read_bytes() == RESULT_HTML,
                 'Source export does not contain the final document original HTML')
@@ -209,8 +209,8 @@ def exercise(browser, root, results):
                 arguments += ['--render', image]
             run(f'failed navigation, render={paired_render}', arguments, success=False)
             text = report.read_text(encoding='utf-8')
-            require(missing.name in text and 'LAST FAILED NAVIGATION:' in text,
-                    'Failed navigation report does not identify the attempted file')
+            require(missing.name not in text and '[local path omitted]' in text and 'LAST FAILED NAVIGATION:' in text,
+                    'Failed navigation report does not redact the attempted file')
             require(not image.exists(), 'Failed navigation emitted a success image')
             require(not failed_source.exists(), 'Failed navigation emitted unrelated source')
         passed('navigation failures save diagnostic reports and exit unsuccessfully')
