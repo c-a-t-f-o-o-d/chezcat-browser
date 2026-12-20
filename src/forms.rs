@@ -920,7 +920,7 @@ impl Forms {
                 text_state,
                 dirty_value: false, last_value_change_user: false,
                 name: name.chars().take(MAX_QUERY).collect(),
-                caption: if kind == Kind::Select || password {
+                caption: if matches!(kind, Kind::Select | Kind::Text | Kind::Hidden) {
                     String::new()
                 } else {
                     caption(doc, node, kind)
@@ -1839,7 +1839,7 @@ mod tests {
         assert_eq!(forms.controls[&password].caption, "");
         assert_eq!(forms.controls[&password].display_text(), "*******");
         assert_eq!(forms.controls[&password].value.text(), "hunter2");
-        assert_eq!(forms.controls[&plain].caption, "visible");
+        assert_eq!(forms.controls[&plain].caption, "");
         let current = location("https://example.test/");
         let submission = forms.submit(&doc, node_id(&doc, "f"), None, &current, &current).unwrap();
         assert_eq!(submission.url.unwrap().query.as_deref(), Some("secret=hunter2&plain=visible&hidden=stored"));
@@ -1858,6 +1858,26 @@ mod tests {
         assert_eq!(created.caption, "");
         assert_eq!(created.display_text(), "*******");
         assert_eq!(created.value.text(), "hunter2");
+    }
+
+    #[test]
+    fn text_and_hidden_input_defaults_do_not_remain_in_generic_caption() {
+        let doc = html::parse("<form id=f><input id=t name=plain value=visible><input id=h type=hidden name=token value=token123></form>");
+        let text = node_id(&doc, "t");
+        let hidden = node_id(&doc, "h");
+        let mut forms = Forms::new(&doc);
+        assert_eq!(forms.controls[&text].caption, "");
+        assert_eq!(forms.controls[&hidden].caption, "");
+        assert_eq!(forms.controls[&text].display_text(), "visible");
+        let (created, _) = text_inputs::text_control(&doc, text, "plain", "visible", None).unwrap();
+        assert_eq!(created.caption, "");
+        assert_eq!(created.display_text(), "visible");
+        forms.prepare_default_text(hidden, Some("token123"), TextInputState::Plain, false).unwrap().commit(&mut forms);
+        assert_eq!(forms.controls[&hidden].caption, "");
+        assert_eq!(forms.controls[&hidden].display_text(), "token123");
+        let current = location("https://example.test/");
+        let submission = forms.submit(&doc, node_id(&doc, "f"), None, &current, &current).unwrap();
+        assert_eq!(submission.url.unwrap().query.as_deref(), Some("plain=visible&token=token123"));
     }
 
     #[test]
