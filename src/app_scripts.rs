@@ -332,6 +332,44 @@ mod completion_tests {
     }
 
     #[test]
+    fn dynamic_script_activity_omits_secret_url_parts_after_success() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = crate::url::parse(&format!(
+            "http://{}/private/reset-token.js?credential=hidden",
+            listener.local_addr().unwrap()
+        )).unwrap().0;
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                head.push(byte[0]);
+                assert!(head.len() < 16384);
+            }
+            let request = String::from_utf8(head).unwrap();
+            assert!(request.starts_with("GET /private/reset-token.js?credential=hidden HTTP/1.1"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1;").unwrap();
+        });
+        let mut request = request();
+        let location = Location { url: Some(url), path: None, root: None, fragment: None };
+        { let request = Arc::get_mut(&mut request).unwrap(); request.target = location.clone(); request.origin = location; }
+        let trust = crate::trust::Store::unconfigured();
+        let cookies = Arc::new(crate::cookies::Session::default());
+        let mut events = Vec::new();
+        let result = fetch(&job(request, 1), 1024, &trust, cookies, &mut events).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.source, "1;");
+        let activity = events.join("\n");
+        assert!(activity.contains("DYNAMIC SCRIPT"));
+        assert!(activity.contains("/[path omitted]?[query omitted]"), "{activity}");
+        assert!(!activity.contains("reset-token") && !activity.contains("credential=hidden"), "{activity}");
+    }
+
+    #[test]
     fn dynamic_script_mime_uses_last_valid_content_type_field() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -539,7 +577,8 @@ fn fetch(
         "DYNAMIC SCRIPT node {}: loaded {} bytes from {}",
         job.request.node,
         source.len(),
-        response.url.display()
+        crate::http::redacted_activity_url(&response.url)
+            .unwrap_or_else(|_| "[address omitted]".to_owned())
     ));
     Ok(loader::Script {
         node: job.request.node,

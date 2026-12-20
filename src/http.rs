@@ -1160,7 +1160,7 @@ fn check_image_embedder_corp(
     }
 }
 
-fn redacted_activity_url(url: &HttpUrl) -> Result<String, String> {
+pub(crate) fn redacted_activity_url(url: &HttpUrl) -> Result<String, String> {
     // Activity is returned on successful responses as well as failures. A
     // path or query can contain reset tokens, credentials, or form values.
     let host = checked_host(url)?;
