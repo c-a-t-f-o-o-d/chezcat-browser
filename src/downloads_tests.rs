@@ -71,6 +71,28 @@ fn response(body: &[u8], disposition: &str) -> http::Response {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn network_download_publishes_with_internet_zone_metadata() {
+    let temp = Temp::new();
+    let folder = prepare_folder(&temp.folder()).unwrap();
+    let guard = guard_folder(&folder).unwrap();
+    let (send, _receive) = mpsc::sync_channel(4);
+    let saved = save_response(
+        response(b"download bytes", "attachment; filename=payload.bin"),
+        None,
+        &folder,
+        Some(&guard),
+        &AtomicBool::new(false),
+        &send,
+        &wake(),
+    ).unwrap();
+    assert_eq!(fs::read(&saved.path).unwrap(), b"download bytes");
+    let mut zone = saved.path.into_os_string();
+    zone.push(":Zone.Identifier");
+    assert_eq!(fs::read(zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
 #[test]
 fn default_folder_prefers_relocation_and_keeps_path_validation() {
     let root = std::env::temp_dir();
@@ -210,6 +232,12 @@ fn local_downloads_publish_complete_unique_files_and_clear_only_the_list() {
     assert_eq!(manager.clear_finished(), 2);
     assert!(manager.entries().is_empty());
     assert_eq!(temp.files().len(), 3);
+    #[cfg(windows)]
+    for name in ["report (1).txt", "report (2).txt"] {
+        let mut zone = folder.join(name).into_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(fs::read(zone).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
     assert!(temp
         .files()
         .iter()
