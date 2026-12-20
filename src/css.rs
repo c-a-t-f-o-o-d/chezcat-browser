@@ -849,6 +849,7 @@ struct Selector {
 impl Selector{fn depends_on_hover(&self)->bool{self.target==SelectorTarget::Element&&self.parts.iter().any(|p|p.hover||p.negations.iter().chain(&p.groups).chain(&p.relational).flatten().any(Selector::depends_on_hover))}}
 
 struct Rule {
+    layer: usize,
     selectors: Vec<Selector>,
     declarations: Vec<Declaration>,
 }
@@ -1475,7 +1476,14 @@ fn compute_cascade(
             let comparisons = if count < 2 { 0 } else { count.saturating_mul(usize::BITS as usize - count.leading_zeros() as usize) };
             meter.work(comparisons)?;
         }
-        applicable.sort_by_key(|(priority, _)| *priority);
+        // Inline declarations keep precedence within each importance group.
+        // Among stylesheet rules, compare layers before specificity and
+        // reverse the layer order for important declarations.
+        applicable.sort_by_key(|&(p, _)| {
+            let layer = if p.1 { 0 } else { rules[p.3].layer };
+            let rank = if p.0 { usize::MAX - layer } else { layer };
+            (p.0, p.1, rank, p.2, p.3, p.4)
+        });
         let cascade = |budget: &mut custom_properties::Budget| custom_properties::Variables::cascade(&inherited_variables,
             applicable.iter().map(|(_,declaration)|*declaration), budget);
         variables[index] = if let Some(meter) = meter.as_deref_mut() { meter.variables(&mut variable_budget, cascade)? } else { cascade(&mut variable_budget) };
@@ -2149,18 +2157,23 @@ fn parse_sheet(source:&str,rules:&mut Vec<Rule>) {
 }
 
 fn parse_sheet_with_media(source:&str,rules:&mut Vec<Rule>,environment:Option<MediaEnvironment>,maximum_blocks:usize)->Result<(),String> {
-    parse_sheet_with_media_inner(source,rules,environment,maximum_blocks,None,None,None).map_err(|error| match error {
+    let first = rules.len();
+    let mut layers = media::Layers::default();
+    parse_sheet_with_media_inner(source,rules,environment,maximum_blocks,None,None,None,&mut layers).map_err(|error| match error {
         SheetParseFailure::Budget(message) | SheetParseFailure::Rejected(message) => message,
-    })
+    })?;
+    layers.finish(&mut rules[first..]);
+    Ok(())
 }
 enum SheetParseFailure { Budget(String), Rejected(String) }
 fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Option<MediaEnvironment>,maximum_blocks:usize,
-    mut selector_meter:Option<&mut CssBudget<'_>>,mut transform_meter:Option<&mut CssBudget<'_>>,deadline:Option<Instant>)->Result<(),SheetParseFailure> {
+    mut selector_meter:Option<&mut CssBudget<'_>>,mut transform_meter:Option<&mut CssBudget<'_>>,deadline:Option<Instant>,
+    layers:&mut media::Layers)->Result<(),SheetParseFailure> {
     let first=rules.len();
     let mut allocation_failed=false;
     let mut budget_failure=None;
     let mut blocks=0u8;
-    let result=media::walk(source,maximum_blocks,environment,|prelude,body,active| {
+    let result=media::walk_layered(source,maximum_blocks,environment,Some(layers),|prelude,body,active,layer| {
         if blocks==0 {
             if let Err(error)=check_css_deadline(deadline) {
                 budget_failure=Some(error);
@@ -2196,7 +2209,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
                 };
                 if !selectors.is_empty() && !declarations.is_empty() {
                     if rules.try_reserve(1).is_err() {allocation_failed=true;return false;}
-                    rules.push(Rule{selectors,declarations});
+                    rules.push(Rule{layer,selectors,declarations});
                 }
             }
         }

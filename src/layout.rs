@@ -8958,6 +8958,27 @@ mod tests {
     }
 
     #[test]
+    fn cascade_layers_keep_full_width_flex_headers_inside_the_parent() {
+        let doc = parse("<style>@layer reset, components;\
+            @layer reset{*{box-sizing:border-box}body{margin:0}}\
+            @layer components{#bar{display:flex;width:100%;padding-inline:16px}\
+            #label{flex:1 1 auto;overflow:hidden}#action{flex:0 0 80px;height:24px}}\
+            </style><body><div id=bar><div id=label><div style='width:600px'></div></div>\
+            <div id=action></div></div></body>");
+        for width in [320, 640] {
+            let page = layout(&doc, width);
+            let rect = |id: &str| {
+                let n = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
+                page.border_rects[n].unwrap()
+            };
+            let bar = rect("bar");
+            let action = rect("action");
+            assert_eq!((bar.x, bar.width), (0, width));
+            assert_eq!((rect("label").x, action.x + action.width), (16, width - 16));
+        }
+    }
+
+    #[test]
     fn flex_scrollable_overflow_releases_only_the_automatic_main_minimum() {
         for (style, expected) in [
             ("overflow:hidden", 220),
