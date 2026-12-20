@@ -741,3 +741,5 @@ In collapsed normal and pre-line text, precomposed Latin-1 letters U+00C0-U+00D6
 ### Bounded curly quotation continuity
 
 Existing curly single and double quotation glyphs U+2018/U+2019/U+201C/U+201D retain default continuity with adjoining admitted Latin/ASCII text across inline fragments in normal, pre-line, pre-wrap and break-spaces. Shared placement, previews and selected flex/grid minima use the same bounded segment decision. Existing glyph metrics, real whitespace, forced breaks, explicit emergency wrapping and resource limits remain effective. General contextual punctuation, East Asian and language tailoring, shaping and full Unicode line breaking remain partial.
+
+Decoded HTML images with no padding or border now clip their content to the existing equal circular pixel-length radius at final size. Object fitting, positioning, filtering and source alpha retain the existing sampler. Canvas, video, native controls, missing-image placeholders, unequal or elliptical radii, and images with padding or borders retain their prior paths. Curved hit testing and general descendant clipping remain partial.
