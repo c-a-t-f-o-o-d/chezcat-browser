@@ -200,9 +200,13 @@ fn advisory_names_never_become_paths_devices_or_alternate_streams() {
         "CON",
         "con.txt",
         "AUX.png",
+        "COM0",
+        "com0.txt",
         "COM1",
         "com¹.jpg",
         "LPT².txt",
+        "LPT0",
+        "lpt0.txt",
         "NUL.tar.gz",
         "CONOUT$",
     ] {
