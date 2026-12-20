@@ -3691,6 +3691,13 @@ impl<'a> Engine<'a> {
             self.table(index, style, link, depth, width);
             None
         } else {
+            // An empty generated block can still establish intrinsic height
+            // through percentage padding. Its percentage basis is the host's
+            // content width, as for an ordinary in-flow block child.
+            if let Some(padding_top)=style.before_block_padding_top {
+                let generated_height=self.length(padding_top,width,style).unwrap_or(0).max(0);
+                self.flow.y=self.flow.y.saturating_add(generated_height).min(MAX_HEIGHT);
+            }
             for &child in self.layout_children(index) {
                 self.walk(child, link, depth + 1);
                 if self.finished() {
@@ -8412,6 +8419,18 @@ mod tests {
         page.set_scroll(0);
         assert_eq!(page.run_clip(child), Some(initial));
         assert_eq!(page.link_at(25, 145), Some("child"));
+    }
+
+    #[test]
+    fn empty_before_block_percentage_padding_reserves_clipping_ancestor_height() {
+        for (pseudo,content,expected) in [("::before","\"\"",112),(":before","\"\"",112),(":before","none",0)] {
+            let source=format!("<style>body{{margin:0}}#thumb{{display:block;position:relative;width:200px}}#thumb{pseudo}{{display:block;content:{content};padding-top:56.25%}}#link{{position:absolute;inset:0;overflow:hidden}}</style><body><div id=thumb><a id=link><span style='display:inline-block;width:200px;height:80px'></span></a></div></body>");
+            let doc=parse(&source);
+            let page=layout(&doc,400);
+            let node=|id:&str|(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some(id)).unwrap();
+            assert_eq!(page.border_rects[node("thumb")].unwrap().height,expected,"{pseudo} {content}");
+            assert_eq!(page.border_rects[node("link")].unwrap().height,expected,"{pseudo} {content}");
+        }
     }
 
     fn rectangle(page: &Layout, wanted: u32) -> (i32, i32, i32, i32) {
