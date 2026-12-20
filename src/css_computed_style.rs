@@ -18,11 +18,43 @@ pub(super) fn spacing_value(value:Length,known:bool,style:&Style,environment:Opt
 }
 
 
+
+// Retain the computed percentage independently of the eventual image/box size.
+pub(super) fn object_position_value(axis:ObjectPosition)->Option<(f32,f32)> {
+    let (pixels,percent)=match axis.offset {
+        Length::Px(px)=>(px,0.0),
+        Length::Percent(percent)=>(0.0,percent),
+        Length::Calc(value)=>{
+            let c=value.coefficients;
+            if c[2..].iter().any(|number|*number!=0.0){return None;}
+            (c[0],c[1])
+        },
+        _=>return None,
+    };
+    // The renderer stores percent/100 in f32. Convert its shortest decimal
+    // representation before scaling so 1.2 does not become 120.00001%.
+    // Stack-only formatting keeps snapshot allocation fully budgeted.
+    struct Decimal { bytes:[u8;64],length:usize }
+    impl std::fmt::Write for Decimal {
+        fn write_str(&mut self,value:&str)->std::fmt::Result {
+            let end=self.length.checked_add(value.len()).ok_or(std::fmt::Error)?;
+            if end>self.bytes.len(){return Err(std::fmt::Error);}
+            self.bytes[self.length..end].copy_from_slice(value.as_bytes());self.length=end;Ok(())
+        }
+    }
+    let mut fraction=Decimal{bytes:[0;64],length:0};
+    std::fmt::write(&mut fraction,format_args!("{}",axis.fraction)).ok()?;
+    let fraction=std::str::from_utf8(&fraction.bytes[..fraction.length]).ok()?.parse::<f64>().ok()?;
+    let percent=fraction*100.0+percent as f64;
+    if !pixels.is_finite()||!percent.is_finite()||percent.abs()>f32::MAX as f64{return None;}
+    Some((pixels,percent as f32))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub object_fit:ObjectFit,pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub overflow_wrap:OverflowWrap,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:bool,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub overflow_wrap:OverflowWrap,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(crate) fn display_css(value:Display)->&'static str{match value{Display::None=>"none",Display::Block=>"block",Display::Inline=>"inline",Display::InlineBlock=>"inline-block",Display::InlineFlex=>"inline-flex",Display::Flex=>"flex",Display::Grid=>"grid",Display::Table=>"table",Display::TableRowGroup=>"table-row-group",Display::TableRow=>"table-row",Display::TableCell=>"table-cell"}}
 
 pub(super) fn style_display(style:&Style)->&'static str{match (style.display,style.display_alias){(Display::Block,Some("list-item"))=>"list-item",(Display::TableRowGroup,Some("table-header-group"))=>"table-header-group",(Display::TableRowGroup,Some("table-footer-group"))=>"table-footer-group",_=>display_css(style.display)}}
