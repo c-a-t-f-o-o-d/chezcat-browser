@@ -1290,3 +1290,104 @@ fn curly_quote_boundary_actual_app_preserved_word_priority_pixels_input_links_sc
  for(width,height)in[(600,440),(640,360)]{app.resize(width,height+chrome);app.set_scroll(30);assert_eq!(app.scroll,30);scene(&mut app);assert_eq!(editor(&app),kept);let r=app.page.runs.iter().find(|r|app.document.nodes[link].children.contains(&r.node)&&!r.text.is_empty()).unwrap();let(x,y)=(r.x+1,app.content_top()+r.y+1-app.scroll);assert_eq!(app.page.link_node_at(r.x+1,r.y+1),Some(link));let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));}
  assert_eq!(app.document.title,"Wrapping link 2");assert_eq!(editor(&app),kept);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
 }
+fn latin_tracking_actual_app_scene(preserved: bool) {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    let fixture = Fixture(std::env::temp_dir().join(format!("chezcat-latin-tracking-{}-{preserved}.html", std::process::id())));
+    let (label_text, mode, width, expected) = if preserved {
+        ("AA “Dé<span>jà”</span>", "pre-wrap", "18.6vw", "AA“Déjà”")
+    } else { ("AA Caf<span>é</span>", "normal", "14.8vw", "AACafé") };
+    let html = r#"<!doctype html><html><head><title>Tracking ready</title><style>
+    html,body{margin:0;padding:0;background:white;font-size:16px}
+    #run{position:absolute;left:20px;top:20px;width:180px;height:32px}
+    #neighbor{position:absolute;left:240px;top:20px;width:180px;height:32px}
+    #label{position:absolute;left:80px;top:110px;width:WIDTH;line-height:24px;color:#a02030;overflow:hidden;overflow-wrap:normal;white-space:MODE;letter-spacing:0px}
+    #link{position:absolute;left:440px;top:110px}
+    </style></head><body><button id=run type=button>Space label</button><form><input id=neighbor name=neighbor value=seed></form><div id=label>LABEL</div><a id=link href=#destination>ZZZ</a><div id=destination style="height:2000px"></div><script>
+    var links=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted tracking link';e.preventDefault();links++;document.title='Tracking link '+links;};
+    document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'trusted tracking control';var d=document.getElementById('label'),s=d.style,c=getComputedStyle(d);if(c.letterSpacing!=='normal')throw 'initial tracking';s.letterSpacing='2px';if(s.letterSpacing!=='2px'||c.letterSpacing!=='2px'||c.getPropertyValue('letter-spacing')!=='2px')throw 'native tracking alias';document.title='Tracking changed';};
+    </script></body></html>"#.replace("WIDTH", width).replace("MODE", mode).replace("LABEL", label_text);
+    std::fs::write(&fixture.0, html).unwrap();
+    let mut app = App::new(); let chrome = app.height - app.viewport_height();
+    app.resize(640, 360 + chrome); app.set_javascript_enabled(true); app.open(&fixture.0);
+    assert!(!app.failed && !app.is_loading(), "{}", app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+    let id = |a: &App, name: &str| (0..a.document.nodes.len()).find(|&n| a.document.attr(n, "id") == Some(name)).unwrap();
+    let (label, neighbor, button, link) = (id(&app, "label"), id(&app, "neighbor"), id(&app, "run"), id(&app, "link"));
+    let points = |a: &App| a.page.runs.iter().filter(|r| a.document.nodes[label].children.iter().any(|&n| n == r.node || a.document.nodes[n].children.contains(&r.node)))
+        .flat_map(|r| r.text.chars().enumerate().filter(|(_, c)| !c.is_ascii_whitespace())
+            .map(move |(i, c)| (c, r.x + r.character_x(i), r.y, r.scale))).collect::<Vec<_>>();
+    let before = points(&app); assert_eq!(before.iter().map(|g| g.0).collect::<String>(), expected);
+    assert!(before.iter().all(|g| g.2 == before[0].2));
+    let ink = |a: &mut App| a.draw().pixels.iter().filter(|&&p| p & 0xffffff == 0xa02030).count();
+    let before_ink = ink(&mut app);
+    println!("latin tracking App {mode}: initial={before:?} before_visible_label_pixels={before_ink}");
+    let click = |a: &mut App, node: usize| {
+        let r = a.page.controls.iter().find(|r| r.node == node).unwrap();
+        let (x, y) = (r.x + 12, a.content_top() + r.y + 12 - a.scroll);
+        a.pointer_down(x, y, false); a.pointer_up(x, y);
+    };
+    click(&mut app, neighbor); app.paste("tracking editor retained");
+    let editor = |a: &App| { let c = &a.forms.controls[&neighbor];
+        (c.value.text(), c.value.cursor, c.value.anchor, c.value.offset, c.dirty_value, c.owner) };
+    let kept = editor(&app); click(&mut app, button);
+    assert_eq!(app.document.title, "Tracking changed", "{}", app.scripting.as_ref().unwrap().report());
+    let signature = |a: &App| format!("{:?}|{:?}", a.page.border_rects, a.page.items);
+    let original = signature(&app); let pixels = app.draw().pixels; let mut times = Vec::new();
+    for _ in 0..7 {
+        let start = std::time::Instant::now(); for _ in 0..3 { app.reflow(); }
+        times.push(start.elapsed().as_micros()); assert_eq!(signature(&app), original); assert_eq!(app.draw().pixels, pixels);
+    }
+    times.sort_unstable();
+    println!("latin tracking App {mode}: median_us_per_3_reflows={} batches={times:?} observed={:?}", times[3], points(&app));
+    let scene = |a: &mut App| {
+        let glyphs = points(a); assert_eq!(glyphs.iter().map(|g| g.0).collect::<String>(), expected);
+        let canvas = a.draw();
+        for (i, (c, x, y, scale)) in glyphs.iter().copied().enumerate() {
+            let (column, row) = if i < 2 { (i, 0) } else { (i - 2, 24) };
+            assert_eq!((x, y - glyphs[0].2), (80 + 14 * column as i32, row), "{mode}/{c}/{i}");
+            assert_eq!(scale, 2);
+            let rows = match c {
+                'A' => [14,17,17,31,17,17,17], 'C' => [15,16,16,16,16,16,15],
+                'a' => [0,0,14,1,15,17,15], 'f' => [6,9,8,30,8,8,8],
+                'é' => [2,4,14,17,31,16,14], 'D' => [28,18,17,17,17,18,28],
+                'j' => [2,0,6,2,2,18,12], 'à' => [8,4,14,1,15,17,15],
+                '“' => [5,10,10,0,0,0,0], '”' => [10,10,20,0,0,0,0],
+                _ => panic!("unexpected tracking label glyph"),
+            };
+            for row in 0..7 { for column in 0..5 {
+                let pixel = canvas.pixels[(a.content_top() + y + row * scale - a.scroll) as usize * canvas.width + (x + column * scale) as usize] & 0xffffff;
+                assert_eq!(pixel, if rows[row as usize] & (1 << (4 - column)) != 0 { 0xa02030 } else { 0xffffff }, "{mode}/{i}/{row}/{column}");
+            }}
+        }
+    };
+    scene(&mut app); let after_ink = ink(&mut app);
+    assert_eq!(after_ink, if preserved { 420 } else { 364 });
+    assert_eq!(before_ink, after_ink, "tracking changes placement, preserving glyph coverage");
+    println!("latin tracking App {mode}: after_visible_label_pixels={after_ink}");
+    for (width, height) in [(600, 440), (640, 360)] {
+        app.resize(width, height + chrome); app.set_scroll(30); assert_eq!(app.scroll, 30);
+        scene(&mut app); assert_eq!(editor(&app), kept);
+        let r = app.page.runs.iter().find(|r| app.document.nodes[link].children.contains(&r.node) && !r.text.is_empty()).unwrap();
+        let (x, y) = (r.x + 1, app.content_top() + r.y + 1 - app.scroll);
+        assert_eq!(app.page.link_node_at(r.x + 1, r.y + 1), Some(link));
+        let (action, hit) = app.primary_anchor_down(x, y, false); assert!(matches!(action, PlatformAction::None));
+        let hit = hit.unwrap(); assert!(app.anchor_hit_valid(&hit, x, y, false, 0)); app.pointer_cancel();
+        let mouse = crate::scripting::AnchorMouseInput { screen_x: x as f64, screen_y: y as f64, ..Default::default() };
+        assert!(matches!(app.activate_anchor(hit, x, y, false, mouse).unwrap(), super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title, "Tracking link 2"); assert_eq!(editor(&app), kept);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+}
+
+#[test]
+fn latin_tracking_actual_app_collapsed_label_pixels_input_links_scroll_resize_and_measurement() {
+    latin_tracking_actual_app_scene(false);
+}
+
+#[test]
+fn latin_tracking_actual_app_preserved_label_pixels_input_links_scroll_resize_and_measurement() {
+    latin_tracking_actual_app_scene(true);
+}
+
+// Both scenes retain bitmap geometry checks alongside native input and link actions.
