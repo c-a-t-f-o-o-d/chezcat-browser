@@ -200,3 +200,89 @@ html{font-size:20px}body{margin:0;padding:0;background:white}
         }}
     }
 }
+
+#[test]
+fn rounded_image_content_original_app_pixels_links_scroll_resize_and_draw_cost() {
+    let fixture = Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+img{display:block;position:absolute;left:20px;top:100px;width:160px;height:80px;border:0;padding:0;object-fit:fill}
+#square{left:220px;border-radius:0}#round{border-radius:24px}
+#tail{height:1800px}
+</style></head><body><a id=link href=#target><img id=round alt='Rounded thumbnail'></a><img id=square alt='Square control'><div id=tail></div>
+<script>var clicks=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted image link';e.preventDefault();clicks++;document.title='Image link '+clicks;};</script>
+</body></html>"#);
+    let mut app = fixture.open(640);
+    app.resize(640, 720);
+    // Supply original decoded pixels directly to the existing document-owned
+    // binding. This tests native presentation, not loading or a live website.
+    let bitmap = std::sync::Arc::new(Bitmap { width: 128, height: 64, pixels: vec![0xff1464dc; 128 * 64] });
+    for name in ["round", "square"] { app.images.insert(id(&app, name), bitmap.clone()); }
+    app.reflow();
+    let check = |a: &App| {
+        let round = rect(a, "round"); let square = rect(a, "square");
+        assert_eq!((round.x, round.y, round.width, round.height), (20, 100, 160, 80));
+        assert_eq!((square.x, square.y, square.width, square.height), (220, 100, 160, 80));
+        let canvas = a.draw();
+        for (x, y) in [(100, 140), (300, 140), (220, 100), (379, 179)] {
+            assert_eq!(pixel(a, &canvas, x, y), 0x1464dc);
+        }
+        assert_eq!(pixel(a, &canvas, 19, 140), 0xc86432);
+        assert_eq!(a.page.link_node_at(100, 140), Some(id(a, "link")));
+        let corners = [(20,100),(179,100),(20,179),(179,179)].map(|(x,y)|pixel(a,&canvas,x,y));
+        println!("rounded image witness: corners={corners:06x?} square={:06x} center={:06x}", pixel(a,&canvas,220,100),pixel(a,&canvas,100,140));
+        canvas
+    };
+    let original = check(&app);
+    let mut times = Vec::new();
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        for _ in 0..3 { last = Some(std::hint::black_box(app.draw())); }
+        times.push(start.elapsed().as_micros());
+        assert_eq!(last.unwrap().pixels, original.pixels);
+    }
+    times.sort_unstable();
+    println!("rounded image witness: median_us_per_3_draws={} batches={times:?}", times[3]);
+    for (width, height) in [(600,760),(640,720)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);let _=check(&app);
+        let (x,y)=(100,app.content_top()+140-app.scroll);
+        let (action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Image link 2");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
+
+#[test]
+fn rounded_image_content_actual_app_zoom_live_zero_and_edge_fallbacks() {
+    let fixture=Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+img{display:block;position:absolute;top:20px;width:80px;height:40px;border:0;padding:0}
+#round{left:20px;border-radius:8px}#round.zero{border-radius:0}
+#unsupported{left:120px;border-radius:50%}#padded{left:220px;padding:4px;border-radius:8px}
+#clip{position:absolute;left:20px;top:100px;width:60px;height:50px;overflow:hidden}
+#moved{left:0;top:0;border-radius:8px;transform:translate(12px,5px)}
+</style></head><body><img id=round alt='Rounded'><img id=unsupported alt='Unsupported radius'><img id=padded alt='Padded'><div id=clip><img id=moved alt='Clipped rounded'></div></body></html>"#);
+    for zoom in [1.0,2.0] {
+        let mut app=fixture.open(640);app.set_zoom(zoom);
+        let bitmap=std::sync::Arc::new(Bitmap{width:8,height:4,pixels:vec![0xff1464dc;32]});
+        for name in ["round","unsupported","padded","moved"] {app.images.insert(id(&app,name),bitmap.clone());}app.reflow();
+        let r=rect(&app,"round");let canvas=app.draw();
+        assert_eq!((r.width,r.height),((80.0*zoom)as i32,(40.0*zoom)as i32));
+        assert_eq!(pixel(&app,&canvas,r.x,r.y),0xc86432);
+        assert_eq!(pixel(&app,&canvas,r.x+r.width/2,r.y+r.height/2),0x1464dc);
+        for name in ["unsupported","padded"] {
+            let (x,y)=app.page.items.iter().find_map(|item|match item{layout::PaintItem::Image{node,x,y,..}if *node==id(&app,name)=>Some((*x,*y)),_=>None}).unwrap();
+            assert_eq!(pixel(&app,&canvas,x,y),0x1464dc,"Unsupported geometry retains prior square image path");
+        }
+        let moved=app.page.visual_border_rects[id(&app,"moved")].unwrap();
+        assert_eq!(pixel(&app,&canvas,moved.x as i32,moved.y as i32),0xc86432);
+        assert_eq!(pixel(&app,&canvas,(80.0*zoom)as i32,(125.0*zoom)as i32),0xc86432,"Existing ancestor clip still applies");
+        let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"document.getElementById('round').className='zero'");
+        assert_eq!(outcome.errors,0);assert!(outcome.layout_changed);app.reflow();
+        assert_eq!(pixel(&app,&app.draw(),r.x,r.y),0x1464dc);
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+    }
+}
