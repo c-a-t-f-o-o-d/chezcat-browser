@@ -618,11 +618,37 @@ fn successful_publication_must_not_remove_reused_staging_name() {
     let partial = Partial { path: staging.clone(), file: Some(file), published: false };
     publish_no_replace(&partial, &saved).unwrap();
     fs::write(&staging, b"different file").unwrap();
-    let published = finish_published(partial, saved.clone(), 14);
+    let published = finish_published(partial, saved.clone(), 14).unwrap();
     assert_eq!(published.path, saved);
     assert_eq!(published.bytes, 14);
     assert_eq!(fs::read(&saved).unwrap(), b"download bytes");
     assert_eq!(fs::read(&staging).unwrap(), b"different file");
+}
+
+#[cfg(windows)]
+#[test]
+fn replaced_final_path_must_not_be_reported_as_saved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = Temp::new();
+    let folder = temp.folder();
+    fs::create_dir(&folder).unwrap();
+    let staging = folder.join(".chezcat-final-identity.part");
+    let saved = folder.join("saved.bin");
+    let moved = folder.join("moved-owned-file");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).access_mode(0x4001_0000);
+    let mut file = options.open(&staging).unwrap();
+    file.write_all(b"owned bytes").unwrap();
+    file.sync_all().unwrap();
+    let partial = Partial { path: staging, file: Some(file), published: false };
+    publish_no_replace(&partial, &saved).unwrap();
+    fs::rename(&saved, &moved).unwrap();
+    fs::write(&saved, b"foreign bytes").unwrap();
+
+    let result = finish_published(partial, saved.clone(), 11);
+    assert!(result.is_err(), "a replacement path was reported as the saved file");
+    assert_eq!(fs::read(&saved).unwrap(), b"foreign bytes");
+    assert!(!moved.exists(), "the browser-owned file was not cleaned up");
 }
 
 #[cfg(windows)]
