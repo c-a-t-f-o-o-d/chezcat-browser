@@ -54,6 +54,18 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return lna_address_space(IpAddr::V4(mapped));
             }
+            // The well-known NAT64 /96 prefix embeds an IPv4 destination.
+            // Apply the same LNA class before a translator can route it to a
+            // loopback or local service. Adjacent IPv6 and public IPv4 remain
+            // under their existing policies.
+            let segments = ip.segments();
+            if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                let high = segments[6];
+                let low = segments[7];
+                let embedded = std::net::Ipv4Addr::new(
+                    (high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8);
+                return lna_address_space(IpAddr::V4(embedded));
+            }
             if ip.is_unspecified() || ip.is_loopback() {
                 return AddressSpace::Loopback;
             }
