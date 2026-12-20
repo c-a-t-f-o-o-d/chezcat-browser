@@ -47,20 +47,24 @@ fn redact_activity_export_text(value: &str) -> String {
     let mut at = 0;
     while at < bytes.len() {
         let rest = &bytes[at..];
-        let scheme = if rest.starts_with(b"https://") { Some("https") }
-            else if rest.starts_with(b"http://") { Some("http") }
+        let starts_scheme = |prefix: &[u8]| rest.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix));
+        let scheme = if starts_scheme(b"https://") { Some("https") }
+            else if starts_scheme(b"http://") { Some("http") }
             else { None };
         let opaque_boundary = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
-        let local_url = rest.starts_with(b"file://") || opaque_boundary
-            && (rest.starts_with(b"data:") || rest.starts_with(b"blob:"));
+        let local_url = starts_scheme(b"file://") || opaque_boundary
+            && (starts_scheme(b"data:") || starts_scheme(b"blob:"));
         let drive_path = rest.len() >= 3 && bytes[at].is_ascii_alphabetic()
             && bytes[at + 1] == b':' && matches!(bytes[at + 2], b'\\' | b'/');
-        if scheme.is_none() && !local_url && !drive_path {
+        let unc_path = opaque_boundary && rest.starts_with(b"\\\\")
+            && rest.get(2).is_some_and(|next| !next.is_ascii_whitespace() && !matches!(next, b'\\' | b'/'));
+        if scheme.is_none() && !local_url && !drive_path && !unc_path {
             at += 1;
             continue;
         }
         out.push_str(&value[copied..at]);
-        let end = if drive_path {
+        let end = if drive_path || unc_path {
             value[at..].find(['\r', '\n']).map_or(value.len(), |offset| at + offset)
         } else {
             value[at..].find(char::is_whitespace)
@@ -79,7 +83,7 @@ fn redact_activity_export_text(value: &str) -> String {
             } else {
                 out.push_str("[address omitted]");
             }
-        } else if drive_path {
+        } else if drive_path || unc_path {
             out.push_str("[local path omitted]");
         } else {
             out.push_str("[local or opaque address omitted]");
@@ -6526,6 +6530,31 @@ mod tests {
         assert_eq!(redact_activity_export_text("metadata: available"), "metadata: available");
         assert!(!redact_activity_export_text("Source data:text/plain,secret-DATA877")
             .contains("secret-DATA877"));
+    }
+
+
+    #[test]
+    fn saved_activity_export_redacts_uppercase_url_schemes() {
+        let mut app = App::new();
+        app.events.push("Upper HTTPS://example.test/private-UPPER967?token=QUERY967".into());
+        app.events.push("Local FILE:///C:/private-FILE967/report.txt".into());
+        app.events.push("Opaque DATA:text/plain,private-DATA967 BLOB:https://example.test/private-BLOB967".into());
+        let interactive = app.activity_report();
+        assert!(interactive.contains("private-UPPER967"));
+        let saved = app.activity_report_export();
+        for marker in ["private-UPPER967", "QUERY967", "private-FILE967", "private-DATA967", "private-BLOB967"] {
+            assert!(!saved.contains(marker), "{marker}: {saved}");
+        }
+    }
+
+    #[test]
+    fn saved_activity_export_redacts_windows_unc_paths() {
+        let mut app = App::new();
+        app.events.push(r"Share \\server\private-UNC967\file.txt".into());
+        assert!(app.activity_report().contains("private-UNC967"));
+        let saved = app.activity_report_export();
+        assert!(!saved.contains("private-UNC967"), "{saved}");
+        assert!(saved.contains("[local path omitted]"));
     }
 
     #[test]
