@@ -57,9 +57,14 @@ fn redact_activity_export_text(value: &str) -> String {
             && (starts_scheme(b"data:") || starts_scheme(b"blob:"));
         let private_uri = opaque_boundary && (starts_scheme(b"javascript:")
             || starts_scheme(b"mailto:") || starts_scheme(b"tel:"));
+        let bracketed_ipv6 = rest.strip_prefix(b"//[")
+            .and_then(|body| body.iter().position(|byte| *byte == b']').map(|end| &body[..end]))
+            .is_some_and(|host| std::str::from_utf8(host).ok()
+                .is_some_and(|text| text.parse::<std::net::Ipv6Addr>().is_ok()));
         let network_url = opaque_boundary && (starts_scheme(b"ws://")
             || starts_scheme(b"wss://") || starts_scheme(b"ftp://")
-            || rest.starts_with(b"//") && rest.get(2).is_some_and(u8::is_ascii_alphanumeric)
+            || rest.starts_with(b"//")
+                && (rest.get(2).is_some_and(u8::is_ascii_alphanumeric) || bracketed_ipv6)
                 && rest[2..].iter().take_while(|byte| !byte.is_ascii_whitespace())
                     .any(|byte| matches!(byte, b'.' | b'/' | b'?' | b'#')));
         let drive_path = rest.len() >= 3 && bytes[at].is_ascii_alphabetic()
@@ -6536,6 +6541,7 @@ mod tests {
         assert!(!bracketed.contains("secret-PAREN877"));
         assert!(!bracketed.contains("QUERY877"));
         assert!(bracketed.contains("https://[::1]:8443/[path omitted]"));
+        assert_eq!(redact_activity_export_text("Comment //[not-ipv6]/keep"), "Comment //[not-ipv6]/keep");
         assert_eq!(redact_activity_export_text("metadata: available"), "metadata: available");
         assert!(!redact_activity_export_text("Source data:text/plain,secret-DATA877")
             .contains("secret-DATA877"));
@@ -6590,9 +6596,10 @@ mod tests {
         app.events.push("Socket ws://media.example.test/live?token=private-WS972".into());
         app.events.push("Transfer ftp://media.example.test/private-FTP972".into());
         app.events.push("Relative //media.example.test/private-REL972?token=one".into());
+        app.events.push("IPv6 //[2001:db8::1]:8443/private-IPV6973?token=secret".into());
         let interactive = app.activity_report();
         let saved = app.activity_report_export();
-        for marker in ["private-WSS972", "private-WS972", "private-FTP972", "private-REL972"] {
+        for marker in ["private-WSS972", "private-WS972", "private-FTP972", "private-REL972", "private-IPV6973"] {
             assert!(interactive.contains(marker), "{marker}: {interactive}");
             assert!(!saved.contains(marker), "{marker}: {saved}");
         }
