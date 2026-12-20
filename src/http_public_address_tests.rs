@@ -116,6 +116,47 @@ fn lna_address_space_matches_current_nonpublic_table() {
 }
 
 #[test]
+fn nat64_embedded_ipv4_preserves_lna_classes_before_socket_attempt() {
+    for (ip, class) in [
+        ("64:ff9b::7f00:1", AddressSpace::Loopback),
+        ("64:ff9b::c0a8:104", AddressSpace::Local),
+        ("64:ff9b::a00:1", AddressSpace::Local),
+        ("64:ff9b::808:808", AddressSpace::Public),
+        ("64:ff9c::c0a8:104", AddressSpace::Public),
+        ("64:ff9b:0:0:0:1:c0a8:104", AddressSpace::Public),
+    ] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
+    }
+    let target = crate::url::parse("https://alias.example/resource").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let access = DocumentAccess {
+        owner: owner.clone(),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    for ip in ["64:ff9b::7f00:1", "64:ff9b::c0a8:104"] {
+        let peer = endpoint(ip);
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(peer)), &mut connector, false, Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{ip}: {error}");
+        assert!(connector.0.is_empty(), "{ip} reached connector without LNA admission");
+        assert!(owner.take_prompt().is_none());
+    }
+    let public = endpoint("64:ff9b::808:808");
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut connector, false, Some(&access)).is_err());
+    assert_eq!(connector.0, [public], "public NAT64 destination remains reachable");
+}
+#[test]
 fn local_network_socket_admission_denies_insecure_sources_and_requires_native_grant() {
     let target = crate::url::parse("https://alias.example/device").unwrap().0;
     let local = endpoint("192.168.1.4");
