@@ -524,3 +524,94 @@ fn transparent_border_actual_app_requires_no_outer_or_image_corner_leaks() {
     assert_eq!(transparent_border_original_app_witness(),0,
         "Outlined cards and images must expose their actual backdrop at excluded corners");
 }
+
+// Original decoded-image presentation witness, frozen before production edits.
+fn calculated_radius_original_app_observation(require_reference_guard: bool) {
+    let fixture = Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432;font-size:20px}
+img{display:block;position:absolute;width:160px;height:64px;border:0;padding:0;object-fit:fill}
+#percentage{left:20px;top:80px;border-radius:50%}
+#calculated{left:240px;top:80px;border-radius:12px;border-radius:calc(50% + 16px)}
+#variable{left:20px;top:180px;--r:calc(25% + 16px);border-radius:12px;border-radius:var(--r)}
+#zero-percent{left:240px;top:180px;border-radius:12px;border-radius:calc(0% + 16px)}
+#absolute{left:20px;top:280px;border-radius:calc(8px + 8px)}
+#relative{left:240px;top:280px;border-radius:calc(.5em + .3rem)}
+#negative{left:20px;top:380px;border-radius:12px;border-radius:calc(4px - 8px)}
+#literal{left:240px;top:380px;border-radius:16px}
+#tail{height:1800px}
+</style></head><body>
+<img id=percentage alt='Percentage fallback'>
+<a id=link href=#target><img id=calculated alt='Calculated percentage card'></a>
+<img id=variable alt='Variable percentage card'><img id=zero-percent alt='Typed percentage card'>
+<img id=absolute alt='Absolute calculation'><img id=relative alt='Font calculation'>
+<img id=negative alt='Nonnegative calculation'><img id=literal alt='Literal radius control'>
+<div id=tail></div><script>var clicks=0;document.getElementById('link').onclick=function(e){if(!e.isTrusted)throw 'trusted card link';e.preventDefault();clicks++;document.title='Calculated card '+clicks;};</script>
+</body></html>"#);
+    let mut app = fixture.open(640);
+    app.resize(640, 720);
+    let bitmap = std::sync::Arc::new(Bitmap { width:128, height:64, pixels:vec![0xff1464dc;128*64] });
+    for name in ["percentage","calculated","variable","zero-percent","absolute","relative","negative","literal"] {
+        app.images.insert(id(&app,name),bitmap.clone());
+    }
+    app.reflow();
+    let check = |a: &App| {
+        let canvas=a.draw();
+        let mut unavailable_corner_defects=0;
+        for (index,name) in ["percentage","calculated","variable","zero-percent","absolute","relative","negative","literal"].into_iter().enumerate() {
+            let r=rect(a,name);
+            assert_eq!((r.x,r.y,r.width,r.height),(20+220*(index as i32%2),80+100*(index as i32/2),160,64),"{name}");
+            assert_eq!(pixel(a,&canvas,r.x+80,r.y+32),0x1464dc,"{name}: original decoded center");
+            assert_eq!(pixel(a,&canvas,r.x-1,r.y+32),0xc86432,"{name}: exterior");
+            for (x,y) in [(r.x,r.y),(r.x+159,r.y),(r.x,r.y+63),(r.x+159,r.y+63)] {
+                let actual=pixel(a,&canvas,x,y);
+                match name {
+                    "calculated"|"variable"|"zero-percent" => unavailable_corner_defects+=usize::from(actual!=0x1464dc),
+                    "absolute"|"relative"|"literal" => assert_eq!(actual,0xc86432,"{name}: supported circular control"),
+                    _ => assert_eq!(actual,0x1464dc,"{name}: square control"),
+                }
+            }
+        }
+        let reference=rect(a,"literal");
+        for name in ["absolute","relative"] {
+            let r=rect(a,name);
+            for y in 0..64 {for x in 0..160 {
+                assert_eq!(pixel(a,&canvas,r.x+x,r.y+y),pixel(a,&canvas,reference.x+x,reference.y+y),"{name}: unchanged absolute/font calculation");
+            }}
+        }
+        assert_eq!(a.page.link_node_at(320,112),Some(id(a,"link")));
+        println!("calculated radius witness: unavailable_corner_defects={unavailable_corner_defects} absolute_font_literal_pixels_centers_geometry_links=PASS");
+        if require_reference_guard {assert_eq!(unavailable_corner_defects,0,"Unresolved percentage calculations must retain the existing unavailable-radius fallback");}
+        canvas
+    };
+    let original=check(&app);
+    let mut times=Vec::new();
+    for _ in 0..7 {
+        let start=std::time::Instant::now();
+        let mut last=None;
+        for _ in 0..3 {last=Some(std::hint::black_box(app.draw()));}
+        times.push(start.elapsed().as_micros());
+        assert_eq!(last.unwrap().pixels,original.pixels);
+    }
+    times.sort_unstable();
+    println!("calculated radius witness: median_us_per_3_draws={} batches={times:?}",times[3]);
+    for (width,height) in [(600,760),(640,720)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);let _=check(&app);
+        let (x,y)=(320,app.content_top()+112-app.scroll);
+        let (action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Calculated card 2");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
+
+#[test]
+fn calculated_radius_original_app_pixels_links_scroll_resize_and_draw_cost() {
+    calculated_radius_original_app_observation(false);
+}
+
+#[test]
+fn calculated_radius_actual_app_requires_reference_guard() {
+    calculated_radius_original_app_observation(true);
+}
