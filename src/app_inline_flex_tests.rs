@@ -1,13 +1,15 @@
 //! Actual shared variable sizing/flex/gap changes update pixels and hit geometry.
 use super::*;
+
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[test]
 fn inline_flex_actual_app_keeps_inline_geometry_computed_display_and_native_hits() {
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "chezcat-inline-flex-app-{}.html",
         std::process::id()
@@ -102,16 +104,16 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
 
 #[test]
 fn repository_row_keeps_clipped_label_action_and_separator_in_sync() {
-    let path = std::env::temp_dir().join(format!(
+    let fixture = Fixture(std::env::temp_dir().join(format!(
         "chezcat-file-row-{}.html",
         std::process::id()
-    ));
-    std::fs::write(&path, r#"<!doctype html><style>
+    )));
+    std::fs::write(&fixture.0, r#"<!doctype html><style>
 html,body{margin:0;background:#fff}
 .row{display:flex;box-sizing:content-box;width:320px}
 .label{flex:1 1 auto;overflow:hidden;height:32px}
 .long{width:480px;height:24px}
-a{display:block;flex:0 0 80px;height:32px;background:#20a040}
+a{display:block;flex:0 0 80px;min-width:0;height:32px;background:#20a040}
 #actual{--inset:12px;padding-inline:var(--inset);padding-block:8px;border-bottom:2px solid #0008}
 #control{padding:8px 12px;border-bottom:2px solid rgba(0,0,0,0.533333)}
 #control .label{min-width:0}
@@ -121,8 +123,7 @@ a{display:block;flex:0 0 80px;height:32px;background:#20a040}
 <div id=end></div></body>"#).unwrap();
     let mut app = App::new();
     app.resize(640, 420);
-    app.open(&path);
-    std::fs::remove_file(path).unwrap();
+    app.open(&fixture.0);
     assert!(!app.failed && !app.is_loading(), "{}", app.status);
     let canvas = app.draw();
     let pixel = |x: i32, y: i32| {
@@ -153,4 +154,15 @@ a{display:block;flex:0 0 80px;height:32px;background:#20a040}
     assert_eq!(control.1, (252, 8, 80));
     assert_eq!(control.2, (true, 0x20a040, 0x777777));
     assert_eq!(actual, control);
+
+    let row = id("actual");
+    let link = id("action");
+    app.resize(400, 420);
+    let r = app.page.border_rects[row].unwrap();
+    let (x, y) = (r.x + 326, r.y + 36);
+    assert_eq!(app.page.link_node_at(x, y), Some(link));
+    let y = app.content_top() + y - app.scroll;
+    app.pointer_down(x, y, false);
+    app.pointer_up(x, y);
+    assert_eq!(app.location.fragment.as_deref(), Some("end"));
 }

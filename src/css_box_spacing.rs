@@ -175,12 +175,12 @@ mod tests {
     fn box_spacing_math_leaves_other_property_grammars_intact() {
         let style = computed("#test{width:31px;width:calc(3px*2);top:7px;top:calc(3px*2); \
             gap:5px;gap:calc(3px*2);border:3px solid red;border-width:calc(3px*2); \
-            font-size:12px;font-size:calc(3px*2);padding-left:calc(3px*2)}");
+            font-size:12px;font-size:calc(3px*2);font-size:calc(3px*2px);padding-left:calc(3px*2)}");
         assert_eq!(style.width, Length::Px(6.0));
         assert_eq!(style.inset[0], Length::Px(6.0));
         assert_eq!(style.gap, [Length::Px(6.0); 2]);
         assert_eq!(style.border_width, [Length::Px(3.0); 4]);
-        assert_eq!(style.font_size, 12.0);
+        assert_eq!(style.font_size, 6.0);
         assert_eq!(style.padding[3], Length::Px(6.0));
     }
 }
