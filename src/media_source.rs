@@ -10,6 +10,29 @@ pub(super) struct BufferData {
     owner: usize,
     bytes: Vec<u8>,
     ready: bool,
+    completed: bool,
+}
+
+// IVF permits a finite declared frame count. Once every declared complete
+// packet has arrived, the existing decoder can consume the genuine asset
+// before endOfStream. A zero count has no finite completion marker and waits
+// for endOfStream. This probe only signals readiness; Clip::load validates it.
+fn finite_ivf_complete(bytes:&[u8])->bool {
+    if bytes.len()<32 || bytes.get(..4)!=Some(b"DKIF") || bytes.get(8..12)!=Some(b"VP80") {
+        return false;
+    }
+    let count=u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    if count==0 {return false}
+    let mut at=32usize;
+    for _ in 0..count {
+        let Some(header)=bytes.get(at..at.saturating_add(12)) else {return false};
+        let size=u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        if size==0 {return false}
+        let Some(end)=at.checked_add(12).and_then(|n|n.checked_add(size)) else {return false};
+        if end>bytes.len() {return false}
+        at=end;
+    }
+    at==bytes.len()
 }
 
 #[derive(Default)]
@@ -47,7 +70,13 @@ impl Runtime {
     }
 
     pub(crate) fn detach_media_source(&mut self) {
-        self.media_source_roots.buffer=None;
+        if let Some(buffer_id)=self.media_source_roots.buffer.take() {
+            if let Some(buffer)=self.objects.get_mut(buffer_id).and_then(|object|object.source_buffer.as_mut()) {
+                buffer.bytes.clear();
+                buffer.ready=false;
+            }
+        }
+        self.media_source_roots.appended_bytes=0;
         if let Some(id)=self.media_source_roots.attached.take() {
             if let Some(object)=self.objects.get_mut(id) {object.media_source=Some(Data::Closed)}
         }
@@ -58,6 +87,7 @@ impl Runtime {
         let buffer=self.objects.get_mut(id)?.source_buffer.as_mut()?;
         if !buffer.ready {return None}
         buffer.ready=false;
+        buffer.completed=true;
         let bytes=std::mem::take(&mut buffer.bytes);
         self.media_source_roots.appended_bytes-=bytes.len();
         Some(bytes)
@@ -143,6 +173,9 @@ impl Runtime {
             let Value::Object(id)=this else {return Err(Fault::exception("TypeError","SourceBuffer method has an incompatible receiver."))};
             let Some(buffer)=self.object(id)?.source_buffer.as_ref() else {return Err(Fault::exception("TypeError","SourceBuffer method has an incompatible receiver."))};
             if matches!(operation,Op::Updating) {return Ok(Value::Bool(false))}
+            if buffer.ready || buffer.completed {
+                return Err(Fault::exception("InvalidStateError","The finite IVF SourceBuffer asset is complete."));
+            }
             let owner=buffer.owner;
             if self.media_source_roots.attached!=Some(owner) || !matches!(self.objects[owner].media_source,Some(Data::Open)) {
                 return Err(Fault::exception("InvalidStateError","SourceBuffer is not attached to an open MediaSource."));
@@ -156,6 +189,8 @@ impl Runtime {
             let copy=bytes.to_vec();
             self.objects[id].source_buffer.as_mut().unwrap().bytes.extend_from_slice(&copy);
             self.media_source_roots.appended_bytes+=copy.len();
+            let buffer=self.objects[id].source_buffer.as_mut().unwrap();
+            buffer.ready=finite_ivf_complete(&buffer.bytes);
             return Ok(Value::Undefined);
         }
         let Value::Object(id)=this else {return Err(Fault::exception("TypeError","MediaSource method has an incompatible receiver."))};
@@ -179,7 +214,7 @@ impl Runtime {
                     return Err(Fault::exception("QuotaExceededError","Only one IVF SourceBuffer is supported."));
                 }
                 let object=self.new_object(None)?;
-                self.objects[object].source_buffer=Some(BufferData{owner:id,bytes:Vec::new(),ready:false});
+                self.objects[object].source_buffer=Some(BufferData{owner:id,bytes:Vec::new(),ready:false,completed:false});
                 self.store_symbol_property(object,self.symbol_to_string_tag.unwrap(),Value::String("SourceBuffer".into()),Some((false,false,true)))?;
                 let append=self.native_function(Builtin::MediaSource(Op::AppendBuffer),"appendBuffer")?;
                 self.store_property(object,"appendBuffer".into(),append,Some((true,true,true)))?;
@@ -193,10 +228,12 @@ impl Runtime {
                     return Err(Fault::exception("InvalidStateError","MediaSource is not open."));
                 }
                 let Some(buffer)=self.media_source_roots.buffer else {return Err(Fault::exception("InvalidStateError","MediaSource has no SourceBuffer."))};
-                if self.objects[buffer].source_buffer.as_ref().is_none_or(|b|b.bytes.is_empty()) {
+                if self.objects[buffer].source_buffer.as_ref().is_none_or(|b|b.bytes.is_empty()&&!b.completed) {
                     return Err(Fault::exception("InvalidStateError","SourceBuffer has no data."));
                 }
-                self.objects[buffer].source_buffer.as_mut().unwrap().ready=true;
+                if !self.objects[buffer].source_buffer.as_ref().unwrap().completed {
+                    self.objects[buffer].source_buffer.as_mut().unwrap().ready=true;
+                }
                 self.objects[id].media_source=Some(Data::Ended);
                 Ok(Value::Undefined)
             },
