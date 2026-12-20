@@ -375,8 +375,9 @@ pub enum PaintItem {
         width: i32,
         height: i32,
         presentation: crate::paint::ImagePresentation,
-        /// Existing equal circular radius for decoded HTML images without edges.
-        /// Normalize at final content size after flex/positioned sizing.
+        /// Equal circular content radius for admitted decoded HTML images.
+        /// Uniform used edges are subtracted before normalization at final
+        /// content size, including later flex/positioned sizing.
         radius: f32,
     },
     /// Interactive box geometry participates in hit order but paints no pixels.
@@ -1442,6 +1443,9 @@ struct Decoration {
     padding: [i32; 4],
     colors: [u32; 4],
     alpha: [u8; 4],
+    // Only admitted single replaced-image decorations use a circular curve.
+    // Ordinary fragmented inline decorations retain their existing path.
+    radius: f32,
     items: Vec<PaintItem>,
     context: Option<usize>,
     link: Option<usize>,
@@ -2036,13 +2040,8 @@ fn format_viewport(
                 .filter(|decoration| !engine.decoration_layer(decoration.node).1)
                 .flat_map(|decoration| {
                     decoration.items.iter().filter_map(|item| match item {
-                        PaintItem::Rect {
-                            x,
-                            y,
-                            width,
-                            height,
-                            ..
-                        } => clipped_bottom(
+                        PaintItem::Rect { x, y, width, height, .. }
+                        | PaintItem::RoundedRect { x, y, width, height, .. } => clipped_bottom(
                             ClipRect::new(*x, *y, *width, *height),
                             engine.ancestor_clip(decoration.node),
                         ),
@@ -4192,7 +4191,8 @@ impl<'a> Engine<'a> {
         }
         for decoration in &mut self.decorations[span.start.decorations..span.end.decorations] {
             for item in &mut decoration.items {
-                if let PaintItem::Rect { x, y, .. } | PaintItem::HitBox { x, y, .. } = item {
+                if let PaintItem::Rect { x, y, .. } | PaintItem::RoundedRect { x, y, .. }
+                    | PaintItem::HitBox { x, y, .. } = item {
                     shift(x, dx);
                     shift(y, dy);
                 }
@@ -6294,6 +6294,7 @@ impl<'a> Engine<'a> {
         {
             self.decorations.push(Decoration {
                 node: index,
+                radius: 0.0,
                 before,
                 depth,
                 start,
@@ -7564,6 +7565,24 @@ impl<'a> Engine<'a> {
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
         let item = self.layout.items.len();
+        let html_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img");
+        let colors = style.border_color.map(|color| color.unwrap_or(style.color));
+        let uniform_border = border == [0; 4] || (border == [border[0]; 4]
+            && style.border_solid == [true; 4] && colors == [colors[0]; 4]
+            && style.border_alpha == [style.border_alpha[0]; 4]
+            && style.background.is_some());
+        let rounded_decoration = html_image && padding == [padding[0]; 4]
+            && uniform_border && style.background_image.is_none()
+            && matches!(style.background_clip, None | Some(css::BackgroundClip::BorderBox));
+        let outer_radius = if html_image { style.circular_radius().unwrap_or(0.0) * self.zoom } else { 0.0 };
+        let radius = if padding == [0; 4] && border == [0; 4] { outer_radius }
+            else if rounded_decoration {
+                // For uniform E, min(max(R-E,0),content/2) equals
+                // max(min(R,(content+2E)/2)-E,0). Keep the inner radius
+                // unnormalized so the existing painter uses final dimensions.
+                (outer_radius - border[0].saturating_add(padding[0]) as f32).max(0.0)
+            } else { 0.0 };
         self.layout.items.push(PaintItem::Image {
             node,
             x,
@@ -7571,10 +7590,7 @@ impl<'a> Engine<'a> {
             width,
             height,
             presentation: self.image_presentation(node, style),
-            radius: if padding == [0; 4] && border == [0; 4]
-                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
-            { style.circular_radius().unwrap_or(0.0) * self.zoom } else { 0.0 },
+            radius,
         });
         // Keep resolved edges here; finish_client_boxes adds the final content
         // dimensions, which flex layout may still change.
@@ -7625,6 +7641,7 @@ impl<'a> Engine<'a> {
         {
             self.decorations.push(Decoration {
                 node,
+                radius: if rounded_decoration { outer_radius } else { 0.0 },
                 before: item,
                 depth,
                 start: self.atoms.len() - 1,
@@ -7889,7 +7906,18 @@ impl<'a> Engine<'a> {
                         0
                     };
                 let height = bottom - y + decoration.padding[2] + border[2];
-                if let Some(color) = decoration.background {
+                let rounded = decoration.radius > 0.0 && decoration.background.is_some();
+                if rounded {
+                    items.push(PaintItem::RoundedRect {
+                        node: decoration.node, x, y, width, height,
+                        color: decoration.background.unwrap(), alpha: 255,
+                        radius: decoration.radius,
+                        border: (border[0] > 0).then_some(crate::paint::UniformBorder {
+                            width: border[0], color: decoration.colors[0], alpha: decoration.alpha[0],
+                        }),
+                        background_insets: [0; 4],
+                    });
+                } else if let Some(color) = decoration.background {
                     items.push(PaintItem::Rect {
                         node:decoration.node,
                         x,
@@ -7902,7 +7930,7 @@ impl<'a> Engine<'a> {
                 }
                 let boxes = crate::paint::border_segments(x,y,width,height,border,decoration.alpha);
                 for (side, (x, y, width, height)) in boxes.into_iter().enumerate() {
-                    if border[side] > 0 {
+                    if border[side] > 0 && !rounded {
                         items.push(PaintItem::Rect {
                         node:decoration.node,
                             x,
