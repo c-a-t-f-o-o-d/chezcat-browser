@@ -275,7 +275,8 @@ img{display:block;position:absolute;top:20px;width:80px;height:40px;border:0;pad
         assert_eq!(pixel(&app,&canvas,r.x+r.width/2,r.y+r.height/2),0x1464dc);
         for name in ["unsupported","padded"] {
             let (x,y)=app.page.items.iter().find_map(|item|match item{layout::PaintItem::Image{node,x,y,..}if *node==id(&app,name)=>Some((*x,*y)),_=>None}).unwrap();
-            assert_eq!(pixel(&app,&canvas,x,y),0x1464dc,"Unsupported geometry retains prior square image path");
+            assert_eq!(pixel(&app,&canvas,x,y),if name=="padded"{0xc86432}else{0x1464dc},
+                "Uniform padding uses the inner curve; unsupported percentage stays square");
         }
         let moved=app.page.visual_border_rects[id(&app,"moved")].unwrap();
         assert_eq!(pixel(&app,&canvas,moved.x as i32,moved.y as i32),0xc86432);
@@ -335,4 +336,106 @@ img{display:block;position:absolute;width:64px;height:48px;border:0;padding:0;ob
         assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
     }
     assert_eq!(app.document.title,"Grid link 2");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+}
+
+
+// Frozen native App observation: the corner count reports the defect without
+// treating its presence as acceptance. Geometry, content, input and stability
+// checks apply to both builds. The separate regression requires zero leaks.
+fn uniform_edge_image_app_witness() -> usize {
+    let fixture=Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+img{display:block;position:absolute;top:100px;width:64px;height:48px;padding:14px;border:0;border-radius:28px;background:#32a050}
+#pad{left:20px}#border{left:140px;padding:10px;border:4px solid #f0d020}
+#thick{left:260px;padding:0;border:14px solid #f0d020}
+#square{left:380px;border-radius:0}
+#large{left:20px;top:220px;border-radius:1000px}
+#alpha{left:140px;top:220px}
+#tail{height:1800px}
+</style></head><body><a id=edgelink href=#target><img id=pad alt='Padded thumbnail'></a>
+<img id=border alt='Bordered thumbnail'><img id=thick alt='Thick border'>
+<img id=square alt='Square control'><img id=large alt='Overlapping radius'><img id=alpha alt='Alpha thumbnail'><div id=tail></div>
+<script>var clicks=0;document.getElementById('edgelink').onclick=function(e){if(!e.isTrusted)throw 'trusted edge link';e.preventDefault();clicks++;document.title='Edge link '+clicks;};</script>
+</body></html>"#);
+    let mut app=fixture.open(640);app.resize(640,720);
+    let opaque=std::sync::Arc::new(Bitmap{width:64,height:48,pixels:vec![0xff1464dc;64*48]});
+    for name in ["pad","border","thick","square","large","alpha"] {
+        app.images.insert(id(&app,name),if name=="alpha" {std::sync::Arc::new(Bitmap{width:64,height:48,pixels:vec![0x801464dc;64*48]})}else{opaque.clone()});
+    }
+    app.reflow();
+    let check=|a:&App| {
+        let canvas=a.draw();let mut leaks=0;let mut values=Vec::new();
+        for (name,x,y) in [("pad",20,100),("border",140,100),("thick",260,100),("square",380,100),("large",20,220),("alpha",140,220)] {
+            let r=rect(a,name);assert_eq!((r.x,r.y,r.width,r.height),(x,y,92,76),"{name}");
+            let (cx,cy,w,h)=a.page.items.iter().find_map(|item|match item{layout::PaintItem::Image{node,x,y,width,height,..}if *node==id(a,name)=>Some((*x,*y,*width,*height)),_=>None}).unwrap();
+            assert_eq!((cx,cy,w,h),(x+14,y+14,64,48),"{name}");
+            let center=if name=="alpha" {0x238296}else{0x1464dc};
+            assert_eq!(pixel(a,&canvas,cx+32,cy+24),center,"center {name}");
+            for (dx,dy) in [(0,0),(63,0),(0,47),(63,47)] {
+                let value=pixel(a,&canvas,cx+dx,cy+dy);values.push(value);
+                if name=="square" {assert_eq!(value,center);}else{
+                    assert!(value==center || value==0x32a050,"unexpected content corner {name}: {value:06x}");
+                    if value!=0x32a050 {leaks+=1;}
+                }
+            }
+            assert_eq!(pixel(a,&canvas,x-1,y+38),0xc86432);
+            assert_eq!(pixel(a,&canvas,x+46,y),if name=="border"||name=="thick"{0xf0d020}else{0x32a050});
+        }
+        assert_eq!(a.page.link_node_at(66,138),Some(id(a,"edgelink")));
+        println!("uniform edge witness: leaks={leaks} corners={values:06x?} geometry_centers_border_links=PASS");
+        (canvas,leaks)
+    };
+    let(original,leaks)=check(&app);let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();let mut last=None;for _ in 0..3{last=Some(std::hint::black_box(app.draw()));}times.push(start.elapsed().as_micros());assert_eq!(last.unwrap().pixels,original.pixels);}
+    times.sort_unstable();println!("uniform edge witness: median_us_per_3_draws={} batches={times:?}",times[3]);
+    for(width,height)in[(600,760),(640,720)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);assert_eq!(check(&app).1,leaks);
+        let(x,y)=(66,app.content_top()+138-app.scroll);let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Edge link 2");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+    leaks
+}
+
+#[test]
+fn uniform_edge_image_original_app_observation_pixels_links_scroll_resize_and_draw_cost(){let _=uniform_edge_image_app_witness();}
+
+#[test]
+fn uniform_edge_image_actual_app_requires_clipped_content_and_matching_decoration() {
+    assert_eq!(uniform_edge_image_app_witness(),0,"Rounded content must not leak into its excluded corners");
+}
+
+#[test]
+fn uniform_edge_image_actual_app_zoom_live_size_zero_and_unsupported_controls() {
+    let fixture=Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+img{display:block;position:absolute;top:20px;width:64px;height:48px;padding:10px;border:4px solid #f0d020;border-radius:28px}
+#good{left:20px;background:#32a050}#good.narrow{width:16px;height:96px}#good.zero{border-radius:0}
+#unequal{left:140px;background:#32a050;border-right-color:blue}
+#bare{left:260px}#percent{left:380px;background:#32a050;border-radius:50%}
+#ellipse{left:500px;background:#32a050;border-radius:28px/20px}
+#exhausted{left:620px;background:#32a050;border-radius:8px}
+</style></head><body><img id=good alt='Rounded'><img id=unequal alt='Unequal border'><img id=bare alt='No backing color'><img id=percent alt='Percentage'><img id=ellipse alt='Ellipse'><img id=exhausted alt='Zero inner radius'></body></html>"#);
+    for zoom in [1.0,2.0] {
+        let mut app=fixture.open(1600);app.set_zoom(zoom);
+        // A smaller decoded bitmap takes the existing filtered sampling path.
+        let bitmap=std::sync::Arc::new(Bitmap{width:16,height:12,pixels:vec![0xff1464dc;16*12]});
+        for name in ["good","unequal","bare","percent","ellipse","exhausted"]{app.images.insert(id(&app,name),bitmap.clone());}app.reflow();
+        let content=|a:&App,name:&str|a.page.items.iter().find_map(|item|match item{layout::PaintItem::Image{node,x,y,width,height,..}if *node==id(a,name)=>Some((*x,*y,*width,*height)),_=>None}).unwrap();
+        let canvas=app.draw();
+        for name in ["good","unequal","bare","percent","ellipse","exhausted"] {
+            let(x,y,w,h)=content(&app,name);assert_eq!((w,h),((64.0*zoom)as i32,(48.0*zoom)as i32));
+            assert_eq!(pixel(&app,&canvas,x,y),if name=="good"{0x32a050}else{0x1464dc},"{name} at {zoom}");
+            assert_eq!(pixel(&app,&canvas,x+w/2,y+h/2),0x1464dc);
+        }
+        for (class,w,h,corner)in[("narrow",16,96,0x32a050),("zero",64,48,0x1464dc)] {
+            let outcome=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,&format!("document.getElementById('good').className='{class}'"));
+            assert_eq!(outcome.errors,0);assert!(outcome.layout_changed);app.reflow();
+            let(x,y,cw,ch)=content(&app,"good");assert_eq!((cw,ch),((w as f32*zoom)as i32,(h as f32*zoom)as i32));
+            let canvas=app.draw();assert_eq!(pixel(&app,&canvas,x,y),corner);assert_eq!(pixel(&app,&canvas,x+cw/2,y+ch/2),0x1464dc);
+        }
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);assert!(app.forms.controls.is_empty());
+    }
 }
