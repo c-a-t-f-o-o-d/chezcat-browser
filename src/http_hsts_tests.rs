@@ -233,6 +233,38 @@ fn hsts_replaced_lock_is_not_deleted_by_writer_cleanup() {
 
 #[cfg(windows)]
 #[test]
+fn hsts_stage_substitution_cannot_publish_foreign_policy() {
+    let fixture = Fixture::new();
+    let selected = fixture.file();
+    let store = Store::open(selected.clone()).unwrap();
+    let secure = crate::url::parse("https://example.test/").unwrap().0;
+    store.observe(&secure, &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    drop(store);
+    let original = read_snapshot(&selected).unwrap().unwrap();
+    let wall = wall_time(SystemTime::now()).unwrap();
+    let steady = Instant::now();
+    let (generation, clear_epoch, entries) = decode_store(&original, wall, steady).unwrap();
+    let mut durable = Durable { path: selected.clone(), original: Some(original), generation };
+    let stage = std::cell::RefCell::new(None);
+    commit_store_after_stage(&mut durable, &entries, clear_epoch, wall, steady, || {}, || {
+        let path = fs::read_dir(&fixture.0).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("transport-security.txt.tmp-"))
+            .unwrap();
+        let moved = fixture.0.join("moved-owned-stage");
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, b"foreign policy").unwrap();
+        *stage.borrow_mut() = Some(path);
+    }).unwrap();
+    assert_eq!(fs::read(stage.into_inner().unwrap()).unwrap(), b"foreign policy");
+    let committed = read_snapshot(&selected).unwrap().unwrap();
+    let (actual_generation, _, actual_entries) = decode_store(&committed, wall, steady).unwrap();
+    assert_eq!(actual_generation, generation + 1);
+    assert_eq!(actual_entries.len(), entries.len());
+    assert_eq!(durable.original, Some(committed));
+}
+
+#[cfg(windows)]
+#[test]
 fn hsts_replaced_stage_is_not_deleted_by_failed_cleanup() {
     let fixture = Fixture::new();
     let path = sibling(&fixture.file(), ".tmp-test");
