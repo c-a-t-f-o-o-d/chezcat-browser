@@ -906,6 +906,7 @@ impl Forms {
             } else {
                 None
             };
+            let password = kind == Kind::Text && doc.attr(node,"type").is_some_and(|value| value.eq_ignore_ascii_case("password"));
             let mut control = Control {
                 owner,
                 group_root: 0,
@@ -915,11 +916,11 @@ impl Forms {
                     kind
                 },
                 value,
-                password: kind == Kind::Text && doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")),
+                password,
                 text_state,
                 dirty_value: false, last_value_change_user: false,
                 name: name.chars().take(MAX_QUERY).collect(),
-                caption: if kind == Kind::Select {
+                caption: if kind == Kind::Select || password {
                     String::new()
                 } else {
                     caption(doc, node, kind)
@@ -1828,6 +1829,36 @@ mod radio_clones;
 mod tests {
     use super::*;
     use crate::html;
+
+    #[test]
+    fn password_input_keeps_secret_out_of_generic_caption() {
+        let doc = html::parse("<form id=f><input id=p type=password name=secret value=hunter2><input id=t name=plain value=visible><input id=h type=hidden name=hidden value=stored></form>");
+        let password = node_id(&doc, "p");
+        let plain = node_id(&doc, "t");
+        let mut forms = Forms::new(&doc);
+        assert_eq!(forms.controls[&password].caption, "");
+        assert_eq!(forms.controls[&password].display_text(), "*******");
+        assert_eq!(forms.controls[&password].value.text(), "hunter2");
+        assert_eq!(forms.controls[&plain].caption, "visible");
+        let current = location("https://example.test/");
+        let submission = forms.submit(&doc, node_id(&doc, "f"), None, &current, &current).unwrap();
+        assert_eq!(submission.url.unwrap().query.as_deref(), Some("secret=hunter2&plain=visible&hidden=stored"));
+
+        forms.prepare_text_state(plain, TextInputState::Plain, true).unwrap().commit(&mut forms);
+        assert!(forms.controls[&plain].password);
+        assert_eq!(forms.controls[&plain].caption, "");
+        assert_eq!(forms.controls[&plain].display_text(), "*******");
+        let hidden = node_id(&doc, "h");
+        forms.prepare_default_text(hidden, Some("stored"), TextInputState::Plain, true).unwrap().commit(&mut forms);
+        assert!(forms.controls[&hidden].password);
+        assert_eq!(forms.controls[&hidden].caption, "");
+        assert_eq!(forms.controls[&hidden].display_text(), "******");
+
+        let (created, _) = text_inputs::text_control(&doc, password, "secret", "hunter2", None).unwrap();
+        assert_eq!(created.caption, "");
+        assert_eq!(created.display_text(), "*******");
+        assert_eq!(created.value.text(), "hunter2");
+    }
 
     #[test]
     fn tab_index_html_integer_prefix_parser_preserves_signed_range_and_ascii_rules() {
