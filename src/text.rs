@@ -284,10 +284,13 @@ impl FontSpec {
     }
 }
 
-// Existing printable ASCII scalars are independent horizontal typographic units.
+// Existing printable ASCII and Latin-1 glyphs (except soft hyphen), and four curly
+// quotation glyphs below are independent horizontal typographic units.
 // Do not infer grapheme or cursive boundaries from arbitrary Unicode scalars.
 pub(crate) fn letter_unit(character: char) -> bool {
     character.is_ascii_graphic() || character == ' '
+        || matches!(character, '\u{a0}'..='\u{ac}' | '\u{ae}'..='\u{ff}'
+            | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}')
 }
 
 impl Shape {
