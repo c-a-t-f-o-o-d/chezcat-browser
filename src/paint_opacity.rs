@@ -200,6 +200,28 @@ impl<'a> OpacityPainter<'a> {
             self.used = group.offset;
             return;
         }
+        if group.opacity == 0.25 || group.opacity == 0.75 {
+            let source_weight = if group.opacity == 0.25 { 1 } else { 3 };
+            let backdrop_weight = 4 - source_weight;
+            // Divide each RGB byte into a multiple of four and its remainder.
+            // Weighted remainders plus two give the original rounded quarter.
+            for (row, y) in (group.rect.top as usize..group.rect.bottom as usize).enumerate() {
+                let start = y * canvas.width + group.rect.left as usize;
+                let offset = group.offset + row * width;
+                for (pixel, &before) in canvas.pixels[start..start + width].iter_mut()
+                    .zip(&self.snapshots[offset..offset + width])
+                {
+                    let whole = ((*pixel & 0x00fc_fcfc) >> 2) * source_weight
+                        + ((before & 0x00fc_fcfc) >> 2) * backdrop_weight;
+                    let remainder = (((*pixel & 0x0003_0303) * source_weight
+                        + (before & 0x0003_0303) * backdrop_weight + 0x0002_0202) >> 2)
+                        & 0x0003_0303;
+                    *pixel = whole + remainder;
+                }
+            }
+            self.used = group.offset;
+            return;
+        }
         for (row, y) in (group.rect.top as usize..group.rect.bottom as usize).enumerate() {
             for x in 0..width {
                 let pixel = &mut canvas.pixels[y * canvas.width + group.rect.left as usize + x];
@@ -359,9 +381,41 @@ mod tests {
     }
 
     #[test]
-    fn opacity_paint_half_all_byte_pairs_and_neighboring_opacities_match_scalar_rounding() {
+    fn opacity_paint_quarter_clipped_rows_preserve_outside_pixels_and_restore_scratch() {
+        for opacity in [0.25, 0.75] {
+            let mut canvas = Canvas::new(5, 4);
+            let backdrop = 0xaa19_3759;
+            let source = 0xbb7f_2ba1;
+            canvas.pixels.fill(backdrop);
+            let clip = ClipRect::new(1, 1, 3, 2);
+            let groups = [OpacityGroup { start: 0, end: 1, opacity }];
+            let regions = [Some(ClipRect::new(-1, 0, 6, 4))];
+            let mut paint = OpacityPainter::new(&canvas, &groups, &regions, clip, 1, 0).unwrap();
+            assert_eq!(paint.snapshots.len(), 6);
+            canvas.set_clip(Some(clip));
+            paint.advance(&mut canvas, 0);
+            canvas.fill_rect(0, 0, 5, 4, source);
+            paint.finish(&mut canvas);
+            assert_eq!(paint.used, 0);
+            let mut mixed = 0;
+            for shift in [0, 8, 16] {
+                let src = f64::from((source >> shift) & 255);
+                let dst = f64::from((backdrop >> shift) & 255);
+                mixed |= ((src * opacity + dst * (1.0 - opacity)).round() as u32) << shift;
+            }
+            for y in 0..4 { for x in 0..5 {
+                assert_eq!(canvas.pixels[y * 5 + x],
+                    if (1..4).contains(&x) && (1..3).contains(&y) { mixed } else { backdrop });
+            }}
+        }
+    }
+
+    #[test]
+    fn opacity_paint_half_and_quarter_all_byte_pairs_and_neighboring_opacities_match_scalar_rounding() {
         for opacity in [0.5, f64::from_bits(0.5f64.to_bits() - 1),
-            f64::from_bits(0.5f64.to_bits() + 1), 0.25, 0.75]
+            f64::from_bits(0.5f64.to_bits() + 1), 0.25, 0.75,
+            f64::from_bits(0.25f64.to_bits() - 1), f64::from_bits(0.25f64.to_bits() + 1),
+            f64::from_bits(0.75f64.to_bits() - 1), f64::from_bits(0.75f64.to_bits() + 1)]
         {
             let mut canvas = Canvas::new(256, 256);
             for a in 0u32..256 { for b in 0u32..256 {
