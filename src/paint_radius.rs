@@ -132,7 +132,23 @@ impl Canvas {
         let inner_radius = (radius - edge).max(0.0);
         for row in bounds.top..bounds.bottom {
             let py = (i64::from(row) - i64::from(y)) as f64 + 0.5;
-            for col in bounds.left..bounds.right {
+            let mut inner_left = bounds.left;
+            let mut inner_right = bounds.left;
+            if inner_width > 0.0 && inner_height > 0.0 && py >= edge && py < f64::from(height) - edge {
+                // Either central bar has full inner and outer coverage. Keep
+                // curved corners on the original single-composite path.
+                let pad = if py - edge >= inner_radius && py - edge <= inner_height - inner_radius {
+                    0.0
+                } else { inner_radius };
+                inner_left = (f64::from(x) + edge + pad - 0.5).ceil()
+                    .clamp(f64::from(bounds.left), f64::from(bounds.right)) as i32;
+                inner_right = (f64::from(x) + f64::from(width) - edge - pad - 0.5).ceil()
+                    .clamp(f64::from(inner_left), f64::from(bounds.right)) as i32;
+                let start = row as usize * self.width;
+                self.pixels[start + inner_left as usize..start + inner_right as usize]
+                    .fill(background & 0x00ff_ffff);
+            }
+            for col in (bounds.left..inner_left).chain(inner_right..bounds.right) {
                 let px = (i64::from(col) - i64::from(x)) as f64 + 0.5;
                 let outer = rounded_coverage(px, py, f64::from(width), f64::from(height), radius);
                 if outer == 0 { continue; }
