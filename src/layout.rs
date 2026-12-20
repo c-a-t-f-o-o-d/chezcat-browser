@@ -5157,6 +5157,10 @@ impl<'a> Engine<'a> {
             self.flex_dimension(style.flex_basis, reference, style, edges)
                 .or(specified)
                 .unwrap_or(f64::from(natural));
+        // Scrollable computed overflow removes the content-based automatic
+        // minimum, even before the item has overflowed at its final size.
+        let overflow = if row { style.overflow.x } else { style.overflow.y };
+        let automatic_min = if overflow.scrollable() { 0 } else { automatic_min };
         let automatic_min = specified.map_or(f64::from(automatic_min), |n| f64::from(automatic_min).min(n));
         let maximum = (if row {
             style.max_width
@@ -8951,6 +8955,40 @@ mod tests {
         );
         assert!(page.runs.iter().any(|run| run.text == "Still"));
         assert!(page.height <= MAX_HEIGHT);
+    }
+
+    #[test]
+    fn flex_scrollable_overflow_releases_only_the_automatic_main_minimum() {
+        for (style, expected) in [
+            ("overflow:hidden", 220),
+            ("overflow:auto", 220),
+            ("overflow:scroll", 220),
+            ("overflow-y:hidden", 220),
+            ("overflow:hidden;min-width:240px", 240),
+            ("overflow:visible", 480),
+            ("overflow:clip", 480),
+        ] {
+            let doc = parse(&format!("<div style='display:flex;width:300px'>\
+                <div style='flex:1 1 auto;{style};background:red'><div style='width:480px;height:20px'></div></div>\
+                <div style='flex:0 0 80px;background:blue;height:20px'></div></div>"));
+            let page = layout(&doc, 640);
+            let label = rectangle(&page, 0xff0000);
+            let action = rectangle(&page, 0x0000ff);
+            assert_eq!((label.2, action.0, action.2), (expected, expected, 80), "{style}");
+        }
+    }
+
+    #[test]
+    fn flex_column_scrollable_item_respects_an_explicit_minimum() {
+        for (style, expected) in [("overflow:auto", 80), ("overflow:auto;min-height:90px", 90)] {
+            let doc = parse(&format!("<div style='display:flex;flex-direction:column;height:100px;width:200px'>\
+                <div style='flex:1 1 auto;{style};background:red'><div style='height:180px'></div></div>\
+                <div style='flex:0 0 20px;background:blue'></div></div>"));
+            let page = layout(&doc, 400);
+            let content = rectangle(&page, 0xff0000);
+            let action = rectangle(&page, 0x0000ff);
+            assert_eq!((content.3, action.1, action.3), (expected, expected, 20), "{style}");
+        }
     }
 
     #[test]

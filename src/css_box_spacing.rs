@@ -1,10 +1,65 @@
-//! Physical margin and padding lengths share guarded typed sizing arithmetic.
+//! Physical and logical margin and padding share typed sizing arithmetic.
 use super::{border_parts, four, parse_length, Length};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name,
         "margin" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" |
-        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left")
+        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left") || logical_sides(name, false).is_some()
+}
+
+// Physical indices in start-to-end order for horizontal writing.
+pub(super) fn logical_sides(name: &str, rtl: bool) -> Option<&'static [usize]> {
+    let suffix = name.strip_prefix("margin-").or_else(|| name.strip_prefix("padding-"))?;
+    Some(match suffix {
+        "block" => &[0, 2],
+        "block-start" => &[0],
+        "block-end" => &[2],
+        "inline" if rtl => &[1, 3],
+        "inline" => &[3, 1],
+        "inline-start" if rtl => &[1],
+        "inline-start" => &[3],
+        "inline-end" if rtl => &[3],
+        "inline-end" => &[1],
+        _ => return None,
+    })
+}
+
+pub(super) fn logical_values(value: &str, margin: bool, count: usize) -> Option<[Length; 2]> {
+    let parts = border_parts(value)?;
+    if parts.len() > count {
+        return None;
+    }
+    let first = length(parts.first()?, margin)?;
+    let last = match parts.get(1) {
+        Some(part) => length(part, margin)?,
+        None => first,
+    };
+    Some([first, last])
+}
+
+pub(super) fn direction(
+    value: &str,
+    inherited: bool,
+    variables: &super::custom_properties::Variables,
+    budget: &mut super::custom_properties::Budget,
+) -> Option<bool> {
+    let resolved;
+    let variable = super::custom_properties::has_var(value);
+    let value = if variable {
+        resolved = variables.substitute(value, budget).ok().flatten();
+        resolved.as_deref().unwrap_or("").trim_ascii()
+    } else {
+        value.trim_ascii()
+    };
+    if value.eq_ignore_ascii_case("rtl") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("ltr") || value.eq_ignore_ascii_case("initial") {
+        Some(false)
+    } else if variable || value.eq_ignore_ascii_case("inherit") || value.eq_ignore_ascii_case("unset") {
+        Some(inherited)
+    } else {
+        None
+    }
 }
 
 pub(super) fn length(value:&str,margin:bool)->Option<Length>{let value=value.trim_ascii();if value.to_ascii_lowercase().starts_with("calc("){return super::sizing_math::length(value,margin);}if value.chars().any(char::is_whitespace){return None;}super::sizing_math::viewport_literal(value,margin).or_else(||parse_length(value,margin,margin))}
@@ -29,6 +84,40 @@ mod tests {
             "<html><head><style>{source}</style></head><body><div id=parent><div id=test></div></div></body></html>"));
         let id = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("test")).unwrap();
         compute(&doc, &HashMap::new()).swap_remove(id)
+    }
+
+    #[test]
+    fn box_spacing_logical_pairs_cascade_with_physical_sides() {
+        let style = computed("#parent{--space:4px 6px} #test{padding:1px;padding-inline:var(--space);\
+            padding-block:2px calc(3px * 3);padding-left:8px;margin-inline:auto -2px;\
+            margin-block-start:3px!important;margin-top:9px;margin-block-end:5px}");
+        use Length::{Auto, Px};
+        assert_eq!(style.padding, [Px(2.0), Px(6.0), Px(9.0), Px(8.0)]);
+        assert_eq!(style.margin, [Px(3.0), Px(-2.0), Px(5.0), Auto]);
+    }
+
+    #[test]
+    fn box_spacing_logical_invalid_pair_is_atomic_and_variable_reset_is_targeted() {
+        let style = computed("#test{padding:5px;padding-block:8px -1px;padding-inline:2px 4px 6px;\
+            padding-block-end:3px 1px; margin:9px;margin-inline:var(--missing);\
+            margin-block:2px 8px;margin-block-start:initial;padding-inline-start:var(--missing,7px)}");
+        use Length::Px;
+        assert_eq!(style.padding, [Px(5.0), Px(5.0), Px(5.0), Px(7.0)]);
+        assert_eq!(style.margin, [Px(0.0), Px(0.0), Px(8.0), Px(0.0)]);
+    }
+
+    #[test]
+    fn box_spacing_resolves_direction_before_mapping_and_inherits_logical_edges() {
+        let style = computed("#parent{--dir:rtl;font-size:10px;margin-inline:1em 2em}\
+            #test{margin-inline:inherit;padding-inline-end:7px;padding-inline-start:3px;\
+            direction:var(--dir)!important;direction:ltr}");
+        use Length::Px;
+        assert_eq!(style.margin, [Px(0.0), Px(10.0), Px(0.0), Px(20.0)]);
+        assert_eq!(style.padding, [Px(0.0), Px(3.0), Px(0.0), Px(7.0)]);
+
+        let doc = crate::html::parse("<div dir=rtl><div id=item style='margin-inline:2px 9px'></div></div>");
+        let id = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("item")).unwrap();
+        assert_eq!(compute(&doc, &HashMap::new())[id].margin, [Px(0.0), Px(2.0), Px(0.0), Px(9.0)]);
     }
 
     #[test]
