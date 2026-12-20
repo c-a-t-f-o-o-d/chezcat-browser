@@ -140,7 +140,12 @@ enum TreeKind {
     Distances,
 }
 
+const PREFIX_BITS: usize = 9;
+const PREFIX_SIZE: usize = 1 << PREFIX_BITS;
+
 struct Huffman {
+    // Low four bits hold the code length. Zero selects the canonical walk.
+    prefixes: [u16; PREFIX_SIZE],
     counts: [usize; 16],
     first_code: [u32; 16],
     first_index: [usize; 16],
@@ -194,7 +199,22 @@ impl Huffman {
                 *index += 1;
             }
         }
+        // A nine-bit prefix covers every fixed code and common dynamic codes.
+        // Reverse each canonical code into the stream's low bits and fill
+        // every possible continuation without consuming those extra bits.
+        let mut prefixes = [0; PREFIX_SIZE];
+        for length in 1..=maximum.min(PREFIX_BITS) {
+            for offset in 0..counts[length] {
+                let code = first_code[length] + offset as u32;
+                let start = (code.reverse_bits() >> (32 - length)) as usize;
+                let symbol = symbols[first_index[length] + offset];
+                for index in (start..PREFIX_SIZE).step_by(1 << length) {
+                    prefixes[index] = (symbol << 4) | length as u16;
+                }
+            }
+        }
         Ok(Self {
+            prefixes,
             counts,
             first_code,
             first_index,
@@ -204,6 +224,18 @@ impl Huffman {
     }
 
     fn symbol(&self, bits: &mut Bits<'_>) -> DecodeResult<u16> {
+        if let Some(bytes) = bits.data[bits.position..].first_chunk::<2>() {
+            let ahead = usize::from(u16::from_le_bytes(*bytes)) << bits.count;
+            let entry = self.prefixes[(bits.pending as usize | ahead) & (PREFIX_SIZE - 1)];
+            if entry != 0 {
+                bits.read((entry & 15) as u8)?;
+                return Ok(entry >> 4);
+            }
+        }
+        self.walk(bits)
+    }
+
+    fn walk(&self, bits: &mut Bits<'_>) -> DecodeResult<u16> {
         let mut code = 0u32;
         // Huffman code bits arrive most-significant first, even though the
         // enclosing DEFLATE bytes and numeric fields are consumed low-bit first.
@@ -373,11 +405,13 @@ fn inflate_codes(
                     return Err("DEFLATE distance exceeds available history.".into());
                 }
                 output.room(length)?;
-                // Reading from the growing output intentionally permits overlap.
-                // The history boundary prevents references into a prior gzip member.
-                for _ in 0..length {
-                    let value = output.bytes[output.bytes.len() - distance];
-                    output.bytes.push(value);
+                // Each copy makes a longer prefix available for overlapping matches.
+                let start = output.bytes.len() - distance;
+                let mut remaining = length;
+                while remaining != 0 {
+                    let chunk = remaining.min(output.bytes.len() - start);
+                    output.bytes.extend_from_within(start..start + chunk);
+                    remaining -= chunk;
                 }
             }
             _ => return Err("Reserved DEFLATE length code.".into()),
@@ -386,7 +420,7 @@ fn inflate_codes(
 }
 
 /// Return the number of whole input bytes occupied by one DEFLATE stream.
-/// Bits never looks ahead by a complete byte, so wrapper trailers stay unread.
+/// A prefix lookup can see trailer bytes, but only consumed bits advance the cursor.
 fn inflate(data: &[u8], output: &mut Output<'_>, window: usize) -> DecodeResult<usize> {
     let history_start = output.bytes.len();
     let mut bits = Bits::new(data);
@@ -590,6 +624,47 @@ pub fn gzip(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn huffman_prefixes_match_the_walk_at_every_bit_offset() {
+        let (literals, distances) = fixed_trees().unwrap();
+        let long = Huffman::new(
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15],
+            TreeKind::Literals,
+        ).unwrap();
+        let single = Huffman::new(&[1], TreeKind::Distances).unwrap();
+        let empty = Huffman::new(&[], TreeKind::Distances).unwrap();
+        for tree in [literals, distances, long, single, empty] {
+            for prefix in 0..PREFIX_SIZE {
+                for skip in 0..8 {
+                    let data = ((prefix as u32 | 0xffff_fe00) << skip).to_le_bytes();
+                    for slice in [&data[..], &data[..1]] {
+                        let mut fast = Bits::new(slice);
+                        let mut slow = Bits::new(slice);
+                        fast.read(skip).unwrap();
+                        slow.read(skip).unwrap();
+                        assert_eq!(tree.symbol(&mut fast), tree.walk(&mut slow));
+                        assert_eq!(
+                            (fast.position, fast.pending, fast.count),
+                            (slow.position, slow.pending, slow.count)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_match_stops_at_the_exact_stream_and_output_boundaries() {
+        // Fixed block with ABC, length 258 at distance three, then end of block.
+        let data = [0x73, 0x74, 0x72, 0x1e, 0x45, 0, 0xff, 0xff];
+        let mut output = Output::new(&data, 261, &|| Ok(())).unwrap();
+        assert_eq!(inflate(&data, &mut output, 32768).unwrap(), 6);
+        assert_eq!(output.bytes, b"ABC".repeat(87));
+        let mut short = Output::new(&data, 260, &|| Ok(())).unwrap();
+        assert!(inflate(&data, &mut short, 32768).is_err());
+        assert_eq!(short.bytes, b"ABC");
+    }
 
     fn stored(raw: &[u8]) -> Vec<u8> {
         assert!(raw.len() <= 65535);
