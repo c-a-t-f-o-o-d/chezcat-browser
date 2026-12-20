@@ -58,7 +58,6 @@ impl Forms {
             }
             let name = doc.attr(source, "name").unwrap_or("");
             let initial = doc.attr(source, "value").unwrap_or("on");
-            let caption = doc.attr(source, "value").unwrap_or("");
             let editor_bytes = original
                 .value
                 .chars
@@ -69,7 +68,6 @@ impl Forms {
                 name.len()
                     .saturating_add(initial.len().saturating_mul(2))
                     .saturating_add(editor_bytes)
-                    .saturating_add(caption.len())
                     .saturating_add(doc.attr(source, "maxlength").map_or(0, str::len))
                     .saturating_add(doc.attr(source, "tabindex").map_or(0, str::len)),
                 0,
@@ -101,11 +99,9 @@ impl Forms {
                         .into(),
                 );
             }
-            let caption_bytes = caption.chars().take(256).map(char::len_utf8).sum::<usize>();
             let retained = name
                 .len()
                 .checked_add(initial.len())
-                .and_then(|bytes| bytes.checked_add(caption_bytes))
                 .and_then(|bytes| bytes.checked_add(editor_bytes))
                 .ok_or("Radio clone retained payload overflow.")?;
             let total = plan
