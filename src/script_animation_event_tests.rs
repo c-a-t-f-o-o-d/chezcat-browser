@@ -80,6 +80,24 @@ e.initEvent('reset',false,false);if(e.type!=='reset'||e.defaultPrevented||e.anim
     );
 }
 #[test]
+fn html_custom_element_animation_handler_property_dispatches_without_native_animation() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var element=document.createElement('ad-button-group-view-model'),calls=0;
+document.body.appendChild(element);
+if(element.onanimationend!==null||element.ontransitionend!==null)throw 'handler defaults';
+var handler=function(event){if(this!==element||event.target!==element||event.type!=='animationend'||event.isTrusted)throw 'handler receiver';calls++;};
+element.onanimationend=handler;
+if(element.onanimationend!==handler)throw 'handler getter';
+element.dispatchEvent(new AnimationEvent('animationend',{animationName:'appear'}));
+if(calls!==1)throw 'handler dispatch';
+element.onanimationend=null;
+if(element.onanimationend!==null)throw 'handler removal';
+element.dispatchEvent(new AnimationEvent('animationend'));
+if(calls!==1)throw 'removed handler still ran';
+"#);
+}
+#[test]
 fn animation_event_child_owner_and_saved_native_access_obey_origin_guards() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
