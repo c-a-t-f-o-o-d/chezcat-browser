@@ -1374,9 +1374,9 @@ impl LocalNetworkAccess {
         if state.generation != generation || generation == u64::MAX {
             return Err("The source document's local-network authority was retired.".into());
         }
-        // This permission boundary targets public pages. Local-to-loopback
-        // restrictions need a separate compatibility decision.
-        if source != AddressSpace::Public || target == AddressSpace::Public { return Ok(()); }
+        // The connected destination needs consent only when it is less public
+        // than the committed document's connected address space.
+        if target >= source { return Ok(()); }
         if !origin.secure {
             return Err("An insecure page cannot access a more private network address.".into());
         }
