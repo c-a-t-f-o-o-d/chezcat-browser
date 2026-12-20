@@ -428,7 +428,7 @@ img{display:block;position:absolute;top:20px;width:64px;height:48px;padding:10px
         let canvas=app.draw();
         for name in ["good","unequal","bare","percent","ellipse","exhausted"] {
             let(x,y,w,h)=content(&app,name);assert_eq!((w,h),((64.0*zoom)as i32,(48.0*zoom)as i32));
-            assert_eq!(pixel(&app,&canvas,x,y),if name=="good"{0x32a050}else{0x1464dc},"{name} at {zoom}");
+            assert_eq!(pixel(&app,&canvas,x,y),if name=="good"{0x32a050}else if name=="bare"{0xc86432}else{0x1464dc},"{name} at {zoom}");
             assert_eq!(pixel(&app,&canvas,x+w/2,y+h/2),0x1464dc);
         }
         for (class,w,h,corner)in[("narrow",16,96,0x32a050),("zero",64,48,0x1464dc)] {
@@ -439,4 +439,88 @@ img{display:block;position:absolute;top:20px;width:64px;height:48px;padding:10px
         }
         assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);assert!(app.forms.controls.is_empty());
     }
+}
+
+// Frozen unchanged native App: report incorrect corners while independently
+// enforcing centers, transparent padding, geometry, links, scroll and resizing.
+fn transparent_border_original_app_witness() -> usize {
+    let fixture=Fixture::new(r#"<!doctype html><html><head><style>
+html,body{margin:0;padding:0;background:#c86432}
+.under{display:block;position:absolute;top:100px;width:92px;height:76px}
+.card{display:block;position:absolute;top:100px;width:64px;height:48px;padding:10px;border:4px solid #f0d020;border-radius:28px}
+#block{left:20px}#image,#uimage{left:140px}#semiblock,#usemiblock{left:260px}#semiimage,#usemiimage{left:380px}
+#uimage{background:#2846a0}#usemiblock{background:#78903c}#usemiimage{background:#82468c}
+#semiblock,#semiimage{border-color:rgba(240,208,32,.5)}
+#largeblock,#ulargeblock{left:20px;top:220px}#largeimage,#ulargeimage{left:140px;top:220px}
+#zeroimage,#uzeroimage{left:260px;top:220px}#opaqueimage{left:380px;top:220px;background:#32a050}
+#ulargeblock{background:#406e80}#ulargeimage{background:#967814}#uzeroimage{background:#466e32}
+#largeblock,#largeimage{border-radius:1000px}#zeroimage{border-color:transparent}
+#tail{height:1800px}
+</style></head><body>
+<div class=under id=uimage></div><div class=under id=usemiblock></div><div class=under id=usemiimage></div>
+<div class=under id=ulargeblock></div><div class=under id=ulargeimage></div><div class=under id=uzeroimage></div>
+<div class=card id=block></div><a id=transparentlink href=#target><img class=card id=image alt='Outlined thumbnail'></a>
+<div class=card id=semiblock></div><img class=card id=semiimage alt='Alpha outlined thumbnail'>
+<div class=card id=largeblock></div><img class=card id=largeimage alt='Large radius thumbnail'>
+<img class=card id=zeroimage alt='Invisible border thumbnail'><img class=card id=opaqueimage alt='Opaque background control'>
+<div id=tail></div><script>var clicks=0;document.getElementById('transparentlink').onclick=function(e){if(!e.isTrusted)throw 'trusted transparent link';e.preventDefault();clicks++;document.title='Transparent link '+clicks;};</script>
+</body></html>"#);
+    let mut app=fixture.open(640);app.resize(640,720);
+    let opaque=std::sync::Arc::new(Bitmap{width:64,height:48,pixels:vec![0xff1464dc;64*48]});
+    for name in ["image","semiimage","largeimage","zeroimage","opaqueimage"] {
+        app.images.insert(id(&app,name),if name=="semiimage"{std::sync::Arc::new(Bitmap{width:64,height:48,pixels:vec![0x801464dc;64*48]})}else{opaque.clone()});
+    }
+    app.reflow();
+    let blend=|source:u32,destination:u32,alpha:u32| {
+        [16,8,0].into_iter().fold(0,|out,shift|out|(((((source>>shift)&255)*alpha+((destination>>shift)&255)*(255-alpha)+127)/255)<<shift))
+    };
+    let check=|a:&App| {
+        let canvas=a.draw();let(mut outer_leaks,mut content_leaks)=(0,0);let mut observed=Vec::new();
+        for(name,x,y,backing,is_image,border_alpha)in[
+            ("block",20,100,0xc86432,false,255),("image",140,100,0x2846a0,true,255),
+            ("semiblock",260,100,0x78903c,false,128),("semiimage",380,100,0x82468c,true,128),
+            ("largeblock",20,220,0x406e80,false,255),("largeimage",140,220,0x967814,true,255),
+            ("zeroimage",260,220,0x466e32,true,0),("opaqueimage",380,220,0xc86432,true,255)] {
+            let r=rect(a,name);assert_eq!((r.x,r.y,r.width,r.height),(x,y,92,76),"{name}");
+            let material=if name=="opaqueimage"{0x32a050}else{backing};
+            let center=if name=="semiimage"{blend(0x1464dc,backing,128)}else if is_image{0x1464dc}else{backing};
+            assert_eq!(pixel(a,&canvas,x+46,y+38),center,"center {name}");
+            assert_eq!(pixel(a,&canvas,x+46,y+8),material,"transparent padding {name}");
+            assert_eq!(pixel(a,&canvas,x+46,y),blend(0xf0d020,material,border_alpha),"border midpoint {name}");
+            assert_eq!(pixel(a,&canvas,x-1,y+38),0xc86432,"outside {name}");
+            for(dx,dy)in[(0,0),(91,0),(0,75),(91,75)] {
+                let p=pixel(a,&canvas,x+dx,y+dy);observed.push(p);if p!=backing{outer_leaks+=1;}
+            }
+            if is_image {
+                let image=a.page.items.iter().find_map(|item|match item{layout::PaintItem::Image{node,x,y,width,height,..}if *node==id(a,name)=>Some((*x,*y,*width,*height)),_=>None}).unwrap();
+                assert_eq!(image,(x+14,y+14,64,48),"image geometry {name}");
+                for(dx,dy)in[(0,0),(63,0),(0,47),(63,47)] {
+                    let p=pixel(a,&canvas,x+14+dx,y+14+dy);observed.push(p);if p!=material{content_leaks+=1;}
+                }
+            }
+        }
+        assert_eq!(a.page.link_node_at(186,138),Some(id(a,"transparentlink")));
+        println!("transparent border witness: outer_leaks={outer_leaks} content_leaks={content_leaks} corners={observed:06x?} centers_padding_geometry_links=PASS");
+        (canvas,outer_leaks+content_leaks)
+    };
+    let(original,leaks)=check(&app);let mut times=Vec::new();
+    for _ in 0..7 {let start=std::time::Instant::now();let mut last=None;for _ in 0..3{last=Some(std::hint::black_box(app.draw()));}times.push(start.elapsed().as_micros());assert_eq!(last.unwrap().pixels,original.pixels);}
+    times.sort_unstable();println!("transparent border witness: median_us_per_3_draws={} batches={times:?}",times[3]);
+    for(width,height)in[(600,760),(640,720)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);assert_eq!(check(&app).1,leaks);
+        let(x,y)=(186,app.content_top()+138-app.scroll);let(action,hit)=app.primary_anchor_down(x,y,false);assert!(matches!(action,PlatformAction::None));
+        let hit=hit.unwrap();assert!(app.anchor_hit_valid(&hit,x,y,false,0));app.pointer_cancel();
+        let mouse=crate::scripting::AnchorMouseInput{screen_x:x as f64,screen_y:y as f64,..Default::default()};
+        assert!(matches!(app.activate_anchor(hit,x,y,false,mouse).unwrap(),super::anchor::AnchorDefault::Cancelled));
+    }
+    assert_eq!(app.document.title,"Transparent link 2");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);leaks
+}
+
+#[test]
+fn transparent_border_original_app_observation_pixels_links_scroll_resize_and_draw_cost(){let _=transparent_border_original_app_witness();}
+
+#[test]
+fn transparent_border_actual_app_requires_no_outer_or_image_corner_leaks() {
+    assert_eq!(transparent_border_original_app_witness(),0,
+        "Outlined cards and images must expose their actual backdrop at excluded corners");
 }

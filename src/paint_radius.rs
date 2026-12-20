@@ -35,7 +35,9 @@ impl Canvas {
         &mut self, x: i32, y: i32, width: i32, height: i32, radius: f32,
         background: u32, alpha: u8, insets: [i32; 4], border: Option<UniformBorder>,
     ) {
-        if insets == [0; 4] {
+        // The existing opaque material fast path remains exact. An absent
+        // background with a stroke uses the disjoint coverage compositor below.
+        if insets == [0; 4] && (alpha != 0 || border.is_none()) {
             if let Some(border) = border {
                 self.fill_rounded_border_rect(x, y, width, height, radius, background, border);
             } else {
@@ -76,6 +78,7 @@ impl Canvas {
                 };
                 let stroke_weight = (outer - inner) * u32::from(border.alpha);
                 let color_weight = color * u32::from(alpha);
+                if stroke_weight == 0 && color_weight == 0 { continue; }
                 let destination_weight = 65_025 - stroke_weight - color_weight;
                 let pixel = &mut self.pixels[row as usize * self.width + col as usize];
                 let channel = |shift: u32| {
