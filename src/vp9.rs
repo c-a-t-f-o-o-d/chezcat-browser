@@ -147,6 +147,68 @@ pub(crate) fn read_coefficient_magnitude(
     Ok(base+extra)
 }
 
+/// The three 4×4 coefficient scans in the VP9 bitstream specification.
+pub(crate) const DEFAULT_SCAN_4X4:[u8;16]=[
+    0,4,1,5,8,2,12,9,3,6,13,10,7,14,11,15,
+];
+pub(crate) const ROW_SCAN_4X4:[u8;16]=[
+    0,1,4,2,5,3,6,8,9,7,12,10,13,11,14,15,
+];
+pub(crate) const COL_SCAN_4X4:[u8;16]=[
+    0,4,8,1,12,5,9,2,13,6,10,3,7,14,11,15,
+];
+
+/// Decode one token from the specified VP9 ten-node tree. The caller supplies
+/// the already selected probabilities for its frame, plane, band and context.
+pub(crate) fn read_coefficient_token(
+    decoder:&mut BoolDecoder<'_>,probabilities:[u8;10],
+)->Result<u8,String> {
+    const TREE:[i8;20]=[
+        0,2, -1,4, 6,10, -2,8, -3,-4,
+        12,14, -5,-6, 16,18, -7,-8, -9,-10,
+    ];
+    if probabilities.contains(&0) {return Err("Zero VP9 coefficient probability.".into())}
+    let mut node=0usize;
+    loop {
+        let bit=usize::from(decoder.read_bool(probabilities[node/2])?);
+        let branch=TREE[node+bit];
+        if branch<=0 {return Ok((-branch) as u8)}
+        node=branch as usize;
+    }
+}
+
+/// Decode one bounded 4×4 token stream using caller-selected probabilities.
+/// This isolates the specified EOB, zero-token, magnitude and sign ordering;
+/// frame-context probability selection and dequantization are separate steps.
+pub(crate) fn read_4x4_coefficients(
+    decoder:&mut BoolDecoder<'_>,scan:[u8;16],
+    more_probabilities:[u8;16],token_probabilities:[[u8;10];16],
+)->Result<[i32;16],String> {
+    let mut seen=0u16;
+    for &position in &scan {
+        if position>=16 {return Err("Invalid VP9 4x4 scan position.".into())}
+        let mask=1u16<<position;
+        if seen&mask!=0 {return Err("Repeated VP9 4x4 scan position.".into())}
+        seen|=mask;
+    }
+    let mut values=[0i32;16];
+    let mut check_eob=true;
+    for index in 0..16 {
+        if check_eob {
+            let probability=more_probabilities[index];
+            if probability==0 {return Err("Zero VP9 EOB probability.".into())}
+            if decoder.read_bool(probability)?==0 {break}
+        }
+        let token=read_coefficient_token(decoder,token_probabilities[index])?;
+        if token==0 {check_eob=false;continue}
+        let magnitude=read_coefficient_magnitude(decoder,token)? as i32;
+        let sign=decoder.read_bool(128)?;
+        values[usize::from(scan[index])]=if sign==0 {magnitude} else {-magnitude};
+        check_eob=true;
+    }
+    Ok(values)
+}
+
 struct Bits<'a> {
     data: &'a [u8],
     offset: usize,
@@ -833,5 +895,51 @@ mod tests {
         assert!(read_coefficient_magnitude(&mut decoder,11).is_err());
         let mut short=BoolDecoder::new(&[0]).unwrap();
         assert!(read_coefficient_magnitude(&mut short,10).is_err());
+    }
+    #[test]
+    fn coefficient_token_tree_follows_specified_branches() {
+        for (first_byte,expected) in [
+            (0x00,0),(0x40,1),(0x60,2),(0x68,3),
+            (0x6c,4),(0x70,5),(0x74,6),(0x78,7),
+            (0x7a,8),(0x7c,9),(0x7e,10),
+        ] {
+            let encoded=[first_byte,0,0];
+            let mut decoder=BoolDecoder::new(&encoded).unwrap();
+            assert_eq!(read_coefficient_token(&mut decoder,[128;10]).unwrap(),expected);
+        }
+        let mut decoder=BoolDecoder::new(&[0;3]).unwrap();
+        assert!(read_coefficient_token(&mut decoder,[0;10]).is_err());
+    }
+    #[test]
+    fn coefficient_scan_decodes_eob_zero_and_signed_value() {
+        let more=[128;16];let tokens=[[128;10];16];
+        let mut empty=BoolDecoder::new(&[0;3]).unwrap();
+        assert_eq!(read_4x4_coefficients(&mut empty,DEFAULT_SCAN_4X4,more,tokens).unwrap(),[0;16]);
+        // Marker 0; more 1; ONE_TOKEN path 10; sign 0; EOB 0.
+        let mut dc=BoolDecoder::new(&[0x60,0]).unwrap();
+        let values=read_4x4_coefficients(&mut dc,DEFAULT_SCAN_4X4,more,tokens).unwrap();
+        assert_eq!(values[0],1);
+        assert_eq!(values.iter().filter(|&&value|value!=0).count(),1);
+        // Marker 0; more 1; ZERO_TOKEN 0; ONE_TOKEN path 10; sign 1; EOB 0.
+        let mut second=BoolDecoder::new(&[0x54,0]).unwrap();
+        let values=read_4x4_coefficients(&mut second,DEFAULT_SCAN_4X4,more,tokens).unwrap();
+        assert_eq!(values[4],-1);
+        assert_eq!(values.iter().filter(|&&value|value!=0).count(),1);
+        for scan in [ROW_SCAN_4X4,COL_SCAN_4X4] {
+            let mut decoder=BoolDecoder::new(&[0x54,0]).unwrap();
+            let values=read_4x4_coefficients(&mut decoder,scan,more,tokens).unwrap();
+            assert_eq!(values[scan[1] as usize],-1);
+        }
+    }
+    #[test]
+    fn coefficient_scan_rejects_invalid_scan_or_truncated_partition() {
+        let mut duplicate=DEFAULT_SCAN_4X4;duplicate[15]=0;
+        let mut decoder=BoolDecoder::new(&[0;3]).unwrap();
+        assert!(read_4x4_coefficients(&mut decoder,duplicate,[128;16],[[128;10];16]).is_err());
+        let mut invalid=DEFAULT_SCAN_4X4;invalid[15]=16;
+        assert!(read_4x4_coefficients(&mut decoder,invalid,[128;16],[[128;10];16]).is_err());
+        assert!(read_4x4_coefficients(&mut decoder,DEFAULT_SCAN_4X4,[0;16],[[128;10];16]).is_err());
+        let mut short=BoolDecoder::new(&[0x7f]).unwrap();
+        assert!(read_4x4_coefficients(&mut short,DEFAULT_SCAN_4X4,[128;16],[[128;10];16]).is_err());
     }
 }
