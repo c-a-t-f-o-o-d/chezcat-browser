@@ -5316,6 +5316,8 @@ struct Property {
 }
 
 struct Object {
+    /// A proven unreachable plain object may leave a reusable arena slot.
+    retired: bool,
     /// Creation provenance, independent of author-mutable prototype links.
     realm: Option<usize>,
     proxy: Option<proxy_objects::ProxyData>,
@@ -5475,6 +5477,8 @@ pub struct Runtime {
     function_initial_names: Vec<Option<String>>,
     programs: Vec<Rc<Program>>,
     objects: Vec<Object>,
+    free_objects: Vec<usize>,
+    next_object_collection_at_bytes: usize,
     history_graph_cache: Option<history_state::CachedGraph>,
     history_graph_scratch_bytes: usize,
     history_graph_uses_heap: bool,
@@ -5666,6 +5670,8 @@ impl Runtime {
             function_initial_names: Vec::new(),
             programs: Vec::new(),
             objects: Vec::new(),
+            free_objects: Vec::new(),
+            next_object_collection_at_bytes: 0,
             symbols: Vec::new(),
             symbol_registry: BTreeMap::new(),
             symbol_prototype: None,
@@ -8230,6 +8236,7 @@ impl Runtime {
     fn object(&self, id: usize) -> Result<&Object, Fault> {
         self.objects
             .get(id)
+            .filter(|object| !object.retired)
             .ok_or_else(|| Fault::new("Invalid object handle."))
     }
 
@@ -8246,16 +8253,19 @@ impl Runtime {
 
     fn new_object(&mut self, length: Option<usize>) -> Result<usize, Fault> {
         self.step()?;
-        if self.objects.len() >= self.limits.heap.objects {
-            return Err(Fault::new(
-                format!("Object identity limit reached ({} per document).", self.limits.heap.objects),
-            ));
+        if self.objects.len() >= self.limits.heap.objects && self.free_objects.is_empty() {
+            self.collect_plain_object_candidates_at_entry()?;
+            if self.free_objects.is_empty() {
+                return Err(Fault::new(
+                    format!("Object identity limit reached ({} per document).", self.limits.heap.objects),
+                ));
+            }
         }
         if length.is_some_and(|length| length > self.limits.heap.array_length) {
             return Err(Fault::new(format!("Array length limit reached ({}).", self.limits.heap.array_length)));
         }
-        let id = self.objects.len();
-        self.objects.push(Object {
+        let object = Object {
+            retired: false,
             realm: self.active_realm,
             proxy: None,
             date: None,
@@ -8298,7 +8308,14 @@ impl Runtime {
                 self.object_prototype
             }
             .map(Ordinary::Object),
-        });
+        };
+        if let Some(id) = self.free_objects.pop() {
+            debug_assert!(self.objects[id].retired);
+            self.objects[id] = object;
+            return Ok(id);
+        }
+        let id = self.objects.len();
+        self.objects.push(object);
         Ok(id)
     }
 
