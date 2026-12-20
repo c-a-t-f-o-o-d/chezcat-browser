@@ -145,6 +145,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
     if whole {
         style.font_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
         style.line_height = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
+        style.line_height_known = available && parent.is_none_or(|parent|parent.line_height_known);
         *known = available && (parent.is_none() || parent_known);
     }
     Ok(true)
@@ -255,6 +256,8 @@ pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declarat
                 style.bold = weight >= 600;
                 style.italic = italic;
                 style.line_height = leading;
+                style.line_height_known = !line.as_deref().is_some_and(|line|matches!(line,"inherit"|"unset"|"revert"|"revert-layer"))
+                    || parent.is_none_or(|parent|parent.line_height_known);
                 *known = size_value.is_some() && font_size_available(&size, parent_known, root_known);
                 true
             } else { false }

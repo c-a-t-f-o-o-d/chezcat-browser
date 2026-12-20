@@ -344,6 +344,7 @@ pub(super) struct Declaration {
 enum ComputedProperty {
     ObjectFit,
     ObjectPosition,
+    LineHeight,
     Display,
     Color,
     Visibility,
@@ -375,6 +376,7 @@ impl ComputedProperty {
         match name {
             "objectFit" | "object-fit" => Some(Self::ObjectFit),
             "objectPosition" | "object-position" => Some(Self::ObjectPosition),
+            "lineHeight" | "line-height" => Some(Self::LineHeight),
             "display"=>Some(Self::Display),
             "color"=>Some(Self::Color),
             "visibility"=>Some(Self::Visibility),
@@ -406,6 +408,7 @@ impl ComputedProperty {
     fn css_name(name: &str) -> Option<Self> {
         if name.eq_ignore_ascii_case("object-fit") { return Some(Self::ObjectFit); }
         if name.eq_ignore_ascii_case("object-position") { return Some(Self::ObjectPosition); }
+        if name.eq_ignore_ascii_case("line-height") { return Some(Self::LineHeight); }
         if name.eq_ignore_ascii_case("justify-items") { return Some(Self::JustifyItems); }
         if name.eq_ignore_ascii_case("justify-self") { return Some(Self::JustifySelf); }
         if name.eq_ignore_ascii_case("tab-size") { return Some(Self::TabSize); }
@@ -668,14 +671,21 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
             if matches!(property,ComputedProperty::ObjectPosition){
                 self.state.work(128)?;
                 let text=object_position_text(presentation.object_position)?;
                 self.state.copies(text.text().len())?;
                 let mut result=String::new();result.try_reserve_exact(text.text().len()).map_err(|_|"Computed object-position reservation failed.")?;
+                result.push_str(text.text());return Ok(Value::String(result));
+            }
+            if matches!(property,ComputedProperty::LineHeight){
+                self.state.work(64)?;
+                let text=line_height_text(presentation.line_height)?;
+                self.state.copies(text.text().len())?;
+                let mut result=String::new();result.try_reserve_exact(text.text().len()).map_err(|_|"Computed line-height reservation failed.")?;
                 result.push_str(text.text());return Ok(Value::String(result));
             }
             if matches!(property,ComputedProperty::TabSize){
@@ -735,7 +745,7 @@ impl Bridge<'_> {
             return Ok(Value::String(result));
         }
         let (first, second) = match property {
-            ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;
@@ -792,6 +802,23 @@ fn spacing_text(value:Option<f32>,letter:bool)->Result<transform::NumberText,Str
     }
     Ok(text)
 }
+
+fn line_height_text(value:Option<crate::css::LineHeight>)->Result<transform::NumberText,String>{
+    use crate::css::{LineHeight,Length};
+    let mut text=transform::NumberText::new();
+    match value {
+        Some(LineHeight::Normal)=>std::fmt::write(&mut text,format_args!("normal")),
+        Some(LineHeight::Length(Length::Px(value))) if value.is_finite()&&value>=0.0=>{
+            let value=if value==0.0{0.0}else{value};
+            std::fmt::write(&mut text,format_args!("{value}px"))
+        },
+        _=>return Err("Computed line-height source is unavailable within CSS cascade limits.".into()),
+    }.map_err(|_|"Computed line-height serialization overflow.")?;
+    Ok(text)
+}
+#[cfg(test)]
+#[path="script_computed_line_height_tests.rs"]
+mod line_height_tests;
 
 fn tab_size_text(value:Option<crate::css::TabSize>)->Result<transform::NumberText,String>{
     let value=value.ok_or("Computed tab-size source is unavailable within CSS cascade limits.")?;
