@@ -12,7 +12,7 @@ pub(super) struct Island {
 pub(super) fn flow_context(name: &str) -> bool {
     matches!(name, "html" | "body" | "main" | "article" | "section" | "aside" | "nav" |
         "header" | "footer" | "figure" | "figcaption" | "div" | "span" | "p" |
-        "a" | "button" | "label" | "ul" | "ol" | "li" | "template")
+        "a" | "form" | "button" | "label" | "ul" | "ol" | "li" | "template")
         || super::valid_custom_element_name(name)
 }
 
@@ -156,6 +156,26 @@ mod tests {
         assert_eq!(Namespace::Svg.element_uri(), Some("http://www.w3.org/2000/svg"));
         assert!(Namespace::Svg.is_foreign() && Namespace::UnknownForeign.is_foreign());
         assert!(!Namespace::Html.is_foreign() && !Namespace::None.is_foreign());
+    }
+
+    #[test]
+    fn svg_namespace_form_accepts_only_balanced_inline_shapes() {
+        let doc = parse("<form id=scope><button><search-icon><svg id=icon viewBox='0 0 24 24'>\
+            <path id='shape' d='M0 0H8V8Z'/></svg></search-icon></button><input id=query></form>");
+        for id in ["scope", "query"] {
+            assert_eq!(node(&doc, id).namespace, Namespace::Html, "{id}");
+        }
+        for id in ["icon", "shape"] {
+            assert_eq!(node(&doc, id).namespace, Namespace::Svg, "{id}");
+        }
+
+        for markup in [
+            "<form><select><svg id=root></svg></select></form>",
+            "<form><svg id=root><use href='/outside'/></svg></form>",
+            "<form><svg id=root><g><path></g></svg></form>",
+        ] {
+            assert_eq!(node(&parse(markup), "root").namespace, Namespace::UnknownForeign, "{markup}");
+        }
     }
 
     #[test]

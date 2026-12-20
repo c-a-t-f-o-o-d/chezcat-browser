@@ -517,6 +517,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inline_svg_search_form_paints_the_same_icon_as_a_div() {
+        for container in ["div", "form"] {
+            let mut app = App::new();
+            app.document = crate::html::parse(&format!(r##"<!doctype html><html><head><style>
+                html,body{{margin:0;background:white}}
+                #icon{{position:absolute;left:10px;top:10px;width:24px;height:24px}}
+                input{{position:absolute;left:42px;top:10px}}
+                </style></head><body><{container}>
+                <div><svg id="icon" width="24" height="24" viewBox="0 0 24 24">
+                  <path d="M2 2H16V16H2Z M16 16H22V22H16Z" fill="#1976b2"/>
+                </svg></div><input name="q" type="search">
+                </{container}></body></html>"##));
+            app.forms = Forms::new(&app.document);
+            app.reflow();
+            let y = (app.content_top() + 10 - app.scroll) as usize;
+            let canvas = app.draw();
+            let pixel = |x: usize, dy: usize| canvas.pixels[(y + dy) * canvas.width + 10 + x] & 0xffffff;
+            assert_eq!(pixel(9, 9), 0x1976b2, "{container} body");
+            assert_eq!(pixel(19, 19), 0x1976b2, "{container} handle");
+            assert_eq!(pixel(5, 19), 0xffffff, "{container} background");
+        }
+    }
+
+    #[test]
     fn inline_svg_zero_viewports_skip_paint_and_recover_after_resize() {
         let mut app = App::new();
         app.document = crate::html::parse(r#"<html><head><style>
