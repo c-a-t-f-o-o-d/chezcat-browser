@@ -1594,3 +1594,62 @@ fn local_network_reused_socket_rechecks_revoked_permission() {
     assert_eq!(rows.len(), 2);
     assert!(rows[1].reused_connection, "revocation must screen the idle pooled socket");
 }
+
+#[test]
+fn local_to_loopback_requires_browser_grant_and_revocation() {
+    let site = Site::new();
+    site.put("/touch", 200, "", b"host service");
+    let source = crate::url::parse("https://192.168.1.2/").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let trace = network_trace::Trace::default();
+    trace.set_local_network_owner(owner.clone()).unwrap();
+    trace.bind_document_address(source.clone(), AddressSpace::Local).unwrap();
+    let cancel = AtomicBool::new(false);
+    let trust = trust::Store::unconfigured();
+    let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
+    let (tx, rx) = std::sync::mpsc::channel();
+    owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
+    std::thread::scope(|scope| {
+        let denied = scope.spawn(|| pool.fetch_kind(&site.url("/touch"), 128, None,
+            FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(site.count(), 0, "LAN page must not send to loopback before consent");
+        let prompt = owner.take_prompt().unwrap();
+        assert_eq!(prompt.target, AddressSpace::Loopback);
+        owner.confirm(prompt.token, false);
+        assert!(denied.join().unwrap().unwrap_err().contains("permission was denied"));
+    });
+    assert_eq!(site.count(), 0);
+    owner.revoke_all();
+    std::thread::scope(|scope| {
+        let allowed = scope.spawn(|| pool.fetch_kind(&site.url("/touch"), 128, None,
+            FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(site.count(), 0);
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, true);
+        assert_eq!(allowed.join().unwrap().unwrap().body, b"host service");
+    });
+    assert_eq!(site.count(), 1);
+    owner.revoke_all();
+    std::thread::scope(|scope| {
+        let revoked = scope.spawn(|| pool.fetch_kind(&site.url("/touch"), 128, None,
+            FetchMode::Normal, "image"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(site.count(), 1);
+        let prompt = owner.take_prompt().unwrap();
+        owner.confirm(prompt.token, false);
+        assert!(revoked.join().unwrap().unwrap_err().contains("permission was denied"));
+    });
+    assert_eq!(site.count(), 1, "revocation must stop the next request before bytes");
+    assert!(owner.check(owner.generation().unwrap(), &source, AddressSpace::Local,
+        AddressSpace::Local, &cancel, (Instant::now() + Duration::from_secs(1)).into()).is_ok(),
+        "same-space LAN requests keep their existing behavior");
+    assert!(owner.check(owner.generation().unwrap(), &source, AddressSpace::Loopback,
+        AddressSpace::Loopback, &cancel, (Instant::now() + Duration::from_secs(1)).into()).is_ok(),
+        "loopback documents retain their local service access");
+    let insecure = crate::url::parse("http://192.168.1.2/").unwrap().0;
+    let error = owner.check(owner.generation().unwrap(), &insecure, AddressSpace::Local,
+        AddressSpace::Loopback, &cancel, (Instant::now() + Duration::from_secs(1)).into()).unwrap_err();
+    assert!(error.contains("insecure page"), "{error}");
+}
