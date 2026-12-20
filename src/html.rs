@@ -1146,19 +1146,21 @@ fn parse_internal_with_svg(
         let node = document.nodes.len();
         let enters_svg = tag.name == "svg" && (!checked || checked_svg) && !uncertain_foreign_recovery &&
             svg.blocked_depth.is_none() && (parent == 0 || document.nodes[parent].namespace == Namespace::Html);
-        let svg_empty = tag.self_closing && (enters_svg || svg.root.is_some()) &&
-            svg_namespace::shape_element(&tag.name);
+        let svg_title = !checked && inert_doctype.is_none() && svg.root.is_some()
+            && svg_namespace::title_start(&tag);
+        let svg_empty = tag.self_closing && (svg_title
+            || (enters_svg || svg.root.is_some()) && svg_namespace::shape_element(&tag.name));
         if enters_svg {
             svg.root = Some(node);
         }
-        if !checked_svg && svg.root.is_some() && !svg_namespace::supported_tag(&tag) {
+        if !checked_svg && svg.root.is_some() && !svg_title && !svg_namespace::supported_tag(&tag) {
             svg.root = None;
         }
         let html_raw = (matches!(tag.name.as_str(), "iframe" | "xmp" | "noembed" | "noframes")
             || tag.name == "noscript" && scripting)
             && !uncertain_foreign_recovery && svg.root.is_none()
             && matches!(document.nodes[parent].namespace, Namespace::None | Namespace::Html);
-        let raw = html_raw || matches!(tag.name.as_str(), "script" | "style" | "title" | "textarea");
+        let raw = html_raw || !svg_empty && matches!(tag.name.as_str(), "script" | "style" | "title" | "textarea");
         // These legacy metadata starts immediately close in checked native HTML.
         let fragment_legacy_void = checked && !uncertain_foreign_recovery
             && matches!(tag.name.as_str(), "basefont" | "bgsound")
@@ -1213,6 +1215,11 @@ fn parse_internal_with_svg(
             if checked && !native_script && tag.name == "script" && input[position..content_end].contains("<!--") {
                 return Err("HTML fragment foreign escaped script-data tokenization is not implemented.".into());
             }
+            if svg_title && !svg_namespace::title_content(
+                &input[position..content_end], &input[content_end..after_end_tag],
+            ) {
+                svg.root = None;
+            }
             if matches!(tag.name.as_str(), "title" | "textarea") {
                 // RCDATA recognizes only its own end tag as markup. Decode
                 // entities after finding that tag so '&lt;/textarea&gt;' stays
@@ -1222,7 +1229,7 @@ fn parse_internal_with_svg(
                 if tag.name == "textarea" && content.starts_with('\n') {
                     content.remove(0);
                 }
-                if tag.name == "title" && !title_seen {
+                if tag.name == "title" && !title_seen && document.nodes[node].namespace == Namespace::Html {
                     title_seen = true;
                     // Keep a useful window title even when the source spans lines.
                     document.title = content
