@@ -780,7 +780,15 @@ fn verify_internet_zone(path: &Path) -> Result<(), String> {
     const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
     let mut stream_name = path.as_os_str().to_os_string();
     stream_name.push(":Zone.Identifier");
-    if !fs::read(PathBuf::from(stream_name)).map(|bytes| bytes == ZONE).unwrap_or(false) {
+    let verified = File::open(PathBuf::from(stream_name))
+        .and_then(|mut stream| {
+            let mut marker = vec![0u8; ZONE.len()];
+            stream.read_exact(&mut marker)?;
+            let mut extra = [0u8; 1];
+            Ok(marker == ZONE && stream.read(&mut extra)? == 0)
+        })
+        .unwrap_or(false);
+    if !verified {
         return Err("Windows could not verify the network download's Internet-zone metadata.".into());
     }
     Ok(())

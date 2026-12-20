@@ -93,6 +93,23 @@ fn network_download_publishes_with_internet_zone_metadata() {
     assert_eq!(fs::read(zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
 }
 
+#[cfg(windows)]
+#[test]
+fn internet_zone_verification_rejects_truncated_or_extra_stream_data() {
+    let temp = Temp::new();
+    let path = temp.0.join("payload.bin");
+    fs::write(&path, b"payload").unwrap();
+    let mut zone = path.as_os_str().to_os_string();
+    zone.push(":Zone.Identifier");
+    let zone = std::path::PathBuf::from(zone);
+    fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3").unwrap();
+    assert!(verify_internet_zone(&path).is_err());
+    fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\nextra").unwrap();
+    assert!(verify_internet_zone(&path).is_err());
+    fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+    assert!(verify_internet_zone(&path).is_ok());
+}
+
 #[test]
 fn default_folder_prefers_relocation_and_keeps_path_validation() {
     let root = std::env::temp_dir();
