@@ -97,6 +97,13 @@ struct Inner {
     start: Instant,
     epoch: Option<Duration>,
     state: Mutex<State>,
+    access: Mutex<TraceAccess>,
+}
+#[derive(Debug, Default)]
+struct TraceAccess {
+    owner: Option<Arc<crate::http::LocalNetworkAccess>>,
+    generation: Option<u64>,
+    document: Option<crate::http::DocumentAccess>,
 }
 #[derive(Clone, Debug)]
 pub struct Trace(Arc<Inner>);
@@ -110,6 +117,7 @@ impl Default for Trace {
                 revision: 0,
                 omitted: 0,
             }),
+            access: Mutex::new(TraceAccess::default()),
         }))
     }
 }
@@ -121,6 +129,36 @@ pub struct Snapshot {
     pub omitted: usize,
 }
 impl Trace {
+    pub(crate) fn set_local_network_owner(&self, owner: Arc<crate::http::LocalNetworkAccess>) -> Result<(), String> {
+        let generation = owner.generation()?;
+        let mut access = self.0.access.lock().map_err(|_| "Local-network trace authority is unavailable.")?;
+        access.owner = Some(owner);
+        access.generation = Some(generation);
+        Ok(())
+    }
+
+    pub(crate) fn bind_document_address(&self, origin: crate::url::HttpUrl, source: crate::http::AddressSpace) -> Result<(), String> {
+        let mut access = self.0.access.lock().map_err(|_| "Local-network trace authority is unavailable.")?;
+        if let Some(owner) = &access.owner {
+            let generation = access.generation.ok_or("The document has no local-network generation.")?;
+            if owner.generation()? != generation {
+                return Err("The source document's local-network authority was retired.".into());
+            }
+            access.document = Some(crate::http::DocumentAccess {
+                owner: owner.clone(), origin, source, generation,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn document_access(&self, document: bool) -> Result<Option<crate::http::DocumentAccess>, String> {
+        let access = self.0.access.lock().map_err(|_| "Local-network trace authority is unavailable.")?;
+        if access.owner.is_some() && access.document.is_none() && !document {
+            return Err("The source document's connected address is not verified yet.".into());
+        }
+        Ok(access.document.clone())
+    }
+
     pub fn elapsed(&self) -> Duration {
         self.0.start.elapsed()
     }
@@ -355,7 +393,7 @@ mod tests {
     #[test]
     fn navigation_timing_missing_epoch_or_unsafe_integer_never_becomes_zero_success() {
         for epoch in [None,Some(Duration::from_secs(u64::MAX))] {
-            let trace=Trace(Arc::new(Inner {start:Instant::now(),epoch,state:Mutex::new(State {rows:Vec::new(),revision:0,omitted:0})}));
+            let trace=Trace(Arc::new(Inner {start:Instant::now(),epoch,state:Mutex::new(State {rows:Vec::new(),revision:0,omitted:0}),access:Mutex::new(TraceAccess::default())}));
             let ticket=trace.begin("GET","https://fixture.test/document","document");ticket.phase(PhaseKind::Send);ticket.received(1);ticket.response(200);assert!(ticket.document_timing().is_none());
         }
     }

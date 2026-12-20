@@ -122,6 +122,30 @@ pub(crate) fn inverse_dct4x4(coefficients:[i32;16])->Result<[i32;16],String> {
     Ok(residual)
 }
 
+/// Reconstruct one 8-bit 4×4 DCT_DCT block from entropy-decoded tokens and
+/// predicted samples. The caller supplies the plane and segment's DC and AC
+/// quantizers after applying the frame's quantizer index and deltas.
+pub(crate) fn reconstruct_dct4x4(
+    tokens:[i32;16],dc_quant:u16,ac_quant:u16,prediction:[u8;16],
+)->Result<[u8;16],String> {
+    if dc_quant==0 || ac_quant==0 {
+        return Err("Zero VP9 quantizer.".into());
+    }
+    let mut dequantized=[0i32;16];
+    for (index,&token) in tokens.iter().enumerate() {
+        let quant=if index==0 {dc_quant} else {ac_quant};
+        let value=token.checked_mul(i32::from(quant))
+            .ok_or("VP9 dequantized coefficient overflow.")?;
+        // The 8-bit profile requires signed 16-bit dequantized coefficients.
+        i16::try_from(value).map_err(|_|"VP9 dequantized coefficient exceeds profile range.")?;
+        dequantized[index]=value;
+    }
+    let residual=inverse_dct4x4(dequantized)?;
+    Ok(std::array::from_fn(|index| {
+        (i32::from(prediction[index])+residual[index]).clamp(0,255) as u8
+    }))
+}
+
 /// Read the magnitude for a nonzero VP9 coefficient token in an 8-bit stream.
 /// Token 1..4 is literal; 5..10 selects one of the specified extra-bit
 /// categories. The token tree, sign and scan order are separate decoder steps.
@@ -871,6 +895,28 @@ mod tests {
         assert!(inverse_dct4x4(too_large).is_err());
         too_large[0]=32767;too_large[2]=32767;
         assert!(inverse_dct4x4(too_large).is_err());
+    }
+    #[test]
+    fn reconstructed_dct4x4_applies_separate_dc_ac_quantizers_and_clips_samples() {
+        let mut tokens=[0;16];tokens[0]=16;
+        assert_eq!(reconstruct_dct4x4(tokens,4,8,[100;16]).unwrap(),[102;16]);
+        tokens[0]=-16;
+        assert_eq!(reconstruct_dct4x4(tokens,4,8,[1;16]).unwrap(),[0;16]);
+        tokens[0]=0;tokens[1]=8;
+        let pixels=reconstruct_dct4x4(tokens,4,8,[254;16]).unwrap();
+        for row in pixels.chunks_exact(4) {assert_eq!(row,&[255,255,253,251]);}
+        assert_eq!(reconstruct_dct4x4([0;16],4,8,[37;16]).unwrap(),[37;16]);
+    }
+    #[test]
+    fn reconstructed_dct4x4_rejects_invalid_quantizers_and_large_tokens() {
+        assert!(reconstruct_dct4x4([0;16],0,4,[0;16]).is_err());
+        assert!(reconstruct_dct4x4([0;16],4,0,[0;16]).is_err());
+        let mut tokens=[0;16];tokens[0]=8192;
+        assert!(reconstruct_dct4x4(tokens,4,4,[0;16]).is_err());
+        tokens[0]=i32::MAX;
+        assert!(reconstruct_dct4x4(tokens,4,4,[0;16]).is_err());
+        tokens[0]=0;tokens[15]=8192;
+        assert!(reconstruct_dct4x4(tokens,4,4,[0;16]).is_err());
     }
     #[test]
     fn coefficient_categories_decode_specified_magnitude_endpoints() {
