@@ -1029,7 +1029,22 @@ impl Runtime {
                     Value::Object(id),
                 ]
             };
-            let output = self.call_value(callback.clone(), &values, receiver.clone(), host)?;
+            // The prototype builtin adds one native call-depth frame. For
+            // forEach, its call inputs root the array, callback and receiver;
+            // the callback call roots the element arguments. No other local
+            // object survives the callback, so this one frame can be audited.
+            let output = if method == "forEach" {
+                let prior = self.transient_roots.inhibited;
+                debug_assert!(prior > 0);
+                self.transient_roots.inhibited = prior.saturating_sub(1);
+                self.transient_roots.owned_call_depth += 1;
+                let output = self.call_value(callback.clone(), &values, receiver.clone(), host);
+                self.transient_roots.owned_call_depth -= 1;
+                self.transient_roots.inhibited = prior;
+                output?
+            } else {
+                self.call_value(callback.clone(), &values, receiver.clone(), host)?
+            };
             match method {
                 "map" => self.set_property(result.unwrap(), index.to_string(), output)?,
                 "filter" if output.truthy() => {
