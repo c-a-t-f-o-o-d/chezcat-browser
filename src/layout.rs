@@ -1262,11 +1262,12 @@ fn ascii_word_byte(byte: u8) -> bool {
 }
 
 // Join admitted Latin-1 AL scalars, default-resolved AI scalars and NBSP.
-// ASCII quotes retain QU continuity within these bounded word segments.
+// Straight and admitted curly QU glyphs retain default continuity beside
+// supported non-East-Asian text. Context and language tailoring remain partial.
 // This is not a general Unicode classifier or language-specific tailoring.
 fn collapsed_word_character(character: char) -> bool {
     (character.is_ascii() && ascii_word_byte(character as u8))
-        || matches!(character, '\u{a0}' | '\u{a6}'..='\u{aa}' | '\u{ac}' | '\u{ae}'..='\u{af}' | '\u{b2}'..='\u{b3}' | '\u{b5}'..='\u{b6}' | '\u{b8}'..='\u{ba}' | '\u{bc}'..='\u{be}' | '\u{c0}'..='\u{ff}')
+        || matches!(character, '\u{a0}' | '\u{a6}'..='\u{aa}' | '\u{ac}' | '\u{ae}'..='\u{af}' | '\u{b2}'..='\u{b3}' | '\u{b5}'..='\u{b6}' | '\u{b8}'..='\u{ba}' | '\u{bc}'..='\u{be}' | '\u{c0}'..='\u{ff}' | '\u{2018}'..='\u{2019}' | '\u{201c}'..='\u{201d}')
 }
 
 // Preserve the ASCII producer and admit only the bounded non-ASCII subset.
@@ -9747,3 +9748,7 @@ mod latin1_symbol_word_break_tests;
 #[cfg(test)]
 #[path="layout_latin1_ambiguous_word_break_tests.rs"]
 mod latin1_ambiguous_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_curly_quote_word_break_tests.rs"]
+mod curly_quote_word_break_tests;
