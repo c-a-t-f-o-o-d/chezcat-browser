@@ -628,6 +628,7 @@ pub struct Style {
     pub tab_size_known: bool,
     pub list_style: ListStyle,
     pub(crate) text_indent: TextIndent,
+    pub(crate) text_indent_known: bool,
     pub(crate) word_spacing: Length,
     pub(crate) word_spacing_known: bool,
     pub(crate) letter_spacing: Length,
@@ -719,6 +720,7 @@ impl Default for Style {
             tab_size_known: true,
             list_style: ListStyle::Disc,
             text_indent: TextIndent::default(),
+            text_indent_known: true,
             word_spacing: Length::Px(0.0),
             word_spacing_known: true,
             letter_spacing: Length::Px(0.0),
@@ -790,6 +792,7 @@ impl Style {
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
             text_indent: TextIndent::inherited(parent),
+            text_indent_known: parent.text_indent_known,
             word_spacing: word_spacing::inherited(parent),
             word_spacing_known: parent.word_spacing_known,
             letter_spacing: letter_spacing::inherited(parent),
@@ -1594,7 +1597,7 @@ fn compute_cascade(
         let mut sheet_background_clip = Some(BackgroundClip::BorderBox);
         let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
         let mut sheet_line_height = (parent.line_height, parent.line_height_known);
-        let mut sheet_text_indent = style.text_indent;
+        let mut sheet_text_indent = (style.text_indent, style.text_indent_known);
         let mut sheet_overflow_wrap = style.overflow_wrap;
         let mut sheet_word_spacing = (style.word_spacing, style.word_spacing_known);
         let mut sheet_letter_spacing = (style.letter_spacing, style.letter_spacing_known);
@@ -1735,7 +1738,7 @@ fn compute_cascade(
                     if wrapping_property {
                         overflow_wrap::apply(&mut style,&parent,declaration,priority.1,&mut sheet_overflow_wrap,&variables[index],budget,has_element_parent)
                     } else if indent_property {
-                        text_indent::apply(&mut style,&parent,declaration,priority.1,&mut sheet_text_indent,&variables[index],budget,has_element_parent)
+                        text_indent::apply_known(&mut style,&parent,declaration,priority.1,&mut sheet_text_indent,&variables[index],budget,has_element_parent)
                     } else if declaration.name == "letter-spacing" {
                         letter_spacing::apply(&mut style,&parent,declaration,priority.1,&mut sheet_letter_spacing,&variables[index],budget,has_element_parent)
                     } else if spacing_property {
@@ -1833,7 +1836,8 @@ fn compute_cascade(
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,environment);
         if transform_meter.is_none() || meter.is_some() {
-            if let Some(meter)=meter.as_deref_mut(){meter.work(2)?;}
+            if let Some(meter)=meter.as_deref_mut(){meter.work(3)?;}
+            style.text_indent_known &= computed_style::spacing_source_known(style.text_indent.length,font_known,root_font_known,style.font_size,style.root_font_size,environment);
             style.word_spacing_known &= computed_style::spacing_source_known(style.word_spacing,font_known,root_font_known,style.font_size,style.root_font_size,environment);
             style.letter_spacing_known &= computed_style::spacing_source_known(style.letter_spacing,font_known,root_font_known,style.font_size,style.root_font_size,environment);
         }
@@ -2032,7 +2036,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(computed.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(computed.iter().enumerate().map(|(index,style)|computed_style::ComputedPresentation{line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(computed.iter().enumerate().map(|(index,style)|computed_style::ComputedPresentation{text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
