@@ -91,10 +91,10 @@ impl RuleCandidates {
             let word = order / 64;
             'list: for selector in &rule.selectors {
                 if let Some(meter) = meter.as_deref_mut() { meter.work(1)?; }
-                // Pseudo-elements never match a real element, even in a
-                // mixed list. A positive :is/:where in the subject must
-                // match at least one argument on that very same element.
-                if selector.target != SelectorTarget::Element { continue; }
+                // Generated ::before boxes are matched against their originating
+                // element during the layout cascade. ::after has no consumer yet.
+                // A positive :is/:where in the subject still matches the host.
+                if selector.target == SelectorTarget::After { continue; }
                 let group = selector.parts.last().and_then(|part| part.groups.first())
                     .filter(|_| selector_key(selector).is_none());
                 if let (Some(group), Some(meter)) = (group, meter.as_deref_mut()) {
