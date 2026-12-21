@@ -13805,6 +13805,25 @@ Promise.all([imported,generated]).then(function(){document.title='AES-192 ready'
     }
 
     #[test]
+    fn crypto_subtle_aes_gcm_secure_page_96_bit_known_tag() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/aes-gcm-96-tag",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var iv=new Uint8Array(12),empty=new Uint8Array(0);
+crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encrypt','decrypt'])
+.then(function(key){return crypto.subtle.encrypt({name:'AES-GCM',iv:iv,tagLength:96},key,empty).then(function(sealed){
+ var bytes=new Uint8Array(sealed),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+ if(hex!=='58e2fccefa7e3061367f1d57')throw Error('Independent 96-bit GCM tag');
+ return crypto.subtle.decrypt({name:'AES-GCM',iv:iv,tagLength:96},key,sealed);
+});}).then(function(opened){if(new Uint8Array(opened).length!==0)throw Error('Nonempty GCM plaintext');document.title='AES 96 tag ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "AES 96 tag ready");
+    }
+
+    #[test]
     fn crypto_subtle_aes_gcm_secure_page_known_tag() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/aes-gcm-note",
