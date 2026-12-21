@@ -587,6 +587,87 @@ fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: us
     Ok(Some(result))
 }
 
+/// Update a physical spacing shorthand and all four represented sides together.
+/// The caller has admitted the value; fund the complete result before commit.
+fn replace_box_spacing(existing: &str, name: &str, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    let sides = if name == "margin" {
+        ["margin-top", "margin-right", "margin-bottom", "margin-left"]
+    } else {
+        ["padding-top", "padding-right", "padding-bottom", "padding-left"]
+    };
+    let belongs = |key: &str| same_name(key, name) || sides.iter().any(|side| same_name(key, side));
+    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    let mut present = false;
+    let mut explicit_side = false;
+    let mut last_logical = None;
+    for (index, item) in crate::css::declaration_items(existing).enumerate() {
+        let Some((key, _)) = declaration(item) else { continue; };
+        present |= belongs(key);
+        explicit_side |= sides.iter().any(|side| same_name(key, side));
+        if (if name == "margin" {
+            ["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"]
+        } else {
+            ["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"]
+        }).iter().any(|logical| same_name(key, logical)) { last_logical = Some(index); }
+    }
+    if value.is_empty() && !present { return Ok(None); }
+    let important = priority.eq_ignore_ascii_case("important");
+    if !value.is_empty() && !explicit_side {
+        if let Some((index, raw)) = winner(existing, name, state)? {
+            let clean;
+            let raw = if raw.contains("/*") {
+                state.work(raw.len())?;
+                state.copies(raw.len())?;
+                clean = crate::css::without_comments(raw);
+                clean.as_str()
+            } else { raw };
+            let (prior, prior_important) = crate::css::declaration_priority(raw);
+            if prior == value && prior_important == important
+                && last_logical.is_none_or(|logical| logical < index) { return Ok(None); }
+        }
+    }
+    let mut result = String::new();
+    let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+        if result.len().saturating_add(text.len()) > limit {
+            return Err("Inline style exceeds the host string limit.".into());
+        }
+        state.work(text.len())?;
+        state.copies(text.len())?;
+        result.try_reserve(text.len()).map_err(|_| "Inline style allocation failed.")?;
+        result.push_str(text);
+        Ok(())
+    };
+    let mut offset = 0;
+    for item in crate::css::declaration_items(existing) {
+        offset += item.len();
+        let separator = offset < existing.len();
+        if separator { offset += 1; }
+        if declaration(item).is_some_and(|(key, _)| belongs(key)) { continue; }
+        append(item, state)?;
+        if separator { append(";", state)?; }
+    }
+    drop(append);
+    if !value.is_empty() {
+        let separator = !result.is_empty() && !result.ends_with(';');
+        let extra = name.len().saturating_add(value.len()).saturating_add(2)
+            .saturating_add(if important { " !important".len() } else { 0 })
+            .saturating_add(usize::from(separator));
+        if result.len().saturating_add(extra) > limit {
+            return Err("Inline style exceeds the host string limit.".into());
+        }
+        state.work(extra)?;
+        state.copies(extra)?;
+        result.try_reserve(extra).map_err(|_| "Inline style allocation failed.")?;
+        if separator { result.push(';'); }
+        result.push_str(name);
+        result.push(':');
+        result.push_str(value);
+        if important { result.push_str(" !important"); }
+        result.push(';');
+    }
+    Ok(Some(result))
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -595,6 +676,9 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
+    if matches!(name, "margin" | "padding") {
+        return replace_box_spacing(existing, name, value, priority, limit, state);
+    }
     if name == "font" {
         return if value.is_empty() {
             remove_font_shorthand(existing, limit, state)
