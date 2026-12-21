@@ -215,7 +215,7 @@ impl PolicySet {
             self.note("Cross-Origin-Embedder-Policy: require-corp checks cross-origin subresource response grants.".into());
         } else if token == "credentialless" {
             self.restrict_cross_origin_resources = true;
-            self.note("Cross-Origin-Embedder-Policy: credentialless keeps cross-origin scripts and stylesheets restricted until its request mode is implemented.".into());
+            self.note("Cross-Origin-Embedder-Policy: credentialless keeps foreign no-CORS scripts and stylesheets restricted; explicit CORS mode requires a response grant.".into());
         }
     }
 
@@ -352,7 +352,21 @@ impl PolicySet {
         insertion: ScriptInsertion,
         redirected: bool,
     ) -> Result<(), String> {
+        self.allows_script_request_redirected_with_mode(
+            node, nonce, target, insertion, redirected, crate::http::CorsSettingsMode::NoCors)
+    }
+
+    pub(crate) fn allows_script_request_redirected_with_mode(
+        &self,
+        node: usize,
+        nonce: Option<&str>,
+        target: &Location,
+        insertion: ScriptInsertion,
+        redirected: bool,
+        mode: crate::http::CorsSettingsMode,
+    ) -> Result<(), String> {
         if self.restrict_cross_origin_resources
+            && mode == crate::http::CorsSettingsMode::NoCors
             && self
                 .origin
                 .as_ref()
@@ -553,7 +567,20 @@ impl PolicySet {
         target: &Location,
         redirected: bool,
     ) -> Result<(), String> {
+        self.allows_external_style_redirected_with_mode(
+            node, nonce, target, redirected, crate::http::CorsSettingsMode::NoCors)
+    }
+
+    pub(crate) fn allows_external_style_redirected_with_mode(
+        &self,
+        node: usize,
+        nonce: Option<&str>,
+        target: &Location,
+        redirected: bool,
+        mode: crate::http::CorsSettingsMode,
+    ) -> Result<(), String> {
         if self.restrict_cross_origin_resources
+            && mode == crate::http::CorsSettingsMode::NoCors
             && self.origin.as_ref().is_none_or(|origin| match (&origin.url, &target.url) {
                 (Some(origin), Some(target)) => !origin.same_origin(target),
                 _ => origin != target,
@@ -1496,6 +1523,29 @@ mod tests {
         assert!(p.allows_external(1, None, &other).is_ok());
         p.add_embedder_header("credentialless");
         assert!(p.allows_external(1, None, &other).is_err());
+    }
+
+    #[test]
+    fn credentialless_cors_mode_preserves_csp_and_nocors_refusals() {
+        use crate::http::CorsSettingsMode::{Anonymous, UseCredentials};
+        let foreign_script = location("https://cdn.test/a.js");
+        let foreign_style = location("https://cdn.test/a.css");
+        let mut granted = policy("script-src https:; style-src https:");
+        granted.add_embedder_header("credentialless");
+        assert!(granted.allows_external(1, None, &foreign_script).is_err());
+        assert!(granted.allows_external_style(1, None, &foreign_style).is_err());
+        for mode in [Anonymous, UseCredentials] {
+            assert!(granted.allows_script_request_redirected_with_mode(
+                1, None, &foreign_script, ScriptInsertion::Parser, false, mode).is_ok());
+            assert!(granted.allows_external_style_redirected_with_mode(
+                1, None, &foreign_style, false, mode).is_ok());
+        }
+        let mut denied = policy("script-src 'self'; style-src 'self'");
+        denied.add_embedder_header("credentialless");
+        assert!(denied.allows_script_request_redirected_with_mode(
+            1, None, &foreign_script, ScriptInsertion::Parser, false, Anonymous).is_err());
+        assert!(denied.allows_external_style_redirected_with_mode(
+            1, None, &foreign_style, false, Anonymous).is_err());
     }
 
     #[test]

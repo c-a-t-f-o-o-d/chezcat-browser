@@ -90,7 +90,8 @@ document.title='Parser cross-origin OK';</script></body></html>"""
                            "/corp", "/corp-site-allow", "/corp-site-deny", "/corp-cross",
                            "/corp-redirect", "/coep", "/coep-credentialless", "/coep-same",
                            "/coep-report", "/coep-corp-cross", "/coep-cors-grant",
-                           "/coep-corp-redirect", "/coep-duplicate", "/coep-cors-deny", "/redirect-downgrade"):
+                           "/coep-corp-redirect", "/coep-duplicate", "/coep-cors-deny",
+                           "/coep-credentialless-cors-grant", "/coep-credentialless-cors-deny", "/redirect-downgrade"):
             extra.append(("Set-Cookie", "owner=one; Secure; Path=/"))
             target, title, attribute, fail = peer + "/asset.js", "Dynamic cross-origin OK", "", False
             on_result = ""
@@ -123,13 +124,18 @@ document.title='Parser cross-origin OK';</script></body></html>"""
             elif self.path == "/corp-redirect":
                 target, title, fail = peer + "/corp-bounce.js", "CORP redirect refusal OK", True
             elif self.path in ("/coep", "/coep-credentialless", "/coep-same", "/coep-report", "/coep-corp-cross", "/coep-cors-grant",
-                               "/coep-corp-redirect", "/coep-duplicate", "/coep-cors-deny"):
+                               "/coep-corp-redirect", "/coep-duplicate", "/coep-cors-deny",
+                               "/coep-credentialless-cors-grant", "/coep-credentialless-cors-deny"):
                 header = "Cross-Origin-Embedder-Policy-Report-Only" if self.path.endswith("report") else "Cross-Origin-Embedder-Policy"
-                extra.append((header, "credentialless" if self.path.endswith("credentialless") else "require-corp"))
+                extra.append((header, "credentialless" if self.path.startswith("/coep-credentialless") else "require-corp"))
                 if self.path == "/coep-corp-cross":
                     target, title = peer + "/corp-cross.js", "COEP CORP cross-origin OK"
                 elif self.path == "/coep-cors-grant":
                     target, title, attribute = peer + "/cors-granted.js", "COEP CORS cross-origin OK", "s.crossOrigin='anonymous';"
+                elif self.path == "/coep-credentialless-cors-grant":
+                    target, title, attribute = peer + "/cors-granted.js", "Credentialless CORS cross-origin OK", "s.crossOrigin='anonymous';"
+                elif self.path == "/coep-credentialless-cors-deny":
+                    attribute, title, fail = "s.crossOrigin='anonymous';", "Credentialless CORS refusal OK", True
                 elif self.path == "/coep-cors-deny":
                     attribute, title, fail = "s.crossOrigin='anonymous';", "COEP CORS refusal OK", True
                 elif self.path == "/coep-corp-redirect":
@@ -159,6 +165,12 @@ if(largeSourceStarted===1 && largeSourceAccepted===1)document.title='Parser sour
         elif self.path == "/parser-coep-grant":
             extra.append(("Cross-Origin-Embedder-Policy", "require-corp"))
             body = f"<title>Parser COEP pending</title><script src='{peer}/corp-cross.js'></script><script>if(remote!==7)throw Error('missing CORP script');document.title='Parser COEP grant OK';</script>"
+        elif self.path == "/parser-credentialless-cors-grant":
+            extra.append(("Cross-Origin-Embedder-Policy", "credentialless"))
+            body = f"<title>Parser credentialless pending</title><script crossorigin=anonymous src='{peer}/cors-granted.js'></script><script>if(remote!==7)throw Error('missing credentialless CORS script');document.title='Parser credentialless CORS OK';</script>"
+        elif self.path == "/parser-credentialless-cors-deny":
+            extra.append(("Cross-Origin-Embedder-Policy", "credentialless"))
+            body = f"<title>Parser credentialless CORS refusal OK</title><script crossorigin=anonymous src='{peer}/forbidden.js'></script>"
         elif self.path == "/parser-cors":
             body = f"<title>Parser CORS OK</title><script crossorigin=anonymous src='{peer}/forbidden.js'></script>"
         elif self.path == "/mixed":
@@ -305,6 +317,10 @@ def exercise(browser, folder, results, selected=None):
         run("/coep-duplicate", "COEP duplicate refusal OK", ["/coep-duplicate"], ["/corp-duplicate.js"], "Cross-Origin-Resource-Policy")
         run("/coep", "COEP refusal OK", ["/coep"], ["/asset.js"], "Cross-Origin-Embedder-Policy")
         run("/coep-credentialless", "COEP refusal OK", ["/coep-credentialless"], [], "Cross-Origin-Embedder-Policy")
+        run("/coep-credentialless-cors-grant", "Credentialless CORS cross-origin OK", ["/coep-credentialless-cors-grant"], ["/cors-granted.js"])
+        run("/coep-credentialless-cors-deny", "Credentialless CORS refusal OK", ["/coep-credentialless-cors-deny"], ["/asset.js"], "CORS response is missing Access-Control-Allow-Origin.")
+        run("/parser-credentialless-cors-grant", "Parser credentialless CORS OK", ["/parser-credentialless-cors-grant"], ["/cors-granted.js"])
+        run("/parser-credentialless-cors-deny", "Parser credentialless CORS refusal OK", ["/parser-credentialless-cors-deny"], ["/forbidden.js"], "CORS response is missing Access-Control-Allow-Origin.")
         run("/coep-same", "COEP same-origin OK", ["/coep-same", "/same.js"], [])
         run("/coep-report", "COEP report-only OK", ["/coep-report"], ["/asset.js"])
         run("/parser-coep", "Parser COEP OK", ["/parser-coep"], ["/forbidden.js"], "Cross-Origin-Embedder-Policy")
