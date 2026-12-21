@@ -186,6 +186,7 @@ impl Runtime {
         )?;
         if !mapped.is_empty() {
             self.capture_environment(environment);
+            self.mark_environment_root_object(id);
         }
         self.objects[id].arguments = Some(Data {
             environment,

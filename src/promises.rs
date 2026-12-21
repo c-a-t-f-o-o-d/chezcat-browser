@@ -561,6 +561,7 @@ impl Runtime {
             Ok(object) => object,
             Err(error) => { self.value_bytes -= std::mem::size_of::<Data>(); return Err(error); }
         };
+        self.mark_environment_root_object(object);
         self.objects[object].prototype = self.promises.prototype.map(Ordinary::Object);
         self.objects[object].promise = Some(Data {
             state: State::Pending,
@@ -2863,12 +2864,48 @@ mod tests {
     }
 
     #[test]
+    fn environment_root_index_handles_slot_reuse_and_scratch_exhaustion() {
+        let mut runtime = Runtime::new();
+        let (first, _) = runtime.new_unpublished_native_promise().unwrap();
+        runtime.discard_unpublished_native_promise(&first);
+        let (replacement, _) = runtime.new_unpublished_native_promise().unwrap();
+        assert_eq!(first.object, replacement.object);
+        let count = |runtime: &Runtime| {
+            let mut visits = 0;
+            runtime.visit_environment_root_objects(|object| {
+                if object.promise.is_some() { visits += 1; }
+            });
+            visits
+        };
+        let expected = runtime.objects.iter().filter(|object| object.promise.is_some()).count();
+        assert_eq!(count(&runtime), expected);
+        let before = runtime.root_storage_bytes();
+        let capacity = runtime.environment_root_objects.as_ref().unwrap().capacity();
+        let mut next = replacement.object;
+        while next / (usize::BITS as usize) < capacity {
+            next = runtime.new_object(None).unwrap();
+        }
+        let budget = runtime.limits.heap.retained_values;
+        runtime.limits.heap.retained_values = 0;
+        runtime.mark_environment_root_object(next);
+        runtime.limits.heap.retained_values = budget;
+        assert!(runtime.environment_root_objects.is_none());
+        assert!(runtime.root_storage_bytes() < before);
+        assert_eq!(count(&runtime), expected);
+        runtime.collect_environments();
+        assert!(runtime.native_promise_pending(&replacement).unwrap());
+    }
+
+    #[test]
     fn window_fetch_unpublished_promise_refunds_admission_and_terminal_refusal_settles() {
         let mut runtime = Runtime::new();
         let baseline = (runtime.objects.len(), runtime.value_bytes, runtime.promises.count);
         let (staged, _) = runtime.new_unpublished_native_promise().unwrap();
         runtime.discard_unpublished_native_promise(&staged);
         assert_eq!((runtime.objects.len(), runtime.value_bytes, runtime.promises.count), baseline);
+        // No object currently occupies the discarded slot. A collection here
+        // must be safe before the next promise reuses its identity.
+        runtime.collect_environments();
 
         let (exported, _) = runtime.new_native_promise().unwrap();
         let object_limit = runtime.limits.heap.objects;
