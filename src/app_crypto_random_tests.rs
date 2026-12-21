@@ -645,3 +645,38 @@ crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encryp
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
     assert_eq!(app.document.title,"AES IV ready");
 }
+
+#[test]
+fn actual_app_local_document_derives_protected_aes_gcm_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-derived-key-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before AES derived note</title><body>
+<input id=draft value=before><script>
+var password=new Uint8Array([112,97,115,115,119,111,114,100]);
+var params={name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([115,97,108,116]),iterations:2};
+var target={name:'AES-GCM',length:256},iv=new Uint8Array(12),note=new Uint8Array([110,111,116,101]);
+crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveKey'])
+.then(function(base){return crypto.subtle.deriveKey(params,base,target,false,['encrypt','decrypt'])})
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='AES-GCM'||key.algorithm.length!==256||key.usages.join(',')!=='encrypt,decrypt')throw Error('Derived AES key policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,note).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed).then(function(opened){
+   var bytes=new Uint8Array(opened);if(bytes.length!==4||bytes[0]!==110||bytes[3]!==101)throw Error('Derived AES note');
+   return sealed;
+  });
+ });
+}).then(function(){
+ if(document.getElementById('draft').value!=='before')throw Error('App control changed');
+ document.title='AES derived App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"AES derived App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}

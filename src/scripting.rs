@@ -13562,7 +13562,7 @@ var derived=crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveKey']).then(f
  return Promise.all([
   refused(crypto.subtle.deriveBits(params,base,256),'InvalidAccessError'),
   refused(crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-1'},false,['sign']),'NotSupportedError'),
-  refused(crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:256},false,['sign']),'NotSupportedError'),
+  refused(crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:256},false,['sign']),'SyntaxError'),
   refused(crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-256',length:7},false,['sign']),'OperationError'),
   refused(crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-256',length:0},false,['sign']),'OperationError'),
   refused(crypto.subtle.deriveKey(params,base,target,false,['deriveBits']),'SyntaxError'),
@@ -13722,6 +13722,54 @@ catch(e){exportDenied=e.name==='SecurityError'}
 if(!generationDenied||!exportDenied||'subtle' in crypto)throw Error('Saved HMAC lifecycle escaped secure context');
 "#);
         assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn crypto_subtle_hkdf_derived_aes_gcm_vector_and_policy() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hkdf-derived-aes",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var ikm=new Uint8Array(22);for(var i=0;i<ikm.length;i++)ikm[i]=11;
+var params={name:'HKDF',hash:'SHA-256',salt:new Uint8Array([0,1,2,3,4,5,6,7,8,9,10,11,12]),info:new Uint8Array([240,241,242,243,244,245,246,247,248,249])};
+var target={name:'AES-GCM',length:256},iv=new Uint8Array(12),note=new Uint8Array([1,2,3]);
+function refused(p,name){return p.then(function(){throw Error('Forbidden AES derivation accepted')},function(e){if(e.name!==name)throw e;return true});}
+var wrong=crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveBits']).then(function(base){
+ return refused(crypto.subtle.deriveKey(params,base,target,false,['encrypt']),'InvalidAccessError');
+});
+var good=crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveKey','deriveBits']).then(function(base){
+ return Promise.all([
+  refused(crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:0},false,['encrypt']),'OperationError'),
+  refused(crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:191},false,['encrypt']),'OperationError'),
+  refused(crypto.subtle.deriveKey(params,base,target,false,['sign']),'SyntaxError'),
+  refused(crypto.subtle.deriveKey(params,base,target,false,['encrypt','encrypt']),'SyntaxError'),
+  crypto.subtle.deriveBits(params,base,256),
+  crypto.subtle.deriveKey(params,base,target,true,['encrypt','decrypt']),
+  crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:128},false,['encrypt']),
+  crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:192},false,['decrypt'])
+ ]);
+}).then(function(all){
+ var bits=new Uint8Array(all[4]),key=all[5],short=all[6],middle=all[7];
+ if(!(key instanceof CryptoKey)||key.algorithm.name!=='AES-GCM'||key.algorithm.length!==256||key.usages.join(',')!=='encrypt,decrypt')throw Error('Derived AES key metadata');
+ if(short.extractable||short.algorithm.length!==128||short.usages.join(',')!=='encrypt')throw Error('Derived AES-128 policy');
+ if(middle.extractable||middle.algorithm.length!==192||middle.usages.join(',')!=='decrypt')throw Error('Derived AES-192 policy');
+ return crypto.subtle.exportKey('raw',key).then(function(raw){
+  var bytes=new Uint8Array(raw),hex='';for(var j=0;j<bytes.length;j++){if(bytes[j]!==bits[j])throw Error('Derived bytes differ');hex+=('0'+bytes[j].toString(16)).slice(-2);}
+  if(hex!=='3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf')throw Error('HKDF vector');
+  return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,note).then(function(sealed){
+   return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed).then(function(opened){
+    var b=new Uint8Array(opened);if(b.length!==3||b[0]!==1||b[2]!==3)throw Error('Derived AES round trip');
+    var changed=new Uint8Array(sealed);changed[changed.length-1]^=1;
+    return refused(crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,changed),'OperationError');
+   });
+  });
+ });
+});
+Promise.all([wrong,good]).then(function(){document.title='HKDF derived AES ready';},function(e){document.title='HKDF derived AES failed: '+e.name+': '+e.message;});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HKDF derived AES ready");
     }
 
     #[test]
