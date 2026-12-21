@@ -62,6 +62,70 @@ mod root_tests {
     }
 
     #[test]
+    fn leaf_member_read_preserves_operand_positions_and_work_boundaries() {
+        struct NoHost;
+        impl Host for NoHost {
+            fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected get") }
+            fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected set") }
+            fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected call") }
+        }
+        for source in ["null.value;", "missing.value;", "'abcd'['1'];", "(1)[missingKey];", "true[undefined];"] {
+            let mut regexp_work = 100_000;
+            let program = Rc::new(super::super::Parser::parse(source, &mut regexp_work).unwrap());
+            let super::super::StmtKind::Expr(id) = program.stmts[program.body[0]].kind else {
+                unreachable!("member expression");
+            };
+            for (steps, bytes) in (0..14).map(|steps| (steps, 1024))
+                .chain((0..16).map(|bytes| (1024, bytes)))
+            {
+                let mut pair = Vec::new();
+                for recursive in [true, false] {
+                    let mut runtime = Runtime::for_capacity_test();
+                    runtime.begin_job();
+                    runtime.recursive_evaluation_oracle = recursive;
+                    runtime.steps = steps;
+                    runtime.copy_bytes = bytes;
+                    let env = runtime.global_environment;
+                    let result = runtime.eval(&program, id, env, &Value::Undefined, &mut NoHost)
+                        .map(|value| value.to_text()).map_err(Fault::display);
+                    assert!(runtime.transient_registration_is_empty());
+                    assert_eq!((runtime.evaluation_frames, runtime.evaluation_payload_bytes), (0, 0));
+                    pair.push((result, runtime.steps, runtime.copy_bytes));
+                }
+                assert_eq!(pair[0], pair[1], "{source} steps={steps} bytes={bytes}");
+            }
+        }
+    }
+
+    #[test]
+    fn member_key_binding_getter_preserves_the_original_receiver() {
+        struct NoHost;
+        impl Host for NoHost {
+            fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected get") }
+            fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected set") }
+            fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected call") }
+        }
+        let source = r#"
+            let trace = "";
+            let receiver = { get value() { trace += "property"; return 17; } };
+            Object.defineProperty(this, "keyOperand", {
+                configurable: true,
+                get() { trace += "key"; receiver = { value: 9 }; return "value"; }
+            });
+            const answer = receiver[keyOperand];
+            if (answer !== 17 || trace !== "keyproperty") throw "receiver or order";
+            answer;
+        "#;
+        for recursive in [true, false] {
+            let mut runtime = Runtime::for_capacity_test();
+            runtime.bind_browser_global(19).unwrap();
+            runtime.recursive_evaluation_oracle = recursive;
+            assert_eq!(runtime.execute(source, &mut NoHost).unwrap().to_number(), 17.0);
+            assert!(runtime.transient_registration_is_empty());
+        }
+    }
+
+    #[test]
     fn evaluator_registration_restores_after_nested_callbacks_csp_errors_and_fatal_limits() {
         struct NoHost;
         impl Host for NoHost {
@@ -304,6 +368,7 @@ enum Transition<'p> {
     Invoke(Call<'p>),
     Spread(Call<'p>, Value),
     Read(Reference, ReadEnd),
+    ReadLeafMember { base: ExprId, key: ExprId },
     Immediate(ExprId),
 }
 
@@ -344,8 +409,16 @@ fn reserve<T>(items: &mut Vec<T>, total: &mut usize, limit: usize) -> Result<(),
     Ok(())
 }
 
+fn is_heap_value_leaf(kind: &ExprKind) -> bool {
+    matches!(kind, ExprKind::Literal(_) | ExprKind::Name(_) | ExprKind::This | ExprKind::NewTarget)
+}
+
+fn scratch_needs_compaction(len: usize, capacity: usize) -> bool {
+    capacity > len.saturating_mul(2).max(64)
+}
+
 fn compact<T>(items: &mut Vec<T>, total: &mut usize) {
-    if items.capacity() > (items.len().saturating_mul(2)).max(64) {
+    if scratch_needs_compaction(items.len(), items.capacity()) {
         let old = items.capacity();
         items.shrink_to(items.len().max(8));
         *total -= old - items.capacity();
@@ -575,6 +648,43 @@ impl Runtime {
         }
     }
 
+    // The caller has checked that the logical parent and child fit in
+    // existing scratch storage. Keep the child's admission and guard.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_member_leaf(
+        &mut self, program: &Rc<Program>, member: ExprId, operand: ExprId,
+        env: usize, this: &Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.step().and_then(|()| self.check_pending_evaluation())
+            .map_err(|error| error.at_program(program, program.exprs[member].at))?;
+        self.evaluation_frames += 1;
+        let marker = self.inhibit_transient_collection_for("immediate-expression");
+        let result = self.eval_heap_immediate(program, operand, env, this, host);
+        self.restore_transient_marker(marker);
+        let result = result.map_err(|error| error.at_program(program, program.exprs[operand].at))?;
+        self.evaluation_frames -= 1;
+        Ok(result)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_leaf_member_read(
+        &mut self, program: &Rc<Program>, member: ExprId, base: ExprId, key: ExprId,
+        env: usize, this: &Value, host: &mut dyn Host,
+    ) -> Result<(Reference, usize), Fault> {
+        let receiver = self.eval_member_leaf(program, member, base, env, this, host)?;
+        // ReadBase and ReadKey publish no roots. Run the usual release
+        // at the same point after each guarded operand.
+        self.restore_root_marker(self.root_marker());
+        let payload = pending_value_bytes(&receiver);
+        // The original ReadBase transition keeps the receiver live during
+        // key evaluation. Its payload stays charged through property access.
+        self.charge_evaluation_payload(payload)?;
+        let key = self.eval_member_leaf(program, member, key, env, this, host)?;
+        self.restore_root_marker(self.root_marker());
+        Ok((Reference::ComputedProperty(receiver, key), payload))
+    }
+
     fn push_evaluation<'p>(
         &mut self, scratch: &mut Scratch<'p>, program: &Program,
         request: Request, already_charged: bool,
@@ -606,7 +716,7 @@ impl Runtime {
             self.start_resumed_expression(program, id, expression, &mut scratch, &mut completed)?;
         }
         while let Some(mut frame) = scratch.frames.pop() {
-            let frame_payload = frame.state.pending_bytes();
+            let mut frame_payload = frame.state.pending_bytes();
             compact(&mut scratch.frames, &mut self.evaluation_frame_slots);
             compact(&mut scratch.arguments, &mut self.evaluation_argument_slots);
             let at = program.exprs[frame.id].at;
@@ -624,8 +734,7 @@ impl Runtime {
             // constructing a transition, keeping the usual immediate read guard
             // for global accessors. Reference and chain requests stay distinct.
             if matches!(&frame.state, State::Begin(Mode::Value))
-                && matches!(&program.exprs[frame.id].kind,
-                    ExprKind::Literal(_) | ExprKind::Name(_) | ExprKind::This | ExprKind::NewTarget)
+                && is_heap_value_leaf(&program.exprs[frame.id].kind)
             {
                 let marker = self.inhibit_transient_collection_for("immediate-expression");
                 let result = self.eval_heap_immediate(program, frame.id, env, this, host);
@@ -659,7 +768,19 @@ impl Runtime {
                     }
                     // Forwarding a reference neither invokes user code nor enters the collector.
                     Transition::Read(reference, ReadEnd::Reference) => Transition::Done(Completion::Reference(reference)),
-                    Transition::Read(reference, ReadEnd::Value) => {
+                    action @ (Transition::Read(_, ReadEnd::Value) | Transition::ReadLeafMember { .. }) => {
+                        let reference = match action {
+                            Transition::Read(reference, _) => reference,
+                            Transition::ReadLeafMember { base, key } => {
+                                debug_assert!(completed.is_none());
+                                let (reference, payload) = self.eval_leaf_member_read(
+                                    program, frame.id, base, key, env, this, host,
+                                )?;
+                                frame_payload = payload;
+                                reference
+                            }
+                            _ => unreachable!(),
+                        };
                         let marker = self.publish_heap_roots(&scratch, env, this, None, Some(&reference), completed.as_ref()).map_err(located)?;
                         let result = self.read_reference(&reference, host).map(done);
                         self.restore_transient_marker(marker);
@@ -699,7 +820,7 @@ impl Runtime {
                     completed = Some(result);
                 }
                 Transition::Invoke(_) | Transition::Spread(..) | Transition::Read(..)
-                    | Transition::Immediate(_) => unreachable!(),
+                    | Transition::ReadLeafMember { .. } | Transition::Immediate(_) => unreachable!(),
             }
         }
         debug_assert!(scratch.arguments.is_empty());
@@ -806,7 +927,7 @@ impl Runtime {
         let inhibited = self.inhibit_transient_collection_for("evaluator-dispatch");
         let transition = match state {
             State::Begin(mode) => self.begin_heap_expression(
-                program, id, mode, env, this, host),
+                program, id, mode, scratch, env, this, host),
             state => self.resume_heap_expression(
                 program, state, completed.take().expect("completed child"),
                 scratch, env, this, host),
@@ -818,7 +939,7 @@ impl Runtime {
     #[inline(never)]
     fn begin_heap_expression<'p>(
         &mut self, program: &'p Rc<Program>, id: ExprId, mode: Mode,
-        env: usize, this: &Value, host: &mut dyn Host,
+        scratch: &Scratch<'p>, env: usize, this: &Value, host: &mut dyn Host,
     ) -> Result<Transition<'p>, Fault> {
         if matches!(mode, Mode::Reference) {
             return match &program.exprs[id].kind {
@@ -870,7 +991,18 @@ impl Runtime {
                     return self.eval_binding_length(program, *base, *key, env, this, host).map(done);
                 }
                 self.step()?; // reference construction, before receiver evaluation
-                Transition::Child(Request::Value(*base), State::ReadBase { key: *key, end: ReadEnd::Value })
+                if is_heap_value_leaf(&program.exprs[*base].kind)
+                    && is_heap_value_leaf(&program.exprs[*key].kind)
+                    // The logical parent and child fit in existing capacity.
+                    // Popping either cannot trigger a new compaction.
+                    && scratch.frames.capacity() - scratch.frames.len() >= 2
+                    && !scratch_needs_compaction(scratch.frames.len(), scratch.frames.capacity())
+                    && !scratch_needs_compaction(scratch.arguments.len(), scratch.arguments.capacity())
+                {
+                    Transition::ReadLeafMember { base: *base, key: *key }
+                } else {
+                    Transition::Child(Request::Value(*base), State::ReadBase { key: *key, end: ReadEnd::Value })
+                }
             }
             ExprKind::SuperMember(name) => Transition::Read(self.super_reference(name)?, ReadEnd::Value),
             ExprKind::SuperCall(arguments) => Transition::Resume(
