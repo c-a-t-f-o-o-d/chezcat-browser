@@ -13749,6 +13749,35 @@ crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'
     }
 
     #[test]
+    fn crypto_subtle_aes_192_gcm_secure_page_known_tag_and_generated_key() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/aes-192-gcm-note",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var iv=new Uint8Array(12),empty=new Uint8Array(0);
+var imported=crypto.subtle.importKey('raw',new Uint8Array(24),{name:'AES-GCM'},false,['encrypt','decrypt'])
+.then(function(key){
+ if(key.algorithm.length!==192||key.extractable)throw Error('AES-192 import policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,empty).then(function(sealed){
+  var bytes=new Uint8Array(sealed),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+  if(hex!=='cd33b28ac773f74ba00ed1f312572435')throw Error('NIST AES-192 GCM tag');
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){if(new Uint8Array(opened).length!==0)throw Error('AES-192 empty plaintext');});
+var generated=crypto.subtle.generateKey({name:'AES-GCM',length:192},false,['encrypt','decrypt']).then(function(key){
+ if(key.algorithm.length!==192||key.extractable)throw Error('AES-192 generation policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,new Uint8Array([1,2,3])).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){var bytes=new Uint8Array(opened);if(bytes.length!==3||bytes[0]!==1||bytes[2]!==3)throw Error('AES-192 generated note');});
+Promise.all([imported,generated]).then(function(){document.title='AES-192 ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "AES-192 ready");
+    }
+
+    #[test]
     fn crypto_subtle_aes_gcm_secure_page_known_tag() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/aes-gcm-note",
