@@ -7338,19 +7338,54 @@ impl Runtime {
         self.value_bytes = self.value_bytes - old_bytes + new_bytes;
         Ok(())
     }
-    fn lookup(&mut self, mut env: usize, name: &str) -> Result<Option<usize>, Fault> {
+    fn lookup(&mut self, env: usize, name: &str) -> Result<Option<usize>, Fault> {
+        self.lookup_binding(env, name, |scope, _, _| scope)
+    }
+
+    fn lookup_binding<T>(
+        &mut self,
+        mut env: usize,
+        name: &str,
+        found: impl FnOnce(usize, &Environment, &Binding) -> T,
+    ) -> Result<Option<T>, Fault> {
         loop {
             self.step()?;
             self.work_as(name.len(), WorkKind::LookupName)?;
             if env == self.global_environment { self.ensure_global_intrinsics(name)?; }
             let current = self.environment(env);
-            if current.bindings.contains_key(name) {
-                return Ok(Some(env));
+            if let Some(binding) = current.bindings.get(name) {
+                return Ok(Some(found(env, current, binding)));
             }
             let Some(parent) = current.parent else {
                 return Ok(None);
             };
             env = parent;
+        }
+    }
+
+    fn read_name(&mut self, env: usize, name: &str, host: &mut dyn Host) -> Result<Value, Fault> {
+        let global = self.global_environment;
+        let resolved = self.lookup_binding(env, name, |scope, current, binding| {
+            // Global bindings can delegate to the host, and arguments can
+            // require materialization before reading the stored value.
+            let value = if scope != global && (name != "arguments" || current.arguments.is_none()) {
+                binding.value.as_ref().filter(|value| value.bytes() == 0).cloned()
+            } else {
+                None
+            };
+            (scope, value)
+        })?;
+        match resolved {
+            Some((_, Some(value))) => {
+                self.work_as(0, WorkKind::BindingCopy)?;
+                Ok(value)
+            }
+            Some((scope, None)) => self.read_binding(scope, name, host),
+            None if self.global_exists(name, host)? => self.global_value(name, host),
+            None => Err(Fault::exception(
+                "ReferenceError",
+                format!("{name} is not defined."),
+            )),
         }
     }
     fn global_binding(&self, name: &str) -> bool {

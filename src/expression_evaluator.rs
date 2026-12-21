@@ -556,11 +556,7 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         match &program.exprs[id].kind {
             ExprKind::Literal(value) => self.copy_value(value),
-            ExprKind::Name(name) => match self.lookup(env, name)? {
-                Some(scope) => self.read_binding(scope, name, host),
-                None if self.global_exists(name, host)? => self.global_value(name, host),
-                None => Err(Fault::exception("ReferenceError", format!("{name} is not defined."))),
-            },
+            ExprKind::Name(name) => self.read_name(env, name, host),
             ExprKind::This => self.context_this(this),
             ExprKind::NewTarget => self.new_target_value(),
             ExprKind::Function(template) => self.make_function(program, *template, env, this),
