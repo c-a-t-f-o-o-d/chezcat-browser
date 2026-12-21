@@ -5612,6 +5612,7 @@ pub struct Runtime {
     parked_main_roots: Option<intrinsic_realms::ParkedRoots>,
     window_realms: BTreeMap<u32, Option<usize>>,
     native_constructor_prototypes:BTreeMap<(u32,&'static str),usize>,
+    crypto_key_constructor: Option<usize>,
     native_expando_owners:BTreeMap<u32,u32>,
     // Preserve the invoking Script realm through native call/apply/bind
     // forwarding. A real Script callee starts its own authority context.
@@ -5804,6 +5805,7 @@ impl Runtime {
             parked_main_roots: None,
             window_realms: BTreeMap::new(),
             native_constructor_prototypes:BTreeMap::new(),
+            crypto_key_constructor: None,
             native_expando_owners:BTreeMap::new(),
             native_access_caller: None,
             job_failed_fatally: false,
@@ -11735,6 +11737,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.validate_native_access(object, host)?;
+        if method == "CryptoKey" && self.browser_global.is_some_and(|(window, _)| object == window) {
+            return Err(Fault::exception("TypeError", "Illegal CryptoKey constructor."));
+        }
         if method == message_channel_interface::POST {
             return self.port_post_message(object, args, host);
         }

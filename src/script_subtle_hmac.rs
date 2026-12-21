@@ -1,6 +1,6 @@
 //! Bounded native raw HMAC key handling for secure SubtleCrypto operations.
 //! Secret material is an internal object slot, never an ordinary JS property.
-use super::{Fault, Host, Runtime, Value, SUBTLE_CRYPTO_HANDLE};
+use super::{Declaration, Fault, Function, Host, Ordinary, Runtime, Value, SUBTLE_CRYPTO_HANDLE};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Hash { Sha256, Sha384, Sha512 }
@@ -65,6 +65,49 @@ fn hmac(hash: Hash, key: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 impl Runtime {
+    pub(crate) fn set_crypto_key_interface(&mut self, window: u32, expose: bool) -> Result<(), String> {
+        // A saved constructor can survive a document-context relocation, but
+        // the global interface must disappear outside secure contexts.
+        if !expose {
+            if let Some(binding) = self.environment_mut(self.global_environment).bindings.remove("CryptoKey") {
+                self.bindings -= 1;
+                self.value_bytes -= binding.value.as_ref().map_or(0, Value::bytes);
+                self.global_attributes.remove("CryptoKey");
+            }
+            return Ok(());
+        }
+        if self.crypto_key_constructor.is_none() {
+            let marker = self.inhibit_transient_collection_for("crypto-key-interface");
+            let result = (|| {
+                let allocation = self.allocate_host_function_with_length(window, "CryptoKey", 0).map_err(Fault::new)?;
+                if let Some(Function::Host { constructible, illegal_interface_constructor, .. }) =
+                    self.functions.get_mut(allocation.id) {
+                    *constructible = true;
+                    *illegal_interface_constructor = true;
+                }
+                let constructor = Value::Function(allocation.id);
+                let prototype = self.new_object(None)?;
+                self.store_property(prototype, "constructor".into(), constructor.clone(), Some((false, true, true)))?;
+                self.store_property(self.function_properties[allocation.id], "prototype".into(),
+                    Value::Object(prototype), Some((false, false, false)))?;
+                self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(),
+                    Value::String("CryptoKey".into()), Some((false, false, true)))?;
+                self.native_constructor_prototypes.insert((window, "CryptoKey"), prototype);
+                self.crypto_key_constructor = Some(allocation.id);
+                Ok::<(), Fault>(())
+            })();
+            self.restore_transient_marker(marker);
+            result.map_err(Fault::display)?;
+        }
+        if !self.environment(self.global_environment).bindings.contains_key("CryptoKey") {
+            let constructor = Value::Function(self.crypto_key_constructor.unwrap());
+            self.put_binding(self.global_environment, "CryptoKey".into(), Some(constructor),
+                Declaration::Var, false).map_err(Fault::display)?;
+            self.global_attributes.insert("CryptoKey".into(), (false, true, true));
+        }
+        Ok(())
+    }
+
     fn hmac_text(&mut self, value: Value, host: &mut dyn Host) -> Result<String, Fault> {
         self.primitive_with_hint(value, true, host)?.script_text()
     }
@@ -178,6 +221,9 @@ impl Runtime {
         let marker = self.inhibit_transient_collection_for("crypto-key-construction");
         let result = (|| {
             let id = self.new_object(None)?;
+            let prototype = *self.native_constructor_prototypes.get(&(self.browser_global.unwrap().0, "CryptoKey"))
+                .ok_or_else(|| Fault::new("CryptoKey interface unavailable."))?;
+            self.objects[id].prototype = Some(Ordinary::Object(prototype));
             let algorithm = self.new_object(None)?;
             let hash_object = self.new_object(None)?;
             self.store_property(hash_object, "name".into(), Value::String(hash.name().into()), Some((true, false, false)))?;
