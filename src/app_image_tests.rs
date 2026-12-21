@@ -3793,3 +3793,145 @@ document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.curr
     println!("inline radius witness: case={case} explicit_corners={explicit_corners}");
     assert_eq!((differences,method,member,priority,geometry_equal,explicit_corners),(0,expected,expected,expected_priority,true,"0"),"whole radius shorthand reset must match literal pixels, geometry, specified shorthand priorities and removal of explicit corners");
 }
+
+#[test]
+fn inline_inset_reset_original_app_pixels_geometry_input_scroll_resize_and_draw_cost() {
+    let case = std::env::var("CHEZCAT_INLINE_INSET_CASE").unwrap_or_else(|_| "set-method".into());
+    assert!(matches!(case.as_str(), "set-method" | "set-important" | "set-member" | "empty-method" | "empty-invalid-priority" | "empty-member" | "remove-longhands" | "remove-shorthand" | "literal-control"));
+    let assigning = case.starts_with("set-") || case == "literal-control";
+    let desired = if assigning { "24px auto auto 28px" } else { "" };
+    let expected_priority = if case == "set-important" { "important" } else { "" };
+    let expected = desired;
+    let components = "top:60px!important;right:50px!important;bottom:40px!important;left:70px!important;";
+    let prior = if case == "remove-shorthand" { format!("inset:33px;{components}--kept:yes;opacity:1;") }
+        else { format!("{components}--kept:yes;opacity:1;") };
+    let copied = case != "literal-control";
+    let remaining = if assigning { "inset:24px auto auto 28px;" } else { "" };
+    let control = remaining;
+    let (width,height)=(280,180);
+    struct Files(std::path::PathBuf);
+    impl Drop for Files {
+        fn drop(&mut self) {
+            for name in ["index.html", "fit.ppm"] { let _ = std::fs::remove_file(self.0.join(name)); }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let files = Files(std::env::temp_dir().join(format!("chezcat-original-inline-inset-{}-{unique}", std::process::id())));
+    std::fs::create_dir(&files.0).unwrap();
+    let mut bitmap = b"P6\n80 64\n255\n".to_vec();
+    for y in 0..64 { for x in 0..80 {
+        bitmap.extend_from_slice(if y % 16 < 8 { if x < 40 { &[220, 30, 60] } else { &[20, 160, 80] } }
+            else if x < 40 { &[30, 80, 210] } else { &[220, 170, 30] });
+    }}
+    std::fs::write(files.0.join("fit.ppm"), bitmap).unwrap();
+    std::fs::write(files.0.join("index.html"), format!(r#"<!doctype html><title>Image_card_ready</title>
+<style>html,body{{margin:0;padding:0;background:#ffffff;color:#010101}}
+img{{position:absolute;top:0;left:0;width:200px;height:68px;object-fit:cover;image-rendering:pixelated}}
+.panel{{position:absolute;top:130px;width:280px;height:180px;background:#f0f0f0;margin:0;padding:0;border:0}}
+#actual-panel{{left:20px}}#reference-panel{{left:400px}}
+#actual,#reference{{position:absolute;top:10px;right:auto;bottom:auto;left:12px;width:200px;height:110px;box-sizing:border-box;margin:0;padding:0;font:16px serif;background:#e0e0e0;border:3px solid #406080;overflow:hidden}}
+#actual{{{control}}}#reference{{{remaining}}}
+.card-link{{position:absolute;left:100px;top:80px;width:60px;height:20px;background:#b02040}}
+#neighbor{{position:absolute;left:20px;top:20px;width:180px;height:28px;margin:0}}
+#activate{{position:absolute;left:20px;top:370px;width:180px;height:30px;margin:0}}
+#link{{display:block;position:absolute;left:20px;top:420px;width:180px;height:30px;background:#204060}}
+#destination{{position:absolute;left:20px;top:1000px;width:180px;height:30px}}
+</style><input id=neighbor value=seed><div id=actual-panel class=panel><div id=actual><img id=actual-image src=fit.ppm><span style='position:absolute;top:74px;left:6px'>Harbor</span><a id=card-link class=card-link href='#destination'></a></div></div><div id=reference-panel class=panel><div id=reference><img id=reference-image src=fit.ppm><span style='position:absolute;top:74px;left:6px'>Harbor</span><a class=card-link href='#destination'></a></div></div>
+<button id=activate type=button>Activate image card</button><a id=link href='#destination'>Image destination</a><div id=destination></div>
+<script>var fitCard=document.getElementById('actual'),fitReference=document.getElementById('reference');
+var insetMethod='',insetMember='',insetPriority='{expected_priority}',explicitSides=0;
+function applyInset(){{
+if({copied}){{
+ fitCard.setAttribute('style','{prior}');
+ var previous=fitCard.style.getPropertyValue('inset'),returned='';
+ if('{case}'.indexOf('remove-')===0){{returned=fitCard.style.removeProperty('inset');if(returned!==previous)throw 'inset clearing prior return value';}}
+ else if('{case}'==='empty-member'){{fitCard.style.inset='';}}
+ else if('{case}'==='set-member'){{fitCard.style.inset='{desired}';}}
+ else{{fitCard.style.setProperty('inset','{desired}','{case}'==='empty-invalid-priority'?'urgent':('{case}'==='set-important'?'important':''));}}
+ if(fitCard.style.getPropertyValue('--kept').trim()!=='yes'||fitCard.style.opacity!=='1')throw 'inset unrelated declarations';
+ insetMethod=fitCard.style.getPropertyValue('inset');
+ insetMember=fitCard.style.inset;
+ insetPriority=fitCard.style.getPropertyPriority('inset');
+ for(var item of fitCard.getAttribute('style').split(';')){{
+  var key=item.split(':')[0].trim().toLowerCase();
+  if(['top','right','bottom','left'].indexOf(key)!==-1)explicitSides++;
+ }}
+}}
+fitCard.setAttribute('data-fit-method',{copied}?insetMethod:'{expected}');
+fitCard.setAttribute('data-fit-member',{copied}?insetMember:'{expected}');
+fitCard.setAttribute('data-fit-priority',insetPriority);
+fitCard.setAttribute('data-fit-explicit-sides',String(explicitSides));
+fitReference.setAttribute('data-fit-reference','{expected}');
+}}
+document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.currentTarget!==this)throw 'trusted image-card action';applyInset();document.title='Image_card_activated';}};</script>"#)).unwrap();
+    let mut app = App::new(); app.resize(900, 620); app.set_javascript_enabled(true);
+    let start = Instant::now(); app.open(&files.0.join("index.html"));
+    wait(&mut app, |app| !app.is_loading());
+    println!("inline inset witness: case={case} load_us={}", start.elapsed().as_micros());
+    let id = |app: &App, name: &str| (0..app.document.nodes.len()).find(|&node| app.document.attr(node,"id")==Some(name)).unwrap();
+    for name in ["actual-image", "reference-image"] {
+        let image = &app.images[&id(&app, name)]; assert_eq!((image.width,image.height),(80,64));
+    }
+    let click=|app:&mut App,name:&str| {
+        let node=id(app,name);let rect=app.page.controls.iter().find(|r|r.node==node).unwrap();
+        let(x,y)=(rect.x+rect.width/2,rect.y+rect.height/2);
+        assert_eq!(app.page.control_at(x,y),Some(node));let y=y+app.content_top()-app.scroll;
+        app.pointer_down(x,y,false);app.pointer_up(x,y);
+    };
+    click(&mut app,"neighbor");app.key(0x41,true,false,false);app.paste("image neighbor kept");
+    let neighbor=id(&app,"neighbor");assert_eq!(app.forms.controls[&neighbor].value.text(),"image neighbor kept");
+    let action_start=Instant::now();click(&mut app,"activate");
+    assert_eq!(app.document.title,"Image_card_activated");
+    println!("inline inset witness: case={case} activation_us={}",action_start.elapsed().as_micros());
+    let check = |app: &App| {
+        assert!(!app.failed && !app.is_loading(), "{}", app.status);
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+        let canvas = app.draw(); let mut different=0; let mut hash=0xcbf29ce484222325u64;
+        for dy in 0..height { for dx in 0..width {
+            let row=(app.content_top()+130+dy-app.scroll)as usize*canvas.width;
+            let actual=canvas.pixels[row+(20+dx)as usize];let expected=canvas.pixels[row+(400+dx)as usize];
+            different+=usize::from(actual!=expected);hash=(hash^u64::from(actual)).wrapping_mul(0x100000001b3);
+        }}
+        println!("inline inset witness: case={case} viewport={}x{} scroll={} differing_pixels={different} region_hash={hash:016x}",app.width,app.height,app.scroll);
+        let geometry = |left: i32| app.page.runs.iter().filter(|run| run.x >= left && run.x < left+width && run.y >= 130 && run.y < 130+height).map(|run| (run.x-left,run.y-130,run.width(),run.height())).collect::<Vec<_>>();
+        let actual_geometry=geometry(20);let reference_geometry=geometry(400);
+        println!("inline inset witness: case={case} actual_geometry={actual_geometry:?} reference_geometry={reference_geometry:?}");
+
+        let rects = |card: &str, image: &str, left: i32| {
+            [card,image].map(|name| { let r=app.page.border_rects[id(app,name)].unwrap();(r.x-left,r.y-130,r.width,r.height) })
+        };
+        let actual_rects=rects("actual","actual-image",20);let reference_rects=rects("reference","reference-image",400);
+        println!("inline inset witness: case={case} actual_rects={actual_rects:?} reference_rects={reference_rects:?}");
+        let r=app.page.border_rects[id(app,"actual")].unwrap();
+        assert_eq!(app.page.link_node_at(r.x+110,r.y+90),Some(id(app,"card-link")),"moved card link geometry");
+        (different,canvas.pixels,actual_geometry==reference_geometry && actual_rects==reference_rects)
+    };
+    let (mut differences, expected_pixels, mut geometry_equal)=check(&app);
+    let mut times=Vec::new();
+    for _ in 0..7 {
+        let start=Instant::now();let mut last=None;
+        for _ in 0..3 { last=Some(std::hint::black_box(app.draw())); }
+        times.push(start.elapsed().as_micros());assert_eq!(last.unwrap().pixels,expected_pixels);
+    }
+    times.sort_unstable();println!("inline inset witness: case={case} median_us={} draws=3",times[3]);
+    for (width,height) in [(960,660),(900,620)] {
+        app.resize(width,height);app.set_scroll(30);assert_eq!(app.scroll,30);
+        let observed=check(&app);differences+=observed.0;geometry_equal &= observed.2;assert_eq!(app.forms.controls[&neighbor].value.text(),"image neighbor kept");
+    }
+    assert_eq!(app.page.link_node_at(40,435),Some(id(&app,"link")));
+    let y=app.content_top()+435-app.scroll;app.pointer_down(40,y,false);app.pointer_up(40,y);
+    assert_eq!(app.location.fragment.as_deref(),Some("destination"));
+    assert_eq!(app.forms.controls[&neighbor].value.text(),"image neighbor kept");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+    println!("inline inset witness: case={case} trusted_action=PASS input=PASS scroll_resize=PASS link=PASS total_differing_pixels={differences}");
+    let actual = id(&app,"actual");
+    let expected = app.document.attr(id(&app,"reference"),"data-fit-reference").unwrap();
+    let method = app.document.attr(actual,"data-fit-method").unwrap_or("control");
+    let member = app.document.attr(actual,"data-fit-member").unwrap_or("control");
+    let priority = app.document.attr(actual,"data-fit-priority").unwrap();
+    println!("inline inset witness: case={case} copied_method={method:?} copied_member={member:?} priority={priority:?} expected={expected:?}");
+    let explicit_sides = app.document.attr(actual,"data-fit-explicit-sides").unwrap();
+    println!("inline inset witness: case={case} explicit_sides={explicit_sides}");
+    assert_eq!((differences,method,member,priority,geometry_equal,explicit_sides),(0,expected,expected,expected_priority,true,"0"),"whole inset shorthand reset must match literal pixels, geometry, specified shorthand priorities and removal of explicit sides");
+}
