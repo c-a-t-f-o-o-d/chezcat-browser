@@ -169,6 +169,8 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             if (first == 0x0100 && second == 0 && third == 0 && fourth <= 1)
                 || (first == 0x2001 && second == 2 && third == 0)
                 || first == 0x5f00
+                // IPv6 multicast has group scope, never a public unicast peer.
+                || first >= 0xff00
                 || (first == 0x2001 && second <= 0x01ff && !globally_reachable_protocol)
                 || (0xfc00..=0xfdff).contains(&first)
                 || (0xfe80..=0xfebf).contains(&first)
