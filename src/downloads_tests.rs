@@ -231,6 +231,27 @@ fn download_names_drop_arabic_letter_mark_but_keep_arabic_text() {
 }
 
 #[test]
+fn download_names_drop_unicode_line_and_paragraph_separators() {
+    let actual: Vec<_> = [
+        ("attachment; filename*=UTF-8''report%E2%80%A8.exe", '\u{2028}'),
+        ("attachment; filename*=UTF-8''report%E2%80%A9.exe", '\u{2029}'),
+    ]
+    .into_iter()
+    .map(|(encoded, separator)| {
+        let from_header = disposition_filename(encoded).unwrap();
+        (
+            sanitize_filename(&from_header),
+            sanitize_filename(&format!("report{separator}.exe")),
+        )
+    })
+    .collect();
+    assert_eq!(actual, vec![(String::from("report.exe"), String::from("report.exe")); 2]);
+    assert_eq!(sanitize_filename("report notes.txt"), "report notes.txt");
+    assert_eq!(sanitize_filename("\u{0645}\u{0644}\u{0641}.txt"),
+        "\u{0645}\u{0644}\u{0641}.txt");
+}
+
+#[test]
 fn local_downloads_publish_complete_unique_files_and_clear_only_the_list() {
     let temp = Temp::new();
     let original = temp.0.join("report.txt");
