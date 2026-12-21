@@ -13422,8 +13422,8 @@ Promise.all([privateKey,shortKey,default384,zero,invalid]).then(function(values)
     function(e){if(e.name!=='InvalidAccessError')throw e;return true});
  var forged=crypto.subtle.exportKey('raw',Object.create(CryptoKey.prototype))
     .then(function(){throw Error('Forged export')},function(e){if(e.name!=='TypeError')throw e;return true});
- var unsupported=crypto.subtle.exportKey('jwk',short)
-    .then(function(){throw Error('JWK export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
+ var unsupported=crypto.subtle.exportKey('pkcs8',short)
+    .then(function(){throw Error('Unsupported export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
  var raw=crypto.subtle.exportKey('raw',short).then(function(data){
     var bytes=new Uint8Array(data);
     if(bytes.length!==1||(bytes[0]&1)!==0)throw Error('Partial-bit export mask');
