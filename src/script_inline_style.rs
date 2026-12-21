@@ -724,6 +724,8 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     let sides: &[&str] = match name {
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
+        "scroll-margin" => &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"],
+        "scroll-padding" => &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"],
         "inset" => &["top", "right", "bottom", "left"],
         "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
         "border" => &[
@@ -740,6 +742,8 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     let logical: &[&str] = match name {
         "margin" => &["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"],
         "padding" => &["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"],
+        "scroll-margin" => &["scroll-margin-inline", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start", "scroll-margin-block-end"],
+        "scroll-padding" => &["scroll-padding-inline", "scroll-padding-inline-start", "scroll-padding-inline-end", "scroll-padding-block", "scroll-padding-block-start", "scroll-padding-block-end"],
         "inset" => &["inset-inline", "inset-inline-start", "inset-inline-end", "inset-block", "inset-block-start", "inset-block-end"],
         "border-radius" => &["border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius"],
         _ => &[
@@ -832,7 +836,7 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
-    if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius") {
+    if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
     if name == "font" {

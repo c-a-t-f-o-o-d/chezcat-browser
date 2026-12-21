@@ -219,3 +219,70 @@ fn css_scroll_spacing_physical_readbacks_exact_work_copy_refusal_and_recovery() 
         }
     }
 }
+
+#[test]
+fn css_scroll_spacing_whole_assignment_and_clearing_reset_all_physical_sides() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,sides=['top','right','bottom','left'];
+for(var pair of [['scroll-margin','scrollMargin'],['scroll-padding','scrollPadding']])for(var prefix of ['',pair[0]+':33px;',pair[0]+':var(--Old)!important;'+pair[0]+':2px;'])for(var mode of ['method','member','important','remove','empty','empty-member','null']){
+ var name=pair[0],camel=pair[1],raw='--Tone:MiXeD;--tone:blue;opacity:0.5;'+prefix;for(var side of sides)raw+=name+'-'+side+':20px!important;';raw+='--unrelated:raw';t.setAttribute('style',raw);
+ var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});var prior=s.getPropertyValue(name),clear=['method','member','important'].indexOf(mode)<0,priority=mode==='important'?'important':'';
+ if(mode==='member')s[camel]='6px 10px';else if(mode==='empty-member')s[camel]='';else if(mode==='remove'){if(s.removeProperty(name)!==prior)throw 'whole removal return';}else if(mode==='null')s.setProperty(name,null,'urgent');else s.setProperty(name,clear?'':'6px 10px',mode==='empty'?'urgent':priority);
+ if(s.getPropertyValue(name)!==(clear?'':'6px 10px')||s[camel]!==(clear?'':'6px 10px')||s.getPropertyPriority(name)!==priority)throw 'whole scroll reset';
+ for(var i=0;i<4;i++){if(t.getAttribute('style').indexOf(name+'-'+sides[i]+':')>=0||s.getPropertyValue(name+'-'+sides[i])!==(clear?'':i%2?'10px':'6px')||s.getPropertyPriority(name+'-'+sides[i])!==priority)throw 'stale physical scroll side';}
+ if(s.getPropertyValue('--Tone').trim()!=='MiXeD'||s.getPropertyValue('--tone').trim()!=='blue'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('--unrelated:raw')<0)throw 'unrelated source';
+ var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'one atomic scroll reset';var before=t.getAttribute('style');s.setProperty(name,clear?'':'6px 10px',priority);if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'repeat scroll reset no-op';o.disconnect();
+}
+"#);
+}
+
+#[test]
+fn css_scroll_spacing_whole_preserves_invalid_detached_and_logical_order_controls() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+for(var pair of [['scroll-margin','scrollMargin'],['scroll-padding','scrollPadding']]){
+ var name=pair[0],camel=pair[1],raw=name+'-left:20px!important;opacity:0.5;--quoted:"a;b"';t.setAttribute('style',raw);var o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+ for(var value of ['nonsense','1px 2px 3px 4px 5px','1/**/0px','calc(',' ']){s[camel]=value;s.setProperty(name,value,'important');}s.setProperty(name,'6px','urgent');s[camel]=name==='scroll-margin'?'auto':'-1px';if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'invalid scroll family changed';
+ var order='',marker={},caught=false;try{s.setProperty({toString:function(){order+='n';return name;}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';throw marker;}});}catch(e){caught=e===marker;}if(!caught||order!=='nvp'||t.getAttribute('style')!==raw||o.takeRecords().length)throw 'abrupt reset conversion';o.disconnect();
+ t.remove();s[camel]='6px 10px';if(s.getPropertyValue(name+'-left')!=='10px'||s.getPropertyPriority(name+'-left')!=='')throw 'detached reset';s[camel]='';document.body.appendChild(t);if(s.getPropertyValue(name+'-left')!==''||s.opacity!=='0.5'||s.getPropertyValue('--quoted').trim()!=='"a;b"')throw 'reattached reset';
+ for(var value of ['initial','inherit','unset','revert','revert-layer','var(--Gap)','calc(10px + 2px) 4px']){t.setAttribute('style',name+'-left:20px!important;opacity:0.5');s.setProperty(name,value,'important');if(s.getPropertyValue(name)!==value||s.getPropertyPriority(name)!=='important'||t.getAttribute('style').indexOf(name+'-left:')>=0)throw 'admitted reset tokens';s[camel]='';if(s.getPropertyValue(name+'-left')!==''||s.opacity!=='0.5')throw 'admitted clear';}
+}
+t.setAttribute('style','scroll-margin-left:20px!important;scroll-padding:3px 4px!important;opacity:0.5');s.scrollMargin='';if(s.scrollMarginLeft!==''||s.scrollPaddingLeft!=='4px'||s.getPropertyPriority('scroll-padding-left')!=='important')throw 'distinct family preservation';
+"#);
+    // Keep logical declarations until their own CSSOM support is qualified,
+    // while preserving the physical reset's order after any later logical row.
+    for name in ["scroll-margin","scroll-padding"] {
+        for logical in ["inline","inline-start","inline-end","block","block-start","block-end"] {
+            let raw=format!("{name}:6px;{name}-{logical}:9px;--keep:value");p.begin_job();
+            let changed=replace(&raw,name,"6px","",usize::MAX,&mut p.state).unwrap().unwrap();
+            assert_eq!(changed,format!("{name}-{logical}:9px;--keep:value;{name}:6px;"));
+            p.begin_job();assert_eq!(replace(&changed,name,"6px","",usize::MAX,&mut p.state).unwrap(),None);
+            p.begin_job();assert_eq!(replace(&changed,name,"","",usize::MAX,&mut p.state).unwrap(),Some(format!("{name}-{logical}:9px;--keep:value;")));
+        }
+        let raw=format!("--quoted:\"a;b\";/* remove */{} /**/:var(--Gap)!important;{}-LEFT:20px!important;/* keep */unrelated:raw;--{}:kept",name.to_uppercase(),name.to_uppercase(),name);
+        p.begin_job();assert_eq!(replace(&raw,name,"","",usize::MAX,&mut p.state).unwrap(),Some(format!("--quoted:\"a;b\";/* keep */unrelated:raw;--{name}:kept")));
+    }
+}
+
+#[test]
+fn css_scroll_spacing_whole_exact_work_copy_string_refusal_and_atomic_recovery() {
+    let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();const FUNDS:usize=usize::MAX/4;
+    for name in ["scroll-margin","scroll-padding"] {for value in ["6px 10px",""] {
+        let raw=format!("{name}:33px;{name}-left:20px!important;{name}-top:40px!important;opacity:0.5;--Tone:red");let reset=format!("document.getElementById('target').setAttribute('style','{raw}');");
+        for copies in [false,true] {
+            run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+            let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,name,value,"").unwrap();let needed=FUNDS-if copies{b.state.copy_work}else{b.state.host_work};assert!(needed>1);drop(b);
+            for budget in [0,needed-1,needed] {
+                run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;if copies{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+                let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,name,value,"");
+                if budget<needed{assert!(result.is_err(),"{name}/{value} copies={copies} budget={budget}");assert_eq!(b.doc.attr(n,"style"),Some(raw.as_str()));assert_eq!(b.state.dom_commits,commits);}else{assert!(result.is_ok());assert_ne!(b.doc.attr(n,"style"),Some(raw.as_str()));assert_eq!(b.state.dom_commits,commits.and_then(|v|v.checked_add(1)));}
+            }
+        }
+        run(&mut d,&mut f,&mut p,&reset);p.begin_job();let output=replace(&raw,name,value,"",usize::MAX,&mut p.state).unwrap().unwrap();
+        p.begin_job();assert!(replace(&raw,name,value,"",output.len()-1,&mut p.state).is_err());assert_eq!(d.attr(n,"style"),Some(raw.as_str()));p.begin_job();assert_eq!(replace(&raw,name,value,"",output.len(),&mut p.state).unwrap(),Some(output));
+    }}
+    p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--scroll-margin:kept","scroll-margin","","",0,&mut p.state).unwrap(),None);
+    run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.scrollMargin='-6px';s.scrollPadding='10px';s.scrollMargin='';s.scrollPadding='';if(s.scrollMarginLeft!==''||s.scrollPaddingTop!==''||s.opacity!=='0.5')throw 'funded scroll recovery';");
+}
