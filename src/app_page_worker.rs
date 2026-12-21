@@ -564,6 +564,10 @@ impl PageWorkers {
                 let needs_presentation = !obsolete_hover && !observation && valid_basis && !preflight && !matches!(&command,
                     Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
                     | Command::ValidateBeforeUnloadHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
+                let key_for_text = match &command {
+                    Command::NativeInput(_, input) => input.key_down_for_text(),
+                    _ => None,
+                };
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {
                     Ok(Completion::PasswordFilled(Err("The sign-in page changed. Choose the saved password again.".into())))
                 } else if valid_basis {
@@ -588,7 +592,31 @@ impl PageWorkers {
                 // never a command's input, history, script or resource effect.
                 let skipped_paint = matches!(completion, Completion::Presented { .. })
                     && ticket.sequence <= skip_paints_through.load(Ordering::Acquire);
-                if needs_presentation && !skipped_paint && !turn.is_cancelled() {
+                // Keep both trusted commands in order. Text already queued for
+                // this unchanged keydown can publish the next frame itself.
+                let project_with_text = key_for_text.is_some_and(|key| {
+                    if !needs_presentation || turn.is_cancelled()
+                        || last_frame.is_none_or(|frame| frame.origin != ticket.origin)
+                        || !matches!(&completion, Completion::NativeInput(result)
+                            if !result.outcome.prevented && !result.outcome.layout_changed
+                                && result.outcome.errors == 0 && result.effect.is_none())
+                        || live.as_ref().and_then(|(_, doc)| doc.scripting.as_ref())
+                            .is_some_and(Page::has_navigation_request)
+                    {
+                        return false;
+                    }
+                    pending = incoming.try_recv().ok();
+                    pending.as_ref().is_some_and(|next| {
+                        !next.signal.is_cancelled() && matches!(&next.command,
+                            Command::NativeInput(origin, input) if *origin == ticket.origin
+                                && input.is_text_for_key(key))
+                    })
+                });
+                if project_with_text {
+                    timer_update = live.as_ref().map(|(_, doc)| {
+                        doc.scripting.as_ref().and_then(Page::next_timer_deadline)
+                    });
+                } else if needs_presentation && !skipped_paint && !turn.is_cancelled() {
                     if let Some((_, doc)) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document) {
                         match present(doc, &turn, ticket.origin) {
                             Ok(value) if !turn.is_cancelled() => {
