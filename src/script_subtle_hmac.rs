@@ -576,6 +576,35 @@ impl Runtime {
     fn hmac_generate(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         self.hmac_secure("generateKey", args, host)?;
         let name = self.hmac_algorithm_name(&args[0], host)?;
+        if name.eq_ignore_ascii_case("AES-GCM") {
+            let Value::Object(algorithm_id) = args[0] else {
+                return self.hmac_error("SyntaxError", "AES-GCM generation requires a key length.");
+            };
+            let length_value = self.get_property_with_host(algorithm_id, "length", host)?;
+            let primitive = self.primitive_with_hint(length_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "AES-GCM length is outside unsigned long range."));
+            }
+            let length_bits = number.trunc() as usize;
+            let extractable = args[1].truthy();
+            let usages = self.aes_gcm_usages(&args[2], host)?;
+            self.hmac_secure("generateKey", args, host)?;
+            if !matches!(length_bits, 128 | 256) {
+                return self.hmac_error("OperationError", "AES-GCM key length must be 128 or 256 bits.");
+            }
+            let byte_length = length_bits / 8;
+            if self.value_bytes.checked_add(byte_length).is_none_or(|total| total > self.limits.heap.retained_values) {
+                return Err(Fault::new("Retained value limit reached generating AES-GCM key."));
+            }
+            self.work(byte_length)?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(byte_length).map_err(|_| Fault::new("Unable to reserve bounded AES-GCM key."))?;
+            bytes.resize(byte_length, 0);
+            let mut key = Key { bytes, algorithm: KeyAlgorithm::AesGcm, usages, length_bits, extractable };
+            crate::random::fill(&mut key.bytes).map_err(Fault::new)?;
+            return self.hmac_publish_key(key);
+        }
         let Value::Object(algorithm_id) = args[0] else {
             return self.hmac_error("SyntaxError", "HMAC generation requires a hash algorithm.");
         };

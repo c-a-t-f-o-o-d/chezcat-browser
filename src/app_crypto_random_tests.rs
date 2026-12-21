@@ -409,3 +409,76 @@ document.title='Random values App ready';
     assert_eq!(app.document.title,"Random values App ready");
     assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
 }
+
+#[test]
+fn actual_app_local_document_generates_aes_gcm_note() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-generated-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before generated note</title><body>
+<input id=draft value=before><script>
+var iv=new Uint8Array(12),note=new Uint8Array([110,111,116,101]);
+crypto.subtle.generateKey({name:'AES-GCM',length:128},false,['encrypt','decrypt'])
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='AES-GCM'||key.algorithm.length!==128)throw Error('Generated key policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,note).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){
+ var bytes=new Uint8Array(opened);
+ if(bytes.length!==4||bytes[0]!==110||bytes[3]!==101)throw Error('Generated note mismatch');
+ if(document.getElementById('draft').value!=='before')throw Error('App note control changed');
+ document.title='Generated note ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Generated note ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_checks_generated_aes_gcm_key_policy() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-generated-policy-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before generated key policy</title><body><script>
+function refused(p,name){return p.then(function(){throw Error('Forbidden generated key operation')},function(e){if(e.name!==name)throw e;return true});}
+var invalid=Promise.all([
+ refused(crypto.subtle.generateKey({name:'AES-GCM',length:0},false,['encrypt']),'OperationError'),
+ refused(crypto.subtle.generateKey({name:'AES-GCM',length:192},false,['encrypt']),'OperationError'),
+ refused(crypto.subtle.generateKey({name:'AES-GCM',length:512},false,['encrypt']),'OperationError'),
+ refused(crypto.subtle.generateKey({name:'AES-GCM',length:128},false,['sign']),'SyntaxError'),
+ refused(crypto.subtle.generateKey({name:'AES-GCM',length:128},false,['encrypt','encrypt']),'SyntaxError'),
+ refused(crypto.subtle.generateKey({name:'AES-GCM',length:128},false,[]),'SyntaxError')
+]);
+var protectedKey=crypto.subtle.generateKey({name:'AES-GCM',length:128},false,['decrypt']).then(function(key){
+ if(key.usages.join(',')!=='decrypt'||key.extractable)throw Error('Generated key authority');
+ return refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError');
+});
+var generated=Promise.all([
+ crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt']),
+ crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt'])
+]).then(function(keys){
+ if(keys[0].algorithm.length!==256||keys[0].usages.join(',')!=='encrypt')throw Error('Generated key metadata');
+ return Promise.all([crypto.subtle.exportKey('raw',keys[0]),crypto.subtle.exportKey('raw',keys[1])]);
+}).then(function(raw){
+ var a=new Uint8Array(raw[0]),b=new Uint8Array(raw[1]),different=false,nonzero=false;
+ if(a.length!==32||b.length!==32)throw Error('Generated raw key length');
+ for(var i=0;i<a.length;i++){if(a[i]!==b[i])different=true;if(a[i]!==0)nonzero=true;}
+ if(!different||!nonzero)throw Error('Generated keys lack random variation');
+});
+Promise.all([invalid,protectedKey,generated]).then(function(){document.title='Generated key policy ready';});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Generated key policy ready");
+}
