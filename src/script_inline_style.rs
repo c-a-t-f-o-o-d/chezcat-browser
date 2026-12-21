@@ -435,6 +435,54 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
 }
 
 
+/// Read a physical corner from a winning retained shorthand. Direct corner
+/// reads and all mutation selection keep their existing paths.
+pub(super) fn radius_shorthand_component(style: &str, name: &str, state: &mut State) -> Result<Option<String>, String> {
+    let corner = match name {
+        "border-top-left-radius" => 0, "border-top-right-radius" => 1,
+        "border-bottom-right-radius" => 2, "border-bottom-left-radius" => 3,
+        _ => return Ok(None),
+    };
+    state.work(style.len().saturating_mul(4).saturating_add(1))?;
+    state.copies(style.len())?;
+    let direct = raw_winner_with_priority(style, name, state)?;
+    let Some((index, raw, priority)) = raw_winner_with_priority(style, "border-radius", state)? else { return Ok(None); };
+    if direct.is_some_and(|(other, _, important)| important && !priority || important == priority && other > index) {
+        return Ok(None);
+    }
+    state.work(raw.len().saturating_mul(4).saturating_add(1))?;
+    let clean;
+    let raw = if raw.contains("/*") {
+        state.copies(raw.len())?;
+        clean = crate::css::without_comments(raw); clean.as_str()
+    } else { raw };
+    let value = crate::css::declaration_priority(raw).0;
+    // Admission already checked the radius grammar. Only a top-level slash
+    // separates the axes; division inside calc() stays in its source token.
+    let mut depth = 0usize;
+    let mut slash = None;
+    for (index, byte) in value.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 => { slash = Some(index); break; }
+            _ => {}
+        }
+    }
+    let (x, y) = if let Some(index) = slash {
+        (physical_box_component_source(&value[..index], corner, state)?,
+         physical_box_component_source(&value[index + 1..], corner, state)?)
+    } else {
+        let component = physical_box_component_source(value, corner, state)?;
+        (component, component)
+    };
+    // Any pending shorthand substitution leaves all component values empty.
+    if x.is_empty() || y.is_empty() { return Ok(Some(String::new())); }
+    let length = x.len().saturating_add(if x == y { 0 } else { 1 + y.len() });
+    state.copies(length)?;
+    Ok(Some(if x == y { x.to_owned() } else { format!("{x} {y}") }))
+}
+
 pub(super) fn font_component(name: &str) -> bool {
     matches!(name, "font-family" | "font-style" | "font-weight" | "font-size" | "line-height")
 }
