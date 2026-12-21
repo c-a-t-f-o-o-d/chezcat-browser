@@ -149,13 +149,23 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             if ip.is_unspecified() || ip.is_loopback() {
                 return AddressSpace::Loopback;
             }
-            let [first, second, third, fourth, ..] = ip.segments();
+            let segments = ip.segments();
+            let [first, second, third, fourth, ..] = segments;
+            // The IETF protocol-assignment /23 is non-global unless a
+            // specific allocation says otherwise. Teredo was classified
+            // above from its embedded IPv4 endpoints.
+            let globally_reachable_protocol = matches!(segments,
+                [0x2001, 1, 0, 0, 0, 0, 0, 1..=3]
+                    | [0x2001, 3, ..]
+                    | [0x2001, 4, 0x0112, ..]
+                    | [0x2001, 0x0020..=0x003f, ..]);
             // IANA marks the discard/dummy prefixes, benchmarking /48 and
             // SRv6 SID /16 non-global. A public page must still pass local
             // network admission before it reaches these destinations.
             if (first == 0x0100 && second == 0 && third == 0 && fourth <= 1)
                 || (first == 0x2001 && second == 2 && third == 0)
                 || first == 0x5f00
+                || (first == 0x2001 && second <= 0x01ff && !globally_reachable_protocol)
                 || (0xfc00..=0xfdff).contains(&first)
                 || (0xfe80..=0xfebf).contains(&first)
                 || (0xfec0..=0xfeff).contains(&first)
