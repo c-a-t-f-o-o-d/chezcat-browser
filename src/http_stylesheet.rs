@@ -47,6 +47,7 @@ pub(super) struct State<'a> {
     hops: Vec<HttpUrl>,
     cross_origin: bool,
     require_corp: bool,
+    credentialless: bool,
     limit: usize,
     received_bytes: usize,
 }
@@ -56,7 +57,7 @@ impl<'a> State<'a> {
         let cors = mode.cors_config(origin).map(media_cors::State::new).transpose()?;
         Ok(Self { origin, cors,
             cookies: crate::cookies::NavigationContext::new(Some(origin), None),
-            hops: Vec::new(), cross_origin: false, require_corp: false, limit, received_bytes: 0 })
+            hops: Vec::new(), cross_origin: false, require_corp: false, credentialless: false, limit, received_bytes: 0 })
     }
 
     pub(super) fn origin(&self) -> &'a HttpUrl {
@@ -65,6 +66,10 @@ impl<'a> State<'a> {
 
     pub(super) fn require_corp(&mut self) {
         self.require_corp = true;
+    }
+
+    pub(super) fn set_credentialless(&mut self) {
+        self.credentialless = true;
     }
 
     pub(super) fn prepare(&mut self, target: &HttpUrl) -> Result<(), String> {
@@ -105,8 +110,13 @@ impl<'a> State<'a> {
         self.cors.as_ref().and_then(media_cors::State::request_origin)
     }
 
+    pub(super) fn needs_opaque_mime(&self) -> bool {
+        self.credentialless && self.cors.is_none() && self.cross_origin
+    }
+
     pub(super) fn credentials_allowed(&self) -> bool {
-        self.cors.as_ref().is_none_or(media_cors::State::credentials_allowed)
+        self.cors.as_ref().map_or(!self.credentialless || !self.cross_origin,
+            media_cors::State::credentials_allowed)
     }
 
     pub(super) fn same_site(&self, target: &HttpUrl) -> bool {

@@ -2000,6 +2000,7 @@ fn load_critical_resources(
                         url, wire_limit, wire_limit, origin, mode, cors_mode, &guard,
                         loaded.csp.upgrades_insecure_requests(node)?,
                         loaded.csp.requires_corp_cross_origin_resources(),
+                        loaded.csp.uses_credentialless_resources(),
                     ) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
@@ -2014,7 +2015,8 @@ fn load_critical_resources(
                 } else {
                     let fetched = match pool.fetch_stylesheet_upgraded(url, limit.min(remaining), origin, mode, cors_mode, &guard,
                         loaded.csp.upgrades_insecure_requests(node)?,
-                        loaded.csp.requires_corp_cross_origin_resources()) {
+                        loaded.csp.requires_corp_cross_origin_resources(),
+                        loaded.csp.uses_credentialless_resources()) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
                             fetched
@@ -2070,7 +2072,9 @@ fn load_critical_resources(
                     // Retain the legacy missing-type path only when the server
                     // has not opted into strict MIME checking. Declared wrong or
                     // malformed Content-Type remains refused.
-                    if has_content_type || nosniff {
+                    if has_content_type || nosniff
+                        || cors_mode == http::CorsSettingsMode::NoCors
+                            && loaded.csp.uses_credentialless_resources() && muted_errors == Some(true) {
                         return Err(format!(
                             "External scripts require a JavaScript Content-Type, received {}.",
                             if encoding.is_empty() {

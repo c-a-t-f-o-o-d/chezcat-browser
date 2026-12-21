@@ -262,6 +262,7 @@ fn fetch(
         &filter,
         job.request.policy.upgrades_insecure_requests(usize::MAX)?,
         job.request.policy.requires_corp_cross_origin_resources(),
+        job.request.policy.uses_credentialless_resources(),
     ).map_err(|failure| failure.message)?;
     let response = fetched.response;
     let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
@@ -988,11 +989,11 @@ document.head.appendChild(sheet);
     }
 
     #[test]
-    fn dynamic_credentialless_stylesheet_requires_explicit_cors_grant() {
+    fn dynamic_credentialless_stylesheet_admits_nocors_and_checks_cors_grants() {
         for (path, expected, loaded, requested) in [
             ("/dynamic-credentialless-cors-grant", "Applied", true, true),
             ("/dynamic-credentialless-cors-deny", "Refused", false, true),
-            ("/dynamic-credentialless-nocors", "Refused", false, false),
+            ("/dynamic-credentialless-nocors", "Applied", true, true),
         ] {
             let site = Site::new();
             let mut app = open(&site, path);
