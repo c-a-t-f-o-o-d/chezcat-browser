@@ -10955,6 +10955,16 @@ impl Runtime {
         match reference {
             Reference::ComputedProperty(object, key) => {
                 Self::require_property_receiver(object)?;
+                if let Value::String(name) = key {
+                    // The reference owns this canonical string for the read.
+                    // Preserve copying, primitive-conversion and name work
+                    // charges in order while borrowing the existing bytes.
+                    self.work_as(name.len(), WorkKind::ValueCopy)?;
+                    self.step()?;
+                    self.work_as(name.len(), WorkKind::ConversionOutput)?;
+                    self.property_name(name)?;
+                    return self.read_property(object, name, host);
+                }
                 let key = self.copy_value(key)?;
                 let key = self.property_key(key, host)?;
                 match key {
