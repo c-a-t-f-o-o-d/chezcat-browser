@@ -256,7 +256,7 @@ fn teredo_embedded_private_endpoint_requires_lna_before_connector() {
         ("2001:0:7f00:1:0:0:fefe:fefe", AddressSpace::Loopback),
         ("2001:0:808:808:0:0:3f57:fefb", AddressSpace::Local),
         ("2001:0:808:808:0:0:fefe:fefe", AddressSpace::Public),
-        ("2001:1:7f00:1:0:0:fefe:fefe", AddressSpace::Public),
+        ("2001:200:7f00:1:0:0:fefe:fefe", AddressSpace::Public),
     ] {
         assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
     }
@@ -378,6 +378,44 @@ fn non_global_ipv6_answers_require_lna_before_connector() {
         Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
         |_, _| Ok(std::iter::once(public)), &mut connector, false, Some(&access)).is_err());
     assert_eq!(connector.0, [public], "globally reachable IPv6 remains eligible");
+}
+
+#[test]
+fn ietf_protocol_ipv6_remainder_requires_lna_with_global_exceptions() {
+    let target = crate::url::parse("https://alias.example/resource").unwrap().0;
+    let owner = Arc::new(LocalNetworkAccess::default());
+    let access = DocumentAccess {
+        owner: owner.clone(),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    for ip in ["2001:1::4", "2001:5::1", "2001:10::1", "2001:100::1",
+        "2001:1ff::1"] {
+        let peer = endpoint(ip);
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(peer)), &mut connector, false, Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{ip}: {error}");
+        assert!(connector.0.is_empty(), "{ip} reached connector without LNA admission");
+        assert!(owner.take_prompt().is_none());
+        assert_eq!(lna_address_space(peer.ip()), AddressSpace::Local, "{ip}");
+    }
+    for ip in ["2001:1::1", "2001:1::2", "2001:1::3", "2001:3::1",
+        "2001:4:112::1", "2001:20::1", "2001:30::1", "2001:200::1"] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Public, "{ip}");
+    }
+    let public = endpoint("2001:1::3");
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut connector, false, Some(&access)).is_err());
+    assert_eq!(connector.0, [public], "globally reachable anycast remains eligible");
 }
 
 #[test]
