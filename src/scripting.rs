@@ -13362,14 +13362,18 @@ var savedSubtle=crypto.subtle,savedImport=crypto.subtle.importKey,
         page.set_location(&insecure);
         page.begin_job();
         let outcome = page.console_eval(&mut doc, &mut forms, r#"
-var importDenied=false,deriveDenied=false,keyDenied=false;
+var importDenied=false,deriveDenied=false,keyDenied=false,pbkdfImportDenied=false,pbkdfDeriveDenied=false;
 try{savedImport.call(savedSubtle,'raw',new Uint8Array([1]),'HKDF',false,['deriveBits'])}
 catch(e){importDenied=e.name==='SecurityError'}
 try{savedDerive.call(savedSubtle,{name:'HKDF',hash:'SHA-256',salt:new Uint8Array([1]),info:new Uint8Array([2])},{},256)}
 catch(e){deriveDenied=e.name==='SecurityError'}
 try{savedDeriveKey.call(savedSubtle,{name:'HKDF',hash:'SHA-256',salt:new Uint8Array([1]),info:new Uint8Array([2])},{},{name:'HMAC',hash:'SHA-256'},false,['sign'])}
 catch(e){keyDenied=e.name==='SecurityError'}
-if(!importDenied||!deriveDenied||!keyDenied||'subtle' in crypto)throw Error('Saved HKDF method escaped secure context');
+try{savedImport.call(savedSubtle,'raw',new Uint8Array([1]),'PBKDF2',false,['deriveBits'])}
+catch(e){pbkdfImportDenied=e.name==='SecurityError'}
+try{savedDerive.call(savedSubtle,{name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([1]),iterations:2},{},256)}
+catch(e){pbkdfDeriveDenied=e.name==='SecurityError'}
+if(!importDenied||!deriveDenied||!keyDenied||!pbkdfImportDenied||!pbkdfDeriveDenied||'subtle' in crypto)throw Error('Saved HKDF method escaped secure context');
 "#);
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
@@ -13405,6 +13409,89 @@ Promise.all([extractable,usage,forged,hkdf,hmac]).then(function(){document.title
 "#], Some(&location));
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "HKDF policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_pbkdf2_policy_vectors_and_work_refusal() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2-policy",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var password=new Uint8Array([112,97,115,115,119,111,114,100]),salt=new Uint8Array([115,97,108,116]);
+var params={name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:2};
+function refused(p,name){return p.then(function(){throw Error('Forbidden PBKDF2 operation')},function(e){if(e.name!==name)throw e;return true});}
+var importDenied=Promise.all([
+ refused(crypto.subtle.importKey('raw',password,'PBKDF2',true,['deriveBits']),'SyntaxError'),
+ refused(crypto.subtle.importKey('raw',password,'PBKDF2',false,['sign']),'SyntaxError')
+]);
+var forged=refused(crypto.subtle.deriveBits(params,Object.create(CryptoKey.prototype),256),'TypeError');
+var wrongHmac=crypto.subtle.importKey('raw',password,{name:'HMAC',hash:'SHA-256'},false,['sign']).then(function(key){return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError')});
+var wrongHkdf=crypto.subtle.importKey('raw',password,'HKDF',false,['deriveBits']).then(function(key){return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError')});
+var keyChecks=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveBits']).then(function(key){
+ return Promise.all([
+  refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
+  refused(crypto.subtle.sign('HMAC',key,password),'InvalidAccessError'),
+  refused(crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:0},key,256),'OperationError'),
+  refused(crypto.subtle.deriveBits(params,key,0),'OperationError'),
+  refused(crypto.subtle.deriveBits(params,key,7),'OperationError'),
+  refused(crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-1',salt:salt,iterations:2},key,256),'NotSupportedError'),
+  crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-384',salt:salt,iterations:2},key,384).then(function(bits){
+   var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+   if(hex!=='54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c8')throw Error('SHA-384 PBKDF2 vector');
+   return true;
+  }),
+  crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:100000},key,256).then(function(bits){
+   var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+   if(hex!=='0394a2ede332c9a13eb82e9b24631604c31df978b4e2f0fbd2c549944f9d79a5')throw Error('100k iteration PBKDF2 vector');
+   return true;
+  })
+ ]);
+});
+var missingUsage=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveKey']).then(function(key){return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError')});
+Promise.all([importDenied,forged,wrongHmac,wrongHkdf,keyChecks,missingUsage]).then(function(){document.title='PBKDF2 policy ready';},function(e){document.title='PBKDF2 policy failed: '+e.name+': '+e.message;});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "PBKDF2 policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_pbkdf2_refuses_excessive_work_before_computation() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2-work",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.importKey('raw',new Uint8Array([1,2,3]),'PBKDF2',false,['deriveBits'])
+.then(function(key){return crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([4]),iterations:4294967295},key,256)});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 1, "{}", page.report());
+        assert!(page.report().contains("String/copy work limit reached"));
+        assert_ne!(doc.title, "PBKDF2 ready");
+    }
+
+    #[test]
+    fn crypto_subtle_pbkdf2_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var password=new Uint8Array([112,97,115,115,119,111,114,100]);
+var salt=new Uint8Array([115,97,108,116]);
+crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveBits'])
+.then(function(key){
+ if(key.extractable||key.algorithm.name!=='PBKDF2'||key.usages.join(',')!=='deriveBits')throw Error('PBKDF2 key authority');
+ return crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:2},key,256);
+}).then(function(bits){
+ var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+ if(hex!=='ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43')throw Error('PBKDF2 vector');
+ return crypto.subtle.importKey('raw',bits,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+}).then(function(key){return crypto.subtle.sign('HMAC',key,new Uint8Array([6])).then(function(mac){return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([6]))})})
+.then(function(valid){if(!valid)throw Error('PBKDF2 authentication');document.title='PBKDF2 ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "PBKDF2 ready");
     }
 
     #[test]
