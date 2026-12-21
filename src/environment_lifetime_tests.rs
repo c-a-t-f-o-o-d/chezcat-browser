@@ -1,4 +1,74 @@
 //! Original single-job scope lifetime tests. These do not run captured scripts.
+
+#[test]
+#[ignore = "manual optimized runtime benchmark"]
+fn measure_lexical_lookup_and_call_setup() {
+    const N: usize = 16_000;
+    let expressions = [
+        ("loop", "1"),
+        ("call_zero", "zero()"),
+        ("call_one", "one(1)"),
+        ("call_three", "three(1,2,3)"),
+        ("property", "row.value"),
+        ("local", "val"),
+        ("captured", "cap"),
+        ("global", "top"),
+    ];
+    for round in 0..6 {
+        for offset in 0..expressions.len() {
+            let index = if round % 2 == 0 { offset } else { expressions.len() - 1 - offset };
+            let (label, expression) = expressions[index];
+            let source = format!(
+                "var top=1;\
+                 function setup(cap){{\
+                   function zero(){{return 1;}}\
+                   function one(a){{return a;}}\
+                   function three(a,b,c){{return a;}}\
+                   return function run(val,n){{\
+                     var row={{value:1}}, sum=0;\
+                     while(n>0){{sum+=({expression});--n;}}\
+                     return sum;\
+                   }};\
+                 }}\
+                 setup(1)(1,{N});"
+            );
+            let mut runtime = Runtime::for_capacity_test();
+            let start = std::time::Instant::now();
+            let result = runtime.execute(&source, &mut NoHost).unwrap();
+            let ns = start.elapsed().as_nanos() / N as u128;
+            assert_eq!(result.to_text(), N.to_string(), "{label}");
+            assert_accounting(&runtime);
+            println!("runtime-bench {round} {label} {ns}");
+        }
+    }
+    for round in 0..6 {
+        let mut runtime = Runtime::for_capacity_test();
+        runtime.begin_job();
+        let parent = runtime.new_environment(runtime.global_environment, true).unwrap();
+        let scope = runtime.new_environment(parent, true).unwrap();
+        for (env, prefix) in [(parent, "p"), (scope, "q")] {
+            for i in 0..32 {
+                runtime.put_binding(env, format!("{prefix}{i:02}"), Some(Value::Number(1.0)), Declaration::Var, false).unwrap();
+            }
+        }
+        for (label, name) in [("scope_lookup", "q17"), ("parent_lookup", "p17"), ("binding_read", "q17"), ("lookup_and_read", "q17")] {
+            let start = std::time::Instant::now();
+            for _ in 0..N {
+                let name = std::hint::black_box(name);
+                match label {
+                    "binding_read" => { std::hint::black_box(runtime.binding_value(scope, name).unwrap()); }
+                    "lookup_and_read" => {
+                        let env = runtime.lookup(scope, name).unwrap().unwrap();
+                        std::hint::black_box(runtime.binding_value(env, name).unwrap());
+                    }
+                    _ => { std::hint::black_box(runtime.lookup(scope, name).unwrap().unwrap()); }
+                }
+            }
+            println!("runtime-bench {round} {label} {}", start.elapsed().as_nanos() / N as u128);
+        }
+        assert_accounting(&runtime);
+    }
+}
 use super::*;
 
 struct NoHost;
