@@ -10,7 +10,7 @@
 //! 5480 / 5758 specify the EC key and ECDSA signature encodings.
 //!
 //! This accepts rsaEncryption, bounded RSA-PSS, and named P-256/P-384 EC public keys.
-//! It rejects other curves, SHA-1, name/policy constraints, must-staple,
+//! It rejects other curves, SHA-1, unsupported name/policy constraints, must-staple,
 //! and unknown critical extensions. It performs no AIA fetching, revocation
 //! checking, CT evaluation, OS trust evaluation, or CN fallback.
 
@@ -27,6 +27,7 @@ pub const MAX_ROOTS: usize = 1024;
 const MAX_PEM_BYTES: usize = 12 * 1024 * 1024;
 const MAX_EXTENSIONS: usize = 64;
 const MAX_SAN_NAMES: usize = 256;
+const MAX_DNS_SUBTREES: usize = 32;
 const MAX_ROOT_CANDIDATES: usize = 8;
 
 #[derive(Debug)]
@@ -131,6 +132,11 @@ struct BasicConstraints {
     critical: bool,
 }
 
+struct DnsConstraints<'a> {
+    permitted: Vec<&'a str>,
+    excluded: Vec<&'a str>,
+}
+
 enum Identity<'a> {
     Dns(&'a str),
     Ip(&'a [u8]),
@@ -144,6 +150,7 @@ struct Extensions<'a> {
     subject_key_id: Option<&'a [u8]>,
     authority_key_id: Option<&'a [u8]>,
     identities: Vec<Identity<'a>>,
+    name_constraints: Option<DnsConstraints<'a>>,
     san_present: bool,
     san_critical: bool,
 }
@@ -214,6 +221,8 @@ pub fn verify_server(
         signatures: vec![vec![None; chain.len()]; chain.len()],
         anchors: Vec::new(),
         visited: [[false; 1 << MAX_CHAIN]; MAX_CHAIN],
+        path_dependent: chain.iter().chain(roots.iter())
+            .any(|certificate| certificate.extensions.name_constraints.is_some()),
         failure: None,
     };
     let mut path = vec![0];
@@ -247,6 +256,7 @@ struct PathSearch<'a, 'der> {
     signatures: Vec<Vec<Option<Result<(), String>>>>,
     anchors: Vec<AnchorCheck>,
     visited: [[bool; 1 << MAX_CHAIN]; MAX_CHAIN],
+    path_dependent: bool,
     failure: Option<String>,
 }
 
@@ -258,14 +268,19 @@ impl PathSearch<'_, '_> {
         below: usize,
         path: &mut Vec<usize>,
     ) -> Result<Option<usize>, String> {
-        if self.visited[current][used] {
-            return Ok(None);
+        // Name constraints depend on the actual issuer order. The used-set
+        // cache is sound only when no certificate carries such constraints.
+        if !self.path_dependent {
+            if self.visited[current][used] {
+                return Ok(None);
+            }
+            self.visited[current][used] = true;
         }
-        self.visited[current][used] = true;
         // A state is a current certificate plus its used set. Path length
         // depends only on the non-self-issued intermediates in that set.
-        // This bounds search to MAX_CHAIN * 2^MAX_CHAIN states, with each
-        // candidate signature checked once rather than once per permutation.
+        // Without name constraints this bounds search to MAX_CHAIN *
+        // 2^MAX_CHAIN states. Constrained paths remain acyclic and at most
+        // MAX_CHAIN certificates long; signature results stay cached.
         for root in 0..self.roots.len() {
             if !issuer_matches(&self.chain[current], &self.roots[root]) {
                 continue;
@@ -286,7 +301,8 @@ impl PathSearch<'_, '_> {
             };
             // The root's signature/time/purpose check is reusable, but its
             // path-length constraint is checked against this actual path.
-            match result.and_then(|()| check_ca(&self.roots[root], below)) {
+            match result.and_then(|()| check_ca(&self.roots[root], below))
+                .and_then(|()| check_name_constraints(&self.roots[root], self.chain, path)) {
                 Ok(()) => return Ok(Some(root)),
                 Err(error) => self.failure = Some(error),
             }
@@ -308,6 +324,10 @@ impl PathSearch<'_, '_> {
                 verify_signature(&self.chain[current], &self.chain[issuer])
             }).clone();
             if let Err(error) = result {
+                self.failure = Some(error);
+                continue;
+            }
+            if let Err(error) = check_name_constraints(&self.chain[issuer], self.chain, path) {
                 self.failure = Some(error);
                 continue;
             }
@@ -602,6 +622,11 @@ fn parse_certificate(der: &[u8]) -> Result<Certificate<'_>, String> {
     body.finish()?;
     if subject.value.is_empty() && (!extensions.san_present || !extensions.san_critical) {
         return Err("An empty subject requires a critical subjectAltName extension.".into());
+    }
+    if extensions.name_constraints.is_some()
+        && !extensions.basic.is_some_and(|basic| basic.ca)
+    {
+        return Err("Name constraints require CA basic constraints.".into());
     }
     if extensions
         .basic
@@ -977,11 +1002,17 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                     return Err("Subject alternative names cannot be empty.".into());
                 }
             }
+            [0x55, 0x1d, 0x1e] => {
+                if !critical {
+                    return Err("A name constraints extension must be critical.".into());
+                }
+                extensions.name_constraints = Some(parse_dns_constraints(value)?);
+            }
             // These extensions constrain authorization. Never ignore them just
             // because a certificate incorrectly marked them noncritical.
-            [0x55, 0x1d, 0x1e] | [0x55, 0x1d, 0x24] | [0x55, 0x1d, 0x21] | [0x55, 0x1d, 0x36] => {
+            [0x55, 0x1d, 0x24] | [0x55, 0x1d, 0x21] | [0x55, 0x1d, 0x36] => {
                 return Err(
-                    "Name constraints and certificate-policy constraints are not implemented."
+                    "Certificate-policy constraints are not implemented."
                         .into(),
                 );
             }
@@ -998,6 +1029,96 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
         return Err("An extensions sequence cannot be empty.".into());
     }
     Ok(extensions)
+}
+
+fn parse_dns_constraints(value: &[u8]) -> Result<DnsConstraints<'_>, String> {
+    let mut fields = Reader::new(single(value, 0x30)?.value);
+    let permitted = if fields.peek() == Some(0xa0) {
+        parse_dns_subtrees(fields.next()?.value)?
+    } else {
+        Vec::new()
+    };
+    let excluded = if fields.peek() == Some(0xa1) {
+        parse_dns_subtrees(fields.next()?.value)?
+    } else {
+        Vec::new()
+    };
+    fields.finish()?;
+    if permitted.is_empty() && excluded.is_empty() {
+        return Err("Name constraints need permitted or excluded DNS subtrees.".into());
+    }
+    Ok(DnsConstraints { permitted, excluded })
+}
+
+fn parse_dns_subtrees(value: &[u8]) -> Result<Vec<&str>, String> {
+    let mut subtrees = Reader::new(value);
+    let mut names = Vec::new();
+    while subtrees.peek().is_some() {
+        if names.len() == MAX_DNS_SUBTREES {
+            return Err("Too many DNS name constraint subtrees.".into());
+        }
+        let mut subtree = Reader::new(subtrees.expect(0x30)?.value);
+        let base = subtree.expect(0x82)?.value;
+        // Explicit minimum and maximum, including a DER-encoded default zero,
+        // are outside this bounded subset. Reject them rather than ignore them.
+        subtree.finish()?;
+        let name = std::str::from_utf8(base)
+            .map_err(|_| "A DNS name constraint must be ASCII.".to_owned())?;
+        let ordinary = name.strip_prefix('.').unwrap_or(name);
+        if ordinary.ends_with('.') || ordinary.contains('*') {
+            return Err("Invalid DNS name constraint.".into());
+        }
+        validate_dns_name(ordinary, false)?;
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err("DNS name constraint subtrees cannot be empty.".into());
+    }
+    Ok(names)
+}
+
+fn dns_in_subtree(name: &str, subtree: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let (base, include_base) = if let Some(base) = subtree.strip_prefix('.') {
+        (base, false)
+    } else {
+        (subtree, true)
+    };
+    (include_base && name.eq_ignore_ascii_case(base))
+        || name.len() > base.len()
+            && name.as_bytes()[name.len() - base.len() - 1] == b'.'
+            && name[name.len() - base.len()..].eq_ignore_ascii_case(base)
+}
+
+fn check_name_constraints(
+    issuer: &Certificate<'_>,
+    chain: &[Certificate<'_>],
+    path: &[usize],
+) -> Result<(), String> {
+    let Some(constraints) = &issuer.extensions.name_constraints else {
+        return Ok(());
+    };
+    for &index in path {
+        let certificate = &chain[index];
+        // RFC 5280 exempts nonfinal self-issued certificates while carrying
+        // constraints across key rollover to the eventual end entity.
+        if index != 0 && certificate.subject == certificate.issuer {
+            continue;
+        }
+        for identity in &certificate.extensions.identities {
+            let Identity::Dns(name) = identity else { continue; };
+            if name.contains('*') {
+                return Err("Wildcard DNS SAN under name constraints is unsupported.".into());
+            }
+            if constraints.excluded.iter().any(|subtree| dns_in_subtree(name, subtree))
+                || !constraints.permitted.is_empty()
+                    && !constraints.permitted.iter().any(|subtree| dns_in_subtree(name, subtree))
+            {
+                return Err("A DNS SAN violates the issuer's name constraints.".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_key_id(id: &[u8]) -> Result<(), String> {

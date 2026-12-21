@@ -411,6 +411,98 @@ def run(rustc):
         ca=issuer_cert(replace(issuer_extensions, ExtensionOID.SUBJECT_KEY_IDENTIFIER,
                                x509.SubjectKeyIdentifier(bytes(20)))))
 
+    # A signed, critical DNS-restricted CA must authenticate its permitted SAN.
+    constrained_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+                                         x509.SubjectAlternativeName([x509.DNSName("localhost")])))
+    constrained_issuer = issuer_cert(issuer_extensions + [(
+        x509.NameConstraints(permitted_subtrees=[x509.DNSName("localhost")], excluded_subtrees=None), True)])
+    add("critical DNS name constraint permits matching leaf", True,
+        cert=constrained_leaf, ca=constrained_issuer)
+
+    def constrained_leaf_names(*names):
+        return leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+                                 x509.SubjectAlternativeName([x509.DNSName(value) for value in names])))
+
+    def constrained_ca(permitted=None, excluded=None, *, root=False, critical=True):
+        extension = (x509.NameConstraints(
+            permitted_subtrees=None if permitted is None else [x509.DNSName(value) for value in permitted],
+            excluded_subtrees=None if excluded is None else [x509.DNSName(value) for value in excluded]), critical)
+        if root:
+            return root_cert(root_extensions + [extension])
+        return issuer_cert(issuer_extensions + [extension])
+
+    add("DNS permitted SAN trailing dot", True,
+        cert=constrained_leaf_names("localhost."), ca=constrained_ca(["localhost"]))
+    add("DNS constraint rejects outside permitted subtree", False,
+        cert=constrained_leaf_names("elsewhere.test"), ca=constrained_ca(["localhost"]),
+        host="elsewhere.test")
+    add("DNS constraint base and subdomain", True,
+        cert=constrained_leaf_names("www.example.test"), ca=constrained_ca(["example.test"]),
+        host="www.example.test")
+    add("DNS leading dot permits subdomain", True,
+        cert=constrained_leaf_names("www.example.test"), ca=constrained_ca([".example.test"]),
+        host="www.example.test")
+    add("DNS leading dot excludes base", False,
+        cert=constrained_leaf_names("example.test"), ca=constrained_ca([".example.test"]),
+        host="example.test")
+    add("DNS excluded subtree overrides permit", False,
+        cert=constrained_leaf_names("bad.example.test"),
+        ca=constrained_ca(["example.test"], ["bad.example.test"]), host="bad.example.test")
+    add("DNS excluded subtree allows other name", True,
+        cert=constrained_leaf_names("good.example.test"),
+        ca=constrained_ca(["example.test"], ["bad.example.test"]), host="good.example.test")
+    add("DNS all SANs must satisfy constraint", False,
+        cert=constrained_leaf_names("good.example.test", "bad.example.test"),
+        ca=constrained_ca(["example.test"], ["bad.example.test"]), host="good.example.test")
+    add("DNS all SANs permitted", True,
+        cert=constrained_leaf_names("good.example.test", "other.example.test"),
+        ca=constrained_ca(["example.test"]), host="good.example.test")
+    ip_only_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+                                     x509.SubjectAlternativeName([
+                                         x509.IPAddress(ipaddress.ip_address("127.0.0.1"))])))
+    add("DNS constraint does not restrict IP SAN", True,
+        cert=ip_only_leaf, ca=constrained_ca(["example.test"]), host="127.0.0.1")
+    mixed_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+                                   x509.SubjectAlternativeName([
+                                       x509.DNSName("outside.test"),
+                                       x509.IPAddress(ipaddress.ip_address("127.0.0.1"))])))
+    add("DNS constraint checks DNS SAN even for IP request", False,
+        cert=mixed_leaf, ca=constrained_ca(["example.test"]), host="127.0.0.1")
+    add("alternate signed issuer may satisfy DNS constraint", True,
+        cert=constrained_leaf_names("localhost"),
+        chain=[constrained_leaf_names("localhost"), constrained_ca(["elsewhere.test"]),
+               constrained_ca(["localhost"])])
+    add("DNS root constraint permits leaf", True,
+        cert=constrained_leaf_names("localhost"), roots=[constrained_ca(["localhost"], root=True)])
+    add("DNS root constraint rejects leaf", False,
+        cert=constrained_leaf_names("localhost"), roots=[constrained_ca(["example.test"], root=True)])
+    add("DNS root and intermediate intersection permits", True,
+        cert=constrained_leaf_names("www.example.test"),
+        ca=constrained_ca(["example.test"]),
+        roots=[constrained_ca(["www.example.test"], root=True)], host="www.example.test")
+    add("DNS root and intermediate intersection rejects", False,
+        cert=constrained_leaf_names("www.example.test"),
+        ca=constrained_ca(["example.test"]),
+        roots=[constrained_ca(["other.example.test"], root=True)], host="www.example.test")
+    add("DNS wildcard SAN under constraint fails closed", False,
+        ca=constrained_ca(["localhost"]))
+    add("DNS constraint cannot be on end entity", False,
+        cert=leaf_cert(leaf_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.DNSName("localhost")], excluded_subtrees=None), True)]))
+    add("DNS unsupported IP constraint fails closed", False,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.IPAddress(ipaddress.ip_network("127.0.0.0/8"))],
+            excluded_subtrees=None), True)]))
+    name_oid = ExtensionOID.NAME_CONSTRAINTS
+    for label, encoded in [
+        ("empty", bytes.fromhex("3000")),
+        ("explicit minimum", bytes.fromhex("3012a010300e82096c6f63616c686f7374800100")),
+        ("explicit maximum", bytes.fromhex("3012a010300e82096c6f63616c686f7374810101")),
+        ("trailing subtree garbage", bytes.fromhex("3011a00f300d82096c6f63616c686f73740500")),
+    ]:
+        add("DNS malformed " + label, False,
+            ca=issuer_cert(issuer_extensions + [(x509.UnrecognizedExtension(name_oid, encoded), True)]))
+
     for extension in [
         x509.NameConstraints(permitted_subtrees=[x509.DNSName("localhost")], excluded_subtrees=None),
         x509.PolicyConstraints(require_explicit_policy=0, inhibit_policy_mapping=None),
