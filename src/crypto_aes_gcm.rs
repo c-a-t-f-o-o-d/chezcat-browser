@@ -1,4 +1,4 @@
-//! Original AES-128/AES-256 GCM with 96-bit nonces and 128-bit tags.
+//! Original AES-128/AES-192/AES-256 GCM with 96-bit nonces and 128-bit tags.
 //!
 //! AES follows FIPS 197 (2023 update), sections 4–5. GCM follows NIST
 //! SP 800-38D, sections 6–7. No external implementation or crate is used.
@@ -226,8 +226,8 @@ impl Drop for Aes {
 
 impl Aes {
     pub(crate) fn new(key: &[u8]) -> Result<Self, String> {
-        if !matches!(key.len(), 16 | 32) {
-            return Err("AES requires a 16-byte or 32-byte key.".into());
+        if !matches!(key.len(), 16 | 24 | 32) {
+            return Err("AES requires a 16-byte, 24-byte or 32-byte key.".into());
         }
         let key_words = key.len() / 4;
         let rounds = key_words + 6;
@@ -413,6 +413,10 @@ mod tests {
                 "69c4e0d86a7b0430d8cdb78070b4c55a",
             ),
             (
+                "000102030405060708090a0b0c0d0e0f1011121314151617",
+                "dda97ca4864cdfe06eaf70a0ec0d7191",
+            ),
+            (
                 "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
                 "8ea2b7ca516745bfeafc49904b496089",
             ),
@@ -489,12 +493,28 @@ mod tests {
         }
     }
 
+    // NIST proposed GCM specification, Appendix B AES-192 cases 1 and 2.
+    // https://csrc.nist.rip/groups/ST/toolkit/BCM/documents/proposedmodes/gcm/gcm-spec.pdf
+    #[test]
+    fn nist_gcm_192_published_examples() {
+        let key = [0u8; 24];
+        let nonce = [0u8; 12];
+        let empty = hex("cd33b28ac773f74ba00ed1f312572435");
+        assert_eq!(seal(&key, &nonce, b"", b"").unwrap(), empty);
+        assert_eq!(open(&key, &nonce, b"", &empty).unwrap(), b"");
+        let plaintext = [0u8; 16];
+        let mut sealed = hex("98e7247c07f0fe411c267e4384b0f600");
+        sealed.extend_from_slice(&hex("2ff58d80033927ab8ef4d4587514f0fb"));
+        assert_eq!(seal(&key, &nonce, b"", &plaintext).unwrap(), sealed);
+        assert_eq!(open(&key, &nonce, b"", &sealed).unwrap(), plaintext);
+    }
+
     #[test]
     fn tampering_each_input_never_returns_plaintext() {
         let nonce = [0x42; 12];
         let aad = b"authenticated header";
         let plaintext = b"secret message with a partial last block";
-        for key_length in [16, 32] {
+        for key_length in [16, 24, 32] {
             let key = vec![0x91; key_length];
             let sealed = seal(&key, &nonce, aad, plaintext).unwrap();
             for index in 0..sealed.len() {
@@ -527,7 +547,7 @@ mod tests {
     #[test]
     fn exact_key_tag_and_resource_limits() {
         let nonce = [0u8; 12];
-        for length in [0, 1, 15, 17, 24, 31, 33, 64] {
+        for length in [0, 1, 15, 17, 23, 25, 31, 33, 64] {
             let key = vec![0u8; length];
             assert!(seal(&key, &nonce, b"", b"").is_err());
             assert!(open(&key, &nonce, b"", &[0; 16]).is_err());
