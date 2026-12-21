@@ -164,3 +164,58 @@ fn css_box_spacing_physical_readbacks_exact_work_copy_refusal_and_recovery() {
         }
     }
 }
+
+#[test]
+fn css_scroll_spacing_physical_readbacks_mapping_priority_pending_and_read_only() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,sides=['top','right','bottom','left'],ends=['Top','Right','Bottom','Left'];
+for(var pair of [['scroll-margin','scrollMargin'],['scroll-padding','scrollPadding']]) {
+ var family=pair[0],camel=pair[1];
+ for(var row of [['0','0','0','0','0'],['1px','1px','1px','1px','1px'],['1px 2px','1px','2px','1px','2px'],['1px 2px 3px','1px','2px','3px','2px'],['1px 2px 3px 4px','1px','2px','3px','4px'],['calc(1px + 2px) 4em','calc(1px + 2px)','4em','calc(1px + 2px)','4em']]) {
+  t.setAttribute('style',family+':'+row[0]+'!important;opacity:0.5;--Tone:red');var before=t.getAttribute('style'),count=s.length,first=s[0],o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+  for(var i=0;i<4;i++)if(s.getPropertyValue(family+'-'+sides[i])!==row[i+1]||s[camel+ends[i]]!==row[i+1]||s.getPropertyPriority(family+'-'+sides[i])!=='important')throw 'physical scroll spacing component';
+  if(t.getAttribute('style')!==before||s.length!==count||s[0]!==first||s.opacity!=='0.5'||s.getPropertyValue('--Tone').trim()!=='red'||o.takeRecords().length)throw 'scroll spacing getter mutation';o.disconnect();
+ }
+ for(var value of ['initial','inherit','unset','revert','revert-layer']){t.setAttribute('style',family+':'+value);for(var side of sides)if(s.getPropertyValue(family+'-'+side)!==value)throw 'scroll spacing wide component';}
+ for(var row of [[family+'-left:9px;'+family+':1px 2px','2px'],[family+':1px 2px;'+family+'-left:9px','9px'],[family+'-left:9px!important;'+family+':1px 2px','9px'],[family+':1px 2px!important;'+family+'-left:9px','2px'],[family+'-left:9px!important;'+family+':1px 2px!important','2px'],[family+':1px 2px!important;'+family+'-left:9px!important','9px'],[family+'-left:9px;'+family+':bogus','9px'],[family+':1px 2px;'+family+'-left:bogus','2px'],[family.toUpperCase()+':/* var(--Ignored) */3px/**/4px !/**/important','4px']]){t.setAttribute('style',row[0]);if(s.getPropertyValue(family+'-left')!==row[1])throw 'scroll spacing priority/source order';}
+ for(var value of ['var(--Gap)','var(--Gap, 1px 2px)','calc(var(--Gap) + 1px)']){t.setAttribute('style',family+'-left:9px;'+family+':'+value+'!important');if(s.getPropertyValue(family)!==value)throw 'pending raw scroll spacing';for(var side of sides)if(s.getPropertyValue(family+'-'+side)!==''||s.getPropertyPriority(family+'-'+side)!=='important')throw 'pending physical scroll spacing';}
+}
+t.setAttribute('style','scroll-margin:-2px 3px -4px 5px;scroll-padding:auto 12% 3px 4em');if(s.scrollMarginTop!=='-2px'||s.scrollMarginBottom!=='-4px'||s.scrollPaddingTop!=='auto'||s.scrollPaddingRight!=='12%'||s.scrollPaddingBottom!=='3px'||s.scrollPaddingLeft!=='4em')throw 'distinct scroll spacing grammar';
+"#);
+}
+
+#[test]
+fn css_scroll_spacing_physical_readbacks_preserve_raw_mutations_and_detached_handles() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;t.setAttribute('style','scroll-margin:1px 2px;scroll-padding:3px 4px;opacity:0.5');
+s.scrollMarginLeft='-8px';s.scrollPaddingTop='9px';if(s.scrollMargin!=='1px 2px'||s.scrollPadding!=='3px 4px'||s.scrollMarginLeft!=='-8px'||s.scrollMarginRight!=='2px'||s.scrollMarginTop!=='1px'||s.scrollPaddingTop!=='9px'||s.scrollPaddingRight!=='4px'||s.scrollPaddingBottom!=='3px'||s.opacity!=='0.5')throw 'scroll spacing raw mutation selection';
+var raw=t.getAttribute('style');if(raw.indexOf('scroll-margin:1px 2px')<0||raw.indexOf('scroll-padding:3px 4px')<0)throw 'scroll spacing getter rewrote parents';
+var o=new MutationObserver(function(){});o.observe(t,{attributes:true});for(var value of ['bogus','auto','10%'])s.scrollMarginLeft=value;for(var value of ['bogus','-1px','-3%'])s.scrollPaddingTop=value;if(t.getAttribute('style')!==raw||s.scrollMarginLeft!=='-8px'||s.scrollPaddingTop!=='9px'||o.takeRecords().length)throw 'invalid scroll spacing mutation';o.disconnect();
+t.remove();if(s.scrollMarginBottom!=='1px'||s.scrollPaddingLeft!=='4px')throw 'detached scroll spacing';document.body.appendChild(t);if(s.scrollMarginLeft!=='-8px'||s.scrollPaddingTop!=='9px')throw 'reattached scroll spacing';
+t.setAttribute('style','scroll-margin:5px 6px;scroll-padding:7px 8px;opacity:0.5');s.scrollMargin='';if(s.scrollMarginLeft!==''||s.scrollMarginTop!==''||s.scrollPaddingTop!=='7px'||s.opacity!=='0.5')throw 'separate scroll family removal';s.scrollPadding='';if(s.scrollPaddingTop!==''||s.scrollPaddingLeft!=='')throw 'scroll padding removal';
+"#);
+}
+
+#[test]
+fn css_scroll_spacing_physical_readbacks_exact_work_copy_refusal_and_recovery() {
+    let(d,_f,mut p)=fixture();
+    let source="scroll-margin:/* var(--Ignored) */calc(1px + 2px) -4px!important;scroll-margin-left:9px;scroll-padding:auto 6% 7px 8px!important;scroll-padding-top:9px";
+    for(family,expected)in [("scroll-margin",["calc(1px + 2px)","-4px","calc(1px + 2px)","-4px"]),("scroll-padding",["auto","6%","7px","8px"])] {
+        for(side,value)in ["top","right","bottom","left"].into_iter().zip(expected) {
+            let name=format!("{family}-{side}");p.begin_job();let work=p.state.host_work;let copies=p.state.copy_work;
+            assert_eq!(super::winner(source,&name,&mut p.state).unwrap().unwrap().1,value);
+            let used_work=work-p.state.host_work;let used_copies=copies-p.state.copy_work;assert!(used_work>1&&used_copies>1);
+            for copy_budget in [false,true] {for budget in [0,if copy_budget{used_copies-1}else{used_work-1},if copy_budget{used_copies}else{used_work}] {
+                p.begin_job();p.state.host_work=used_work;p.state.copy_work=used_copies;
+                if copy_budget{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+                let commits=p.state.dom_commits;let nodes=d.nodes.len();let result=super::winner(source,&name,&mut p.state);
+                assert_eq!(result.is_ok(),budget==if copy_budget{used_copies}else{used_work});
+                if let Ok(Some((_,raw)))=result{assert_eq!(raw,value);}
+                assert_eq!(p.state.dom_commits,commits);assert_eq!(d.nodes.len(),nodes);
+            }}
+            p.begin_job();assert_eq!(super::winner(source,&name,&mut p.state).unwrap().unwrap().1,value);
+        }
+    }
+}
