@@ -397,6 +397,38 @@ pub(super) fn font_declaration(style: &str, name: &str, state: &mut State) -> Re
 
 /// Remove the logical longhand, including every retained shorthand reset.
 /// Build the complete replacement before the caller commits the attribute.
+/// Clear the represented font shorthand and every stored component together.
+/// No component expansion is needed when the whole shorthand is removed.
+fn remove_font_shorthand(existing: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    let components = ["font-style", "font-weight", "font-size", "line-height", "font-family"];
+    let is_font = |item: &str| declaration(item).is_some_and(|(key, _)| {
+        same_name(key, "font") || components.iter().any(|name| same_name(key, name))
+    });
+    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    if !crate::css::declaration_items(existing).any(is_font) { return Ok(None); }
+    let mut result = String::new();
+    let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+        if result.len().saturating_add(text.len()) > limit {
+            return Err("Inline style exceeds the host string limit.".into());
+        }
+        state.work(text.len())?;
+        state.copies(text.len())?;
+        result.try_reserve(text.len()).map_err(|_| "Inline style allocation failed.")?;
+        result.push_str(text);
+        Ok(())
+    };
+    let mut offset = 0;
+    for item in crate::css::declaration_items(existing) {
+        offset += item.len();
+        let separator = offset < existing.len();
+        if separator { offset += 1; }
+        if is_font(item) { continue; }
+        append(item, state)?;
+        if separator { append(";", state)?; }
+    }
+    Ok(Some(result))
+}
+
 fn remove_font_component(existing: &str, name: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
     if font_declaration(existing, name, state)?.is_none() { return Ok(None); }
     let mut result = String::new();
@@ -563,8 +595,12 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
-    if name == "font" && !value.is_empty() {
-        return replace_font_shorthand(existing, value, priority, limit, state);
+    if name == "font" {
+        return if value.is_empty() {
+            remove_font_shorthand(existing, limit, state)
+        } else {
+            replace_font_shorthand(existing, value, priority, limit, state)
+        };
     }
     if value.is_empty() && font_component(name) {
         return remove_font_component(existing, name, limit, state);
