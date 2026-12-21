@@ -1573,6 +1573,10 @@ impl Page {
     /// navigations must keep the displayed document's existing location.
     pub fn set_location(&mut self, location: &crate::navigation::Location) {
         self.state.location = Some(LocationView::new(location));
+        if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
+            script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
+            self.state.error("CryptoKey interface", &error);
+        }
     }
 
     /// Set only on a newly committed document, before any startup script. A
@@ -2133,6 +2137,10 @@ impl Page {
         self.state.geometry = geometry;
         self.state.page_fonts = page_fonts;
         self.state.location = location;
+        if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
+            script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
+            self.state.error("CryptoKey interface", &error);
+        }
         self.state.cookies = cookies;
         self.state.dynamic.base = resource_base;
         self.state.stylesheets.source_bytes = stylesheet_bytes;
@@ -13221,6 +13229,72 @@ document.title='Supported capabilities only';
         );
         assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "Supported capabilities only");
+    }
+
+    #[test]
+    fn crypto_key_brand_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/key-brand",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.importKey('raw',new Uint8Array([11]),{name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
+.then(function(key){
+  if(typeof CryptoKey!=='function'||!(key instanceof CryptoKey)||
+     Object.prototype.toString.call(key)!=='[object CryptoKey]')throw Error('CryptoKey brand');
+  var fields=['type','extractable','algorithm','usages'];
+  for(var i=0;i<fields.length;i++){
+    var descriptor=Object.getOwnPropertyDescriptor(CryptoKey.prototype,fields[i]);
+    if(!descriptor||typeof descriptor.get!=='function'||descriptor.set!==undefined||
+       Object.getOwnPropertyDescriptor(key,fields[i])!==undefined)throw Error('CryptoKey getter '+fields[i]);
+    var refused=false;
+    try{descriptor.get.call({})}catch(e){refused=e.name==='TypeError'}
+    if(!refused)throw Error('Unbranded metadata '+fields[i]);
+  }
+  if(key.type!=='secret'||key.extractable!==false||key.algorithm.name!=='HMAC'||
+     key.algorithm.hash.name!=='SHA-256'||key.algorithm.length!==8||
+     key.usages.join(',')!=='sign,verify')throw Error('CryptoKey metadata');
+  key.algorithm.name='author';key.usages.push('decrypt');
+  if(key.algorithm.name!=='HMAC'||key.usages.join(',')!=='sign,verify')
+    throw Error('CryptoKey metadata authority');
+  var direct=false,call=false;
+  try{new CryptoKey()}catch(e){direct=e.name==='TypeError'}
+  try{CryptoKey()}catch(e){call=e.name==='TypeError'}
+  if(!direct||!call)throw Error('CryptoKey construction');
+  var fake=Object.create(CryptoKey.prototype);
+  if(!(fake instanceof CryptoKey))throw Error('Prototype fixture');
+  return crypto.subtle.sign('HMAC',fake,new Uint8Array([1])).then(
+    function(){throw Error('Forged key accepted')},
+    function(e){if(e.name!=='TypeError')throw e;return crypto.subtle.sign('HMAC',key,new Uint8Array([1]));}
+  );
+}).then(function(tag){
+  if(new Uint8Array(tag).length!==32)throw Error('CryptoKey sign');
+  document.title='CryptoKey ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "CryptoKey ready");
+    }
+
+    #[test]
+    fn crypto_key_interface_disappears_on_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/key-start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/key-next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[
+            "var savedCryptoKey=CryptoKey;if(typeof savedCryptoKey!=='function')throw 'missing secure key interface';"
+        ], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+if(typeof CryptoKey!=='undefined'||'CryptoKey' in window)throw 'insecure key interface';
+var refused=false;try{new savedCryptoKey()}catch(e){refused=e.name==='TypeError'}
+if(!refused)throw 'saved key constructor';
+document.title='CryptoKey relocation refused';
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "CryptoKey relocation refused");
     }
 
     #[test]
