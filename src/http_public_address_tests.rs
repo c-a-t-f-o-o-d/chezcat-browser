@@ -131,6 +131,58 @@ fn lna_address_space_matches_current_nonpublic_table() {
 }
 
 #[test]
+fn ipv4_compatible_alias_requires_lna_before_connector() {
+    let target = crate::url::parse("https://alias.example/device").unwrap().0;
+    for (ip, class) in [
+        ("::c0a8:104", AddressSpace::Local),
+        ("::7f00:1", AddressSpace::Loopback),
+    ] {
+        let peer = endpoint(ip);
+        let owner = Arc::new(LocalNetworkAccess::default());
+        let access = DocumentAccess {
+            owner: owner.clone(),
+            origin: crate::url::parse("http://public.example/").unwrap().0,
+            source: AddressSpace::Public,
+            generation: 0,
+        };
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(peer)), &mut connector, false,
+            Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{ip}: {error}");
+        assert!(connector.0.is_empty(), "{ip} reached the connector without LNA");
+        assert!(owner.take_prompt().is_none());
+        assert_eq!(lna_address_space(peer.ip()), class, "{ip}");
+    }
+    for (ip, class) in [
+        ("::", AddressSpace::Loopback),
+        ("::1", AddressSpace::Loopback),
+        ("::808:808", AddressSpace::Public),
+        ("::ffff:c0a8:104", AddressSpace::Local),
+    ] {
+        assert_eq!(lna_address_space(ip.parse().unwrap()), class, "{ip}");
+    }
+    let public = endpoint("::808:808");
+    let access = DocumentAccess {
+        owner: Arc::new(LocalNetworkAccess::default()),
+        origin: crate::url::parse("http://public.example/").unwrap().0,
+        source: AddressSpace::Public,
+        generation: 0,
+    };
+    let trace = network_trace::Trace::default();
+    let ticket = trace.begin("GET", &target.display(), "image");
+    let mut connector = RecordingConnector::default();
+    assert!(connect_using_policy_access(&target, &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+        |_, _| Ok(std::iter::once(public)), &mut connector, false,
+        Some(&access)).is_err());
+    assert_eq!(connector.0, [public], "public embedded IPv4 remains reachable");
+}
+
+#[test]
 fn local_use_nat64_embedded_private_requires_lna_before_connector() {
     let peer = endpoint("64:ff9b:1:c0a8:1:400::");
     for (ip, class) in [
