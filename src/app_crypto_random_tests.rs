@@ -7,6 +7,30 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_hashes_bytes_with_subtle_digest() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-crypto-digest-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before digest</title><body>
+<input id=draft value=before><script>
+crypto.subtle.digest('SHA-256',new Uint8Array([97,98,99])).then(function(buffer){
+  var bytes=new Uint8Array(buffer);
+  if(bytes.length!==32||bytes[0]!==186||bytes[1]!==120||
+     document.getElementById('draft').value!=='before')throw 'actual App digest';
+  document.title='Digest App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Digest App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
 fn actual_app_local_document_uses_secure_os_random_uuid_without_editing_form() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-crypto-uuid-{}.html", std::process::id(),
