@@ -759,12 +759,15 @@ impl Runtime {
             *observed = true;
             return self.proxy_get(owner, PropertyKey::String(name.to_owned()), receiver, host);
         }
-        self.materialize_host_accessor(owner, name, false)?;
-        if let Some(accessor) = self.objects[owner]
-            .properties
-            .get(name)
-            .and_then(|property| property.accessor)
-        {
+        let mut descriptor = self.objects[owner].properties.get(name);
+        if descriptor.is_some_and(|property| {
+            matches!(property.value, super::StoredValue::DeferredHostAttribute(_))
+                && property.accessor.is_none_or(|accessor| accessor.get.is_none())
+        }) {
+            self.materialize_host_accessor(owner, name, false)?;
+            descriptor = self.objects[owner].properties.get(name);
+        }
+        if let Some(accessor) = descriptor.and_then(|property| property.accessor) {
             // Resolve once before materializing: data properties and absent
             // getters never need to copy the original primitive receiver.
             let receiver = if accessor.get.is_some() {
@@ -776,11 +779,7 @@ impl Runtime {
             };
             return self.call_accessor(accessor.get, receiver, &[], host);
         }
-        if let Some(field) = self.objects[owner]
-            .properties
-            .get(name)
-            .and_then(|property| property.getter)
-        {
+        if let Some(field) = descriptor.and_then(|property| property.getter) {
             let receiver = self.copy_value(receiver)?;
             let function = self.objects[owner].properties[name].value.as_value()?.clone();
             *observed = true;
