@@ -7,6 +7,32 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_derives_hkdf_authentication_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-hkdf-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before HKDF</title><body>
+<input id=draft value=before><script>
+crypto.subtle.importKey('raw',new Uint8Array([1,2,3]),'HKDF',false,['deriveBits'])
+.then(function(key){return crypto.subtle.deriveBits({name:'HKDF',hash:'SHA-256',salt:new Uint8Array([4]),info:new Uint8Array([5])},key,256)})
+.then(function(bits){return crypto.subtle.importKey('raw',bits,{name:'HMAC',hash:'SHA-256'},false,['sign'])})
+.then(function(key){return crypto.subtle.sign('HMAC',key,new Uint8Array([6]))})
+.then(function(mac){
+ if(new Uint8Array(mac).length!==32||document.getElementById('draft').value!=='before')throw Error('App HKDF');
+ document.title='HKDF App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"HKDF App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
 fn actual_app_local_document_persists_hmac_jwk() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-jwk-{}.html", std::process::id(),
