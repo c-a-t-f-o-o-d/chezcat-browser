@@ -4273,6 +4273,10 @@ impl Bridge<'_> {
             let value = script_transform::specified_property(style, self.state, name)?;
             return self.string(&value);
         }
+        if script_inline_style::font_component(name) {
+            let value = script_inline_style::font_declaration(style, name, self.state)?.map_or_else(String::new, |(value, _)| value);
+            return self.string(&value);
+        }
         if name == "animation-timing-function" {
             let value = script_inline_style::easing_declaration(style, self.state, script_inline_style::EasingText::Cssom)?.map_or_else(String::new, |(value, _)| value);
             return self.string(&value);

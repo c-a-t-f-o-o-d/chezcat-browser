@@ -2769,9 +2769,15 @@ pub(crate) fn font_check_query(value: &str) -> Option<(Vec<String>, u16, bool)> 
 }
 
 fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
+    font_shorthand_component(value, parent_weight, None).map(|(parsed, _)| parsed)
+}
+
+fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&str>) -> Option<(FontShorthand, Option<String>)> {
     let bytes = value.as_bytes();
     let mut position = 0;
     let mut weight = 400;
+    let mut weight_source = "normal";
+    let mut style_source = "normal";
     let mut italic = false;
     let mut weight_seen = false;
     let mut style_seen = false;
@@ -2838,21 +2844,51 @@ fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
                 None
             };
             let families = font_families(value[position..].trim())?;
-            return Some((token, line, families, weight, italic));
+            let specified = component.map(|name| match name {
+                "font-size" => token.clone(),
+                "line-height" => line.clone().unwrap_or_else(|| "normal".into()),
+                "font-family" => value[position..].trim().to_owned(),
+                "font-weight" => weight_source.to_ascii_lowercase(),
+                "font-style" => style_source.to_ascii_lowercase(),
+                _ => unreachable!("checked font component"),
+            });
+            return Some(((token, line, families, weight, italic), specified));
         }
         match token.as_str() {
             "normal" | "small-caps" => {}
             "italic" | "oblique" if !style_seen => {
                 italic = true;
+                style_source = &value[start..position];
                 style_seen = true;
             }
             _ if !weight_seen && !matches!(token.as_str(), "inherit" | "unset" | "initial") => {
                 weight = font_weight(&token, parent_weight)?;
+                weight_source = &value[start..position];
                 weight_seen = true;
             }
             _ => return None,
         }
     }
+}
+
+/// Specified components use the renderer grammar while retaining relative
+/// weights, oblique style and authored family spelling instead of computed faces.
+pub(crate) fn specified_font_component(value: &str, name: &str, meter: &mut CssBudget<'_>) -> Result<Option<String>, String> {
+    meter.source(value.len())?;
+    if value.len() > 2048 { return Ok(None); }
+    let lower = value.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+        return Ok(Some(lower));
+    }
+    if custom_properties::has_var(value) {
+        return Ok(custom_properties::valid_syntax(value).then(String::new));
+    }
+    if lower.as_bytes().windows(5).any(|part| part == b"calc(") {
+        let (work, copies) = sizing_math::cost(value);
+        meter.work(work.saturating_mul(2))?;
+        meter.copies(copies.saturating_mul(2))?;
+    }
+    Ok(font_shorthand_component(value.trim(), 400, Some(name)).and_then(|(_, text)| text))
 }
 
 // Only top-level blocks are enabled. Conditional rules stay outside the current
