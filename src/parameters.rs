@@ -43,6 +43,34 @@ impl Template {
 }
 
 impl Runtime {
+    fn declare_parameter_bindings(
+        &mut self,
+        program: &Program,
+        pattern: super::binding_patterns::Id,
+        scope: usize,
+    ) -> Result<(), Fault> {
+        use super::binding_patterns::{Kind, Pattern};
+        use super::WorkKind::PatternPreparation;
+
+        if let Kind::Name(name) = &program.patterns[pattern].kind {
+            // Preserve the pattern walk's ordered work charges. A name leaf
+            // needs neither a worklist nor a vector of copied names.
+            self.work_as(std::mem::size_of::<Pattern>(), PatternPreparation)?;
+            self.work_as(name.len(), PatternPreparation)?;
+            if !self.environment(scope).bindings.contains_key(name) {
+                self.put_binding(scope, name.clone(), None, Declaration::Var, false)?;
+            }
+        } else {
+            let names = program.pattern_names_with_work(pattern, |n| self.work_as(n, PatternPreparation))?;
+            for name in names {
+                if !self.environment(scope).bindings.contains_key(&name) {
+                    self.put_binding(scope, name, None, Declaration::Var, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn parameter_initializer(
         &mut self,
         program: &Rc<Program>,
@@ -204,11 +232,7 @@ impl Runtime {
         };
         for parameter in &function.params {
             self.step()?;
-            for name in program.pattern_names_with_work(parameter.pattern, |n| self.work_as(n, super::WorkKind::PatternPreparation))? {
-                if !self.environment(parameters).bindings.contains_key(&name) {
-                    self.put_binding(parameters, name, None, Declaration::Var, false)?;
-                }
-            }
+            self.declare_parameter_bindings(program, parameter.pattern, parameters)?;
         }
         self.prepare_arguments(parameters, callee, program, template, args)?;
         for (position, parameter) in function.params.iter().enumerate() {
@@ -280,6 +304,52 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn formal_name_preparation_keeps_duplicate_order_and_work_boundaries() {
+        let mut regexp_work = 100_000;
+        let program = super::super::Parser::parse(
+            "function example(first, first, arguments) {}",
+            &mut regexp_work,
+        ).unwrap();
+        let patterns = &program.templates.iter().find(|template| template.params.len() == 3).unwrap().params;
+        let pattern_cost = std::mem::size_of::<super::super::binding_patterns::Pattern>();
+        let full_cost = 3 * pattern_cost + 3 * "first".len() + 2 * "arguments".len();
+        for budget in 0..=full_cost {
+            let mut states = Vec::new();
+            for optimized in [false, true] {
+                let mut runtime = Runtime::for_test();
+                runtime.begin_job();
+                let scope = runtime.new_environment(runtime.global_environment, true).unwrap();
+                runtime.copy_bytes = budget;
+                let result = (|| -> Result<(), Fault> {
+                    for formal in patterns {
+                        runtime.step()?;
+                        if optimized {
+                            runtime.declare_parameter_bindings(&program, formal.pattern, scope)?;
+                        } else {
+                            for name in program.pattern_names_with_work(formal.pattern, |count| {
+                                runtime.work_as(count, super::super::WorkKind::PatternPreparation)
+                            })? {
+                                if !runtime.environment(scope).bindings.contains_key(&name) {
+                                    runtime.put_binding(scope, name, None, Declaration::Var, false)?;
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+                let bindings: Vec<_> = runtime.environment(scope).bindings.iter().map(|(name, binding)| {
+                    assert!(binding.value.is_none());
+                    assert!(binding.kind == Declaration::Var);
+                    (name.clone(), binding.order)
+                }).collect();
+                states.push((result.err().map(|fault| fault.message), runtime.copy_bytes,
+                    runtime.steps, runtime.bindings, runtime.environment(scope).next_order,
+                    runtime.work_attribution.failure_report(), bindings));
+            }
+            assert_eq!(states[0], states[1], "work budget {budget}");
+        }
+    }
     struct NoHost;
     impl Host for NoHost {
         fn get(&mut self, _: u32, _: &str) -> Result<Value, String> {
