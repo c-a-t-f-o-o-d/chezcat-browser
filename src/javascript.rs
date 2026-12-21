@@ -389,6 +389,8 @@ mod async_function_intrinsics;
 mod generator_functions;
 #[path = "host_objects.rs"]
 mod host_objects;
+#[path = "script_subtle_hmac.rs"]
+mod script_subtle_hmac;
 #[path = "event_interface.rs"]
 mod event_interface;
 #[path="submit_event_interface.rs"]
@@ -675,6 +677,8 @@ const MAX_PROPERTY_BYTES: usize = 256;
 pub(crate) const DOCUMENT_ALL_HANDLE: u32 = 18;
 /// Distinct from the HTMLDDA document.all host handle.
 pub(crate) const CRYPTO_HANDLE: u32 = 19;
+/// Secure SubtleCrypto instance, separate from Crypto and legacy HTMLDDA.
+pub(crate) const SUBTLE_CRYPTO_HANDLE: u32 = 20;
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -5184,6 +5188,7 @@ enum Builtin {
     ReflectConstruct,
     Symbol(symbols::Op),
     Binary(binary_data::Op),
+    CryptoKey(script_subtle_hmac::Field),
     Collection(collections::Op),
     Iterator(iterator_protocol::Op),
     Iterable(iterable_builtins::Op),
@@ -5279,6 +5284,7 @@ enum NativeGetter {
     ArgumentsCallee,
     SymbolDescription,
     Binary(binary_data::Field),
+    CryptoKey(script_subtle_hmac::Field),
     CollectionSize(collections::Kind),
     TextEncoding(text_encoding::Field),
 }
@@ -5346,6 +5352,7 @@ struct Object {
     promise: Option<promises::Data>,
     arguments: Option<arguments::Data>,
     binary: Option<binary_data::Data>,
+    crypto_key: Option<script_subtle_hmac::Key>,
     collection: Option<collections::Data>,
     iterator: Option<collections::IteratorData>,
     generator: Option<generator_functions::State>,
@@ -5607,6 +5614,7 @@ pub struct Runtime {
     parked_main_roots: Option<intrinsic_realms::ParkedRoots>,
     window_realms: BTreeMap<u32, Option<usize>>,
     native_constructor_prototypes:BTreeMap<(u32,&'static str),usize>,
+    crypto_key_constructor: Option<usize>,
     native_expando_owners:BTreeMap<u32,u32>,
     // Preserve the invoking Script realm through native call/apply/bind
     // forwarding. A real Script callee starts its own authority context.
@@ -5799,6 +5807,7 @@ impl Runtime {
             parked_main_roots: None,
             window_realms: BTreeMap::new(),
             native_constructor_prototypes:BTreeMap::new(),
+            crypto_key_constructor: None,
             native_expando_owners:BTreeMap::new(),
             native_access_caller: None,
             job_failed_fatally: false,
@@ -8297,6 +8306,7 @@ impl Runtime {
             promise: None,
             arguments: None,
             binary: None,
+            crypto_key: None,
             collection: None,
             iterator: None,
             generator: None,
@@ -11729,6 +11739,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.validate_native_access(object, host)?;
+        if method == "CryptoKey" && self.browser_global.is_some_and(|(window, _)| object == window) {
+            return Err(Fault::exception("TypeError", "Illegal CryptoKey constructor."));
+        }
         if method == message_channel_interface::POST {
             return self.port_post_message(object, args, host);
         }
@@ -12260,7 +12273,11 @@ impl Runtime {
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
         let observation = self.prepare_operation_observation(object,method,args,host)?;
         let mut script_candidates = DynamicScriptCandidates::default();
-        let result=if object == CRYPTO_HANDLE && method == "getRandomValues" {
+        let result=if object == SUBTLE_CRYPTO_HANDLE && matches!(method, "importKey" | "generateKey" | "exportKey" | "sign" | "verify") {
+            self.crypto_subtle_hmac(method, args, host)
+        } else if object == SUBTLE_CRYPTO_HANDLE && method == "digest" {
+            self.crypto_subtle_digest(args, host)
+        } else if object == CRYPTO_HANDLE && method == "getRandomValues" {
             self.crypto_get_random_values(args)
         } else if let Some(limit)=host.console_message_limit(object,method) {
             self.console_message(args,limit,host).and_then(|message|host.print_console(object,method,&message).map_err(Fault::new))
@@ -12760,6 +12777,9 @@ impl Runtime {
             }
             Some(Function::Native(Builtin::Binary(operation))) => {
                 return self.binary_builtin(*operation, args, this, host);
+            }
+            Some(Function::Native(Builtin::CryptoKey(field))) => {
+                return self.crypto_key_getter(*field, this);
             }
             Some(Function::Native(Builtin::Eval)) => {
                 return self.string_eval(args.first().unwrap_or(&Value::Undefined), None, host);
@@ -13354,6 +13374,7 @@ impl Runtime {
             | Builtin::TreeWalker(_)
             | Builtin::NodeIterator(_)
             | Builtin::Binary(_)
+            | Builtin::CryptoKey(_)
             | Builtin::Collection(_)
             | Builtin::Iterator(_)
             | Builtin::Generator(_)

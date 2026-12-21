@@ -7,6 +7,108 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_generates_and_exports_hmac_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-key-lifecycle-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before lifecycle</title><body>
+<input id=draft value=before><script>
+crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:256},true,['sign'])
+.then(function(key){return crypto.subtle.exportKey('raw',key)})
+.then(function(raw){
+  if(new Uint8Array(raw).length!==32||document.getElementById('draft').value!=='before')throw Error('App key lifecycle');
+  document.title='Key lifecycle App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Key lifecycle App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_recognizes_hmac_crypto_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-crypto-key-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before key</title><body>
+<input id=draft value=before><script>
+crypto.subtle.importKey('raw',new Uint8Array([11]),{name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
+.then(function(key){
+  if(typeof CryptoKey!=='function'||!(key instanceof CryptoKey))throw 'CryptoKey brand';
+  return crypto.subtle.sign('HMAC',key,new Uint8Array([1]));
+}).then(function(tag){
+  if(new Uint8Array(tag).length!==32||document.getElementById('draft').value!=='before')throw 'CryptoKey App';
+  document.title='CryptoKey App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"CryptoKey App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_authenticates_hmac_payload() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-crypto-hmac-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before MAC</title><body>
+<input id=draft value=before><script>
+var keyBytes=new Uint8Array(20);keyBytes.fill(11);
+var message=new Uint8Array([72,105,32,84,104,101,114,101]);
+crypto.subtle.importKey('raw',keyBytes,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']).then(function(key){
+  return crypto.subtle.sign('HMAC',key,message).then(function(mac){
+    return crypto.subtle.verify('HMAC',key,mac,message).then(function(valid){
+      if(!valid||document.getElementById('draft').value!=='before')throw 'actual App HMAC';
+      document.title='HMAC App ready';
+    });
+  });
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"HMAC App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_hashes_bytes_with_subtle_digest() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-crypto-digest-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before digest</title><body>
+<input id=draft value=before><script>
+crypto.subtle.digest('SHA-256',new Uint8Array([97,98,99])).then(function(buffer){
+  var bytes=new Uint8Array(buffer);
+  if(bytes.length!==32||bytes[0]!==186||bytes[1]!==120||
+     document.getElementById('draft').value!=='before')throw 'actual App digest';
+  document.title='Digest App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Digest App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
 fn actual_app_local_document_uses_secure_os_random_uuid_without_editing_form() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-crypto-uuid-{}.html", std::process::id(),

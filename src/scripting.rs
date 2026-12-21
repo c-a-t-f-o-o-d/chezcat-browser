@@ -317,6 +317,7 @@ const HISTORY: u32 = 11;
 const PERFORMANCE_TIMING:u32=12;
 const DOCUMENT_FONTS: u32 = 13;
 const CRYPTO: u32 = crate::javascript::CRYPTO_HANDLE;
+const SUBTLE_CRYPTO: u32 = crate::javascript::SUBTLE_CRYPTO_HANDLE;
 // Handles 14 and 15 are reserved for performance objects.
 const SCREEN: u32 = 16;
 const LOCATION_ANCESTOR_ORIGINS: u32 = 17;
@@ -1466,6 +1467,12 @@ impl Page {
             (NAVIGATOR, "sendBeacon"),
             (CRYPTO, "randomUUID"),
             (CRYPTO, "getRandomValues"),
+            (SUBTLE_CRYPTO, "digest"),
+            (SUBTLE_CRYPTO, "importKey"),
+            (SUBTLE_CRYPTO, "generateKey"),
+            (SUBTLE_CRYPTO, "exportKey"),
+            (SUBTLE_CRYPTO, "sign"),
+            (SUBTLE_CRYPTO, "verify"),
             (PLUGINS, "item"),
             (PLUGINS, "namedItem"),
             (PLUGINS, "refresh"),
@@ -1501,6 +1508,10 @@ impl Page {
                 runtime.host_method_with_length(object, method, script_history::history_method_length(method).unwrap())
             } else if object == CRYPTO {
                 runtime.host_method_with_length(object, method, usize::from(method == "getRandomValues"))
+            } else if object == SUBTLE_CRYPTO {
+                runtime.host_method_with_length(object, method, match method {
+                    "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, _ => 2,
+                })
             } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
                 runtime.host_method_with_length(object, method, 1)
             } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
@@ -1519,6 +1530,7 @@ impl Page {
             .bind_host_object(NAVIGATOR, &navigator_methods)
             .expect("fixed navigator object");
         runtime.bind_host_object(CRYPTO, &[]).expect("fixed crypto object");
+        runtime.bind_host_object(SUBTLE_CRYPTO, &[]).expect("fixed SubtleCrypto object");
         let image = runtime
             .define_host_constructor("Image", IMAGE_FACTORY, "Image")
             .expect("fixed image constructor");
@@ -1563,6 +1575,10 @@ impl Page {
     /// navigations must keep the displayed document's existing location.
     pub fn set_location(&mut self, location: &crate::navigation::Location) {
         self.state.location = Some(LocationView::new(location));
+        if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
+            script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
+            self.state.error("CryptoKey interface", &error);
+        }
     }
 
     /// Set only on a newly committed document, before any startup script. A
@@ -2123,6 +2139,10 @@ impl Page {
         self.state.geometry = geometry;
         self.state.page_fonts = page_fonts;
         self.state.location = location;
+        if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
+            script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
+            self.state.error("CryptoKey interface", &error);
+        }
         self.state.cookies = cookies;
         self.state.dynamic.base = resource_base;
         self.state.stylesheets.source_bytes = stylesheet_bytes;
@@ -5537,7 +5557,8 @@ impl Host for Bridge<'_> {
                 || dom_tree::node_constant(property).is_some();
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
-        if object == CRYPTO { return property == "getRandomValues" || property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == CRYPTO { return property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == SUBTLE_CRYPTO { return matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
         object != NAVIGATOR || navigator_readonly(property)
     }
 
@@ -5569,6 +5590,7 @@ impl Host for Bridge<'_> {
         else {self.ordinary_lookup_tail(object)}
     }
     fn native_access_owner(&self, object: u32) -> Option<u32> {
+        if matches!(object, CRYPTO | SUBTLE_CRYPTO) { return Some(WINDOW); }
         if script_performance::handle(object) { return Some(WINDOW); }
         if (DATASET_BASE..EVENT_BASE).contains(&object){return Some(WINDOW);}
         if self.validity_receiver(object){return Some(WINDOW);}
@@ -6479,6 +6501,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), _ => None }; }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
@@ -6867,6 +6890,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
@@ -6992,6 +7016,11 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify")
+            && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
+        {
+            return Err(("SecurityError", "SubtleCrypto requires a secure document context.".into()));
+        }
         if object == CRYPTO && method == "randomUUID"
             && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
         {
@@ -7776,6 +7805,11 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if object == SUBTLE_CRYPTO {
+            return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify")
+                && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
+                .then_some(match property { "digest" => "digest", "importKey" => "importKey", "generateKey" => "generateKey", "exportKey" => "exportKey", "sign" => "sign", "verify" => "verify", _ => unreachable!() });
+        }
         if object == CRYPTO {
             return if property == "getRandomValues" { Some("getRandomValues") }
                 else { (property == "randomUUID"
@@ -7857,6 +7891,7 @@ impl Host for Bridge<'_> {
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
         if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
+        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify") { return receiver == SUBTLE_CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
             return receiver == object;
         }
@@ -8317,7 +8352,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION_ANCESTOR_ORIGINS { self.state.work(1)?; return Ok(Vec::new()); }
         if self.frame_ancestor_origin(object).is_some() { self.state.work(1)?; return Ok(vec!["0".into()]); }
         // Screen and timing attributes are inherited.
-        if matches!(object, PERFORMANCE_TIMING | SCREEN | CRYPTO) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
+        if matches!(object, PERFORMANCE_TIMING | SCREEN | CRYPTO | SUBTLE_CRYPTO) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
@@ -8442,7 +8477,7 @@ impl Host for Bridge<'_> {
                 }
             });
         }
-        if matches!(object, NAVIGATOR | CRYPTO) {
+        if matches!(object, NAVIGATOR | CRYPTO | SUBTLE_CRYPTO) {
             return Ok(None);
         }
         Err(unsupported_own_property(object,property))
@@ -8501,7 +8536,7 @@ impl Host for Bridge<'_> {
         }
         // Native Navigator attributes live on its fixed prototype. Deleting an
         // absent own property does not remove or alter that native information.
-        if matches!(object, NAVIGATOR | CRYPTO) {
+        if matches!(object, NAVIGATOR | CRYPTO | SUBTLE_CRYPTO) {
             return Ok(true);
         }
         Err("Deleting this native host property is not implemented.".into())
@@ -9092,7 +9127,10 @@ impl Host for Bridge<'_> {
             }));
         }
         if object == CRYPTO {
-            return Ok(property == "getRandomValues" || property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+            return Ok(property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+        }
+        if object == SUBTLE_CRYPTO {
+            return Ok(matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == NAVIGATOR {
             return Ok(matches!(
@@ -9603,6 +9641,12 @@ impl Host for Bridge<'_> {
                 .map_or(Value::Undefined, |n| Value::Number(n as f64)));
         }
         if object == CRYPTO {
+            self.state.work(1)?;
+            return Ok(if property == "subtle" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)) {
+                Value::Host(SUBTLE_CRYPTO)
+            } else { Value::Undefined });
+        }
+        if object == SUBTLE_CRYPTO {
             self.state.work(1)?;
             return Ok(Value::Undefined);
         }
@@ -11255,7 +11299,7 @@ impl Host for Bridge<'_> {
                 "Style method {method:?} is not supported with these arguments."
             ));
         }
-        if matches!(object, DOCUMENT | WINDOW | CONSOLE | NAVIGATOR | CRYPTO) {
+        if matches!(object, DOCUMENT | WINDOW | CONSOLE | NAVIGATOR | CRYPTO | SUBTLE_CRYPTO) {
             return Err(format!(
                 "{} method {method:?} is not supported in this subset.",
                 if object == DOCUMENT {
@@ -11264,7 +11308,7 @@ impl Host for Bridge<'_> {
                     "Window"
                 } else if object == NAVIGATOR {
                     "Navigator"
-                } else if object == CRYPTO {
+                } else if matches!(object, CRYPTO | SUBTLE_CRYPTO) {
                     "Crypto"
                 } else {
                     "Console"
@@ -13187,6 +13231,436 @@ document.title='Supported capabilities only';
         );
         assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "Supported capabilities only");
+    }
+
+    #[test]
+    fn crypto_key_brand_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/key-brand",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.importKey('raw',new Uint8Array([11]),{name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
+.then(function(key){
+  if(typeof CryptoKey!=='function'||!(key instanceof CryptoKey)||
+     Object.prototype.toString.call(key)!=='[object CryptoKey]')throw Error('CryptoKey brand');
+  var fields=['type','extractable','algorithm','usages'];
+  for(var i=0;i<fields.length;i++){
+    var descriptor=Object.getOwnPropertyDescriptor(CryptoKey.prototype,fields[i]);
+    if(!descriptor||typeof descriptor.get!=='function'||descriptor.set!==undefined||
+       Object.getOwnPropertyDescriptor(key,fields[i])!==undefined)throw Error('CryptoKey getter '+fields[i]);
+    var refused=false;
+    try{descriptor.get.call({})}catch(e){refused=e.name==='TypeError'}
+    if(!refused)throw Error('Unbranded metadata '+fields[i]);
+  }
+  if(key.type!=='secret'||key.extractable!==false||key.algorithm.name!=='HMAC'||
+     key.algorithm.hash.name!=='SHA-256'||key.algorithm.length!==8||
+     key.usages.join(',')!=='sign,verify')throw Error('CryptoKey metadata');
+  key.algorithm.name='author';key.usages.push('decrypt');
+  if(key.algorithm.name!=='HMAC'||key.usages.join(',')!=='sign,verify')
+    throw Error('CryptoKey metadata authority');
+  var direct=false,call=false;
+  try{new CryptoKey()}catch(e){direct=e.name==='TypeError'}
+  try{CryptoKey()}catch(e){call=e.name==='TypeError'}
+  if(!direct||!call)throw Error('CryptoKey construction');
+  var fake=Object.create(CryptoKey.prototype);
+  if(!(fake instanceof CryptoKey))throw Error('Prototype fixture');
+  return crypto.subtle.sign('HMAC',fake,new Uint8Array([1])).then(
+    function(){throw Error('Forged key accepted')},
+    function(e){if(e.name!=='TypeError')throw e;return crypto.subtle.sign('HMAC',key,new Uint8Array([1]));}
+  );
+}).then(function(tag){
+  if(new Uint8Array(tag).length!==32)throw Error('CryptoKey sign');
+  document.title='CryptoKey ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "CryptoKey ready");
+    }
+
+    #[test]
+    fn crypto_key_interface_disappears_on_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/key-start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/key-next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[
+            "var savedCryptoKey=CryptoKey;if(typeof savedCryptoKey!=='function')throw 'missing secure key interface';"
+        ], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+if(typeof CryptoKey!=='undefined'||'CryptoKey' in window)throw 'insecure key interface';
+var refused=false;try{new savedCryptoKey()}catch(e){refused=e.name==='TypeError'}
+if(!refused)throw 'saved key constructor';
+document.title='CryptoKey relocation refused';
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "CryptoKey relocation refused");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_key_lifecycle_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/key-lifecycle",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:256},true,['sign','verify'])
+.then(function(key){
+  if(!(key instanceof CryptoKey)||key.algorithm.length!==256||!key.extractable)throw Error('generated key');
+  return crypto.subtle.exportKey('raw',key).then(function(raw){
+    if(new Uint8Array(raw).length!==32)throw Error('raw export');
+    return crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['verify']).then(function(restored){
+      return crypto.subtle.sign('HMAC',key,new Uint8Array([1])).then(function(mac){
+        return crypto.subtle.verify('HMAC',restored,mac,new Uint8Array([1])).then(function(ok){
+          if(!ok)throw Error('restored key verify');
+          document.title='Key lifecycle ready';
+        });
+      });
+    });
+  });
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Key lifecycle ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_generate_export_refusals_and_lengths() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/key-limits",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var privateKey=crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256'},false,['sign']);
+var shortKey=crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:7},true,['sign']);
+var default384=crypto.subtle.generateKey({name:'HMAC',hash:'SHA-384'},true,['verify']);
+var zero=crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:0},true,['sign'])
+ .then(function(){throw Error('Zero key accepted')},function(e){if(e.name!=='OperationError')throw e;return true});
+var invalid=crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256'},true,['encrypt'])
+ .then(function(){throw Error('Invalid usage accepted')},function(e){if(e.name!=='SyntaxError')throw e;return true});
+Promise.all([privateKey,shortKey,default384,zero,invalid]).then(function(values){
+ var p=values[0],short=values[1],wide=values[2];
+ if(p.algorithm.length!==512||p.extractable||short.algorithm.length!==7||
+    wide.algorithm.length!==1024||!values[3]||!values[4])throw Error('Generated lengths');
+ var denied=crypto.subtle.exportKey('raw',p).then(function(){throw Error('Private export')},
+    function(e){if(e.name!=='InvalidAccessError')throw e;return true});
+ var forged=crypto.subtle.exportKey('raw',Object.create(CryptoKey.prototype))
+    .then(function(){throw Error('Forged export')},function(e){if(e.name!=='TypeError')throw e;return true});
+ var unsupported=crypto.subtle.exportKey('jwk',short)
+    .then(function(){throw Error('JWK export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
+ var raw=crypto.subtle.exportKey('raw',short).then(function(data){
+    var bytes=new Uint8Array(data);
+    if(bytes.length!==1||(bytes[0]&1)!==0)throw Error('Partial-bit export mask');
+    return true;
+ });
+ return Promise.all([denied,forged,unsupported,raw]).then(function(ok){
+   if(ok.length!==4)throw Error('Export refusals');
+   document.title='Key boundaries ready';
+ });
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Key boundaries ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_generate_export_saved_methods_reject_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/key-start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/key-next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[r#"
+var savedSubtle=crypto.subtle,savedGenerate=crypto.subtle.generateKey,
+    savedExport=crypto.subtle.exportKey;
+"#], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var generationDenied=false,exportDenied=false;
+try{savedGenerate.call(savedSubtle,{name:'HMAC',hash:'SHA-256'},true,['sign'])}
+catch(e){generationDenied=e.name==='SecurityError'}
+try{savedExport.call(savedSubtle,'raw',{})}
+catch(e){exportDenied=e.name==='SecurityError'}
+if(!generationDenied||!exportDenied||'subtle' in crypto)throw Error('Saved HMAC lifecycle escaped secure context');
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hmac",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var keyBytes=new Uint8Array(20);
+keyBytes.fill(11);
+var message=new Uint8Array([72,105,32,84,104,101,114,101]);
+crypto.subtle.importKey('raw',keyBytes,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']).then(function(key){
+  if(key.type!=='secret'||key.extractable!==false||key.algorithm.name!=='HMAC')throw Error('HMAC key');
+  return crypto.subtle.sign('HMAC',key,message).then(function(mac){
+    var bytes=new Uint8Array(mac);
+    if(bytes.length!==32||bytes[0]!==176||bytes[1]!==52||bytes[2]!==76||bytes[3]!==97)throw Error('HMAC vector');
+    return crypto.subtle.verify('HMAC',key,mac,message).then(function(valid){
+      if(valid!==true)throw Error('HMAC verify');
+      document.title='HMAC ready';
+    });
+  });
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HMAC ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_key_usages_views_and_refusals() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hmac-boundaries",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var backing=new Uint8Array(22);backing.fill(11);backing[0]=7;backing[21]=7;
+var keyView=new Uint8Array(backing.buffer,1,20);
+var message=new Uint8Array([72,105,32,84,104,101,114,101]);
+var signing=crypto.subtle.importKey('raw',keyView,{name:'HMAC',hash:{name:'SHA-256'}},false,['sign']);
+var checking=crypto.subtle.importKey('raw',keyView,{name:'HMAC',hash:'SHA-256'},false,['verify']);
+backing[1]=0;
+Promise.all([signing,checking]).then(function(keys){
+  var signer=keys[0],checker=keys[1];
+  if(signer.algorithm.length!==160||signer.algorithm.hash.name!=='SHA-256'||
+     signer.usages[0]!=='sign'||checker.usages[0]!=='verify')throw Error('Key metadata');
+  checker.usages[0]='sign';
+  return crypto.subtle.sign('HMAC',signer,message).then(function(mac){
+    var changed=new Uint8Array(message);changed[0]=0;
+    return Promise.all([
+      crypto.subtle.verify('HMAC',checker,mac,message),
+      crypto.subtle.verify('HMAC',checker,mac,changed),
+      crypto.subtle.sign('HMAC',checker,message).then(function(){throw Error('Usage bypass')},function(e){if(e.name!=='InvalidAccessError')throw e;return true}),
+      crypto.subtle.sign('HMAC',{},message).then(function(){throw Error('Forged key')},function(e){if(e.name!=='TypeError')throw e;return true}),
+      crypto.subtle.importKey('raw',keyView,{name:'HMAC',hash:'SHA-1'},false,['sign']).then(function(){throw Error('SHA-1 accepted')},function(e){if(e.name!=='NotSupportedError')throw e;return true}),
+      crypto.subtle.importKey('raw',keyView,{name:'HMAC',hash:'SHA-256'},false,['decrypt']).then(function(){throw Error('Bad usage accepted')},function(e){if(e.name!=='SyntaxError')throw e;return true})
+    ]).then(function(values){
+      if(values[0]!==true||values[1]!==false||!values[2]||!values[3]||!values[4]||!values[5]||backing[0]!==7||backing[21]!==7)throw Error('HMAC refusal or snapshot');
+      document.title='HMAC boundaries ready';
+    });
+  });
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HMAC boundaries ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_import_length_boundaries() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hmac-length",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var keyData=new Uint8Array([255]);
+var partial=crypto.subtle.importKey('raw',keyData,{name:'HMAC',hash:'SHA-256',length:7},false,['sign']);
+var zero=crypto.subtle.importKey('raw',keyData,{name:'HMAC',hash:'SHA-256',length:0},false,['sign'])
+  .then(function(){throw Error('Zero length accepted')},function(e){if(e.name!=='DataError')throw e;return true});
+var large=crypto.subtle.importKey('raw',keyData,{name:'HMAC',hash:'SHA-256',length:9},false,['sign'])
+  .then(function(){throw Error('Oversized length accepted')},function(e){if(e.name!=='DataError')throw e;return true});
+Promise.all([partial,zero,large]).then(function(values){
+  if(values[0].algorithm.length!==7||!values[1]||!values[2])throw Error('HMAC length refusal');
+  return crypto.subtle.sign('HMAC',values[0],new Uint8Array([1])).then(function(mac){
+    if(new Uint8Array(mac).length!==32)throw Error('Partial-bit HMAC');
+    document.title='HMAC lengths ready';
+  });
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HMAC lengths ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_saved_method_rejects_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/hmac-start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/hmac-next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[r#"
+var savedSubtle=crypto.subtle,savedImport=crypto.subtle.importKey;
+if(typeof savedImport!=='function')throw Error('Missing secure importKey');
+"#], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var denied=false;
+try{savedImport.call(savedSubtle,'raw',new Uint8Array([1]),{name:'HMAC',hash:'SHA-256'},false,['sign'])}
+catch(e){denied=e.name==='SecurityError'}
+if(!denied||'subtle' in crypto)throw Error('Saved HMAC import escaped secure context');
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_accepts_iterable_usages() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hmac-usages",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.importKey('raw',new Uint8Array([11]),{name:'HMAC',hash:'SHA-256'},false,new Set(['sign']))
+.then(function(key){
+  if(key.usages[0]!=='sign')throw Error('Iterable key usages');
+  return crypto.subtle.sign('HMAC',key,new Uint8Array([1]));
+}).then(function(mac){
+  if(new Uint8Array(mac).length!==32)throw Error('Iterable HMAC sign');
+  document.title='Iterable HMAC ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Iterable HMAC ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_snapshots_key_before_algorithm_getter() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hmac-snapshot",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var bytes=new Uint8Array(20);bytes.fill(11);
+var algorithm={name:'HMAC'},seen=0;
+Object.defineProperty(algorithm,'hash',{get:function(){seen++;bytes[0]=0;return 'SHA-256'}});
+crypto.subtle.importKey('raw',bytes,algorithm,false,['sign']).then(function(key){
+  return crypto.subtle.sign('HMAC',key,new Uint8Array([72,105,32,84,104,101,114,101]));
+}).then(function(mac){
+  var tag=new Uint8Array(mac);
+  if(seen!==1||bytes[0]!==0||tag[0]!==176||tag[1]!==52||tag[2]!==76||tag[3]!==97)
+    throw Error('Key snapshot before getter');
+  document.title='HMAC snapshot ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HMAC snapshot ready");
+    }
+
+    #[test]
+    fn crypto_subtle_digest_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/digest",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at(
+            "<body><input id=draft value=before></body>",
+            &[r#"
+var data = new Uint8Array([97, 98, 99]);
+var result = crypto.subtle.digest('SHA-256', data);
+if (typeof result.then !== 'function') throw Error('Digest Promise missing');
+result.then(function(buffer) {
+  var bytes = new Uint8Array(buffer);
+  if (bytes.length !== 32 || bytes[0] !== 186 || bytes[1] !== 120 ||
+      bytes[2] !== 22 || bytes[3] !== 191 ||
+      document.getElementById('draft').value !== 'before')
+    throw Error('Digest mismatch');
+  document.title = 'Secure digest ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Secure digest ready");
+    }
+
+    #[test]
+    fn crypto_subtle_digest_sha2_views_promises_and_refusals() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/digest-boundaries",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var backing = new Uint8Array([7,97,98,99,7]);
+var view = new Uint8Array(backing.buffer,1,3),stage=0,refused=0;
+if(crypto.subtle!==crypto.subtle||crypto.subtle.digest.length!==2)throw Error('Subtle identity');
+var first=crypto.subtle.digest({name:'sHa-256'},view);
+first.then(function(buffer){
+  var bytes=new Uint8Array(buffer);
+  if(stage!==1||bytes.length!==32||bytes[0]!==186||bytes[1]!==120||
+     bytes[2]!==22||bytes[3]!==191)throw Error('Digest snapshot or timing');
+});
+view[0]=0;stage=1;
+try{crypto.subtle.digest.call({},'SHA-256',view)}catch(e){if(e.name==='TypeError')refused++}
+try{crypto.subtle.digest('SHA-256',{})}catch(e){if(e.name==='TypeError')refused++}
+try{crypto.subtle.digest('SHA-256')}catch(e){if(e.name==='TypeError')refused++}
+var unsupported=crypto.subtle.digest('SHA-1',view).then(function(){throw Error('SHA-1 accepted')},function(e){
+  if(e.name==='NotSupportedError')refused++;else throw e;
+});
+var sha384=crypto.subtle.digest('SHA-384',new Uint8Array([97,98,99]));
+var sha512=crypto.subtle.digest('SHA-512',new Uint8Array([97,98,99]));
+var coerced=crypto.subtle.digest({name:{toString:function(){return 'SHA-256'}}},new Uint8Array([97,98,99]));
+Promise.all([first,sha384,sha512,unsupported,coerced]).then(function(values){
+  var a=new Uint8Array(values[1]),b=new Uint8Array(values[2]);
+  if(refused!==4||a.length!==48||a[0]!==203||a[1]!==0||a[2]!==117||a[3]!==63||
+     b.length!==64||b[0]!==221||b[1]!==175||b[2]!==53||b[3]!==161||
+     new Uint8Array(values[4])[0]!==186||
+     backing[0]!==7||backing[4]!==7)throw Error('SHA-2 vectors or refusals '+refused);
+  document.title='SHA-2 digest boundaries ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "SHA-2 digest boundaries ready");
+    }
+
+    #[test]
+    fn crypto_subtle_is_absent_in_insecure_context() {
+        let location = crate::navigation::address(
+            "http://example.test/insecure-digest",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+if('subtle' in crypto||typeof crypto.subtle!=='undefined'||
+   typeof crypto.getRandomValues!=='function')throw Error('Insecure Crypto exposure');
+document.title='Insecure digest absent';
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Insecure digest absent");
+    }
+
+    #[test]
+    fn crypto_subtle_digest_rejects_saved_method_after_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[r#"
+var savedSubtle=crypto.subtle,savedDigest=crypto.subtle.digest;
+if(typeof savedDigest!=='function')throw Error('Missing secure digest');
+"#], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var denied=false;
+try{savedDigest.call(savedSubtle,'SHA-256',new Uint8Array([1]))}
+catch(e){denied=e.name==='SecurityError'}
+if(!denied||'subtle' in crypto)throw Error('Saved digest escaped secure context');
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn crypto_subtle_digest_accepts_array_buffer_and_data_view() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/buffer-digest",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var buffer=new ArrayBuffer(5),view=new Uint8Array(buffer);
+view.set([7,97,98,99,7]);
+var whole=crypto.subtle.digest('SHA-256',buffer);
+var slice=crypto.subtle.digest('SHA-256',new DataView(buffer,1,3));
+Promise.all([whole,slice]).then(function(values){
+  var a=new Uint8Array(values[0]),b=new Uint8Array(values[1]);
+  if(a.length!==32||b.length!==32||a[0]===186||b[0]!==186||b[1]!==120)
+    throw Error('ArrayBuffer or DataView range');
+  document.title='Buffer source digest ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Buffer source digest ready");
     }
 
     #[test]

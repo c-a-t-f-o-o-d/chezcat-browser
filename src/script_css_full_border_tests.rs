@@ -19,3 +19,91 @@ fn css_full_border_resource_refusal_and_recovery(){let(mut d,mut f,mut p)=fixtur
 
 #[test]
 fn css_full_border_short_expansion_funds_backing_before_winners(){let(mut work,mut copies)=(1000000,2048);let mut meter=crate::css::CssBudget::new(&mut work,&mut copies);assert!(crate::css::inline_declaration_names("color:red",PROPERTIES,Some(&mut meter)).is_ok());let(mut work,mut copies)=(1000000,2048);let mut meter=crate::css::CssBudget::new(&mut work,&mut copies);assert!(crate::css::inline_declaration_names("border:0",PROPERTIES,Some(&mut meter)).is_err());let(mut work,mut copies)=(1000000,65536);let mut meter=crate::css::CssBudget::new(&mut work,&mut copies);assert_eq!(crate::css::inline_declaration_names("border:0",PROPERTIES,Some(&mut meter)).unwrap(),NAMES);}
+
+#[test]
+fn css_full_border_whole_assignment_and_clearing_are_single_updates() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,r#"
+for(var prefix of ['','border:33px solid blue;','border:var(--Old)!important;border:2px solid red;'])for(var mode of ['method','member','important','empty','invalid-priority','empty-member','remove','null']){
+ var old='border-width:22px!important;border-style:solid!important;border-color:red!important;border-left:18px solid blue!important;';
+ for(var side of ['top','right','bottom','left'])for(var channel of ['width','style','color'])old+='border-'+side+'-'+channel+':'+(channel==='width'?'20px':channel==='style'?'solid':'red')+'!important;';
+ var raw='--Tone:MiXeD;--tone:blue;opacity:0.5;'+prefix+old+'--unrelated:raw';t.setAttribute('style',raw);
+ var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});var prior=s.border,clear=['method','member','important'].indexOf(mode)<0,priority=mode==='important'?'important':'';
+ if(mode==='member')s.border='6px solid #305070';else if(mode==='empty-member')s.border='';else if(mode==='remove'){if(s.removeProperty('border')!==prior)throw 'prior getter return';}else if(mode==='null')s.setProperty('border',null,'urgent');else s.setProperty('border',clear?'':'6px solid #305070',mode==='invalid-priority'?'urgent':priority);
+ if(s.border!==(clear?'':'6px solid #305070')||s.getPropertyValue('border')!==s.border||s.getPropertyPriority('border')!==priority)throw 'whole border readback';
+ for(var side of ['top','right','bottom','left'])for(var channel of ['width','style','color'])if(t.getAttribute('style').indexOf('border-'+side+'-'+channel+':')>=0||s.getPropertyPriority('border-'+side+'-'+channel)!==priority)throw 'stale side or priority';
+ for(var channel of ['width','style','color'])if(t.getAttribute('style').indexOf('border-'+channel+':')>=0)throw 'stale channel';
+ if(t.getAttribute('style').indexOf('border-left:')>=0||s.getPropertyValue('--Tone').trim()!=='MiXeD'||s.getPropertyValue('--tone').trim()!=='blue'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('--unrelated:raw')<0)throw 'unrelated source';
+ var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'single oldValue';
+ var before=t.getAttribute('style');s.setProperty('border',clear?'':'6px solid #305070',priority);if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'repeat no-op';o.disconnect();
+}
+"#);
+}
+
+#[test]
+fn css_full_border_whole_supported_tokens_conversions_and_invalid_controls() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,r#"
+for(var value of ['0','thin','solid','none','hidden','red','thick solid rgba(4,6,8,0.5)','initial','inherit','unset','revert','revert-layer','var(--Missing)','var(--Missing,thin solid red)']){
+ t.setAttribute('style','border-left:20px solid red!important;opacity:0.5');s.setProperty('border',value,'important');if(s.border!==value||s.getPropertyPriority('border')!=='important'||t.getAttribute('style').indexOf('border-left:')>=0)throw 'supported whole token';s.border='';if(s.border!==''||s.getPropertyPriority('border-left')!==''||s.opacity!=='0.5')throw 'clear whole token';
+}
+var raw='border-left:20px solid red!important;opacity:0.5';t.setAttribute('style',raw);var o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+for(var value of ['bogus','dashed','1% solid red','-1px solid red','thin thick solid','solid none red','red blue','rgba(4,6,8)','solid red extra',' ']){s.border=value;s.setProperty('border',value,'important');}s.setProperty('border','solid red','urgent');if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'invalid altered state';
+var order='',marker={},caught=false;try{s.setProperty({toString:function(){order+='n';return 'border';}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';throw marker;}});}catch(e){caught=e===marker;}
+if(!caught||order!=='nvp'||t.getAttribute('style')!==raw||o.takeRecords().length)throw 'abrupt conversion';
+order='';s.setProperty({toString:function(){order+='n';return 'border';}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';return 'urgent';}});if(order!=='nvp'||s.getPropertyValue('border-left')!==''||o.takeRecords().length!==1)throw 'empty before priority';o.disconnect();
+t.setAttribute('style',raw);t.remove();s.border='6px solid blue';if(s.border!=='6px solid blue'||s.getPropertyPriority('border-left')!=='')throw 'detached update';s.border='';document.body.appendChild(t);if(s.border!==''||s.getPropertyValue('border-left')!=='')throw 'reattached clear';
+"#);
+}
+
+#[test]
+fn css_full_border_whole_preserves_other_families_and_logical_order() {
+    let mut d=crate::html::parse(r#"<!doctype html><html><body><div id=target style='--quoted:"a;b";/* remove */BoRdEr /**/:var(--Edge)!important;BORDER-LEFT:20px solid red!important;border-width:30px;border-image:url(never);border-image-source:none;border-image-slice:30;border-image-width:2;border-image-outset:1;border-image-repeat:round;border-radius:8px;border-spacing:2px;margin:4px;padding:6px;/* keep */unrelated:raw;border-inline-start:7px solid red;--border:kept;opacity:0.5'></div></body></html>"#);
+    d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);
+    assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,raw=t.getAttribute('style');var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});s.border='';
+if(t.getAttribute('style')!=='--quoted:"a;b";border-radius:8px;border-spacing:2px;margin:4px;padding:6px;/* keep */unrelated:raw;border-inline-start:7px solid red;--border:kept;opacity:0.5'||s.borderRadius!=='8px'||s.borderSpacing!=='2px'||s.margin!=='4px'||s.padding!=='6px')throw 'unrelated parsed source';
+var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'parsed clear record';o.disconnect();
+s.border='thin solid blue';var before=t.getAttribute('style');s.setProperty('border-image-source','none','important');if(t.getAttribute('style')!==before||s.getPropertyValue('border-image-source')!=='')throw 'no image write authority';
+"#);
+    // Preserve logical raw declarations without claiming their full CSSOM.
+    // A later logical declaration prevents an early raw-shorthand no-op.
+    for logical in ["inline","inline-start","inline-end","block","block-start","block-end",
+        "inline-width","inline-style","inline-color","inline-start-width","inline-start-style","inline-start-color",
+        "inline-end-width","inline-end-style","inline-end-color","block-width","block-style","block-color",
+        "block-start-width","block-start-style","block-start-color","block-end-width","block-end-style","block-end-color"] {
+        let raw=format!("border:6px solid blue;border-{logical}:initial;--keep:value");p.begin_job();
+        let changed=replace(&raw,"border","6px solid blue","",usize::MAX,&mut p.state).unwrap().unwrap();
+        assert_eq!(changed,format!("border-{logical}:initial;--keep:value;border:6px solid blue;"));
+        p.begin_job();assert_eq!(replace(&changed,"border","6px solid blue","",usize::MAX,&mut p.state).unwrap(),None);
+        p.begin_job();assert_eq!(replace(&changed,"border","","",usize::MAX,&mut p.state).unwrap(),Some(format!("border-{logical}:initial;--keep:value;")));
+    }
+}
+
+#[test]
+fn css_full_border_whole_exact_budgets_output_limit_and_atomic_recovery() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();const FUNDS:usize=usize::MAX/4;
+    for value in ["6px solid blue",""] {
+        let raw="border:33px solid red;border-left:20px solid blue!important;border-top-width:40px!important;opacity:0.5;--Tone:red";
+        let reset=format!("t.setAttribute('style','{raw}');");
+        for copies in [false,true] {
+            run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+            let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"border",value,"").unwrap();
+            let needed=FUNDS-if copies{b.state.copy_work}else{b.state.host_work};assert!(needed>1);drop(b);
+            for budget in [0,needed-1,needed] {
+                run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+                if copies{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+                let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,"border",value,"");
+                if budget<needed{assert!(result.is_err(),"value={value} copies={copies} budget={budget}");assert_eq!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits);}
+                else{assert!(result.is_ok());assert_ne!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits.and_then(|v|v.checked_add(1)));}
+            }
+        }
+        run(&mut d,&mut f,&mut p,&reset);p.begin_job();let output=replace(raw,"border",value,"",usize::MAX,&mut p.state).unwrap().unwrap();
+        p.begin_job();assert!(replace(raw,"border",value,"",output.len()-1,&mut p.state).is_err());assert_eq!(d.attr(n,"style"),Some(raw));
+        p.begin_job();assert_eq!(replace(raw,"border",value,"",output.len(),&mut p.state).unwrap(),Some(output));
+    }
+    p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--border:kept","border","","",0,&mut p.state).unwrap(),None);
+    run(&mut d,&mut f,&mut p,"s.border='6px solid blue';s.border='';if(s.border!==''||s.opacity!=='0.5')throw 'funded recovery';");
+}
