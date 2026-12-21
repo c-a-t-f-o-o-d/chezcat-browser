@@ -355,13 +355,13 @@ fn raw_winner_with_priority<'a>(style: &'a str, name: &str, state: &mut State) -
     Ok(winner)
 }
 
-// Keep mutation selection on raw declarations. Read-only physical offset lookup
+// Keep mutation selection on raw declarations. Read-only physical box lookup
 // additionally considers the retained shorthand and its declaration priority.
 fn raw_winner<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str)>, String> {
     Ok(raw_winner_with_priority(style, name, state)?.map(|(index, raw, _)| (index, raw)))
 }
 
-fn inset_component_source<'a>(raw: &'a str, side: usize, state: &mut State) -> Result<&'a str, String> {
+fn physical_box_component_source<'a>(raw: &'a str, side: usize, state: &mut State) -> Result<&'a str, String> {
     state.work(raw.len().saturating_mul(4).saturating_add(1))?;
     let bytes = raw.as_bytes();
     let mut parts = [(0usize, 0usize); 4];
@@ -413,14 +413,22 @@ fn inset_component_source<'a>(raw: &'a str, side: usize, state: &mut State) -> R
 }
 
 pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str)>, String> {
-    let side = match name { "top" => 0, "right" => 1, "bottom" => 2, "left" => 3, _ => return raw_winner(style, name, state) };
+    let (shorthand, side) = match name {
+        "top" => ("inset", 0), "right" => ("inset", 1),
+        "bottom" => ("inset", 2), "left" => ("inset", 3),
+        "margin-top" => ("margin", 0), "margin-right" => ("margin", 1),
+        "margin-bottom" => ("margin", 2), "margin-left" => ("margin", 3),
+        "padding-top" => ("padding", 0), "padding-right" => ("padding", 1),
+        "padding-bottom" => ("padding", 2), "padding-left" => ("padding", 3),
+        _ => return raw_winner(style, name, state),
+    };
     state.work(style.len().saturating_mul(4).saturating_add(1))?;
     state.copies(style.len())?;
     let direct = raw_winner_with_priority(style, name, state)?;
-    let inset = raw_winner_with_priority(style, "inset", state)?;
-    if let Some((index, raw, priority)) = inset {
+    let whole = raw_winner_with_priority(style, shorthand, state)?;
+    if let Some((index, raw, priority)) = whole {
         if direct.is_none_or(|(other, _, important)| priority && !important || priority == important && index > other) {
-            return Ok(Some((index, inset_component_source(raw, side, state)?)));
+            return Ok(Some((index, physical_box_component_source(raw, side, state)?)));
         }
     }
     Ok(direct.map(|(index, raw, _)| (index, raw)))
