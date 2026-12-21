@@ -395,3 +395,108 @@ fn css_font_replacement_exact_native_budget_boundaries_and_output_limit_are_atom
     assert_eq!(d.attr(n,"style"),Some(raw));
     run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.fontWeight='400';if(s.fontWeight!=='400'||s.getPropertyPriority('font-weight')!==''||s.getPropertyPriority('font-size')!=='important')throw 'funded replacement recovery';");
 }
+
+
+#[test]
+fn css_font_shorthand_replacement_resets_all_components_and_priorities_atomically() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+var old='font-style:italic!important;font-weight:700!important;font-size:24px!important;line-height:48px!important;font-family:serif!important;';
+var names=['font-style','font-weight','font-size','line-height','font-family'],members=['fontStyle','fontWeight','fontSize','lineHeight','fontFamily'],values=['normal','normal','16px','normal','serif'];
+for(var prefix of ['', 'font:italic 700 24px/48px serif;', 'font:16px serif;', 'font:12px monospace;font:16px serif;'])for(var mode of ['method','member','important']){
+ var raw='--Tone:MiXeD;--tone:blue;--quoted:plain;opacity:0.5;'+prefix+old+'--unrelated:raw   ';
+ t.setAttribute('style',raw);var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});
+ var priority=mode==='important'?'important':'';
+ if(mode==='member')s.font='16px serif';else s.setProperty('font','16px serif',priority);
+ for(var i=0;i<names.length;i++)if(s.getPropertyValue(names[i])!==values[i]||s[members[i]]!==values[i]||s.getPropertyPriority(names[i])!==priority)throw 'shorthand did not reset component';
+ if(s.getPropertyValue('--Tone').trim()!=='MiXeD'||s.getPropertyValue('--tone').trim()!=='blue'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('--quoted:plain;')<0||t.getAttribute('style').indexOf('--unrelated:raw   ;')<0)throw 'unrelated source changed';
+ var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'non-atomic shorthand record';
+ var before=t.getAttribute('style');if(mode==='member')s.font='16px serif';else s.setProperty('font','16px serif',priority);
+ if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'repeated shorthand mutated';o.disconnect();
+}
+"#);
+    // Existing parsed HTML can carry quoted declaration delimiters even though
+    // scripted raw-attribute injection deliberately accepts a narrower grammar.
+    let mut d=crate::html::parse(r#"<!doctype html><html><body><div id=target style='--quoted:"a;b";font-weight:700!important;font-size:24px!important;opacity:0.5;unrelated:raw'></div></body></html>"#);
+    d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);
+    assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,raw=t.getAttribute('style');var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});s.font='16px serif';
+if(t.getAttribute('style').indexOf('--quoted:"a;b";')<0||s.getPropertyValue('--quoted').trim()!=='"a;b"'||t.getAttribute('style').indexOf('unrelated:raw;')<0||s.fontWeight!=='normal'||s.fontSize!=='16px')throw 'parsed quoted declaration preservation';
+var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'parsed quoted source observation';
+"#);
+}
+
+#[test]
+fn css_font_shorthand_replacement_preserves_genuine_noops_but_lowers_importance() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+for(var raw of ['font:16px serif;opacity:0.5','font:16px serif;font-weight:normal;--Tone:red','font:16px serif!important;font-size:16px!important;opacity:0.5']){
+ t.setAttribute('style',raw);var o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+ var priority=raw.indexOf('important')>=0?'important':'';s.setProperty('font','16px serif',priority);
+ if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'genuine shorthand no-op';
+ if(priority){s.font='16px serif';if(s.getPropertyPriority('font-size')!==''||s.getPropertyPriority('font-weight')!==''||o.takeRecords().length!==1)throw 'same value priority lowering';}o.disconnect();
+}
+"#);
+}
+
+#[test]
+fn css_font_shorthand_replacement_supported_values_and_detached_handles() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+for(var value of ['initial','inherit','unset','revert','revert-layer']){
+ t.setAttribute('style','font-weight:700!important;font-size:24px!important');s.font=value;
+ for(var key of ['font-style','font-weight','font-size','line-height','font-family'])if(s.getPropertyValue(key)!==value||s.getPropertyPriority(key)!=='')throw 'CSS-wide shorthand reset';
+}
+t.remove();t.setAttribute('style','font-weight:700!important;font-size:24px!important');
+s.setProperty('font',"ObLiQuE bolder calc(10px + 2px)/calc(1 + 0.5) 'MiXeD, Face',serif",'important');
+if(s.fontStyle!=='oblique'||s.fontWeight!=='bolder'||s.fontSize!=='calc(10px + 2px)'||s.lineHeight!=='calc(1 + 0.5)'||s.fontFamily!=="'MiXeD, Face',serif"||s.getPropertyPriority('font-size')!=='important')throw 'supported detached shorthand';
+s.font='small-caps 16px serif';if(s.fontWeight!=='normal'||s.fontSize!=='16px'||s.getPropertyPriority('font-size')!=='')throw 'whole variant reset';
+s.font='var(--Font)';if(s.fontSize!==''||s.fontWeight!==''||s.getPropertyPriority('font-size')!=='')throw 'pending whole shorthand reset';
+s.font='16px serif';document.body.appendChild(t);if(s.fontSize!=='16px'||getComputedStyle(t).fontWeight!=='400')throw 'reattached shorthand recovery';
+"#);
+}
+
+#[test]
+fn css_font_shorthand_replacement_invalid_values_and_conversions_preserve_source() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;t.setAttribute('style','font-weight:700!important;font-size:24px!important;opacity:0.5');
+var before=t.getAttribute('style'),o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+for(var value of ['nonsense','-1px serif','16px','italic italic 16px serif','16px/ serif']){s.font=value;s.setProperty('font',value,'important');}
+s.setProperty('font','16px serif','urgent');if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'invalid shorthand changed source';
+var order='';s.setProperty({toString:function(){order+='n';return 'font';}},{toString:function(){order+='v';return '16px serif';}},{toString:function(){order+='p';return 'urgent';}});
+if(order!=='nvp'||t.getAttribute('style')!==before||o.takeRecords().length)throw 'conversion order changed';
+var caught=false;try{s.font={toString:function(){throw 'conversion';}};}catch(e){caught=true;}
+if(!caught||t.getAttribute('style')!==before||o.takeRecords().length)throw 'throwing conversion changed source';
+s.font='16px serif';if(s.fontSize!=='16px'||s.fontWeight!=='normal'||o.takeRecords().length!==1)throw 'valid recovery';
+"#);
+}
+
+#[test]
+fn css_font_shorthand_replacement_exact_native_budgets_and_output_limit_are_atomic() {
+    let (mut d, mut f, mut p) = fixture();
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    let raw="font:16px serif;font-weight:700!important;font-size:24px!important;opacity:0.5;--Tone:red";
+    let reset=format!("document.getElementById('target').setAttribute('style','{raw}');");
+    const FUNDS:usize=usize::MAX/4;
+    for copies in [false,true] {
+        run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+        let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"font","16px serif","").unwrap();
+        let needed=FUNDS-if copies {b.state.copy_work}else{b.state.host_work};assert!(needed>1);drop(b);
+        for budget in [0,needed-1,needed] {
+            run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+            if copies {p.state.copy_work=budget;}else{p.state.host_work=budget;}
+            let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,"font","16px serif","");
+            if budget<needed {assert!(result.is_err(),"copies={copies} budget={budget}");assert_eq!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits);}else{assert!(result.is_ok());assert_ne!(b.doc.attr(n,"style"),Some(raw));}
+        }
+    }
+    run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+    let output=replace(raw,"font","16px serif","",usize::MAX,&mut p.state).unwrap().unwrap();
+    p.begin_job();assert!(replace(raw,"font","16px serif","",output.len()-1,&mut p.state).is_err());assert_eq!(d.attr(n,"style"),Some(raw));
+    p.begin_job();assert_eq!(replace(raw,"font","16px serif","",output.len(),&mut p.state).unwrap(),Some(output));
+    run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.font='16px serif';if(s.fontWeight!=='normal'||s.fontSize!=='16px'||s.getPropertyPriority('font-size')!=='')throw 'funded shorthand recovery';");
+}
