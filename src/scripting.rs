@@ -295,6 +295,8 @@ mod script_meta_element;
 mod script_title_element;
 #[path = "script_history.rs"]
 mod script_history;
+#[path = "script_crypto_random.rs"]
+mod script_crypto_random;
 #[path = "script_performance.rs"]
 mod script_performance;
 #[cfg(test)]
@@ -314,6 +316,7 @@ const IMAGE_FACTORY: u32 = 10;
 const HISTORY: u32 = 11;
 const PERFORMANCE_TIMING:u32=12;
 const DOCUMENT_FONTS: u32 = 13;
+const CRYPTO: u32 = 18;
 // Handles 14 and 15 are reserved for performance objects.
 const SCREEN: u32 = 16;
 const LOCATION_ANCESTOR_ORIGINS: u32 = 17;
@@ -1410,6 +1413,7 @@ impl Page {
             ("console", CONSOLE),
             ("navigator", NAVIGATOR),
             ("clientInformation", NAVIGATOR),
+            ("crypto", CRYPTO),
             ("location", LOCATION),
             ("history", HISTORY),
             ("performance", PERFORMANCE),
@@ -1460,6 +1464,7 @@ impl Page {
         for (object, method) in [
             (NAVIGATOR, "javaEnabled"),
             (NAVIGATOR, "sendBeacon"),
+            (CRYPTO, "randomUUID"),
             (PLUGINS, "item"),
             (PLUGINS, "namedItem"),
             (PLUGINS, "refresh"),
@@ -1493,6 +1498,8 @@ impl Page {
         ] {
             let function = if object == HISTORY {
                 runtime.host_method_with_length(object, method, script_history::history_method_length(method).unwrap())
+            } else if object == CRYPTO {
+                runtime.host_method_with_length(object, method, 0)
             } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
                 runtime.host_method_with_length(object, method, 1)
             } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
@@ -1510,6 +1517,7 @@ impl Page {
         runtime
             .bind_host_object(NAVIGATOR, &navigator_methods)
             .expect("fixed navigator object");
+        runtime.bind_host_object(CRYPTO, &[]).expect("fixed crypto object");
         let image = runtime
             .define_host_constructor("Image", IMAGE_FACTORY, "Image")
             .expect("fixed image constructor");
@@ -5528,6 +5536,7 @@ impl Host for Bridge<'_> {
                 || dom_tree::node_constant(property).is_some();
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
+        if object == CRYPTO { return property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
         object != NAVIGATOR || navigator_readonly(property)
     }
 
@@ -6980,6 +6989,11 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if object == CRYPTO && method == "randomUUID"
+            && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
+        {
+            return Err(("SecurityError", "Crypto.randomUUID requires a secure document context.".into()));
+        }
         if node_walk_getter(method) && node_index(object).is_some_and(|node| self.dom_accessible(node))
             && self.inert_interface(object).is_none()
         {
@@ -7759,6 +7773,11 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if object == CRYPTO {
+            return (property == "randomUUID"
+                && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
+                .then_some("randomUUID");
+        }
         if self.direct_element_name(object, property) { return None; }
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
             return match property { "item" => Some("item"), "contains" => Some("contains"), _ => None };
@@ -7833,6 +7852,7 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if object == CRYPTO && method == "randomUUID" { return receiver == CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
             return receiver == object;
         }
@@ -8293,7 +8313,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION_ANCESTOR_ORIGINS { self.state.work(1)?; return Ok(Vec::new()); }
         if self.frame_ancestor_origin(object).is_some() { self.state.work(1)?; return Ok(vec!["0".into()]); }
         // Screen and timing attributes are inherited.
-        if matches!(object, PERFORMANCE_TIMING | SCREEN) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
+        if matches!(object, PERFORMANCE_TIMING | SCREEN | CRYPTO) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
@@ -8418,7 +8438,7 @@ impl Host for Bridge<'_> {
                 }
             });
         }
-        if object == NAVIGATOR {
+        if matches!(object, NAVIGATOR | CRYPTO) {
             return Ok(None);
         }
         Err(unsupported_own_property(object,property))
@@ -8477,7 +8497,7 @@ impl Host for Bridge<'_> {
         }
         // Native Navigator attributes live on its fixed prototype. Deleting an
         // absent own property does not remove or alter that native information.
-        if object == NAVIGATOR {
+        if matches!(object, NAVIGATOR | CRYPTO) {
             return Ok(true);
         }
         Err("Deleting this native host property is not implemented.".into())
@@ -8943,6 +8963,7 @@ impl Host for Bridge<'_> {
                 | "console"
                 | "navigator"
                 | "clientInformation"
+                | "crypto"
                 | "location"
                 | "history"
                 | "addEventListener"
@@ -8959,7 +8980,7 @@ impl Host for Bridge<'_> {
         if window == WINDOW {
             return Ok(&[("window", true), ("self", true), ("globalThis", false),
                 ("document", true), ("console", true), ("navigator", true),
-                ("clientInformation", true), ("location", true), ("performance", true),
+                ("clientInformation", true), ("crypto", true), ("location", true), ("performance", true),
                 ("scrollX", false), ("scrollY", false), ("pageXOffset", false), ("pageYOffset", false),
                 ("innerWidth", false), ("innerHeight", false), ("screen", false),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("oncancel", true), ("onsubmit", true), ("onformdata", true),
@@ -9066,6 +9087,9 @@ impl Host for Bridge<'_> {
                     || location.property(property).is_some()
             }));
         }
+        if object == CRYPTO {
+            return Ok(property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+        }
         if object == NAVIGATOR {
             return Ok(matches!(
                 property,
@@ -9161,6 +9185,7 @@ impl Host for Bridge<'_> {
                     | "console"
                     | "navigator"
                     | "clientInformation"
+                    | "crypto"
                     | "history"
                     | "addEventListener"
                     | "removeEventListener"
@@ -9573,6 +9598,10 @@ impl Host for Bridge<'_> {
             return Ok(self.state.navigation_timing.and_then(|t| t.value(property))
                 .map_or(Value::Undefined, |n| Value::Number(n as f64)));
         }
+        if object == CRYPTO {
+            self.state.work(1)?;
+            return Ok(Value::Undefined);
+        }
         if object == NAVIGATOR {
             return Ok(match property {
                 "userAgent" => Value::String(crate::http::USER_AGENT.into()),
@@ -9687,6 +9716,7 @@ impl Host for Bridge<'_> {
                 "performance" => Ok(Value::Host(PERFORMANCE)),
                 "screen" => Ok(Value::Host(SCREEN)),
                 "navigator" | "clientInformation" => Ok(Value::Host(NAVIGATOR)),
+                "crypto" => Ok(Value::Host(CRYPTO)),
                 "location" => self.location_handle(),
                 "scrollX" | "scrollY" | "pageXOffset" | "pageYOffset" | "innerWidth" | "innerHeight" => self.window_viewport_property(property),
                 "addEventListener" | "removeEventListener" => Err("Reading native method values is not implemented yet; direct calls are supported.".into()),
@@ -11081,6 +11111,14 @@ impl Host for Bridge<'_> {
             };
             return Ok(node.map_or(Value::Null, |node| Value::Host(node_handle(node))));
         }
+        if object == CRYPTO && method == "randomUUID" {
+            if !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)) {
+                return Err("Crypto.randomUUID requires a secure document context.".into());
+            }
+            self.state.work(1)?;
+            self.state.copies(36)?;
+            return Ok(Value::String(script_crypto_random::random_uuid()?));
+        }
         if object == NAVIGATOR && method == "javaEnabled" {
             return Ok(Value::Bool(false));
         }
@@ -11213,7 +11251,7 @@ impl Host for Bridge<'_> {
                 "Style method {method:?} is not supported with these arguments."
             ));
         }
-        if matches!(object, DOCUMENT | WINDOW | CONSOLE | NAVIGATOR) {
+        if matches!(object, DOCUMENT | WINDOW | CONSOLE | NAVIGATOR | CRYPTO) {
             return Err(format!(
                 "{} method {method:?} is not supported in this subset.",
                 if object == DOCUMENT {
@@ -11222,6 +11260,8 @@ impl Host for Bridge<'_> {
                     "Window"
                 } else if object == NAVIGATOR {
                     "Navigator"
+                } else if object == CRYPTO {
+                    "Crypto"
                 } else {
                     "Console"
                 }
@@ -13143,6 +13183,56 @@ document.title='Supported capabilities only';
         );
         assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "Supported capabilities only");
+    }
+
+    #[test]
+    fn secure_page_crypto_random_uuid_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/form",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at(
+            "<body><input id=draft value=before></body>",
+            &[r#"
+var first = crypto.randomUUID(), second = window.crypto.randomUUID();
+var wrongReceiver=false;try{crypto.randomUUID.call({})}catch(e){wrongReceiver=true}
+if (!wrongReceiver || crypto !== window.crypto || first === second || first.length !== 36 ||
+    first[14] !== '4' || '89ab'.indexOf(first[19]) < 0 ||
+    first !== first.toLowerCase() || first.split('-').map(function(x){return x.length}).join(',') !== '8,4,4,4,12' ||
+    document.getElementById('draft').value !== 'before') throw Error('crypto UUID format or identity');
+document.title = 'Secure UUID ready';
+"#],
+            Some(&location),
+        );
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Secure UUID ready");
+    }
+
+    #[test]
+    fn crypto_uuid_rejects_insecure_and_relocated_document_contexts() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/next", &home).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+if(typeof crypto.randomUUID!=='undefined' || 'randomUUID' in crypto)throw 'insecure Crypto exposure';
+var refused=false;try{crypto.randomUUID()}catch(e){refused=true}
+if(!refused || crypto!==window.crypto)throw 'insecure Crypto authority';
+document.title='Insecure UUID refused';
+"#], Some(&insecure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Insecure UUID refused");
+
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[r#"
+var saved=crypto.randomUUID;if(typeof saved!=='function')throw 'missing saved method';
+"#], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var denied=false;try{saved.call(crypto)}catch(e){denied=true}
+if(!denied)throw 'saved secure method crossed into insecure document';
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
     }
 
     #[test]
