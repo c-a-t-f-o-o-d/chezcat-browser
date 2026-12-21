@@ -2778,6 +2778,7 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
     let mut weight = 400;
     let mut weight_source = "normal";
     let mut style_source = "normal";
+    let mut variant_source = "normal";
     let mut italic = false;
     let mut weight_seen = false;
     let mut style_seen = false;
@@ -2850,12 +2851,14 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
                 "font-family" => value[position..].trim().to_owned(),
                 "font-weight" => weight_source.to_ascii_lowercase(),
                 "font-style" => style_source.to_ascii_lowercase(),
+                "font-variant" => variant_source.to_owned(),
                 _ => unreachable!("checked font component"),
             });
             return Some(((token, line, families, weight, italic), specified));
         }
         match token.as_str() {
-            "normal" | "small-caps" => {}
+            "normal" => {}
+            "small-caps" => { variant_source = "small-caps"; }
             "italic" | "oblique" if !style_seen => {
                 italic = true;
                 style_source = &value[start..position];
@@ -2889,6 +2892,45 @@ pub(crate) fn specified_font_component(value: &str, name: &str, meter: &mut CssB
         meter.copies(copies.saturating_mul(2))?;
     }
     Ok(font_shorthand_component(value.trim(), 400, Some(name)).and_then(|(_, text)| text))
+}
+
+
+/// The represented font longhands share one finite shorthand grammar.
+pub(crate) const FONT_COMPONENT_NAMES: [&str; 5] = [
+    "font-style", "font-weight", "font-size", "line-height", "font-family",
+];
+
+/// Expand only a shorthand whose other components can be retained independently.
+/// Pending substitution and unrepresented variant state must not be discarded.
+pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>) -> Result<Option<[String; 5]>, String> {
+    // One variant check and five component projections use the same parser.
+    // Fund all six source passes and their allocations before parsing.
+    meter.source(value.len().saturating_mul(6))?;
+    if value.len() > 2048 { return Ok(None); }
+    let lower = value.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+        return Ok(Some(std::array::from_fn(|_| lower.clone())));
+    }
+    if custom_properties::has_var(value) {
+        return if custom_properties::valid_syntax(value) {
+            Err("Individual font removal cannot split a pending-substitution shorthand.".into())
+        } else { Ok(None) };
+    }
+    if lower.as_bytes().windows(5).any(|part| part == b"calc(") {
+        let (work, copies) = sizing_math::cost(value);
+        meter.work(work.saturating_mul(12))?;
+        meter.copies(copies.saturating_mul(12))?;
+    }
+    let Some((_, variant)) = font_shorthand_component(value.trim(), 400, Some("font-variant")) else { return Ok(None); };
+    if variant.as_deref() != Some("normal") {
+        return Err("Individual font removal cannot discard an unrepresented font variant.".into());
+    }
+    // Source admission covers the bounded parse passes and temporary storage.
+    // Each projection uses exactly the already-admitted renderer grammar.
+    Ok(Some(std::array::from_fn(|i| {
+        font_shorthand_component(value.trim(), 400, Some(FONT_COMPONENT_NAMES[i]))
+            .expect("same admitted font source").1.expect("requested font component")
+    })))
 }
 
 // Only top-level blocks are enabled. Conditional rules stay outside the current
