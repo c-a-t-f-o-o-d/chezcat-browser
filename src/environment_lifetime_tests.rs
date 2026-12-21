@@ -94,6 +94,54 @@ fn assert_accounting(runtime: &Runtime) {
 }
 
 #[test]
+fn borrowed_string_key_preserves_read_admission_and_value() {
+    for (name, maximum_name_bytes, missing_receiver) in [
+        ("entry", usize::MAX, false),
+        ("é", usize::MAX, false),
+        ("entry", 4, false),
+        ("entry", usize::MAX, true),
+    ] {
+        for steps in 0..=5 {
+            for copy_bytes in 0..=3 * name.len() + 1 {
+                let mut observations = Vec::new();
+                for borrowed in [false, true] {
+                    let mut runtime = Runtime::for_test();
+                    let row = runtime.execute("({'entry': 7, 'é': 9});", &mut NoHost).unwrap();
+                    let object = if missing_receiver { Value::Null } else { row };
+                    let key = Value::String(name.to_owned());
+                    runtime.begin_job();
+                    runtime.steps = steps;
+                    runtime.copy_bytes = copy_bytes;
+                    if maximum_name_bytes != usize::MAX {
+                        runtime.limits.capacity.property_bytes = maximum_name_bytes;
+                    }
+                    let result = (|| -> Result<Value, Fault> {
+                        if borrowed {
+                            return runtime.read_reference(&Reference::ComputedProperty(object, key), &mut NoHost);
+                        }
+                        runtime.step()?;
+                        Runtime::require_property_receiver(&object)?;
+                        let copy = runtime.copy_value(&key)?;
+                        let PropertyKey::String(property) = runtime.property_key(copy, &mut NoHost)? else {
+                            panic!("expected a scalar string property key");
+                        };
+                        runtime.read_property(&object, &property, &mut NoHost)
+                    })();
+                    observations.push((
+                        result.map(|v| v.to_text()).map_err(Fault::display),
+                        runtime.steps,
+                        runtime.copy_bytes,
+                        runtime.work_attribution.failure_report(),
+                    ));
+                    assert_accounting(&runtime);
+                }
+                assert_eq!(observations[0], observations[1], "key {name:?}, steps {steps}, copy bytes {copy_bytes}");
+            }
+        }
+    }
+}
+
+#[test]
 fn environment_lifetime_long_single_job_reuses_uncaptured_blocks_and_calls() {
     for source in [
         "var n=0;while(n<6000){{let local=n;{const next=local+1;n=next;}}}n;",
