@@ -7,6 +7,34 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_authenticates_hmac_payload() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-crypto-hmac-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before MAC</title><body>
+<input id=draft value=before><script>
+var keyBytes=new Uint8Array(20);keyBytes.fill(11);
+var message=new Uint8Array([72,105,32,84,104,101,114,101]);
+crypto.subtle.importKey('raw',keyBytes,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']).then(function(key){
+  return crypto.subtle.sign('HMAC',key,message).then(function(mac){
+    return crypto.subtle.verify('HMAC',key,mac,message).then(function(valid){
+      if(!valid||document.getElementById('draft').value!=='before')throw 'actual App HMAC';
+      document.title='HMAC App ready';
+    });
+  });
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"HMAC App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
 fn actual_app_local_document_hashes_bytes_with_subtle_digest() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-crypto-digest-{}.html", std::process::id(),
