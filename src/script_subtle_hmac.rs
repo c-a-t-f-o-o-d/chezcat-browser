@@ -1105,11 +1105,11 @@ impl Runtime {
         if self.buffer_is_detached(iv_range.0) {
             return Err(Fault::exception("TypeError", "AES-GCM IV is detached."));
         }
-        if iv_range.2 != 12 {
-            return self.hmac_error("OperationError", "AES-GCM requires a 96-bit IV.");
+        if !matches!(iv_range.2, 8 | 12 | 16) {
+            return self.hmac_error("OperationError", "AES-GCM IV must be 64, 96 or 128 bits.");
         }
-        let mut nonce = [0u8; 12];
-        nonce.copy_from_slice(self.binary_source_bytes(iv_range)?);
+        let mut iv = [0u8; 16];
+        iv[..iv_range.2].copy_from_slice(self.binary_source_bytes(iv_range)?);
         let aad_value = self.get_property_with_host(algorithm_id, "additionalData", host)?;
         let aad_range = if matches!(aad_value, Value::Undefined) {
             None
@@ -1133,6 +1133,9 @@ impl Runtime {
             }
             bits / 8
         };
+        if iv_range.2 != 12 && tag_bytes != 16 {
+            return self.hmac_error("OperationError", "Non-96-bit AES-GCM IVs require a 128-bit tag.");
+        }
         let data_range = self.binary_source_range(&args[2])?;
         if self.buffer_is_detached(data_range.0) {
             return Err(Fault::exception("TypeError", "AES-GCM data is detached."));
@@ -1170,9 +1173,9 @@ impl Runtime {
         input.0.extend_from_slice(self.binary_source_bytes(data_range)?);
         self.check_execution_time()?;
         let output = if method == "encrypt" {
-            crate::crypto_aes_gcm::seal_with_tag(&secret.0, &nonce, &aad, &input.0, tag_bytes)
+            crate::crypto_aes_gcm::seal_with_iv(&secret.0, &iv[..iv_range.2], &aad, &input.0, tag_bytes)
         } else {
-            crate::crypto_aes_gcm::open_with_tag(&secret.0, &nonce, &aad, &input.0, tag_bytes)
+            crate::crypto_aes_gcm::open_with_iv(&secret.0, &iv[..iv_range.2], &aad, &input.0, tag_bytes)
         }.map_err(|_| Fault::exception("OperationError", "AES-GCM operation failed."))?;
         let output = Sensitive(output);
         let buffer = self.new_buffer(output.0.len())?;
