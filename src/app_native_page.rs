@@ -325,12 +325,13 @@ impl App {
         let mailbox = Arc::new(Mutex::new(None::<ViewportRequest>));
         let incoming = mailbox.clone();
         let mut view = None;
-        let (mut worker, handoff) = pool.reserve_with_history(*tab, 16, self.wake.clone(), move |doc, signal| {
+        let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), move |doc, signal| {
             // Release the mailbox before dropping the old request or rendering.
             let next = incoming.lock().map_err(|_| "Page viewport mailbox is unavailable.")?.take();
             if let Some(next) = next { view = Some(next); }
             view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)
-        }).map_err(|error| error.to_string())?;
+        }, |frame, input, generation| input.refresh_background_hit(frame, generation))
+            .map_err(|error| error.to_string())?;
         worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;
         Ok(Some(InitialPageWorker { worker, handoff, mailbox }))
     }

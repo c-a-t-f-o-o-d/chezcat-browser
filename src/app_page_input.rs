@@ -68,6 +68,15 @@ pub(crate) struct Request {
     action: PageInput,
     view: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pending_control: Option<PendingControlHit>,
+    background: Option<BackgroundHit>,
+}
+
+#[derive(Clone, Copy)]
+struct BackgroundHit {
+    revision: u64,
+    scroll: i32,
+    scroll_x: i32,
+    element: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +101,35 @@ struct PendingControlHit {
 }
 
 impl Request {
+    pub(super) fn background_needs_fresh_hit(&self, generation: u64) -> bool {
+        self.background.is_some()
+            && self.view.as_ref().is_some_and(|view| view.load(std::sync::atomic::Ordering::Acquire))
+            && matches!(self.action, PageInput::Press {
+                generation: Some(previous), target: Target::Background, button: 0, ..
+            } if previous != generation)
+    }
+
+    pub(super) fn refresh_background_hit(
+        &mut self, frame: &super::page_presentation::NativePageFrame, current: u64,
+    ) {
+        let Some(basis) = self.background else { return; };
+        if frame.dom_generation != Some(current) || frame.revision != basis.revision || frame.paint_refused
+            || frame.scroll != basis.scroll || frame.scroll_x != basis.scroll_x
+            || !self.background_needs_fresh_hit(current)
+        {
+            return;
+        }
+        let PageInput::Press { generation, x, y, .. } = &mut self.action else { return; };
+        let viewport = &frame.viewport;
+        let element = viewport.element_node_at(*x, *y);
+        if element == basis.element && viewport.control_at(*x, *y).is_none()
+            && viewport.link_node_at(*x, *y).is_none()
+            && (element.is_none() || viewport.rendered_summaries.is_empty())
+        {
+            *generation = Some(current);
+        }
+    }
+
     pub(super) fn key_down_for_text(&self) -> Option<InputId> {
         match &self.action {
             PageInput::Key(input, None, None) if input.down => Some(self.id),
@@ -120,6 +158,7 @@ impl Request {
             action: PageInput::Hover { generation: None, node },
             view: Some(view.clone()),
             pending_control: None,
+            background: None,
         }
     }
 }
@@ -1374,7 +1413,16 @@ impl App {
             | PageInput::Key(_, _, Some(_)) => Some(self.native_input_view(origin)?),
             _ => None,
         };
-        let request = Request { id, action, view, pending_control };
+        let background = match &action {
+            PageInput::Press { target: Target::Background, generation: Some(_), button: 0, x, y, .. } => {
+                self.native_input_frame().filter(|frame| !frame.paint_refused).map(|frame| BackgroundHit {
+                    revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
+                    element: frame.viewport.element_node_at(*x, *y),
+                })
+            }
+            _ => None,
+        };
+        let request = Request { id, action, view, pending_control, background };
         let pending = if pending_control.is_none() && self.native_input.pending.is_empty() && !self.native_navigation_pending() {
             match self.try_native_page_command(Command::NativeInput(origin, request)) {
                 Ok(_) => None,
@@ -2727,6 +2775,89 @@ form.onformdata = function(e) {
             }
             assert!(app.native_input_pending(),"The fixture must exercise worker backpressure");
             drive(app,&|a|a.native_page_frame().is_some_and(|f|f.title==expected));
+        }).unwrap();
+    }
+
+    #[test]
+    fn background_press_uses_only_a_current_unchanged_noninteractive_hit() {
+        use super::super::page_worker::InspectorCommand;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let html = "<!doctype html><title>ready</title><input id=field><span id=note></span>\
+            <button id=cover style='display:none;position:fixed;left:140px;top:50px;width:150px;height:120px'>Cover</button>";
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(400, 250);
+            let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), true).unwrap();
+            loaded.location = crate::navigation::address("https://example.test/background-hit",
+                &crate::navigation::Location::home()).unwrap();
+            loaded.base = loaded.location.clone();
+            loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+            loaded.raw = html.into();
+            loaded.initial_viewport = None;
+            loaded.scripts = vec![crate::loader::Script { node: 0, label: "Background hit witness".into(),
+                source: "document.title='ready';".into() }];
+            assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+            let drive = |app: &mut App, predicate: &dyn Fn(&App) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !predicate(app) {
+                    assert!(Instant::now() < deadline, "Waiting for the background frame: {}", app.status);
+                    if !app.poll_native_page() { std::thread::sleep(Duration::from_millis(1)); }
+                }
+            };
+            drive(app, &|app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+            let x = 220;
+            let window_y = app.content_top() + 95;
+            let (before, Target::Background, y) = app.displayed_input_target(x, window_y).unwrap() else {
+                panic!("The original position must be background.");
+            };
+            let frame = app.native_input_frame().unwrap();
+            let basis = BackgroundHit { revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
+                element: frame.viewport.element_node_at(x, y) };
+            let origin = app.native_page_origin().unwrap();
+            let view = Arc::new(AtomicBool::new(true));
+            let request = |background| Request {
+                id: InputId { origin, sequence: 1 },
+                action: PageInput::Press { generation: before, target: Target::Background,
+                    rect: None, x, y, shift: false, button: 0 },
+                view: Some(view.clone()), pending_control: None, background: Some(background),
+            };
+            let generation = |request: &Request| match request.action {
+                PageInput::Press { generation, .. } => generation,
+                _ => unreachable!(),
+            };
+            let evaluate = |app: &mut App, source: &str| {
+                assert!(app.try_native_page_command(Command::Inspector(
+                    origin, InspectorCommand::Evaluate(source.into()),
+                )).is_ok());
+            };
+            evaluate(app, "document.getElementById('note').setAttribute('title','unrelated');");
+            drive(app, &|app| app.native_input_frame().is_some_and(|frame| frame.dom_generation != before));
+            let frame = app.native_input_frame().unwrap();
+            let fresh = frame.dom_generation.unwrap();
+            let mut unchanged = request(basis);
+            unchanged.refresh_background_hit(frame, fresh);
+            assert_eq!(generation(&unchanged), Some(fresh));
+            let mut superseded = request(BackgroundHit { revision: basis.revision + 1, ..basis });
+            superseded.refresh_background_hit(frame, fresh);
+            assert_eq!(generation(&superseded), before);
+            view.store(false, Ordering::Release);
+            let mut cancelled = request(basis);
+            cancelled.refresh_background_hit(frame, fresh);
+            assert_eq!(generation(&cancelled), before);
+            view.store(true, Ordering::Release);
+
+            evaluate(app, "document.getElementById('cover').style.display='block';");
+            drive(app, &|app| app.displayed_input_target(x, window_y)
+                .is_some_and(|(_, target, _)| matches!(target, Target::Control(_))));
+            let frame = app.native_input_frame().unwrap();
+            let mut covered = request(basis);
+            covered.refresh_background_hit(frame, frame.dom_generation.unwrap());
+            assert_eq!(generation(&covered), before);
         }).unwrap();
     }
 
