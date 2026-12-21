@@ -13498,6 +13498,25 @@ crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveBits'])
     }
 
     #[test]
+    fn crypto_subtle_pbkdf2_derive_key_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2-derived-key",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var salt=new Uint8Array([115,97,108,116]);
+crypto.subtle.importKey('raw',new Uint8Array([112,97,115,115,119,111,114,100]),'PBKDF2',false,['deriveKey'])
+.then(function(base){return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:2},base,{name:'HMAC',hash:'SHA-256',length:256},false,['sign','verify'])})
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='HMAC'||key.algorithm.length!==256||key.usages.join(',')!=='sign,verify')throw Error('Derived key policy');
+ return crypto.subtle.sign('HMAC',key,new Uint8Array([6])).then(function(mac){return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([6]))});
+}).then(function(valid){if(!valid)throw Error('Password authentication');document.title='PBKDF2 deriveKey ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "PBKDF2 deriveKey ready");
+    }
+
+    #[test]
     fn crypto_subtle_hkdf_derive_key_secure_page_witness() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/hkdf-key",
