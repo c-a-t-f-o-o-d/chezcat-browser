@@ -1130,10 +1130,10 @@ impl Runtime {
         if self.buffer_is_detached(iv_range.0) {
             return Err(Fault::exception("TypeError", "AES-GCM IV is detached."));
         }
-        if !matches!(iv_range.2, 8 | 12 | 16) {
-            return self.hmac_error("OperationError", "AES-GCM IV must be 64, 96 or 128 bits.");
+        if !(8..=64).contains(&iv_range.2) {
+            return self.hmac_error("OperationError", "AES-GCM IV must be between 64 and 512 bits.");
         }
-        let mut iv = [0u8; 16];
+        let mut iv = [0u8; 64];
         iv[..iv_range.2].copy_from_slice(self.binary_source_bytes(iv_range)?);
         let aad_value = self.get_property_with_host(algorithm_id, "additionalData", host)?;
         let aad_range = if matches!(aad_value, Value::Undefined) {

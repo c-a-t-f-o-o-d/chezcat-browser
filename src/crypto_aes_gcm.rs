@@ -96,8 +96,8 @@ fn check_tag_bytes(tag_bytes: usize) -> Result<(), String> {
 
 fn check_iv_tag(iv: &[u8], tag_bytes: usize) -> Result<(), String> {
     check_tag_bytes(tag_bytes)?;
-    if !matches!(iv.len(), 8 | 12 | 16) {
-        return Err("AES-GCM IV must be 64, 96 or 128 bits.".into());
+    if !(8..=64).contains(&iv.len()) {
+        return Err("AES-GCM IV must be between 64 and 512 bits.".into());
     }
     if iv.len() != 12 && tag_bytes != TAG_BYTES {
         return Err("Non-96-bit AES-GCM IVs require a full tag.".into());
@@ -697,10 +697,48 @@ mod tests {
         let mut changed = sealed.clone();
         changed[sealed.len() - 1] ^= 1;
         assert!(open_with_iv(&key, &iv, b"header", &changed, 16).is_err());
-        for iv_length in [0, 1, 7, 9, 15, 17] {
+        for iv_length in [0, 1, 7, 65] {
             assert!(seal_with_iv(&key, &vec![0; iv_length], b"", b"", 16).is_err());
         }
         assert!(seal_with_iv(&key, &iv, b"", b"", 12).is_err());
+    }
+
+    // NIST proposed GCM specification, Appendix B, Test Case 12 (480-bit IV).
+    #[test]
+    fn nist_gcm_480_bit_iv_published_case12() {
+        let key = hex("feffe9928665731c6d6a8f9467308308feffe9928665731c");
+        let iv = hex(concat!(
+            "9313225df88406e555909c5aff5269aa",
+            "6a7a9538534f7da1e4c303d2a318a728",
+            "c3c0c95156809539fcf0e2429a6b5254",
+            "16aedbf5a0de6a57a637b39b",
+        ));
+        let aad = hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+        let plaintext = hex(concat!(
+            "d9313225f88406e5a55909c5aff5269a",
+            "86a7a9531534f7da2e4c303d8a318a72",
+            "1c3c0c95956809532fcf0e2449a6b525",
+            "b16aedf5aa0de657ba637b39",
+        ));
+        let mut expected = hex(concat!(
+            "d27e88681ce3243c4830165a8fdcf9ff",
+            "1de9a1d8e6b447ef6ef7b79828666e45",
+            "81e79012af34ddd9e2f037589b292db3",
+            "e67c036745fa22e7e9b7373b",
+        ));
+        expected.extend_from_slice(&hex("dcf566ff291c25bbb8568fc3d376a6d9"));
+        assert_eq!(iv.len(), 60);
+        let aes = Aes::new(&key).unwrap();
+        assert_eq!(initial_counter(&aes, &iv), <[u8; 16]>::try_from(hex("4505cdc367a054c5002820e96aebef27")).unwrap());
+        assert_eq!(seal_with_iv(&key, &iv, &aad, &plaintext, 16).unwrap(), expected);
+        assert_eq!(open_with_iv(&key, &iv, &aad, &expected, 16).unwrap(), plaintext);
+        let mut altered = expected.clone(); altered[0] ^= 1;
+        assert!(open_with_iv(&key, &iv, &aad, &altered, 16).is_err());
+        assert!(seal_with_iv(&key, &iv, &aad, &plaintext, 12).is_err());
+        let edge = [0x5a; 64];
+        let sealed = seal_with_iv(&key, &edge, &aad, &plaintext, 16).unwrap();
+        assert_eq!(open_with_iv(&key, &edge, &aad, &sealed, 16).unwrap(), plaintext);
+        assert!(seal_with_iv(&key, &[0; 65], &aad, &plaintext, 16).is_err());
     }
 
 }
