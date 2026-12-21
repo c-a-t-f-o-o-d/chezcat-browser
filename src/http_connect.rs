@@ -162,7 +162,7 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
                 [0x2001, 1, 0, 0, 0, 0, 0, 1..=3]
                     | [0x2001, 3, ..]
                     | [0x2001, 4, 0x0112, ..]
-                    | [0x2001, 0x0020..=0x003f, ..]);
+                    | [0x2001, 0x0020..=0x002f, ..]);
             // IANA marks the discard/dummy prefixes, benchmarking /48 and
             // SRv6 SID /16 non-global. A public page must still pass local
             // network admission before it reaches these destinations.
