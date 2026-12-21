@@ -129,8 +129,15 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
             _ => AddressSpace::Public,
         },
         IpAddr::V6(ip) => {
-            if let Some(mapped) = ip.to_ipv4_mapped() {
-                return lna_address_space(IpAddr::V4(mapped));
+            // Preserve the native IPv6 special addresses before decoding
+            // deprecated IPv4-compatible forms (::a.b.c.d).
+            if ip.is_unspecified() || ip.is_loopback() {
+                return AddressSpace::Loopback;
+            }
+            if let Some(embedded) = ip.to_ipv4() {
+                // Rust accepts both IPv4-compatible and IPv4-mapped forms.
+                // Apply the same admission class as their actual IPv4 peer.
+                return lna_address_space(IpAddr::V4(embedded));
             }
             // Recognize local-use translation before general IPv6 ranges.
             // Even an unknown more-specific format needs LNA admission.
@@ -145,9 +152,6 @@ pub(super) fn lna_address_space(address: IpAddr) -> AddressSpace {
                 .or_else(|| six_to_four_ipv4(ip))
             {
                 return lna_address_space(IpAddr::V4(embedded));
-            }
-            if ip.is_unspecified() || ip.is_loopback() {
-                return AddressSpace::Loopback;
             }
             let segments = ip.segments();
             let [first, second, third, fourth, ..] = segments;
