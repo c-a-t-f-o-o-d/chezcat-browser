@@ -18,7 +18,7 @@ Java runtime, or downloaded feature pack is required. This directory contains
 ## Provenance and freshness
 
 The dataset is pinned to upstream Public Suffix List revision
-`8b4c3bc36e0f449abc4e7fb60cd3302535f6bdca`, dated **2026-12-07**. The checked-in
+`12c041cdee5e0c1f58bbb79e9b5bb8866d556023`, dated **2026-12-18**. The checked-in
 `source.dat` is byte-identical to that revision, including its original comments
 and MPL-2.0 header. Its SHA-256, Git blob, byte count, rule counts and source URL
 are in `provenance.json`. This is a dated snapshot, not a promise that future
@@ -30,7 +30,7 @@ historical OpenJDK distribution archive in `tools/reference/public-suffix/`.
 Its notice and hashes remain recorded, but it is no longer the source of the
 built-in rule tables. `check_cookie_suffix_data.py` verifies both the new exact
 source and the historical archive independently, and reports rule changes.
-The new snapshot contains 6,953 ICANN and 3,615 PRIVATE rules without dropping
+The new snapshot contains 6,953 ICANN and 3,658 PRIVATE rules without dropping
 Unicode entries. Offline generation converts normalized Unicode labels to
 ASCII Punycode using Python's standard library. This does not add runtime IDNA
 conversion: the existing URL parser still requires ASCII/punycode.
@@ -76,4 +76,4 @@ is introduced.
 Primary data/format sources:
 - https://publicsuffix.org/list/
 - https://github.com/publicsuffix/list/wiki/Format
-- https://github.com/publicsuffix/list/commit/8b4c3bc36e0f449abc4e7fb60cd3302535f6bdca
+- https://github.com/publicsuffix/list/commit/12c041cdee5e0c1f58bbb79e9b5bb8866d556023

@@ -1,9 +1,9 @@
 {
-  "source_sha256": "fed4bbcb654c5f94a5c5809dc0114680e149efdb4f6feebf4ef1cf7490f9bb6d",
+  "source_sha256": "4354ae7182c0999108c563b45831db34692a7deb5c1721cff458be0be115eb0e",
   "ICANN": 6953,
-  "PRIVATE": 3615,
-  "exact": 10234,
-  "wildcard": 326,
+  "PRIVATE": 3658,
+  "exact": 10276,
+  "wildcard": 327,
   "exception": 8,
-  "generated_sha256": "c242e5b499b01b5c6834b527a0d97a41c8f0358ffef0299dae379c400e57aef0"
+  "generated_sha256": "0b5fcfc5423d0bacc0ad634d24ae61fe39fa5ef51c9e20985f0a4e8578916857"
 }

@@ -95,6 +95,15 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_private_hosting_suffixes_separate_tenants() {
+        for suffix in ["localhost.cc", "cutveysites.com", "plurabase.app"] {
+            assert!(is_public_suffix(suffix), "{suffix}");
+            let tenant = format!("a.{suffix}");
+            assert_eq!(registrable_domain(&tenant), Some(tenant.as_str()), "{suffix}");
+        }
+    }
+
+    #[test]
     fn suffix_wildcards_and_exceptions_obey_longest_matching_rule() {
         for (host, expected) in [
             ("ck", None),
