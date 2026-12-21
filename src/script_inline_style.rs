@@ -587,16 +587,41 @@ fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: us
     Ok(Some(result))
 }
 
-/// Update a physical spacing shorthand and all four represented sides together.
+/// Update a whole physical box shorthand and its represented components together.
 /// The caller has admitted the value; fund the complete result before commit.
-fn replace_box_spacing(existing: &str, name: &str, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
-    let sides = if name == "margin" {
-        ["margin-top", "margin-right", "margin-bottom", "margin-left"]
-    } else {
-        ["padding-top", "padding-right", "padding-bottom", "padding-left"]
+fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    let sides: &[&str] = match name {
+        "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
+        "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
+        "border" => &[
+            "border-width", "border-style", "border-color",
+            "border-top", "border-right", "border-bottom", "border-left",
+            "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+            "border-image", "border-image-source", "border-image-slice",
+            "border-image-width", "border-image-outset", "border-image-repeat",
+        ],
+        _ => return Err("Unsupported physical shorthand.".into()),
+    };
+    let logical: &[&str] = match name {
+        "margin" => &["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"],
+        "padding" => &["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"],
+        _ => &[
+            "border-inline", "border-inline-start", "border-inline-end",
+            "border-block", "border-block-start", "border-block-end",
+            "border-inline-width", "border-inline-style", "border-inline-color",
+            "border-inline-start-width", "border-inline-start-style", "border-inline-start-color",
+            "border-inline-end-width", "border-inline-end-style", "border-inline-end-color",
+            "border-block-width", "border-block-style", "border-block-color",
+            "border-block-start-width", "border-block-start-style", "border-block-start-color",
+            "border-block-end-width", "border-block-end-style", "border-block-end-color",
+        ],
     };
     let belongs = |key: &str| same_name(key, name) || sides.iter().any(|side| same_name(key, side));
-    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    // Cover both source scans and the larger fixed border reset/name inventory.
+    let scan_cost = if name == "border" { 64 } else { 8 };
+    state.work(existing.len().saturating_mul(scan_cost).saturating_add(1))?;
     let mut present = false;
     let mut explicit_side = false;
     let mut last_logical = None;
@@ -604,11 +629,7 @@ fn replace_box_spacing(existing: &str, name: &str, value: &str, priority: &str, 
         let Some((key, _)) = declaration(item) else { continue; };
         present |= belongs(key);
         explicit_side |= sides.iter().any(|side| same_name(key, side));
-        if (if name == "margin" {
-            ["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"]
-        } else {
-            ["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"]
-        }).iter().any(|logical| same_name(key, logical)) { last_logical = Some(index); }
+        if logical.iter().any(|logical| same_name(key, logical)) { last_logical = Some(index); }
     }
     if value.is_empty() && !present { return Ok(None); }
     let important = priority.eq_ignore_ascii_case("important");
@@ -676,8 +697,8 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
-    if matches!(name, "margin" | "padding") {
-        return replace_box_spacing(existing, name, value, priority, limit, state);
+    if matches!(name, "margin" | "padding" | "border") {
+        return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
     if name == "font" {
         return if value.is_empty() {
