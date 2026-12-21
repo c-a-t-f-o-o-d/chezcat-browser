@@ -4312,6 +4312,9 @@ impl Bridge<'_> {
             let value = script_inline_style::easing_declaration(style, self.state, script_inline_style::EasingText::Cssom)?.map_or_else(String::new, |(value, _)| value);
             return self.string(&value);
         }
+        if let Some(value) = script_inline_style::radius_shorthand_component(style, name, self.state)? {
+            return self.string(&value);
+        }
         let Some((_, raw)) = script_inline_style::winner(style, name, self.state)? else {
             return self.string("");
         };
