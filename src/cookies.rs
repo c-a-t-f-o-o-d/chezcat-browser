@@ -1071,6 +1071,16 @@ mod tests {
         crate::url::parse(text).unwrap().0
     }
 
+    #[test]
+    fn refreshed_private_suffix_separates_hosted_tenant_cookies_and_sites() {
+        let first = url("https://a.localhost.cc/");
+        let second = url("https://b.localhost.cc/");
+        let session = Session::default();
+        assert!(session.set_document(&first, "shared=secret; Domain=localhost.cc; Secure; Path=/").is_err());
+        assert!(!same_site(&first, &second));
+        assert!(session.request_header(&second, true, false).is_empty());
+    }
+
     fn request(session: &Session, target: &HttpUrl) -> String {
         session.get_at(target, false, true, false, NOW)
     }

@@ -1,13 +1,13 @@
 {
-  "upstream_revision": "8b4c3bc36e0f449abc4e7fb60cd3302535f6bdca",
-  "upstream_date": "2026-12-07",
-  "upstream_url": "https://raw.githubusercontent.com/publicsuffix/list/8b4c3bc36e0f449abc4e7fb60cd3302535f6bdca/public_suffix_list.dat",
+  "upstream_revision": "12c041cdee5e0c1f58bbb79e9b5bb8866d556023",
+  "upstream_date": "2026-12-18",
+  "upstream_url": "https://raw.githubusercontent.com/publicsuffix/list/12c041cdee5e0c1f58bbb79e9b5bb8866d556023/public_suffix_list.dat",
   "source_representation": "Byte-identical pinned upstream Public Suffix List, with original comments and MPL-2.0 header",
-  "source_sha256": "fed4bbcb654c5f94a5c5809dc0114680e149efdb4f6feebf4ef1cf7490f9bb6d",
-  "source_git_blob": "0a64b03425d5600c3165dcbd957410e530274df2",
-  "source_bytes": 350442,
+  "source_sha256": "4354ae7182c0999108c563b45831db34692a7deb5c1721cff458be0be115eb0e",
+  "source_git_blob": "f3b9f263cd771d27621e343087627acb3f152edf",
+  "source_bytes": 353761,
   "icann_rules": 6953,
-  "private_rules": 3615,
+  "private_rules": 3658,
   "historical_distribution": {
     "upstream_revision": "823beb1425def931c8b0b170a6bc33b424c3f9b0",
     "upstream_date": "2025-05-12",
@@ -18,5 +18,5 @@
   },
   "runtime_network": false,
   "license": "MPL-2.0",
-  "freshness": "Pinned at 2026-12-07; review and refresh against current PSL before future distribution. No runtime update."
+  "freshness": "Pinned at 2026-12-18; review and refresh against current PSL before future distribution. No runtime update."
 }
