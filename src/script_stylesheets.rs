@@ -503,7 +503,8 @@ impl Bridge<'_> {
             self.state
                 .dynamic
                 .policy
-                .allows_external_style(usize::MAX, key.nonce.as_deref(), &target)?;
+                .allows_external_style_redirected_with_mode(
+                    usize::MAX, key.nonce.as_deref(), &target, false, mode)?;
             Ok(target)
         })();
         let (target, error) = match prepare {

@@ -613,7 +613,8 @@ impl Bridge<'_> {
             self.state
                 .dynamic
                 .policy
-                .allows_script_request(policy_node, nonce.as_deref(), &target, insertion)?;
+                .allows_script_request_redirected_with_mode(
+                    policy_node, nonce.as_deref(), &target, insertion, false, cors_mode)?;
             Ok(target)
         })();
         let (target, error) = match prepare {

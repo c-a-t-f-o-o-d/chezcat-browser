@@ -517,7 +517,7 @@ fn fetch(
         // The HTTP pool calls this once before each hop, including redirects.
         // Keep CSP authority checks on every hop; only its path rule changes.
         let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
-        job.request.policy.allows_script_request_redirected(
+        job.request.policy.allows_script_request_redirected_with_mode(
             job.request.policy_node,
             job.request.nonce.as_deref(),
             &Location {
@@ -528,6 +528,7 @@ fn fetch(
             },
             job.request.insertion,
             redirected,
+            job.request.cors_mode,
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)
