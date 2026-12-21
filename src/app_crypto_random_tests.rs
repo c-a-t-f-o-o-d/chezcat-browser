@@ -705,3 +705,42 @@ crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encryp
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
     assert_eq!(app.document.title,"AES IV ready");
 }
+
+#[test]
+fn actual_app_local_document_wraps_protected_aes_gcm_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-raw-wrap-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before AES key wrap</title><body>
+<input id=draft value=before><script>
+var contentBytes=new Uint8Array(16),wrapBytes=new Uint8Array(32),iv=new Uint8Array(12),note=new Uint8Array([110,111,116,101]);
+if(typeof crypto.subtle.wrapKey==='function'&&typeof crypto.subtle.unwrapKey==='function'){
+ Promise.all([
+  crypto.subtle.importKey('raw',contentBytes,{name:'AES-GCM'},true,['encrypt','decrypt']),
+  crypto.subtle.importKey('raw',wrapBytes,{name:'AES-GCM'},false,['wrapKey','unwrapKey'])
+ ]).then(function(keys){
+  var content=keys[0],wrapper=keys[1];
+  return crypto.subtle.wrapKey('raw',content,wrapper,{name:'AES-GCM',iv:iv}).then(function(wrapped){
+   return crypto.subtle.unwrapKey('raw',wrapped,wrapper,{name:'AES-GCM',iv:iv},{name:'AES-GCM'},false,['encrypt','decrypt']);
+  });
+ }).then(function(unwrapped){
+  if(!(unwrapped instanceof CryptoKey)||unwrapped.extractable||unwrapped.algorithm.length!==128||unwrapped.usages.join(',')!=='encrypt,decrypt')throw Error('Unwrapped key policy');
+  return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},unwrapped,note).then(function(sealed){
+   return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},unwrapped,sealed);
+  });
+ }).then(function(opened){
+  var bytes=new Uint8Array(opened);if(bytes.length!==4||bytes[0]!==110||bytes[3]!==101)throw Error('Unwrapped note mismatch');
+  if(document.getElementById('draft').value!=='before')throw Error('App control changed');
+  document.title='AES key wrap App ready';
+ });
+}
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"AES key wrap App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
