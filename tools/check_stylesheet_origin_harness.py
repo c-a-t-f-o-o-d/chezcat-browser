@@ -246,7 +246,7 @@ def run_case(name, repo, exe, folder, capture, helper):
         checks['paired_document_layout_canvas_pixels'] = True
         checks['original_source_identity'] = all(value in s['source'] for value in ('id="same"', 'id="target"', 'id="tail"', 'id="control"'))
         own = a.records;foreign_rows = b.records
-        expected_foreign = name not in ('csp', 'coep', 'integrity')
+        expected_foreign = name not in ('csp', 'integrity')
         checks['foreign_contact_matches_policy'] = bool(foreign_rows) == expected_foreign
         checks['no_cors_real_cookie_include'] = (
             bool(foreign_rows) and all(not row['cookies']['initial'] for row in foreign_rows)
