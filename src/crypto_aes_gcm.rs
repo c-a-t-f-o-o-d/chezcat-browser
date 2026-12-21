@@ -1,4 +1,4 @@
-//! Original AES-128/AES-192/AES-256 GCM with 96-bit nonces and 128-bit tags.
+//! Original AES-128/AES-192/AES-256 GCM with 96-bit nonces and 96-128-bit tags.
 //!
 //! AES follows FIPS 197 (2023 update), sections 4–5. GCM follows NIST
 //! SP 800-38D, sections 6–7. No external implementation or crate is used.
@@ -18,13 +18,19 @@ pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
 pub const TAG_BYTES: usize = 16;
 
 /// Encrypt a message and append its complete 16-byte authentication tag.
-/// Only 16-byte and 32-byte keys are supported. AAD is authenticated unchanged.
+/// 16-, 24- and 32-byte keys are supported. AAD is authenticated unchanged.
 pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    seal_with_tag(key, nonce, aad, plaintext, TAG_BYTES)
+}
+
+/// Seal with a standards-recommended tag length, in bytes (12 through 16).
+pub fn seal_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
+    check_tag_bytes(tag_bytes)?;
     check_lengths(aad.len(), plaintext.len())?;
     let aes = Aes::new(key)?;
     let capacity = plaintext
         .len()
-        .checked_add(TAG_BYTES)
+        .checked_add(tag_bytes)
         .ok_or("AES-GCM output length overflow.")?;
     let mut output = Vec::new();
     output
@@ -33,7 +39,7 @@ pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Resul
     output.extend_from_slice(plaintext);
     counter_xor(&aes, nonce, &mut output);
     let tag = authenticate(&aes, nonce, aad, &output);
-    output.extend_from_slice(&tag);
+    output.extend_from_slice(&tag[..tag_bytes]);
     Ok(output)
 }
 
@@ -45,10 +51,16 @@ pub fn open(
     aad: &[u8],
     ciphertext_with_tag: &[u8],
 ) -> Result<Vec<u8>, String> {
+    open_with_tag(key, nonce, aad, ciphertext_with_tag, TAG_BYTES)
+}
+
+/// Check the complete supplied tag prefix before allocating or exposing plaintext.
+pub fn open_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], ciphertext_with_tag: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
+    check_tag_bytes(tag_bytes)?;
     let length = ciphertext_with_tag
         .len()
-        .checked_sub(TAG_BYTES)
-        .ok_or("AES-GCM input is missing its 16-byte authentication tag.")?;
+        .checked_sub(tag_bytes)
+        .ok_or("AES-GCM input is missing its authentication tag.")?;
     check_lengths(aad.len(), length)?;
     let aes = Aes::new(key)?;
     let (ciphertext, received) = ciphertext_with_tag.split_at(length);
@@ -65,6 +77,11 @@ pub fn open(
     Ok(plaintext)
 }
 
+fn check_tag_bytes(tag_bytes: usize) -> Result<(), String> {
+    if !(12..=TAG_BYTES).contains(&tag_bytes) { return Err("AES-GCM tag must be 96-128 bits.".into()); }
+    Ok(())
+}
+
 fn check_lengths(aad_length: usize, text_length: usize) -> Result<(), String> {
     if aad_length > MAX_INPUT_BYTES || text_length > MAX_INPUT_BYTES {
         return Err("AES-GCM inputs are limited to 1 MiB each.".into());
@@ -76,9 +93,9 @@ fn check_lengths(aad_length: usize, text_length: usize) -> Result<(), String> {
 
 #[inline(never)]
 fn tags_equal(expected: &[u8; TAG_BYTES], received: &[u8]) -> bool {
-    debug_assert_eq!(received.len(), TAG_BYTES);
+    debug_assert!((12..=TAG_BYTES).contains(&received.len()));
     let mut difference = 0u8;
-    for index in 0..TAG_BYTES {
+    for index in 0..received.len() {
         difference |= expected[index] ^ received[index];
     }
     difference == 0
@@ -576,4 +593,33 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn recommended_tag_prefixes_authenticate_before_plaintext() {
+        let nonce = [0x41; 12];
+        let aad = b"header";
+        let plaintext = b"private note";
+        for key_length in [16, 24, 32] {
+            let key = vec![0x51; key_length];
+            let complete = seal(&key, &nonce, aad, plaintext).unwrap();
+            for tag_bytes in 12..=16 {
+                let sealed = seal_with_tag(&key, &nonce, aad, plaintext, tag_bytes).unwrap();
+                assert_eq!(sealed.len(), plaintext.len() + tag_bytes);
+                assert_eq!(&sealed[..plaintext.len()], &complete[..plaintext.len()]);
+                assert_eq!(&sealed[plaintext.len()..], &complete[plaintext.len()..plaintext.len() + tag_bytes]);
+                assert_eq!(open_with_tag(&key, &nonce, aad, &sealed, tag_bytes).unwrap(), plaintext);
+                for index in 0..sealed.len() {
+                    let mut changed = sealed.clone();
+                    changed[index] ^= 1;
+                    assert!(open_with_tag(&key, &nonce, aad, &changed, tag_bytes).is_err());
+                }
+                assert!(open_with_tag(&key, &nonce, b"wrong", &sealed, tag_bytes).is_err());
+                assert!(open_with_tag(&key, &nonce, aad, &sealed[..tag_bytes - 1], tag_bytes).is_err());
+            }
+        }
+        for short in [0, 4, 8, 11, 17] {
+            assert!(seal_with_tag(&[0; 16], &nonce, b"", b"", short).is_err());
+            assert!(open_with_tag(&[0; 16], &nonce, b"", &[0; 16], short).is_err());
+        }
+    }
+
 }
