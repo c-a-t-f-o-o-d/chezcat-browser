@@ -44,7 +44,7 @@ pub struct PolicySet {
     bytes: usize,
     blocked_from: Option<usize>,
     diagnostics: Vec<String>,
-    // Credentialless remains conservative until its request mode is implemented.
+    // Credentialless no-CORS resources omit credentials and require opaque MIME guards.
     restrict_cross_origin_resources: bool,
     // Require-corp defers foreign script, stylesheet and image admission to the
     // actual response on every hop. The image uses a separate public profile.
@@ -215,7 +215,7 @@ impl PolicySet {
             self.note("Cross-Origin-Embedder-Policy: require-corp checks cross-origin subresource response grants.".into());
         } else if token == "credentialless" {
             self.restrict_cross_origin_resources = true;
-            self.note("Cross-Origin-Embedder-Policy: credentialless keeps foreign no-CORS scripts and stylesheets restricted; explicit CORS mode requires a response grant.".into());
+            self.note("Cross-Origin-Embedder-Policy: credentialless omits foreign no-CORS credentials; explicit CORS mode requires a response grant.".into());
         }
     }
 
@@ -225,6 +225,10 @@ impl PolicySet {
 
     pub(crate) fn requires_corp_cross_origin_resources(&self) -> bool {
         self.require_corp_cross_origin_images
+    }
+
+    pub(crate) fn uses_credentialless_resources(&self) -> bool {
+        self.restrict_cross_origin_resources
     }
 
     pub fn add_meta(&mut self, value: &str, node: usize) {
@@ -363,20 +367,8 @@ impl PolicySet {
         target: &Location,
         insertion: ScriptInsertion,
         redirected: bool,
-        mode: crate::http::CorsSettingsMode,
+        _mode: crate::http::CorsSettingsMode,
     ) -> Result<(), String> {
-        if self.restrict_cross_origin_resources
-            && mode == crate::http::CorsSettingsMode::NoCors
-            && self
-                .origin
-                .as_ref()
-                .is_none_or(|origin| match (&origin.url, &target.url) {
-                    (Some(origin), Some(target)) => !origin.same_origin(target),
-                    _ => origin != target,
-                })
-        {
-            return Err("Cross-Origin-Embedder-Policy requires the document's exact origin for scripts in this build.".into());
-        }
         for policy in self.active(node)? {
             policy.allow_sandbox()?;
             if let Some(list) = policy.script_list(false) {
@@ -577,17 +569,8 @@ impl PolicySet {
         nonce: Option<&str>,
         target: &Location,
         redirected: bool,
-        mode: crate::http::CorsSettingsMode,
+        _mode: crate::http::CorsSettingsMode,
     ) -> Result<(), String> {
-        if self.restrict_cross_origin_resources
-            && mode == crate::http::CorsSettingsMode::NoCors
-            && self.origin.as_ref().is_none_or(|origin| match (&origin.url, &target.url) {
-                (Some(origin), Some(target)) => !origin.same_origin(target),
-                _ => origin != target,
-            })
-        {
-            return Err("Cross-Origin-Embedder-Policy requires the document's exact origin for stylesheets in this build.".into());
-        }
         for policy in self.active(node)? {
             if let Some(list) = policy.style_list() {
                 if !nonce_matches(list, nonce)
@@ -1497,7 +1480,7 @@ mod tests {
     }
 
     #[test]
-    fn require_corp_defers_classic_script_grants_and_credentialless_stays_restricted() {
+    fn require_corp_defers_classic_script_grants_and_credentialless_omits_credentials() {
         let same = location("https://example.test/a.js");
         let other = location("https://cdn.test/a.js");
         for value in [
@@ -1512,7 +1495,8 @@ mod tests {
                 assert!(p.allows_external(1, None, &other).is_ok());
                 assert!(p.requires_corp_cross_origin_resources());
             } else {
-                assert!(p.allows_external(1, None, &other).unwrap_err().contains("Embedder"));
+                assert!(p.allows_external(1, None, &other).is_ok());
+                assert!(p.uses_credentialless_resources());
             }
         }
         let mut p = policy("script-src https:");
@@ -1522,18 +1506,18 @@ mod tests {
         p.add_embedder_header("unsafe-none");
         assert!(p.allows_external(1, None, &other).is_ok());
         p.add_embedder_header("credentialless");
-        assert!(p.allows_external(1, None, &other).is_err());
+        assert!(p.allows_external(1, None, &other).is_ok());
     }
 
     #[test]
-    fn credentialless_cors_mode_preserves_csp_and_nocors_refusals() {
+    fn credentialless_modes_preserve_csp_authority() {
         use crate::http::CorsSettingsMode::{Anonymous, UseCredentials};
         let foreign_script = location("https://cdn.test/a.js");
         let foreign_style = location("https://cdn.test/a.css");
         let mut granted = policy("script-src https:; style-src https:");
         granted.add_embedder_header("credentialless");
-        assert!(granted.allows_external(1, None, &foreign_script).is_err());
-        assert!(granted.allows_external_style(1, None, &foreign_style).is_err());
+        assert!(granted.allows_external(1, None, &foreign_script).is_ok());
+        assert!(granted.allows_external_style(1, None, &foreign_style).is_ok());
         for mode in [Anonymous, UseCredentials] {
             assert!(granted.allows_script_request_redirected_with_mode(
                 1, None, &foreign_script, ScriptInsertion::Parser, false, mode).is_ok());
@@ -1549,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn require_corp_defers_stylesheet_grants_and_credentialless_stays_restricted() {
+    fn require_corp_defers_stylesheet_grants_and_credentialless_omits_credentials() {
         let same = location("https://example.test/screen.css");
         let foreign = location("https://cdn.test/screen.css");
         for header in ["require-corp", "credentialless", "require-corp; report-to=endpoint"] {
@@ -1561,10 +1545,11 @@ mod tests {
                 assert!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok());
                 assert!(p.requires_corp_cross_origin_resources());
             } else {
-                assert!(p.allows_external_style(1, Some("Allowed"), &foreign).unwrap_err().contains("Embedder"));
+                assert!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok());
+                assert!(p.uses_credentialless_resources());
             }
             p.add_embedder_header("unsafe-none");
-            assert_eq!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok(), header.starts_with("require-corp"));
+            assert!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok());
         }
         let mut p = policy("style-src https:");
         p.add_embedder_header("unsafe-none");
