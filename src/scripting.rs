@@ -316,7 +316,7 @@ const IMAGE_FACTORY: u32 = 10;
 const HISTORY: u32 = 11;
 const PERFORMANCE_TIMING:u32=12;
 const DOCUMENT_FONTS: u32 = 13;
-const CRYPTO: u32 = 18;
+const CRYPTO: u32 = crate::javascript::CRYPTO_HANDLE;
 // Handles 14 and 15 are reserved for performance objects.
 const SCREEN: u32 = 16;
 const LOCATION_ANCESTOR_ORIGINS: u32 = 17;
@@ -1465,6 +1465,7 @@ impl Page {
             (NAVIGATOR, "javaEnabled"),
             (NAVIGATOR, "sendBeacon"),
             (CRYPTO, "randomUUID"),
+            (CRYPTO, "getRandomValues"),
             (PLUGINS, "item"),
             (PLUGINS, "namedItem"),
             (PLUGINS, "refresh"),
@@ -1499,7 +1500,7 @@ impl Page {
             let function = if object == HISTORY {
                 runtime.host_method_with_length(object, method, script_history::history_method_length(method).unwrap())
             } else if object == CRYPTO {
-                runtime.host_method_with_length(object, method, 0)
+                runtime.host_method_with_length(object, method, usize::from(method == "getRandomValues"))
             } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
                 runtime.host_method_with_length(object, method, 1)
             } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
@@ -5536,7 +5537,7 @@ impl Host for Bridge<'_> {
                 || dom_tree::node_constant(property).is_some();
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
-        if object == CRYPTO { return property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == CRYPTO { return property == "getRandomValues" || property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
         object != NAVIGATOR || navigator_readonly(property)
     }
 
@@ -6478,6 +6479,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return Some(1);}
@@ -6865,6 +6867,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return 1; }
@@ -7774,9 +7777,10 @@ impl Host for Bridge<'_> {
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
         if object == CRYPTO {
-            return (property == "randomUUID"
-                && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
-                .then_some("randomUUID");
+            return if property == "getRandomValues" { Some("getRandomValues") }
+                else { (property == "randomUUID"
+                    && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
+                    .then_some("randomUUID") };
         }
         if self.direct_element_name(object, property) { return None; }
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
@@ -7852,7 +7856,7 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
-        if object == CRYPTO && method == "randomUUID" { return receiver == CRYPTO; }
+        if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
             return receiver == object;
         }
@@ -9088,7 +9092,7 @@ impl Host for Bridge<'_> {
             }));
         }
         if object == CRYPTO {
-            return Ok(property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+            return Ok(property == "getRandomValues" || property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == NAVIGATOR {
             return Ok(matches!(
@@ -13183,6 +13187,74 @@ document.title='Supported capabilities only';
         );
         assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "Supported capabilities only");
+    }
+
+    #[test]
+    fn crypto_host_is_distinct_from_document_all() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/identity",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body><span></span></body>", &[r#"
+if (crypto === document.all || typeof crypto !== 'object' ||
+    typeof document.all !== 'undefined' || document.all != null ||
+    typeof crypto.randomUUID !== 'function') throw Error('Crypto/document.all identity');
+document.title = 'Distinct Crypto identity';
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Distinct Crypto identity");
+    }
+
+    #[test]
+    fn crypto_get_random_values_insecure_view_and_quota_boundaries() {
+        let location = crate::navigation::address(
+            "http://example.test/nonce",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+if(typeof crypto.getRandomValues!=='function'||'randomUUID' in crypto)throw Error('Crypto availability');
+var backing=new Uint8Array(24);backing.fill(7);
+var view=new Uint8Array(backing.buffer,4,16),result=crypto.getRandomValues(view);
+if(result!==view||backing[0]!==7||backing[3]!==7||backing[20]!==7||
+   !Array.from(view).some(function(x){return x!==7}))throw Error('Crypto view boundary');
+var count=0;
+try{crypto.getRandomValues(new Float32Array(2))}catch(e){if(e.name==='TypeMismatchError')count++}
+try{crypto.getRandomValues(new ArrayBuffer(2))}catch(e){if(e.name==='TypeMismatchError')count++}
+var tooBig=new Uint16Array(32769);tooBig[0]=7;tooBig[32768]=7;
+try{crypto.getRandomValues(tooBig)}catch(e){if(e.name==='QuotaExceededError')count++}
+if(tooBig[0]!==7||tooBig[32768]!==7)throw Error('Crypto quota mutated target');
+try{crypto.getRandomValues.call({},new Uint8Array(1))}catch(e){if(e.name==='TypeError')count++}
+try{crypto.getRandomValues()}catch(e){if(e.name==='TypeError')count++}
+var maximum=new Uint8Array(65536),zero=new Uint8Array(0);
+if(crypto.getRandomValues(maximum)!==maximum||crypto.getRandomValues(zero)!==zero||
+   !Array.from(maximum.slice(0,32)).some(function(x){return x!==0})||count!==5)
+  throw Error('Crypto quota or type check '+count);
+document.title='Insecure random values ready';
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Insecure random values ready");
+    }
+
+    #[test]
+    fn crypto_get_random_values_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/nonce",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at(
+            "<body><input id=draft value=before></body>",
+            &[r#"
+var bytes = new Uint8Array(16);
+var returned = crypto.getRandomValues(bytes);
+if (returned !== bytes || bytes.length !== 16 ||
+    !Array.from(bytes).some(function(value){ return value !== 0; }) ||
+    document.getElementById('draft').value !== 'before') throw Error('Crypto random values');
+document.title = 'Secure random values ready';
+"#],
+            Some(&location),
+        );
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Secure random values ready");
     }
 
     #[test]
