@@ -63,7 +63,7 @@ s.setProperty('font-weight','400','urgent');s.fontWeight='1001';s.setProperty('f
 if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'invalid admission';
 s.setProperty('--font-weight','900','');if(s.getPropertyValue('--font-weight').trim()!=='900'||getComputedStyle(t).fontWeight!=='700')throw 'custom property must not affect family';
 o.takeRecords();s.setProperty('font-weight','','urgent');
-if(s.fontWeight!==''||getComputedStyle(t).fontWeight!=='400'||o.takeRecords().length!==1)throw 'remove explicit override and retain shorthand';
+if(s.fontWeight!=='normal'||getComputedStyle(t).fontWeight!=='400'||o.takeRecords().length!==1)throw 'remove explicit override and retain shorthand';
 "#);
 }
 
@@ -99,4 +99,103 @@ fn css_font_mutation_ordering_refusal_keeps_attribute_and_commit_count() {
     assert!(replace(&before,"font-weight","700","",4,&mut p.state).is_err());
     assert_eq!(d.attr(n,"style"),Some(before.as_str()));
     run(&mut d,&mut f,&mut p,"s=t.style;s.fontWeight='700';if(getComputedStyle(t).fontWeight!=='700'||s.opacity!=='0.5'||s.getPropertyValue('--Tone').trim()!=='red')throw 'funded recovery after refusal';");
+}
+
+#[test]
+fn css_font_readback_shorthand_components_preserve_specified_tokens_and_defaults() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var t=document.getElementById('target'),s=t.style;
+t.setAttribute('style',"font:ObLiQuE bolder 24px/1.5 'MiXeD, Face',serif !important;--Tone:kept");
+for(var row of [['font-family','fontFamily',"'MiXeD, Face',serif"],['font-style','fontStyle','oblique'],['font-weight','fontWeight','bolder'],['font-size','fontSize','24px'],['line-height','lineHeight','1.5']]){
+ if(s.getPropertyValue(row[0])!==row[2]||s[row[1]]!==row[2]||s.getPropertyPriority(row[0])!=='important')throw 'specified shorthand component';
+}
+t.setAttribute('style','font:16px serif');
+if(s.fontStyle!=='normal'||s.fontWeight!=='normal'||s.lineHeight!=='normal'||s.fontFamily!=='serif'||s.fontSize!=='16px')throw 'omitted component resets';
+t.setAttribute('style',"font:italic 600 calc(10px + 2px)/calc(1 + 0.5) 'Quoted var(--Face)'");
+if(s.fontWeight!=='600'||s.fontFamily!=="'Quoted var(--Face)'"||s.fontSize!=='calc(10px + 2px)'||s.lineHeight!=='calc(1 + 0.5)')throw 'grouped arithmetic or quoted variable';
+"#);
+}
+
+#[test]
+fn css_font_readback_source_order_priority_invalid_and_pending_substitution() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var t=document.getElementById('target'),s=t.style;
+for(var row of [
+ ['font-weight:300;font:700 24px serif','700',''],
+ ['font:700 24px serif;font-weight:300','300',''],
+ ['font-weight:300 !important;font:700 24px serif','300','important'],
+ ['font-weight:300;font:700 24px serif !important','700','important'],
+ ['font:700 24px serif !important;font-weight:300','700','important'],
+ ['font:700 24px serif !important;font-weight:300 !important','300','important'],
+ ['font-weight:300 !important;font:700 24px serif !important','700','important'],
+ ['font-weight:300;font:bad !important;font-weight:1001','300',''],
+ ['font:700 24px serif;font:bad !important','700',''],
+ ['font-weight:300;/* reset */FONT:italic /*weight*/700 24px serif','700',''],
+ ['font-weight:300;font:var(--Missing) !important','','important']
+]){
+ t.setAttribute('style',row[0]);
+ if(s.fontWeight!==row[1]||s.getPropertyValue('FONT-WEIGHT')!==row[1]||s.getPropertyPriority('font-weight')!==row[2])throw 'ordered component value/priority';
+}
+for(var value of ['inherit','initial','unset','revert','revert-layer']){
+ t.setAttribute('style','font-weight:300;font:'+value+' !important');
+ for(var name of ['font-weight','font-style','font-size','font-family','line-height'])if(s.getPropertyValue(name)!==value||s.getPropertyPriority(name)!=='important')throw 'wide component reset';
+}
+"#);
+}
+
+#[test]
+fn css_font_readback_reads_are_live_readonly_and_preserve_full_inventory_refusal() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var t=document.getElementById('target'),s=t.style;
+t.setAttribute('style','font:italic 700 24px/32px serif;--Tone:red;--tone:blue');
+var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});var before=t.getAttribute('style');
+for(var name of ['font-weight','font-style','font-family','font-size','line-height']){s.getPropertyValue(name);s.getPropertyPriority(name);}
+if(t.getAttribute('style')!==before||o.takeRecords().length||s.getPropertyValue('--Tone').trim()!=='red'||s.getPropertyValue('--tone').trim()!=='blue')throw 'read mutated source';
+t.remove();if(s.fontWeight!=='700')throw 'detached live read';t.setAttribute('style','font:16px monospace');if(s.fontWeight!=='normal'||s.fontFamily!=='monospace')throw 'raw mutation live read';
+document.body.appendChild(t);s.fontWeight='600';if(s.fontWeight!=='600'||getComputedStyle(t).fontWeight!=='600')throw 'subsequent mutation and rendering';
+"#);
+}
+
+#[test]
+fn css_font_readback_real_budget_refusal_is_readonly_and_fresh_queries_recover() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p,"document.getElementById('target').setAttribute('style','font:italic 700 24px/32px serif !important;--Tone:red');");
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    let before=d.attr(n,"style").unwrap().to_owned();
+    for priority in [false,true] { for copies in [false,true] {
+        p.begin_job(); if copies {p.state.copy_work=0;} else {p.state.host_work=0;}
+        let commits=p.state.dom_commits;
+        let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
+        let result=if priority {b.inline_priority(n,"font-weight")} else {b.get_style(n,"font-weight")};
+        assert!(result.is_err(),"priority={priority} copies={copies}");
+        assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
+    }}
+    // Isolate the new parser's own funding after the declaration scan, rather
+    // than merely exhausting the bridge's earlier name/string-copy guard.
+    for copies in [false,true] {
+        p.begin_job();if copies {p.state.copy_work=0;} else {p.state.host_work=before.len().saturating_mul(4).saturating_add(1);}
+        let commits=p.state.dom_commits;
+        assert!(font_declaration(&before,"font-weight",&mut p.state).is_err());
+        assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+    }
+    run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;if(s.fontWeight!=='700'||s.getPropertyPriority('font-weight')!=='important'||s.fontSize!=='24px'||s.lineHeight!=='32px')throw 'fresh readback recovery';");
+}
+
+#[test]
+fn css_font_readback_inventory_and_malformed_mutation_guards_preserve_source_and_recover() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style;t.setAttribute('style','font:italic 700 24px/32px serif;--Tone:kept');var o=new MutationObserver(function(){});o.observe(t,{attributes:true});");
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    let before=d.attr(n,"style").unwrap().to_owned();
+    p.begin_job();let commits=p.state.dom_commits;
+    let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
+    assert_eq!(b.inline_names(n).unwrap_err(),"Indexed inline CSS does not support the full font shorthand expansion.");
+    assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);drop(b);
+    let result=p.console_eval(&mut d,&mut f,"t.setAttribute('style','font-weight:300;font:var(--broken !important');");
+    assert_eq!(result.errors,1);assert!(p.report().contains("Inline style has an unterminated string or function."));
+    assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+    run(&mut d,&mut f,&mut p,"if(s.fontWeight!=='700'||s.fontSize!=='24px'||s.getPropertyPriority('font-weight')!==''||o.takeRecords().length)throw 'guard recovery must preserve live readback and observers';");
 }

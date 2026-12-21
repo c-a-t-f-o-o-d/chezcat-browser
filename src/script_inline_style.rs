@@ -355,6 +355,45 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
     Ok(winner)
 }
 
+
+pub(super) fn font_component(name: &str) -> bool {
+    matches!(name, "font-family" | "font-style" | "font-weight" | "font-size" | "line-height")
+}
+
+/// A raw font shorthand resets every represented component. Resolve the same
+/// winning value and important flag for both CSSOM readback entry points.
+pub(super) fn font_declaration(style: &str, name: &str, state: &mut State) -> Result<Option<(String, bool)>, String> {
+    state.work(style.len().saturating_mul(4).saturating_add(1))?;
+    let mut selected = None;
+    let mut important = false;
+    for item in crate::css::declaration_items(style) {
+        let Some((key, raw)) = declaration(item) else { continue; };
+        let shorthand = same_name(key, "font");
+        if !shorthand && !same_name(key, name) { continue; }
+        let clean;
+        let raw = if raw.contains("/*") {
+            state.work(raw.len())?;
+            state.copies(raw.len())?;
+            clean = crate::css::without_comments(raw);
+            clean.as_str()
+        } else { raw };
+        let (value, priority) = crate::css::declaration_priority(raw);
+        if important && !priority { continue; }
+        let specified = if shorthand {
+            let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+            crate::css::specified_font_component(value, name, &mut meter)?
+        } else if finite_value_valid(name, value, state)? {
+            state.copies(value.len())?;
+            Some(value.to_owned())
+        } else { None };
+        if let Some(value) = specified {
+            selected = Some((value, priority));
+            important = priority;
+        }
+    }
+    Ok(selected)
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -510,6 +549,10 @@ impl Bridge<'_> {
         if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && !crate::css::inline_border_reset_property(&name) && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
         let raw = self.doc.attr(node, "style").unwrap_or("");
         if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
+        if font_component(&name) {
+            let important = font_declaration(raw, &name, self.state)?.is_some_and(|(_, priority)| priority);
+            return self.string(if important { "important" } else { "" });
+        }
         self.state.work(1 + raw.len().saturating_mul(4))?;
         self.state.copies(raw.len().saturating_mul(4))?;
         let mut meter = crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
