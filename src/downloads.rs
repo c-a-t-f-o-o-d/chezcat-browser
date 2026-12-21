@@ -1566,7 +1566,8 @@ pub fn sanitize_filename(value: &str) -> String {
     let mut name = String::new();
     for character in basename.chars() {
         if character.is_control()
-            || matches!(character, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            // U+061C is the remaining implicit bidi mark outside these ranges.
+            || matches!(character, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
         {
             continue;
         }
