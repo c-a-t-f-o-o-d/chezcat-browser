@@ -9,6 +9,7 @@ impl Hash {
         match self { Self::Sha256 => "SHA-256", Self::Sha384 => "SHA-384", Self::Sha512 => "SHA-512" }
     }
     fn block(self) -> usize { if self == Self::Sha256 { 64 } else { 128 } }
+    fn output_bytes(self) -> usize { match self { Self::Sha256 => 32, Self::Sha384 => 48, Self::Sha512 => 64 } }
     fn jwk_alg(self) -> &'static str {
         match self { Self::Sha256 => "HS256", Self::Sha384 => "HS384", Self::Sha512 => "HS512" }
     }
@@ -90,9 +91,12 @@ fn jwk_encode(bytes: &[u8]) -> Result<String, &'static str> {
     Ok(text)
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum KeyAlgorithm { Hmac(Hash), Hkdf }
+
 pub(super) struct Key {
     bytes: Vec<u8>,
-    hash: Hash,
+    algorithm: KeyAlgorithm,
     usages: u8,
     length_bits: usize,
     extractable: bool,
@@ -103,6 +107,14 @@ pub(super) enum Field { Type, Extractable, Algorithm, Usages }
 impl Drop for Key {
     fn drop(&mut self) {
         for byte in &mut self.bytes { unsafe { std::ptr::write_volatile(byte, 0) }; }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct Sensitive(Vec<u8>);
+impl Drop for Sensitive {
+    fn drop(&mut self) {
+        for byte in &mut self.0 { unsafe { std::ptr::write_volatile(byte, 0) }; }
         std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -200,8 +212,8 @@ impl Runtime {
         let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| {
             Fault::exception("TypeError", "CryptoKey getter has an incompatible receiver.")
         })?;
-        let (hash, usages, length_bits, extractable) =
-            (key.hash, key.usages, key.length_bits, key.extractable);
+        let (algorithm_kind, usages, length_bits, extractable) =
+            (key.algorithm, key.usages, key.length_bits, key.extractable);
         match field {
             Field::Type => self.checked_value(Value::String("secret".into())),
             Field::Extractable => Ok(Value::Bool(extractable)),
@@ -209,11 +221,18 @@ impl Runtime {
                 let marker = self.inhibit_transient_collection_for("crypto-key-algorithm-getter");
                 let result = (|| {
                     let algorithm = self.new_object(None)?;
-                    let hash_object = self.new_object(None)?;
-                    self.store_property(hash_object, "name".into(), Value::String(hash.name().into()), Some((true, true, true)))?;
-                    self.store_property(algorithm, "name".into(), Value::String("HMAC".into()), Some((true, true, true)))?;
-                    self.store_property(algorithm, "hash".into(), Value::Object(hash_object), Some((true, true, true)))?;
-                    self.store_property(algorithm, "length".into(), Value::Number(length_bits as f64), Some((true, true, true)))?;
+                    match algorithm_kind {
+                        KeyAlgorithm::Hmac(hash) => {
+                            let hash_object = self.new_object(None)?;
+                            self.store_property(hash_object, "name".into(), Value::String(hash.name().into()), Some((true, true, true)))?;
+                            self.store_property(algorithm, "name".into(), Value::String("HMAC".into()), Some((true, true, true)))?;
+                            self.store_property(algorithm, "hash".into(), Value::Object(hash_object), Some((true, true, true)))?;
+                            self.store_property(algorithm, "length".into(), Value::Number(length_bits as f64), Some((true, true, true)))?;
+                        }
+                        KeyAlgorithm::Hkdf => {
+                            self.store_property(algorithm, "name".into(), Value::String("HKDF".into()), Some((true, true, true)))?;
+                        }
+                    }
                     Ok(Value::Object(algorithm))
                 })();
                 self.restore_transient_marker(marker);
@@ -221,8 +240,16 @@ impl Runtime {
             }
             Field::Usages => {
                 let mut values = Vec::new();
-                if usages & 1 != 0 { values.push(Value::String("sign".into())); }
-                if usages & 2 != 0 { values.push(Value::String("verify".into())); }
+                match algorithm_kind {
+                    KeyAlgorithm::Hmac(_) => {
+                        if usages & 1 != 0 { values.push(Value::String("sign".into())); }
+                        if usages & 2 != 0 { values.push(Value::String("verify".into())); }
+                    }
+                    KeyAlgorithm::Hkdf => {
+                        if usages & 4 != 0 { values.push(Value::String("deriveBits".into())); }
+                        if usages & 8 != 0 { values.push(Value::String("deriveKey".into())); }
+                    }
+                }
                 self.array_from_values(&values)
             }
         }
@@ -280,6 +307,31 @@ impl Runtime {
         if bits == 0 { return self.hmac_error("SyntaxError", "An HMAC key needs a usage.").map(|_| 0); }
         Ok(bits)
     }
+    fn hkdf_usages(&mut self, value: &Value, host: &mut dyn Host) -> Result<u8, Fault> {
+        if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "HKDF key usages must be iterable."));
+        }
+        let source = self.copy_value(value)?;
+        let method = self.iterator_method(&source, host)?
+            .ok_or_else(|| Fault::exception("TypeError", "HKDF key usages must be iterable."))?;
+        let mut iterator = self.iterator_from_method(source, method, host)?;
+        let mut bits = 0u8;
+        while let Some(value) = self.iterator_next(&mut iterator, host)? {
+            let entry = match self.hmac_text(value, host) {
+                Ok(entry) => entry,
+                Err(error) => return self.iterator_close(&mut iterator, Err(error), host),
+            };
+            let bit = match entry.as_str() { "deriveBits" => 4, "deriveKey" => 8, _ => 0 };
+            if bit == 0 || bits & bit != 0 {
+                let error = self.native_dom_exception("SyntaxError", "HKDF key usage is invalid or duplicate.")?;
+                return self.iterator_close(&mut iterator, Err(Fault::thrown(error)), host);
+            }
+            bits |= bit;
+        }
+        if bits == 0 { return self.hmac_error("SyntaxError", "An HKDF key needs a usage.").map(|_| 0); }
+        Ok(bits)
+    }
+
     fn hmac_import(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         self.hmac_secure("importKey", args, host)?;
         let format_value = self.copy_value(&args[0])?;
@@ -297,8 +349,17 @@ impl Runtime {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(range.2).map_err(|_| Fault::new("Unable to reserve bounded HMAC key."))?;
         bytes.extend_from_slice(self.binary_source_bytes(range)?);
-        let mut key = Key { bytes, hash: Hash::Sha256, usages: 0, length_bits: 0, extractable: false };
+        let mut key = Key { bytes, algorithm: KeyAlgorithm::Hmac(Hash::Sha256), usages: 0, length_bits: 0, extractable: false };
         let name = self.hmac_algorithm_name(&args[2], host)?;
+        if name.eq_ignore_ascii_case("HKDF") {
+            let extractable = args[3].truthy();
+            let usages = self.hkdf_usages(&args[4], host)?;
+            self.hmac_secure("importKey", args, host)?;
+            if extractable { return self.hmac_error("SyntaxError", "HKDF input key cannot be extractable."); }
+            key.algorithm = KeyAlgorithm::Hkdf;
+            key.usages = usages;
+            return self.hmac_publish_key(key);
+        }
         let Value::Object(algorithm_id) = args[2] else {
             return self.hmac_error("SyntaxError", "HMAC import requires a hash algorithm.");
         };
@@ -331,7 +392,7 @@ impl Runtime {
         if length_bits % 8 != 0 {
             *key.bytes.last_mut().unwrap() &= 0xff << (8 - length_bits % 8);
         }
-        key.hash = hash;
+        key.algorithm = KeyAlgorithm::Hmac(hash);
         key.usages = usages;
         key.length_bits = length_bits;
         key.extractable = extractable;
@@ -399,7 +460,7 @@ impl Runtime {
             Ok(bytes) => bytes,
             Err(message) => return self.hmac_error("DataError", message),
         };
-        let mut key = Key { bytes, hash, usages, length_bits: 0, extractable };
+        let mut key = Key { bytes, algorithm: KeyAlgorithm::Hmac(hash), usages, length_bits: 0, extractable };
         if key.bytes.is_empty() { return self.hmac_error("DataError", "An HMAC key cannot be empty."); }
         let actual_bits = key.bytes.len().checked_mul(8).ok_or_else(|| Fault::new("HMAC key length overflow."))?;
         let length_bits = requested_length.unwrap_or(actual_bits);
@@ -495,7 +556,7 @@ impl Runtime {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(byte_length).map_err(|_| Fault::new("Unable to reserve bounded HMAC key."))?;
         bytes.resize(byte_length, 0);
-        let mut key = Key { bytes, hash, usages, length_bits, extractable };
+        let mut key = Key { bytes, algorithm: KeyAlgorithm::Hmac(hash), usages, length_bits, extractable };
         crate::random::fill(&mut key.bytes).map_err(Fault::new)?;
         if length_bits % 8 != 0 { *key.bytes.last_mut().unwrap() &= 0xff << (8 - length_bits % 8); }
         self.hmac_publish_key(key)
@@ -518,6 +579,9 @@ impl Runtime {
         if !key.extractable {
             return self.hmac_error("InvalidAccessError", "HMAC key is not extractable.");
         }
+        if !matches!(key.algorithm, KeyAlgorithm::Hmac(_)) {
+            return self.hmac_error("InvalidAccessError", "HKDF key cannot be exported as HMAC.");
+        }
         if format == "jwk" { return self.hmac_export_jwk(id); }
         let length = key.bytes.len();
         let marker = self.inhibit_transient_collection_for("crypto-key-export");
@@ -535,7 +599,8 @@ impl Runtime {
 
     fn hmac_export_jwk(&mut self, id: usize) -> Result<Value, Fault> {
         let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine HMAC CryptoKey is required."))?;
-        let (hash, usages, extractable, length) = (key.hash, key.usages, key.extractable, key.bytes.len());
+        let KeyAlgorithm::Hmac(hash) = key.algorithm else { return self.hmac_error("InvalidAccessError", "HKDF key cannot be exported as HMAC."); };
+        let (usages, extractable, length) = (key.usages, key.extractable, key.bytes.len());
         self.work(length)?;
         let encoded = jwk_encode(&self.object(id)?.crypto_key.as_ref().unwrap().bytes).map_err(Fault::new)?;
         let marker = self.inhibit_transient_collection_for("crypto-key-jwk-export");
@@ -566,7 +631,7 @@ impl Runtime {
         };
         let required = if method == "sign" { 1 } else { 2 };
         if key.usages & required == 0 { return self.hmac_error("InvalidAccessError", "HMAC key usage is not permitted."); }
-        let hash = key.hash;
+        let KeyAlgorithm::Hmac(hash) = key.algorithm else { return self.hmac_error("InvalidAccessError", "HKDF key cannot sign or verify."); };
         let data_index = if method == "sign" { 2 } else { 3 };
         let data = self.binary_source_range(&args[data_index])?;
         if self.buffer_is_detached(data.0) { return Err(Fault::exception("TypeError", "HMAC data is detached.")); }
@@ -589,12 +654,98 @@ impl Runtime {
         self.buffer_bytes_mut(output)?.copy_from_slice(&tag);
         Ok(Value::Object(output))
     }
+    fn hkdf_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("deriveBits", args, host)?;
+        let name = self.hmac_algorithm_name(&args[0], host)?;
+        let Value::Object(algorithm_id) = args[0] else {
+            return self.hmac_error("SyntaxError", "HKDF derivation requires parameters.");
+        };
+        let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
+        let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
+        let salt_value = self.get_property_with_host(algorithm_id, "salt", host)?;
+        let info_value = self.get_property_with_host(algorithm_id, "info", host)?;
+        let salt_range = self.binary_source_range(&salt_value)?;
+        let info_range = self.binary_source_range(&info_value)?;
+        if self.buffer_is_detached(salt_range.0) || self.buffer_is_detached(info_range.0) {
+            return Err(Fault::exception("TypeError", "HKDF salt or info is detached."));
+        }
+        let temporary = salt_range.2.checked_add(info_range.2).ok_or_else(|| Fault::new("HKDF temporary length overflow."))?;
+        if self.value_bytes.checked_add(temporary).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached deriving HKDF bits."));
+        }
+        self.work(temporary)?;
+        let mut salt = Vec::new();
+        salt.try_reserve_exact(salt_range.2).map_err(|_| Fault::new("Unable to reserve HKDF salt."))?;
+        salt.extend_from_slice(self.binary_source_bytes(salt_range)?);
+        let mut info = Vec::new();
+        info.try_reserve_exact(info_range.2).map_err(|_| Fault::new("Unable to reserve HKDF info."))?;
+        info.extend_from_slice(self.binary_source_bytes(info_range)?);
+        if matches!(args[2], Value::Null | Value::Undefined) {
+            return self.hmac_error("OperationError", "HKDF output length is required.");
+        }
+        let length_value = self.copy_value(&args[2])?;
+        let primitive = self.primitive_with_hint(length_value, false, host)?;
+        let number = primitive.script_number()?;
+        if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+            return Err(Fault::exception("TypeError", "HKDF output length is outside unsigned long range."));
+        }
+        let length_bits = number.trunc() as usize;
+        self.hmac_secure("deriveBits", args, host)?;
+        if !name.eq_ignore_ascii_case("HKDF") { return self.hmac_error("NotSupportedError", "Only HKDF bit derivation is supported."); }
+        let Some(hash) = Hash::from_name(&hash_name) else {
+            return self.hmac_error("NotSupportedError", "HKDF hash is not supported.");
+        };
+        if length_bits % 8 != 0 || length_bits > 255 * hash.output_bytes() * 8 {
+            return self.hmac_error("OperationError", "Invalid HKDF output length.");
+        }
+        let Value::Object(id) = args[1] else { return Err(Fault::exception("TypeError", "A genuine HKDF CryptoKey is required.")); };
+        let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine HKDF CryptoKey is required."))?;
+        if key.algorithm != KeyAlgorithm::Hkdf || key.usages & 4 == 0 {
+            return self.hmac_error("InvalidAccessError", "HKDF key lacks deriveBits authority.");
+        }
+        let key_length = key.bytes.len();
+        if length_bits == 0 {
+            return Ok(Value::Object(self.new_buffer(0)?));
+        }
+        let length = length_bits / 8;
+        let blocks = length.div_ceil(hash.output_bytes());
+        let input_length = hash.output_bytes().checked_add(info.len()).and_then(|n| n.checked_add(1))
+            .ok_or_else(|| Fault::new("HKDF input length overflow."))?;
+        let peak = temporary.checked_add(length).and_then(|n| n.checked_add(input_length))
+            .and_then(|n| n.checked_add(hash.output_bytes() * 2))
+            .ok_or_else(|| Fault::new("HKDF peak length overflow."))?;
+        if self.value_bytes.checked_add(peak).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached deriving HKDF bits."));
+        }
+        self.work(blocks.saturating_mul(key_length.saturating_add(salt.len()).saturating_add(info.len()).saturating_add(hash.block() * 4)))?;
+        let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::new("HKDF key retired during derivation."))?;
+        let prk = Sensitive(hmac(hash, &salt, &key.bytes));
+        let mut previous = Sensitive(Vec::new());
+        let mut output = Sensitive(Vec::new());
+        output.0.try_reserve_exact(length).map_err(|_| Fault::new("Unable to reserve HKDF output."))?;
+        for counter in 1..=blocks {
+            let mut input = Sensitive(Vec::new());
+            input.0.try_reserve_exact(previous.0.len().saturating_add(info.len()).saturating_add(1))
+                .map_err(|_| Fault::new("Unable to reserve HKDF block input."))?;
+            input.0.extend_from_slice(&previous.0);
+            input.0.extend_from_slice(&info);
+            input.0.push(counter as u8);
+            previous = Sensitive(hmac(hash, &prk.0, &input.0));
+            let take = (length - output.0.len()).min(previous.0.len());
+            output.0.extend_from_slice(&previous.0[..take]);
+        }
+        let buffer = self.new_buffer(length)?;
+        self.buffer_bytes_mut(buffer)?.copy_from_slice(&output.0);
+        Ok(Value::Object(buffer))
+    }
+
     pub(super) fn crypto_subtle_hmac(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let result = match method {
             "importKey" => self.hmac_import(args, host),
             "generateKey" => self.hmac_generate(args, host),
             "exportKey" => self.hmac_export(args, host),
             "sign" | "verify" => self.hmac_sign_verify(method, args, host),
+            "deriveBits" => self.hkdf_derive_bits(args, host),
             _ => unreachable!(),
         };
         let marker = self.inhibit_transient_collection_for("crypto-key-promise");
