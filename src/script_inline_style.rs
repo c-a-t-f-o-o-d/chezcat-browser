@@ -420,6 +420,10 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         "margin-bottom" => ("margin", 2), "margin-left" => ("margin", 3),
         "padding-top" => ("padding", 0), "padding-right" => ("padding", 1),
         "padding-bottom" => ("padding", 2), "padding-left" => ("padding", 3),
+        "scroll-margin-top" => ("scroll-margin", 0), "scroll-margin-right" => ("scroll-margin", 1),
+        "scroll-margin-bottom" => ("scroll-margin", 2), "scroll-margin-left" => ("scroll-margin", 3),
+        "scroll-padding-top" => ("scroll-padding", 0), "scroll-padding-right" => ("scroll-padding", 1),
+        "scroll-padding-bottom" => ("scroll-padding", 2), "scroll-padding-left" => ("scroll-padding", 3),
         _ => return raw_winner(style, name, state),
     };
     state.work(style.len().saturating_mul(4).saturating_add(1))?;
