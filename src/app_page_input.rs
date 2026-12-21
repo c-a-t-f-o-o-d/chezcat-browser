@@ -69,6 +69,17 @@ pub(crate) struct Request {
     view: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl Request {
+    pub(super) fn key_down_for_text(&self) -> Option<InputId> {
+        match &self.action {
+            PageInput::Key(input, None, None) if input.down => Some(self.id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_text_for_key(&self, source: InputId) -> bool {
+        matches!(self.action, PageInput::Text { key: Some(key), .. } if key == source)
+    }
+
     pub(super) fn is_hover(&self) -> bool {
         matches!(self.action, PageInput::Hover { .. })
     }
