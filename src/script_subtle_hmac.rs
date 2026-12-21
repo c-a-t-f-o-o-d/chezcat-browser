@@ -1058,6 +1058,31 @@ impl Runtime {
         let Value::Object(algorithm_id) = args[2] else {
             return self.hmac_error("SyntaxError", "Derived HMAC key requires a hash algorithm.");
         };
+        if name.eq_ignore_ascii_case("AES-GCM") {
+            let length_value = self.get_property_with_host(algorithm_id, "length", host)?;
+            let primitive = self.primitive_with_hint(length_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "AES-GCM length is outside unsigned long range."));
+            }
+            let length_bits = number.trunc() as usize;
+            let extractable = args[3].truthy();
+            let usages = self.aes_gcm_usages(&args[4], host)?;
+            self.hmac_secure("deriveKey", args, host)?;
+            if !matches!(length_bits, 128 | 192 | 256) {
+                return self.hmac_error("OperationError", "AES-GCM key length must be 128, 192 or 256 bits.");
+            }
+            let mut output = if pbkdf2 {
+                self.pbkdf2_derive(args, host, "deriveKey", Some(length_bits))?
+            } else {
+                self.hkdf_derive(args, host, "deriveKey", Some(length_bits))?
+            };
+            let key = Key {
+                bytes: std::mem::take(&mut output.0),
+                algorithm: KeyAlgorithm::AesGcm, usages, length_bits, extractable,
+            };
+            return self.hmac_publish_key(key);
+        }
         let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
         let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
         let length_value = self.get_property_with_host(algorithm_id, "length", host)?;
