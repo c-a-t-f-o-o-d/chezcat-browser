@@ -1121,16 +1121,18 @@ impl Runtime {
             Some(range)
         };
         let tag_value = self.get_property_with_host(algorithm_id, "tagLength", host)?;
-        if !matches!(tag_value, Value::Undefined) {
+        let tag_bytes = if matches!(tag_value, Value::Undefined) { 16 } else {
             let primitive = self.primitive_with_hint(tag_value, false, host)?;
             let number = primitive.script_number()?;
             if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
                 return Err(Fault::exception("TypeError", "AES-GCM tag length is outside unsigned long range."));
             }
-            if number.trunc() as usize != 128 {
-                return self.hmac_error("OperationError", "AES-GCM requires a 128-bit tag.");
+            let bits = number.trunc() as usize;
+            if !matches!(bits, 96 | 104 | 112 | 120 | 128) {
+                return self.hmac_error("OperationError", "AES-GCM tag length must be 96, 104, 112, 120 or 128 bits.");
             }
-        }
+            bits / 8
+        };
         let data_range = self.binary_source_range(&args[2])?;
         if self.buffer_is_detached(data_range.0) {
             return Err(Fault::exception("TypeError", "AES-GCM data is detached."));
@@ -1168,9 +1170,9 @@ impl Runtime {
         input.0.extend_from_slice(self.binary_source_bytes(data_range)?);
         self.check_execution_time()?;
         let output = if method == "encrypt" {
-            crate::crypto_aes_gcm::seal(&secret.0, &nonce, &aad, &input.0)
+            crate::crypto_aes_gcm::seal_with_tag(&secret.0, &nonce, &aad, &input.0, tag_bytes)
         } else {
-            crate::crypto_aes_gcm::open(&secret.0, &nonce, &aad, &input.0)
+            crate::crypto_aes_gcm::open_with_tag(&secret.0, &nonce, &aad, &input.0, tag_bytes)
         }.map_err(|_| Fault::exception("OperationError", "AES-GCM operation failed."))?;
         let output = Sensitive(output);
         let buffer = self.new_buffer(output.0.len())?;
