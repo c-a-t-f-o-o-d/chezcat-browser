@@ -7,6 +7,33 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_derives_nonextractable_hmac_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-hkdf-key-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before deriveKey</title><body>
+<input id=draft value=before><script>
+crypto.subtle.importKey('raw',new Uint8Array([1,2,3]),'HKDF',false,['deriveKey'])
+.then(function(base){return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array([4]),info:new Uint8Array([5])},base,{name:'HMAC',hash:'SHA-256',length:256},false,['sign','verify'])})
+.then(function(key){
+ if(key.extractable||key.algorithm.length!==256)throw Error('App derived key policy');
+ return crypto.subtle.sign('HMAC',key,new Uint8Array([6])).then(function(mac){return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([6]))});
+}).then(function(valid){
+ if(!valid||document.getElementById('draft').value!=='before')throw Error('App derived authentication');
+ document.title='HKDF deriveKey App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"HKDF deriveKey App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
 fn actual_app_local_document_derives_hkdf_authentication_key() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-hkdf-{}.html", std::process::id(),
