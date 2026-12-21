@@ -4,22 +4,85 @@
 //! https://dom.spec.whatwg.org/#interface-element
 //! https://html.spec.whatwg.org/multipage/dom.html#htmlelement
 use super::*;
-const COMMON: &str = "
-constructor __proto__ toString toLocaleString valueOf prototype setCapture releaseCapture
-nodeType nodeName baseURI isConnected ownerDocument parentNode parentElement childNodes firstChild lastChild previousSibling nextSibling nodeValue textContent getRootNode
-hasChildNodes normalize cloneNode isEqualNode isSameNode compareDocumentPosition contains lookupPrefix lookupNamespaceURI isDefaultNamespace insertBefore appendChild replaceChild removeChild
-addEventListener removeEventListener dispatchEvent namespaceURI prefix localName tagName id className classList slot assignedSlot attributes hasAttributes getAttributeNames
-getAttribute getAttributeNS setAttribute setAttributeNS removeAttribute removeAttributeNS toggleAttribute hasAttribute hasAttributeNS getAttributeNode getAttributeNodeNS setAttributeNode setAttributeNodeNS removeAttributeNode
-innerHTML outerHTML matches webkitMatchesSelector closest getElementsByTagName getElementsByTagNameNS getElementsByClassName querySelector querySelectorAll
-children firstElementChild lastElementChild childElementCount previousElementSibling nextElementSibling before after replaceWith remove prepend append replaceChildren insertAdjacentHTML insertAdjacentText insertAdjacentElement
-getBoundingClientRect getClientRects getBoxQuads getAnimations animate checkVisibility scrollTop scrollLeft scrollWidth scrollHeight clientTop clientLeft clientWidth clientHeight scroll scrollTo scrollBy scrollIntoView
-offsetParent offsetTop offsetLeft offsetWidth offsetHeight setPointerCapture releasePointerCapture hasPointerCapture requestPointerLock
-title lang translate dir hidden inert accessKey accessKeyLabel autocapitalize autocorrect autofocus tabIndex contentEditable isContentEditable enterKeyHint inputMode draggable spellcheck writingSuggestions nonce
-style attributeStyleMap computedStyleMap dataset innerText outerText click focus blur popover showPopover hidePopover togglePopover
-headingOffset headingReset part
-";
-const HANDLERS: &str = "onabort onauxclick onbeforeinput onbeforematch onbeforetoggle onblur oncancel oncanplay oncanplaythrough onchange onclick onclose oncommand oncontextlost oncontextmenu oncontextrestored oncopy oncuechange oncut ondblclick ondrag ondragend ondragenter ondragleave ondragover ondragstart ondrop ondurationchange onemptied onended onerror onfocus onformdata oninput oninvalid onkeydown onkeypress onkeyup onload onloadeddata onloadedmetadata onloadstart onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup onpaste onpause onplay onplaying onprogress onratechange onreset onresize onscroll onscrollend onsecuritypolicyviolation onseeked onseeking onselect onselectionchange onselectstart onslotchange onstalled onsubmit onsuspend ontimeupdate ontoggle onvolumechange onwaiting onwheel onanimationcancel onanimationend onanimationiteration onanimationstart ontransitioncancel ontransitionend ontransitionrun ontransitionstart ongotpointercapture onlostpointercapture onpointercancel onpointerdown onpointerenter onpointerleave onpointermove onpointerout onpointerover onpointerrawupdate onpointerup ontouchcancel ontouchend ontouchmove ontouchstart onfullscreenchange onfullscreenerror onwebkitanimationend onwebkitanimationiteration onwebkitanimationstart onwebkittransitionend";
-const ARIA: &str = "role ariaAtomic ariaAutoComplete ariaBrailleLabel ariaBrailleRoleDescription ariaBusy ariaChecked ariaColCount ariaColIndex ariaColIndexText ariaColSpan ariaControlsElements ariaCurrent ariaDescribedByElements ariaDescription ariaDetailsElements ariaDisabled ariaErrorMessageElements ariaExpanded ariaFlowToElements ariaHasPopup ariaHidden ariaInvalid ariaKeyShortcuts ariaLabel ariaLabelledByElements ariaLevel ariaLive ariaModal ariaMultiLine ariaMultiSelectable ariaOrientation ariaOwnsElements ariaPlaceholder ariaPosInSet ariaPressed ariaReadOnly ariaRelevant ariaRequired ariaRoleDescription ariaRowCount ariaRowIndex ariaRowIndexText ariaRowSpan ariaSelected ariaSetSize ariaSort ariaValueMax ariaValueMin ariaValueNow ariaValueText ariaActiveDescendantElement ariaNotify";
+fn common_property(name: &str) -> bool {
+    matches!(name,
+        "constructor" | "__proto__" | "toString" | "toLocaleString" | "valueOf" | "prototype"
+        | "setCapture" | "releaseCapture" | "nodeType" | "nodeName" | "baseURI" | "isConnected"
+        | "ownerDocument" | "parentNode" | "parentElement" | "childNodes" | "firstChild"
+        | "lastChild" | "previousSibling" | "nextSibling" | "nodeValue" | "textContent"
+        | "getRootNode" | "hasChildNodes" | "normalize" | "cloneNode" | "isEqualNode" | "isSameNode"
+        | "compareDocumentPosition" | "contains" | "lookupPrefix" | "lookupNamespaceURI"
+        | "isDefaultNamespace" | "insertBefore" | "appendChild" | "replaceChild" | "removeChild"
+        | "addEventListener" | "removeEventListener" | "dispatchEvent" | "namespaceURI" | "prefix"
+        | "localName" | "tagName" | "id" | "className" | "classList" | "slot" | "assignedSlot"
+        | "attributes" | "hasAttributes" | "getAttributeNames" | "getAttribute" | "getAttributeNS"
+        | "setAttribute" | "setAttributeNS" | "removeAttribute" | "removeAttributeNS"
+        | "toggleAttribute" | "hasAttribute" | "hasAttributeNS" | "getAttributeNode"
+        | "getAttributeNodeNS" | "setAttributeNode" | "setAttributeNodeNS" | "removeAttributeNode"
+        | "innerHTML" | "outerHTML" | "matches" | "webkitMatchesSelector" | "closest"
+        | "getElementsByTagName" | "getElementsByTagNameNS" | "getElementsByClassName"
+        | "querySelector" | "querySelectorAll" | "children" | "firstElementChild"
+        | "lastElementChild" | "childElementCount" | "previousElementSibling" | "nextElementSibling"
+        | "before" | "after" | "replaceWith" | "remove" | "prepend" | "append" | "replaceChildren"
+        | "insertAdjacentHTML" | "insertAdjacentText" | "insertAdjacentElement"
+        | "getBoundingClientRect" | "getClientRects" | "getBoxQuads" | "getAnimations" | "animate"
+        | "checkVisibility" | "scrollTop" | "scrollLeft" | "scrollWidth" | "scrollHeight"
+        | "clientTop" | "clientLeft" | "clientWidth" | "clientHeight" | "scroll" | "scrollTo"
+        | "scrollBy" | "scrollIntoView" | "offsetParent" | "offsetTop" | "offsetLeft"
+        | "offsetWidth" | "offsetHeight" | "setPointerCapture" | "releasePointerCapture"
+        | "hasPointerCapture" | "requestPointerLock" | "title" | "lang" | "translate" | "dir"
+        | "hidden" | "inert" | "accessKey" | "accessKeyLabel" | "autocapitalize" | "autocorrect"
+        | "autofocus" | "tabIndex" | "contentEditable" | "isContentEditable" | "enterKeyHint"
+        | "inputMode" | "draggable" | "spellcheck" | "writingSuggestions" | "nonce" | "style"
+        | "attributeStyleMap" | "computedStyleMap" | "dataset" | "innerText" | "outerText" | "click"
+        | "focus" | "blur" | "popover" | "showPopover" | "hidePopover" | "togglePopover"
+        | "headingOffset" | "headingReset" | "part"
+    )
+}
+
+fn handlers_property(name: &str) -> bool {
+    matches!(name,
+        "onabort" | "onauxclick" | "onbeforeinput" | "onbeforematch" | "onbeforetoggle" | "onblur"
+        | "oncancel" | "oncanplay" | "oncanplaythrough" | "onchange" | "onclick" | "onclose"
+        | "oncommand" | "oncontextlost" | "oncontextmenu" | "oncontextrestored" | "oncopy"
+        | "oncuechange" | "oncut" | "ondblclick" | "ondrag" | "ondragend" | "ondragenter"
+        | "ondragleave" | "ondragover" | "ondragstart" | "ondrop" | "ondurationchange" | "onemptied"
+        | "onended" | "onerror" | "onfocus" | "onformdata" | "oninput" | "oninvalid" | "onkeydown"
+        | "onkeypress" | "onkeyup" | "onload" | "onloadeddata" | "onloadedmetadata" | "onloadstart"
+        | "onmousedown" | "onmouseenter" | "onmouseleave" | "onmousemove" | "onmouseout"
+        | "onmouseover" | "onmouseup" | "onpaste" | "onpause" | "onplay" | "onplaying"
+        | "onprogress" | "onratechange" | "onreset" | "onresize" | "onscroll" | "onscrollend"
+        | "onsecuritypolicyviolation" | "onseeked" | "onseeking" | "onselect" | "onselectionchange"
+        | "onselectstart" | "onslotchange" | "onstalled" | "onsubmit" | "onsuspend" | "ontimeupdate"
+        | "ontoggle" | "onvolumechange" | "onwaiting" | "onwheel" | "onanimationcancel"
+        | "onanimationend" | "onanimationiteration" | "onanimationstart" | "ontransitioncancel"
+        | "ontransitionend" | "ontransitionrun" | "ontransitionstart" | "ongotpointercapture"
+        | "onlostpointercapture" | "onpointercancel" | "onpointerdown" | "onpointerenter"
+        | "onpointerleave" | "onpointermove" | "onpointerout" | "onpointerover"
+        | "onpointerrawupdate" | "onpointerup" | "ontouchcancel" | "ontouchend" | "ontouchmove"
+        | "ontouchstart" | "onfullscreenchange" | "onfullscreenerror" | "onwebkitanimationend"
+        | "onwebkitanimationiteration" | "onwebkitanimationstart" | "onwebkittransitionend"
+    )
+}
+
+fn aria_property(name: &str) -> bool {
+    matches!(name,
+        "role" | "ariaAtomic" | "ariaAutoComplete" | "ariaBrailleLabel"
+        | "ariaBrailleRoleDescription" | "ariaBusy" | "ariaChecked" | "ariaColCount"
+        | "ariaColIndex" | "ariaColIndexText" | "ariaColSpan" | "ariaControlsElements"
+        | "ariaCurrent" | "ariaDescribedByElements" | "ariaDescription" | "ariaDetailsElements"
+        | "ariaDisabled" | "ariaErrorMessageElements" | "ariaExpanded" | "ariaFlowToElements"
+        | "ariaHasPopup" | "ariaHidden" | "ariaInvalid" | "ariaKeyShortcuts" | "ariaLabel"
+        | "ariaLabelledByElements" | "ariaLevel" | "ariaLive" | "ariaModal" | "ariaMultiLine"
+        | "ariaMultiSelectable" | "ariaOrientation" | "ariaOwnsElements" | "ariaPlaceholder"
+        | "ariaPosInSet" | "ariaPressed" | "ariaReadOnly" | "ariaRelevant" | "ariaRequired"
+        | "ariaRoleDescription" | "ariaRowCount" | "ariaRowIndex" | "ariaRowIndexText"
+        | "ariaRowSpan" | "ariaSelected" | "ariaSetSize" | "ariaSort" | "ariaValueMax"
+        | "ariaValueMin" | "ariaValueNow" | "ariaValueText" | "ariaActiveDescendantElement"
+        | "ariaNotify"
+    )
+}
+
 const URL: &str = "href origin protocol username password host hostname port pathname search hash target download ping rel relList hreflang type referrerPolicy";
 const VALIDATION: &str = "form name type value disabled willValidate validity validationMessage labels checkValidity reportValidity setCustomValidity";
 const EDITING: &str = "defaultValue value selectionDirection selectionEnd selectionStart select setRangeText setSelectionRange maxLength minLength placeholder readOnly required autocomplete dirName";
@@ -65,6 +128,14 @@ fn specific(tag: &str) -> &'static str {
     }
 }
 impl Bridge<'_> {
+    // Live element names are native data, unlike nodeName on Node.prototype.
+    // Forms and adopted nodes continue through their dedicated lookup paths.
+    pub(super) fn direct_element_name(&self, object: u32, name: &str) -> bool {
+        matches!(name, "localName" | "namespaceURI" | "prefix" | "tagName")
+            && self.element_expando_receiver(object)
+            && self.inert_interface(object).is_none()
+    }
+
     pub(super) fn concrete_html_interface(&self, object: u32) -> Option<&'static str> {
         if let Some(name) = self.frame_concrete_html_interface(object) {
             return Some(name);
@@ -100,11 +171,9 @@ impl Bridge<'_> {
     }
 
     pub(super) fn element_native_property(&self, object: u32, name: &str) -> bool {
-        if dom_tree::node_constant(name).is_some()
+        if common_property(name) || handlers_property(name) || aria_property(name)
+            || dom_tree::node_constant(name).is_some()
             || self.method(object, name).is_some()
-            || contains(COMMON, name)
-            || contains(HANDLERS, name)
-            || contains(ARIA, name)
         {
             return true;
         }
@@ -127,6 +196,6 @@ impl Bridge<'_> {
 // Exact native handler names share the interface catalogue. Ordinary attributes
 // whose spelling merely begins with "on" do not acquire event semantics.
 pub(super) fn event_handler_content_attribute(tag:&str,name:&crate::html::AttributeName)->bool {
-    name.namespace.is_empty()&&(contains(HANDLERS,&name.qualified)
+    name.namespace.is_empty()&&(handlers_property(&name.qualified)
         || matches!(tag,"body"|"frameset")&&name.qualified.starts_with("on")&&contains(specific("body"),&name.qualified))
 }

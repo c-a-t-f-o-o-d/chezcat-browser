@@ -5482,6 +5482,9 @@ pub struct Runtime {
     programs: Vec<Rc<Program>>,
     objects: Vec<Object>,
     free_objects: Vec<usize>,
+    // A bit marks a slot that has held an environment-bearing object. None
+    // selects the full scan if there was no scratch space for this index.
+    environment_root_objects: Option<Vec<usize>>,
     next_object_collection_at_bytes: usize,
     history_graph_cache: Option<history_state::CachedGraph>,
     history_graph_scratch_bytes: usize,
@@ -5675,6 +5678,7 @@ impl Runtime {
             programs: Vec::new(),
             objects: Vec::new(),
             free_objects: Vec::new(),
+            environment_root_objects: Some(Vec::new()),
             next_object_collection_at_bytes: 0,
             symbols: Vec::new(),
             symbol_registry: BTreeMap::new(),
@@ -7940,13 +7944,13 @@ impl Runtime {
                 if let Some(context) = lexical_invocation { roots.push(context.environment); }
             }
         }
-        for object in &self.objects {
+        self.visit_environment_root_objects(|object| {
             if let Some(data) = &object.promise { data.await_environment_roots(&mut roots); }
             if let Some(generator) = &object.generator { generator.environment_roots(&mut roots); }
             if let Some(arguments) = &object.arguments {
                 if !arguments.mapped.is_empty() { roots.push(arguments.environment); }
             }
-        }
+        });
         while let Some(mut env) = roots.pop() {
             loop {
                 if live[env] {
