@@ -5188,6 +5188,7 @@ enum Builtin {
     ReflectConstruct,
     Symbol(symbols::Op),
     Binary(binary_data::Op),
+    CryptoKey(script_subtle_hmac::Field),
     Collection(collections::Op),
     Iterator(iterator_protocol::Op),
     Iterable(iterable_builtins::Op),
@@ -5283,6 +5284,7 @@ enum NativeGetter {
     ArgumentsCallee,
     SymbolDescription,
     Binary(binary_data::Field),
+    CryptoKey(script_subtle_hmac::Field),
     CollectionSize(collections::Kind),
     TextEncoding(text_encoding::Field),
 }
@@ -12776,6 +12778,9 @@ impl Runtime {
             Some(Function::Native(Builtin::Binary(operation))) => {
                 return self.binary_builtin(*operation, args, this, host);
             }
+            Some(Function::Native(Builtin::CryptoKey(field))) => {
+                return self.crypto_key_getter(*field, this);
+            }
             Some(Function::Native(Builtin::Eval)) => {
                 return self.string_eval(args.first().unwrap_or(&Value::Undefined), None, host);
             }
@@ -13369,6 +13374,7 @@ impl Runtime {
             | Builtin::TreeWalker(_)
             | Builtin::NodeIterator(_)
             | Builtin::Binary(_)
+            | Builtin::CryptoKey(_)
             | Builtin::Collection(_)
             | Builtin::Iterator(_)
             | Builtin::Generator(_)

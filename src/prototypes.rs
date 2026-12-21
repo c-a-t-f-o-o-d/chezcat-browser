@@ -361,6 +361,7 @@ impl Runtime {
                 "Strict arguments callee access is forbidden.",
             )),
             super::NativeGetter::Binary(field) => self.binary_getter(field, receiver),
+            super::NativeGetter::CryptoKey(field) => self.crypto_key_getter(field, receiver),
             super::NativeGetter::CollectionSize(kind) => self.collection_size(receiver, kind),
             super::NativeGetter::TextEncoding(field) => self.text_getter(field, receiver),
             super::NativeGetter::SymbolDescription => self.symbol_description(receiver),
