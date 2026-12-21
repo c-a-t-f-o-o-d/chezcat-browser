@@ -11652,6 +11652,47 @@ impl Runtime {
         result
     }
 
+    fn require_host_arguments(
+        &self, object: u32, method: &str, args: &[Value], host: &dyn Host,
+    ) -> Result<(), Fault> {
+        let required = host.required_arguments(object, method);
+        if args.len() < required {
+            return Err(Fault::exception(
+                "TypeError",
+                format!("{method} requires at least {required} argument(s)."),
+            ));
+        }
+        Ok(())
+    }
+
+    // The selected descriptors need no operation-specific argument conversion
+    // or dispatch. Keep the ordinary validation and native effects, including
+    // events and microtasks that may already be pending when the read starts.
+    fn call_host_node_getter(
+        &mut self, object: u32, method: &str, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let marker = self.inhibit_transient_collection();
+        let result = (|| {
+            self.validate_native_access(object, host)?;
+            self.require_host_arguments(object, method, &[], host)?;
+            let history_graph_limit = host.history_graph_write_limit(object, method);
+            if host.synchronous_event_dispatch(object, method) {
+                host.prepare_event_dispatch().map_err(Fault::new)?;
+            }
+            let caller = self.native_access_caller
+                .unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
+            host.native_operation_caller(caller);
+            host.validate_call(object, method, &[])
+                .map_err(|(kind, message)| Fault::exception(kind, message))?;
+            host.native_operation_caller(caller);
+            host.validate_dictionary_call(object, method, &[], None)
+                .map_err(|(kind, message)| Fault::exception(kind, message))?;
+            self.call_host_operation(object, method, &[], None, history_graph_limit, host)
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
     // Read both dictionary members before walking the detail graph. Getters
     // in either stage can run script, including retiring the owning window.
     fn prepare_mark_options(
@@ -11825,13 +11866,7 @@ impl Runtime {
             self.host_set_native(object,property,value,host)?;
             return Ok(Value::Undefined);
         }
-        let required = host.required_arguments(object, method);
-        if args.len() < required {
-            return Err(Fault::exception(
-                "TypeError",
-                format!("{method} requires at least {required} argument(s)."),
-            ));
-        }
+        self.require_host_arguments(object, method, args, host)?;
         let conversions = host.argument_conversions(object, method, args);
         let variadic = host.variadic_string_arguments(object, method);
         let mut converted;
@@ -12211,6 +12246,13 @@ impl Runtime {
                 Err((Some(kind),message)) => Err(Fault::thrown(self.native_dom_exception(kind,&message)?)),
             };
         }
+        self.call_host_operation(object, method, args, fields.as_deref(), history_graph_limit, host)
+    }
+
+    fn call_host_operation(
+        &mut self, object: u32, method: &str, args: &[Value], fields: Option<&[(&str, Value)]>,
+        history_graph_limit: Option<usize>, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let ticket=self.prepare_host_microtask(host,object,method,args,false)?;
         host.native_operation_caller(self.native_access_caller
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
@@ -12224,7 +12266,7 @@ impl Runtime {
             self.call_file_reader(object, method, args, host)
         } else if xhr_interface::operation(method).is_some(){self.call_request_operation(object,method,args,host)}else if xhr_interface::getter(method)==Some("response"){self.get_request_response(object,host)}else{
             host.begin_dynamic_script_candidates();
-            let result = host.call_with_dictionary(object, method, args, fields.as_deref()).map_err(Fault::new);
+            let result = host.call_with_dictionary(object, method, args, fields).map_err(Fault::new);
             script_candidates = host.take_dynamic_script_candidates();
             result
         };
@@ -12244,12 +12286,12 @@ impl Runtime {
             // The call inhibits transient collection during dictionary access.
             // Only a successfully retained mark or event exports its payload.
             if method == "mark" {
-                if let Some(("detail", value)) = fields.as_ref().and_then(|options| options.first()) {
+                if let Some(("detail", value)) = fields.and_then(|options| options.first()) {
                     self.pin_exported_value(value);
                 }
             }
             if matches!(method, "PromiseRejectionEvent" | "FormDataEvent") {
-                for (name, field) in fields.iter().flatten() {
+                for (name, field) in fields.into_iter().flatten() {
                     if matches!(*name, "promise" | "reason" | "formData") {
                         self.pin_exported_value(field);
                     }
@@ -12769,6 +12811,7 @@ impl Runtime {
                 }
                 let (mut object, method, receiver_required) =
                     (*object, *method, *receiver_required);
+                let holder = object;
                 // Namespace console operations have no interface receiver brand.
                 // Their saved holder still undergoes owner/origin validation.
                 let receiver_required=receiver_required&&host.console_message_limit(object,method).is_none();
@@ -12800,7 +12843,17 @@ impl Runtime {
                 }
                 self.check_native_call_stack("Function call")?;
                 self.call_depth += 1;
-                let result = self.call_host(object, method, args, host);
+                let result = if receiver_required && args.is_empty()
+                    && matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName"
+                        | "\0Node.get.firstChild" | "\0Node.get.lastChild"
+                        | "\0Node.get.nextSibling" | "\0Node.get.previousSibling"
+                        | "\0Node.get.parentNode" | "\0Node.get.parentElement")
+                    && host.native_leaf_getter(holder, method)
+                {
+                    self.call_host_node_getter(object, method, host)
+                } else {
+                    self.call_host(object, method, args, host)
+                };
                 self.call_depth -= 1;
                 return self.checked_value(result?);
             }
