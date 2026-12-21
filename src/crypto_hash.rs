@@ -174,6 +174,10 @@ impl Hmac {
             *output = key_byte ^ 0x5c;
         }
         outer.update(&pad).expect("fixed-size HMAC outer pad");
+        for byte in padded.iter_mut().chain(pad.iter_mut()) {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
         Self { inner, outer }
     }
 
