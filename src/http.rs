@@ -457,13 +457,14 @@ pub fn fetch_request(
 
 struct ClassicScriptFetch<'a> {
     origin: &'a HttpUrl,
+    require_corp: bool,
     muted_errors: std::cell::Cell<bool>,
     received_bytes: std::cell::Cell<usize>,
 }
 
 impl<'a> ClassicScriptFetch<'a> {
-    fn new(origin: &'a HttpUrl) -> Self {
-        Self { origin, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
+    fn new(origin: &'a HttpUrl, require_corp: bool) -> Self {
+        Self { origin, require_corp, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
     }
 
     fn admit_hop(&self, target: &HttpUrl) -> Result<bool, String> {
@@ -863,6 +864,9 @@ fn fetch_in_pool_upgraded(
             );
             if let Some(origin) = classic_origin.filter(|_| cors.is_none()) {
                 check_resource_corp(origin, &current, &message.headers)?;
+                if classic_script.is_some_and(|script| script.require_corp) {
+                    check_embedder_corp(origin, &current, &message.headers)?;
+                }
             }
             let (accepted, declined) = cookie_counts.unwrap_or_else(|| store_response_cookies(
                 cookie_store, &current, cookie_access, document || cookie_same_site,
@@ -1144,9 +1148,8 @@ fn check_resource_corp(
 }
 
 /// COEP require-corp needs an affirmative response grant for a foreign
-/// no-CORS image. The ordinary CORP check already rejects restrictive and
-/// repeated fields; this also rejects missing or unrecognized single values.
-fn check_image_embedder_corp(
+/// no-CORS resource, including each redirected response.
+fn check_embedder_corp(
     origin: &HttpUrl,
     target: &HttpUrl,
     headers: &[(String, String)],
@@ -1155,11 +1158,11 @@ fn check_image_embedder_corp(
         return Ok(());
     }
     let value = unique_header(headers, "cross-origin-resource-policy")?
-        .ok_or("Cross-Origin-Embedder-Policy require-corp needs an explicit image response grant.")?;
+        .ok_or("Cross-Origin-Embedder-Policy require-corp needs an explicit response grant.")?;
     match value.trim() {
         "cross-origin" => Ok(()),
         "same-site" if corp_same_site(origin, target) => Ok(()),
-        _ => Err("Cross-Origin-Embedder-Policy require-corp declined this image response.".into()),
+        _ => Err("Cross-Origin-Embedder-Policy require-corp declined this resource response.".into()),
     }
 }
 
@@ -1801,17 +1804,18 @@ impl<'a> Pool<'a> {
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
-        self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false)
+        self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_stylesheet_upgraded(
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool,
+        upgrade_insecure: bool, require_corp: bool,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
         let mut stylesheet = stylesheet::State::new(origin, request_mode, limit)
             .map_err(|message| StylesheetFailure { message, received_bytes: 0 })?;
+        if require_corp { stylesheet.require_corp(); }
         let response = fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
             true, "CSS", false, None, Some(guard),
             Some(ResourceFetch::Stylesheet(&mut stylesheet, request_mode)), upgrade_insecure)
@@ -1861,7 +1865,7 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
     ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
         self.fetch_classic_script_upgraded(url, wire_limit, decoded_limit, origin, mode,
-            cors_mode, guard, false)
+            cors_mode, guard, false, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1874,9 +1878,9 @@ impl<'a> Pool<'a> {
         mode: FetchMode,
         cors_mode: CorsSettingsMode,
         guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool,
+        upgrade_insecure: bool, require_corp: bool,
     ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
-        let classic = ClassicScriptFetch::new(origin);
+        let classic = ClassicScriptFetch::new(origin, require_corp);
         let response = fetch_in_pool_upgraded(
             self,
             url,
@@ -2930,7 +2934,7 @@ fn read_response_observed<'a, R: Read>(
             if let Some((origin, target, require_corp)) = public_image {
                 check_resource_corp(origin, target, &headers)?;
                 let corp_grant = require_corp
-                    .then(|| check_image_embedder_corp(origin, target, &headers));
+                    .then(|| check_embedder_corp(origin, target, &headers));
                 if !is_redirect(status) {
                     if let Some(grant) = &corp_grant {
                         grant.as_ref().map_err(Clone::clone)?;
@@ -3480,7 +3484,7 @@ mod tests {
     fn classic_error_visibility_stays_muted_after_a_secure_origin_exit_and_return() {
         let url = |text| crate::url::parse(text).unwrap().0;
         let origin = url("https://example.test/page");
-        let script = ClassicScriptFetch::new(&origin);
+        let script = ClassicScriptFetch::new(&origin, false);
         assert!(script.admit_hop(&url("https://example.test/initial.js")).unwrap());
         assert!(!script.muted_errors.get());
         assert!(!script.admit_hop(&url("https://example.test:8443/foreign.js")).unwrap());
@@ -3594,14 +3598,14 @@ mod tests {
         let port = url("https://example.test:8443/image.ppm");
         let other = url("https://other.test/image.ppm");
         let header = |value: &str| vec![("Cross-Origin-Resource-Policy".into(), value.into())];
-        assert!(check_image_embedder_corp(&origin, &same, &[]).is_ok());
-        assert!(check_image_embedder_corp(&origin, &port, &header("same-site")).is_ok());
-        assert!(check_image_embedder_corp(&origin, &other, &header("cross-origin")).is_ok());
+        assert!(check_embedder_corp(&origin, &same, &[]).is_ok());
+        assert!(check_embedder_corp(&origin, &port, &header("same-site")).is_ok());
+        assert!(check_embedder_corp(&origin, &other, &header("cross-origin")).is_ok());
         for fields in [vec![], header("same-origin"), header("same-site"),
             header("Cross-Origin"), header("invalid"),
             vec![("Cross-Origin-Resource-Policy".into(), "cross-origin".into()),
                  ("Cross-Origin-Resource-Policy".into(), "cross-origin".into())]] {
-            assert!(check_image_embedder_corp(&origin, &other, &fields).is_err(), "{fields:?}");
+            assert!(check_embedder_corp(&origin, &other, &fields).is_err(), "{fields:?}");
         }
     }
 

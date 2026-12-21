@@ -394,6 +394,58 @@ pub(super) fn font_declaration(style: &str, name: &str, state: &mut State) -> Re
     Ok(selected)
 }
 
+
+/// Remove the logical longhand, including every retained shorthand reset.
+/// Build the complete replacement before the caller commits the attribute.
+fn remove_font_component(existing: &str, name: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    if font_declaration(existing, name, state)?.is_none() { return Ok(None); }
+    let mut result = String::new();
+    let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+        if result.len().saturating_add(text.len()) > limit {
+            return Err("Inline style exceeds the host string limit.".into());
+        }
+        state.work(text.len())?;
+        state.copies(text.len())?;
+        result.try_reserve(text.len()).map_err(|_| "Inline style allocation failed.")?;
+        result.push_str(text);
+        Ok(())
+    };
+    let mut offset = 0;
+    for item in crate::css::declaration_items(existing) {
+        offset += item.len();
+        let separator = offset < existing.len();
+        if separator { offset += 1; }
+        if let Some((key, raw)) = declaration(item) {
+            if same_name(key, name) { continue; }
+            if same_name(key, "font") {
+                let clean;
+                let raw = if raw.contains("/*") {
+                    state.work(raw.len())?;
+                    state.copies(raw.len())?;
+                    clean = crate::css::without_comments(raw);
+                    clean.as_str()
+                } else { raw };
+                let (value, important) = crate::css::declaration_priority(raw);
+                let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+                if let Some(values) = crate::css::font_components_for_removal(value, &mut meter)? {
+                    for (component, value) in crate::css::FONT_COMPONENT_NAMES.iter().zip(&values) {
+                        if *component == name { continue; }
+                        append(component, state)?;
+                        append(":", state)?;
+                        append(value, state)?;
+                        if important { append(" !important", state)?; }
+                        append(";", state)?;
+                    }
+                    continue;
+                }
+            }
+        }
+        append(item, state)?;
+        if separator { append(";", state)?; }
+    }
+    Ok(Some(result))
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -402,6 +454,9 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
+    if value.is_empty() && font_component(name) {
+        return remove_font_component(existing, name, limit, state);
+    }
     let name = if name == "word-wrap" { "overflow-wrap" } else { name };
     let value = if name == "overflow-wrap" { crate::css::overflow_wrap_keyword(value).unwrap_or(value) } else { value };
     let selected=winner(existing,name,state)?;
