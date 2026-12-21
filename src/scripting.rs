@@ -13805,6 +13805,27 @@ Promise.all([imported,generated]).then(function(){document.title='AES-192 ready'
     }
 
     #[test]
+    fn crypto_subtle_aes_gcm_secure_page_128_bit_iv() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/aes-gcm-128-iv",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var iv=new Uint8Array(16),data=new Uint8Array([1,2,3]);
+crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encrypt','decrypt']).then(function(key){
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,data).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){var bytes=new Uint8Array(opened);
+ if(bytes.length!==3||bytes[0]!==1||bytes[2]!==3)throw Error('128-bit IV data');
+ document.title='AES 128 IV ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "AES 128 IV ready");
+    }
+
+    #[test]
     fn crypto_subtle_aes_gcm_secure_page_96_bit_known_tag() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/aes-gcm-96-tag",
