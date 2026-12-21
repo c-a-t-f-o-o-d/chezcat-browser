@@ -21,8 +21,8 @@ use std::time::SystemTime;
 
 const X25519: u16 = 0x001d;
 const P256: u16 = 0x0017;
-const SIGNATURES: [u16; 8] = [
-    0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601,
+const SIGNATURES: [u16; 11] = [
+    0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0809, 0x080a, 0x080b, 0x0401, 0x0501, 0x0601,
 ];
 
 struct ServerHello {
@@ -198,6 +198,23 @@ fn verify_parameters(
                 0x0805 => (Hash::Sha384, 48),
                 _ => (Hash::Sha512, 64),
             };
+            crypto_rsa::verify_pss(modulus, exponent, hash, length, &signed, signature)
+        }
+        (
+            true,
+            x509::PublicKey::RsaPss {
+                modulus,
+                exponent,
+                constraints,
+            },
+            0x0809..=0x080b,
+        ) => {
+            let (hash, length) = match parameters.scheme {
+                0x0809 => (Hash::Sha256, 32),
+                0x080a => (Hash::Sha384, 48),
+                _ => (Hash::Sha512, 64),
+            };
+            x509::check_pss_constraints(*constraints, hash, length)?;
             crypto_rsa::verify_pss(modulus, exponent, hash, length, &signed, signature)
         }
         (true, x509::PublicKey::Rsa { modulus, exponent }, 0x0401 | 0x0501 | 0x0601) => {
