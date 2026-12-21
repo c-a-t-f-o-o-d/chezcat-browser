@@ -13242,6 +13242,21 @@ crypto.subtle.importKey('raw',new Uint8Array([11]),{name:'HMAC',hash:'SHA-256'},
 .then(function(key){
   if(typeof CryptoKey!=='function'||!(key instanceof CryptoKey)||
      Object.prototype.toString.call(key)!=='[object CryptoKey]')throw Error('CryptoKey brand');
+  var fields=['type','extractable','algorithm','usages'];
+  for(var i=0;i<fields.length;i++){
+    var descriptor=Object.getOwnPropertyDescriptor(CryptoKey.prototype,fields[i]);
+    if(!descriptor||typeof descriptor.get!=='function'||descriptor.set!==undefined||
+       Object.getOwnPropertyDescriptor(key,fields[i])!==undefined)throw Error('CryptoKey getter '+fields[i]);
+    var refused=false;
+    try{descriptor.get.call({})}catch(e){refused=e.name==='TypeError'}
+    if(!refused)throw Error('Unbranded metadata '+fields[i]);
+  }
+  if(key.type!=='secret'||key.extractable!==false||key.algorithm.name!=='HMAC'||
+     key.algorithm.hash.name!=='SHA-256'||key.algorithm.length!==8||
+     key.usages.join(',')!=='sign,verify')throw Error('CryptoKey metadata');
+  key.algorithm.name='author';key.usages.push('decrypt');
+  if(key.algorithm.name!=='HMAC'||key.usages.join(',')!=='sign,verify')
+    throw Error('CryptoKey metadata authority');
   var direct=false,call=false;
   try{new CryptoKey()}catch(e){direct=e.name==='TypeError'}
   try{CryptoKey()}catch(e){call=e.name==='TypeError'}

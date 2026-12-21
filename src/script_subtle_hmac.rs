@@ -1,6 +1,6 @@
 //! Bounded native raw HMAC key handling for secure SubtleCrypto operations.
 //! Secret material is an internal object slot, never an ordinary JS property.
-use super::{Declaration, Fault, Function, Host, Ordinary, Runtime, Value, SUBTLE_CRYPTO_HANDLE};
+use super::{Builtin, Declaration, Fault, Function, Host, NativeGetter, Ordinary, Runtime, Value, SUBTLE_CRYPTO_HANDLE};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Hash { Sha256, Sha384, Sha512 }
@@ -22,7 +22,11 @@ pub(super) struct Key {
     hash: Hash,
     usages: u8,
     length_bits: usize,
+    extractable: bool,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Field { Type, Extractable, Algorithm, Usages }
 impl Drop for Key {
     fn drop(&mut self) {
         for byte in &mut self.bytes { unsafe { std::ptr::write_volatile(byte, 0) }; }
@@ -92,6 +96,13 @@ impl Runtime {
                     Value::Object(prototype), Some((false, false, false)))?;
                 self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(),
                     Value::String("CryptoKey".into()), Some((false, false, true)))?;
+                for (name, field) in [
+                    ("type", Field::Type), ("extractable", Field::Extractable),
+                    ("algorithm", Field::Algorithm), ("usages", Field::Usages),
+                ] {
+                    self.native_accessor(prototype, name, Builtin::CryptoKey(field), NativeGetter::CryptoKey(field))?;
+                    self.objects[prototype].properties.get_mut(name).unwrap().enumerable = true;
+                }
                 self.native_constructor_prototypes.insert((window, "CryptoKey"), prototype);
                 self.crypto_key_constructor = Some(allocation.id);
                 Ok::<(), Fault>(())
@@ -106,6 +117,42 @@ impl Runtime {
             self.global_attributes.insert("CryptoKey".into(), (false, true, true));
         }
         Ok(())
+    }
+
+    pub(super) fn crypto_key_getter(&mut self, field: Field, receiver: Value) -> Result<Value, Fault> {
+        self.step()?;
+        let Value::Object(id) = receiver else {
+            return Err(Fault::exception("TypeError", "CryptoKey getter has an incompatible receiver."));
+        };
+        let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| {
+            Fault::exception("TypeError", "CryptoKey getter has an incompatible receiver.")
+        })?;
+        let (hash, usages, length_bits, extractable) =
+            (key.hash, key.usages, key.length_bits, key.extractable);
+        match field {
+            Field::Type => self.checked_value(Value::String("secret".into())),
+            Field::Extractable => Ok(Value::Bool(extractable)),
+            Field::Algorithm => {
+                let marker = self.inhibit_transient_collection_for("crypto-key-algorithm-getter");
+                let result = (|| {
+                    let algorithm = self.new_object(None)?;
+                    let hash_object = self.new_object(None)?;
+                    self.store_property(hash_object, "name".into(), Value::String(hash.name().into()), Some((true, true, true)))?;
+                    self.store_property(algorithm, "name".into(), Value::String("HMAC".into()), Some((true, true, true)))?;
+                    self.store_property(algorithm, "hash".into(), Value::Object(hash_object), Some((true, true, true)))?;
+                    self.store_property(algorithm, "length".into(), Value::Number(length_bits as f64), Some((true, true, true)))?;
+                    Ok(Value::Object(algorithm))
+                })();
+                self.restore_transient_marker(marker);
+                result
+            }
+            Field::Usages => {
+                let mut values = Vec::new();
+                if usages & 1 != 0 { values.push(Value::String("sign".into())); }
+                if usages & 2 != 0 { values.push(Value::String("verify".into())); }
+                self.array_from_values(&values)
+            }
+        }
     }
 
     fn hmac_text(&mut self, value: Value, host: &mut dyn Host) -> Result<String, Fault> {
@@ -175,7 +222,7 @@ impl Runtime {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(range.2).map_err(|_| Fault::new("Unable to reserve bounded HMAC key."))?;
         bytes.extend_from_slice(self.binary_source_bytes(range)?);
-        let mut key = Key { bytes, hash: Hash::Sha256, usages: 0, length_bits: 0 };
+        let mut key = Key { bytes, hash: Hash::Sha256, usages: 0, length_bits: 0, extractable: false };
         let name = self.hmac_algorithm_name(&args[2], host)?;
         let Value::Object(algorithm_id) = args[2] else {
             return self.hmac_error("SyntaxError", "HMAC import requires a hash algorithm.");
@@ -213,6 +260,7 @@ impl Runtime {
         key.hash = hash;
         key.usages = usages;
         key.length_bits = length_bits;
+        key.extractable = extractable;
         if self.value_bytes.checked_add(key.bytes.capacity()).is_none_or(|total| total > self.limits.heap.retained_values) {
             return Err(Fault::new("Retained value limit reached importing HMAC key."));
         }
@@ -221,23 +269,9 @@ impl Runtime {
         let marker = self.inhibit_transient_collection_for("crypto-key-construction");
         let result = (|| {
             let id = self.new_object(None)?;
-            let prototype = *self.native_constructor_prototypes.get(&(self.browser_global.unwrap().0, "CryptoKey"))
+            let prototype = *self.native_constructor_prototypes.get(&(self.browser_global.ok_or_else(|| Fault::new("Browser global unavailable."))?.0, "CryptoKey"))
                 .ok_or_else(|| Fault::new("CryptoKey interface unavailable."))?;
             self.objects[id].prototype = Some(Ordinary::Object(prototype));
-            let algorithm = self.new_object(None)?;
-            let hash_object = self.new_object(None)?;
-            self.store_property(hash_object, "name".into(), Value::String(hash.name().into()), Some((true, false, false)))?;
-            self.store_property(algorithm, "name".into(), Value::String("HMAC".into()), Some((true, false, false)))?;
-            self.store_property(algorithm, "hash".into(), Value::Object(hash_object), Some((true, false, false)))?;
-            self.store_property(algorithm, "length".into(), Value::Number(key.length_bits as f64), Some((true, false, false)))?;
-            let mut usage_values = Vec::new();
-            if usages & 1 != 0 { usage_values.push(Value::String("sign".into())); }
-            if usages & 2 != 0 { usage_values.push(Value::String("verify".into())); }
-            let usage_array = self.array_from_values(&usage_values)?;
-            self.store_property(id, "type".into(), Value::String("secret".into()), Some((true, false, false)))?;
-            self.store_property(id, "extractable".into(), Value::Bool(extractable), Some((true, false, false)))?;
-            self.store_property(id, "algorithm".into(), Value::Object(algorithm), Some((true, false, false)))?;
-            self.store_property(id, "usages".into(), usage_array, Some((true, false, false)))?;
             if self.value_bytes.checked_add(key.bytes.capacity()).is_none_or(|total| total > self.limits.heap.retained_values) {
                 return Err(Fault::new("Retained value limit reached importing HMAC key."));
             }
