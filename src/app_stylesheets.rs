@@ -259,6 +259,7 @@ fn fetch(
         job.request.mode,
         &filter,
         job.request.policy.upgrades_insecure_requests(usize::MAX)?,
+        job.request.policy.requires_corp_cross_origin_resources(),
     ).map_err(|failure| failure.message)?;
     let response = fetched.response;
     let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
