@@ -103,6 +103,12 @@ impl App {
             .then_some(frame)
     }
 
+    pub(super) fn pending_input_revision(&self) -> Option<u64> {
+        (!self.native_page.stopped && !self.native_page.resuming
+            && (self.native_page.present || self.native_page.paint_in_flight.is_some()))
+            .then_some(self.native_page.revision)
+    }
+
     /// A resume can rotate the work generation before the replacement
     /// commits. Retain only the last displayed pixels for the same tab,
     /// document and viewport. Hit testing still requires the current owner.
