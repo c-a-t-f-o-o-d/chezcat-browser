@@ -1473,6 +1473,8 @@ impl Page {
             (SUBTLE_CRYPTO, "exportKey"),
             (SUBTLE_CRYPTO, "sign"),
             (SUBTLE_CRYPTO, "verify"),
+            (SUBTLE_CRYPTO, "deriveBits"),
+            (SUBTLE_CRYPTO, "deriveKey"),
             (PLUGINS, "item"),
             (PLUGINS, "namedItem"),
             (PLUGINS, "refresh"),
@@ -1510,7 +1512,7 @@ impl Page {
                 runtime.host_method_with_length(object, method, usize::from(method == "getRandomValues"))
             } else if object == SUBTLE_CRYPTO {
                 runtime.host_method_with_length(object, method, match method {
-                    "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, _ => 2,
+                    "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, _ => 2,
                 })
             } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
                 runtime.host_method_with_length(object, method, 1)
@@ -4310,6 +4312,9 @@ impl Bridge<'_> {
             let value = script_inline_style::easing_declaration(style, self.state, script_inline_style::EasingText::Cssom)?.map_or_else(String::new, |(value, _)| value);
             return self.string(&value);
         }
+        if let Some(value) = script_inline_style::radius_shorthand_component(style, name, self.state)? {
+            return self.string(&value);
+        }
         let Some((_, raw)) = script_inline_style::winner(style, name, self.state)? else {
             return self.string("");
         };
@@ -5558,7 +5563,7 @@ impl Host for Bridge<'_> {
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
         if object == CRYPTO { return property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
-        if object == SUBTLE_CRYPTO { return matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == SUBTLE_CRYPTO { return matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
         object != NAVIGATOR || navigator_readonly(property)
     }
 
@@ -6501,7 +6506,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
-        if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), _ => None }; }
+        if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), "deriveBits" => Some(3), "deriveKey" => Some(5), _ => None }; }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
@@ -6890,7 +6895,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
-        if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, _ => 0 }; }
+        if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
@@ -7016,7 +7021,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
-        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify")
+        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey")
             && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
         {
             return Err(("SecurityError", "SubtleCrypto requires a secure document context.".into()));
@@ -7806,9 +7811,9 @@ impl Host for Bridge<'_> {
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
         if object == SUBTLE_CRYPTO {
-            return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify")
+            return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey")
                 && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
-                .then_some(match property { "digest" => "digest", "importKey" => "importKey", "generateKey" => "generateKey", "exportKey" => "exportKey", "sign" => "sign", "verify" => "verify", _ => unreachable!() });
+                .then_some(match property { "digest" => "digest", "importKey" => "importKey", "generateKey" => "generateKey", "exportKey" => "exportKey", "sign" => "sign", "verify" => "verify", "deriveBits" => "deriveBits", "deriveKey" => "deriveKey", _ => unreachable!() });
         }
         if object == CRYPTO {
             return if property == "getRandomValues" { Some("getRandomValues") }
@@ -7891,7 +7896,7 @@ impl Host for Bridge<'_> {
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
         if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
-        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify") { return receiver == SUBTLE_CRYPTO; }
+        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey") { return receiver == SUBTLE_CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
             return receiver == object;
         }
@@ -9130,7 +9135,7 @@ impl Host for Bridge<'_> {
             return Ok(property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == SUBTLE_CRYPTO {
-            return Ok(matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+            return Ok(matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == NAVIGATOR {
             return Ok(matches!(
@@ -13300,6 +13305,316 @@ document.title='CryptoKey relocation refused';
     }
 
     #[test]
+    fn crypto_subtle_hmac_jwk_policy_and_canonical_bytes() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/jwk-policy",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var source={kty:'oct',k:'AQID',alg:'HS256',use:'sig',key_ops:['sign','verify'],ext:true};
+function changed(field,value){
+  var copy={kty:source.kty,k:source.k,alg:source.alg,use:source.use,key_ops:source.key_ops,ext:source.ext};
+  copy[field]=value;return copy;
+}
+function refused(value,extractable,usages){
+  return crypto.subtle.importKey('jwk',value,{name:'HMAC',hash:'SHA-256'},extractable,usages)
+  .then(function(){throw Error('Invalid JWK accepted')},function(e){if(e.name!=='DataError')throw e;return true});
+}
+var checks=[
+ refused(changed('kty','RSA'),true,['sign']),
+ refused(changed('alg','HS384'),true,['sign']),
+ refused(changed('use','enc'),true,['sign']),
+ refused(changed('key_ops',['verify']),true,['sign']),
+ refused(changed('key_ops',['sign','sign']),true,['sign']),
+ refused(changed('ext',false),true,['sign']),
+ refused(changed('k','AQI='),true,['sign']),
+ refused(changed('k','AQJ'),true,['sign'])
+];
+var known=crypto.subtle.importKey('jwk',source,{name:'HMAC',hash:'SHA-256'},true,['sign'])
+.then(function(key){return crypto.subtle.exportKey('jwk',key).then(function(jwk){
+  if(jwk.k!=='AQID'||jwk.alg!=='HS256'||jwk.key_ops.join(',')!=='sign')throw Error('Known JWK bytes');
+  return true;
+})});
+var privateKey=crypto.subtle.importKey('jwk',changed('ext',false),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+.then(function(key){
+  if(key.extractable)throw Error('Private JWK became extractable');
+  return crypto.subtle.exportKey('jwk',key).then(function(){throw Error('Private JWK export')},
+    function(e){if(e.name!=='InvalidAccessError')throw e;return true});
+});
+var forged=crypto.subtle.exportKey('jwk',Object.create(CryptoKey.prototype))
+.then(function(){throw Error('Forged JWK export')},function(e){if(e.name!=='TypeError')throw e;return true});
+Promise.all(checks.concat([known,privateKey,forged])).then(function(values){
+  if(values.length!==11)throw Error('JWK checks missing');
+  document.title='JWK policy ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "JWK policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hkdf_saved_methods_reject_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/hkdf-start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/hkdf-next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[r#"
+var savedSubtle=crypto.subtle,savedImport=crypto.subtle.importKey,
+    savedDerive=crypto.subtle.deriveBits,savedDeriveKey=crypto.subtle.deriveKey;
+"#], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var importDenied=false,deriveDenied=false,keyDenied=false,pbkdfImportDenied=false,pbkdfDeriveDenied=false;
+try{savedImport.call(savedSubtle,'raw',new Uint8Array([1]),'HKDF',false,['deriveBits'])}
+catch(e){importDenied=e.name==='SecurityError'}
+try{savedDerive.call(savedSubtle,{name:'HKDF',hash:'SHA-256',salt:new Uint8Array([1]),info:new Uint8Array([2])},{},256)}
+catch(e){deriveDenied=e.name==='SecurityError'}
+try{savedDeriveKey.call(savedSubtle,{name:'HKDF',hash:'SHA-256',salt:new Uint8Array([1]),info:new Uint8Array([2])},{},{name:'HMAC',hash:'SHA-256'},false,['sign'])}
+catch(e){keyDenied=e.name==='SecurityError'}
+try{savedImport.call(savedSubtle,'raw',new Uint8Array([1]),'PBKDF2',false,['deriveBits'])}
+catch(e){pbkdfImportDenied=e.name==='SecurityError'}
+try{savedDerive.call(savedSubtle,{name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([1]),iterations:2},{},256)}
+catch(e){pbkdfDeriveDenied=e.name==='SecurityError'}
+if(!importDenied||!deriveDenied||!keyDenied||!pbkdfImportDenied||!pbkdfDeriveDenied||'subtle' in crypto)throw Error('Saved HKDF method escaped secure context');
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn crypto_subtle_hkdf_rejects_key_authority_and_invalid_lengths() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hkdf-policy",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var raw=new Uint8Array([1,2,3]),params={name:'HKDF',hash:'SHA-256',salt:new Uint8Array([4]),info:new Uint8Array([5])};
+function refused(promise,name){return promise.then(function(){throw Error('Authority accepted')},
+ function(e){if(e.name!==name)throw e;return true});}
+var extractable=refused(crypto.subtle.importKey('raw',raw,'HKDF',true,['deriveBits']),'SyntaxError');
+var usage=refused(crypto.subtle.importKey('raw',raw,'HKDF',false,['sign']),'SyntaxError');
+var forged=refused(crypto.subtle.deriveBits(params,Object.create(CryptoKey.prototype),256),'TypeError');
+var hkdf=crypto.subtle.importKey('raw',raw,'HKDF',false,['deriveBits']).then(function(key){
+ return Promise.all([
+  refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
+  refused(crypto.subtle.sign('HMAC',key,raw),'InvalidAccessError'),
+  refused(crypto.subtle.deriveBits(params,key,null),'OperationError'),
+  refused(crypto.subtle.deriveBits(params,key,7),'OperationError'),
+  refused(crypto.subtle.deriveBits(params,key,65288),'OperationError'),
+  refused(crypto.subtle.deriveBits({name:'HKDF',hash:'SHA-1',salt:params.salt,info:params.info},key,256),'NotSupportedError'),
+  crypto.subtle.deriveBits(params,key,0).then(function(bits){if(bits.byteLength!==0)throw Error('Zero HKDF bits');return true})
+ ]);
+});
+var hmac=crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['sign']).then(function(key){
+ return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError');
+});
+Promise.all([extractable,usage,forged,hkdf,hmac]).then(function(){document.title='HKDF policy ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HKDF policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_pbkdf2_policy_vectors_and_work_refusal() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2-policy",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var password=new Uint8Array([112,97,115,115,119,111,114,100]),salt=new Uint8Array([115,97,108,116]);
+var params={name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:2};
+function refused(p,name){return p.then(function(){throw Error('Forbidden PBKDF2 operation')},function(e){if(e.name!==name)throw e;return true});}
+var importDenied=Promise.all([
+ refused(crypto.subtle.importKey('raw',password,'PBKDF2',true,['deriveBits']),'SyntaxError'),
+ refused(crypto.subtle.importKey('raw',password,'PBKDF2',false,['sign']),'SyntaxError')
+]);
+var forged=refused(crypto.subtle.deriveBits(params,Object.create(CryptoKey.prototype),256),'TypeError');
+var wrongHmac=crypto.subtle.importKey('raw',password,{name:'HMAC',hash:'SHA-256'},false,['sign']).then(function(key){return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError')});
+var wrongHkdf=crypto.subtle.importKey('raw',password,'HKDF',false,['deriveBits']).then(function(key){return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError')});
+var keyChecks=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveBits']).then(function(key){
+ return Promise.all([
+  refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
+  refused(crypto.subtle.sign('HMAC',key,password),'InvalidAccessError'),
+  refused(crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:0},key,256),'OperationError'),
+  refused(crypto.subtle.deriveBits(params,key,0),'OperationError'),
+  refused(crypto.subtle.deriveBits(params,key,7),'OperationError'),
+  refused(crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-1',salt:salt,iterations:2},key,256),'NotSupportedError'),
+  crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-384',salt:salt,iterations:2},key,384).then(function(bits){
+   var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+   if(hex!=='54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c8')throw Error('SHA-384 PBKDF2 vector');
+   return true;
+  }),
+  crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:100000},key,256).then(function(bits){
+   var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+   if(hex!=='0394a2ede332c9a13eb82e9b24631604c31df978b4e2f0fbd2c549944f9d79a5')throw Error('100k iteration PBKDF2 vector');
+   return true;
+  })
+ ]);
+});
+var missingUsage=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveKey']).then(function(key){return refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError')});
+Promise.all([importDenied,forged,wrongHmac,wrongHkdf,keyChecks,missingUsage]).then(function(){document.title='PBKDF2 policy ready';},function(e){document.title='PBKDF2 policy failed: '+e.name+': '+e.message;});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "PBKDF2 policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_pbkdf2_refuses_excessive_work_before_computation() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2-work",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.importKey('raw',new Uint8Array([1,2,3]),'PBKDF2',false,['deriveBits'])
+.then(function(key){return crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([4]),iterations:4294967295},key,256)});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 1, "{}", page.report());
+        assert!(page.report().contains("String/copy work limit reached"));
+        assert_ne!(doc.title, "PBKDF2 ready");
+    }
+
+    #[test]
+    fn crypto_subtle_pbkdf2_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/pbkdf2",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var password=new Uint8Array([112,97,115,115,119,111,114,100]);
+var salt=new Uint8Array([115,97,108,116]);
+crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveBits'])
+.then(function(key){
+ if(key.extractable||key.algorithm.name!=='PBKDF2'||key.usages.join(',')!=='deriveBits')throw Error('PBKDF2 key authority');
+ return crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:salt,iterations:2},key,256);
+}).then(function(bits){
+ var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+ if(hex!=='ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43')throw Error('PBKDF2 vector');
+ return crypto.subtle.importKey('raw',bits,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+}).then(function(key){return crypto.subtle.sign('HMAC',key,new Uint8Array([6])).then(function(mac){return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([6]))})})
+.then(function(valid){if(!valid)throw Error('PBKDF2 authentication');document.title='PBKDF2 ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "PBKDF2 ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hkdf_derive_key_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hkdf-key",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var params={name:'HKDF',hash:'SHA-256',salt:new Uint8Array([4]),info:new Uint8Array([5])};
+crypto.subtle.importKey('raw',new Uint8Array([1,2,3]),'HKDF',false,['deriveKey'])
+.then(function(base){return crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-256',length:256},false,['sign','verify'])})
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='HMAC'||key.algorithm.length!==256||key.usages.join(',')!=='sign,verify')throw Error('Derived key policy');
+ return crypto.subtle.sign('HMAC',key,new Uint8Array([6])).then(function(mac){return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([6]))});
+}).then(function(valid){if(!valid)throw Error('Derived authentication');document.title='HKDF deriveKey ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HKDF deriveKey ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hkdf_derive_key_policy_and_vector() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hkdf-key-policy",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var ikm=new Uint8Array(22);for(var i=0;i<ikm.length;i++)ikm[i]=11;
+var salt=new Uint8Array([0,1,2,3,4,5,6,7,8,9,10,11,12]);
+var info=new Uint8Array([240,241,242,243,244,245,246,247,248,249]);
+var params={name:'HKDF',hash:'SHA-256',salt:salt,info:info};
+var target={name:'HMAC',hash:'SHA-256',length:256};
+function refused(p,name){return p.then(function(){throw Error('Forbidden derivation')},function(e){if(e.name!==name)throw e;return true});}
+var wrong=crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveBits']).then(function(key){
+ return refused(crypto.subtle.deriveKey(params,key,target,false,['sign']),'InvalidAccessError');
+});
+var hmac=crypto.subtle.importKey('raw',ikm,{name:'HMAC',hash:'SHA-256'},false,['sign']).then(function(key){
+ return refused(crypto.subtle.deriveKey(params,key,target,false,['sign']),'InvalidAccessError');
+});
+var forged=refused(crypto.subtle.deriveKey(params,Object.create(CryptoKey.prototype),target,false,['sign']),'TypeError');
+var derived=crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveKey']).then(function(base){
+ if(base.extractable||base.usages.join(',')!=='deriveKey')throw Error('Base key authority');
+ return Promise.all([
+  refused(crypto.subtle.deriveBits(params,base,256),'InvalidAccessError'),
+  refused(crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-1'},false,['sign']),'NotSupportedError'),
+  refused(crypto.subtle.deriveKey(params,base,{name:'AES-GCM',length:256},false,['sign']),'NotSupportedError'),
+  refused(crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-256',length:7},false,['sign']),'OperationError'),
+  refused(crypto.subtle.deriveKey(params,base,{name:'HMAC',hash:'SHA-256',length:0},false,['sign']),'OperationError'),
+  refused(crypto.subtle.deriveKey(params,base,target,false,['deriveBits']),'SyntaxError'),
+  crypto.subtle.deriveKey(params,base,target,false,['sign','verify']).then(function(key){
+   if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.hash.name!=='SHA-256'||key.algorithm.length!==256)throw Error('Derived metadata');
+   return Promise.all([
+    refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
+    crypto.subtle.sign('HMAC',key,new Uint8Array([1])).then(function(mac){
+     var bytes=new Uint8Array(mac),hex='';for(var j=0;j<bytes.length;j++)hex+=('0'+bytes[j].toString(16)).slice(-2);
+     if(hex!=='78806032dc1a76bf801be4754bb0bb94fda0dd23c3c4c022ab21d09f7a853e07')throw Error('HKDF-HMAC vector');
+     return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([1]));
+    })
+   ]);
+  })
+ ]);
+});
+Promise.all([wrong,hmac,forged,derived]).then(function(){document.title='HKDF deriveKey policy ready';},function(e){document.title='HKDF deriveKey failed: '+e.name+': '+e.message;});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HKDF deriveKey policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hkdf_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/hkdf",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var ikm=new Uint8Array(22);for(var i=0;i<ikm.length;i++)ikm[i]=11;
+var salt=new Uint8Array([0,1,2,3,4,5,6,7,8,9,10,11,12]);
+var info=new Uint8Array([240,241,242,243,244,245,246,247,248,249]);
+crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveBits']).then(function(key){
+ if(key.extractable||key.algorithm.name!=='HKDF'||key.usages.join(',')!=='deriveBits')throw Error('HKDF key authority');
+ return crypto.subtle.deriveBits({name:'HKDF',hash:'SHA-256',salt:salt,info:info},key,336);
+}).then(function(bits){
+ var bytes=new Uint8Array(bits),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+ if(hex!=='3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865')throw Error('HKDF vector');
+ return crypto.subtle.importKey('raw',bits,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+}).then(function(key){return crypto.subtle.sign('HMAC',key,new Uint8Array([1]));})
+.then(function(mac){if(new Uint8Array(mac).length!==32)throw Error('HKDF authentication');document.title='HKDF ready';});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "HKDF ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_jwk_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/jwk",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:256},true,['sign','verify'])
+.then(function(key){return crypto.subtle.exportKey('jwk',key).then(function(jwk){
+  if(jwk.kty!=='oct'||jwk.alg!=='HS256'||jwk.ext!==true||
+     jwk.key_ops.join(',')!=='sign,verify'||typeof jwk.k!=='string')throw Error('JWK metadata');
+  return crypto.subtle.importKey('jwk',jwk,{name:'HMAC',hash:'SHA-256'},false,['verify'])
+  .then(function(restored){
+    return crypto.subtle.sign('HMAC',key,new Uint8Array([1])).then(function(mac){
+      return crypto.subtle.verify('HMAC',restored,mac,new Uint8Array([1])).then(function(ok){
+        if(!ok)throw Error('JWK restored verification');
+        document.title='JWK ready';
+      });
+    });
+  });
+});});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "JWK ready");
+    }
+
+    #[test]
     fn crypto_subtle_hmac_key_lifecycle_page_witness() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/key-lifecycle",
@@ -13348,8 +13663,8 @@ Promise.all([privateKey,shortKey,default384,zero,invalid]).then(function(values)
     function(e){if(e.name!=='InvalidAccessError')throw e;return true});
  var forged=crypto.subtle.exportKey('raw',Object.create(CryptoKey.prototype))
     .then(function(){throw Error('Forged export')},function(e){if(e.name!=='TypeError')throw e;return true});
- var unsupported=crypto.subtle.exportKey('jwk',short)
-    .then(function(){throw Error('JWK export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
+ var unsupported=crypto.subtle.exportKey('pkcs8',short)
+    .then(function(){throw Error('Unsupported export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
  var raw=crypto.subtle.exportKey('raw',short).then(function(data){
     var bytes=new Uint8Array(data);
     if(bytes.length!==1||(bytes[0]&1)!==0)throw Error('Partial-bit export mask');

@@ -282,7 +282,7 @@ pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> 
     Ok(!crate::css::inline_text_declarations(&source, PROPERTIES, &mut meter)?.is_empty())
 }
 
-pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str)>, String> {
+fn raw_winner_with_priority<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str, bool)>, String> {
     let mut winner = None;
     let mut important = false;
     for (index, item) in crate::css::declaration_items(style).enumerate() {
@@ -349,12 +349,139 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
                 _ => raw,
             }
         } else { raw };
-        winner = Some((index, raw));
+        winner = Some((index, raw, priority));
         important = priority;
     }
     Ok(winner)
 }
 
+// Keep mutation selection on raw declarations. Read-only physical box lookup
+// additionally considers the retained shorthand and its declaration priority.
+fn raw_winner<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str)>, String> {
+    Ok(raw_winner_with_priority(style, name, state)?.map(|(index, raw, _)| (index, raw)))
+}
+
+fn physical_box_component_source<'a>(raw: &'a str, side: usize, state: &mut State) -> Result<&'a str, String> {
+    state.work(raw.len().saturating_mul(4).saturating_add(1))?;
+    let bytes = raw.as_bytes();
+    let mut parts = [(0usize, 0usize); 4];
+    let (mut count, mut start, mut depth, mut quote, mut i) = (0usize, None, 0usize, 0u8, 0usize);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' { i = i.saturating_add(2); continue; }
+            if b == quote { quote = 0; }
+            i += 1; continue;
+        }
+        let comment = bytes.get(i..i.saturating_add(2)) == Some(b"/*");
+        if depth == 0 && (b.is_ascii_whitespace() || comment || b == b'!') {
+            if let Some(begin) = start.take() {
+                if count == 4 { return Ok(""); }
+                parts[count] = (begin, i); count += 1;
+            }
+            if b == b'!' { break; }
+        }
+        if comment {
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i+2] != b"*/" { i += 1; }
+            i = (i + 2).min(bytes.len()); continue;
+        }
+        if b.is_ascii_whitespace() && depth == 0 { i += 1; continue; }
+        if bytes.get(i..i.saturating_add(4)).is_some_and(|s| s.eq_ignore_ascii_case(b"var(")) {
+            // Pending substitution has no specified physical longhand yet.
+            return Ok("");
+        }
+        if start.is_none() { start = Some(i); }
+        if b == b'\'' || b == b'"' { quote = b; }
+        if b == b'(' { depth += 1; }
+        if b == b')' { depth = depth.saturating_sub(1); }
+        i += 1;
+    }
+    if let Some(begin) = start {
+        if count == 4 { return Ok(""); }
+        parts[count] = (begin, i); count += 1;
+    }
+    let component = match count {
+        1 => 0,
+        2 => side % 2,
+        3 => if side == 3 { 1 } else { side },
+        4 => side,
+        _ => return Ok(""),
+    };
+    let (begin, end) = parts[component];
+    Ok(&raw[begin..end])
+}
+
+pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Result<Option<(usize, &'a str)>, String> {
+    let (shorthand, side) = match name {
+        "top" => ("inset", 0), "right" => ("inset", 1),
+        "bottom" => ("inset", 2), "left" => ("inset", 3),
+        "margin-top" => ("margin", 0), "margin-right" => ("margin", 1),
+        "margin-bottom" => ("margin", 2), "margin-left" => ("margin", 3),
+        "padding-top" => ("padding", 0), "padding-right" => ("padding", 1),
+        "padding-bottom" => ("padding", 2), "padding-left" => ("padding", 3),
+        _ => return raw_winner(style, name, state),
+    };
+    state.work(style.len().saturating_mul(4).saturating_add(1))?;
+    state.copies(style.len())?;
+    let direct = raw_winner_with_priority(style, name, state)?;
+    let whole = raw_winner_with_priority(style, shorthand, state)?;
+    if let Some((index, raw, priority)) = whole {
+        if direct.is_none_or(|(other, _, important)| priority && !important || priority == important && index > other) {
+            return Ok(Some((index, physical_box_component_source(raw, side, state)?)));
+        }
+    }
+    Ok(direct.map(|(index, raw, _)| (index, raw)))
+}
+
+
+/// Read a physical corner from a winning retained shorthand. Direct corner
+/// reads and all mutation selection keep their existing paths.
+pub(super) fn radius_shorthand_component(style: &str, name: &str, state: &mut State) -> Result<Option<String>, String> {
+    let corner = match name {
+        "border-top-left-radius" => 0, "border-top-right-radius" => 1,
+        "border-bottom-right-radius" => 2, "border-bottom-left-radius" => 3,
+        _ => return Ok(None),
+    };
+    state.work(style.len().saturating_mul(4).saturating_add(1))?;
+    state.copies(style.len())?;
+    let direct = raw_winner_with_priority(style, name, state)?;
+    let Some((index, raw, priority)) = raw_winner_with_priority(style, "border-radius", state)? else { return Ok(None); };
+    if direct.is_some_and(|(other, _, important)| important && !priority || important == priority && other > index) {
+        return Ok(None);
+    }
+    state.work(raw.len().saturating_mul(4).saturating_add(1))?;
+    let clean;
+    let raw = if raw.contains("/*") {
+        state.copies(raw.len())?;
+        clean = crate::css::without_comments(raw); clean.as_str()
+    } else { raw };
+    let value = crate::css::declaration_priority(raw).0;
+    // Admission already checked the radius grammar. Only a top-level slash
+    // separates the axes; division inside calc() stays in its source token.
+    let mut depth = 0usize;
+    let mut slash = None;
+    for (index, byte) in value.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 => { slash = Some(index); break; }
+            _ => {}
+        }
+    }
+    let (x, y) = if let Some(index) = slash {
+        (physical_box_component_source(&value[..index], corner, state)?,
+         physical_box_component_source(&value[index + 1..], corner, state)?)
+    } else {
+        let component = physical_box_component_source(value, corner, state)?;
+        (component, component)
+    };
+    // Any pending shorthand substitution leaves all component values empty.
+    if x.is_empty() || y.is_empty() { return Ok(Some(String::new())); }
+    let length = x.len().saturating_add(if x == y { 0 } else { 1 + y.len() });
+    state.copies(length)?;
+    Ok(Some(if x == y { x.to_owned() } else { format!("{x} {y}") }))
+}
 
 pub(super) fn font_component(name: &str) -> bool {
     matches!(name, "font-family" | "font-style" | "font-weight" | "font-size" | "line-height")
@@ -520,7 +647,7 @@ fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: us
         }
     }
     let important = priority.eq_ignore_ascii_case("important");
-    if let Some((_, raw)) = winner(existing, "font", state)? {
+    if let Some((_, raw)) = raw_winner(existing, "font", state)? {
         let prior_clean;
         let raw = if raw.contains("/*") {
             state.work(raw.len())?;
@@ -593,6 +720,7 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     let sides: &[&str] = match name {
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
+        "inset" => &["top", "right", "bottom", "left"],
         "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
         "border" => &[
             "border-width", "border-style", "border-color",
@@ -608,6 +736,7 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     let logical: &[&str] = match name {
         "margin" => &["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"],
         "padding" => &["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"],
+        "inset" => &["inset-inline", "inset-inline-start", "inset-inline-end", "inset-block", "inset-block-start", "inset-block-end"],
         "border-radius" => &["border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius"],
         _ => &[
             "border-inline", "border-inline-start", "border-inline-end",
@@ -636,7 +765,7 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     if value.is_empty() && !present { return Ok(None); }
     let important = priority.eq_ignore_ascii_case("important");
     if !value.is_empty() && !explicit_side {
-        if let Some((index, raw)) = winner(existing, name, state)? {
+        if let Some((index, raw)) = raw_winner(existing, name, state)? {
             let clean;
             let raw = if raw.contains("/*") {
                 state.work(raw.len())?;
@@ -699,7 +828,7 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
-    if matches!(name, "margin" | "padding" | "border" | "border-radius") {
+    if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius") {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
     if name == "font" {
@@ -737,7 +866,7 @@ pub(super) fn replace(
     }
     let name = if name == "word-wrap" { "overflow-wrap" } else { name };
     let value = if name == "overflow-wrap" { crate::css::overflow_wrap_keyword(value).unwrap_or(value) } else { value };
-    let selected=winner(existing,name,state)?;
+    let selected=raw_winner(existing,name,state)?;
     // The raw inline representation retains font shorthands. Put an updated
     // component after the last such reset while leaving every other item alone.
     // A matching earlier raw value is not an effective no-op across that reset.
@@ -866,7 +995,7 @@ pub(super) fn normalize_easing(value: &str, state: &mut State, kind: EasingText)
 pub(super) fn easing_declaration(style: &str, state: &mut State, kind: EasingText) -> Result<Option<(String, bool)>, String> {
     state.work(1 + style.len().saturating_mul(4))?;
     state.copies(style.len())?;
-    let Some((_, raw)) = winner(style, "animation-timing-function", state)? else { return Ok(None); };
+    let Some((_, raw)) = raw_winner(style, "animation-timing-function", state)? else { return Ok(None); };
     let clean;
     let raw = if raw.contains("/*") { clean = crate::css::without_comments(raw); clean.as_str() } else { raw };
     let (value, important) = crate::css::easing_priority(raw);
