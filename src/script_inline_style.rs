@@ -470,6 +470,91 @@ fn important_font_reset(existing: &str, name: &str, state: &mut State) -> Result
     Ok(false)
 }
 
+/// Replace the represented font shorthand as one atomic declaration update.
+/// A shorthand assignment resets the component values and their priorities.
+fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    let clean;
+    let parsed = if value.contains("/*") {
+        state.work(value.len())?;
+        state.copies(value.len())?;
+        clean = crate::css::without_comments(value);
+        clean.as_str()
+    } else { value };
+    let components = ["font-style", "font-weight", "font-size", "line-height", "font-family"];
+    {
+        let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+        if crate::css::specified_font_component(parsed, components[0], &mut meter)?.is_none() {
+            return Ok(None);
+        }
+    }
+    let important = priority.eq_ignore_ascii_case("important");
+    if let Some((_, raw)) = winner(existing, "font", state)? {
+        let prior_clean;
+        let raw = if raw.contains("/*") {
+            state.work(raw.len())?;
+            state.copies(raw.len())?;
+            prior_clean = crate::css::without_comments(raw);
+            prior_clean.as_str()
+        } else { raw };
+        let (prior, prior_important) = crate::css::declaration_priority(raw);
+        if prior == parsed && prior_important == important {
+            let mut unchanged = true;
+            for name in components {
+                let expected = {
+                    let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+                    crate::css::specified_font_component(parsed, name, &mut meter)?
+                };
+                let current = font_declaration(existing, name, state)?;
+                if !matches!((current, expected), (Some((current, p)), Some(expected)) if current == expected && p == important) {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if unchanged { return Ok(None); }
+        }
+    }
+    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    let mut result = String::new();
+    let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+        if result.len().saturating_add(text.len()) > limit {
+            return Err("Inline style exceeds the host string limit.".into());
+        }
+        state.work(text.len())?;
+        state.copies(text.len())?;
+        result.try_reserve(text.len()).map_err(|_| "Inline style allocation failed.")?;
+        result.push_str(text);
+        Ok(())
+    };
+    let mut offset = 0;
+    for item in crate::css::declaration_items(existing) {
+        offset += item.len();
+        let separator = offset < existing.len();
+        if separator { offset += 1; }
+        if declaration(item).is_some_and(|(key, _)| same_name(key, "font") || components.iter().any(|name| same_name(key, name))) {
+            continue;
+        }
+        append(item, state)?;
+        if separator { append(";", state)?; }
+    }
+    drop(append);
+    let separator = !result.is_empty() && !result.ends_with(';');
+    let extra = value.len().saturating_add("font:;".len())
+        .saturating_add(if important { " !important".len() } else { 0 })
+        .saturating_add(usize::from(separator));
+    if result.len().saturating_add(extra) > limit {
+        return Err("Inline style exceeds the host string limit.".into());
+    }
+    state.work(extra)?;
+    state.copies(extra)?;
+    result.try_reserve(extra).map_err(|_| "Inline style allocation failed.")?;
+    if separator { result.push(';'); }
+    result.push_str("font:");
+    result.push_str(value);
+    if important { result.push_str(" !important"); }
+    result.push(';');
+    Ok(Some(result))
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -478,6 +563,9 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
+    if name == "font" && !value.is_empty() {
+        return replace_font_shorthand(existing, value, priority, limit, state);
+    }
     if value.is_empty() && font_component(name) {
         return remove_font_component(existing, name, limit, state);
     }
