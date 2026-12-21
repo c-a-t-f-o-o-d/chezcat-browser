@@ -2026,7 +2026,9 @@ impl<'a> Pool<'a> {
                     state.total += 1;
                 }
                 drop(state);
-                drop(evicted);
+                if let Some(mut evicted) = evicted {
+                    retire_idle(&mut evicted, self.cancel);
+                }
                 let mut lease = Lease {
                     pool: self,
                     connection: None,
@@ -2217,6 +2219,37 @@ impl<'a> Pool<'a> {
             }
         }
         Err("HTTP connection retry limit reached.".into())
+    }
+}
+
+// A completed pooled connection has no active HTTP exchange. Give its TLS
+// sending direction one short, independent close budget before retirement.
+fn retire_idle(connection: &mut Connection<'_>, cancel: &AtomicBool) {
+    if cancel.load(Ordering::Acquire) { return; }
+    if let Ok(mut deadline) = connection.deadline.lock() {
+        // The request deadline (or script budget) may have expired after the
+        // complete response. Keep the socket's existing write timeout.
+        *deadline = Deadline {
+            hard: Instant::now() + Duration::from_secs(1),
+            script: None,
+        };
+        drop(deadline);
+        let _ = connection.stream.close();
+    }
+}
+
+// A document load owns the pool and its completed, reusable connections.
+// Dropping a TLS stream alone intentionally performs no network I/O.
+impl Drop for Pool<'_> {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idle = std::mem::take(&mut state.idle);
+        // Never hold the pool lock during network I/O. A replaced load may
+        // discard its sockets immediately without trying to send an alert.
+        for mut connection in idle {
+            retire_idle(&mut connection, self.cancel);
+            if self.cancel.load(Ordering::Acquire) { break; }
+        }
     }
 }
 
