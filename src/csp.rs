@@ -44,11 +44,10 @@ pub struct PolicySet {
     bytes: usize,
     blocked_from: Option<usize>,
     diagnostics: Vec<String>,
-    // Full cross-origin embedder isolation is outside this subset. An enforced
-    // restrictive policy conservatively retains exact-origin script and stylesheet loading.
+    // Credentialless remains conservative until its request mode is implemented.
     restrict_cross_origin_resources: bool,
-    // COEP require-corp uses the named, no-credential public image profile,
-    // then requires an explicit compatible CORP grant on the final response.
+    // Require-corp defers foreign script, stylesheet and image admission to the
+    // actual response on every hop. The image uses a separate public profile.
     require_corp_cross_origin_images: bool,
 }
 
@@ -211,16 +210,20 @@ impl PolicySet {
     /// do not call this method. Multiple enforced headers only add restrictions.
     pub fn add_embedder_header(&mut self, value: &str) {
         let token = value.split(';').next().unwrap_or("").trim();
-        if matches!(token, "require-corp" | "credentialless") {
+        if token == "require-corp" {
+            self.require_corp_cross_origin_images = true;
+            self.note("Cross-Origin-Embedder-Policy: require-corp checks cross-origin subresource response grants.".into());
+        } else if token == "credentialless" {
             self.restrict_cross_origin_resources = true;
-            if token == "require-corp" {
-                self.require_corp_cross_origin_images = true;
-            }
-            self.note("Cross-Origin-Embedder-Policy: restrictive policy present; cross-origin scripts and stylesheets are conservatively declined because full embedder-policy isolation is not implemented.".into());
+            self.note("Cross-Origin-Embedder-Policy: credentialless keeps cross-origin scripts and stylesheets restricted until its request mode is implemented.".into());
         }
     }
 
     pub(crate) fn requires_corp_cross_origin_images(&self) -> bool {
+        self.require_corp_cross_origin_images
+    }
+
+    pub(crate) fn requires_corp_cross_origin_resources(&self) -> bool {
         self.require_corp_cross_origin_images
     }
 
@@ -685,7 +688,7 @@ impl PolicySet {
     pub(crate) fn allows_no_cors_connect_redirected(
         &self, target: &Location, redirected: bool,
     ) -> Result<(), String> {
-        if self.restrict_cross_origin_resources
+        if (self.restrict_cross_origin_resources || self.require_corp_cross_origin_images)
             && self.origin.as_ref().is_none_or(|origin| match (&origin.url, &target.url) {
                 (Some(origin), Some(target)) => !origin.same_origin(target),
                 _ => origin != target,
@@ -1467,7 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn restrictive_embedder_headers_keep_classic_scripts_at_exact_origin() {
+    fn require_corp_defers_classic_script_grants_and_credentialless_stays_restricted() {
         let same = location("https://example.test/a.js");
         let other = location("https://cdn.test/a.js");
         for value in [
@@ -1478,21 +1481,25 @@ mod tests {
             let mut p = policy("script-src https:");
             p.add_embedder_header(value);
             assert!(p.allows_external(1, None, &same).is_ok());
-            assert!(p
-                .allows_external(1, None, &other)
-                .unwrap_err()
-                .contains("Embedder"));
+            if value.starts_with("require-corp") {
+                assert!(p.allows_external(1, None, &other).is_ok());
+                assert!(p.requires_corp_cross_origin_resources());
+            } else {
+                assert!(p.allows_external(1, None, &other).unwrap_err().contains("Embedder"));
+            }
         }
         let mut p = policy("script-src https:");
         p.add_embedder_header("unsafe-none");
         assert!(p.allows_external(1, None, &other).is_ok());
         p.add_embedder_header("require-corp");
         p.add_embedder_header("unsafe-none");
+        assert!(p.allows_external(1, None, &other).is_ok());
+        p.add_embedder_header("credentialless");
         assert!(p.allows_external(1, None, &other).is_err());
     }
 
     #[test]
-    fn restrictive_embedder_headers_decline_foreign_styles_even_with_nonce() {
+    fn require_corp_defers_stylesheet_grants_and_credentialless_stays_restricted() {
         let same = location("https://example.test/screen.css");
         let foreign = location("https://cdn.test/screen.css");
         for header in ["require-corp", "credentialless", "require-corp; report-to=endpoint"] {
@@ -1500,9 +1507,14 @@ mod tests {
             assert!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok());
             p.add_embedder_header(header);
             assert!(p.allows_external_style(1, Some("Allowed"), &same).is_ok());
-            assert!(p.allows_external_style(1, Some("Allowed"), &foreign).unwrap_err().contains("Embedder"));
+            if header.starts_with("require-corp") {
+                assert!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok());
+                assert!(p.requires_corp_cross_origin_resources());
+            } else {
+                assert!(p.allows_external_style(1, Some("Allowed"), &foreign).unwrap_err().contains("Embedder"));
+            }
             p.add_embedder_header("unsafe-none");
-            assert!(p.allows_external_style(1, Some("Allowed"), &foreign).is_err());
+            assert_eq!(p.allows_external_style(1, Some("Allowed"), &foreign).is_ok(), header.starts_with("require-corp"));
         }
         let mut p = policy("style-src https:");
         p.add_embedder_header("unsafe-none");
@@ -1576,7 +1588,7 @@ mod tests {
         assert!(p.allows_external(1, None, &script).is_err());
         let mut p = policy("script-src cdn.example.test");
         p.add_embedder_header("require-corp");
-        assert!(p.allows_external(1, None, &script).is_err());
+        assert!(p.allows_external(1, None, &script).is_ok());
         let strict = policy("script-src cdn.example.test 'strict-dynamic'");
         assert!(strict.allows_external(1, None, &script).is_err());
         assert!(strict.allows_script_request(1, None, &script, ScriptInsertion::Created).is_ok());
@@ -1629,7 +1641,7 @@ mod tests {
         assert!(p.allows_connect(&target).is_ok());
         assert!(p.allows_inline_style(1, None, "body{}").is_err());
         p.add_embedder_header("require-corp");
-        assert!(p.allows_external_style(1, None, &target).is_err());
+        assert!(p.allows_external_style(1, None, &target).is_ok());
         for source in [
             "assets.example.test:80", "assets.example.test:**", "assets.example.test:0",
             "assets.example.test:65536", "assets.example.test.", "assets.example.test://",
@@ -1946,7 +1958,7 @@ mod tests {
         assert!(intersection.allows_external(1, None, &target).is_err());
         let mut embedder = policy("script-src *.example.test");
         embedder.add_embedder_header("require-corp");
-        assert!(embedder.allows_external(1, None, &target).is_err());
+        assert!(embedder.allows_external(1, None, &target).is_ok());
         let p = policy("img-src *.example.test");
         assert!(p.allows_image(1, &target).is_ok());
         let origin = location("https://example.test/").url.unwrap();
@@ -2109,7 +2121,7 @@ mod tests {
         assert!(created(&p, &same).is_err());
         let mut isolated = policy(directive);
         isolated.add_embedder_header("require-corp");
-        assert!(created(&isolated, &other).is_err());
+        assert!(created(&isolated, &other).is_ok());
         assert!(created(&policy("script-src 'nonce-One'"), &same).is_err());
         assert!(created(&policy("script-src 'strict-dynamic'; script-src-elem 'none'"), &same).is_err());
     }

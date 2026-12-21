@@ -19,7 +19,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tools/fixtures/stylesheet-origins'
-CASES = ('parser', 'redirect', 'wrong-mime', 'corp', 'csp', 'coep', 'integrity',
+CASES = ('parser', 'redirect', 'wrong-mime', 'corp', 'csp', 'coep', 'coep-grant', 'coep-redirect', 'coep-redirect-grant', 'coep-cors-grant', 'coep-cors-deny', 'integrity',
          'cache-mode', 'cache-nonce-roundtrip', 'dynamic-replace')
 REFERENCE = bytes((19, 47, 83, 101, 137, 173, 211, 37, 71, 251, 113, 17,
                    61, 157, 229, 149, 23, 197, 7, 181, 127, 97, 241, 53,
@@ -107,8 +107,10 @@ def case_payload(name, a, b):
     reset = '<style nonce="Allow">#target{width:26px;height:14px;background-color:#bb3311}#tail{width:5px;height:5px;background-color:#df9b12}</style>'
     if name == 'parser':
         link += link
-    elif name == 'redirect':
+    elif name in ('redirect', 'coep-redirect', 'coep-redirect-grant'):
         link = '<link rel="stylesheet" href="/redirect.css">'
+    elif name in ('coep-cors-grant', 'coep-cors-deny'):
+        link = '<link rel="stylesheet" crossorigin="anonymous" href="' + b + '/foreign.css">'
     elif name == 'csp':
         policy = '<meta http-equiv="Content-Security-Policy" content="style-src \'self\'">'
     elif name == 'integrity':
@@ -197,7 +199,7 @@ def run_case(name, repo, exe, folder, capture, helper):
     def serve(origin, path):
         extra = []
         if origin.role == 'A':
-            if path == '/':return 200, 'text/html; charset=utf-8', page, [seed] + ([('Cross-Origin-Embedder-Policy', 'require-corp')] if name == 'coep' else [])
+            if path == '/':return 200, 'text/html; charset=utf-8', page, [seed] + ([('Cross-Origin-Embedder-Policy', 'require-corp')] if name in ('coep', 'coep-grant', 'coep-redirect', 'coep-redirect-grant', 'coep-cors-grant', 'coep-cors-deny') else [])
             if path == '/same.css':return 200, 'text/css', same, []
             if path == '/control.ppm':return 200, 'image/x-portable-pixmap', PPM, []
             if path == '/admitted.ppm':
@@ -217,6 +219,8 @@ def run_case(name, repo, exe, folder, capture, helper):
             if path in ('/foreign.css', '/styles/final.css', '/retired-final.css'):
                 mime = 'text/html' if name == 'wrong-mime' else 'text/css; charset=utf-8'
                 if name == 'corp':extra.append(('Cross-Origin-Resource-Policy', 'same-origin'))
+                if name in ('coep-grant', 'coep-redirect-grant'):extra.append(('Cross-Origin-Resource-Policy', 'cross-origin'))
+                if name == 'coep-cors-grant':extra.append(('Access-Control-Allow-Origin', '*'))
                 body = foreign
                 if path == '/styles/final.css':
                     body += b'\n#target{background-image:url("Pixels/Unfetchable.ppm");background-repeat:no-repeat}\n'
@@ -236,7 +240,7 @@ def run_case(name, repo, exe, folder, capture, helper):
             '--javascript' if name == 'dynamic-replace' else '--no-javascript'], folder / 'command.log', repo, 120)
         checks['process_completed'] = run['state'] == 'completed' and run['exit_code'] == 0
         s = paired(out, 'checked', helper)
-        applied = name in ('parser', 'redirect', 'dynamic-replace')
+        applied = name in ('parser', 'redirect', 'dynamic-replace', 'coep-grant', 'coep-redirect-grant', 'coep-cors-grant')
         paint_states = {key: geometry_pixels(s, value) for key, value in [('applied', True), ('unapplied', False)]}
         checks.update(paint_states['applied' if applied else 'unapplied'])
         checks['paired_document_layout_canvas_pixels'] = True
@@ -244,8 +248,11 @@ def run_case(name, repo, exe, folder, capture, helper):
         own = a.records;foreign_rows = b.records
         expected_foreign = name not in ('csp', 'coep', 'integrity')
         checks['foreign_contact_matches_policy'] = bool(foreign_rows) == expected_foreign
-        checks['no_cors_real_cookie_include'] = (bool(foreign_rows) and all(row['cookies']['initial'] for row in foreign_rows)
-                                               if expected_foreign else not foreign_rows)
+        checks['no_cors_real_cookie_include'] = (
+            bool(foreign_rows) and all(not row['cookies']['initial'] for row in foreign_rows)
+            if name in ('coep-cors-grant', 'coep-cors-deny') else
+            (bool(foreign_rows) and all(row['cookies']['initial'] for row in foreign_rows)
+             if expected_foreign else not foreign_rows))
         controls = [r for r in own if r['path'] == '/control.ppm']
         checks['document_cookie_reaches_independent_control'] = len(controls) == 1 and controls[0]['cookies']['initial']
         if name in ('parser', 'redirect', 'wrong-mime', 'corp'):

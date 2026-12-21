@@ -1995,6 +1995,7 @@ fn load_critical_resources(
                     let fetched = match pool.fetch_classic_script_upgraded(
                         url, wire_limit, wire_limit, origin, mode, cors_mode, &guard,
                         loaded.csp.upgrades_insecure_requests(node)?,
+                        loaded.csp.requires_corp_cross_origin_resources(),
                     ) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
@@ -2008,7 +2009,8 @@ fn load_critical_resources(
                     (fetched.response, Some(fetched.muted_errors), !fetched.muted_errors)
                 } else {
                     let fetched = match pool.fetch_stylesheet_upgraded(url, limit.min(remaining), origin, mode, cors_mode, &guard,
-                        loaded.csp.upgrades_insecure_requests(node)?) {
+                        loaded.csp.upgrades_insecure_requests(node)?,
+                        loaded.csp.requires_corp_cross_origin_resources()) {
                         Ok(fetched) => {
                             stats.network_bytes = stats.network_bytes.saturating_add(fetched.received_bytes);
                             fetched

@@ -546,6 +546,7 @@ fn fetch(
         job.request.cors_mode,
         &filter,
         job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
+        job.request.policy.requires_corp_cross_origin_resources(),
     );
     if let Some(reservation) = &mut reservation {
         let received = fetched.as_ref()
