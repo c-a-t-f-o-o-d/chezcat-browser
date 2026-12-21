@@ -593,6 +593,7 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     let sides: &[&str] = match name {
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
+        "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
         "border" => &[
             "border-width", "border-style", "border-color",
             "border-top", "border-right", "border-bottom", "border-left",
@@ -607,6 +608,7 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     let logical: &[&str] = match name {
         "margin" => &["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"],
         "padding" => &["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"],
+        "border-radius" => &["border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius"],
         _ => &[
             "border-inline", "border-inline-start", "border-inline-end",
             "border-block", "border-block-start", "border-block-end",
@@ -697,7 +699,7 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
-    if matches!(name, "margin" | "padding" | "border") {
+    if matches!(name, "margin" | "padding" | "border" | "border-radius") {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
     if name == "font" {
