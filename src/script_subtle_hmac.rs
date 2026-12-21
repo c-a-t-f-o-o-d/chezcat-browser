@@ -92,7 +92,7 @@ fn jwk_encode(bytes: &[u8]) -> Result<String, &'static str> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum KeyAlgorithm { Hmac(Hash), Hkdf }
+enum KeyAlgorithm { Hmac(Hash), Hkdf, Pbkdf2 }
 
 pub(super) struct Key {
     bytes: Vec<u8>,
@@ -229,8 +229,9 @@ impl Runtime {
                             self.store_property(algorithm, "hash".into(), Value::Object(hash_object), Some((true, true, true)))?;
                             self.store_property(algorithm, "length".into(), Value::Number(length_bits as f64), Some((true, true, true)))?;
                         }
-                        KeyAlgorithm::Hkdf => {
-                            self.store_property(algorithm, "name".into(), Value::String("HKDF".into()), Some((true, true, true)))?;
+                        KeyAlgorithm::Hkdf | KeyAlgorithm::Pbkdf2 => {
+                            let name = if algorithm_kind == KeyAlgorithm::Hkdf { "HKDF" } else { "PBKDF2" };
+                            self.store_property(algorithm, "name".into(), Value::String(name.into()), Some((true, true, true)))?;
                         }
                     }
                     Ok(Value::Object(algorithm))
@@ -245,7 +246,7 @@ impl Runtime {
                         if usages & 1 != 0 { values.push(Value::String("sign".into())); }
                         if usages & 2 != 0 { values.push(Value::String("verify".into())); }
                     }
-                    KeyAlgorithm::Hkdf => {
+                    KeyAlgorithm::Hkdf | KeyAlgorithm::Pbkdf2 => {
                         if usages & 4 != 0 { values.push(Value::String("deriveBits".into())); }
                         if usages & 8 != 0 { values.push(Value::String("deriveKey".into())); }
                     }
@@ -310,13 +311,13 @@ impl Runtime {
         if bits == 0 { return self.hmac_error("SyntaxError", "An HMAC key needs a usage.").map(|_| 0); }
         Ok(bits)
     }
-    fn hkdf_usages(&mut self, value: &Value, host: &mut dyn Host) -> Result<u8, Fault> {
+    fn kdf_usages(&mut self, value: &Value, host: &mut dyn Host) -> Result<u8, Fault> {
         if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-            return Err(Fault::exception("TypeError", "HKDF key usages must be iterable."));
+            return Err(Fault::exception("TypeError", "KDF key usages must be iterable."));
         }
         let source = self.copy_value(value)?;
         let method = self.iterator_method(&source, host)?
-            .ok_or_else(|| Fault::exception("TypeError", "HKDF key usages must be iterable."))?;
+            .ok_or_else(|| Fault::exception("TypeError", "KDF key usages must be iterable."))?;
         let mut iterator = self.iterator_from_method(source, method, host)?;
         let mut bits = 0u8;
         while let Some(value) = self.iterator_next(&mut iterator, host)? {
@@ -326,12 +327,12 @@ impl Runtime {
             };
             let bit = match entry.as_str() { "deriveBits" => 4, "deriveKey" => 8, _ => 0 };
             if bit == 0 || bits & bit != 0 {
-                let error = self.native_dom_exception("SyntaxError", "HKDF key usage is invalid or duplicate.")?;
+                let error = self.native_dom_exception("SyntaxError", "KDF key usage is invalid or duplicate.")?;
                 return self.iterator_close(&mut iterator, Err(Fault::thrown(error)), host);
             }
             bits |= bit;
         }
-        if bits == 0 { return self.hmac_error("SyntaxError", "An HKDF key needs a usage.").map(|_| 0); }
+        if bits == 0 { return self.hmac_error("SyntaxError", "A KDF key needs a usage.").map(|_| 0); }
         Ok(bits)
     }
 
@@ -354,12 +355,12 @@ impl Runtime {
         bytes.extend_from_slice(self.binary_source_bytes(range)?);
         let mut key = Key { bytes, algorithm: KeyAlgorithm::Hmac(Hash::Sha256), usages: 0, length_bits: 0, extractable: false };
         let name = self.hmac_algorithm_name(&args[2], host)?;
-        if name.eq_ignore_ascii_case("HKDF") {
+        if name.eq_ignore_ascii_case("HKDF") || name.eq_ignore_ascii_case("PBKDF2") {
             let extractable = args[3].truthy();
-            let usages = self.hkdf_usages(&args[4], host)?;
+            let usages = self.kdf_usages(&args[4], host)?;
             self.hmac_secure("importKey", args, host)?;
-            if extractable { return self.hmac_error("SyntaxError", "HKDF input key cannot be extractable."); }
-            key.algorithm = KeyAlgorithm::Hkdf;
+            if extractable { return self.hmac_error("SyntaxError", "KDF input key cannot be extractable."); }
+            key.algorithm = if name.eq_ignore_ascii_case("HKDF") { KeyAlgorithm::Hkdf } else { KeyAlgorithm::Pbkdf2 };
             key.usages = usages;
             return self.hmac_publish_key(key);
         }
@@ -749,6 +750,109 @@ impl Runtime {
         Ok(Value::Object(buffer))
     }
 
+    fn pbkdf2_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("deriveBits", args, host)?;
+        let name = self.hmac_algorithm_name(&args[0], host)?;
+        let Value::Object(algorithm_id) = args[0] else {
+            return self.hmac_error("SyntaxError", "PBKDF2 derivation requires parameters.");
+        };
+        let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
+        let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
+        let salt_value = self.get_property_with_host(algorithm_id, "salt", host)?;
+        let salt_range = self.binary_source_range(&salt_value)?;
+        if self.buffer_is_detached(salt_range.0) {
+            return Err(Fault::exception("TypeError", "PBKDF2 salt is detached."));
+        }
+        if self.value_bytes.checked_add(salt_range.2).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached deriving PBKDF2 bits."));
+        }
+        self.work(salt_range.2)?;
+        let mut salt = Vec::new();
+        salt.try_reserve_exact(salt_range.2).map_err(|_| Fault::new("Unable to reserve PBKDF2 salt."))?;
+        salt.extend_from_slice(self.binary_source_bytes(salt_range)?);
+        let iterations_value = self.get_property_with_host(algorithm_id, "iterations", host)?;
+        if matches!(iterations_value, Value::Null | Value::Undefined) {
+            return Err(Fault::exception("TypeError", "PBKDF2 iteration count is required."));
+        }
+        let primitive = self.primitive_with_hint(iterations_value, false, host)?;
+        let number = primitive.script_number()?;
+        if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+            return Err(Fault::exception("TypeError", "PBKDF2 iteration count is outside unsigned long range."));
+        }
+        let iterations = number.trunc() as usize;
+        if matches!(args[2], Value::Null | Value::Undefined) {
+            return self.hmac_error("OperationError", "PBKDF2 output length is required.");
+        }
+        let length_value = self.copy_value(&args[2])?;
+        let primitive = self.primitive_with_hint(length_value, false, host)?;
+        let number = primitive.script_number()?;
+        if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+            return Err(Fault::exception("TypeError", "PBKDF2 output length is outside unsigned long range."));
+        }
+        let length_bits = number.trunc() as usize;
+        self.hmac_secure("deriveBits", args, host)?;
+        if !name.eq_ignore_ascii_case("PBKDF2") {
+            return self.hmac_error("NotSupportedError", "Only PBKDF2 derivation is supported.");
+        }
+        let Some(hash) = Hash::from_name(&hash_name) else {
+            return self.hmac_error("NotSupportedError", "PBKDF2 hash is not supported.");
+        };
+        if iterations == 0 || length_bits == 0 || length_bits % 8 != 0 {
+            return self.hmac_error("OperationError", "PBKDF2 requires positive iterations and whole output bytes.");
+        }
+        let Value::Object(id) = args[1] else { return Err(Fault::exception("TypeError", "A genuine PBKDF2 CryptoKey is required.")); };
+        let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine PBKDF2 CryptoKey is required."))?;
+        if key.algorithm != KeyAlgorithm::Pbkdf2 || key.usages & 4 == 0 {
+            return self.hmac_error("InvalidAccessError", "PBKDF2 key lacks deriveBits authority.");
+        }
+        let key_length = key.bytes.len();
+        let length = length_bits / 8;
+        let blocks = length.div_ceil(hash.output_bytes());
+        if blocks > u32::MAX as usize { return self.hmac_error("OperationError", "PBKDF2 output is too long."); }
+        let peak = salt.len().checked_mul(2).and_then(|n| n.checked_add(key_length))
+            .and_then(|n| n.checked_add(length)).and_then(|n| n.checked_add(hash.output_bytes() * 3))
+            .and_then(|n| n.checked_add(4)).ok_or_else(|| Fault::new("PBKDF2 peak length overflow."))?;
+        if self.value_bytes.checked_add(peak).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached deriving PBKDF2 bits."));
+        }
+        self.work(blocks.saturating_mul(iterations)
+            .saturating_mul(key_length.saturating_add(hash.block() * 4))
+            .saturating_add(blocks.saturating_mul(salt.len()))
+            .saturating_add(peak))?;
+        self.check_execution_time()?;
+        let mut password = Sensitive(Vec::new());
+        password.0.try_reserve_exact(key_length).map_err(|_| Fault::new("Unable to reserve PBKDF2 password."))?;
+        password.0.extend_from_slice(&self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::new("PBKDF2 key retired during derivation."))?.bytes);
+        let mut output = Sensitive(Vec::new());
+        output.0.try_reserve_exact(length).map_err(|_| Fault::new("Unable to reserve PBKDF2 output."))?;
+        for counter in 1..=blocks {
+            self.check_execution_time()?;
+            let mut input = Vec::new();
+            input.try_reserve_exact(salt.len().saturating_add(4)).map_err(|_| Fault::new("Unable to reserve PBKDF2 block input."))?;
+            input.extend_from_slice(&salt);
+            input.extend_from_slice(&(counter as u32).to_be_bytes());
+            let mut u = Sensitive(hmac(hash, &password.0, &input));
+            let mut block = Sensitive(u.0.clone());
+            for round in 1..iterations {
+                if round & 1023 == 0 { self.check_execution_time()?; }
+                u = Sensitive(hmac(hash, &password.0, &u.0));
+                for (target, byte) in block.0.iter_mut().zip(&u.0) { *target ^= *byte; }
+            }
+            let take = (length - output.0.len()).min(block.0.len());
+            output.0.extend_from_slice(&block.0[..take]);
+        }
+        let buffer = self.new_buffer(length)?;
+        self.buffer_bytes_mut(buffer)?.copy_from_slice(&output.0);
+        Ok(Value::Object(buffer))
+    }
+
+    fn kdf_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("deriveBits", args, host)?;
+        let name = self.hmac_algorithm_name(&args[0], host)?;
+        if name.eq_ignore_ascii_case("PBKDF2") { self.pbkdf2_derive_bits(args, host) }
+        else { self.hkdf_derive_bits(args, host) }
+    }
+
     fn hkdf_derive_key(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         self.hmac_secure("deriveKey", args, host)?;
         let name = self.hmac_algorithm_name(&args[2], host)?;
@@ -793,7 +897,7 @@ impl Runtime {
             "generateKey" => self.hmac_generate(args, host),
             "exportKey" => self.hmac_export(args, host),
             "sign" | "verify" => self.hmac_sign_verify(method, args, host),
-            "deriveBits" => self.hkdf_derive_bits(args, host),
+            "deriveBits" => self.kdf_derive_bits(args, host),
             "deriveKey" => self.hkdf_derive_key(args, host),
             _ => unreachable!(),
         };
