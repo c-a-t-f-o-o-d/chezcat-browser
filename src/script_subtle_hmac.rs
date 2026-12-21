@@ -401,8 +401,8 @@ impl Runtime {
             let extractable = args[3].truthy();
             let usages = self.aes_gcm_usages(&args[4], host)?;
             self.hmac_secure("importKey", args, host)?;
-            if !matches!(key.bytes.len(), 16 | 32) {
-                return self.hmac_error("DataError", "AES-GCM raw key must be 128 or 256 bits.");
+            if !matches!(key.bytes.len(), 16 | 24 | 32) {
+                return self.hmac_error("DataError", "AES-GCM raw key must be 128, 192 or 256 bits.");
             }
             key.length_bits = key.bytes.len() * 8;
             key.algorithm = KeyAlgorithm::AesGcm;
@@ -590,8 +590,8 @@ impl Runtime {
             let extractable = args[1].truthy();
             let usages = self.aes_gcm_usages(&args[2], host)?;
             self.hmac_secure("generateKey", args, host)?;
-            if !matches!(length_bits, 128 | 256) {
-                return self.hmac_error("OperationError", "AES-GCM key length must be 128 or 256 bits.");
+            if !matches!(length_bits, 128 | 192 | 256) {
+                return self.hmac_error("OperationError", "AES-GCM key length must be 128, 192 or 256 bits.");
             }
             let byte_length = length_bits / 8;
             if self.value_bytes.checked_add(byte_length).is_none_or(|total| total > self.limits.heap.retained_values) {
