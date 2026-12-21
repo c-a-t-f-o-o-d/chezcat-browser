@@ -452,7 +452,7 @@ impl Runtime {
     fn hmac_import_jwk(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let name = self.hmac_algorithm_name(&args[2], host)?;
         if name.eq_ignore_ascii_case("AES-GCM") {
-            return self.hmac_error("NotSupportedError", "AES-GCM JWK import is not supported.");
+            return self.aes_gcm_import_jwk(args, host);
         }
         let Value::Object(algorithm_id) = args[2] else {
             return self.hmac_error("SyntaxError", "HMAC import requires a hash algorithm.");
@@ -525,6 +525,84 @@ impl Runtime {
         if length_bits % 8 != 0 { *key.bytes.last_mut().unwrap() &= 0xff << (8 - length_bits % 8); }
         key.length_bits = length_bits;
         self.hmac_publish_key(key)
+    }
+
+    fn aes_gcm_import_jwk(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let extractable = args[3].truthy();
+        let usages = self.aes_gcm_usages(&args[4], host)?;
+        let Value::Object(jwk_id) = args[1] else {
+            return self.hmac_error("DataError", "AES-GCM JWK key data must be an object.");
+        };
+        let kty = self.get_property_with_host(jwk_id, "kty", host)?;
+        let k = self.get_property_with_host(jwk_id, "k", host)?;
+        let alg = self.get_property_with_host(jwk_id, "alg", host)?;
+        let use_value = self.get_property_with_host(jwk_id, "use", host)?;
+        let ops = self.get_property_with_host(jwk_id, "key_ops", host)?;
+        let ext = self.get_property_with_host(jwk_id, "ext", host)?;
+        let kty = self.hmac_text(kty, host)?;
+        let k = self.hmac_text(k, host)?;
+        let alg = if matches!(alg, Value::Undefined) { None } else { Some(self.hmac_text(alg, host)?) };
+        let use_name = if matches!(use_value, Value::Undefined) { None } else { Some(self.hmac_text(use_value, host)?) };
+        let key_ops = if matches!(ops, Value::Undefined) { None } else { Some(self.aes_gcm_jwk_ops(&ops, host)?) };
+        self.hmac_secure("importKey", args, host)?;
+        if kty != "oct" { return self.hmac_error("DataError", "AES-GCM JWK must have oct key type."); }
+        if use_name.as_deref().is_some_and(|value| value != "enc") {
+            return self.hmac_error("DataError", "AES-GCM JWK use must be enc.");
+        }
+        if key_ops.is_some_and(|allowed| allowed & usages != usages) {
+            return self.hmac_error("DataError", "AES-GCM JWK key_ops exclude requested usages.");
+        }
+        if !matches!(ext, Value::Undefined) && !ext.truthy() && extractable {
+            return self.hmac_error("DataError", "AES-GCM JWK ext forbids extractability.");
+        }
+        let decoded_length = (k.len() / 4).checked_mul(3).and_then(|base|
+            base.checked_add(match k.len() % 4 { 2 => 1, 3 => 2, _ => 0 }))
+            .ok_or_else(|| Fault::new("JWK key length overflow."))?;
+        if self.value_bytes.checked_add(decoded_length).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached importing AES-GCM JWK."));
+        }
+        self.work(k.len())?;
+        let bytes = match jwk_decode(&k) {
+            Ok(bytes) => bytes,
+            Err(message) => return self.hmac_error("DataError", message),
+        };
+        // Enter the wiping key owner before any length or metadata refusal.
+        let mut key = Key { bytes, algorithm: KeyAlgorithm::AesGcm, usages, length_bits: 0, extractable };
+        key.length_bits = match key.bytes.len() {
+            16 => 128,
+            24 => 192,
+            32 => 256,
+            _ => return self.hmac_error("DataError", "AES-GCM JWK key must be 128, 192 or 256 bits."),
+        };
+        let expected_alg = match key.length_bits { 128 => "A128GCM", 192 => "A192GCM", _ => "A256GCM" };
+        if alg.as_deref().is_some_and(|value| value != expected_alg) {
+            return self.hmac_error("DataError", "AES-GCM JWK alg does not match key length.");
+        }
+        self.hmac_publish_key(key)
+    }
+
+    fn aes_gcm_jwk_ops(&mut self, value: &Value, host: &mut dyn Host) -> Result<u8, Fault> {
+        if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return self.hmac_error("DataError", "AES-GCM JWK key_ops must be a sequence.").map(|_| 0);
+        }
+        let source = self.copy_value(value)?;
+        let method = self.iterator_method(&source, host)?
+            .ok_or_else(|| Fault::exception("TypeError", "AES-GCM JWK key_ops must be iterable."))?;
+        let mut iterator = self.iterator_from_method(source, method, host)?;
+        let mut bits = 0u8;
+        while let Some(value) = self.iterator_next(&mut iterator, host)? {
+            let entry = match self.hmac_text(value, host) {
+                Ok(entry) => entry,
+                Err(error) => return self.iterator_close(&mut iterator, Err(error), host),
+            };
+            let bit = match entry.as_str() { "encrypt" => 16, "decrypt" => 32, "wrapKey" => 64, "unwrapKey" => 128, _ => 0 };
+            if bit == 0 || bits & bit != 0 {
+                let error = self.native_dom_exception("DataError", "AES-GCM JWK key_ops are invalid or duplicate.")?;
+                return self.iterator_close(&mut iterator, Err(Fault::thrown(error)), host);
+            }
+            bits |= bit;
+        }
+        Ok(bits)
     }
 
     fn hmac_jwk_ops(&mut self, value: &Value, host: &mut dyn Host) -> Result<u8, Fault> {
@@ -665,7 +743,7 @@ impl Runtime {
             return self.hmac_error("InvalidAccessError", "HKDF key cannot be exported as HMAC.");
         }
         if format == "jwk" && key.algorithm == KeyAlgorithm::AesGcm {
-            return self.hmac_error("NotSupportedError", "AES-GCM JWK export is not supported.");
+            return self.aes_gcm_export_jwk(id);
         }
         if format == "jwk" { return self.hmac_export_jwk(id); }
         let length = key.bytes.len();
@@ -677,6 +755,36 @@ impl Runtime {
                 self.buffer_bytes_mut(output)?[index] = byte;
             }
             Ok(Value::Object(output))
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn aes_gcm_export_jwk(&mut self, id: usize) -> Result<Value, Fault> {
+        let key = self.object(id)?.crypto_key.as_ref()
+            .ok_or_else(|| Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."))?;
+        if key.algorithm != KeyAlgorithm::AesGcm {
+            return self.hmac_error("InvalidAccessError", "An AES-GCM key is required.");
+        }
+        let (usages, extractable, length) = (key.usages, key.extractable, key.bytes.len());
+        let alg = match length { 16 => "A128GCM", 24 => "A192GCM", 32 => "A256GCM", _ => {
+            return self.hmac_error("DataError", "Invalid AES-GCM key length.");
+        }};
+        self.work(length)?;
+        let encoded = jwk_encode(&self.object(id)?.crypto_key.as_ref().unwrap().bytes).map_err(Fault::new)?;
+        let marker = self.inhibit_transient_collection_for("crypto-key-jwk-export");
+        let result = (|| {
+            let object = self.new_object(None)?;
+            let mut names = Vec::new();
+            if usages & 16 != 0 { names.push(Value::String("encrypt".into())); }
+            if usages & 32 != 0 { names.push(Value::String("decrypt".into())); }
+            let ops = self.array_from_values(&names)?;
+            self.store_property(object, "kty".into(), Value::String("oct".into()), Some((true, true, true)))?;
+            self.store_property(object, "k".into(), Value::String(encoded), Some((true, true, true)))?;
+            self.store_property(object, "alg".into(), Value::String(alg.into()), Some((true, true, true)))?;
+            self.store_property(object, "key_ops".into(), ops, Some((true, true, true)))?;
+            self.store_property(object, "ext".into(), Value::Bool(extractable), Some((true, true, true)))?;
+            Ok(Value::Object(object))
         })();
         self.restore_transient_marker(marker);
         result

@@ -13749,6 +13749,33 @@ crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'
     }
 
     #[test]
+    fn crypto_subtle_aes_gcm_jwk_secure_page_round_trip() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/aes-gcm-jwk",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var iv=new Uint8Array(12),data=new Uint8Array([1,2,3]);
+crypto.subtle.importKey('raw',new Uint8Array(32),{name:'AES-GCM'},true,['encrypt','decrypt'])
+.then(function(key){return crypto.subtle.exportKey('jwk',key);})
+.then(function(jwk){
+ if(jwk.kty!=='oct'||jwk.alg!=='A256GCM'||jwk.key_ops.join(',')!=='encrypt,decrypt'||jwk.ext!==true)throw Error('AES-256 JWK metadata');
+ return crypto.subtle.importKey('jwk',jwk,{name:'AES-GCM'},false,['encrypt','decrypt']);
+}).then(function(key){
+ if(key.extractable||key.algorithm.length!==256)throw Error('AES-256 JWK import');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,data).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){
+ var bytes=new Uint8Array(opened);if(bytes.length!==3||bytes[0]!==1||bytes[2]!==3)throw Error('AES JWK data');
+ document.title='AES JWK Page ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "AES JWK Page ready");
+    }
+
+    #[test]
     fn crypto_subtle_aes_192_gcm_secure_page_known_tag_and_generated_key() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/aes-192-gcm-note",
