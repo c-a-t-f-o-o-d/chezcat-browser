@@ -4075,5 +4075,5 @@ document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.curr
     println!("inline spacing readback witness: case={case} copied_method={method:?} copied_member={member:?} priority={priority:?} expected={expected:?}");
     let getter_mutations = app.document.attr(actual,"data-fit-getter-mutations").unwrap();
     println!("inline spacing readback witness: case={case} getter_mutations={getter_mutations}");
-    assert_eq!((differences,method,member,priority,geometry_equal,getter_mutations),(0,expected,expected,expected_priority,true,"0"),"physical margin/padding readback consumer must match literal image pixels, geometry, values, priorities and zero getter mutations");
+    assert_eq!((differences,method,member,priority,geometry_equal,getter_mutations),(0,expected,expected,expected_priority.as_str(),true,"0"),"physical margin/padding readback consumer must match literal image pixels, geometry, values, priorities and zero getter mutations");
 }
