@@ -47,6 +47,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, x25519
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from check_x509 import pss_public_key_certificate
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = b"TLS12_FIXTURE_OK"
@@ -197,6 +198,9 @@ SIGNATURES = {
     0x0804: ("RSA_PSS_RSAE_SHA256", "RSA", hashes.SHA256),
     0x0805: ("RSA_PSS_RSAE_SHA384", "RSA", hashes.SHA384),
     0x0806: ("RSA_PSS_RSAE_SHA512", "RSA", hashes.SHA512),
+    0x0809: ("RSA_PSS_PSS_SHA256", "RSA-PSS", hashes.SHA256),
+    0x080a: ("RSA_PSS_PSS_SHA384", "RSA-PSS", hashes.SHA384),
+    0x080b: ("RSA_PSS_PSS_SHA512", "RSA-PSS", hashes.SHA512),
     0x0403: ("ECDSA_P256_SHA256", "P256", hashes.SHA256),
     0x0503: ("ECDSA_P384_SHA384", "P384", hashes.SHA384),
 }
@@ -327,10 +331,12 @@ def identities(directory):
     other_file = directory / "other-ca.pem"
     other_file.write_bytes(other.public_bytes(serialization.Encoding.PEM))
     result = {}
-    for kind in ["RSA", "P256", "P384", "wrong_host", "expired", "future", "wrong_eku"]:
+    for kind in ["RSA", "RSA-PSS", "P256", "P384", "wrong_host", "expired", "future", "wrong_eku"]:
         key = (ec.generate_private_key(ec.SECP256R1()) if kind == "P256" else
                ec.generate_private_key(ec.SECP384R1()) if kind == "P384" else rsa_key())
         cert = issue(name("localhost"), key, root_name, root_key, variant=kind)
+        if kind == "RSA-PSS":
+            cert = pss_public_key_certificate(cert, root_key)
         cert_file, key_file = directory / (kind + ".pem"), directory / (kind + "-key.pem")
         cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM,
@@ -341,11 +347,19 @@ def identities(directory):
     return result
 
 
-def compile_probe(directory, rustc):
+def compile_probe(directory, rustc, scripted_only=False):
+    modules = (["random", "tls", "x509", "tls_crypto", "crypto_hash", "crypto_sha512",
+                "crypto_aead", "crypto_aes_gcm", "crypto_x25519", "crypto_rsa", "crypto_ec"]
+               if scripted_only else MODULES)
     source = "#![allow(dead_code)]\n" + "\n".join(
-        f"#[path={json.dumps(str(ROOT / 'src' / (name + '.rs')))}] mod {name};" for name in MODULES)
+        f"#[path={json.dumps(str(ROOT / 'src' / (name + '.rs')))}] mod {name};" for name in modules)
+    body = PROBE
+    if scripted_only:
+        start = body.index(' if a[1]=="http" {')
+        end = body.index(' } else {\n  let port=', start)
+        body = body[:start] + ' {\n  let port=' + body[end + len(' } else {\n  let port='):]
     path = directory / "probe.rs"
-    path.write_text(source + "\n" + PROBE, encoding="utf-8")
+    path.write_text(source + "\n" + body, encoding="utf-8")
     binary = directory / ("probe.exe" if os.name == "nt" else "probe")
     subprocess.run([rustc, "--edition=2021", "-O", str(path), "-o", str(binary)], check=True)
     return binary
@@ -475,7 +489,7 @@ EARLY_REJECT = {
     "nonempty_ems", "duplicate_ems", "bad_alpn", "duplicate_alpn",
     "unoffered_extension", "downgrade", "old_version", "unsupported_suite", "tls13_suite",
     "compression", "empty_certificate", "bad_certificate_length", "bad_signature",
-    "wrong_random_signature", "bad_pss_salt", "bad_curve", "invalid_point", "ske_trailing",
+    "wrong_random_signature", "bad_pss_salt", "bad_curve", "wrong_key_scheme", "invalid_point", "ske_trailing",
     "signature_auth_mismatch", "certificate_auth_mismatch", "hello_done_nonempty",
     "early_ccs", "early_application", "handshake_order", "server_hello_record_version",
     "missing_renegotiation", "bad_renegotiation", "duplicate_renegotiation",
@@ -540,7 +554,7 @@ def scripted_server(listener, suite, group, scheme, identity, mode, fragmented, 
             signature = sign(identity["key"], scheme, signed_random + server_random + params, mode)
             if mode == "bad_signature":
                 signature = signature[:-1] + bytes([signature[-1] ^ 1])
-            wire_scheme = 0x0403 if mode == "signature_auth_mismatch" else scheme
+            wire_scheme = (0x0809 if scheme == 0x0804 else 0x0804) if mode == "wrong_key_scheme" else (0x0403 if mode == "signature_auth_mismatch" else scheme)
             ske = handshake(12, params + u16(wire_scheme) + vector(signature) + (b"\x00" if mode == "ske_trailing" else b""))
             extensions = extension(23, b"x" if mode == "nonempty_ems" else b"") if ems else b""
             if mode == "duplicate_ems":
@@ -810,8 +824,10 @@ def scripted_checks(checks, identity):
         for etm in ([True, False] if suite.cbc else [False]):
             cases.append((suite, 23, scheme, "valid", True, False, etm))
     for scheme, (_, kind, _) in SIGNATURES.items():
-        for suite in (GCM_SUITES[:2] if kind == "RSA" else GCM_SUITES[2:]):
+        for suite in (GCM_SUITES[:2] if kind in ("RSA", "RSA-PSS") else GCM_SUITES[2:]):
             cases.append((suite, 23, scheme, "valid", True, True, False))
+    for scheme in (0x0804, 0x0809):
+        cases.append((GCM_SUITES[0], 23, scheme, "wrong_key_scheme", False, True, False))
     for mode in sorted(EARLY_REJECT | LATE_REJECT | RECORD_REJECT):
         cases.append((GCM_SUITES[0], 23, 0x0804, mode, False, True, False))
     for suite, etm in [(GCM_SUITES[0], False), (CBC_SUITES[1], True), (CBC_SUITES[1], False)]:
@@ -902,7 +918,7 @@ def main():
         parser.error("--browser must name the built executable")
     with tempfile.TemporaryDirectory(prefix="chezcat-tls12-") as temporary:
         directory = Path(temporary)
-        probe = browser if arguments.only == "browser" else compile_probe(directory, arguments.rustc)
+        probe = browser if arguments.only == "browser" else compile_probe(directory, arguments.rustc, arguments.only == "scripted")
         identity = identities(directory)
         checks = Checks(probe, directory, arguments.match)
         if arguments.only in (None, "openssl"):
