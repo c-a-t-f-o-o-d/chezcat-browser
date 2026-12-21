@@ -62,7 +62,7 @@ var keyChecks=crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},
  return Promise.all([
   refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
   refused(crypto.subtle.encrypt({name:'AES-GCM',iv:new Uint8Array(8)},key,data),'OperationError'),
-  refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv,tagLength:96},key,data),'OperationError'),
+  refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv,tagLength:64},key,data),'OperationError'),
   refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv},Object.create(CryptoKey.prototype),data),'TypeError'),
   crypto.subtle.encrypt({name:'AES-GCM',iv:iv,additionalData:new Uint8Array([7])},key,data).then(function(sealed){
    return refused(crypto.subtle.decrypt({name:'AES-GCM',iv:iv,additionalData:new Uint8Array([8])},key,sealed),'OperationError');
@@ -588,4 +588,35 @@ Promise.all([bad,protectedKey,permitted,canonical]).then(function(){document.tit
     assert!(!app.failed&&!app.is_loading(),"{}",app.status);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
     assert_eq!(app.document.title,"AES JWK policy ready");
+}
+
+#[test]
+fn actual_app_local_document_round_trips_variable_aes_gcm_tag() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-variable-tag-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before AES tag</title><body><script>
+var iv=new Uint8Array(12),data=new Uint8Array([110,111,116,101]);
+function refused(p){return p.then(function(){throw Error('Invalid AES tag accepted')},function(e){if(e.name!=='OperationError')throw e;return true});}
+crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encrypt','decrypt']).then(function(key){
+ function check(bits){return crypto.subtle.encrypt({name:'AES-GCM',iv:iv,tagLength:bits},key,data).then(function(sealed){
+  var bytes=new Uint8Array(sealed);
+  if(bytes.length!==4+bits/8)throw Error('AES tag length');
+  var changed=new Uint8Array(bytes);changed[changed.length-1]^=1;
+  return Promise.all([
+   crypto.subtle.decrypt({name:'AES-GCM',iv:iv,tagLength:bits},key,sealed).then(function(opened){var plain=new Uint8Array(opened);if(plain.length!==4||plain[0]!==110||plain[3]!==101)throw Error('AES tag round trip')}),
+   refused(crypto.subtle.decrypt({name:'AES-GCM',iv:iv,tagLength:bits},key,changed)),
+   refused(crypto.subtle.decrypt({name:'AES-GCM',iv:iv,tagLength:bits},key,new Uint8Array(bits/8-1)))
+  ]);
+ });}
+ return Promise.all([check(96),check(104),check(112),check(120),refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv,tagLength:64},key,data))]);
+}).then(function(){document.title='AES tag ready';});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"AES tag ready");
 }
