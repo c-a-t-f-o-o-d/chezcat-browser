@@ -500,3 +500,81 @@ fn css_font_shorthand_replacement_exact_native_budgets_and_output_limit_are_atom
     p.begin_job();assert_eq!(replace(raw,"font","16px serif","",output.len(),&mut p.state).unwrap(),Some(output));
     run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.font='16px serif';if(s.fontWeight!=='normal'||s.fontSize!=='16px'||s.getPropertyPriority('font-size')!=='')throw 'funded shorthand recovery';");
 }
+
+
+#[test]
+fn css_font_shorthand_clearing_entry_points_components_priorities_and_noops() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+var old='font-style:italic!important;font-weight:700!important;font-size:24px!important;line-height:48px!important;font-family:serif!important;';
+var names=['font-style','font-weight','font-size','line-height','font-family'],members=['fontStyle','fontWeight','fontSize','lineHeight','fontFamily'];
+for(var prefix of ['', 'font:italic 700 24px/48px serif;', 'font:16px serif;font:12px monospace;'])for(var mode of ['method','invalid-priority','member','remove','null']){
+ var raw='--Tone:MiXeD;--tone:blue;opacity:0.5;'+prefix+old+'--unrelated:raw';t.setAttribute('style',raw);
+ var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});var prior=s.getPropertyValue('font');
+ if(mode==='member')s.font='';else if(mode==='remove'){if(s.removeProperty('FoNt')!==prior)throw 'prior font getter return';}else if(mode==='null')s.setProperty('font',null,'urgent');else s.setProperty('FONT','',mode==='invalid-priority'?'urgent':'');
+ for(var i=0;i<names.length;i++)if(s.getPropertyValue(names[i])!==''||s[members[i]]!==''||s.getPropertyPriority(names[i])!=='')throw 'font component retained';
+ if(s.getPropertyValue('--Tone').trim()!=='MiXeD'||s.getPropertyValue('--tone').trim()!=='blue'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('--unrelated:raw')<0)throw 'unrelated source changed';
+ var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'font clearing not one atomic observation';
+ var before=t.getAttribute('style');s.font='';s.setProperty('font','','urgent');if(s.removeProperty('font')!==''||t.getAttribute('style')!==before||o.takeRecords().length)throw 'absent font clearing not no-op';o.disconnect();
+}
+"#);
+}
+
+#[test]
+fn css_font_shorthand_clearing_conversion_order_invalid_admission_and_detached_handle() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,raw='font-weight:700!important;font-size:24px!important;opacity:0.5';t.setAttribute('style',raw);
+var o=new MutationObserver(function(){});o.observe(t,{attributes:true});var order='',caught=false;
+try{s.setProperty({toString:function(){order+='n';return 'font';}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';throw 'priority';}});}catch(e){caught=true;}
+if(!caught||order!=='nvp'||t.getAttribute('style')!==raw||o.takeRecords().length)throw 'throwing conversion changed source';
+s.setProperty('font','16px serif','urgent');s.font=' ';if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'invalid nonempty font changed source';
+order='';s.setProperty({toString:function(){order+='n';return 'font';}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';return 'urgent';}});
+if(order!=='nvp'||s.fontWeight!==''||s.fontSize!==''||o.takeRecords().length!==1)throw 'empty conversion or priority ordering';
+t.setAttribute('style',raw);o.takeRecords();t.remove();s.font='';if(s.fontWeight!==''||s.fontSize!==''||o.takeRecords().length!==1)throw 'detached font clearing';document.body.appendChild(t);if(s.fontWeight!==''||getComputedStyle(t).fontWeight!=='400')throw 'reattached font clearing';o.disconnect();
+"#);
+}
+
+#[test]
+fn css_font_shorthand_clearing_preserves_parsed_unrelated_source_and_clears_whole_tokens() {
+    let mut d=crate::html::parse(r#"<!doctype html><html><body><div id=target style='--quoted:"a;b";/* first */FoNt /**/:var(--Font)!important;FONT-WEIGHT:700!important;font-size:24px;/* keep */unrelated:raw;--font:kept;opacity:0.5'></div></body></html>"#);
+    d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);
+    assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,raw=t.getAttribute('style'),prior=s.getPropertyValue('font');var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});
+if(s.removeProperty('font')!==prior)throw 'pending raw getter return';
+if(t.getAttribute('style')!=='--quoted:"a;b";/* keep */unrelated:raw;--font:kept;opacity:0.5'||s.fontWeight!==''||s.fontSize!==''||s.getPropertyValue('--font').trim()!=='kept')throw 'parsed unrelated byte preservation';
+var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'parsed clear observation';o.disconnect();
+for(var value of ['initial','inherit','unset','revert','revert-layer','var(--Font)','small-caps 16px serif']){
+ t.setAttribute('style','font:'+value+'!important;font-weight:700!important;opacity:0.5');s.font='';
+ if(s.getPropertyValue('font')!=='')throw 'raw font token retained';for(var key of ['font-style','font-weight','font-size','line-height','font-family'])if(s.getPropertyValue(key)!==''||s.getPropertyPriority(key)!=='')throw 'whole font token retained';if(s.opacity!=='0.5')throw 'whole token unrelated value';
+}
+"#);
+}
+
+#[test]
+fn css_font_shorthand_clearing_exact_native_budgets_output_limit_and_recovery() {
+    let (mut d, mut f, mut p) = fixture();
+    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    let raw="font:16px serif;font-weight:700!important;font-size:24px!important;opacity:0.5;--Tone:red";
+    let reset=format!("document.getElementById('target').setAttribute('style','{raw}');");
+    const FUNDS:usize=usize::MAX/4;
+    for copies in [false,true] {
+        run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+        let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"font","","").unwrap();
+        let needed=FUNDS-if copies {b.state.copy_work}else{b.state.host_work};assert!(needed>1);drop(b);
+        for budget in [0,needed-1,needed] {
+            run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+            if copies {p.state.copy_work=budget;}else{p.state.host_work=budget;}
+            let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,"font","","");
+            if budget<needed {assert!(result.is_err(),"copies={copies} budget={budget}");assert_eq!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits);}else{assert!(result.is_ok());assert_eq!(b.doc.attr(n,"style"),Some("opacity:0.5;--Tone:red"));assert_eq!(b.state.dom_commits,commits.and_then(|v|v.checked_add(1)));}
+        }
+    }
+    run(&mut d,&mut f,&mut p,&reset);p.begin_job();
+    let output=replace(raw,"font","","",usize::MAX,&mut p.state).unwrap().unwrap();assert_eq!(output,"opacity:0.5;--Tone:red");
+    p.begin_job();assert!(replace(raw,"font","","",output.len()-1,&mut p.state).is_err());assert_eq!(d.attr(n,"style"),Some(raw));
+    p.begin_job();assert_eq!(replace(raw,"font","","",output.len(),&mut p.state).unwrap(),Some(output));
+    p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--font:kept","font","","",0,&mut p.state).unwrap(),None);
+    run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.font='';if(s.fontWeight!==''||s.fontSize!==''||s.opacity!=='0.5')throw 'funded clear recovery';");
+}
