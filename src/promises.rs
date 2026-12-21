@@ -802,6 +802,24 @@ impl Runtime {
         }
     }
 
+    /// Return a genuine intrinsic Promise for a native result. JavaScript
+    /// exceptions reject it; resource and host failures remain fatal.
+    pub(super) fn promise_from_native_result(
+        &mut self, result: Result<Value, Fault>,
+    ) -> Result<Value, Fault> {
+        if result.as_ref().is_err_and(|error| error.exception.is_none()) {
+            return result;
+        }
+        let promise = self.new_promise()?;
+        match result {
+            Ok(value) => self.promise_settle(promise, value, false)?,
+            Err(error) => self.with_promise_exception(error, |runtime, reason| {
+                runtime.promise_settle(promise, reason, true)
+            })?,
+        }
+        Ok(Value::Object(promise))
+    }
+
     /// Export a genuine pending Promise with the active realm's intrinsic
     /// prototype, independently of the replaceable global Promise binding.
     pub(super) fn new_native_promise(&mut self) -> Result<(NativePromise, Value), Fault> {

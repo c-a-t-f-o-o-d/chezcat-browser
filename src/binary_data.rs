@@ -293,6 +293,53 @@ fn decode_half(bits: u16) -> f64 {
 }
 
 impl Runtime {
+    /// WebCrypto digest normalizes the algorithm before copying the BufferSource.
+    /// Promise reactions still run at the next microtask checkpoint even though
+    /// this bounded in-house hash is computed within the native call.
+    pub(super) fn crypto_subtle_digest(
+        &mut self, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let name = match args.first() {
+            Some(Value::Object(id)) => self.get_property(*id, "name"),
+            Some(value) => self.copy_value(value),
+            None => Err(Fault::exception("TypeError", "digest requires an algorithm.")),
+        }.and_then(|value| self.primitive_with_hint(value, true, host))
+            .and_then(|value| value.script_text());
+        let name = match name {
+            Ok(name) => name,
+            Err(error) => return self.promise_from_native_result(Err(error)),
+        };
+        self.validate_native_access(super::SUBTLE_CRYPTO_HANDLE, host)?;
+        if let Err((kind, message)) = host.validate_call(super::SUBTLE_CRYPTO_HANDLE, "digest", args) {
+            return Err(if kind == "SecurityError" {
+                Fault::thrown(self.native_dom_exception(kind, &message)?)
+            } else {
+                Fault::exception(kind, message)
+            });
+        }
+        let algorithm = if name.eq_ignore_ascii_case("SHA-256") { 256 }
+            else if name.eq_ignore_ascii_case("SHA-384") { 384 }
+            else if name.eq_ignore_ascii_case("SHA-512") { 512 }
+            else {
+                let error = self.native_dom_exception("NotSupportedError", "Digest algorithm is not supported.")?;
+                return self.promise_from_native_result(Err(Fault::thrown(error)));
+            };
+        let range = self.binary_source_range(&args[1])?;
+        if self.buffer_is_detached(range.0) {
+            return Err(Fault::exception("TypeError", "Digest BufferSource is detached."));
+        }
+        self.work(range.2)?;
+        let digest: Vec<u8> = match algorithm {
+            256 => crate::crypto_hash::sha256(self.binary_source_bytes(range)?).to_vec(),
+            384 => crate::crypto_sha512::sha384(self.binary_source_bytes(range)?).to_vec(),
+            512 => crate::crypto_sha512::sha512(self.binary_source_bytes(range)?).to_vec(),
+            _ => unreachable!(),
+        };
+        let output = self.new_buffer(digest.len())?;
+        self.buffer_bytes_mut(output)?.copy_from_slice(&digest);
+        self.promise_from_native_result(Ok(Value::Object(output)))
+    }
+
     fn binary_method_property(
         &mut self,
         owner: usize,
