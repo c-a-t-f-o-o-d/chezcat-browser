@@ -366,7 +366,18 @@ pub(super) fn replace(
     let name = if name == "word-wrap" { "overflow-wrap" } else { name };
     let value = if name == "overflow-wrap" { crate::css::overflow_wrap_keyword(value).unwrap_or(value) } else { value };
     let selected=winner(existing,name,state)?;
-    if !value.is_empty(){
+    // The raw inline representation retains font shorthands. Put an updated
+    // component after the last such reset while leaving every other item alone.
+    // A matching earlier raw value is not an effective no-op across that reset.
+    let after_font = if !value.is_empty() && selected.is_some()
+        && matches!(name, "font-family" | "font-style" | "font-weight" | "font-size" | "line-height")
+    {
+        state.work(existing.len().saturating_add(1))?;
+        crate::css::declaration_items(existing).enumerate().filter_map(|(index, item)| {
+            declaration(item).and_then(|(key, _)| same_name(key, "font").then_some(index))
+        }).last().filter(|&index| selected.is_some_and(|(prior, _)| index > prior))
+    } else { None };
+    if !value.is_empty() && after_font.is_none(){
         if let Some((_,raw))=selected{
             let clean=if !name.starts_with("--") && raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
             let raw=clean.as_deref().unwrap_or(raw);
@@ -409,7 +420,7 @@ pub(super) fn replace(
             offset += 1;
         }
         if declaration(item).is_some_and(|(key, _)| same_name(key, name)) {
-            if Some(index) == winning {
+            if Some(index) == winning && after_font.is_none() {
                 append(&serialized)?;
             }
         } else {
@@ -417,6 +428,10 @@ pub(super) fn replace(
             if separator {
                 append(";")?;
             }
+        }
+        if Some(index) == after_font {
+            if !separator { append(";")?; }
+            append(&serialized)?;
         }
     }
     if winning.is_none() {
