@@ -1,4 +1,4 @@
-//! Original AES-128/AES-192/AES-256 GCM with 96-bit nonces and 96-128-bit tags.
+//! Original AES-128/AES-192/AES-256 GCM with bounded IVs and 96-128-bit tags.
 //!
 //! AES follows FIPS 197 (2023 update), sections 4–5. GCM follows NIST
 //! SP 800-38D, sections 6–7. No external implementation or crate is used.
@@ -7,7 +7,7 @@
 //! These source-level properties do not guarantee compiler/CPU constant time
 //! or guaranteed erasure, and this experimental code has not been audited.
 //!
-//! The caller must never repeat a nonce with the same key and must manage key
+//! The caller must never repeat an IV with the same key and must manage key
 //! lifetimes. This module does not generate entropy or manage record counters.
 //! <https://doi.org/10.6028/NIST.FIPS.197-upd1>
 //! <https://doi.org/10.6028/NIST.SP.800-38D>
@@ -25,9 +25,15 @@ pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Resul
 
 /// Seal with a standards-recommended tag length, in bytes (12 through 16).
 pub fn seal_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
-    check_tag_bytes(tag_bytes)?;
+    seal_with_iv(key, nonce, aad, plaintext, tag_bytes)
+}
+
+/// Seal with a bounded 64-, 96- or 128-bit IV. Non-96 IVs require full tags.
+pub fn seal_with_iv(key: &[u8], iv: &[u8], aad: &[u8], plaintext: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
+    check_iv_tag(iv, tag_bytes)?;
     check_lengths(aad.len(), plaintext.len())?;
     let aes = Aes::new(key)?;
+    let initial = initial_counter(&aes, iv);
     let capacity = plaintext
         .len()
         .checked_add(tag_bytes)
@@ -37,8 +43,8 @@ pub fn seal_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8],
         .try_reserve_exact(capacity)
         .map_err(|_| "Cannot allocate AES-GCM output.")?;
     output.extend_from_slice(plaintext);
-    counter_xor(&aes, nonce, &mut output);
-    let tag = authenticate(&aes, nonce, aad, &output);
+    counter_xor(&aes, &initial, &mut output);
+    let tag = authenticate(&aes, &initial, aad, &output);
     output.extend_from_slice(&tag[..tag_bytes]);
     Ok(output)
 }
@@ -56,15 +62,21 @@ pub fn open(
 
 /// Check the complete supplied tag prefix before allocating or exposing plaintext.
 pub fn open_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], ciphertext_with_tag: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
-    check_tag_bytes(tag_bytes)?;
+    open_with_iv(key, nonce, aad, ciphertext_with_tag, tag_bytes)
+}
+
+/// Authenticate before allocating or computing plaintext for a bounded IV.
+pub fn open_with_iv(key: &[u8], iv: &[u8], aad: &[u8], ciphertext_with_tag: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
+    check_iv_tag(iv, tag_bytes)?;
     let length = ciphertext_with_tag
         .len()
         .checked_sub(tag_bytes)
         .ok_or("AES-GCM input is missing its authentication tag.")?;
     check_lengths(aad.len(), length)?;
     let aes = Aes::new(key)?;
+    let initial = initial_counter(&aes, iv);
     let (ciphertext, received) = ciphertext_with_tag.split_at(length);
-    let expected = authenticate(&aes, nonce, aad, ciphertext);
+    let expected = authenticate(&aes, &initial, aad, ciphertext);
     if !tags_equal(&expected, received) {
         return Err("AES-GCM authentication failed.".into());
     }
@@ -73,7 +85,7 @@ pub fn open_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], ciphertext_with_t
         .try_reserve_exact(length)
         .map_err(|_| "Cannot allocate AES-GCM plaintext.")?;
     plaintext.extend_from_slice(ciphertext);
-    counter_xor(&aes, nonce, &mut plaintext);
+    counter_xor(&aes, &initial, &mut plaintext);
     Ok(plaintext)
 }
 
@@ -82,12 +94,23 @@ fn check_tag_bytes(tag_bytes: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn check_iv_tag(iv: &[u8], tag_bytes: usize) -> Result<(), String> {
+    check_tag_bytes(tag_bytes)?;
+    if !matches!(iv.len(), 8 | 12 | 16) {
+        return Err("AES-GCM IV must be 64, 96 or 128 bits.".into());
+    }
+    if iv.len() != 12 && tag_bytes != TAG_BYTES {
+        return Err("Non-96-bit AES-GCM IVs require a full tag.".into());
+    }
+    Ok(())
+}
+
 fn check_lengths(aad_length: usize, text_length: usize) -> Result<(), String> {
     if aad_length > MAX_INPUT_BYTES || text_length > MAX_INPUT_BYTES {
         return Err("AES-GCM inputs are limited to 1 MiB each.".into());
     }
-    // At most 65536 payload blocks use counters 2..=65537. Thus no counter
-    // wraps or collides with J0, and both 64-bit bit-length fields fit exactly.
+    // At most 65536 payload blocks use distinct inc32 counters, none equal
+    // to J0. Both 64-bit bit-length fields fit exactly.
     Ok(())
 }
 
@@ -303,13 +326,13 @@ impl Aes {
     }
 }
 
-fn counter_xor(aes: &Aes, nonce: &[u8; 12], bytes: &mut [u8]) {
+fn counter_xor(aes: &Aes, initial: &[u8; 16], bytes: &mut [u8]) {
     debug_assert!(bytes.len() <= MAX_INPUT_BYTES);
-    let mut counter = [0u8; 16];
-    counter[..12].copy_from_slice(nonce);
+    let mut counter = *initial;
+    let start = u32::from_be_bytes(initial[12..].try_into().unwrap());
     for (index, chunk) in bytes.chunks_mut(16).enumerate() {
-        // The checked 1 MiB bound guarantees index + 2 <= 65537.
-        counter[12..].copy_from_slice(&((index as u32) + 2).to_be_bytes());
+        // At most 65536 blocks are used; inc32 never repeats within this call.
+        counter[12..].copy_from_slice(&start.wrapping_add((index as u32) + 1).to_be_bytes());
         let mask = aes.encrypt(&counter);
         for (byte, stream) in chunk.iter_mut().zip(mask) {
             *byte ^= stream;
@@ -342,7 +365,20 @@ fn ghash_part(accumulator: &mut u128, hash_key: u128, bytes: &[u8]) {
     }
 }
 
-fn authenticate(aes: &Aes, nonce: &[u8; 12], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+fn initial_counter(aes: &Aes, iv: &[u8]) -> [u8; 16] {
+    if iv.len() == 12 {
+        let mut initial = [0u8; 16];
+        initial[..12].copy_from_slice(iv);
+        initial[15] = 1;
+        return initial;
+    }
+    let hash_key = u128::from_be_bytes(aes.encrypt(&[0u8; 16]));
+    let mut accumulator = 0u128;
+    ghash_part(&mut accumulator, hash_key, iv);
+    ghash_multiply(accumulator ^ (iv.len() as u128 * 8), hash_key).to_be_bytes()
+}
+
+fn authenticate(aes: &Aes, initial: &[u8; 16], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
     let hash_key = u128::from_be_bytes(aes.encrypt(&[0u8; 16]));
     let mut accumulator = 0u128;
     // Padding is applied to each input separately, not to their concatenation.
@@ -350,10 +386,7 @@ fn authenticate(aes: &Aes, nonce: &[u8; 12], aad: &[u8], ciphertext: &[u8]) -> [
     ghash_part(&mut accumulator, hash_key, ciphertext);
     let length_block = ((aad.len() as u128 * 8) << 64) | (ciphertext.len() as u128 * 8);
     accumulator = ghash_multiply(accumulator ^ length_block, hash_key);
-    let mut initial = [0u8; 16];
-    initial[..12].copy_from_slice(nonce);
-    initial[15] = 1;
-    (accumulator ^ u128::from_be_bytes(aes.encrypt(&initial))).to_be_bytes()
+    (accumulator ^ u128::from_be_bytes(aes.encrypt(initial))).to_be_bytes()
 }
 
 #[cfg(test)]
@@ -620,6 +653,54 @@ mod tests {
             assert!(seal_with_tag(&[0; 16], &nonce, b"", b"", short).is_err());
             assert!(open_with_tag(&[0; 16], &nonce, b"", &[0; 16], short).is_err());
         }
+    }
+
+    // NIST proposed GCM specification, Appendix B, Test Case 11 (64-bit IV).
+    // https://csrc.nist.rip/groups/ST/toolkit/BCM/documents/proposedmodes/gcm/gcm-spec.pdf
+    #[test]
+    fn nist_gcm_64_bit_iv_published_case11() {
+        let key = hex("feffe9928665731c6d6a8f9467308308feffe9928665731c");
+        let iv = hex("cafebabefacedbad");
+        let aad = hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+        let plaintext = hex(concat!(
+            "d9313225f88406e5a55909c5aff5269a",
+            "86a7a9531534f7da2e4c303d8a318a72",
+            "1c3c0c95956809532fcf0e2449a6b525",
+            "b16aedf5aa0de657ba637b39",
+        ));
+        let mut expected = hex(concat!(
+            "0f10f599ae14a154ed24b36e25324db8",
+            "c566632ef2bbb34f8347280fc4507057",
+            "fddc29df9a471f75c66541d4d4dad1c9",
+            "e93a19a58e8b473fa0f062f7",
+        ));
+        expected.extend_from_slice(&hex("65dcc57fcf623a24094fcca40d3533f8"));
+        let aes = Aes::new(&key).unwrap();
+        assert_eq!(initial_counter(&aes, &iv), hex("a14378078d27258a6292737e1802ada5").as_slice());
+        assert_eq!(seal_with_iv(&key, &iv, &aad, &plaintext, 16).unwrap(), expected);
+        assert_eq!(open_with_iv(&key, &iv, &aad, &expected, 16).unwrap(), plaintext);
+        for index in 0..expected.len() {
+            let mut changed = expected.clone();
+            changed[index] ^= 1;
+            assert!(open_with_iv(&key, &iv, &aad, &changed, 16).is_err());
+        }
+        assert!(seal_with_iv(&key, &iv, &aad, &plaintext, 12).is_err());
+        assert!(open_with_iv(&key, &iv, &aad, &expected, 12).is_err());
+    }
+
+    #[test]
+    fn bounded_128_bit_iv_uses_full_tag_before_plaintext() {
+        let key = [0x51; 32];
+        let iv = [0x42; 16];
+        let sealed = seal_with_iv(&key, &iv, b"header", b"private note", 16).unwrap();
+        assert_eq!(open_with_iv(&key, &iv, b"header", &sealed, 16).unwrap(), b"private note");
+        let mut changed = sealed.clone();
+        changed[sealed.len() - 1] ^= 1;
+        assert!(open_with_iv(&key, &iv, b"header", &changed, 16).is_err());
+        for iv_length in [0, 1, 7, 9, 15, 17] {
+            assert!(seal_with_iv(&key, &vec![0; iv_length], b"", b"", 16).is_err());
+        }
+        assert!(seal_with_iv(&key, &iv, b"", b"", 12).is_err());
     }
 
 }
