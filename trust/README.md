@@ -99,6 +99,17 @@ original verifier inputs; new unsupported fields, unknown trust states or
 unreviewed authorities must fail generation. Update the reviewed policy instead
 of dropping restrictions or silently accepting unsupported certificate forms.
 
+The December 2026 verifier-input review covers the HMAC-SHA-256 transient-pad
+wipe and the SHA-384/SHA-512 prefixed-message helpers added for native HMAC.
+The wipe occurs after both pads have entered their hash states. The prefixed
+helpers compress one complete 128-byte block and include that block in the
+final bit length; ordinary SHA-384/SHA-512 calls still use the same initial
+states and a zero-byte prefix. These changes add no certificate key or
+signature algorithm, relax no root constraint, and leave the RSA, EC and X.509
+verifier inputs unchanged. The reviewed policy pins both new source digests;
+root admissions, exclusions, provenance and generated PEM bytes stay fixed.
+The selection manifest changes only in its policy digest.
+
 After review, `python tools/generate_trust.py --generate` writes the deterministic
 bundle and selection manifest; `python tools/generate_trust.py` checks their
 exact committed bytes without downloading or installing anything. Refresh the
