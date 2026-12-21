@@ -267,6 +267,9 @@ impl Runtime {
     fn hmac_error(&mut self, name: &'static str, message: &str) -> Result<Value, Fault> {
         Err(Fault::thrown(self.native_dom_exception(name, message)?))
     }
+    fn hkdf_error(&mut self, name: &'static str, message: &str) -> Result<Sensitive, Fault> {
+        Err(Fault::thrown(self.native_dom_exception(name, message)?))
+    }
     fn hmac_secure(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<(), Fault> {
         self.validate_native_access(SUBTLE_CRYPTO_HANDLE, host)?;
         if let Err((kind, message)) = host.validate_call(SUBTLE_CRYPTO_HANDLE, method, args) {
@@ -654,11 +657,11 @@ impl Runtime {
         self.buffer_bytes_mut(output)?.copy_from_slice(&tag);
         Ok(Value::Object(output))
     }
-    fn hkdf_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        self.hmac_secure("deriveBits", args, host)?;
+    fn hkdf_derive(&mut self, args: &[Value], host: &mut dyn Host, method: &str, requested_bits: Option<usize>) -> Result<Sensitive, Fault> {
+        self.hmac_secure(method, args, host)?;
         let name = self.hmac_algorithm_name(&args[0], host)?;
         let Value::Object(algorithm_id) = args[0] else {
-            return self.hmac_error("SyntaxError", "HKDF derivation requires parameters.");
+            return self.hkdf_error("SyntaxError", "HKDF derivation requires parameters.");
         };
         let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
         let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
@@ -680,32 +683,34 @@ impl Runtime {
         let mut info = Vec::new();
         info.try_reserve_exact(info_range.2).map_err(|_| Fault::new("Unable to reserve HKDF info."))?;
         info.extend_from_slice(self.binary_source_bytes(info_range)?);
-        if matches!(args[2], Value::Null | Value::Undefined) {
-            return self.hmac_error("OperationError", "HKDF output length is required.");
-        }
-        let length_value = self.copy_value(&args[2])?;
-        let primitive = self.primitive_with_hint(length_value, false, host)?;
-        let number = primitive.script_number()?;
-        if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
-            return Err(Fault::exception("TypeError", "HKDF output length is outside unsigned long range."));
-        }
-        let length_bits = number.trunc() as usize;
-        self.hmac_secure("deriveBits", args, host)?;
-        if !name.eq_ignore_ascii_case("HKDF") { return self.hmac_error("NotSupportedError", "Only HKDF bit derivation is supported."); }
+        let length_bits = if let Some(length_bits) = requested_bits { length_bits } else {
+            if matches!(args[2], Value::Null | Value::Undefined) {
+                return self.hkdf_error("OperationError", "HKDF output length is required.");
+            }
+            let length_value = self.copy_value(&args[2])?;
+            let primitive = self.primitive_with_hint(length_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "HKDF output length is outside unsigned long range."));
+            }
+            number.trunc() as usize
+        };
+        self.hmac_secure(method, args, host)?;
+        if !name.eq_ignore_ascii_case("HKDF") { return self.hkdf_error("NotSupportedError", "Only HKDF bit derivation is supported."); }
         let Some(hash) = Hash::from_name(&hash_name) else {
-            return self.hmac_error("NotSupportedError", "HKDF hash is not supported.");
+            return self.hkdf_error("NotSupportedError", "HKDF hash is not supported.");
         };
         if length_bits % 8 != 0 || length_bits > 255 * hash.output_bytes() * 8 {
-            return self.hmac_error("OperationError", "Invalid HKDF output length.");
+            return self.hkdf_error("OperationError", "Invalid HKDF output length.");
         }
         let Value::Object(id) = args[1] else { return Err(Fault::exception("TypeError", "A genuine HKDF CryptoKey is required.")); };
         let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine HKDF CryptoKey is required."))?;
-        if key.algorithm != KeyAlgorithm::Hkdf || key.usages & 4 == 0 {
-            return self.hmac_error("InvalidAccessError", "HKDF key lacks deriveBits authority.");
+        if key.algorithm != KeyAlgorithm::Hkdf || key.usages & if method == "deriveBits" { 4 } else { 8 } == 0 {
+            return self.hkdf_error("InvalidAccessError", "HKDF key lacks required derivation authority.");
         }
         let key_length = key.bytes.len();
         if length_bits == 0 {
-            return Ok(Value::Object(self.new_buffer(0)?));
+            return Ok(Sensitive(Vec::new()));
         }
         let length = length_bits / 8;
         let blocks = length.div_ceil(hash.output_bytes());
@@ -734,9 +739,52 @@ impl Runtime {
             let take = (length - output.0.len()).min(previous.0.len());
             output.0.extend_from_slice(&previous.0[..take]);
         }
-        let buffer = self.new_buffer(length)?;
+        Ok(output)
+    }
+
+    fn hkdf_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let output = self.hkdf_derive(args, host, "deriveBits", None)?;
+        let buffer = self.new_buffer(output.0.len())?;
         self.buffer_bytes_mut(buffer)?.copy_from_slice(&output.0);
         Ok(Value::Object(buffer))
+    }
+
+    fn hkdf_derive_key(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("deriveKey", args, host)?;
+        let name = self.hmac_algorithm_name(&args[2], host)?;
+        let Value::Object(algorithm_id) = args[2] else {
+            return self.hmac_error("SyntaxError", "Derived HMAC key requires a hash algorithm.");
+        };
+        let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
+        let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
+        let length_value = self.get_property_with_host(algorithm_id, "length", host)?;
+        let requested_length = if matches!(length_value, Value::Undefined) { None } else {
+            let primitive = self.primitive_with_hint(length_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "HMAC length is outside unsigned long range."));
+            }
+            Some(number.trunc() as usize)
+        };
+        let extractable = args[3].truthy();
+        let usages = self.hmac_usages(&args[4], host)?;
+        self.hmac_secure("deriveKey", args, host)?;
+        if !name.eq_ignore_ascii_case("HMAC") {
+            return self.hmac_error("NotSupportedError", "Only HMAC key derivation is supported.");
+        }
+        let Some(hash) = Hash::from_name(&hash_name) else {
+            return self.hmac_error("NotSupportedError", "Derived HMAC hash is not supported.");
+        };
+        let length_bits = requested_length.unwrap_or(hash.block() * 8);
+        if length_bits == 0 || length_bits % 8 != 0 {
+            return self.hmac_error("OperationError", "Derived HMAC key length must be positive whole bytes.");
+        }
+        let mut output = self.hkdf_derive(args, host, "deriveKey", Some(length_bits))?;
+        let key = Key {
+            bytes: std::mem::take(&mut output.0),
+            algorithm: KeyAlgorithm::Hmac(hash), usages, length_bits, extractable,
+        };
+        self.hmac_publish_key(key)
     }
 
     pub(super) fn crypto_subtle_hmac(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
@@ -746,6 +794,7 @@ impl Runtime {
             "exportKey" => self.hmac_export(args, host),
             "sign" | "verify" => self.hmac_sign_verify(method, args, host),
             "deriveBits" => self.hkdf_derive_bits(args, host),
+            "deriveKey" => self.hkdf_derive_key(args, host),
             _ => unreachable!(),
         };
         let marker = self.inhibit_transient_collection_for("crypto-key-promise");
