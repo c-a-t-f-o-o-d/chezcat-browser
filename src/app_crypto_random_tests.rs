@@ -55,7 +55,7 @@ function refused(p,name){return p.then(function(){throw Error('Forbidden AES-GCM
 var imports=Promise.all([
  refused(crypto.subtle.importKey('raw',new Uint8Array(15),{name:'AES-GCM'},false,['encrypt']),'DataError'),
  refused(crypto.subtle.importKey('raw',new Uint8Array(23),{name:'AES-GCM'},false,['encrypt']),'DataError'),
- refused(crypto.subtle.importKey('jwk',{}, {name:'AES-GCM'},false,['encrypt']),'NotSupportedError'),
+ refused(crypto.subtle.importKey('jwk',{}, {name:'AES-GCM'},false,['encrypt']),'DataError'),
  refused(crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['sign']),'SyntaxError')
 ]);
 var keyChecks=crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encrypt','decrypt']).then(function(key){
@@ -517,4 +517,75 @@ Promise.all([
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
     assert_eq!(app.document.title,"AES-192 note ready");
     assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_round_trips_aes_gcm_jwk() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-jwk-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before AES JWK</title><body>
+<input id=draft value=before><script>
+var iv=new Uint8Array(12),note=new Uint8Array([110,111,116,101]);
+crypto.subtle.generateKey({name:'AES-GCM',length:192},true,['encrypt','decrypt']).then(function(key){
+ return crypto.subtle.exportKey('jwk',key);
+}).then(function(jwk){
+ if(jwk.kty!=='oct'||jwk.alg!=='A192GCM'||jwk.use!==undefined||jwk.ext!==true||jwk.key_ops.join(',')!=='encrypt,decrypt')throw Error('AES JWK metadata');
+ return crypto.subtle.importKey('jwk',jwk,{name:'AES-GCM'},false,['encrypt','decrypt']);
+}).then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.length!==192)throw Error('Imported AES JWK policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,note).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){
+ var bytes=new Uint8Array(opened);
+ if(bytes.length!==4||bytes[0]!==110||bytes[3]!==101)throw Error('AES JWK note mismatch');
+ if(document.getElementById('draft').value!=='before')throw Error('App control changed');
+ document.title='AES JWK ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"AES JWK ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_refuses_invalid_aes_gcm_jwk() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-jwk-policy-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before AES JWK policy</title><body><script>
+var raw=new Uint8Array(16),base={kty:'oct',k:'AAAAAAAAAAAAAAAAAAAAAA',alg:'A128GCM',use:'enc',key_ops:['encrypt','decrypt'],ext:true};
+function change(name,value){var out={kty:base.kty,k:base.k,alg:base.alg,use:base.use,key_ops:base.key_ops,ext:base.ext};out[name]=value;return out;}
+function refused(p,name){return p.then(function(){throw Error('Invalid AES JWK accepted')},function(e){if(e.name!==name)throw e;return true});}
+var bad=Promise.all([
+ refused(crypto.subtle.importKey('jwk',change('kty','RSA'),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('alg','A256GCM'),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('use','sig'),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('key_ops',['encrypt']),{name:'AES-GCM'},false,['decrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('key_ops',['encrypt','encrypt']),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('ext',false),{name:'AES-GCM'},true,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('k','AAAAAAAAAAAAAAAAAAAAAB'),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('k','AAAAAAAAAAAAAAAAAAAAAA='),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',change('k','AAAAAAAAAAAAAAAAAAAA'),{name:'AES-GCM'},false,['encrypt']),'DataError')
+]);
+var protectedKey=crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt']).then(function(key){return refused(crypto.subtle.exportKey('jwk',key),'InvalidAccessError')});
+var permitted=crypto.subtle.importKey('jwk',change('key_ops',['encrypt','decrypt','wrapKey']),{name:'AES-GCM'},false,['encrypt']).then(function(key){if(key.usages.join(',')!=='encrypt')throw Error('JWK excess authority');});
+var canonical=crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt']).then(function(key){return crypto.subtle.exportKey('jwk',key)}).then(function(jwk){
+ if(jwk.k!=='AAAAAAAAAAAAAAAAAAAAAA'||jwk.alg!=='A128GCM'||jwk.key_ops.join(',')!=='encrypt')throw Error('Noncanonical AES JWK export');
+});
+Promise.all([bad,protectedKey,permitted,canonical]).then(function(){document.title='AES JWK policy ready';});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"AES JWK policy ready");
 }
