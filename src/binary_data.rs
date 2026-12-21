@@ -511,6 +511,58 @@ impl Runtime {
         Ok(())
     }
 
+    /// Fill a fixed integer typed view only after all validation and OS entropy
+    /// generation succeed. The original backing is untouched on every refusal.
+    pub(super) fn crypto_get_random_values(&mut self, args: &[Value]) -> Result<Value, Fault> {
+        self.crypto_get_random_values_from(args, crate::random::fill)
+    }
+
+    fn crypto_get_random_values_from(
+        &mut self, args: &[Value], fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+    ) -> Result<Value, Fault> {
+        let Some(Value::Object(id)) = args.first() else {
+            return Err(Fault::thrown(self.native_dom_exception(
+                "TypeMismatchError", "getRandomValues requires an integer TypedArray.",
+            )?));
+        };
+        let Some(view) = self.typed_view(*id) else {
+            return Err(Fault::thrown(self.native_dom_exception(
+                "TypeMismatchError", "getRandomValues requires an integer TypedArray.",
+            )?));
+        };
+        if !matches!(view.kind, Kind::I8 | Kind::U8 | Kind::U8Clamped | Kind::I16 | Kind::U16 | Kind::I32 | Kind::U32) {
+            return Err(Fault::thrown(self.native_dom_exception(
+                "TypeMismatchError", "getRandomValues requires an integer TypedArray.",
+            )?));
+        }
+        let byte_length = view.length.checked_mul(view.kind.size())
+            .ok_or_else(|| Fault::new("Crypto view byte length overflow."))?;
+        if byte_length > 65_536 {
+            return Err(Fault::thrown(self.native_dom_exception(
+                "QuotaExceededError", "getRandomValues view exceeds 65536 bytes.",
+            )?));
+        }
+        let end = view.offset.checked_add(byte_length)
+            .ok_or_else(|| Fault::new("Crypto view range overflow."))?;
+        if end > self.buffer_bytes(view.buffer)?.len() {
+            return Err(Fault::new("Crypto view escaped its fixed ArrayBuffer."));
+        }
+        self.work(byte_length.saturating_mul(2))?;
+        let mut random = Vec::new();
+        random.try_reserve_exact(byte_length)
+            .map_err(|_| Fault::new("Could not reserve Crypto random bytes."))?;
+        random.resize(byte_length, 0);
+        if fill(&mut random).is_err() {
+            random.fill(0);
+            return Err(Fault::thrown(self.native_dom_exception(
+                "OperationError", "Operating-system random generation failed.",
+            )?));
+        }
+        self.buffer_bytes_mut(view.buffer)?[view.offset..end].copy_from_slice(&random);
+        random.fill(0);
+        Ok(Value::Object(*id))
+    }
+
     pub(super) fn typed_view(&self, id: usize) -> Option<TypedView> {
         match self.objects.get(id)?.binary.as_ref()? {
             Data::Typed(view) if self.buffer_is_detached(view.buffer) => {
@@ -1932,6 +1984,27 @@ mod typed_array_join_utf16_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::javascript::Exception;
+
+    #[test]
+    fn crypto_random_os_failure_cannot_mutate_shared_view_backing() {
+        let mut runtime = Runtime::for_test();
+        let buffer = runtime.new_buffer(8).unwrap();
+        runtime.buffer_bytes_mut(buffer).unwrap().fill(7);
+        let view = runtime.new_typed_view(Kind::U8, buffer, 2, 4).unwrap();
+        let error = runtime.crypto_get_random_values_from(&[Value::Object(view)], |bytes| {
+            bytes.fill(9);
+            Err("OS random unavailable".into())
+        }).unwrap_err();
+        let Some(Exception::Value(Value::Object(id))) = error.exception.as_deref() else {
+            panic!("expected native DOMException: {error:?}");
+        };
+        assert!(matches!(
+            runtime.objects[*id].dom_exception.as_ref().unwrap().name.view(),
+            crate::dom_string::DomStringRef::Scalar("OperationError")
+        ));
+        assert_eq!(runtime.buffer_bytes(buffer).unwrap(), &[7; 8]);
+    }
 
     #[test]
     fn half_float_roundtrips_every_non_nan_encoding() {

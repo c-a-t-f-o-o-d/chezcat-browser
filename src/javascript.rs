@@ -673,6 +673,8 @@ const MAX_PROPERTY_BYTES: usize = 256;
 
 /// The sole host object with the HTMLDDA legacy coercion rules.
 pub(crate) const DOCUMENT_ALL_HANDLE: u32 = 18;
+/// Distinct from the HTMLDDA document.all host handle.
+pub(crate) const CRYPTO_HANDLE: u32 = 19;
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -12258,7 +12260,9 @@ impl Runtime {
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
         let observation = self.prepare_operation_observation(object,method,args,host)?;
         let mut script_candidates = DynamicScriptCandidates::default();
-        let result=if let Some(limit)=host.console_message_limit(object,method) {
+        let result=if object == CRYPTO_HANDLE && method == "getRandomValues" {
+            self.crypto_get_random_values(args)
+        } else if let Some(limit)=host.console_message_limit(object,method) {
             self.console_message(args,limit,host).and_then(|message|host.print_console(object,method,&message).map_err(Fault::new))
         } else if file_reader_interface::read_operation(method) || method == file_reader_interface::ABORT
             || matches!(file_reader_interface::getter(method), Some("readyState" | "result" | "error"))
