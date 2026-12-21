@@ -317,6 +317,7 @@ const HISTORY: u32 = 11;
 const PERFORMANCE_TIMING:u32=12;
 const DOCUMENT_FONTS: u32 = 13;
 const CRYPTO: u32 = crate::javascript::CRYPTO_HANDLE;
+const SUBTLE_CRYPTO: u32 = crate::javascript::SUBTLE_CRYPTO_HANDLE;
 // Handles 14 and 15 are reserved for performance objects.
 const SCREEN: u32 = 16;
 const LOCATION_ANCESTOR_ORIGINS: u32 = 17;
@@ -1466,6 +1467,7 @@ impl Page {
             (NAVIGATOR, "sendBeacon"),
             (CRYPTO, "randomUUID"),
             (CRYPTO, "getRandomValues"),
+            (SUBTLE_CRYPTO, "digest"),
             (PLUGINS, "item"),
             (PLUGINS, "namedItem"),
             (PLUGINS, "refresh"),
@@ -1501,6 +1503,8 @@ impl Page {
                 runtime.host_method_with_length(object, method, script_history::history_method_length(method).unwrap())
             } else if object == CRYPTO {
                 runtime.host_method_with_length(object, method, usize::from(method == "getRandomValues"))
+            } else if object == SUBTLE_CRYPTO {
+                runtime.host_method_with_length(object, method, 2)
             } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
                 runtime.host_method_with_length(object, method, 1)
             } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
@@ -1519,6 +1523,7 @@ impl Page {
             .bind_host_object(NAVIGATOR, &navigator_methods)
             .expect("fixed navigator object");
         runtime.bind_host_object(CRYPTO, &[]).expect("fixed crypto object");
+        runtime.bind_host_object(SUBTLE_CRYPTO, &[]).expect("fixed SubtleCrypto object");
         let image = runtime
             .define_host_constructor("Image", IMAGE_FACTORY, "Image")
             .expect("fixed image constructor");
@@ -5537,7 +5542,8 @@ impl Host for Bridge<'_> {
                 || dom_tree::node_constant(property).is_some();
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
-        if object == CRYPTO { return property == "getRandomValues" || property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == CRYPTO { return property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == SUBTLE_CRYPTO { return property == "digest" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
         object != NAVIGATOR || navigator_readonly(property)
     }
 
@@ -5569,6 +5575,7 @@ impl Host for Bridge<'_> {
         else {self.ordinary_lookup_tail(object)}
     }
     fn native_access_owner(&self, object: u32) -> Option<u32> {
+        if matches!(object, CRYPTO | SUBTLE_CRYPTO) { return Some(WINDOW); }
         if script_performance::handle(object) { return Some(WINDOW); }
         if (DATASET_BASE..EVENT_BASE).contains(&object){return Some(WINDOW);}
         if self.validity_receiver(object){return Some(WINDOW);}
@@ -6479,6 +6486,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if object == SUBTLE_CRYPTO && method == "digest" { return Some(2); }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
@@ -6867,6 +6875,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if object == SUBTLE_CRYPTO && method == "digest" { return 2; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
@@ -6992,6 +7001,11 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if object == SUBTLE_CRYPTO && method == "digest"
+            && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
+        {
+            return Err(("SecurityError", "SubtleCrypto.digest requires a secure document context.".into()));
+        }
         if object == CRYPTO && method == "randomUUID"
             && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
         {
@@ -7776,6 +7790,9 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if object == SUBTLE_CRYPTO {
+            return (property == "digest" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))).then_some("digest");
+        }
         if object == CRYPTO {
             return if property == "getRandomValues" { Some("getRandomValues") }
                 else { (property == "randomUUID"
@@ -7857,6 +7874,7 @@ impl Host for Bridge<'_> {
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
         if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
+        if object == SUBTLE_CRYPTO && method == "digest" { return receiver == SUBTLE_CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
             return receiver == object;
         }
@@ -8317,7 +8335,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION_ANCESTOR_ORIGINS { self.state.work(1)?; return Ok(Vec::new()); }
         if self.frame_ancestor_origin(object).is_some() { self.state.work(1)?; return Ok(vec!["0".into()]); }
         // Screen and timing attributes are inherited.
-        if matches!(object, PERFORMANCE_TIMING | SCREEN | CRYPTO) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
+        if matches!(object, PERFORMANCE_TIMING | SCREEN | CRYPTO | SUBTLE_CRYPTO) || script_performance::handle(object) { self.state.work(1)?; return Ok(Vec::new()); }
         if self.inert_implementation(object)||self.inert_parser(object){self.state.work(1)?;return Ok(Vec::new());}
         if self.attr_receiver(object){self.state.work(1)?;return Ok(Vec::new());}
         if script_inline_style::handle(object) {return self.inline_keys(object, false);}
@@ -8442,7 +8460,7 @@ impl Host for Bridge<'_> {
                 }
             });
         }
-        if matches!(object, NAVIGATOR | CRYPTO) {
+        if matches!(object, NAVIGATOR | CRYPTO | SUBTLE_CRYPTO) {
             return Ok(None);
         }
         Err(unsupported_own_property(object,property))
@@ -8501,7 +8519,7 @@ impl Host for Bridge<'_> {
         }
         // Native Navigator attributes live on its fixed prototype. Deleting an
         // absent own property does not remove or alter that native information.
-        if matches!(object, NAVIGATOR | CRYPTO) {
+        if matches!(object, NAVIGATOR | CRYPTO | SUBTLE_CRYPTO) {
             return Ok(true);
         }
         Err("Deleting this native host property is not implemented.".into())
@@ -9092,7 +9110,10 @@ impl Host for Bridge<'_> {
             }));
         }
         if object == CRYPTO {
-            return Ok(property == "getRandomValues" || property == "randomUUID" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+            return Ok(property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+        }
+        if object == SUBTLE_CRYPTO {
+            return Ok(property == "digest" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == NAVIGATOR {
             return Ok(matches!(
@@ -9603,6 +9624,12 @@ impl Host for Bridge<'_> {
                 .map_or(Value::Undefined, |n| Value::Number(n as f64)));
         }
         if object == CRYPTO {
+            self.state.work(1)?;
+            return Ok(if property == "subtle" && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)) {
+                Value::Host(SUBTLE_CRYPTO)
+            } else { Value::Undefined });
+        }
+        if object == SUBTLE_CRYPTO {
             self.state.work(1)?;
             return Ok(Value::Undefined);
         }
@@ -11255,7 +11282,7 @@ impl Host for Bridge<'_> {
                 "Style method {method:?} is not supported with these arguments."
             ));
         }
-        if matches!(object, DOCUMENT | WINDOW | CONSOLE | NAVIGATOR | CRYPTO) {
+        if matches!(object, DOCUMENT | WINDOW | CONSOLE | NAVIGATOR | CRYPTO | SUBTLE_CRYPTO) {
             return Err(format!(
                 "{} method {method:?} is not supported in this subset.",
                 if object == DOCUMENT {
@@ -11264,7 +11291,7 @@ impl Host for Bridge<'_> {
                     "Window"
                 } else if object == NAVIGATOR {
                     "Navigator"
-                } else if object == CRYPTO {
+                } else if matches!(object, CRYPTO | SUBTLE_CRYPTO) {
                     "Crypto"
                 } else {
                     "Console"
@@ -13187,6 +13214,128 @@ document.title='Supported capabilities only';
         );
         assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "Supported capabilities only");
+    }
+
+    #[test]
+    fn crypto_subtle_digest_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/digest",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at(
+            "<body><input id=draft value=before></body>",
+            &[r#"
+var data = new Uint8Array([97, 98, 99]);
+var result = crypto.subtle.digest('SHA-256', data);
+if (typeof result.then !== 'function') throw Error('Digest Promise missing');
+result.then(function(buffer) {
+  var bytes = new Uint8Array(buffer);
+  if (bytes.length !== 32 || bytes[0] !== 186 || bytes[1] !== 120 ||
+      bytes[2] !== 22 || bytes[3] !== 191 ||
+      document.getElementById('draft').value !== 'before')
+    throw Error('Digest mismatch');
+  document.title = 'Secure digest ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Secure digest ready");
+    }
+
+    #[test]
+    fn crypto_subtle_digest_sha2_views_promises_and_refusals() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/digest-boundaries",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var backing = new Uint8Array([7,97,98,99,7]);
+var view = new Uint8Array(backing.buffer,1,3),stage=0,refused=0;
+if(crypto.subtle!==crypto.subtle||crypto.subtle.digest.length!==2)throw Error('Subtle identity');
+var first=crypto.subtle.digest({name:'sHa-256'},view);
+first.then(function(buffer){
+  var bytes=new Uint8Array(buffer);
+  if(stage!==1||bytes.length!==32||bytes[0]!==186||bytes[1]!==120||
+     bytes[2]!==22||bytes[3]!==191)throw Error('Digest snapshot or timing');
+});
+view[0]=0;stage=1;
+try{crypto.subtle.digest.call({},'SHA-256',view)}catch(e){if(e.name==='TypeError')refused++}
+try{crypto.subtle.digest('SHA-256',{})}catch(e){if(e.name==='TypeError')refused++}
+try{crypto.subtle.digest('SHA-256')}catch(e){if(e.name==='TypeError')refused++}
+var unsupported=crypto.subtle.digest('SHA-1',view).then(function(){throw Error('SHA-1 accepted')},function(e){
+  if(e.name==='NotSupportedError')refused++;else throw e;
+});
+var sha384=crypto.subtle.digest('SHA-384',new Uint8Array([97,98,99]));
+var sha512=crypto.subtle.digest('SHA-512',new Uint8Array([97,98,99]));
+var coerced=crypto.subtle.digest({name:{toString:function(){return 'SHA-256'}}},new Uint8Array([97,98,99]));
+Promise.all([first,sha384,sha512,unsupported,coerced]).then(function(values){
+  var a=new Uint8Array(values[1]),b=new Uint8Array(values[2]);
+  if(refused!==4||a.length!==48||a[0]!==203||a[1]!==0||a[2]!==117||a[3]!==63||
+     b.length!==64||b[0]!==221||b[1]!==175||b[2]!==53||b[3]!==161||
+     new Uint8Array(values[4])[0]!==186||
+     backing[0]!==7||backing[4]!==7)throw Error('SHA-2 vectors or refusals '+refused);
+  document.title='SHA-2 digest boundaries ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "SHA-2 digest boundaries ready");
+    }
+
+    #[test]
+    fn crypto_subtle_is_absent_in_insecure_context() {
+        let location = crate::navigation::address(
+            "http://example.test/insecure-digest",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+if('subtle' in crypto||typeof crypto.subtle!=='undefined'||
+   typeof crypto.getRandomValues!=='function')throw Error('Insecure Crypto exposure');
+document.title='Insecure digest absent';
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Insecure digest absent");
+    }
+
+    #[test]
+    fn crypto_subtle_digest_rejects_saved_method_after_insecure_relocation() {
+        let home = crate::navigation::Location::home();
+        let secure = crate::navigation::address("https://crypto-witness.test/start", &home).unwrap();
+        let insecure = crate::navigation::address("http://example.test/next", &home).unwrap();
+        let (mut doc, mut forms, mut page, outcome) = setup_at("<body></body>", &[r#"
+var savedSubtle=crypto.subtle,savedDigest=crypto.subtle.digest;
+if(typeof savedDigest!=='function')throw Error('Missing secure digest');
+"#], Some(&secure));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        page.set_location(&insecure);
+        page.begin_job();
+        let outcome = page.console_eval(&mut doc, &mut forms, r#"
+var denied=false;
+try{savedDigest.call(savedSubtle,'SHA-256',new Uint8Array([1]))}
+catch(e){denied=e.name==='SecurityError'}
+if(!denied||'subtle' in crypto)throw Error('Saved digest escaped secure context');
+"#);
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn crypto_subtle_digest_accepts_array_buffer_and_data_view() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/buffer-digest",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var buffer=new ArrayBuffer(5),view=new Uint8Array(buffer);
+view.set([7,97,98,99,7]);
+var whole=crypto.subtle.digest('SHA-256',buffer);
+var slice=crypto.subtle.digest('SHA-256',new DataView(buffer,1,3));
+Promise.all([whole,slice]).then(function(values){
+  var a=new Uint8Array(values[0]),b=new Uint8Array(values[1]);
+  if(a.length!==32||b.length!==32||a[0]===186||b[0]!==186||b[1]!==120)
+    throw Error('ArrayBuffer or DataView range');
+  document.title='Buffer source digest ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Buffer source digest ready");
     }
 
     #[test]
