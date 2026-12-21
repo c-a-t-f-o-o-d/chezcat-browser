@@ -126,6 +126,23 @@ pub fn sha512(message: &[u8]) -> [u8; 64] {
     sha512_checked(message, &|| Ok(())).expect("uninterrupted SHA-512")
 }
 
+/// Hash one complete 128-byte HMAC pad followed by a message without
+/// allocating a second message-sized buffer.
+pub(crate) fn sha384_prefixed(prefix: &[u8; 128], message: &[u8]) -> [u8; 48] {
+    let mut state = INITIAL_384;
+    compress(&mut state, prefix);
+    let full = digest_suffix(message, state, 128, &|| Ok(())).expect("bounded SHA-384 prefix");
+    let mut result = [0; 48];
+    result.copy_from_slice(&full[..48]);
+    result
+}
+
+pub(crate) fn sha512_prefixed(prefix: &[u8; 128], message: &[u8]) -> [u8; 64] {
+    let mut state = INITIAL_512;
+    compress(&mut state, prefix);
+    digest_suffix(message, state, 128, &|| Ok(())).expect("bounded SHA-512 prefix")
+}
+
 pub(crate) fn sha512_checked(
     message: &[u8],
     check: &impl Fn() -> Result<(), String>,
@@ -135,7 +152,16 @@ pub(crate) fn sha512_checked(
 
 fn digest(
     message: &[u8],
+    state: [u64; 8],
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<[u8; 64], String> {
+    digest_suffix(message, state, 0, check)
+}
+
+fn digest_suffix(
+    message: &[u8],
     mut state: [u64; 8],
+    prefix_bytes: usize,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<[u8; 64], String> {
     let (blocks, tail) = message.as_chunks::<128>();
@@ -152,7 +178,7 @@ fn digest(
     let end = if tail.len() < 112 { 128 } else { 256 };
     // Every addressable byte slice on the supported 32/64-bit targets fits
     // this 128-bit bit-length field, without truncation or counter wrapping.
-    final_blocks[end - 16..end].copy_from_slice(&((message.len() as u128) * 8).to_be_bytes());
+    final_blocks[end - 16..end].copy_from_slice(&((prefix_bytes as u128 + message.len() as u128) * 8).to_be_bytes());
     for block in final_blocks[..end].as_chunks::<128>().0 {
         compress(&mut state, block);
     }

@@ -389,6 +389,8 @@ mod async_function_intrinsics;
 mod generator_functions;
 #[path = "host_objects.rs"]
 mod host_objects;
+#[path = "script_subtle_hmac.rs"]
+mod script_subtle_hmac;
 #[path = "event_interface.rs"]
 mod event_interface;
 #[path="submit_event_interface.rs"]
@@ -5348,6 +5350,7 @@ struct Object {
     promise: Option<promises::Data>,
     arguments: Option<arguments::Data>,
     binary: Option<binary_data::Data>,
+    crypto_key: Option<script_subtle_hmac::Key>,
     collection: Option<collections::Data>,
     iterator: Option<collections::IteratorData>,
     generator: Option<generator_functions::State>,
@@ -8299,6 +8302,7 @@ impl Runtime {
             promise: None,
             arguments: None,
             binary: None,
+            crypto_key: None,
             collection: None,
             iterator: None,
             generator: None,
@@ -12262,7 +12266,9 @@ impl Runtime {
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
         let observation = self.prepare_operation_observation(object,method,args,host)?;
         let mut script_candidates = DynamicScriptCandidates::default();
-        let result=if object == SUBTLE_CRYPTO_HANDLE && method == "digest" {
+        let result=if object == SUBTLE_CRYPTO_HANDLE && matches!(method, "importKey" | "sign" | "verify") {
+            self.crypto_subtle_hmac(method, args, host)
+        } else if object == SUBTLE_CRYPTO_HANDLE && method == "digest" {
             self.crypto_subtle_digest(args, host)
         } else if object == CRYPTO_HANDLE && method == "getRandomValues" {
             self.crypto_get_random_values(args)
