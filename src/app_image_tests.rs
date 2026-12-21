@@ -4219,3 +4219,97 @@ document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.curr
     println!("inline radius readback witness: case={case} getter_mutations={getter_mutations}");
     assert_eq!((differences,method,member,priority,geometry_equal,getter_mutations),(0,expected,expected,expected_priority.as_str(),true,"0"),"physical corner-radius readback consumer must match literal image pixels, geometry, values, priorities and zero getter mutations");
 }
+
+#[test]
+fn inline_scroll_spacing_readback_original_app_pixels_geometry_input_scroll_resize_and_draw_cost() {
+    let case=std::env::var("CHEZCAT_INLINE_SCROLL_SPACING_CASE").unwrap_or_else(|_|"four-member".into());
+    let (padding,margin,pad_raw,margin_raw,pad_flags,margin_flags):([i32;4],[i32;4],&str,&str,[bool;4],[bool;4])=match case.as_str(){
+        "uniform-method"=>([32;4],[12;4],"","",[false;4],[false;4]),
+        "four-member"|"literal-control"=>([32,12,16,20],[8,6,8,10],"scroll-padding:32px 12px 16px 20px;","scroll-margin:8px 6px 8px 10px;",[false;4],[false;4]),
+        "negative-margin"=>([32,12,16,20],[8,-6,8,-10],"scroll-padding:32px 12px 16px 20px;","scroll-margin:8px -6px 8px -10px;",[false;4],[false;4]),
+        "important"=>([32,12,16,20],[8,6,8,10],"scroll-padding-top:20px;scroll-padding:32px 12px 16px 20px!important;","scroll-margin-top:30px;scroll-margin:8px 6px 8px 10px!important;",[true;4],[true;4]),
+        "later-side"=>([48,12,16,20],[8,6,8,10],"scroll-padding:32px 12px 16px 20px;scroll-padding-top:48px!important;","scroll-margin:8px 6px 8px 10px;",[true,false,false,false],[false;4]),
+        _=>panic!("Unsupported original scroll-spacing case"),
+    };
+    let copied=case!="literal-control";
+    let expected=padding.into_iter().chain(margin).map(|v|format!("{v}px")).collect::<Vec<_>>().join("|");
+    let expected_priority=pad_flags.into_iter().chain(margin_flags).map(|v|if v{"important"}else{""}).collect::<Vec<_>>().join("|");
+    let offsets=std::array::from_fn::<_,4,_>(|i|padding[i]+margin[i]);
+    let [top,right,bottom,left]=offsets;
+    let image_width=200-left-right;let image_height=110-top-bottom;
+    let expected_scroll=900-top;let(width,height)=(280,180);
+    struct Files(std::path::PathBuf);
+    impl Drop for Files{fn drop(&mut self){for name in ["index.html","fit.ppm"]{let _=std::fs::remove_file(self.0.join(name));}let _=std::fs::remove_dir(&self.0);}}
+    let unique=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let files=Files(std::env::temp_dir().join(format!("chezcat-original-inline-scroll-spacing-{}-{unique}",std::process::id())));
+    std::fs::create_dir(&files.0).unwrap();let mut bitmap=b"P6\n80 64\n255\n".to_vec();
+    for y in 0..64{for x in 0..80{bitmap.extend_from_slice(if y%16<8{if x<40{&[220,30,60]}else{&[20,160,80]}}else if x<40{&[30,80,210]}else{&[220,170,30]});}}
+    std::fs::write(files.0.join("fit.ppm"),bitmap).unwrap();
+    std::fs::write(files.0.join("index.html"),format!(r#"<!doctype html><title>Scroll_preview_ready</title>
+<style>html,body{{margin:0;padding:0;background:#ffffff;color:#010101}}body{{height:1900px}}
+#header{{position:fixed;left:0;top:0;width:900px;height:18px;background:#304060}}
+#neighbor{{position:fixed;left:20px;top:26px;width:180px;height:28px;margin:0}}
+#activate{{position:fixed;left:20px;top:70px;width:180px;height:30px;margin:0}}
+#subject{{position:absolute;left:260px;top:900px;width:180px;height:30px;background:#b02040}}
+.panel{{position:absolute;top:1040px;width:280px;height:180px;background:#f0f0f0;margin:0;padding:0;border:0}}
+#actual-panel{{left:20px}}#reference-panel{{left:400px}}
+#actual,#reference{{position:absolute;top:10px;left:12px;width:240px;height:140px;box-sizing:border-box;margin:0;padding:0;font:16px serif;background:#e0e0e0;border:3px solid #406080;overflow:hidden}}
+img{{position:absolute;top:0;left:0;width:200px;height:110px;object-fit:cover;image-rendering:pixelated}}
+#reference-image{{left:{left}px;top:{top}px;width:{image_width}px;height:{image_height}px}}
+.card-link{{position:absolute;left:100px;top:80px;width:60px;height:20px;background:#b02040}}
+#destination{{position:absolute;left:20px;top:1600px;width:180px;height:30px}}
+</style><div id=header></div><input id=neighbor value=seed><button id=activate type=button>Navigate to image</button><div id=subject></div><div id=actual-panel class=panel><div id=actual><img id=actual-image src=fit.ppm><a id=card-link class=card-link href='#destination'></a></div></div><div id=reference-panel class=panel><div id=reference><img id=reference-image src=fit.ppm><a class=card-link href='#destination'></a></div></div><div id=destination></div>
+<script>var scrollRoot=document.documentElement,scrollSubject=document.getElementById('subject'),fitCard=document.getElementById('actual'),fitImage=document.getElementById('actual-image');
+function navigatePreview(){{
+ scrollRoot.setAttribute('style','{pad_raw}--kept:yes;');scrollSubject.setAttribute('style','{margin_raw}--kept:yes;');
+ if('{case}'==='uniform-method'){{scrollRoot.style.setProperty('scroll-padding','32px','');scrollSubject.style.setProperty('scroll-margin','12px','');}}
+ if('{case}'==='four-member'){{scrollRoot.style.scrollPadding='32px 12px 16px 20px';scrollSubject.style.scrollMargin='8px 6px 8px 10px';}}
+ var methods='{expected}',members='{expected}',priority='{expected_priority}',records=0,offsets=[{top},{right},{bottom},{left}];
+ if({copied}){{
+  var o=new MutationObserver(function(){{}});o.observe(scrollRoot,{{attributes:true}});o.observe(scrollSubject,{{attributes:true}});
+  var sources=[scrollRoot,scrollSubject],families=['scroll-padding','scroll-margin'],camel=['scrollPadding','scrollMargin'],sides=['top','right','bottom','left'],ends=['Top','Right','Bottom','Left'];
+  var methodValues=[],memberValues=[],priorities=[],numbers=[];
+  for(var f=0;f<2;f++){{var s=sources[f].style;var raw=sources[f].getAttribute('style'),count=s.length,first=s[0];
+   for(var i=0;i<4;i++){{var v=s.getPropertyValue(families[f]+'-'+sides[i]);methodValues.push(v);memberValues.push(s[camel[f]+ends[i]]);priorities.push(s.getPropertyPriority(families[f]+'-'+sides[i]));numbers.push(Number(v.replace('px','')));}}
+   if(sources[f].getAttribute('style')!==raw||s.length!==count||s[0]!==first||s.getPropertyValue('--kept').trim()!=='yes')throw 'readback changed declarations';
+  }}
+  for(var i=0;i<4;i++)offsets[i]=numbers[i]+numbers[4+i];
+  methods=methodValues.join('|');members=memberValues.join('|');priority=priorities.join('|');records=o.takeRecords().length;o.disconnect();
+ }}
+ fitImage.style.left=offsets[3]+'px';fitImage.style.top=offsets[0]+'px';fitImage.style.width=(200-offsets[1]-offsets[3])+'px';fitImage.style.height=(110-offsets[0]-offsets[2])+'px';
+ fitCard.setAttribute('data-fit-method',methods);fitCard.setAttribute('data-fit-member',members);fitCard.setAttribute('data-fit-priority',priority);fitCard.setAttribute('data-fit-getter-mutations',String(records));
+ document.getElementById('reference').setAttribute('data-fit-reference','{expected}');
+ scrollRoot.scrollTop=900-offsets[0];
+}}
+document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.currentTarget!==this)throw 'trusted scroll navigation';navigatePreview();document.title='Scroll_preview_activated';}};</script>"#)).unwrap();
+    let mut app=App::new();app.resize(900,620);app.set_javascript_enabled(true);let start=Instant::now();app.open(&files.0.join("index.html"));wait(&mut app,|app|!app.is_loading());
+    println!("inline scroll spacing readback witness: case={case} load_us={}",start.elapsed().as_micros());
+    let id=|app:&App,name:&str|(0..app.document.nodes.len()).find(|&node|app.document.attr(node,"id")==Some(name)).unwrap();
+    for name in ["actual-image","reference-image"]{let image=&app.images[&id(&app,name)];assert_eq!((image.width,image.height),(80,64));}
+    let click=|app:&mut App,name:&str|{let node=id(app,name);let rect=app.page.controls.iter().find(|r|r.node==node).unwrap();let(x,y)=(rect.x+rect.width/2,rect.y+rect.height/2);assert_eq!(app.page.control_at(x,y),Some(node));let y=y+app.content_top()-app.scroll;assert!(y>=app.content_top()&&y<app.content_bottom());app.pointer_down(x,y,false);app.pointer_up(x,y);};
+    click(&mut app,"neighbor");app.key(0x41,true,false,false);app.paste("scroll neighbor kept");let neighbor=id(&app,"neighbor");assert_eq!(app.forms.controls[&neighbor].value.text(),"scroll neighbor kept");
+    let action_start=Instant::now();click(&mut app,"activate");assert_eq!(app.document.title,"Scroll_preview_activated");
+    let navigation_scroll=app.scroll;println!("inline scroll spacing readback witness: case={case} activation_us={} navigation_scroll={navigation_scroll} expected_scroll={expected_scroll}",action_start.elapsed().as_micros());
+    let check=|app:&App|{
+        assert!(!app.failed&&!app.is_loading(),"{}",app.status);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+        let canvas=app.draw();let mut different=0;let mut hash=0xcbf29ce484222325u64;
+        for dy in 0..height{for dx in 0..width{let screen=app.content_top()+1040+dy-app.scroll;assert!(screen>=app.content_top()&&screen<app.content_bottom());let row=screen as usize*canvas.width;let actual=canvas.pixels[row+(20+dx)as usize];let expected=canvas.pixels[row+(400+dx)as usize];different+=usize::from(actual!=expected);hash=(hash^u64::from(actual)).wrapping_mul(0x100000001b3);}}
+        println!("inline scroll spacing readback witness: case={case} viewport={}x{} scroll={} differing_pixels={different} region_hash={hash:016x}",app.width,app.height,app.scroll);
+        let geometry=|left:i32|app.page.runs.iter().filter(|run|run.x>=left&&run.x<left+width&&run.y>=1040&&run.y<1040+height).map(|run|(run.x-left,run.y-1040,run.width(),run.height())).collect::<Vec<_>>();
+        let rects=|card:&str,image:&str,left:i32|{[card,image].map(|name|{let r=app.page.border_rects[id(app,name)].unwrap();(r.x-left,r.y-1040,r.width,r.height)})};
+        let actual_geometry=geometry(20);let reference_geometry=geometry(400);let actual_rects=rects("actual","actual-image",20);let reference_rects=rects("reference","reference-image",400);
+        println!("inline scroll spacing readback witness: case={case} actual_geometry={actual_geometry:?} reference_geometry={reference_geometry:?} actual_rects={actual_rects:?} reference_rects={reference_rects:?}");
+        let r=app.page.border_rects[id(app,"actual")].unwrap();assert_eq!(app.page.link_node_at(r.x+110,r.y+90),Some(id(app,"card-link")),"scroll preview link hit");
+        (different,canvas.pixels,actual_geometry==reference_geometry&&actual_rects==reference_rects)
+    };
+    let(mut differences,expected_pixels,mut geometry_equal)=check(&app);let mut times=Vec::new();
+    for _ in 0..7{let start=Instant::now();let mut last=None;for _ in 0..3{last=Some(std::hint::black_box(app.draw()));}times.push(start.elapsed().as_micros());assert_eq!(last.unwrap().pixels,expected_pixels);}
+    times.sort_unstable();println!("inline scroll spacing readback witness: case={case} median_us={} draws=3",times[3]);
+    for(width,height)in [(960,660),(900,620)]{app.resize(width,height);app.set_scroll(navigation_scroll+30);assert_eq!(app.scroll,navigation_scroll+30);let observed=check(&app);differences+=observed.0;geometry_equal&=observed.2;assert_eq!(app.forms.controls[&neighbor].value.text(),"scroll neighbor kept");}
+    let r=app.page.border_rects[id(&app,"actual")].unwrap();let(x,y)=(r.x+110,app.content_top()+r.y+90-app.scroll);assert!(y>=app.content_top()&&y<app.content_bottom());app.pointer_down(x,y,false);app.pointer_up(x,y);
+    assert_eq!(app.location.fragment.as_deref(),Some("destination"));assert_eq!(app.forms.controls[&neighbor].value.text(),"scroll neighbor kept");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
+    println!("inline scroll spacing readback witness: case={case} trusted_action=PASS input=PASS scroll_resize=PASS link=PASS total_differing_pixels={differences}");
+    let actual=id(&app,"actual");let expected=app.document.attr(id(&app,"reference"),"data-fit-reference").unwrap();let method=app.document.attr(actual,"data-fit-method").unwrap();let member=app.document.attr(actual,"data-fit-member").unwrap();let priority=app.document.attr(actual,"data-fit-priority").unwrap();let getter_mutations=app.document.attr(actual,"data-fit-getter-mutations").unwrap();
+    println!("inline scroll spacing readback witness: case={case} copied_method={method:?} copied_member={member:?} priority={priority:?} expected={expected:?} getter_mutations={getter_mutations}");
+    assert_eq!((differences,method,member,priority,geometry_equal,getter_mutations,navigation_scroll),(0,expected,expected,expected_priority.as_str(),true,"0",expected_scroll),"physical scroll-spacing readback consumer must match literal pixels, geometry, values, priorities, zero getter mutation and native navigation offset");
+}
