@@ -46,6 +46,7 @@ pub(super) struct State<'a> {
     cookies: crate::cookies::NavigationContext<'a>,
     hops: Vec<HttpUrl>,
     cross_origin: bool,
+    require_corp: bool,
     limit: usize,
     received_bytes: usize,
 }
@@ -55,11 +56,15 @@ impl<'a> State<'a> {
         let cors = mode.cors_config(origin).map(media_cors::State::new).transpose()?;
         Ok(Self { origin, cors,
             cookies: crate::cookies::NavigationContext::new(Some(origin), None),
-            hops: Vec::new(), cross_origin: false, limit, received_bytes: 0 })
+            hops: Vec::new(), cross_origin: false, require_corp: false, limit, received_bytes: 0 })
     }
 
     pub(super) fn origin(&self) -> &'a HttpUrl {
         self.origin
+    }
+
+    pub(super) fn require_corp(&mut self) {
+        self.require_corp = true;
     }
 
     pub(super) fn prepare(&mut self, target: &HttpUrl) -> Result<(), String> {
@@ -120,6 +125,9 @@ impl<'a> State<'a> {
     pub(super) fn check_response(&self, target: &HttpUrl, headers: &[(String, String)]) -> Result<(), String> {
         if let Some(cors) = &self.cors {
             return cors.check_response(headers);
+        }
+        if self.require_corp {
+            return check_embedder_corp(self.origin, target, headers);
         }
         if self.origin.same_origin(target) { return Ok(()); }
         let mut values = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cross-origin-resource-policy"));

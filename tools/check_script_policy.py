@@ -88,7 +88,8 @@ document.title='Parser cross-origin OK';</script></body></html>"""
                            "/cors", "/integrity", "/mime", "/large", "/oversize",
                            "/corp", "/corp-site-allow", "/corp-site-deny", "/corp-cross",
                            "/corp-redirect", "/coep", "/coep-credentialless", "/coep-same",
-                           "/coep-report", "/redirect-downgrade"):
+                           "/coep-report", "/coep-corp-cross", "/coep-cors-grant",
+                           "/coep-corp-redirect", "/coep-duplicate", "/coep-cors-deny", "/redirect-downgrade"):
             extra.append(("Set-Cookie", "owner=one; Secure; Path=/"))
             target, title, attribute, fail = peer + "/asset.js", "Dynamic cross-origin OK", "", False
             on_result = ""
@@ -120,10 +121,21 @@ document.title='Parser cross-origin OK';</script></body></html>"""
                 target, title = peer + "/corp-cross.js", "CORP cross-origin OK"
             elif self.path == "/corp-redirect":
                 target, title, fail = peer + "/corp-bounce.js", "CORP redirect refusal OK", True
-            elif self.path in ("/coep", "/coep-credentialless", "/coep-same", "/coep-report"):
+            elif self.path in ("/coep", "/coep-credentialless", "/coep-same", "/coep-report", "/coep-corp-cross", "/coep-cors-grant",
+                               "/coep-corp-redirect", "/coep-duplicate", "/coep-cors-deny"):
                 header = "Cross-Origin-Embedder-Policy-Report-Only" if self.path.endswith("report") else "Cross-Origin-Embedder-Policy"
                 extra.append((header, "credentialless" if self.path.endswith("credentialless") else "require-corp"))
-                if self.path == "/coep-same":
+                if self.path == "/coep-corp-cross":
+                    target, title = peer + "/corp-cross.js", "COEP CORP cross-origin OK"
+                elif self.path == "/coep-cors-grant":
+                    target, title, attribute = peer + "/cors-granted.js", "COEP CORS cross-origin OK", "s.crossOrigin='anonymous';"
+                elif self.path == "/coep-cors-deny":
+                    attribute, title, fail = "s.crossOrigin='anonymous';", "COEP CORS refusal OK", True
+                elif self.path == "/coep-corp-redirect":
+                    target, title, fail = "/leave.js", "COEP redirect refusal OK", True
+                elif self.path == "/coep-duplicate":
+                    target, title, fail = peer + "/corp-duplicate.js", "COEP duplicate refusal OK", True
+                elif self.path == "/coep-same":
                     target, title = "/same.js", "COEP same-origin OK"
                 elif self.path == "/coep-report":
                     title = "COEP report-only OK"
@@ -143,6 +155,9 @@ if(largeSourceStarted===1 && largeSourceAccepted===1)document.title='Parser sour
         elif self.path == "/parser-coep":
             extra.append(("Cross-Origin-Embedder-Policy", "require-corp"))
             body = f"<title>Parser COEP OK</title><script src='{peer}/forbidden.js'></script>"
+        elif self.path == "/parser-coep-grant":
+            extra.append(("Cross-Origin-Embedder-Policy", "require-corp"))
+            body = f"<title>Parser COEP pending</title><script src='{peer}/corp-cross.js'></script><script>if(remote!==7)throw Error('missing CORP script');document.title='Parser COEP grant OK';</script>"
         elif self.path == "/parser-cors":
             body = f"<title>Parser CORS OK</title><script crossorigin=anonymous src='{peer}/forbidden.js'></script>"
         elif self.path == "/mixed":
@@ -163,6 +178,13 @@ if(largeSourceStarted===1 && largeSourceAccepted===1)document.title='Parser sour
             if self.path == "/corp-bounce.js":
                 status, body = 302, ""
                 extra.append(("Location", peer + "/returned.js"))
+        elif self.path == "/corp-duplicate.js":
+            mime, body = "text/javascript", "var remote=7;"
+            extra.extend((("Cross-Origin-Resource-Policy", "cross-origin"),
+                          ("Cross-Origin-Resource-Policy", "cross-origin")))
+        elif self.path == "/cors-granted.js":
+            mime, body = "text/javascript", "var remote=7;"
+            extra.append(("Access-Control-Allow-Origin", "*"))
         elif self.path == "/same.js":
             mime, body = "text/javascript", "var remote=7;"
         elif self.path in ("/asset.js", "/returned.js"):
@@ -223,9 +245,11 @@ def require(ok, message):
         raise AssertionError(message)
 
 
-def exercise(browser, folder, results):
+def exercise(browser, folder, results, selected=None):
     with serving() as (first, other):
         def run(path, title, first_paths, other_paths, diagnostic=None, trust=None, succeeds=True):
+            if selected is not None and path not in selected:
+                return ""
             first.records.clear()
             other.records.clear()
             report = folder / (path.removeprefix("/") + ".txt")
@@ -235,12 +259,12 @@ def exercise(browser, folder, results):
                 capture_output=True, text=True, timeout=30)
             text = report.read_text(encoding="utf-8") if report.exists() else ""
             require((process.returncode == 0) == succeeds, f"{path}: {process.stderr}")
-            if title:
-                require("Page title: " + title in text, f"{path}: missing title: {text}")
             require([entry["path"] for entry in first.records] == first_paths,
                     f"{path}: first-origin requests: {first.records}")
             require([entry["path"] for entry in other.records] == other_paths,
                     f"{path}: third-party requests: {other.records}")
+            if title:
+                require("Page title: " + title in text, f"{path}: missing title: {text}")
             require(all(not entry["cookie"] for entry in other.records), f"{path}: third-party cookie sent")
             if diagnostic:
                 require(diagnostic in text, f"{path}: missing diagnostic {diagnostic!r}: {text[-4000:]}")
@@ -251,8 +275,9 @@ def exercise(browser, folder, results):
         run("/parser", "Parser cross-origin OK", ["/parser"], ["/asset.js"])
         run("/dynamic", "Dynamic cross-origin OK", ["/dynamic"], ["/asset.js"])
         run("/redirect", "Redirect credentials OK", ["/redirect", "/leave.js", "/returned.js"], ["/bounce.js"])
-        require(first.records[1]["cookie"] == "owner=one", "Same-origin starting hop lost its cookie")
-        require(first.records[2]["cookie"] == "", "Redirect back restored credentials")
+        if selected is None or "/redirect" in selected:
+            require(first.records[1]["cookie"] == "owner=one", "Same-origin starting hop lost its cookie")
+            require(first.records[2]["cookie"] == "", "Redirect back restored credentials")
         run("/csp-direct", "CSP refusal OK", ["/csp-direct"], [], "Content Security Policy")
         run("/csp-redirect", "CSP refusal OK", ["/csp-redirect", "/leave.js"], [], "Content Security Policy")
         run("/parser-csp-redirect", "Parser CSP redirect OK", ["/parser-csp-redirect", "/leave.js"], [], "Content Security Policy")
@@ -270,11 +295,17 @@ def exercise(browser, folder, results):
         run("/corp-cross", "CORP cross-origin OK", ["/corp-cross"], ["/corp-cross.js"])
         run("/corp-redirect", "CORP redirect refusal OK", ["/corp-redirect"], ["/corp-bounce.js"], "Cross-Origin-Resource-Policy")
         run("/parser-corp", "Parser CORP OK", ["/parser-corp"], ["/corp.js"], "Cross-Origin-Resource-Policy")
-        run("/coep", "COEP refusal OK", ["/coep"], [], "Cross-Origin-Embedder-Policy")
+        run("/coep-corp-cross", "COEP CORP cross-origin OK", ["/coep-corp-cross"], ["/corp-cross.js"])
+        run("/coep-cors-grant", "COEP CORS cross-origin OK", ["/coep-cors-grant"], ["/cors-granted.js"])
+        run("/coep-cors-deny", "COEP CORS refusal OK", ["/coep-cors-deny"], ["/asset.js"], "CORS")
+        run("/coep-corp-redirect", "COEP redirect refusal OK", ["/coep-corp-redirect", "/leave.js"], ["/bounce.js"], "Cross-Origin-Embedder-Policy")
+        run("/coep-duplicate", "COEP duplicate refusal OK", ["/coep-duplicate"], ["/corp-duplicate.js"], "Cross-Origin-Resource-Policy")
+        run("/coep", "COEP refusal OK", ["/coep"], ["/asset.js"], "Cross-Origin-Embedder-Policy")
         run("/coep-credentialless", "COEP refusal OK", ["/coep-credentialless"], [], "Cross-Origin-Embedder-Policy")
         run("/coep-same", "COEP same-origin OK", ["/coep-same", "/same.js"], [])
         run("/coep-report", "COEP report-only OK", ["/coep-report"], ["/asset.js"])
-        run("/parser-coep", "Parser COEP OK", ["/parser-coep"], [], "Cross-Origin-Embedder-Policy")
+        run("/parser-coep", "Parser COEP OK", ["/parser-coep"], ["/forbidden.js"], "Cross-Origin-Embedder-Policy")
+        run("/parser-coep-grant", "Parser COEP grant OK", ["/parser-coep-grant"], ["/corp-cross.js"])
         run("/redirect-downgrade", "Downgrade redirect refusal OK", ["/redirect-downgrade"], ["/downgrade.js"], "unencrypted HTTP")
         # The same servers remain unreachable with a different bundled test root.
         run("/untrusted", None, [], [], trust=FIXTURES / "ec-ca.pem", succeeds=False)
@@ -283,6 +314,7 @@ def exercise(browser, folder, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path, required=True)
+    parser.add_argument("--case", action="append", help="Run selected exact fixture routes; default all")
     parser.add_argument("--output", type=Path)
     options = parser.parse_args()
     browser = options.browser.resolve()
@@ -290,7 +322,7 @@ def main():
               "checks": [], "passed": False, "scope": "Original loopback TLS fixtures; no live Google validation"}
     try:
         with tempfile.TemporaryDirectory(prefix="chezcat-script-policy-") as directory:
-            exercise(browser, Path(directory), result)
+            exercise(browser, Path(directory), result, options.case)
         result["passed"] = True
     except (AssertionError, OSError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
