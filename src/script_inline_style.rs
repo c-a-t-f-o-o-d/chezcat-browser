@@ -446,6 +446,30 @@ fn remove_font_component(existing: &str, name: &str, limit: usize, state: &mut S
     Ok(Some(result))
 }
 
+/// Normal-priority replacement must remove an important shorthand's target
+/// reset, rather than append a declaration which still loses to that reset.
+fn important_font_reset(existing: &str, name: &str, state: &mut State) -> Result<bool, String> {
+    state.work(existing.len().saturating_mul(4).saturating_add(1))?;
+    for item in crate::css::declaration_items(existing) {
+        let Some((key, raw)) = declaration(item) else { continue; };
+        if !same_name(key, "font") { continue; }
+        let clean;
+        let raw = if raw.contains("/*") {
+            state.work(raw.len())?;
+            state.copies(raw.len())?;
+            clean = crate::css::without_comments(raw);
+            clean.as_str()
+        } else { raw };
+        let (value, important) = crate::css::declaration_priority(raw);
+        if !important { continue; }
+        let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+        if crate::css::specified_font_component(value, name, &mut meter)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -456,6 +480,29 @@ pub(super) fn replace(
 ) -> Result<Option<String>, String> {
     if value.is_empty() && font_component(name) {
         return remove_font_component(existing, name, limit, state);
+    }
+    if !value.is_empty() && priority.is_empty() && font_component(name)
+        && important_font_reset(existing, name, state)?
+    {
+        let Some(mut result) = remove_font_component(existing, name, limit, state)? else {
+            return Ok(None);
+        };
+        // Fund the entire temporary result before the single attribute commit.
+        let separator = !result.is_empty() && !result.ends_with(';');
+        let extra = name.len().saturating_add(value.len()).saturating_add(2)
+            .saturating_add(usize::from(separator));
+        if result.len().saturating_add(extra) > limit {
+            return Err("Inline style exceeds the host string limit.".into());
+        }
+        state.work(extra)?;
+        state.copies(extra)?;
+        result.try_reserve(extra).map_err(|_| "Inline style allocation failed.")?;
+        if separator { result.push(';'); }
+        result.push_str(name);
+        result.push(':');
+        result.push_str(value);
+        result.push(';');
+        return Ok(Some(result));
     }
     let name = if name == "word-wrap" { "overflow-wrap" } else { name };
     let value = if name == "overflow-wrap" { crate::css::overflow_wrap_keyword(value).unwrap_or(value) } else { value };
