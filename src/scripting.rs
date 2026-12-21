@@ -1477,6 +1477,8 @@ impl Page {
             (SUBTLE_CRYPTO, "deriveKey"),
             (SUBTLE_CRYPTO, "encrypt"),
             (SUBTLE_CRYPTO, "decrypt"),
+            (SUBTLE_CRYPTO, "wrapKey"),
+            (SUBTLE_CRYPTO, "unwrapKey"),
             (PLUGINS, "item"),
             (PLUGINS, "namedItem"),
             (PLUGINS, "refresh"),
@@ -1514,7 +1516,7 @@ impl Page {
                 runtime.host_method_with_length(object, method, usize::from(method == "getRandomValues"))
             } else if object == SUBTLE_CRYPTO {
                 runtime.host_method_with_length(object, method, match method {
-                    "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, _ => 2,
+                    "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, "wrapKey" => 4, "unwrapKey" => 7, _ => 2,
                 })
             } else if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") {
                 runtime.host_method_with_length(object, method, 1)
@@ -5565,7 +5567,7 @@ impl Host for Bridge<'_> {
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
         if object == CRYPTO { return property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
-        if object == SUBTLE_CRYPTO { return matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
+        if object == SUBTLE_CRYPTO { return matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
         object != NAVIGATOR || navigator_readonly(property)
     }
 
@@ -6508,7 +6510,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
-        if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), "deriveBits" => Some(3), "deriveKey" => Some(5), "encrypt" | "decrypt" => Some(3), _ => None }; }
+        if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), "deriveBits" => Some(3), "deriveKey" => Some(5), "encrypt" | "decrypt" => Some(3), "wrapKey" => Some(4), "unwrapKey" => Some(7), _ => None }; }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
@@ -6897,7 +6899,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
-        if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, _ => 0 }; }
+        if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, "wrapKey" => 4, "unwrapKey" => 7, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
@@ -7023,7 +7025,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
-        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt")
+        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
             && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
         {
             return Err(("SecurityError", "SubtleCrypto requires a secure document context.".into()));
@@ -7813,9 +7815,9 @@ impl Host for Bridge<'_> {
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
         if object == SUBTLE_CRYPTO {
-            return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt")
+            return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
                 && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
-                .then_some(match property { "digest" => "digest", "importKey" => "importKey", "generateKey" => "generateKey", "exportKey" => "exportKey", "sign" => "sign", "verify" => "verify", "deriveBits" => "deriveBits", "deriveKey" => "deriveKey", "encrypt" => "encrypt", "decrypt" => "decrypt", _ => unreachable!() });
+                .then_some(match property { "digest" => "digest", "importKey" => "importKey", "generateKey" => "generateKey", "exportKey" => "exportKey", "sign" => "sign", "verify" => "verify", "deriveBits" => "deriveBits", "deriveKey" => "deriveKey", "encrypt" => "encrypt", "decrypt" => "decrypt", "wrapKey" => "wrapKey", "unwrapKey" => "unwrapKey", _ => unreachable!() });
         }
         if object == CRYPTO {
             return if property == "getRandomValues" { Some("getRandomValues") }
@@ -7898,7 +7900,7 @@ impl Host for Bridge<'_> {
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
         if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
-        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt") { return receiver == SUBTLE_CRYPTO; }
+        if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey") { return receiver == SUBTLE_CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
             return receiver == object;
         }
@@ -9137,7 +9139,7 @@ impl Host for Bridge<'_> {
             return Ok(property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == SUBTLE_CRYPTO {
-            return Ok(matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
+            return Ok(matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)));
         }
         if object == NAVIGATOR {
             return Ok(matches!(
@@ -13770,6 +13772,50 @@ Promise.all([wrong,good]).then(function(){document.title='HKDF derived AES ready
 "#], Some(&location));
         assert_eq!(outcome.errors, 0, "{}", page.report());
         assert_eq!(doc.title, "HKDF derived AES ready");
+    }
+
+    #[test]
+    fn crypto_subtle_aes_gcm_raw_wrap_authority_and_tamper() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/aes-raw-wrap",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var wrapBytes=new Uint8Array(32),contentBytes=new Uint8Array(24),iv=new Uint8Array(12);
+var params={name:'AES-GCM',iv:iv};
+function refused(p,name){return p.then(function(){throw Error('Forbidden key wrapping accepted')},function(e){if(e.name!==name)throw e;return true});}
+var keys=Promise.all([
+ crypto.subtle.importKey('raw',wrapBytes,{name:'AES-GCM'},false,['wrapKey','unwrapKey']),
+ crypto.subtle.importKey('raw',wrapBytes,{name:'AES-GCM'},false,['encrypt','decrypt']),
+ crypto.subtle.importKey('raw',contentBytes,{name:'AES-GCM'},true,['encrypt','decrypt']),
+ crypto.subtle.importKey('raw',contentBytes,{name:'AES-GCM'},false,['encrypt','decrypt'])
+]);
+keys.then(function(all){
+ var wrapper=all[0],wrong=all[1],content=all[2],protectedKey=all[3];
+ if(wrapper.usages.join(',')!=='wrapKey,unwrapKey'||wrapper.extractable)throw Error('Wrapping authority');
+ return Promise.all([
+  refused(crypto.subtle.wrapKey('raw',content,wrong,params),'InvalidAccessError'),
+  refused(crypto.subtle.wrapKey('raw',protectedKey,wrapper,params),'InvalidAccessError'),
+  refused(crypto.subtle.wrapKey('jwk',content,wrapper,params),'NotSupportedError'),
+  refused(crypto.subtle.wrapKey('raw',content,wrapper,{name:'AES-GCM',iv:new Uint8Array(7)}),'OperationError'),
+  crypto.subtle.wrapKey('raw',content,wrapper,params).then(function(wrapped){
+   var bytes=new Uint8Array(wrapped);if(bytes.length!==40)throw Error('Wrapped AES-192 length');
+   var changed=new Uint8Array(bytes);changed[changed.length-1]^=1;
+   return Promise.all([
+    refused(crypto.subtle.unwrapKey('raw',wrapped,wrong,params,{name:'AES-GCM'},false,['decrypt']),'InvalidAccessError'),
+    refused(crypto.subtle.unwrapKey('raw',changed,wrapper,params,{name:'AES-GCM'},false,['decrypt']),'OperationError'),
+    refused(crypto.subtle.unwrapKey('raw',wrapped,wrapper,params,{name:'AES-GCM'},false,['sign']),'SyntaxError'),
+    crypto.subtle.unwrapKey('raw',wrapped,wrapper,params,{name:'AES-GCM'},false,['decrypt']).then(function(key){
+     if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.length!==192||key.usages.join(',')!=='decrypt')throw Error('Unwrapped AES-192 policy');
+     return refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError');
+    })
+   ]);
+  })
+ ]);
+}).then(function(){document.title='AES raw wrap policy ready';},function(e){document.title='AES raw wrap policy failed: '+e.name+': '+e.message;});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "AES raw wrap policy ready");
     }
 
     #[test]
