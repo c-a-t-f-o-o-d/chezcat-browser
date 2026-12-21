@@ -1566,6 +1566,8 @@ pub fn sanitize_filename(value: &str) -> String {
     let mut name = String::new();
     for character in basename.chars() {
         if character.is_control()
+            // U+2028 and U+2029 force visual line or paragraph breaks.
+            || matches!(character, '\u{2028}' | '\u{2029}')
             // U+061C is the remaining implicit bidi mark outside these ranges.
             || matches!(character, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
         {
