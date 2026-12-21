@@ -3940,9 +3940,9 @@ document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.curr
 fn inline_spacing_readback_original_app_pixels_geometry_input_scroll_resize_and_draw_cost() {
     let case = std::env::var("CHEZCAT_INLINE_SPACING_CASE").unwrap_or_else(|_| "both-member".into());
     let (prior, margin, padding, expected_flags): (&str,[i32;4],[i32;4],[bool;8]) = match case.as_str() {
-        "margin-method" => ("margin:0;padding:0;",[8,12,10,14],[0,0,0,0],[false;8]),
-        "padding-method" => ("margin:0;padding:0;",[0,0,0,0],[6,10,8,12],[false;8]),
-        "both-member" | "literal-control" => ("margin:0;padding:0;",[8,12,10,14],[6,10,8,12],[false;8]),
+        "margin-method" => ("margin:0px;padding:0px;",[8,12,10,14],[0,0,0,0],[false;8]),
+        "padding-method" => ("margin:0px;padding:0px;",[0,0,0,0],[6,10,8,12],[false;8]),
+        "both-member" | "literal-control" => ("margin:0px;padding:0px;",[8,12,10,14],[6,10,8,12],[false;8]),
         "important" => ("margin-left:40px;margin:8px 12px 10px 14px!important;padding-top:32px!important;padding:6px 10px 8px 12px;",[8,12,10,14],[32,10,8,12],[true,true,true,true,true,false,false,false]),
         "later-side" => ("margin:8px 12px 10px 14px;margin-left:20px!important;padding:6px 10px 8px 12px;padding-top:16px;",[8,12,10,20],[16,10,8,12],[false,false,false,true,false,false,false,false]),
         _ => panic!("Unsupported spacing consumer case"),
