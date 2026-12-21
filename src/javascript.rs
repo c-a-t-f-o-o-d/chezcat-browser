@@ -7228,9 +7228,15 @@ impl Runtime {
                 self.limits.copy_bytes / (1024 * 1024),
             )));
         }
-        self.copy_bytes -= bytes;
-        self.work_attribution.accept(kind, bytes);
+        Self::accept_copy_work(&mut self.copy_bytes, &mut self.work_attribution, bytes, kind);
         Ok(())
+    }
+
+    fn accept_copy_work(
+        remaining: &mut usize, attribution: &mut work_attribution::Tracker, bytes: usize, kind: WorkKind,
+    ) {
+        *remaining -= bytes;
+        attribution.accept(kind, bytes);
     }
     fn checked_value(&mut self, value: Value) -> Result<Value, Fault> {
         if value.bytes() > self.limits.capacity.string_bytes {
@@ -7279,11 +7285,30 @@ impl Runtime {
         self.put_binding_ordered(env, name, value, kind, replace, None)
     }
 
+    fn check_binding_name_limit(name_bytes: usize, limit: usize) -> Result<(), Fault> {
+        if name_bytes > limit {
+            return Err(Fault::new(format!("Identifier length limit reached ({limit} bytes).")));
+        }
+        Ok(())
+    }
+
+    fn check_binding_string_limit(bytes: usize, limit: usize) -> Result<(), Fault> {
+        if bytes > limit {
+            return Err(Fault::new(format!("String limit reached ({} KiB).", limit / 1024)));
+        }
+        Ok(())
+    }
+
+    fn check_binding_retained_limit(total_bytes: usize, limit: usize) -> Result<(), Fault> {
+        if total_bytes > limit {
+            return Err(Fault::new(format!("Retained value limit reached ({limit} bytes).")));
+        }
+        Ok(())
+    }
+
     fn put_binding_ordered(&mut self, env: usize, name: String, value: Option<Value>,
         kind: Declaration, replace: bool, preserved_order: Option<usize>) -> Result<(), Fault> {
-        if name.len() > self.limits.capacity.property_bytes {
-            return Err(Fault::new(format!("Identifier length limit reached ({} bytes).", self.limits.capacity.property_bytes)));
-        }
+        Self::check_binding_name_limit(name.len(), self.limits.capacity.property_bytes)?;
         let old = self.environment(env).bindings.get(&name);
         if old.is_some() && !replace {
             return Err(Fault::new(format!("Duplicate binding {name:?}.")));
@@ -7292,9 +7317,7 @@ impl Runtime {
             .and_then(|binding| binding.value.as_ref())
             .map_or(0, Value::bytes);
         let new_bytes = value.as_ref().map_or(0, Value::bytes);
-        if new_bytes > self.limits.capacity.string_bytes {
-            return Err(Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024)));
-        }
+        Self::check_binding_string_limit(new_bytes, self.limits.capacity.string_bytes)?;
         if old.is_none() && self.bindings == self.limits.capacity.bindings {
             return Err(self.environment_limit_fault("Binding", self.limits.capacity.bindings));
         }
@@ -7306,9 +7329,9 @@ impl Runtime {
         } else {
             0
         };
-        if self.value_bytes - old_bytes - pending_bytes + new_bytes > self.limits.heap.retained_values {
-            return Err(Fault::new(format!("Retained value limit reached ({} bytes).", self.limits.heap.retained_values)));
-        }
+        Self::check_binding_retained_limit(
+            self.value_bytes - old_bytes - pending_bytes + new_bytes, self.limits.heap.retained_values,
+        )?;
         let new = old.is_none();
         let inherited_order = old.map(|binding| binding.order).or(preserved_order).or_else(|| {
             (env == self.global_environment && kind == Declaration::Var)
@@ -7549,8 +7572,9 @@ impl Runtime {
         value: Value,
         initialize: bool,
     ) -> Result<(), Fault> {
+        let scope = self.environments[env].as_mut().expect("live script environment");
         let binding =
-            self.environment(env).bindings.get(name).ok_or_else(|| {
+            scope.bindings.get_mut(name).ok_or_else(|| {
                 Fault::exception("ReferenceError", format!("{name} is not defined."))
             })?;
         if !initialize && binding.value.is_none() {
@@ -7586,8 +7610,30 @@ impl Runtime {
                 "Binding {name} is already initialized."
             )));
         }
-        let kind = binding.kind;
-        self.put_binding(env, name.into(), Some(value), kind, true)
+        if env == self.global_environment || name == "arguments" {
+            let kind = binding.kind;
+            return self.put_binding(env, name.into(), Some(value), kind, true);
+        }
+
+        // The current entry already has the name, declaration kind and
+        // creation order. Only its value and string-derived memos change.
+        let name_bytes = name.len();
+        Self::check_binding_name_limit(name_bytes, self.limits.capacity.property_bytes)?;
+        let old_bytes = binding.value.as_ref().map_or(0, Value::bytes);
+        let new_bytes = value.bytes();
+        Self::check_binding_string_limit(new_bytes, self.limits.capacity.string_bytes)?;
+        let total_bytes = self.value_bytes - old_bytes + new_bytes;
+        Self::check_binding_retained_limit(total_bytes, self.limits.heap.retained_values)?;
+        let work = name_bytes.saturating_add(new_bytes);
+        if work > self.copy_bytes {
+            return self.work_as(work, WorkKind::BindingStore);
+        }
+        Self::accept_copy_work(&mut self.copy_bytes, &mut self.work_attribution, work, WorkKind::BindingStore);
+        binding.value = Some(value);
+        binding.utf16_length = None;
+        binding.utf16_cursor = None;
+        self.value_bytes = total_bytes;
+        Ok(())
     }
     fn make_function(
         &mut self,
@@ -14198,6 +14244,43 @@ strictFailure;
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn existing_local_binding_write_preserves_replacement_accounting() {
+        let name = "value";
+        let input = "new";
+        let charged = name.len() + input.len();
+        for preserve_budget in [false, true] {
+            for remaining in [0, charged - 1, charged, charged + 1, 256] {
+                let mut observations = Vec::new();
+                for reuse in [true, false] {
+                    let mut runtime = Runtime::for_capacity_test();
+                    let scope = runtime.new_environment(runtime.global_environment, false).unwrap();
+                    runtime.put_binding(scope, name.into(), Some(Value::String("previous".into())),
+                        Declaration::Let, false).unwrap();
+                    let previous = runtime.environment_mut(scope).bindings.get_mut(name).unwrap();
+                    previous.utf16_length = Some(8);
+                    previous.utf16_cursor = Some((2, 2));
+                    runtime.copy_bytes = remaining;
+                    runtime.pipe_abort_admission = preserve_budget;
+                    let replacement = Value::String(input.into());
+                    let result = if reuse {
+                        runtime.store_binding(scope, name, replacement, false)
+                    } else {
+                        runtime.put_binding(scope, name.into(), Some(replacement), Declaration::Let, true)
+                    };
+                    let environment = runtime.environment(scope);
+                    let binding = &environment.bindings[name];
+                    observations.push((result.map_err(Fault::display),
+                        binding.value.as_ref().map(Value::to_text), binding.order,
+                        binding.utf16_length, binding.utf16_cursor, environment.next_order,
+                        runtime.copy_bytes, runtime.value_bytes, runtime.bindings,
+                        runtime.work_attribution.failure_report()));
+                }
+                assert_eq!(observations[0], observations[1], "remaining={remaining}; pipe abort={preserve_budget}");
+            }
+        }
     }
 
     #[test]
