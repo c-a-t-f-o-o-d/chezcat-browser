@@ -433,6 +433,35 @@ fn non_global_ipv6_answers_require_lna_before_connector() {
 }
 
 #[test]
+fn ipv6_multicast_answers_require_lna_before_connector() {
+    let target = crate::url::parse("https://alias.example/resource").unwrap().0;
+    for ip in ["ff02::1", "ff05::1", "ff0e::1"] {
+        let peer = endpoint(ip);
+        let owner = Arc::new(LocalNetworkAccess::default());
+        let access = DocumentAccess {
+            owner: owner.clone(),
+            origin: crate::url::parse("http://public.example/").unwrap().0,
+            source: AddressSpace::Public,
+            generation: 0,
+        };
+        let trace = network_trace::Trace::default();
+        let ticket = trace.begin("GET", &target.display(), "image");
+        let mut connector = RecordingConnector::default();
+        let error = connect_using_policy_access(&target, &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3), &mut Vec::new(), &ticket,
+            |_, _| Ok(std::iter::once(peer)), &mut connector, false,
+            Some(&access)).unwrap_err();
+        assert!(error.contains("insecure page"), "{ip}: {error}");
+        assert!(connector.0.is_empty(), "{ip} reached the connector without LNA");
+        assert!(owner.take_prompt().is_none());
+        assert_eq!(lna_address_space(peer.ip()), AddressSpace::Local, "{ip}");
+        assert!(!public_address(&peer));
+    }
+    let public = endpoint("2606:4700:4700::1111");
+    assert_eq!(lna_address_space(public.ip()), AddressSpace::Public);
+}
+
+#[test]
 fn ietf_protocol_ipv6_remainder_requires_lna_with_global_exceptions() {
     let target = crate::url::parse("https://alias.example/resource").unwrap().0;
     let owner = Arc::new(LocalNetworkAccess::default());
