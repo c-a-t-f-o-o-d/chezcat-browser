@@ -126,3 +126,55 @@ fn css_radius_native_whole_exact_budgets_output_limit_and_recovery() {
     p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--border-radius:kept","border-radius","","",0,&mut p.state).unwrap(),None);
     run(&mut d,&mut f,&mut p,"s.borderRadius='24px';s.borderRadius='';if(s.borderRadius!==''||s.opacity!=='0.5')throw 'funded recovery';");
 }
+
+#[test]
+fn css_radius_native_corner_readbacks_expand_both_axes_without_mutation() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,r#"
+var corners=['top-left','top-right','bottom-right','bottom-left'],camel=['TopLeft','TopRight','BottomRight','BottomLeft'];
+var rows=[['1px','1px','1px','1px','1px'],['1px 2px','1px','2px','1px','2px'],['1px 2px 3px','1px','2px','3px','2px'],['1px 2px 3px 4px','1px','2px','3px','4px']];
+for(var horizontal of rows)for(var vertical of rows){
+ t.setAttribute('style','border-radius:'+horizontal[0]+' / '+vertical[0]+'!important;opacity:0.5;--Tone:red');
+ var before=t.getAttribute('style'),count=s.length,first=s[0],o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+ for(var i=0;i<4;i++){var x=horizontal[i+1],y=vertical[i+1],expected=x===y?x:x+' '+y,name='border-'+corners[i]+'-radius';if(s.getPropertyValue(name)!==expected||s['border'+camel[i]+'Radius']!==expected||s.getPropertyPriority(name)!=='important')throw 'radius axes component';}
+ if(t.getAttribute('style')!==before||s.length!==count||s[0]!==first||o.takeRecords().length)throw 'readback mutation';o.disconnect();
+}
+for(var value of ['0','initial','inherit','unset','revert','revert-layer']){t.setAttribute('style','border-radius:'+value);for(var corner of corners)if(s.getPropertyValue('border-'+corner+'-radius')!==value)throw 'radius single/wide';}
+t.setAttribute('style','BORDER-RADIUS:/* var(--Ignored) */calc(16px / 2)/**/12px / 4px/**/6px !/**/important');if(s.borderTopLeftRadius!=='calc(16px / 2) 4px'||s.borderTopRightRadius!=='12px 6px'||s.borderBottomRightRadius!=='calc(16px / 2) 4px'||s.borderBottomLeftRadius!=='12px 6px')throw 'comments and nested division';
+for(var value of ['var(--Corner)','var(--Corner,8px)','calc(var(--Corner) + 1px) / 4px','8px / var(--Corner)']){t.setAttribute('style','border-top-left-radius:99px;border-radius:'+value+'!important');if(s.borderRadius!==value)throw 'pending raw';for(var corner of corners)if(s.getPropertyValue('border-'+corner+'-radius')!==''||s.getPropertyPriority('border-'+corner+'-radius')!=='important')throw 'pending radius component';}
+"#);
+}
+
+#[test]
+fn css_radius_native_corner_readbacks_priority_source_and_raw_updates() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,r#"
+for(var corner of ['top-left','top-right','bottom-right','bottom-left']){
+ var name='border-'+corner+'-radius';
+ for(var row of [[name+':9px;border-radius:2px','2px'],['border-radius:2px;'+name+':9px','9px'],[name+':9px!important;border-radius:2px','9px'],['border-radius:2px!important;'+name+':9px','2px'],[name+':9px!important;border-radius:2px!important','2px'],['border-radius:2px!important;'+name+':9px!important','9px'],[name+':9px;border-radius:bogus','9px'],['border-radius:2px;'+name+':-1px','2px']]){t.setAttribute('style',row[0]);if(s.getPropertyValue(name)!==row[1])throw 'radius winner';}
+}
+t.setAttribute('style','border-radius:8px 12px;opacity:0.5;--Tone:red');var held=t.getAttributeNode('style');s.borderTopLeftRadius='6px 3px';if(s.borderRadius!=='8px 12px'||s.borderTopLeftRadius!=='6px 3px'||s.borderTopRightRadius!=='12px'||s.borderBottomRightRadius!=='8px'||s.borderBottomLeftRadius!=='12px'||held!==t.getAttributeNode('style'))throw 'raw corner update';
+var before=t.getAttribute('style'),o=new MutationObserver(function(){});o.observe(t,{attributes:true});s.borderTopRightRadius='-1px';s.borderRadius='bogus';if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'invalid radius mutation';o.disconnect();
+t.remove();if(s.borderBottomRightRadius!=='8px')throw 'detached component';s.borderRadius='10px / 4px';if(s.borderTopLeftRadius!=='10px 4px'||s.borderBottomLeftRadius!=='10px 4px')throw 'detached whole';document.body.appendChild(t);if(s.borderTopRightRadius!=='10px 4px'||s.opacity!=='0.5'||s.getPropertyValue('--Tone').trim()!=='red')throw 'reattached component';s.borderRadius='';if(s.borderTopLeftRadius!==''||s.borderBottomRightRadius!=='')throw 'whole clearing';
+"#);
+}
+
+#[test]
+fn css_radius_native_corner_readbacks_exact_work_copy_refusal_and_recovery() {
+    let(d,_f,mut p)=fixture();
+    let source="border-radius:/* var(--Ignored) */calc(16px / 2) 12px 16px 20px / 4px 6px 8px 10px!important;border-top-left-radius:99px;opacity:0.5";
+    for(corner,value)in ["top-left","top-right","bottom-right","bottom-left"].into_iter().zip(["calc(16px / 2) 4px","12px 6px","16px 8px","20px 10px"]) {
+        let name=format!("border-{corner}-radius");p.begin_job();let work=p.state.host_work;let copies=p.state.copy_work;
+        assert_eq!(super::radius_shorthand_component(source,&name,&mut p.state).unwrap().as_deref(),Some(value));
+        let used_work=work-p.state.host_work;let used_copies=copies-p.state.copy_work;assert!(used_work>1&&used_copies>1);
+        for copy_budget in [false,true] {for budget in [0,if copy_budget{used_copies-1}else{used_work-1},if copy_budget{used_copies}else{used_work}] {
+            p.begin_job();p.state.host_work=used_work;p.state.copy_work=used_copies;
+            if copy_budget{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+            let commits=p.state.dom_commits;let nodes=d.nodes.len();let result=super::radius_shorthand_component(source,&name,&mut p.state);
+            assert_eq!(result.is_ok(),budget==if copy_budget{used_copies}else{used_work});
+            if let Ok(value_read)=result{assert_eq!(value_read.as_deref(),Some(value));}
+            assert_eq!(p.state.dom_commits,commits);assert_eq!(d.nodes.len(),nodes);
+        }}
+        p.begin_job();assert_eq!(super::radius_shorthand_component(source,&name,&mut p.state).unwrap().as_deref(),Some(value));
+    }
+}
