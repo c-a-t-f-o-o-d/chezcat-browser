@@ -13300,6 +13300,80 @@ document.title='CryptoKey relocation refused';
     }
 
     #[test]
+    fn crypto_subtle_hmac_jwk_policy_and_canonical_bytes() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/jwk-policy",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var source={kty:'oct',k:'AQID',alg:'HS256',use:'sig',key_ops:['sign','verify'],ext:true};
+function changed(field,value){
+  var copy={kty:source.kty,k:source.k,alg:source.alg,use:source.use,key_ops:source.key_ops,ext:source.ext};
+  copy[field]=value;return copy;
+}
+function refused(value,extractable,usages){
+  return crypto.subtle.importKey('jwk',value,{name:'HMAC',hash:'SHA-256'},extractable,usages)
+  .then(function(){throw Error('Invalid JWK accepted')},function(e){if(e.name!=='DataError')throw e;return true});
+}
+var checks=[
+ refused(changed('kty','RSA'),true,['sign']),
+ refused(changed('alg','HS384'),true,['sign']),
+ refused(changed('use','enc'),true,['sign']),
+ refused(changed('key_ops',['verify']),true,['sign']),
+ refused(changed('key_ops',['sign','sign']),true,['sign']),
+ refused(changed('ext',false),true,['sign']),
+ refused(changed('k','AQI='),true,['sign']),
+ refused(changed('k','AQJ'),true,['sign'])
+];
+var known=crypto.subtle.importKey('jwk',source,{name:'HMAC',hash:'SHA-256'},true,['sign'])
+.then(function(key){return crypto.subtle.exportKey('jwk',key).then(function(jwk){
+  if(jwk.k!=='AQID'||jwk.alg!=='HS256'||jwk.key_ops.join(',')!=='sign')throw Error('Known JWK bytes');
+  return true;
+})});
+var privateKey=crypto.subtle.importKey('jwk',changed('ext',false),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+.then(function(key){
+  if(key.extractable)throw Error('Private JWK became extractable');
+  return crypto.subtle.exportKey('jwk',key).then(function(){throw Error('Private JWK export')},
+    function(e){if(e.name!=='InvalidAccessError')throw e;return true});
+});
+var forged=crypto.subtle.exportKey('jwk',Object.create(CryptoKey.prototype))
+.then(function(){throw Error('Forged JWK export')},function(e){if(e.name!=='TypeError')throw e;return true});
+Promise.all(checks.concat([known,privateKey,forged])).then(function(values){
+  if(values.length!==11)throw Error('JWK checks missing');
+  document.title='JWK policy ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "JWK policy ready");
+    }
+
+    #[test]
+    fn crypto_subtle_hmac_jwk_secure_page_witness() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/jwk",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:256},true,['sign','verify'])
+.then(function(key){return crypto.subtle.exportKey('jwk',key).then(function(jwk){
+  if(jwk.kty!=='oct'||jwk.alg!=='HS256'||jwk.ext!==true||
+     jwk.key_ops.join(',')!=='sign,verify'||typeof jwk.k!=='string')throw Error('JWK metadata');
+  return crypto.subtle.importKey('jwk',jwk,{name:'HMAC',hash:'SHA-256'},false,['verify'])
+  .then(function(restored){
+    return crypto.subtle.sign('HMAC',key,new Uint8Array([1])).then(function(mac){
+      return crypto.subtle.verify('HMAC',restored,mac,new Uint8Array([1])).then(function(ok){
+        if(!ok)throw Error('JWK restored verification');
+        document.title='JWK ready';
+      });
+    });
+  });
+});});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "JWK ready");
+    }
+
+    #[test]
     fn crypto_subtle_hmac_key_lifecycle_page_witness() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/key-lifecycle",
@@ -13348,8 +13422,8 @@ Promise.all([privateKey,shortKey,default384,zero,invalid]).then(function(values)
     function(e){if(e.name!=='InvalidAccessError')throw e;return true});
  var forged=crypto.subtle.exportKey('raw',Object.create(CryptoKey.prototype))
     .then(function(){throw Error('Forged export')},function(e){if(e.name!=='TypeError')throw e;return true});
- var unsupported=crypto.subtle.exportKey('jwk',short)
-    .then(function(){throw Error('JWK export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
+ var unsupported=crypto.subtle.exportKey('pkcs8',short)
+    .then(function(){throw Error('Unsupported export')},function(e){if(e.name!=='NotSupportedError')throw e;return true});
  var raw=crypto.subtle.exportKey('raw',short).then(function(data){
     var bytes=new Uint8Array(data);
     if(bytes.length!==1||(bytes[0]&1)!==0)throw Error('Partial-bit export mask');
