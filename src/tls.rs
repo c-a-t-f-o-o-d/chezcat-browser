@@ -47,9 +47,11 @@ const MAX_KEY_UPDATES: usize = 32;
 const MAX_CONTROL_RECORDS: usize = 128;
 const X25519_GROUP: u16 = 0x001d;
 const P256_GROUP: u16 = 0x0017;
-const SIGNATURE_SCHEMES: [u16; 5] = [0x0403, 0x0503, 0x0804, 0x0805, 0x0806];
-const OFFERED_SIGNATURE_SCHEMES: [u16; 8] = [
-    0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601,
+const SIGNATURE_SCHEMES: [u16; 8] = [
+    0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0809, 0x080a, 0x080b,
+];
+const OFFERED_SIGNATURE_SCHEMES: [u16; 11] = [
+    0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0809, 0x080a, 0x080b, 0x0401, 0x0501, 0x0601,
 ];
 const HELLO_RETRY_RANDOM: [u8; 32] = [
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
@@ -461,6 +463,22 @@ fn certificate_verify(
                 0x0805 => (Hash::Sha384, 48),
                 _ => (Hash::Sha512, 64),
             };
+            crypto_rsa::verify_pss(modulus, exponent, hash, salt_len, &signed, signature)
+        }
+        (
+            x509::PublicKey::RsaPss {
+                modulus,
+                exponent,
+                constraints,
+            },
+            0x0809..=0x080b,
+        ) => {
+            let (hash, salt_len) = match scheme {
+                0x0809 => (Hash::Sha256, 32),
+                0x080a => (Hash::Sha384, 48),
+                _ => (Hash::Sha512, 64),
+            };
+            x509::check_pss_constraints(*constraints, hash, salt_len)?;
             crypto_rsa::verify_pss(modulus, exponent, hash, salt_len, &signed, signature)
         }
         (

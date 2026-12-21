@@ -52,6 +52,7 @@ fn main() {
         match x509::verify_server(&certs(f[3]),&certs(f[2]),f[0],now) {
             Ok(server)=>println!("OK {}",match server.key {
                 x509::PublicKey::Rsa{..}=>"RSA",
+                x509::PublicKey::RsaPss{..}=>"RSA-PSS",
                 x509::PublicKey::Ec{curve:crypto_ec::Curve::P256,..}=>"P256",
                 x509::PublicKey::Ec{curve:crypto_ec::Curve::P384,..}=>"P384",
             }),
@@ -116,7 +117,7 @@ def children(sequence):
     return result
 
 
-def resign_tbs(certificate, signer, change, *, algorithm=None, signature_algorithm=None):
+def resign_tbs(certificate, signer, change, *, algorithm=None, signature_algorithm=None, rsa_padding=None):
     outer = children(der(certificate))
     body = children(outer[0])
     body = change(body)
@@ -128,8 +129,18 @@ def resign_tbs(certificate, signer, change, *, algorithm=None, signature_algorit
     if isinstance(signer, ec.EllipticCurvePrivateKey):
         signature = signer.sign(tbs, ec.ECDSA(algorithm))
     else:
-        signature = signer.sign(tbs, padding.PKCS1v15(), algorithm)
+        signature = signer.sign(tbs, rsa_padding or padding.PKCS1v15(), algorithm)
     return tlv(0x30, tbs + outer[1] + tlv(0x03, b"\x00" + signature))
+
+
+def pss_public_key_certificate(certificate, signer):
+    """Resign an ephemeral fixture with an RSA-PSS-only SPKI and no constraints."""
+    def change(body):
+        spki = children(body[6])
+        pss_oid = tlv(0x06, bytes.fromhex("2a864886f70d01010a"))
+        body[6] = tlv(0x30, tlv(0x30, pss_oid) + spki[1])
+        return body
+    return x509.load_der_x509_certificate(resign_tbs(certificate, signer, change))
 
 
 def run(rustc):
@@ -425,6 +436,75 @@ def run(rustc):
     pad = padding.PSS(mgf=padding.MGF1(hashes.SHA384()), salt_length=32)
     add("PSS unsupported distinct MGF hash", False,
         cert=leaf_cert(algorithm=hashes.SHA256(), rsa_padding=pad))
+
+    def pss_spki(certificate, parameters):
+        outer = children(der(certificate))
+        body = children(outer[0])
+        original = children(body[6])
+        pss_oid = tlv(0x06, bytes.fromhex("2a864886f70d01010a"))
+        body[6] = tlv(0x30, tlv(0x30, pss_oid + parameters) + original[1])
+        return body
+
+    pss_hash = hashes.SHA256()
+    pss_pad = padding.PSS(mgf=padding.MGF1(pss_hash), salt_length=32)
+    signed_pss_root = root_cert(algorithm=pss_hash, rsa_padding=pss_pad)
+    pss_algorithm = children(der(signed_pss_root))[1]
+    pss_parameters = children(pss_algorithm)[1]
+    pss_root = resign_tbs(signed_pss_root, root_key,
+                          lambda body: pss_spki(signed_pss_root, pss_parameters),
+                          algorithm=pss_hash, signature_algorithm=pss_algorithm,
+                          rsa_padding=pss_pad)
+    pss_leaf = leaf_cert(algorithm=pss_hash, rsa_padding=pss_pad)
+    pss_issuer = issuer_cert(algorithm=pss_hash, rsa_padding=pss_pad)
+    add("RSA-PSS-only root verifies RSA-PSS certificate path", True,
+        cert=pss_leaf, ca=pss_issuer, roots=[pss_root])
+    pss_leaf_key = resign_tbs(leaf, issuer_key,
+                              lambda body: pss_spki(leaf, pss_parameters))
+    add("RSA-PSS-only leaf public key is accepted", True,
+        cert=pss_leaf_key, key_type="RSA-PSS")
+    mismatched_pad = padding.PSS(mgf=padding.MGF1(hashes.SHA384()), salt_length=48)
+    bad_root_signature = resign_tbs(signed_pss_root, root_key,
+                                    lambda body: pss_spki(signed_pss_root, pss_parameters),
+                                    algorithm=hashes.SHA384(),
+                                    signature_algorithm=children(der(root_cert(
+                                        algorithm=hashes.SHA384(), rsa_padding=mismatched_pad)))[1],
+                                    rsa_padding=mismatched_pad)
+    add("RSA-PSS-only key rejects wrong signature hash", False,
+        cert=pss_leaf, ca=pss_issuer, roots=[bad_root_signature])
+    strict_pad = padding.PSS(mgf=padding.MGF1(pss_hash), salt_length=48)
+    strict_parameters = children(children(der(root_cert(
+        algorithm=pss_hash, rsa_padding=strict_pad)))[1])[1]
+    short_salt_root = resign_tbs(signed_pss_root, root_key,
+                                 lambda body: pss_spki(signed_pss_root, strict_parameters),
+                                 algorithm=pss_hash, signature_algorithm=pss_algorithm,
+                                 rsa_padding=pss_pad)
+    add("RSA-PSS-only key rejects salt shorter than key minimum", False,
+        cert=pss_leaf, ca=pss_issuer, roots=[short_salt_root])
+    pkcs1_root = resign_tbs(anchor, root_key,
+                            lambda body: pss_spki(anchor, pss_parameters))
+    add("RSA-PSS-only key rejects PKCS1 signature", False,
+        cert=pss_leaf, ca=pss_issuer, roots=[pkcs1_root])
+    default_sha1_root = resign_tbs(signed_pss_root, root_key,
+                                    lambda body: pss_spki(signed_pss_root, tlv(0x30, b"")),
+                                    algorithm=pss_hash, signature_algorithm=pss_algorithm,
+                                    rsa_padding=pss_pad)
+    add("RSA-PSS-only key rejects default SHA-1 parameters", False,
+        cert=pss_leaf, ca=pss_issuer, roots=[default_sha1_root])
+    mgf_mismatch = pss_parameters.replace(
+        bytes.fromhex("608648016503040201"), bytes.fromhex("608648016503040202"), 1)
+    assert mgf_mismatch != pss_parameters
+    mgf_root = resign_tbs(signed_pss_root, root_key,
+                          lambda body: pss_spki(signed_pss_root, mgf_mismatch),
+                          algorithm=pss_hash, signature_algorithm=pss_algorithm,
+                          rsa_padding=pss_pad)
+    add("RSA-PSS-only key rejects mismatched MGF hash", False,
+        cert=pss_leaf, ca=pss_issuer, roots=[mgf_root])
+    no_params_root = resign_tbs(signed_pss_root, root_key,
+                                lambda body: pss_spki(signed_pss_root, b""),
+                                algorithm=pss_hash, signature_algorithm=pss_algorithm,
+                                rsa_padding=pss_pad)
+    add("RSA-PSS-only key without parameters accepts PSS", True,
+        cert=pss_leaf, ca=pss_issuer, roots=[no_params_root])
 
     forged = bytearray(der(leaf)); forged[-1] ^= 1
     add("altered certificate signature", False, cert=bytes(forged))
