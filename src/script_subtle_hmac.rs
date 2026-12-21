@@ -750,11 +750,11 @@ impl Runtime {
         Ok(Value::Object(buffer))
     }
 
-    fn pbkdf2_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
-        self.hmac_secure("deriveBits", args, host)?;
+    fn pbkdf2_derive(&mut self, args: &[Value], host: &mut dyn Host, method: &str, requested_length: Option<usize>) -> Result<Sensitive, Fault> {
+        self.hmac_secure(method, args, host)?;
         let name = self.hmac_algorithm_name(&args[0], host)?;
         let Value::Object(algorithm_id) = args[0] else {
-            return self.hmac_error("SyntaxError", "PBKDF2 derivation requires parameters.");
+            return Err(Fault::exception("SyntaxError", "PBKDF2 derivation requires parameters."));
         };
         let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
         let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
@@ -780,35 +780,38 @@ impl Runtime {
             return Err(Fault::exception("TypeError", "PBKDF2 iteration count is outside unsigned long range."));
         }
         let iterations = number.trunc() as usize;
-        if matches!(args[2], Value::Null | Value::Undefined) {
-            return self.hmac_error("OperationError", "PBKDF2 output length is required.");
-        }
-        let length_value = self.copy_value(&args[2])?;
-        let primitive = self.primitive_with_hint(length_value, false, host)?;
-        let number = primitive.script_number()?;
-        if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
-            return Err(Fault::exception("TypeError", "PBKDF2 output length is outside unsigned long range."));
-        }
-        let length_bits = number.trunc() as usize;
-        self.hmac_secure("deriveBits", args, host)?;
+        let length_bits = if let Some(length) = requested_length { length } else {
+            if matches!(args[2], Value::Null | Value::Undefined) {
+                return Err(Fault::exception("OperationError", "PBKDF2 output length is required."));
+            }
+            let length_value = self.copy_value(&args[2])?;
+            let primitive = self.primitive_with_hint(length_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "PBKDF2 output length is outside unsigned long range."));
+            }
+            number.trunc() as usize
+        };
+        self.hmac_secure(method, args, host)?;
         if !name.eq_ignore_ascii_case("PBKDF2") {
-            return self.hmac_error("NotSupportedError", "Only PBKDF2 derivation is supported.");
+            return Err(Fault::exception("NotSupportedError", "Only PBKDF2 derivation is supported."));
         }
         let Some(hash) = Hash::from_name(&hash_name) else {
-            return self.hmac_error("NotSupportedError", "PBKDF2 hash is not supported.");
+            return Err(Fault::exception("NotSupportedError", "PBKDF2 hash is not supported."));
         };
         if iterations == 0 || length_bits == 0 || length_bits % 8 != 0 {
-            return self.hmac_error("OperationError", "PBKDF2 requires positive iterations and whole output bytes.");
+            return Err(Fault::exception("OperationError", "PBKDF2 requires positive iterations and whole output bytes."));
         }
         let Value::Object(id) = args[1] else { return Err(Fault::exception("TypeError", "A genuine PBKDF2 CryptoKey is required.")); };
         let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine PBKDF2 CryptoKey is required."))?;
-        if key.algorithm != KeyAlgorithm::Pbkdf2 || key.usages & 4 == 0 {
-            return self.hmac_error("InvalidAccessError", "PBKDF2 key lacks deriveBits authority.");
+        let authority = if method == "deriveKey" { 8 } else { 4 };
+        if key.algorithm != KeyAlgorithm::Pbkdf2 || key.usages & authority == 0 {
+            return Err(Fault::exception("InvalidAccessError", "PBKDF2 key lacks derivation authority."));
         }
         let key_length = key.bytes.len();
         let length = length_bits / 8;
         let blocks = length.div_ceil(hash.output_bytes());
-        if blocks > u32::MAX as usize { return self.hmac_error("OperationError", "PBKDF2 output is too long."); }
+        if blocks > u32::MAX as usize { return Err(Fault::exception("OperationError", "PBKDF2 output is too long.")); }
         let peak = salt.len().checked_mul(2).and_then(|n| n.checked_add(key_length))
             .and_then(|n| n.checked_add(length)).and_then(|n| n.checked_add(hash.output_bytes() * 3))
             .and_then(|n| n.checked_add(4)).ok_or_else(|| Fault::new("PBKDF2 peak length overflow."))?;
@@ -841,7 +844,12 @@ impl Runtime {
             let take = (length - output.0.len()).min(block.0.len());
             output.0.extend_from_slice(&block.0[..take]);
         }
-        let buffer = self.new_buffer(length)?;
+        Ok(output)
+    }
+
+    fn pbkdf2_derive_bits(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        let output = self.pbkdf2_derive(args, host, "deriveBits", None)?;
+        let buffer = self.new_buffer(output.0.len())?;
         self.buffer_bytes_mut(buffer)?.copy_from_slice(&output.0);
         Ok(Value::Object(buffer))
     }
@@ -853,8 +861,10 @@ impl Runtime {
         else { self.hkdf_derive_bits(args, host) }
     }
 
-    fn hkdf_derive_key(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    fn kdf_derive_key(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         self.hmac_secure("deriveKey", args, host)?;
+        let source_name = self.hmac_algorithm_name(&args[0], host)?;
+        let pbkdf2 = source_name.eq_ignore_ascii_case("PBKDF2");
         let name = self.hmac_algorithm_name(&args[2], host)?;
         let Value::Object(algorithm_id) = args[2] else {
             return self.hmac_error("SyntaxError", "Derived HMAC key requires a hash algorithm.");
@@ -883,7 +893,11 @@ impl Runtime {
         if length_bits == 0 || length_bits % 8 != 0 {
             return self.hmac_error("OperationError", "Derived HMAC key length must be positive whole bytes.");
         }
-        let mut output = self.hkdf_derive(args, host, "deriveKey", Some(length_bits))?;
+        let mut output = if pbkdf2 {
+            self.pbkdf2_derive(args, host, "deriveKey", Some(length_bits))?
+        } else {
+            self.hkdf_derive(args, host, "deriveKey", Some(length_bits))?
+        };
         let key = Key {
             bytes: std::mem::take(&mut output.0),
             algorithm: KeyAlgorithm::Hmac(hash), usages, length_bits, extractable,
@@ -898,7 +912,7 @@ impl Runtime {
             "exportKey" => self.hmac_export(args, host),
             "sign" | "verify" => self.hmac_sign_verify(method, args, host),
             "deriveBits" => self.kdf_derive_bits(args, host),
-            "deriveKey" => self.hkdf_derive_key(args, host),
+            "deriveKey" => self.kdf_derive_key(args, host),
             _ => unreachable!(),
         };
         let marker = self.inhibit_transient_collection_for("crypto-key-promise");

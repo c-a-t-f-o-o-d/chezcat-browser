@@ -30,6 +30,75 @@ crypto.subtle.importKey('raw',new Uint8Array([112,97,115,115,119,111,114,100]),'
 }
 
 #[test]
+fn actual_app_local_document_derives_pbkdf2_nonextractable_hmac_key() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-pbkdf2-key-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before PBKDF2 deriveKey</title><body>
+<input id=draft value=before><script>
+crypto.subtle.importKey('raw',new Uint8Array([112,97,115,115,119,111,114,100]),'PBKDF2',false,['deriveKey'])
+.then(function(base){return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([115,97,108,116]),iterations:2},base,{name:'HMAC',hash:'SHA-256',length:256},false,['sign','verify'])})
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='HMAC'||key.algorithm.length!==256||key.usages.join(',')!=='sign,verify')throw Error('App derived key policy');
+ return crypto.subtle.sign('HMAC',key,new Uint8Array([6])).then(function(mac){
+  var bytes=new Uint8Array(mac),hex='';for(var i=0;i<bytes.length;i++)hex+=('0'+bytes[i].toString(16)).slice(-2);
+  if(hex!=='99cd9022782c6cc5d3c53c7e74ce70badea9cdb2284e8fc1f6823e945040ed05')throw Error('Independent PBKDF2 HMAC vector');
+  return crypto.subtle.verify('HMAC',key,mac,new Uint8Array([6]));
+ });
+}).then(function(valid){
+ if(!valid||document.getElementById('draft').value!=='before')throw Error('App derived authentication');
+ document.title='PBKDF2 deriveKey App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"PBKDF2 deriveKey App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_refuses_invalid_pbkdf2_derived_keys() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-pbkdf2-key-policy-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before PBKDF2 policy</title><body><script>
+var password=new Uint8Array([112,97,115,115,119,111,114,100]);
+var params={name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([115,97,108,116]),iterations:2};
+var hmac={name:'HMAC',hash:'SHA-256',length:256};
+function refused(p,name){return p.then(function(){throw Error('Forbidden PBKDF2 deriveKey operation')},function(e){if(e.name!==name)throw e;return true});}
+var wrongAuthority=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveBits']).then(function(key){
+ return refused(crypto.subtle.deriveKey(params,key,hmac,false,['sign']),'InvalidAccessError');
+});
+var policies=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveKey']).then(function(key){
+ return Promise.all([
+  refused(crypto.subtle.deriveBits(params,key,256),'InvalidAccessError'),
+  refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
+  refused(crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([1]),iterations:0},key,hmac,false,['sign']),'OperationError'),
+  refused(crypto.subtle.deriveKey(params,key,{name:'HMAC',hash:'SHA-256',length:7},false,['sign']),'OperationError'),
+  refused(crypto.subtle.deriveKey(params,key,{name:'HMAC',hash:'SHA-1',length:256},false,['sign']),'NotSupportedError'),
+  refused(crypto.subtle.deriveKey(params,key,{name:'AES-GCM',length:256},false,['encrypt']),'SyntaxError'),
+  crypto.subtle.deriveKey(params,key,hmac,false,['sign']).then(function(derived){
+   if(derived.extractable||derived.usages.join(',')!=='sign')throw Error('Derived authority');
+   return refused(crypto.subtle.exportKey('raw',derived),'InvalidAccessError');
+  })
+ ]);
+});
+Promise.all([wrongAuthority,policies]).then(function(){document.title='PBKDF2 policy ready';});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"PBKDF2 policy ready");
+}
+
+#[test]
 fn actual_app_local_document_derives_nonextractable_hmac_key() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-hkdf-key-{}.html", std::process::id(),
