@@ -458,13 +458,14 @@ pub fn fetch_request(
 struct ClassicScriptFetch<'a> {
     origin: &'a HttpUrl,
     require_corp: bool,
+    credentialless: bool,
     muted_errors: std::cell::Cell<bool>,
     received_bytes: std::cell::Cell<usize>,
 }
 
 impl<'a> ClassicScriptFetch<'a> {
-    fn new(origin: &'a HttpUrl, require_corp: bool) -> Self {
-        Self { origin, require_corp, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
+    fn new(origin: &'a HttpUrl, require_corp: bool, credentialless: bool) -> Self {
+        Self { origin, require_corp, credentialless, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
     }
 
     fn admit_hop(&self, target: &HttpUrl) -> Result<bool, String> {
@@ -1804,18 +1805,19 @@ impl<'a> Pool<'a> {
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
-        self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false, false)
+        self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false, false, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_stylesheet_upgraded(
         &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool, require_corp: bool,
+        upgrade_insecure: bool, require_corp: bool, credentialless: bool,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
         let mut stylesheet = stylesheet::State::new(origin, request_mode, limit)
             .map_err(|message| StylesheetFailure { message, received_bytes: 0 })?;
         if require_corp { stylesheet.require_corp(); }
+        if credentialless && request_mode == StylesheetMode::NoCors { stylesheet.set_credentialless(); }
         let response = fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
             true, "CSS", false, None, Some(guard),
             Some(ResourceFetch::Stylesheet(&mut stylesheet, request_mode)), upgrade_insecure)
@@ -1865,7 +1867,7 @@ impl<'a> Pool<'a> {
         guard: &ResourceFilter<'_>,
     ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
         self.fetch_classic_script_upgraded(url, wire_limit, decoded_limit, origin, mode,
-            cors_mode, guard, false, false)
+            cors_mode, guard, false, false, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1878,9 +1880,10 @@ impl<'a> Pool<'a> {
         mode: FetchMode,
         cors_mode: CorsSettingsMode,
         guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool, require_corp: bool,
+        upgrade_insecure: bool, require_corp: bool, credentialless: bool,
     ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
-        let classic = ClassicScriptFetch::new(origin, require_corp);
+        let classic = ClassicScriptFetch::new(origin, require_corp,
+            credentialless && cors_mode == CorsSettingsMode::NoCors);
         let response = fetch_in_pool_upgraded(
             self,
             url,
@@ -2132,6 +2135,12 @@ impl<'a> Pool<'a> {
                 trace.phase(PhaseKind::Wait);
                 // Redirect bodies are not downloaded; their connections are
                 // never retained, including redirects with an empty body.
+                let opaque_mime = if classic_script.is_some_and(|script|
+                    script.credentialless && script.muted_errors.get()) {
+                    Some(OpaqueMime::Script)
+                } else if stylesheet.as_deref().is_some_and(stylesheet::State::needs_opaque_mime) {
+                    Some(OpaqueMime::Style)
+                } else { None };
                 read_response_observed(
                     &mut connection.stream,
                     limits,
@@ -2147,6 +2156,7 @@ impl<'a> Pool<'a> {
                     outgoing.method() == "HEAD" || discard_response_body,
                     on_response.as_deref_mut(),
                     public_image_origin.map(|(origin, require_corp)| (origin, url, require_corp)),
+                    opaque_mime,
                 )
             })();
             match result {
@@ -2879,8 +2889,11 @@ fn read_response_traced<R: Read>(
     head_response: bool,
 ) -> Result<Message, ResponseFailure> {
     let redirect_body = if skip_redirect_body { RedirectBody::SkipWithLocation } else { RedirectBody::Read };
-    read_response_observed(source, limits, cancel, deadline, redirect_body, trace, document, head_response, None, None)
+    read_response_observed(source, limits, cancel, deadline, redirect_body, trace, document, head_response, None, None, None)
 }
+
+#[derive(Clone, Copy)]
+enum OpaqueMime { Script, Style }
 
 fn read_response_observed<'a, R: Read>(
     source: R,
@@ -2893,6 +2906,7 @@ fn read_response_observed<'a, R: Read>(
     head_response: bool,
     mut on_response: Option<&mut ResponseObserver<'_>>,
     public_image: Option<(&HttpUrl, &HttpUrl, bool)>,
+    opaque_mime: Option<OpaqueMime>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
     let deadline = deadline.into();
@@ -2948,6 +2962,19 @@ fn read_response_observed<'a, R: Read>(
                     }
                     if !display_image_response(status, &headers)? {
                         return Err("Public HTTPS image needs a successful raster image response.".into());
+                    }
+                }
+            }
+            if (200..300).contains(&status) {
+                if let Some(kind) = opaque_mime {
+                    let mime = response_content_type(&headers).unwrap_or("")
+                        .split(';').next().unwrap_or("").trim_matches([' ', '\t']);
+                    match kind {
+                        OpaqueMime::Script if !crate::loader::javascript_mime(mime) =>
+                            return Err("Credentialless foreign scripts require a JavaScript Content-Type.".into()),
+                        OpaqueMime::Style if !mime.eq_ignore_ascii_case("text/css") =>
+                            return Err("Credentialless foreign stylesheets require a text/css Content-Type.".into()),
+                        _ => {}
                     }
                 }
             }
@@ -3484,7 +3511,7 @@ mod tests {
     fn classic_error_visibility_stays_muted_after_a_secure_origin_exit_and_return() {
         let url = |text| crate::url::parse(text).unwrap().0;
         let origin = url("https://example.test/page");
-        let script = ClassicScriptFetch::new(&origin, false);
+        let script = ClassicScriptFetch::new(&origin, false, false);
         assert!(script.admit_hop(&url("https://example.test/initial.js")).unwrap());
         assert!(!script.muted_errors.get());
         assert!(!script.admit_hop(&url("https://example.test:8443/foreign.js")).unwrap());
@@ -3557,6 +3584,31 @@ mod tests {
     }
 
     #[test]
+    fn credentialless_opaque_mime_rejects_before_reading_the_body() {
+        for (kind, invalid, valid, expected) in [
+            (OpaqueMime::Script, "text/html", "text/javascript", "JavaScript Content-Type"),
+            (OpaqueMime::Style, "application/json", "text/css", "text/css Content-Type"),
+        ] {
+            // The invalid response promises four bytes but supplies none. A MIME
+            // failure proves the body reader and decoder were never reached.
+            let bad = format!("HTTP/1.1 200 OK\r\nContent-Type: {invalid}\r\nContent-Length: 4\r\n\r\n");
+            let failure = read_response_observed(
+                bad.as_bytes(), BodyLimits::uniform(128), &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(1), RedirectBody::Read,
+                None, false, false, None, None, Some(kind),
+            ).unwrap_err();
+            assert!(failure.text.contains(expected), "{}", failure.text);
+            let good = format!("HTTP/1.1 200 OK\r\nContent-Type: {valid}\r\nContent-Length: 4\r\n\r\nbody");
+            let response = read_response_observed(
+                good.as_bytes(), BodyLimits::uniform(128), &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(1), RedirectBody::Read,
+                None, false, false, None, None, Some(kind),
+            ).unwrap();
+            assert_eq!(response.body, b"body");
+        }
+    }
+
+    #[test]
     fn public_image_https_response_allows_display_without_bypassing_embedding_policy() {
         let origin = crate::url::parse("https://page.test/").unwrap().0;
         let target = crate::url::parse("https://assets.other.test/images?q=tile").unwrap().0;
@@ -3565,7 +3617,7 @@ mod tests {
             read_response_observed(
                 wire.as_bytes(), BodyLimits::uniform(8192), &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(2), RedirectBody::SkipWithLocation,
-                None, false, false, None, Some((&origin, &target, require_corp)),
+                None, false, false, None, Some((&origin, &target, require_corp)), None,
             )
         };
         for mime in ["image/jpeg", "Image/PNG; name=\"one,two\"", "image/webp", "image/gif"] {
@@ -4154,7 +4206,7 @@ mod tests {
                 &cancel,
                 Instant::now() + Duration::from_secs(1),
                 RedirectBody::SkipAll,
-                None, false, false, Some(&mut unexpected), None,
+                None, false, false, Some(&mut unexpected), None, None,
             ).unwrap();
             assert!(message.redirect_body_skipped);
             assert!(!message.reusable);
@@ -4179,7 +4231,7 @@ mod tests {
             BodyLimits::uniform(128),
             &cancel,
             Instant::now() + Duration::from_secs(1),
-            RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None,
+            RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None, None,
         ).unwrap();
         assert_eq!(observations, [Vec::new(), b"ab".to_vec(), b"abcd".to_vec()]);
         assert_eq!(message.body, b"abcd");
@@ -4217,7 +4269,7 @@ mod tests {
                 BodyLimits::uniform(128),
                 &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(1),
-                RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None,
+                RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None, None,
             ).unwrap();
             assert!(headers_seen);
             assert_eq!(message.body, b"hello");
