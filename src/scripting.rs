@@ -13725,6 +13725,30 @@ if(!generationDenied||!exportDenied||'subtle' in crypto)throw Error('Saved HMAC 
     }
 
     #[test]
+    fn crypto_subtle_aes_gcm_generated_key_secure_page() {
+        let location = crate::navigation::address(
+            "https://crypto-witness.test/aes-gcm-generated-note",
+            &crate::navigation::Location::home(),
+        ).unwrap();
+        let (doc, _, page, outcome) = setup_at("<body></body>", &[r#"
+var iv=new Uint8Array(12),note=new Uint8Array([115,101,99,114,101,116]);
+crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='AES-GCM'||key.algorithm.length!==256||key.usages.join(',')!=='encrypt,decrypt')throw Error('Generated AES-GCM policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,note).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed);
+ });
+}).then(function(opened){
+ var bytes=new Uint8Array(opened);
+ if(bytes.length!==6||bytes[0]!==115||bytes[5]!==116)throw Error('Generated AES-GCM note');
+ document.title='Generated AES-GCM ready';
+});
+"#], Some(&location));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "Generated AES-GCM ready");
+    }
+
+    #[test]
     fn crypto_subtle_aes_gcm_secure_page_known_tag() {
         let location = crate::navigation::address(
             "https://crypto-witness.test/aes-gcm-note",
