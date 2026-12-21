@@ -261,10 +261,14 @@ impl Runtime {
         key.usages = usages;
         key.length_bits = length_bits;
         key.extractable = extractable;
+        self.hmac_publish_key(key)
+    }
+
+    fn hmac_publish_key(&mut self, key: Key) -> Result<Value, Fault> {
         if self.value_bytes.checked_add(key.bytes.capacity()).is_none_or(|total| total > self.limits.heap.retained_values) {
-            return Err(Fault::new("Retained value limit reached importing HMAC key."));
+            return Err(Fault::new("Retained value limit reached creating HMAC key."));
         }
-        // The key and metadata objects are unpublished until Promise settlement.
+        // The key object is unpublished until Promise settlement.
         // Do not let pressure-driven plain-object retirement recycle their IDs.
         let marker = self.inhibit_transient_collection_for("crypto-key-construction");
         let result = (|| {
@@ -282,6 +286,77 @@ impl Runtime {
         self.restore_transient_marker(marker);
         result
     }
+    fn hmac_generate(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("generateKey", args, host)?;
+        let name = self.hmac_algorithm_name(&args[0], host)?;
+        let Value::Object(algorithm_id) = args[0] else {
+            return self.hmac_error("SyntaxError", "HMAC generation requires a hash algorithm.");
+        };
+        let hash_value = self.get_property_with_host(algorithm_id, "hash", host)?;
+        let hash_name = self.hmac_algorithm_name(&hash_value, host)?;
+        let length_value = self.get_property_with_host(algorithm_id, "length", host)?;
+        let requested_length = if matches!(length_value, Value::Undefined) { None } else {
+            let primitive = self.primitive_with_hint(length_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "HMAC length is outside unsigned long range."));
+            }
+            Some(number.trunc() as usize)
+        };
+        let extractable = args[1].truthy();
+        let usages = self.hmac_usages(&args[2], host)?;
+        self.hmac_secure("generateKey", args, host)?;
+        if !name.eq_ignore_ascii_case("HMAC") { return self.hmac_error("NotSupportedError", "Only HMAC key generation is supported."); }
+        let Some(hash) = Hash::from_name(&hash_name) else {
+            return self.hmac_error("NotSupportedError", "HMAC hash is not supported.");
+        };
+        let length_bits = requested_length.unwrap_or(hash.block() * 8);
+        if length_bits == 0 {
+            return self.hmac_error("OperationError", "Generated HMAC key length must be positive.");
+        }
+        let byte_length = length_bits.checked_add(7).ok_or_else(|| Fault::new("HMAC key length overflow."))? / 8;
+        if self.value_bytes.checked_add(byte_length).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached generating HMAC key."));
+        }
+        self.work(byte_length)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(byte_length).map_err(|_| Fault::new("Unable to reserve bounded HMAC key."))?;
+        bytes.resize(byte_length, 0);
+        let mut key = Key { bytes, hash, usages, length_bits, extractable };
+        crate::random::fill(&mut key.bytes).map_err(Fault::new)?;
+        if length_bits % 8 != 0 { *key.bytes.last_mut().unwrap() &= 0xff << (8 - length_bits % 8); }
+        self.hmac_publish_key(key)
+    }
+
+    fn hmac_export(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("exportKey", args, host)?;
+        let format_value = self.copy_value(&args[0])?;
+        let format = self.hmac_text(format_value, host)?;
+        self.hmac_secure("exportKey", args, host)?;
+        if format != "raw" { return self.hmac_error("NotSupportedError", "Only raw HMAC key export is supported."); }
+        let Value::Object(id) = args[1] else {
+            return Err(Fault::exception("TypeError", "A genuine HMAC CryptoKey is required."));
+        };
+        let Some(key) = self.object(id)?.crypto_key.as_ref() else {
+            return Err(Fault::exception("TypeError", "A genuine HMAC CryptoKey is required."));
+        };
+        if !key.extractable {
+            return self.hmac_error("InvalidAccessError", "HMAC key is not extractable.");
+        }
+        let length = key.bytes.len();
+        let marker = self.inhibit_transient_collection_for("crypto-key-export");
+        let result = (|| {
+            let output = self.new_buffer(length)?;
+            for index in 0..length {
+                let byte = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::new("HMAC key retired during export."))?.bytes[index];
+                self.buffer_bytes_mut(output)?[index] = byte;
+            }
+            Ok(Value::Object(output))
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
     fn hmac_sign_verify(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let name = self.hmac_algorithm_name(&args[0], host)?;
         self.hmac_secure(method, args, host)?;
@@ -318,6 +393,8 @@ impl Runtime {
     pub(super) fn crypto_subtle_hmac(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let result = match method {
             "importKey" => self.hmac_import(args, host),
+            "generateKey" => self.hmac_generate(args, host),
+            "exportKey" => self.hmac_export(args, host),
             "sign" | "verify" => self.hmac_sign_verify(method, args, host),
             _ => unreachable!(),
         };
