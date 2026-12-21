@@ -236,7 +236,7 @@ fn fetch(
     crate::http::check_stylesheet_request(origin, url)?;
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
-        job.request.policy.allows_external_style(
+        job.request.policy.allows_external_style_redirected_with_mode(
             usize::MAX,
             job.request.nonce.as_deref(),
             &Location {
@@ -245,6 +245,8 @@ fn fetch(
                 root: None,
                 fragment: None,
             },
+            false,
+            job.request.mode,
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)
@@ -615,6 +617,14 @@ link.onerror = function() {{ document.title = 'CORS stylesheet refused'; }};
 document.head.appendChild(link);
 </script>"#, address.port()),
                             "/cors-integrity.css" => { mime="text/css"; headers="Access-Control-Allow-Origin: *\r\n".into(); "#target{display:block;width:153px}".into() }
+                            "/dynamic-credentialless-cors-grant" | "/dynamic-credentialless-cors-deny" | "/dynamic-credentialless-nocors" => {
+                                headers="Cross-Origin-Embedder-Policy: credentialless\r\n".into();
+                                let cors = if path == "/dynamic-credentialless-nocors" { "" } else { "sheet.crossOrigin='anonymous';" };
+                                let href = if path == "/dynamic-credentialless-cors-grant" { "credentialless-grant.css" } else { "credentialless-deny.css" };
+                                format!("<title>Waiting</title><div id=target>Target</div><script>var sheet=document.createElement('link');sheet.rel='stylesheet';{cors}sheet.href='http://localhost:{}/{href}';sheet.onload=function(){{document.title='Applied';}};sheet.onerror=function(){{document.title='Refused';}};document.head.appendChild(sheet);</script>", address.port())
+                            }
+                            "/credentialless-grant.css" => { mime="text/css"; headers="Access-Control-Allow-Origin: *\r\n".into(); "#target{width:171px}".into() }
+                            "/credentialless-deny.css" => { mime="text/css"; "#target{width:172px}".into() }
                             "/fresh" => "<title>Fresh document</title><p>Fresh</p>".to_owned(),
                             "/held-document" => {
                                 let _=held.1.wait_timeout_while(held.0.lock().unwrap(),Duration::from_secs(8),|open|!*open).unwrap();
@@ -975,6 +985,23 @@ document.head.appendChild(sheet);
         assert_eq!(app.document.title, "CORS stylesheet verified", "{:?}", app.events);
         assert_eq!(app.styles.len(), 1);
         assert_eq!(app.styles.values().next().unwrap(), "#target{display:block;width:153px}");
+    }
+
+    #[test]
+    fn dynamic_credentialless_stylesheet_requires_explicit_cors_grant() {
+        for (path, expected, loaded, requested) in [
+            ("/dynamic-credentialless-cors-grant", "Applied", true, true),
+            ("/dynamic-credentialless-cors-deny", "Refused", false, true),
+            ("/dynamic-credentialless-nocors", "Refused", false, false),
+        ] {
+            let site = Site::new();
+            let mut app = open(&site, path);
+            wait(&mut app, |app| !app.is_loading());
+            assert_eq!(app.document.title, expected, "{path}: {:?}\n{}\n{:?}", app.events, app.scripting.as_ref().unwrap().report(), site.requests.lock().unwrap());
+            assert_eq!(!app.styles.is_empty(), loaded, "{path}: {:?}", app.events);
+            let requests = site.requests.lock().unwrap();
+            assert_eq!(requests.iter().any(|entry| entry.ends_with("credentialless-grant.css") || entry.ends_with("credentialless-deny.css")), requested, "{path}: {requests:?}");
+        }
     }
 
     #[test]

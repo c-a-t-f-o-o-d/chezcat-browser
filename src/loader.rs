@@ -1854,10 +1854,12 @@ fn load_critical_resources(
             // Per-element CSP must precede reuse too: a previous nonce does
             // not authorize another LINK node referencing the same URL.
             if kind == "CSS" {
-                loaded.csp.allows_external_style(
+                loaded.csp.allows_external_style_redirected_with_mode(
                     node,
                     csp::nonce(&loaded.document, node),
                     &resolved,
+                    false,
+                    cors_mode,
                 )?;
             }
             if let Some(url) = &resolved.url {
@@ -1883,9 +1885,9 @@ fn load_critical_resources(
                         let origin = loaded.location.url.as_ref().ok_or("Cached network stylesheet has no document origin.")?;
                         http::check_stylesheet_request(origin, target)?;
                         pool.check_resource(target)?;
-                        loaded.csp.allows_external_style_redirected(node, csp::nonce(&loaded.document, node), &Location {
+                        loaded.csp.allows_external_style_redirected_with_mode(node, csp::nonce(&loaded.document, node), &Location {
                             url: Some(target.clone()), path: None, root: None, fragment: None,
-                        }, hop_index > 0)?;
+                        }, hop_index > 0, cors_mode)?;
                     }
                 }
                 was_reused = true;
@@ -1918,7 +1920,9 @@ fn load_critical_resources(
             if kind == "SCRIPT" {
                 loaded
                     .csp
-                    .allows_external(node, csp::nonce(&loaded.document, node), &resolved)
+                    .allows_script_request_redirected_with_mode(
+                        node, csp::nonce(&loaded.document, node), &resolved,
+                        csp::ScriptInsertion::Parser, false, cors_mode)
                     .inspect_err(&mut record_policy_refusal)?;
             }
             let (bytes, encoding, resolved_location, muted_errors) = if let Some(url) = &resolved.url {
@@ -1981,10 +1985,10 @@ fn load_critical_resources(
                     };
                     let nonce = csp::nonce(&loaded.document, node);
                     if kind == "SCRIPT" {
-                        loaded.csp.allows_script_request_redirected(
-                            node, nonce, &target, csp::ScriptInsertion::Parser, redirected)
+                        loaded.csp.allows_script_request_redirected_with_mode(
+                            node, nonce, &target, csp::ScriptInsertion::Parser, redirected, cors_mode)
                     } else {
-                        loaded.csp.allows_external_style_redirected(node, nonce, &target, redirected)
+                        loaded.csp.allows_external_style_redirected_with_mode(node, nonce, &target, redirected, cors_mode)
                     }
                 };
                 let (response, muted_errors, integrity_eligible) = if kind == "SCRIPT" {
@@ -2032,12 +2036,13 @@ fn load_critical_resources(
                     fragment: None,
                 };
                 if kind == "SCRIPT" {
-                    loaded.csp.allows_script_request_redirected(
+                    loaded.csp.allows_script_request_redirected_with_mode(
                         node,
                         csp::nonce(&loaded.document, node),
                         &final_location,
                         csp::ScriptInsertion::Parser,
                         followed_redirect.load(Ordering::Relaxed),
+                        cors_mode,
                     )?;
                 }
                 let encoding = http::response_content_type(&response.headers).unwrap_or("").to_owned();
