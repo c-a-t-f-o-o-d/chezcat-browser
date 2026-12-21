@@ -8527,6 +8527,10 @@ mod area_type_tests;
 mod area_referrer_policy_tests;
 
 #[cfg(test)]
+#[path="app_crypto_random_tests.rs"]
+mod crypto_random_tests;
+
+#[cfg(test)]
 #[path="app_area_href_tests.rs"]
 mod area_href_tests;
 
