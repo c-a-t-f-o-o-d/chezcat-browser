@@ -221,6 +221,16 @@ fn advisory_names_never_become_paths_devices_or_alternate_streams() {
 }
 
 #[test]
+fn download_names_drop_arabic_letter_mark_but_keep_arabic_text() {
+    let from_header =
+        disposition_filename("attachment; filename*=UTF-8''report%D8%9C.exe").unwrap();
+    assert_eq!(sanitize_filename(&from_header), "report.exe");
+    assert_eq!(sanitize_filename("report\u{061c}.exe"), "report.exe");
+    assert_eq!(sanitize_filename("\u{0645}\u{0644}\u{0641}.txt"),
+        "\u{0645}\u{0644}\u{0641}.txt");
+}
+
+#[test]
 fn local_downloads_publish_complete_unique_files_and_clear_only_the_list() {
     let temp = Temp::new();
     let original = temp.0.join("report.txt");
