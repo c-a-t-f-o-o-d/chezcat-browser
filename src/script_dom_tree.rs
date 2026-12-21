@@ -942,12 +942,95 @@ impl Bridge<'_> {
             return Ok(None);
         }
         let node = self.dom_node(object)?;
+        // Tree walkers repeatedly read these properties from the same set of
+        // Node interfaces. The checked node identity is sufficient to select
+        // them before testing unrelated element properties.
+        if common_node_property(property) {
+            return Ok(Some(match property {
+                "nodeType" => Value::Number(match self.doc.nodes[node].kind {
+                    NodeKind::Text(_) => 3.0,
+                    NodeKind::Cdata(_) => 4.0,
+                    NodeKind::ProcessingInstruction { .. } => 7.0,
+                    NodeKind::Comment(_) => 8.0,
+                    NodeKind::DocumentType(_) => 10.0,
+                    NodeKind::DocumentFragment => 11.0,
+                    _ => 1.0,
+                }),
+                "nodeName" => {
+                    let name = match &self.doc.nodes[node].kind {
+                        NodeKind::ProcessingInstruction { target, .. } => {
+                            self.state.copies(target.len())?;
+                            return Ok(Some(Value::String(target.into())));
+                        }
+                        NodeKind::DocumentType(data) => {
+                            return Self::dom_string_value(self.state, &data.name).map(Some);
+                        }
+                        NodeKind::DocumentFragment => "#document-fragment",
+                        NodeKind::Text(_) => "#text",
+                        NodeKind::Cdata(_) => "#cdata-section",
+                        NodeKind::Comment(_) => "#comment",
+                        _ => return self.string(&element_node_name(self.doc, node)).map(Some),
+                    };
+                    return self.string(name).map(Some);
+                }
+                "ownerDocument" => Value::Host(DOCUMENT),
+                "isConnected" => Value::Bool(self.state.dom.connected[node]),
+                "parentNode" => return self.element_parent(node, true).map(Some),
+                "parentElement" => return self.element_parent(node, false).map(Some),
+                "firstChild" | "lastChild" => {
+                    self.check_iframe_child_topology(node)?;
+                    let children = &self.doc.nodes[node].children;
+                    let mut child = None;
+                    if property == "firstChild" {
+                        for &candidate in children {
+                            self.state.work(1)?;
+                            if self.dom_accessible(candidate) { child = Some(candidate); break; }
+                        }
+                    } else {
+                        for &candidate in children.iter().rev() {
+                            self.state.work(1)?;
+                            if self.dom_accessible(candidate) { child = Some(candidate); break; }
+                        }
+                    }
+                    child.map_or(Value::Null, |child| Value::Host(node_handle(child)))
+                }
+                _ => {
+                    let mut found = None;
+                    if let Some(parent) = self.state.tree.parents[node] {
+                        let siblings = &self.doc.nodes[parent].children;
+                        self.state.work(1)?;
+                        let slot = self.state.tree.sibling_slots.get(node).copied();
+                        let index = if slot.is_some_and(|slot| siblings.get(slot) == Some(&node)) {
+                            slot
+                        } else {
+                            // Checked detached-tree updates can publish a
+                            // parent before the complete index is rebuilt.
+                            self.state.work(siblings.len())?;
+                            siblings.iter().position(|&child| child == node)
+                        };
+                        if let Some(index) = index {
+                            let forward = property == "nextSibling";
+                            let count = if forward { siblings.len() - index - 1 } else { index };
+                            for distance in 1..=count {
+                                self.state.work(1)?;
+                                let sibling = siblings[if forward { index + distance } else { index - distance }];
+                                if self.dom_accessible(sibling) {
+                                    found = Some(sibling);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    found.map_or(Value::Null, |child| Value::Host(node_handle(child)))
+                }
+            }));
+        }
         if property=="innerText" && self.html_inner_text_receiver(object) {
             return self.text_content(node).map(|text|Some(Self::dom_string_owned(text)));
         }
         if element_names::property(property)&&matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){return self.element_name_get(node,property).map(Some);}
         if let NodeKind::DocumentType(data)=&self.doc.nodes[node].kind {
-            let text=match property {"nodeName"|"name"=>Some(&data.name),"publicId"=>Some(&data.public_id),"systemId"=>Some(&data.system_id),_=>None};
+            let text=match property {"name"=>Some(&data.name),"publicId"=>Some(&data.public_id),"systemId"=>Some(&data.system_id),_=>None};
             if let Some(text)=text{return Self::dom_string_value(self.state,text).map(Some);}
             if matches!(property,"nodeValue"|"textContent"){return Ok(Some(Value::Null));}
         }
@@ -1022,83 +1105,7 @@ impl Bridge<'_> {
             let axis = if property == "offsetLeft" {crate::script_geometry::Axis::X} else {crate::script_geometry::Axis::Y};
             return self.html_offset(object, Offset::Coordinate(axis)).map(Some);
         }
-        let text = matches!(self.doc.nodes[node].kind, NodeKind::Text(_));
-        let cdata=matches!(self.doc.nodes[node].kind,NodeKind::Cdata(_));
-        let comment = matches!(self.doc.nodes[node].kind, NodeKind::Comment(_));
-        let target = match &self.doc.nodes[node].kind {
-            NodeKind::ProcessingInstruction { target, .. } => Some(target.as_str()),
-            _ => None,
-        };
         if let Some(value) = self.frame_content(node, property) { return Ok(Some(value)); }
-        if common_node_property(property) {
-            return Ok(Some(match property {
-                "nodeType" => Value::Number(if self.fragment_receiver(object) {11.0} else if text { 3.0 } else if cdata {4.0} else if comment { 8.0 } else if target.is_some() { 7.0 } else if matches!(self.doc.nodes[node].kind,NodeKind::DocumentType(_)){10.0}else { 1.0 }),
-                "nodeName" => {
-                    if let Some(target) = target {
-                        self.state.copies(target.len())?;
-                        return Ok(Some(Value::String(target.into())));
-                    }
-                    let name = if self.fragment_receiver(object) { "#document-fragment".into() } else if text {
-                        "#text".into()
-                    } else if cdata {"#cdata-section".into()} else if comment {
-                        "#comment".into()
-                    } else {
-                        element_node_name(self.doc, node)
-                    };
-                    return self.string(&name).map(Some);
-                }
-                "ownerDocument" => Value::Host(DOCUMENT),
-                "isConnected" => Value::Bool(self.state.dom.connected[node]),
-                "parentNode" => return self.element_parent(node, true).map(Some),
-                "parentElement" => return self.element_parent(node, false).map(Some),
-                "firstChild" | "lastChild" => {
-                    self.check_iframe_child_topology(node)?;
-                    let children = &self.doc.nodes[node].children;
-                    let mut child = None;
-                    if property == "firstChild" {
-                        for &candidate in children {
-                            self.state.work(1)?;
-                            if self.dom_accessible(candidate) { child = Some(candidate); break; }
-                        }
-                    } else {
-                        for &candidate in children.iter().rev() {
-                            self.state.work(1)?;
-                            if self.dom_accessible(candidate) { child = Some(candidate); break; }
-                        }
-                    }
-                    child.map_or(Value::Null, |child| Value::Host(node_handle(child)))
-                }
-                _ => {
-                    let mut found = None;
-                    if let Some(parent) = self.state.tree.parents[node] {
-                        let siblings = &self.doc.nodes[parent].children;
-                        self.state.work(1)?;
-                        let slot = self.state.tree.sibling_slots.get(node).copied();
-                        let index = if slot.is_some_and(|slot| siblings.get(slot) == Some(&node)) {
-                            slot
-                        } else {
-                            // Checked detached-tree updates can publish a
-                            // parent before the complete index is rebuilt.
-                            self.state.work(siblings.len())?;
-                            siblings.iter().position(|&child| child == node)
-                        };
-                        if let Some(index) = index {
-                            let forward = property == "nextSibling";
-                            let count = if forward { siblings.len() - index - 1 } else { index };
-                            for distance in 1..=count {
-                                self.state.work(1)?;
-                                let sibling = siblings[if forward { index + distance } else { index - distance }];
-                                if self.dom_accessible(sibling) {
-                                    found = Some(sibling);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    found.map_or(Value::Null, |child| Value::Host(node_handle(child)))
-                }
-            }));
-        }
         if let Some(value) = self.doc.nodes[node].kind.character_dom_string() {
             return Ok(Some(match property {
                 "data" | "nodeValue" | "textContent" => {
