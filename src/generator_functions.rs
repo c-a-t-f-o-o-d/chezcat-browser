@@ -299,6 +299,7 @@ impl Runtime {
         let retained = frame.retained_bytes();
         self.check_generator_retention(retained)?;
         let id = self.new_object(None)?;
+        self.mark_environment_root_object(id);
         self.objects[id].prototype = Some(prototype);
         self.objects[id].generator = Some(State::SuspendedStart(Box::new(frame)));
         self.value_bytes += retained;

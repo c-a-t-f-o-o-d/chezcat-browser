@@ -55,8 +55,57 @@ pub(super) struct Marker {
 pub(super) struct RootMarker(usize);
 
 impl Runtime {
+    fn environment_index_bytes(&self) -> usize {
+        self.environment_root_objects.as_ref()
+            .map_or(0, |words| words.capacity().saturating_mul(size_of::<usize>()))
+    }
+
+    pub(super) fn mark_environment_root_object(&mut self, id: usize) {
+        debug_assert!(id < self.objects.len());
+        let index = id / usize::BITS as usize;
+        let Some(words) = &self.environment_root_objects else { return };
+        if index >= words.capacity() {
+            // The index is optional. Allocation failure must not leave a
+            // partially initialized object or change the set of live roots.
+            let occupied = self.transient_roots.roots.capacity().saturating_mul(size_of::<Edge>())
+                .saturating_add(self.expression_storage_bytes())
+                .saturating_add(self.evaluation_argument_slots.saturating_mul(size_of::<Value>()));
+            let limit = self.limits.heap.retained_values.saturating_sub(occupied) / size_of::<usize>();
+            let target = (index + 1).max(words.capacity().saturating_mul(2)).min(limit);
+            let words = self.environment_root_objects.as_mut().unwrap();
+            if target <= index || words.try_reserve_exact(target - words.len()).is_err()
+                || words.capacity() > limit
+            {
+                self.environment_root_objects = None;
+                return;
+            }
+        }
+        let words = self.environment_root_objects.as_mut().unwrap();
+        if words.len() <= index { words.resize(index + 1, 0); }
+        words[index] |= 1usize << (id % usize::BITS as usize);
+    }
+
+    pub(super) fn visit_environment_root_objects(&self, mut visit: impl FnMut(&super::Object)) {
+        let Some(words) = &self.environment_root_objects else {
+            self.objects.iter().for_each(visit);
+            return;
+        };
+        // Rollback can truncate the object table. Recycled slots can also
+        // change kind. Inspect only current slots and always read live fields.
+        for (index, &word) in words.iter().enumerate() {
+            let mut mask = word;
+            while mask != 0 {
+                let id = index * usize::BITS as usize + mask.trailing_zeros() as usize;
+                let Some(object) = self.objects.get(id) else { return };
+                visit(object);
+                mask &= mask - 1;
+            }
+        }
+    }
+
     pub(super) fn root_storage_bytes(&self) -> usize {
         self.transient_roots.roots.capacity().saturating_mul(size_of::<Edge>())
+            .saturating_add(self.environment_index_bytes())
     }
 
     pub(super) fn argument_scratch_limit(&self) -> Result<usize, Fault> {
@@ -81,7 +130,8 @@ impl Runtime {
                 .ok_or_else(|| Fault::new("Transient root policy arithmetic overflow."));
         }
         let argument_bytes = self.evaluation_argument_slots.saturating_mul(size_of::<Value>());
-        let other_bytes = argument_bytes.saturating_add(self.expression_storage_bytes());
+        let other_bytes = argument_bytes.saturating_add(self.expression_storage_bytes())
+            .saturating_add(self.environment_index_bytes());
         Ok(self.limits.heap.retained_values.saturating_sub(other_bytes) / size_of::<Edge>())
     }
 
