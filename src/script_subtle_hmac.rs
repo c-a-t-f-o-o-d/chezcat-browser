@@ -92,7 +92,7 @@ fn jwk_encode(bytes: &[u8]) -> Result<String, &'static str> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum KeyAlgorithm { Hmac(Hash), Hkdf, Pbkdf2 }
+enum KeyAlgorithm { Hmac(Hash), Hkdf, Pbkdf2, AesGcm }
 
 pub(super) struct Key {
     bytes: Vec<u8>,
@@ -233,6 +233,10 @@ impl Runtime {
                             let name = if algorithm_kind == KeyAlgorithm::Hkdf { "HKDF" } else { "PBKDF2" };
                             self.store_property(algorithm, "name".into(), Value::String(name.into()), Some((true, true, true)))?;
                         }
+                        KeyAlgorithm::AesGcm => {
+                            self.store_property(algorithm, "name".into(), Value::String("AES-GCM".into()), Some((true, true, true)))?;
+                            self.store_property(algorithm, "length".into(), Value::Number(length_bits as f64), Some((true, true, true)))?;
+                        }
                     }
                     Ok(Value::Object(algorithm))
                 })();
@@ -249,6 +253,10 @@ impl Runtime {
                     KeyAlgorithm::Hkdf | KeyAlgorithm::Pbkdf2 => {
                         if usages & 4 != 0 { values.push(Value::String("deriveBits".into())); }
                         if usages & 8 != 0 { values.push(Value::String("deriveKey".into())); }
+                    }
+                    KeyAlgorithm::AesGcm => {
+                        if usages & 16 != 0 { values.push(Value::String("encrypt".into())); }
+                        if usages & 32 != 0 { values.push(Value::String("decrypt".into())); }
                     }
                 }
                 self.array_from_values(&values)
@@ -336,6 +344,31 @@ impl Runtime {
         Ok(bits)
     }
 
+    fn aes_gcm_usages(&mut self, value: &Value, host: &mut dyn Host) -> Result<u8, Fault> {
+        if !matches!(value, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "AES-GCM key usages must be iterable."));
+        }
+        let source = self.copy_value(value)?;
+        let method = self.iterator_method(&source, host)?
+            .ok_or_else(|| Fault::exception("TypeError", "AES-GCM key usages must be iterable."))?;
+        let mut iterator = self.iterator_from_method(source, method, host)?;
+        let mut bits = 0u8;
+        while let Some(value) = self.iterator_next(&mut iterator, host)? {
+            let entry = match self.hmac_text(value, host) {
+                Ok(entry) => entry,
+                Err(error) => return self.iterator_close(&mut iterator, Err(error), host),
+            };
+            let bit = match entry.as_str() { "encrypt" => 16, "decrypt" => 32, _ => 0 };
+            if bit == 0 || bits & bit != 0 {
+                let error = self.native_dom_exception("SyntaxError", "AES-GCM key usage is invalid or duplicate.")?;
+                return self.iterator_close(&mut iterator, Err(Fault::thrown(error)), host);
+            }
+            bits |= bit;
+        }
+        if bits == 0 { return self.hmac_error("SyntaxError", "An AES-GCM key needs a usage.").map(|_| 0); }
+        Ok(bits)
+    }
+
     fn hmac_import(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         self.hmac_secure("importKey", args, host)?;
         let format_value = self.copy_value(&args[0])?;
@@ -362,6 +395,19 @@ impl Runtime {
             if extractable { return self.hmac_error("SyntaxError", "KDF input key cannot be extractable."); }
             key.algorithm = if name.eq_ignore_ascii_case("HKDF") { KeyAlgorithm::Hkdf } else { KeyAlgorithm::Pbkdf2 };
             key.usages = usages;
+            return self.hmac_publish_key(key);
+        }
+        if name.eq_ignore_ascii_case("AES-GCM") {
+            let extractable = args[3].truthy();
+            let usages = self.aes_gcm_usages(&args[4], host)?;
+            self.hmac_secure("importKey", args, host)?;
+            if !matches!(key.bytes.len(), 16 | 32) {
+                return self.hmac_error("DataError", "AES-GCM raw key must be 128 or 256 bits.");
+            }
+            key.length_bits = key.bytes.len() * 8;
+            key.algorithm = KeyAlgorithm::AesGcm;
+            key.usages = usages;
+            key.extractable = extractable;
             return self.hmac_publish_key(key);
         }
         let Value::Object(algorithm_id) = args[2] else {
@@ -405,6 +451,9 @@ impl Runtime {
 
     fn hmac_import_jwk(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let name = self.hmac_algorithm_name(&args[2], host)?;
+        if name.eq_ignore_ascii_case("AES-GCM") {
+            return self.hmac_error("NotSupportedError", "AES-GCM JWK import is not supported.");
+        }
         let Value::Object(algorithm_id) = args[2] else {
             return self.hmac_error("SyntaxError", "HMAC import requires a hash algorithm.");
         };
@@ -583,8 +632,11 @@ impl Runtime {
         if !key.extractable {
             return self.hmac_error("InvalidAccessError", "HMAC key is not extractable.");
         }
-        if !matches!(key.algorithm, KeyAlgorithm::Hmac(_)) {
+        if !matches!(key.algorithm, KeyAlgorithm::Hmac(_) | KeyAlgorithm::AesGcm) {
             return self.hmac_error("InvalidAccessError", "HKDF key cannot be exported as HMAC.");
+        }
+        if format == "jwk" && key.algorithm == KeyAlgorithm::AesGcm {
+            return self.hmac_error("NotSupportedError", "AES-GCM JWK export is not supported.");
         }
         if format == "jwk" { return self.hmac_export_jwk(id); }
         let length = key.bytes.len();
@@ -905,6 +957,90 @@ impl Runtime {
         self.hmac_publish_key(key)
     }
 
+    fn aes_gcm_crypt(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure(method, args, host)?;
+        let name = self.hmac_algorithm_name(&args[0], host)?;
+        let Value::Object(algorithm_id) = args[0] else {
+            return self.hmac_error("SyntaxError", "AES-GCM parameters are required.");
+        };
+        let iv_value = self.get_property_with_host(algorithm_id, "iv", host)?;
+        let iv_range = self.binary_source_range(&iv_value)?;
+        if self.buffer_is_detached(iv_range.0) {
+            return Err(Fault::exception("TypeError", "AES-GCM IV is detached."));
+        }
+        if iv_range.2 != 12 {
+            return self.hmac_error("OperationError", "AES-GCM requires a 96-bit IV.");
+        }
+        let mut nonce = [0u8; 12];
+        nonce.copy_from_slice(self.binary_source_bytes(iv_range)?);
+        let aad_value = self.get_property_with_host(algorithm_id, "additionalData", host)?;
+        let aad_range = if matches!(aad_value, Value::Undefined) {
+            None
+        } else {
+            let range = self.binary_source_range(&aad_value)?;
+            if self.buffer_is_detached(range.0) {
+                return Err(Fault::exception("TypeError", "AES-GCM additional data is detached."));
+            }
+            Some(range)
+        };
+        let tag_value = self.get_property_with_host(algorithm_id, "tagLength", host)?;
+        if !matches!(tag_value, Value::Undefined) {
+            let primitive = self.primitive_with_hint(tag_value, false, host)?;
+            let number = primitive.script_number()?;
+            if !number.is_finite() || number < 0.0 || number > u32::MAX as f64 {
+                return Err(Fault::exception("TypeError", "AES-GCM tag length is outside unsigned long range."));
+            }
+            if number.trunc() as usize != 128 {
+                return self.hmac_error("OperationError", "AES-GCM requires a 128-bit tag.");
+            }
+        }
+        let data_range = self.binary_source_range(&args[2])?;
+        if self.buffer_is_detached(data_range.0) {
+            return Err(Fault::exception("TypeError", "AES-GCM data is detached."));
+        }
+        let aad_length = aad_range.map_or(0, |range| range.2);
+        if data_range.2 > 1_048_592 || aad_length > 1_048_576 {
+            return self.hmac_error("OperationError", "AES-GCM data exceeds the bounded input limit.");
+        }
+        self.hmac_secure(method, args, host)?;
+        if !name.eq_ignore_ascii_case("AES-GCM") {
+            return self.hmac_error("NotSupportedError", "Only AES-GCM encryption is supported.");
+        }
+        let Value::Object(id) = args[1] else {
+            return Err(Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."));
+        };
+        let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."))?;
+        let authority = if method == "encrypt" { 16 } else { 32 };
+        if key.algorithm != KeyAlgorithm::AesGcm || key.usages & authority == 0 {
+            return self.hmac_error("InvalidAccessError", "AES-GCM key lacks the requested usage.");
+        }
+        let secret = Sensitive(key.bytes.clone());
+        let peak = data_range.2.checked_mul(3).and_then(|n| n.checked_add(aad_length))
+            .and_then(|n| n.checked_add(secret.0.len())).and_then(|n| n.checked_add(64))
+            .ok_or_else(|| Fault::new("AES-GCM peak length overflow."))?;
+        if self.value_bytes.checked_add(peak).is_none_or(|total| total > self.limits.heap.retained_values) {
+            return Err(Fault::new("Retained value limit reached during AES-GCM."));
+        }
+        self.work(peak.saturating_mul(2))?;
+        self.check_execution_time()?;
+        let mut aad = Vec::new();
+        aad.try_reserve_exact(aad_length).map_err(|_| Fault::new("Unable to reserve AES-GCM additional data."))?;
+        if let Some(range) = aad_range { aad.extend_from_slice(self.binary_source_bytes(range)?); }
+        let mut input = Sensitive(Vec::new());
+        input.0.try_reserve_exact(data_range.2).map_err(|_| Fault::new("Unable to reserve AES-GCM data."))?;
+        input.0.extend_from_slice(self.binary_source_bytes(data_range)?);
+        self.check_execution_time()?;
+        let output = if method == "encrypt" {
+            crate::crypto_aes_gcm::seal(&secret.0, &nonce, &aad, &input.0)
+        } else {
+            crate::crypto_aes_gcm::open(&secret.0, &nonce, &aad, &input.0)
+        }.map_err(|_| Fault::exception("OperationError", "AES-GCM operation failed."))?;
+        let output = Sensitive(output);
+        let buffer = self.new_buffer(output.0.len())?;
+        self.buffer_bytes_mut(buffer)?.copy_from_slice(&output.0);
+        Ok(Value::Object(buffer))
+    }
+
     pub(super) fn crypto_subtle_hmac(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let result = match method {
             "importKey" => self.hmac_import(args, host),
@@ -913,6 +1049,7 @@ impl Runtime {
             "sign" | "verify" => self.hmac_sign_verify(method, args, host),
             "deriveBits" => self.kdf_derive_bits(args, host),
             "deriveKey" => self.kdf_derive_key(args, host),
+            "encrypt" | "decrypt" => self.aes_gcm_crypt(method, args, host),
             _ => unreachable!(),
         };
         let marker = self.inhibit_transient_collection_for("crypto-key-promise");

@@ -7,6 +7,93 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_protects_aes_gcm_note() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-note-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before protected note</title><body>
+<input id=draft value=before><script>
+var keyBytes=new Uint8Array(16),iv=new Uint8Array(12),note=new Uint8Array([110,111,116,101]);
+crypto.subtle.importKey('raw',keyBytes,{name:'AES-GCM'},false,['encrypt','decrypt'])
+.then(function(key){
+ if(!(key instanceof CryptoKey)||key.extractable||key.algorithm.name!=='AES-GCM'||key.algorithm.length!==128)throw Error('AES key policy');
+ return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,note).then(function(sealed){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,sealed).then(function(opened){
+   var bytes=new Uint8Array(opened);
+   if(bytes.length!==4||bytes[0]!==110||bytes[3]!==101)throw Error('AES note mismatch');
+   return sealed;
+  });
+ });
+}).then(function(sealed){
+ var changed=new Uint8Array(sealed);changed[changed.length-1]^=1;
+ return crypto.subtle.importKey('raw',keyBytes,{name:'AES-GCM'},false,['decrypt']).then(function(key){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,changed).then(function(){throw Error('Tampered note accepted')},function(e){if(e.name!=='OperationError')throw e;return true});
+ });
+}).then(function(){
+ if(document.getElementById('draft').value!=='before')throw Error('App note control changed');
+ document.title='Protected note ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"Protected note ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
+fn actual_app_local_document_refuses_invalid_aes_gcm_keys_and_tags() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-aes-gcm-policy-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before AES-GCM policy</title><body><script>
+var iv=new Uint8Array(12),data=new Uint8Array([1,2,3]);
+function refused(p,name){return p.then(function(){throw Error('Forbidden AES-GCM operation')},function(e){if(e.name!==name)throw e;return true});}
+var imports=Promise.all([
+ refused(crypto.subtle.importKey('raw',new Uint8Array(15),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('raw',new Uint8Array(24),{name:'AES-GCM'},false,['encrypt']),'DataError'),
+ refused(crypto.subtle.importKey('jwk',{}, {name:'AES-GCM'},false,['encrypt']),'NotSupportedError'),
+ refused(crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['sign']),'SyntaxError')
+]);
+var keyChecks=crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encrypt','decrypt']).then(function(key){
+ return Promise.all([
+  refused(crypto.subtle.exportKey('raw',key),'InvalidAccessError'),
+  refused(crypto.subtle.encrypt({name:'AES-GCM',iv:new Uint8Array(8)},key,data),'OperationError'),
+  refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv,tagLength:96},key,data),'OperationError'),
+  refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv},Object.create(CryptoKey.prototype),data),'TypeError'),
+  crypto.subtle.encrypt({name:'AES-GCM',iv:iv,additionalData:new Uint8Array([7])},key,data).then(function(sealed){
+   return refused(crypto.subtle.decrypt({name:'AES-GCM',iv:iv,additionalData:new Uint8Array([8])},key,sealed),'OperationError');
+  })
+ ]);
+});
+var usages=Promise.all([
+ crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['decrypt']).then(function(key){return refused(crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,data),'InvalidAccessError')}),
+ crypto.subtle.importKey('raw',new Uint8Array(16),{name:'AES-GCM'},false,['encrypt']).then(function(key){return refused(crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,new Uint8Array(16)),'InvalidAccessError')})
+]);
+var aes256=crypto.subtle.importKey('raw',new Uint8Array(32),{name:'AES-GCM'},true,['encrypt','decrypt']).then(function(key){
+ if(!key.extractable||key.algorithm.length!==256)throw Error('AES-256 key metadata');
+ return crypto.subtle.exportKey('raw',key).then(function(raw){
+  if(new Uint8Array(raw).length!==32)throw Error('AES-256 raw export');
+  return crypto.subtle.encrypt({name:'AES-GCM',iv:iv,additionalData:new Uint8Array([7]),tagLength:128},key,data);
+ }).then(function(sealed){return crypto.subtle.decrypt({name:'AES-GCM',iv:iv,additionalData:new Uint8Array([7])},key,sealed)}).then(function(opened){
+  var bytes=new Uint8Array(opened);if(bytes.length!==3||bytes[0]!==1||bytes[2]!==3)throw Error('AES-256 AAD round trip');
+ });
+});
+Promise.all([imports,keyChecks,usages,aes256]).then(function(){document.title='AES-GCM policy ready';});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"AES-GCM policy ready");
+}
+
+#[test]
 fn actual_app_local_document_derives_pbkdf2_authentication_key() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-pbkdf2-{}.html", std::process::id(),
