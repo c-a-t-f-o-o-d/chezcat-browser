@@ -7,6 +7,32 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn actual_app_local_document_persists_hmac_jwk() {
+    let file = Fixture(std::env::temp_dir().join(format!(
+        "chezcat-app-jwk-{}.html", std::process::id(),
+    )));
+    std::fs::write(&file.0, r#"<!doctype html><title>Before JWK</title><body>
+<input id=draft value=before><script>
+crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256',length:256},true,['sign'])
+.then(function(key){return crypto.subtle.exportKey('jwk',key)})
+.then(function(jwk){return crypto.subtle.importKey('jwk',jwk,{name:'HMAC',hash:'SHA-256'},false,['sign'])})
+.then(function(restored){return crypto.subtle.sign('HMAC',restored,new Uint8Array([1]))})
+.then(function(mac){
+  if(new Uint8Array(mac).length!==32||document.getElementById('draft').value!=='before')throw Error('App JWK');
+  document.title='JWK App ready';
+});
+</script></body>"#).unwrap();
+    let mut app=App::new();
+    app.resize(640,480);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed&&!app.is_loading(),"{}",app.status);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",app.scripting.as_ref().unwrap().report());
+    assert_eq!(app.document.title,"JWK App ready");
+    assert!(app.forms.controls.values().any(|control| control.value.text()=="before"));
+}
+
+#[test]
 fn actual_app_local_document_generates_and_exports_hmac_key() {
     let file = Fixture(std::env::temp_dir().join(format!(
         "chezcat-app-key-lifecycle-{}.html", std::process::id(),
