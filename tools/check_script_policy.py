@@ -24,7 +24,8 @@ import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tools" / "https-demo"
-SOURCE_LIMIT = 16 * 1024 * 1024
+LARGE_SOURCE_BYTES = 16 * 1024 * 1024
+SOURCE_LIMIT = 32 * 1024 * 1024
 
 
 class Server(ThreadingHTTPServer):
@@ -191,11 +192,13 @@ if(largeSourceStarted===1 && largeSourceAccepted===1)document.title='Parser sour
             mime = "text/javascript"
             extra.append(("Set-Cookie", "thirdparty=bad; Secure; Path=/"))
             body = "var remote=7;"
+        elif self.path == "/forbidden.js":
+            mime, body = "text/javascript", "document.title='Forbidden script ran';"
         elif self.path == "/not-js.js":
             body = "throw Error('MIME restriction failed');"
         elif self.path in ("/large.js", "/oversize.js"):
             mime = "text/javascript"
-            length = SOURCE_LIMIT + int(self.path == "/oversize.js")
+            length = LARGE_SOURCE_BYTES if self.path == "/large.js" else SOURCE_LIMIT + 1
             start = "var largeSourceStarted=1;/*"
             tail = "*/var largeSourceAccepted=1;"
             body = start + "x" * (length - len(start) - len(tail)) + tail
@@ -281,9 +284,9 @@ def exercise(browser, folder, results, selected=None):
         run("/csp-direct", "CSP refusal OK", ["/csp-direct"], [], "Content Security Policy")
         run("/csp-redirect", "CSP refusal OK", ["/csp-redirect", "/leave.js"], [], "Content Security Policy")
         run("/parser-csp-redirect", "Parser CSP redirect OK", ["/parser-csp-redirect", "/leave.js"], [], "Content Security Policy")
-        run("/cors", "CORS refusal OK", ["/cors"], [], "CORS-mode")
-        run("/parser-cors", "Parser CORS OK", ["/parser-cors"], [], "CORS-mode")
-        run("/integrity", "Integrity refusal OK", ["/integrity"], [], "Subresource Integrity")
+        run("/cors", "CORS refusal OK", ["/cors"], ["/asset.js"], "CORS response is missing Access-Control-Allow-Origin.")
+        run("/parser-cors", "Parser CORS OK", ["/parser-cors"], ["/forbidden.js"], "CORS response is missing Access-Control-Allow-Origin.")
+        run("/integrity", "Integrity refusal OK", ["/integrity"], ["/asset.js"], "Subresource Integrity")
         run("/mixed", "Mixed content refusal OK", ["/mixed"], [], "mixed content")
         run("/mime", "MIME refusal OK", ["/mime"], ["/not-js.js"], "JavaScript Content-Type")
         run("/large", "Large script OK", ["/large"], ["/large.js"])
@@ -291,7 +294,7 @@ def exercise(browser, folder, results, selected=None):
         run("/oversize", "Source limit OK", ["/oversize"], ["/oversize.js"], "Decompressed data exceeds its output limit")
         run("/corp", "CORP refusal OK", ["/corp"], ["/corp.js"], "Cross-Origin-Resource-Policy")
         run("/corp-site-allow", "CORP same-site OK", ["/corp-site-allow"], ["/corp-site.js"])
-        run("/corp-site-deny", "CORP site refusal OK", ["/corp-site-deny"], ["/corp-site.js"], "same-site requires")
+        run("/corp-site-deny", "CORP site refusal OK", ["/corp-site-deny"], ["/corp-site.js"], "Cross-Origin-Resource-Policy same-site blocked")
         run("/corp-cross", "CORP cross-origin OK", ["/corp-cross"], ["/corp-cross.js"])
         run("/corp-redirect", "CORP redirect refusal OK", ["/corp-redirect"], ["/corp-bounce.js"], "Cross-Origin-Resource-Policy")
         run("/parser-corp", "Parser CORP OK", ["/parser-corp"], ["/corp.js"], "Cross-Origin-Resource-Policy")
