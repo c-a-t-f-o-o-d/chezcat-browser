@@ -472,7 +472,7 @@ fn ietf_protocol_ipv6_remainder_requires_lna_with_global_exceptions() {
         generation: 0,
     };
     for ip in ["2001:1::4", "2001:5::1", "2001:10::1", "2001:100::1",
-        "2001:1ff::1"] {
+        "2001:1ff::1", "2001:1f::1", "2001:30::1", "2001:3f::1"] {
         let peer = endpoint(ip);
         let trace = network_trace::Trace::default();
         let ticket = trace.begin("GET", &target.display(), "image");
@@ -486,7 +486,7 @@ fn ietf_protocol_ipv6_remainder_requires_lna_with_global_exceptions() {
         assert_eq!(lna_address_space(peer.ip()), AddressSpace::Local, "{ip}");
     }
     for ip in ["2001:1::1", "2001:1::2", "2001:1::3", "2001:3::1",
-        "2001:4:112::1", "2001:20::1", "2001:30::1", "2001:200::1"] {
+        "2001:4:112::1", "2001:20::1", "2001:2f::1", "2001:200::1"] {
         assert_eq!(lna_address_space(ip.parse().unwrap()), AddressSpace::Public, "{ip}");
     }
     let public = endpoint("2001:1::3");
