@@ -118,3 +118,93 @@ fn native_leaf_getter_keeps_receiver_step_and_deadline_guards_and_recovers() {
         assert!(runtime.transient_registration_is_empty());
     }
 }
+
+#[test]
+fn argumentless_node_getter_preserves_native_checks_and_effect_order() {
+    struct Trace {
+        specialized: bool,
+        reject: &'static str,
+        events: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl Host for Trace {
+        fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected property read") }
+        fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected property write") }
+        fn native_leaf_getter(&self, object: u32, method: &str) -> bool {
+            self.specialized && object == 900 && method == "\0Node.get.firstChild"
+        }
+        fn native_access_owner(&self, _: u32) -> Option<u32> { Some(42) }
+        fn validate_window_access(&self, caller: Option<u32>, target: u32) -> Result<(), String> {
+            self.events.borrow_mut().push("access");
+            assert_eq!((caller, target), (None, 42));
+            if self.reject == "access" { Err("inaccessible node".into()) } else { Ok(()) }
+        }
+        fn required_arguments(&self, _: u32, _: &str) -> usize {
+            self.events.borrow_mut().push("arity");
+            usize::from(self.reject == "arity")
+        }
+        fn native_operation_caller(&mut self, caller: Option<u32>) {
+            assert_eq!(caller, None);
+            self.events.get_mut().push("caller");
+        }
+        fn validate_call(&self, _: u32, _: &str, args: &[Value]) -> Result<(), (&'static str, String)> {
+            assert!(args.is_empty());
+            self.events.borrow_mut().push("validate");
+            if self.reject == "validate" { Err(("TypeError", "invalid getter receiver".into())) } else { Ok(()) }
+        }
+        fn validate_dictionary_call(
+            &mut self, _: u32, _: &str, args: &[Value], fields: Option<&[(&str, Value)]>,
+        ) -> Result<(), (&'static str, String)> {
+            assert!(args.is_empty() && fields.is_none());
+            self.events.get_mut().push("dictionary");
+            if self.reject == "dictionary" { Err(("TypeError", "getter dictionary refused".into())) } else { Ok(()) }
+        }
+        fn prepare_native_microtask(
+            &mut self, _: u32, _: &str, args: &[Value], setter: bool,
+        ) -> Result<Option<u64>, String> {
+            assert!(args.is_empty() && !setter);
+            self.events.get_mut().push("reserve");
+            Ok(Some(1))
+        }
+        fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+            assert_eq!((object, method), (900, "\0Node.get.firstChild"));
+            assert!(args.is_empty());
+            self.events.get_mut().push("getter");
+            if self.reject == "getter" { Err("getter failed".into()) } else { Ok(Value::Host(901)) }
+        }
+        fn begin_pending_blank_frame_load(&mut self) -> Result<Option<usize>, String> {
+            self.events.get_mut().push("blank-frame");
+            Ok(None)
+        }
+        fn finish_native_microtask(&mut self, ticket: u64) -> bool {
+            assert_eq!(ticket, 1);
+            self.events.get_mut().push("finish");
+            false
+        }
+    }
+
+    for reject in ["", "access", "arity", "validate", "dictionary", "getter"] {
+        let mut observations = Vec::new();
+        for specialized in [false, true] {
+            let mut runtime = Runtime::with_limits(limits::BROWSER);
+            let function = runtime.host_method(900, "\0Node.get.firstChild").unwrap();
+            runtime.begin_job();
+            let mut host = Trace { specialized, reject, events: Default::default() };
+            let result = runtime.call_value(function, &[], Value::Host(900), &mut host)
+                .map(|value| matches!(value, Value::Host(901)))
+                .map_err(Fault::display);
+            assert_eq!(result.is_ok(), reject.is_empty());
+            assert!(runtime.transient_registration_is_empty());
+            assert_eq!(runtime.call_depth, 0);
+            observations.push((result, host.events.into_inner(), runtime.job_usage()));
+        }
+        assert_eq!(observations[0], observations[1], "failure stage {reject:?}");
+        if reject.is_empty() {
+            assert_eq!(observations[1].0, Ok(true));
+            assert_eq!(observations[1].1, [
+                "access", "arity", "caller", "validate", "caller", "dictionary",
+                "reserve", "caller", "getter", "blank-frame", "finish",
+            ]);
+        }
+    }
+}
