@@ -110,3 +110,57 @@ fn css_box_spacing_whole_exact_budgets_output_limit_and_atomic_recovery() {
     p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--margin:kept","margin","","",0,&mut p.state).unwrap(),None);
     run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.margin='6px';s.padding='10px';s.margin='';s.padding='';if(s.margin!==''||s.padding!==''||s.opacity!=='0.5')throw 'funded recovery';");
 }
+
+#[test]
+fn css_box_spacing_physical_readbacks_expand_shorthands_without_mutation() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,names=['top','right','bottom','left'],camel=['Top','Right','Bottom','Left'];
+for(var family of ['margin','padding']) {
+ for(var row of [['0','0','0','0','0'],['1px','1px','1px','1px','1px'],['1px 2px','1px','2px','1px','2px'],['1px 2px 3px','1px','2px','3px','2px'],['1px 2px 3px 4px','1px','2px','3px','4px'],['calc(1px + 2px) 5%','calc(1px + 2px)','5%','calc(1px + 2px)','5%']]) {
+  t.setAttribute('style',family+':'+row[0]+'!important;opacity:0.5;--Tone:red');var before=t.getAttribute('style'),count=s.length,first=s[0],o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+  for(var i=0;i<4;i++)if(s.getPropertyValue(family+'-'+names[i])!==row[i+1]||s[family+camel[i]]!==row[i+1]||s.getPropertyPriority(family+'-'+names[i])!=='important')throw 'physical spacing component';
+  if(t.getAttribute('style')!==before||s.length!==count||s[0]!==first||o.takeRecords().length)throw 'readback mutated declaration';o.disconnect();
+ }
+ for(var value of ['initial','inherit','unset','revert','revert-layer']){t.setAttribute('style',family+':'+value);for(var side of names)if(s.getPropertyValue(family+'-'+side)!==value)throw 'wide spacing component';}
+ for(var row of [[family+'-left:9px;'+family+':1px 2px','2px'],[family+':1px 2px;'+family+'-left:9px','9px'],[family+'-left:9px!important;'+family+':1px 2px','9px'],[family+':1px 2px!important;'+family+'-left:9px','2px'],[family+'-left:9px!important;'+family+':1px 2px!important','2px'],[family+':1px 2px!important;'+family+'-left:9px!important','9px'],[family+'-left:9px;'+family+':bogus','9px'],[family+':1px 2px;'+family+'-left:bogus','2px'],[family.toUpperCase()+':/* var(--Ignored) */3px/**/4px !/**/important','4px']]){t.setAttribute('style',row[0]);if(s.getPropertyValue(family+'-left')!==row[1])throw 'physical spacing priority/source order';}
+ for(var value of ['var(--Gutter)','var(--Gutter, 1px 2px)','calc(var(--Gutter) + 1px)']){t.setAttribute('style',family+'-left:9px;'+family+':'+value+'!important');if(s.getPropertyValue(family)!==value)throw 'pending raw shorthand';for(var side of names)if(s.getPropertyValue(family+'-'+side)!==''||s.getPropertyPriority(family+'-'+side)!=='important')throw 'pending physical spacing';}
+}
+t.setAttribute('style','margin:-2px auto 3px -4px;padding:5px 6px');if(s.marginTop!=='-2px'||s.marginRight!=='auto'||s.marginBottom!=='3px'||s.marginLeft!=='-4px'||s.paddingLeft!=='6px')throw 'margin range and distinct family';
+"#);
+}
+
+#[test]
+fn css_box_spacing_physical_readbacks_preserve_raw_mutation_and_detached_handles() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;t.setAttribute('style','margin:1px 2px;padding:3px 4px;opacity:0.5');
+s.marginLeft='8px';s.paddingTop='9px';if(s.margin!=='1px 2px'||s.padding!=='3px 4px'||s.marginLeft!=='8px'||s.marginRight!=='2px'||s.marginTop!=='1px'||s.paddingTop!=='9px'||s.paddingRight!=='4px'||s.paddingBottom!=='3px'||s.opacity!=='0.5')throw 'raw mutation selection';
+var raw=t.getAttribute('style');if(raw.indexOf('margin:1px 2px')<0||raw.indexOf('padding:3px 4px')<0)throw 'readback rewrote parents';
+var o=new MutationObserver(function(){});o.observe(t,{attributes:true});s.marginLeft='bogus';s.paddingTop='-1px';if(t.getAttribute('style')!==raw||s.marginLeft!=='8px'||s.paddingTop!=='9px'||o.takeRecords().length)throw 'invalid mutation changed getter';o.disconnect();
+t.remove();if(s.marginBottom!=='1px'||s.paddingLeft!=='4px')throw 'detached spacing read';s.margin='5px 6px';s.padding='7px 8px';if(s.marginLeft!=='6px'||s.paddingTop!=='7px')throw 'detached whole reset';document.body.appendChild(t);if(s.marginLeft!=='6px'||s.paddingRight!=='8px')throw 'reattached spacing read';
+s.margin='';if(s.marginLeft!==''||s.marginTop!==''||s.paddingTop!=='7px'||s.opacity!=='0.5')throw 'separate family removal';s.padding='';if(s.paddingTop!==''||s.paddingLeft!=='')throw 'whole padding removal';
+"#);
+}
+
+#[test]
+fn css_box_spacing_physical_readbacks_exact_work_copy_refusal_and_recovery() {
+    let(d,_f,mut p)=fixture();
+    let source="margin:/* var(--Ignored) */calc(1px + 2px) 4px!important;margin-left:9px;padding:5px 6px 7px 8px!important;padding-top:9px";
+    for(family,expected)in [("margin",["calc(1px + 2px)","4px","calc(1px + 2px)","4px"]),("padding",["5px","6px","7px","8px"])] {
+        for(side,value)in ["top","right","bottom","left"].into_iter().zip(expected) {
+            let name=format!("{family}-{side}");p.begin_job();let work=p.state.host_work;let copies=p.state.copy_work;
+            assert_eq!(super::winner(source,&name,&mut p.state).unwrap().unwrap().1,value);
+            let used_work=work-p.state.host_work;let used_copies=copies-p.state.copy_work;assert!(used_work>1&&used_copies>1);
+            for copy_budget in [false,true] {for budget in [0,if copy_budget{used_copies-1}else{used_work-1},if copy_budget{used_copies}else{used_work}] {
+                p.begin_job();p.state.host_work=used_work;p.state.copy_work=used_copies;
+                if copy_budget{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+                let commits=p.state.dom_commits;let nodes=d.nodes.len();let result=super::winner(source,&name,&mut p.state);
+                assert_eq!(result.is_ok(),budget==if copy_budget{used_copies}else{used_work});
+                if let Ok(Some((_,raw)))=result{assert_eq!(raw,value);}
+                assert_eq!(p.state.dom_commits,commits);assert_eq!(d.nodes.len(),nodes);
+            }}
+            p.begin_job();assert_eq!(super::winner(source,&name,&mut p.state).unwrap().unwrap().1,value);
+        }
+    }
+}
