@@ -5330,6 +5330,12 @@ impl Host for Bridge<'_> {
             };
             if inherited { return false; }
         }
+        // For ordinary elements only the native catalogue can produce a host
+        // own property. Reject other names before checking every inherited
+        // interface. The VM still resolves live descriptors and prototypes.
+        if self.direct_element_name(object, property) { return true; }
+        let element = self.element_expando_receiver(object) && self.inert_interface(object).is_none();
+        if element && !self.element_native_property(object, property) { return false; }
         if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
         if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
@@ -5510,7 +5516,7 @@ impl Host for Bridge<'_> {
             || self.message_instance(object).is_some() {return false;}
         if property=="prototype"&&self.location_instance_owner(object).is_some(){return false;}
         if object==DOCUMENT {return property == "all" || self.document_native_property(property);}
-        if self.element_expando_receiver(object) {return self.element_native_property(object,property);}
+        if element { return true; }
         if self.attr_receiver(object) { return self.attr_native_member(property); }
         if self.character_data_author_receiver(object) {
             return matches!(property, "data" | "length" | "nodeValue" | "ownerDocument" | "isConnected" | "baseURI")
@@ -5529,6 +5535,7 @@ impl Host for Bridge<'_> {
             || self.text_or_comment_receiver(object) || self.ordinary_event_owner(object).is_some() || self.named_map_receiver(object)
     }
     fn ordinary_lookup_tail_property(&self,object:u32,property:&str)->bool {
+        if self.direct_element_name(object, property) { return false; }
         // LegacyOverrideBuiltIns keeps every supported native named property
         // ahead of this tail; only absent names reach author prototype members.
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
@@ -7748,6 +7755,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if self.direct_element_name(object, property) { return None; }
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
             return match property { "item" => Some("item"), "contains" => Some("contains"), _ => None };
         }
@@ -9320,9 +9328,10 @@ impl Host for Bridge<'_> {
         // Walkers read several links per node. Route main-tree links straight
         // to the usual checked DOM getter, including its live topology checks.
         // Adopted nodes keep their inert document's dispatch.
-        if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling" | "parentNode"
-            | "nodeType" | "nodeName")
-            && node_index(object).is_some() && self.inert_interface(object).is_none()
+        if self.direct_element_name(object, property)
+            || matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling" | "parentNode"
+                | "nodeType" | "nodeName")
+                && node_index(object).is_some() && self.inert_interface(object).is_none()
         {
             self.state.work(1)?;
             return self.dom_get(object, property)?
@@ -12018,6 +12027,50 @@ mod tests {
             if stop { assert_eq!(doc.title, "waiting a micro"); }
             if !stop && !exhaust_budget { assert_eq!(doc.title, "waiting a micro b micro content"); }
         }
+    }
+
+    #[test]
+    fn element_walk_routes_live_names_and_ordinary_keys_on_each_visit() {
+        let (doc, _, _, outcome) = setup(
+            "<body><main id=tree><section></section><section></section></main>\
+             <form id=owner><input name=walkValue></form></body>",
+            &[r#"
+                var root = document.getElementById("tree");
+                var first = root.firstChild, second = first.nextSibling;
+                var reads = 0;
+                function walk() {
+                    var result = "";
+                    for (var child = root.firstChild; child; child = child.nextSibling) {
+                        if (child.localName !== "section" || child.tagName !== "SECTION" ||
+                            child.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+                            child.prefix !== null) throw "live element identity";
+                        result += child.walkValue;
+                    }
+                    return result;
+                }
+                if (first.walkValue !== undefined) throw "initial absence";
+                Object.defineProperty(Object.getPrototypeOf(first), "walkValue", {
+                    configurable: true,
+                    get: function () { reads++; return this === first ? "a" : "b"; }
+                });
+                if (walk() !== "ab" || reads !== 2) throw "receiver";
+                Object.defineProperty(first, "walkValue", {value: "x", configurable: true});
+                root.appendChild(first);
+                if (walk() !== "bx" || reads !== 3) throw "own value or order";
+                delete first.walkValue;
+                if (walk() !== "ba" || reads !== 5) throw "prototype after delete";
+                delete Object.getPrototypeOf(first).walkValue;
+                if (first.walkValue !== undefined) throw "stale inherited value";
+                var owner = document.getElementById("owner");
+                if (owner.walkValue !== owner.firstChild) throw "named form control";
+                var svg = document.createElementNS("http://www.w3.org/2000/svg", "x:sample");
+                if (svg.prefix !== "x" || svg.localName !== "sample" ||
+                    svg.tagName !== "x:sample") throw "qualified name";
+                document.title = "walked";
+            "#],
+        );
+        assert_eq!(outcome.errors, 0, "{:?}", outcome);
+        assert_eq!(doc.title, "walked");
     }
 
     fn setup(source: &str, scripts: &[&str]) -> (Document, Forms, Page, Outcome) {
