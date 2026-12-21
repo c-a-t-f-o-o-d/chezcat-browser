@@ -257,6 +257,8 @@ impl Runtime {
                     KeyAlgorithm::AesGcm => {
                         if usages & 16 != 0 { values.push(Value::String("encrypt".into())); }
                         if usages & 32 != 0 { values.push(Value::String("decrypt".into())); }
+                        if usages & 64 != 0 { values.push(Value::String("wrapKey".into())); }
+                        if usages & 128 != 0 { values.push(Value::String("unwrapKey".into())); }
                     }
                 }
                 self.array_from_values(&values)
@@ -358,7 +360,7 @@ impl Runtime {
                 Ok(entry) => entry,
                 Err(error) => return self.iterator_close(&mut iterator, Err(error), host),
             };
-            let bit = match entry.as_str() { "encrypt" => 16, "decrypt" => 32, _ => 0 };
+            let bit = match entry.as_str() { "encrypt" => 16, "decrypt" => 32, "wrapKey" => 64, "unwrapKey" => 128, _ => 0 };
             if bit == 0 || bits & bit != 0 {
                 let error = self.native_dom_exception("SyntaxError", "AES-GCM key usage is invalid or duplicate.")?;
                 return self.iterator_close(&mut iterator, Err(Fault::thrown(error)), host);
@@ -778,6 +780,8 @@ impl Runtime {
             let mut names = Vec::new();
             if usages & 16 != 0 { names.push(Value::String("encrypt".into())); }
             if usages & 32 != 0 { names.push(Value::String("decrypt".into())); }
+            if usages & 64 != 0 { names.push(Value::String("wrapKey".into())); }
+            if usages & 128 != 0 { names.push(Value::String("unwrapKey".into())); }
             let ops = self.array_from_values(&names)?;
             self.store_property(object, "kty".into(), Value::String("oct".into()), Some((true, true, true)))?;
             self.store_property(object, "k".into(), Value::String(encoded), Some((true, true, true)))?;
@@ -1177,7 +1181,7 @@ impl Runtime {
             return Err(Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."));
         };
         let key = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."))?;
-        let authority = if method == "encrypt" { 16 } else { 32 };
+        let authority = match method { "encrypt" => 16, "decrypt" => 32, "wrapKey" => 64, "unwrapKey" => 128, _ => unreachable!() };
         if key.algorithm != KeyAlgorithm::AesGcm || key.usages & authority == 0 {
             return self.hmac_error("InvalidAccessError", "AES-GCM key lacks the requested usage.");
         }
@@ -1197,7 +1201,7 @@ impl Runtime {
         input.0.try_reserve_exact(data_range.2).map_err(|_| Fault::new("Unable to reserve AES-GCM data."))?;
         input.0.extend_from_slice(self.binary_source_bytes(data_range)?);
         self.check_execution_time()?;
-        let output = if method == "encrypt" {
+        let output = if matches!(method, "encrypt" | "wrapKey") {
             crate::crypto_aes_gcm::seal_with_iv(&secret.0, &iv[..iv_range.2], &aad, &input.0, tag_bytes)
         } else {
             crate::crypto_aes_gcm::open_with_iv(&secret.0, &iv[..iv_range.2], &aad, &input.0, tag_bytes)
@@ -1206,6 +1210,72 @@ impl Runtime {
         let buffer = self.new_buffer(output.0.len())?;
         self.buffer_bytes_mut(buffer)?.copy_from_slice(&output.0);
         Ok(Value::Object(buffer))
+    }
+
+    fn aes_gcm_wrap_key(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("wrapKey", args, host)?;
+        let format_value = self.copy_value(&args[0])?;
+        let format = self.hmac_text(format_value, host)?;
+        if format != "raw" { return self.hmac_error("NotSupportedError", "Only raw AES-GCM key wrapping is supported."); }
+        let Value::Object(id) = args[1] else {
+            return Err(Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."));
+        };
+        let key = self.object(id)?.crypto_key.as_ref()
+            .ok_or_else(|| Fault::exception("TypeError", "A genuine AES-GCM CryptoKey is required."))?;
+        if key.algorithm != KeyAlgorithm::AesGcm {
+            return self.hmac_error("NotSupportedError", "Only AES-GCM raw keys can be wrapped.");
+        }
+        if !key.extractable { return self.hmac_error("InvalidAccessError", "Wrapped key is not extractable."); }
+        let raw = Sensitive(key.bytes.clone());
+        self.hmac_secure("wrapKey", args, host)?;
+        let marker = self.inhibit_transient_collection_for("crypto-key-wrap");
+        let result = (|| {
+            let input = self.new_buffer(raw.0.len())?;
+            self.buffer_bytes_mut(input)?.copy_from_slice(&raw.0);
+            let crypt_args = [args[3].clone(), args[2].clone(), Value::Object(input)];
+            let result = self.aes_gcm_crypt("wrapKey", &crypt_args, host);
+            self.buffer_bytes_mut(input)?.fill(0);
+            result
+        })();
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    fn aes_gcm_unwrap_key(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.hmac_secure("unwrapKey", args, host)?;
+        let format_value = self.copy_value(&args[0])?;
+        let format = self.hmac_text(format_value, host)?;
+        if format != "raw" { return self.hmac_error("NotSupportedError", "Only raw AES-GCM key unwrapping is supported."); }
+        let name = self.hmac_algorithm_name(&args[4], host)?;
+        if !name.eq_ignore_ascii_case("AES-GCM") {
+            return self.hmac_error("NotSupportedError", "Only AES-GCM raw keys can be unwrapped.");
+        }
+        let extractable = args[5].truthy();
+        let usages = self.aes_gcm_usages(&args[6], host)?;
+        self.hmac_secure("unwrapKey", args, host)?;
+        let marker = self.inhibit_transient_collection_for("crypto-key-unwrap");
+        let result = (|| {
+            let crypt_args = [args[3].clone(), args[2].clone(), args[1].clone()];
+            let Value::Object(output) = self.aes_gcm_crypt("unwrapKey", &crypt_args, host)? else {
+                return Err(Fault::new("AES-GCM unwrapping did not produce key bytes."));
+            };
+            let decoded = (|| {
+                let raw = Sensitive(self.buffer_bytes(output)?.to_vec());
+                if !matches!(raw.0.len(), 16 | 24 | 32) {
+                    return self.hkdf_error("DataError", "AES-GCM raw key must be 128, 192 or 256 bits.");
+                }
+                Ok(raw)
+            })();
+            self.buffer_bytes_mut(output)?.fill(0);
+            let mut raw = decoded?;
+            let length_bits = raw.0.len() * 8;
+            self.hmac_publish_key(Key {
+                bytes: std::mem::take(&mut raw.0), algorithm: KeyAlgorithm::AesGcm,
+                usages, length_bits, extractable,
+            })
+        })();
+        self.restore_transient_marker(marker);
+        result
     }
 
     pub(super) fn crypto_subtle_hmac(&mut self, method: &str, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
@@ -1217,6 +1287,8 @@ impl Runtime {
             "deriveBits" => self.kdf_derive_bits(args, host),
             "deriveKey" => self.kdf_derive_key(args, host),
             "encrypt" | "decrypt" => self.aes_gcm_crypt(method, args, host),
+            "wrapKey" => self.aes_gcm_wrap_key(args, host),
+            "unwrapKey" => self.aes_gcm_unwrap_key(args, host),
             _ => unreachable!(),
         };
         let marker = self.inhibit_transient_collection_for("crypto-key-promise");

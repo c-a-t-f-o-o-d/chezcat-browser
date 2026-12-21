@@ -12354,7 +12354,7 @@ impl Runtime {
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
         let observation = self.prepare_operation_observation(object,method,args,host)?;
         let mut script_candidates = DynamicScriptCandidates::default();
-        let result=if object == SUBTLE_CRYPTO_HANDLE && matches!(method, "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt") {
+        let result=if object == SUBTLE_CRYPTO_HANDLE && matches!(method, "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey") {
             self.crypto_subtle_hmac(method, args, host)
         } else if object == SUBTLE_CRYPTO_HANDLE && method == "digest" {
             self.crypto_subtle_digest(args, host)
