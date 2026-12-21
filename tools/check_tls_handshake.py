@@ -40,6 +40,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from check_x509 import pss_public_key_certificate
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT/'tools/https-demo'
@@ -153,6 +154,9 @@ SIGNATURES = [
     SignatureScheme(0x0804, "RSA_PSS_RSAE_SHA256", "RSA", hashes.SHA256),
     SignatureScheme(0x0805, "RSA_PSS_RSAE_SHA384", "RSA", hashes.SHA384),
     SignatureScheme(0x0806, "RSA_PSS_RSAE_SHA512", "RSA", hashes.SHA512),
+    SignatureScheme(0x0809, "RSA_PSS_PSS_SHA256", "RSA-PSS", hashes.SHA256),
+    SignatureScheme(0x080a, "RSA_PSS_PSS_SHA384", "RSA-PSS", hashes.SHA384),
+    SignatureScheme(0x080b, "RSA_PSS_PSS_SHA512", "RSA-PSS", hashes.SHA512),
     SignatureScheme(0x0403, "ECDSA_SECP256R1_SHA256", "P256", hashes.SHA256),
     SignatureScheme(0x0503, "ECDSA_SECP384R1_SHA384", "P384", hashes.SHA384),
 ]
@@ -247,7 +251,9 @@ def ephemeral_identity(directory, key_type):
     # Mixed paths exercise certificate issuer dispatch as part of real TLS:
     # P-384 CA -> RSA issuer -> P-256 leaf, and RSA CA -> P-256 issuer -> P-384 leaf.
     rsa_key = lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    if key_type == "P256":
+    if key_type == "RSA-PSS":
+        root_key, issuer_key, leaf_key = rsa_key(), rsa_key(), rsa_key()
+    elif key_type == "P256":
         root_key, issuer_key, leaf_key = ec.generate_private_key(ec.SECP384R1()), rsa_key(), ec.generate_private_key(ec.SECP256R1())
     else:
         root_key, issuer_key, leaf_key = rsa_key(), ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP384R1())
@@ -272,6 +278,8 @@ def ephemeral_identity(directory, key_type):
     root = issue(root_name, root_key.public_key(), root_name, root_key, True, 1)
     issuer = issue(issuer_name, issuer_key.public_key(), root_name, root_key, True, 0)
     leaf = issue(leaf_name, leaf_key.public_key(), issuer_name, issuer_key, False)
+    if key_type == "RSA-PSS":
+        leaf = pss_public_key_certificate(leaf, issuer_key)
     trust_file = directory / (key_type.lower() + "-ca.pem")
     trust_file.write_bytes(root.public_bytes(serialization.Encoding.PEM))
     return {"key": leaf_key, "chain": [leaf, issuer], "trust_file": trust_file}
@@ -324,6 +332,9 @@ def server(listener, suite, scheme, identity, mode, fragmented, result):
                 proof_hash = bytes([proof_hash[0] ^ 1]) + proof_hash[1:]
             signed = b" " * 64 + b"TLS 1.3, server CertificateVerify\0" + proof_hash
             selected_scheme = scheme
+            if mode == "wrong_key_scheme":
+                selected_scheme = next(item for item in SIGNATURES
+                                       if item.wire == (0x0809 if scheme.key_type == "RSA" else 0x0804))
             if mode == "bad_curve":
                 selected_scheme = next(item for item in SIGNATURES
                                        if item.key_type == ("P384" if scheme.key_type == "P256" else "P256"))
@@ -395,8 +406,11 @@ def check(client, identities):
     cases = [(suite, scheme, mode, fragmented)
              for suite in SUITES for scheme in SIGNATURES
              for mode in ["valid", "bad_cv", "bad_finished"] for fragmented in [False, True]]
+    cases.extend((suite, scheme, "wrong_key_scheme", True)
+                 for suite in SUITES for scheme in SIGNATURES
+                 if scheme.wire in (0x0804, 0x0809))
     cases.extend((suite, scheme, "bad_curve", True)
-                 for suite in SUITES for scheme in SIGNATURES if scheme.key_type != "RSA")
+                 for suite in SUITES for scheme in SIGNATURES if scheme.key_type in ("P256", "P384"))
     failures = []
     passed = 0
     authenticated = 0
@@ -463,6 +477,7 @@ def run(rustc):
             "RSA": {"key": serialization.load_pem_private_key((FIXTURE / "server-key.pem").read_bytes(), password=None),
                     "chain": x509.load_pem_x509_certificates((FIXTURE / "server-chain.pem").read_bytes()),
                     "trust_file": FIXTURE / "ca.pem"},
+            "RSA-PSS": ephemeral_identity(temp, "RSA-PSS"),
             "P256": ephemeral_identity(temp, "P256"),
             "P384": ephemeral_identity(temp, "P384"),
         }

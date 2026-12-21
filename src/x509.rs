@@ -9,8 +9,8 @@
 //! identity matching, RFC 8017 supplies RSA signature identifiers, and RFCs
 //! 5480 / 5758 specify the EC key and ECDSA signature encodings.
 //!
-//! This accepts rsaEncryption and named P-256/P-384 EC public keys. It rejects
-//! RSA-PSS public keys, other curves, SHA-1, name/policy constraints, must-staple,
+//! This accepts rsaEncryption, bounded RSA-PSS, and named P-256/P-384 EC public keys.
+//! It rejects other curves, SHA-1, name/policy constraints, must-staple,
 //! and unknown critical extensions. It performs no AIA fetching, revocation
 //! checking, CT evaluation, OS trust evaluation, or CN fallback.
 
@@ -31,8 +31,25 @@ const MAX_ROOT_CANDIDATES: usize = 8;
 
 #[derive(Debug)]
 pub enum PublicKey {
-    Rsa { modulus: Vec<u8>, exponent: Vec<u8> },
-    Ec { curve: Curve, point: Vec<u8> },
+    Rsa {
+        modulus: Vec<u8>,
+        exponent: Vec<u8>,
+    },
+    RsaPss {
+        modulus: Vec<u8>,
+        exponent: Vec<u8>,
+        constraints: Option<PssConstraints>,
+    },
+    Ec {
+        curve: Curve,
+        point: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PssConstraints {
+    pub hash: Hash,
+    pub min_salt_len: usize,
 }
 
 #[derive(Debug)]
@@ -47,6 +64,11 @@ enum PublicKeyRef<'a> {
         modulus: &'a [u8],
         exponent: &'a [u8],
     },
+    RsaPss {
+        modulus: &'a [u8],
+        exponent: &'a [u8],
+        constraints: Option<PssConstraints>,
+    },
     Ec {
         curve: Curve,
         point: &'a [u8],
@@ -60,6 +82,15 @@ impl PublicKeyRef<'_> {
                 modulus: modulus.to_vec(),
                 exponent: exponent.to_vec(),
             },
+            Self::RsaPss {
+                modulus,
+                exponent,
+                constraints,
+            } => PublicKey::RsaPss {
+                modulus: modulus.to_vec(),
+                exponent: exponent.to_vec(),
+                constraints,
+            },
             Self::Ec { curve, point } => PublicKey::Ec {
                 curve,
                 point: point.to_vec(),
@@ -70,6 +101,7 @@ impl PublicKeyRef<'_> {
     fn description(self) -> &'static str {
         match self {
             Self::Rsa { .. } => "RSA",
+            Self::RsaPss { .. } => "RSA-PSS",
             Self::Ec {
                 curve: Curve::P256, ..
             } => "ECDSA P-256",
@@ -424,6 +456,24 @@ fn verify_signature(child: &Certificate<'_>, issuer: &Certificate<'_>) -> Result
                 child.signature,
             )
         }
+        (
+            Signature::Pss { hash, salt_len },
+            PublicKeyRef::RsaPss {
+                modulus,
+                exponent,
+                constraints,
+            },
+        ) => {
+            check_pss_constraints(constraints, hash, salt_len)?;
+            crypto_rsa::verify_pss(
+                modulus,
+                exponent,
+                hash,
+                salt_len,
+                child.tbs,
+                child.signature,
+            )
+        }
         (Signature::Ecdsa(hash), PublicKeyRef::Ec { curve, point }) => match hash {
             Hash::Sha256 => crypto_ec::verify(curve, point, &sha256(child.tbs), child.signature),
             Hash::Sha384 => crypto_ec::verify(curve, point, &sha384(child.tbs), child.signature),
@@ -601,17 +651,36 @@ fn public_key(spki: Tlv<'_>) -> Result<PublicKeyRef<'_>, String> {
         return Err("The public key bit string must be byte aligned.".into());
     }
     match oid {
-        RSA_ENCRYPTION => {
-            if !algorithm.expect(0x05)?.value.is_empty() {
-                return Err("rsaEncryption needs NULL parameters.".into());
-            }
+        RSA_ENCRYPTION | RSA_PSS => {
+            let constraints = if oid == RSA_PSS {
+                if algorithm.peek().is_some() {
+                    let parameters = Reader::new(algorithm.expect(0x30)?.value);
+                    let (hash, min_salt_len) = pss_parameters(parameters)?;
+                    Some(PssConstraints { hash, min_salt_len })
+                } else {
+                    None
+                }
+            } else {
+                if !algorithm.expect(0x05)?.value.is_empty() {
+                    return Err("rsaEncryption needs NULL parameters.".into());
+                }
+                None
+            };
             algorithm.finish()?;
             let mut key = Reader::new(single(bits, 0x30)?.value);
             let modulus = unsigned_integer(key.expect(0x02)?.value)?;
             let exponent = unsigned_integer(key.expect(0x02)?.value)?;
             key.finish()?;
             crypto_rsa::validate_key(modulus, exponent)?;
-            Ok(PublicKeyRef::Rsa { modulus, exponent })
+            if oid == RSA_PSS {
+                Ok(PublicKeyRef::RsaPss {
+                    modulus,
+                    exponent,
+                    constraints,
+                })
+            } else {
+                Ok(PublicKeyRef::Rsa { modulus, exponent })
+            }
         }
         EC_PUBLIC_KEY => {
             let curve = match algorithm.expect(0x06)?.value {
@@ -623,7 +692,10 @@ fn public_key(spki: Tlv<'_>) -> Result<PublicKeyRef<'_>, String> {
             crypto_ec::validate_key(curve, bits)?;
             Ok(PublicKeyRef::Ec { curve, point: bits })
         }
-        _ => Err("Only rsaEncryption and named P-256/P-384 EC public keys are supported.".into()),
+        _ => Err(
+            "Only rsaEncryption, RSA-PSS and named P-256/P-384 EC public keys are supported."
+                .into(),
+        ),
     }
 }
 
@@ -654,8 +726,13 @@ fn signature_algorithm(sequence: Tlv<'_>) -> Result<Signature, String> {
     if oid != RSA_PSS {
         return Err("Only RSA/ECDSA SHA-256/384/512 certificate signatures are supported.".into());
     }
-    let mut parameters = Reader::new(fields.expect(0x30)?.value);
+    let parameters = Reader::new(fields.expect(0x30)?.value);
     fields.finish()?;
+    let (hash, salt_len) = pss_parameters(parameters)?;
+    Ok(Signature::Pss { hash, salt_len })
+}
+
+fn pss_parameters(mut parameters: Reader<'_>) -> Result<(Hash, usize), String> {
     // Omitted hash/MGF fields default to SHA-1, which this verifier forbids.
     let hash = hash_algorithm(single(parameters.expect(0xa0)?.value, 0x30)?)?;
     let mut mgf = Reader::new(single(parameters.expect(0xa1)?.value, 0x30)?.value);
@@ -683,7 +760,20 @@ fn signature_algorithm(sequence: Tlv<'_>) -> Result<Signature, String> {
         return Err("Only the omitted default RSA-PSS trailer field is supported.".into());
     }
     parameters.finish()?;
-    Ok(Signature::Pss { hash, salt_len })
+    Ok((hash, salt_len))
+}
+
+pub fn check_pss_constraints(
+    constraints: Option<PssConstraints>,
+    hash: Hash,
+    salt_len: usize,
+) -> Result<(), String> {
+    if let Some(constraints) = constraints {
+        if constraints.hash != hash || salt_len < constraints.min_salt_len {
+            return Err("RSA-PSS signature violates the public key parameters.".into());
+        }
+    }
+    Ok(())
 }
 
 fn hash_algorithm(sequence: Tlv<'_>) -> Result<Hash, String> {
@@ -1597,7 +1687,7 @@ mod tests {
             assert_eq!(fingerprint(&root.fingerprint), expected_fingerprint);
             assert_eq!(root.key.description(), key_kind);
             let actual_bytes = match root.key {
-                PublicKeyRef::Rsa { modulus, .. } => modulus.len(),
+                PublicKeyRef::Rsa { modulus, .. } | PublicKeyRef::RsaPss { modulus, .. } => modulus.len(),
                 PublicKeyRef::Ec { point, .. } => point.len(),
             };
             assert_eq!(actual_bytes, key_bytes);
