@@ -251,8 +251,11 @@ def run_case(name, repo, exe, folder, capture, helper):
         checks['no_cors_real_cookie_include'] = (
             bool(foreign_rows) and all(not row['cookies']['initial'] for row in foreign_rows)
             if name in ('coep-cors-grant', 'coep-cors-deny', 'coep-credentialless-cors-grant', 'coep-credentialless-cors-deny') else
+            (len(foreign_rows) == 2 and foreign_rows[0]['cookies']['initial']
+             and not foreign_rows[1]['cookies']['initial']
+             if name == 'cache-mode' else
             (bool(foreign_rows) and all(row['cookies']['initial'] for row in foreign_rows)
-             if expected_foreign else not foreign_rows))
+             if expected_foreign else not foreign_rows)))
         controls = [r for r in own if r['path'] == '/control.ppm']
         checks['document_cookie_reaches_independent_control'] = len(controls) == 1 and controls[0]['cookies']['initial']
         if name in ('parser', 'redirect', 'wrong-mime', 'corp'):
@@ -264,10 +267,15 @@ def run_case(name, repo, exe, folder, capture, helper):
             # exact relative-directory resolution is covered by native fixtures.
             checks['redirected_foreign_css_preserves_image_origin_boundary'] = (
                 'CSS /redirect.css: loaded ' + b.url + '/styles/final.css' in s['activity'].splitlines()
-                and len(re.findall(r'(?m)^BACKGROUND IMAGE node \d+: Cross-origin dynamic image request blocked\.$', s['activity'])) == 1
+                and len(re.findall(r'(?m)^BACKGROUND IMAGE node \d+: Cross-origin image requires an exact host in img-src\.$', s['activity'])) == 1
                 and not any('Unfetchable.ppm' in r['path'] for r in own + foreign_rows))
-        if name == 'integrity':checks['integrity_refused_before_network'] = not any(r['path'] == '/integrity.css' for r in own)
-        if name == 'cache-mode':checks['marked_owner_does_not_reuse_or_refetch_foreign'] = [r['path'] for r in foreign_rows] == ['/foreign.css']
+        if name == 'integrity':
+            checks['integrity_refused_after_response_before_application'] = (
+                sum(r['path'] == '/integrity.css' for r in own) == 1
+                and 'CSS /integrity.css: SKIPPED - Subresource Integrity digest did not match.' in s['activity'].splitlines())
+        if name == 'cache-mode':
+            checks['marked_owner_refetches_foreign_with_separate_credentials'] = (
+                [r['path'] for r in foreign_rows] == ['/foreign.css', '/foreign.css'])
         if name == 'cache-nonce-roundtrip':
             checks['nonce_roundtrip_foreign_hop_once'] = [r['path'] for r in foreign_rows] == ['/bridge.css']
             checks['nonce_roundtrip_returned_sheet_once'] = sum(r['path'] == '/returned.css' for r in own) == 1
