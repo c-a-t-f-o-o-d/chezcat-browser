@@ -45,3 +45,84 @@ fn css_radius_native_equivalent_axes_keep_specified_text_and_recompute_font_chan
     run(&mut d,&mut f,&mut p,"s.fontSize='16px';");
     assert_eq!(crate::css::compute(&d,&HashMap::new())[target].border_radius,[Some(crate::css::Length::Px(16.0));4]);
 }
+
+
+#[test]
+fn css_radius_native_whole_assignment_and_clearing_single_updates() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,r#"
+for(var prefix of ['', 'border-radius:33px;', 'border-radius:var(--Old)!important;border-radius:2px;'])for(var mode of ['method','member','important','empty','invalid-priority','empty-member','remove','null']){
+ var old='border-top-left-radius:54px!important;border-top-right-radius:48px!important;border-bottom-right-radius:44px!important;border-bottom-left-radius:40px!important;';
+ var raw='--Tone:MiXeD;--tone:blue;opacity:0.5;'+prefix+old+'--unrelated:raw';t.setAttribute('style',raw);
+ var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});var prior=s.borderRadius,clear=['method','member','important'].indexOf(mode)<0,priority=mode==='important'?'important':'';
+ if(mode==='member')s.borderRadius='24px';else if(mode==='empty-member')s.borderRadius='';else if(mode==='remove'){if(s.removeProperty('border-radius')!==prior)throw 'prior getter return';}else if(mode==='null')s.setProperty('border-radius',null,'urgent');else s.setProperty('border-radius',clear?'':'24px',mode==='invalid-priority'?'urgent':priority);
+ if(s.borderRadius!==(clear?'':'24px')||s.getPropertyValue('border-radius')!==s.borderRadius||s.getPropertyPriority('border-radius')!==priority)throw 'whole radius readback';
+ for(var corner of ['top-left','top-right','bottom-right','bottom-left'])if(t.getAttribute('style').indexOf('border-'+corner+'-radius:')>=0||s.getPropertyPriority('border-'+corner+'-radius')!==priority)throw 'stale corner or priority';
+ if(s.getPropertyValue('--Tone').trim()!=='MiXeD'||s.getPropertyValue('--tone').trim()!=='blue'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('--unrelated:raw')<0)throw 'unrelated source';
+ var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'single oldValue';
+ var before=t.getAttribute('style');s.setProperty('border-radius',clear?'':'24px',priority);if(t.getAttribute('style')!==before||o.takeRecords().length)throw 'repeat no-op';o.disconnect();
+}
+"#);
+}
+
+#[test]
+fn css_radius_native_whole_supported_tokens_conversion_and_detached() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    run(&mut d,&mut f,&mut p,r#"
+for(var value of ['0','24px','1px 2px 3px 4px','8px / 4px','50%','1em / 16px','calc(8px / 2)','initial','inherit','unset','revert','revert-layer','var(--Missing)','var(--Missing,8px)']){
+ t.setAttribute('style','border-top-left-radius:54px!important;opacity:0.5');s.setProperty('border-radius',value,'important');if(s.borderRadius!==value||s.getPropertyPriority('border-radius')!=='important'||t.getAttribute('style').indexOf('border-top-left-radius:')>=0)throw 'supported whole token';s.borderRadius='';if(s.borderRadius!==''||s.getPropertyPriority('border-top-left-radius')!==''||s.opacity!=='0.5')throw 'clear whole token';
+}
+var raw='border-top-left-radius:54px!important;opacity:0.5';t.setAttribute('style',raw);var o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+for(var value of ['bogus','-1px','1_px','calc()','unknown(8px)','8px / / 8px','1px 2px 3px 4px 5px',' ']){s.borderRadius=value;s.setProperty('border-radius',value,'important');}s.setProperty('border-radius','8px','urgent');if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'invalid altered state';
+var order='',marker={},caught=false;try{s.setProperty({toString:function(){order+='n';return 'border-radius';}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';throw marker;}});}catch(e){caught=e===marker;}
+if(!caught||order!=='nvp'||t.getAttribute('style')!==raw||o.takeRecords().length)throw 'abrupt conversion';
+order='';s.setProperty({toString:function(){order+='n';return 'border-radius';}},{toString:function(){order+='v';return '';}},{toString:function(){order+='p';return 'urgent';}});if(order!=='nvp'||s.getPropertyValue('border-top-left-radius')!==''||o.takeRecords().length!==1)throw 'empty before priority';o.disconnect();
+t.setAttribute('style',raw);t.remove();s.borderRadius='24px';if(s.borderRadius!=='24px'||s.getPropertyPriority('border-top-left-radius')!=='')throw 'detached update';s.borderRadius='';document.body.appendChild(t);if(s.borderRadius!==''||s.getPropertyValue('border-top-left-radius')!=='')throw 'reattached clear';
+"#);
+}
+
+#[test]
+fn css_radius_native_whole_preserves_raw_families_and_logical_order() {
+    let mut d=crate::html::parse(r#"<!doctype html><html><body><div id=target style='--quoted:"a;b";/* remove */BoRdEr-RaDiUs /**/:var(--Corner)!important;BORDER-TOP-LEFT-RADIUS:54px!important;border-bottom-right-radius:44px;border:3px solid blue;border-width:4px;border-image-source:none;border-spacing:2px;margin:4px;padding:6px;/* keep */unrelated:raw;border-start-start-radius:7px;--border-radius:kept;opacity:0.5'></div></body></html>"#);
+    d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,raw=t.getAttribute('style');var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});s.borderRadius='';
+if(t.getAttribute('style')!=='--quoted:"a;b";border:3px solid blue;border-width:4px;border-image-source:none;border-spacing:2px;margin:4px;padding:6px;/* keep */unrelated:raw;border-start-start-radius:7px;--border-radius:kept;opacity:0.5'||s.border!=='3px solid blue'||s.borderWidth!=='4px'||s.borderSpacing!=='2px'||s.margin!=='4px'||s.padding!=='6px')throw 'unrelated parsed source';
+var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'parsed clear record';o.disconnect();
+"#);
+    // Preserve logical declarations and their ordering without extending CSSOM authority.
+    for logical in ["start-start","start-end","end-start","end-end"] {
+        let raw=format!("border-radius:24px;border-{logical}-radius:initial;--keep:value");p.begin_job();
+        let changed=replace(&raw,"border-radius","24px","",usize::MAX,&mut p.state).unwrap().unwrap();
+        assert_eq!(changed,format!("border-{logical}-radius:initial;--keep:value;border-radius:24px;"));
+        p.begin_job();assert_eq!(replace(&changed,"border-radius","24px","",usize::MAX,&mut p.state).unwrap(),None);
+        p.begin_job();assert_eq!(replace(&changed,"border-radius","","",usize::MAX,&mut p.state).unwrap(),Some(format!("border-{logical}-radius:initial;--keep:value;")));
+    }
+}
+
+#[test]
+fn css_radius_native_whole_exact_budgets_output_limit_and_recovery() {
+    let(mut d,mut f,mut p)=fixture();positive(&mut d,&mut f,&mut p);
+    let n=node(&d,"target");const FUNDS:usize=usize::MAX/4;
+    for value in ["24px",""] {
+        let raw="border-radius:33px;border-top-left-radius:54px!important;border-bottom-right-radius:44px!important;opacity:0.5;--Tone:red";
+        let reset=format!("t.setAttribute('style','{raw}');");
+        for copies in [false,true] {
+            run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+            let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"border-radius",value,"").unwrap();
+            let needed=FUNDS-if copies{b.state.copy_work}else{b.state.host_work};assert!(needed>1);drop(b);
+            for budget in [0,needed-1,needed] {
+                run(&mut d,&mut f,&mut p,&reset);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+                if copies{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+                let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,"border-radius",value,"");
+                if budget<needed{assert!(result.is_err(),"value={value} copies={copies} budget={budget}");assert_eq!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits);}
+                else{assert!(result.is_ok());assert_ne!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits.and_then(|v|v.checked_add(1)));}
+            }
+        }
+        run(&mut d,&mut f,&mut p,&reset);p.begin_job();let output=replace(raw,"border-radius",value,"",usize::MAX,&mut p.state).unwrap().unwrap();
+        p.begin_job();assert!(replace(raw,"border-radius",value,"",output.len()-1,&mut p.state).is_err());assert_eq!(d.attr(n,"style"),Some(raw));
+        p.begin_job();assert_eq!(replace(raw,"border-radius",value,"",output.len(),&mut p.state).unwrap(),Some(output));
+    }
+    p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--border-radius:kept","border-radius","","",0,&mut p.state).unwrap(),None);
+    run(&mut d,&mut f,&mut p,"s.borderRadius='24px';s.borderRadius='';if(s.borderRadius!==''||s.opacity!=='0.5')throw 'funded recovery';");
+}
