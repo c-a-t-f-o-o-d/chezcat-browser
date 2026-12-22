@@ -350,6 +350,22 @@ struct Frame<'p> {
     annotate: bool,
 }
 
+struct FramePosition {
+    id: ExprId,
+    annotate: bool,
+    error_at: Option<usize>,
+    payload: usize,
+}
+
+impl FramePosition {
+    fn locate(&self, program: &Program, error: Fault) -> Fault {
+        match self.error_at {
+            Some(at) => error.at_program(program, at),
+            None => error,
+        }
+    }
+}
+
 // A single argument buffer serves every suspended call in this driver. Inner
 // calls append a suffix and truncate it after invocation; earlier outer values
 // remain untouched. Capacity is shared-accounted even while a callback runs.
@@ -743,39 +759,14 @@ impl Runtime {
         if let Some(expression) = resumed {
             self.start_resumed_expression(program, id, expression, &mut scratch, &mut completed)?;
         }
-        while let Some(mut frame) = scratch.frames.pop() {
-            let mut frame_payload = frame.state.pending_bytes();
-            compact(&mut scratch.frames, &mut self.evaluation_frame_slots);
-            compact(&mut scratch.arguments, &mut self.evaluation_argument_slots);
-            let at = program.exprs[frame.id].at;
-            let error_at = if frame.annotate {
-                Some(at)
-            } else {
-                scratch.frames.iter().rev().find(|parent| parent.annotate)
-                    .map(|parent| program.exprs[parent.id].at)
-            };
+        while let Some((mut position, mut pending)) =
+            self.prepare_heap_callback(program, &mut scratch, &mut completed, env, this, host)?
+        {
+            let error_at = position.error_at;
             let located = |error: Fault| match error_at {
-                Some(position) => error.at_program(&program, position),
+                Some(at) => error.at_program(program, at),
                 None => error,
             };
-            // These leaves have already paid the step and frame charges. Skip
-            // constructing a transition, keeping the usual immediate read guard
-            // for global accessors. Reference and chain requests stay distinct.
-            if matches!(&frame.state, State::Begin(Mode::Value))
-                && is_heap_value_leaf(&program.exprs[frame.id].kind)
-            {
-                let marker = self.inhibit_transient_collection_for("immediate-expression");
-                let result = self.eval_heap_immediate(program, frame.id, env, this, host);
-                self.restore_transient_marker(marker);
-                completed = Some(Completion::Value(result.map_err(located)?));
-                self.evaluation_frames -= 1;
-                continue;
-            }
-            let mut pending = self.dispatch_heap_expression(
-                program, frame.id, frame.state, &mut completed, &mut scratch, env, this, host,
-            ).map_err(located)?;
-            // Finish callback-capable actions outside begin/resume dispatch.
-            // This loop is iterative even when a spread ends directly in a call.
             let transition = loop {
                 pending = match pending {
                     Transition::Invoke(call) => {
@@ -802,9 +793,9 @@ impl Runtime {
                             Transition::ReadLeafMember { base, key } => {
                                 debug_assert!(completed.is_none());
                                 let (read, payload) = self.eval_leaf_member_read(
-                                    program, frame.id, base, key, env, this, host,
+                                    program, position.id, base, key, env, this, host,
                                 )?;
-                                frame_payload = payload;
+                                position.payload = payload;
                                 match read {
                                     LeafMemberRead::Computed(reference) => reference,
                                     LeafMemberRead::Literal { receiver, name } => {
@@ -824,42 +815,92 @@ impl Runtime {
                     ready => break ready,
                 };
             };
-            self.evaluation_payload_bytes -= frame_payload;
-            match transition {
-                Transition::Child(request, state) => {
-                    self.charge_evaluation_payload(state.pending_bytes())?;
-                    frame.state = state;
-                    // The popped parent needs a slot again after compaction.
-                    self.reserve_evaluation_frame(&mut scratch.frames)?;
-                    scratch.frames.push(frame);
-                    self.push_evaluation(&mut scratch, program, request, false)
-                        .map_err(located)?;
-                }
-                Transition::Resume(state, result) => {
-                    self.charge_evaluation_payload(state.pending_bytes())?;
-                    frame.state = state;
-                    self.reserve_evaluation_frame(&mut scratch.frames)?;
-                    scratch.frames.push(frame);
-                    completed = Some(result);
-                }
-                Transition::Tail(next) => {
-                    self.step().map_err(|error| error.at_program(&program, program.exprs[next].at))?;
-                    frame.id = next;
-                    frame.state = State::Begin(Mode::Value);
-                    frame.annotate = true;
-                    self.reserve_evaluation_frame(&mut scratch.frames)?;
-                    scratch.frames.push(frame);
-                }
-                Transition::Done(result) => {
-                    self.evaluation_frames -= 1;
-                    completed = Some(result);
-                }
-                Transition::Invoke(_) | Transition::Spread(..) | Transition::Read(..)
-                    | Transition::ReadLeafMember { .. } | Transition::Immediate(_) => unreachable!(),
-            }
+            self.apply_heap_transition(program, position, transition, &mut scratch, &mut completed)?;
         }
         debug_assert!(scratch.arguments.is_empty());
         Ok(value(completed.expect("root expression completion")))
+    }
+
+    // Walk and resume heap frames until an explicit callback action is ready.
+    // This activation ends before the driver invokes the callback, so nested
+    // author calls do not keep frame-dispatch and compaction scratch live.
+    #[inline(never)]
+    fn prepare_heap_callback<'p>(
+        &mut self, program: &'p Rc<Program>, scratch: &mut Scratch<'p>,
+        completed: &mut Option<Completion>, env: usize, this: &Value, host: &mut dyn Host,
+    ) -> Result<Option<(FramePosition, Transition<'p>)>, Fault> {
+        while let Some(frame) = scratch.frames.pop() {
+            compact(&mut scratch.frames, &mut self.evaluation_frame_slots);
+            compact(&mut scratch.arguments, &mut self.evaluation_argument_slots);
+            let error_at = if frame.annotate {
+                Some(program.exprs[frame.id].at)
+            } else {
+                scratch.frames.iter().rev().find(|parent| parent.annotate)
+                    .map(|parent| program.exprs[parent.id].at)
+            };
+            let position = FramePosition {
+                id: frame.id, annotate: frame.annotate, error_at, payload: frame.state.pending_bytes(),
+            };
+            // Leaf steps and frame charges are already paid.
+            if matches!(&frame.state, State::Begin(Mode::Value))
+                && is_heap_value_leaf(&program.exprs[frame.id].kind)
+            {
+                let marker = self.inhibit_transient_collection_for("immediate-expression");
+                let result = self.eval_heap_immediate(program, frame.id, env, this, host);
+                self.restore_transient_marker(marker);
+                *completed = Some(Completion::Value(result.map_err(|error| position.locate(program, error))?));
+                self.evaluation_frames -= 1;
+                continue;
+            }
+            let transition = self.dispatch_heap_expression(
+                program, frame.id, frame.state, completed, scratch, env, this, host,
+            ).map_err(|error| position.locate(program, error))?;
+            match transition {
+                action @ (Transition::Invoke(_) | Transition::Spread(..) | Transition::Read(_, ReadEnd::Value)
+                    | Transition::ReadLeafMember { .. } | Transition::Immediate(_)) =>
+                    return Ok(Some((position, action))),
+                Transition::Read(reference, ReadEnd::Reference) =>
+                    self.apply_heap_transition(program, position, Transition::Done(Completion::Reference(reference)), scratch, completed)?,
+                transition => self.apply_heap_transition(program, position, transition, scratch, completed)?,
+            }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn apply_heap_transition<'p>(
+        &mut self, program: &Program, position: FramePosition, transition: Transition<'p>,
+        scratch: &mut Scratch<'p>, completed: &mut Option<Completion>,
+    ) -> Result<(), Fault> {
+        self.evaluation_payload_bytes -= position.payload;
+        match transition {
+            Transition::Child(request, state) => {
+                self.charge_evaluation_payload(state.pending_bytes())?;
+                // The popped parent needs a slot again after compaction.
+                self.reserve_evaluation_frame(&mut scratch.frames)?;
+                scratch.frames.push(Frame { id: position.id, annotate: position.annotate, state });
+                self.push_evaluation(scratch, program, request, false)
+                    .map_err(|error| position.locate(program, error))?;
+            }
+            Transition::Resume(state, result) => {
+                self.charge_evaluation_payload(state.pending_bytes())?;
+                self.reserve_evaluation_frame(&mut scratch.frames)?;
+                scratch.frames.push(Frame { id: position.id, annotate: position.annotate, state });
+                *completed = Some(result);
+            }
+            Transition::Tail(next) => {
+                self.step().map_err(|error| error.at_program(program, program.exprs[next].at))?;
+                self.reserve_evaluation_frame(&mut scratch.frames)?;
+                scratch.frames.push(Frame { id: next, annotate: true, state: State::Begin(Mode::Value) });
+            }
+            Transition::Done(result) => {
+                self.evaluation_frames -= 1;
+                *completed = Some(result);
+            }
+            Transition::Invoke(_) | Transition::Spread(..) | Transition::Read(..)
+                | Transition::ReadLeafMember { .. } | Transition::Immediate(_) => unreachable!(),
+        }
+        Ok(())
     }
 
     // Keep resumed-value setup out of ordinary evaluator frames.
