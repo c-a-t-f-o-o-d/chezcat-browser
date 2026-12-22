@@ -96,6 +96,32 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn low_yield_object_collection_preserves_hard_identity_demand() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 256;
+        runtime.limits.heap.objects = limit;
+        let dead = runtime.new_object(None).unwrap();
+        while runtime.objects.len() < limit - limit / 8 {
+            let live = runtime.new_object(None).unwrap();
+            runtime.exported_object_roots.insert(live);
+        }
+
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert_eq!(runtime.new_object(None).unwrap(), dead);
+        let steps = runtime.steps;
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert_eq!(runtime.steps, steps);
+        assert!(!runtime.objects[dead].retired);
+
+        while runtime.objects.len() < limit {
+            let live = runtime.new_object(None).unwrap();
+            runtime.exported_object_roots.insert(live);
+        }
+        assert_eq!(runtime.new_object(None).unwrap(), dead);
+        assert_eq!(runtime.objects.len(), limit);
+    }
+
+    #[test]
     fn audited_entry_reuses_dead_objects_and_preserves_exported_aliases() {
         let mut runtime = Runtime::for_test();
         runtime.limits.heap.objects = runtime.objects.len() + 3;
@@ -340,8 +366,11 @@ impl Runtime {
 
     #[inline(never)]
     pub(super) fn collect_plain_object_candidates_at_entry(&mut self) -> Result<(), Fault> {
-        let identity_pressure = self.objects.len() >= self.limits.heap.objects - self.limits.heap.objects / 8
-            && self.free_objects.is_empty();
+        let object_slots = self.objects.len();
+        let identity_limit = self.limits.heap.objects;
+        let identity_pressure = self.free_objects.is_empty()
+            && object_slots >= identity_limit - identity_limit / 8
+            && (object_slots >= self.next_object_identity_collection_at || object_slots >= identity_limit);
         let value_pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 8
             && self.value_bytes >= self.next_object_collection_at_bytes;
         if (!identity_pressure && !value_pressure) || !self.active_roots_are_audited() {
@@ -400,6 +429,17 @@ impl Runtime {
         self.properties -= properties;
         self.value_bytes -= bytes - weak_refund.1;
         self.next_object_collection_at_bytes = self.value_bytes.saturating_add(8 * 1024 * 1024);
+        if identity_pressure {
+            // A small sweep near the threshold can run again as soon as its
+            // free slots are reused. Spend a fraction of the remaining identity
+            // headroom before retrying a sweep that reclaimed fewer slots.
+            let retry_growth = identity_limit.saturating_sub(object_slots) / 8;
+            self.next_object_identity_collection_at = if count < retry_growth {
+                object_slots + retry_growth
+            } else {
+                0
+            };
+        }
         Ok(())
     }
 
