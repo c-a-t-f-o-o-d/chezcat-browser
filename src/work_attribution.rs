@@ -179,9 +179,13 @@ impl Tracker {
     }
 
     pub(super) fn accept(&mut self, kind: Kind, bytes: usize) {
+        self.accept_many(kind, bytes, 1);
+    }
+
+    pub(super) fn accept_many(&mut self, kind: Kind, bytes: usize, calls: usize) {
         let counter = &mut self.current.categories[kind as usize];
         add(&mut counter.bytes, bytes, &mut self.current.saturated);
-        add(&mut counter.calls, 1, &mut self.current.saturated);
+        add(&mut counter.calls, calls, &mut self.current.saturated);
     }
 
     #[inline(never)]
