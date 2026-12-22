@@ -462,6 +462,9 @@ fn nested_leaf_reads_keep_order_locations_and_charges() {
         "function add(x) { return this.y + (x ? x : 0); } add.call({y:3},2)",
         "function T() { this.ok = (new.target === T); } new T().ok",
         "var a=1; a += a + 3; a;",
+        "function read(node) { return node.child; } read(probe) === probe;",
+        "var count=0; var node={get next(){count++; return this;}}; (node.next === node) && count === 1;",
+        "var node=null;\nnode.next;",
         "var x=0;\n1 + (x ? 1 : absentValue);",
         "function read() { return 1 + blocked; let blocked; } read()",
     ] {

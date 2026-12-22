@@ -11047,17 +11047,10 @@ impl Runtime {
         self.step()?;
         match reference {
             Reference::ComputedProperty(object, key) => {
-                Self::require_property_receiver(object)?;
                 if let Value::String(name) = key {
-                    // The reference owns this canonical string for the read.
-                    // Preserve copying, primitive-conversion and name work
-                    // charges in order while borrowing the existing bytes.
-                    self.work_as(name.len(), WorkKind::ValueCopy)?;
-                    self.step()?;
-                    self.work_as(name.len(), WorkKind::ConversionOutput)?;
-                    self.property_name(name)?;
-                    return self.read_property(object, name, host);
+                    return self.read_computed_string_key(object, name, host);
                 }
+                Self::require_property_receiver(object)?;
                 let key = self.copy_value(key)?;
                 let key = self.property_key(key, host)?;
                 match key {
@@ -11083,6 +11076,19 @@ impl Runtime {
             )),
             Reference::Property(_, _) => unreachable!(),
         }
+    }
+
+    fn read_computed_string_key(
+        &mut self, receiver: &Value, name: &str, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        Self::require_property_receiver(receiver)?;
+        // Charge key copying, primitive conversion and name validation in
+        // the same order as other computed reads.
+        self.work_as(name.len(), WorkKind::ValueCopy)?;
+        self.step()?;
+        self.work_as(name.len(), WorkKind::ConversionOutput)?;
+        self.property_name(name)?;
+        self.read_property(receiver, name, host)
     }
 
     // The reference/call target already owns the receiver. Borrow it during
