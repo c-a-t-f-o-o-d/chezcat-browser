@@ -9913,6 +9913,20 @@ impl Runtime {
         this: &Value,
         host: &mut dyn Host,
     ) -> Result<Control, Fault> {
+        let occupied = self.objects.len() - self.free_objects.len();
+        if occupied >= self.limits.heap.objects
+            .saturating_sub((self.limits.heap.objects / 16).max(1)) {
+            // The loop retains iterator and assignment scratch across its body.
+            // Refill reusable slots before those unpublished values inhibit GC.
+            let marker = self.root_marker();
+            let result = (|| {
+                self.push_transient_value(this)?;
+                self.push_transient_root(function_reachability::Edge::Environment(env))?;
+                self.collect_plain_object_candidates_at_entry()
+            })();
+            self.restore_root_marker(marker);
+            result?;
+        }
         // Iterator records, LHS snapshots and close completions are still held
         // in Rust locals. Keep the complete loop inhibited until all are ported.
         let marker = self.inhibit_transient_collection();

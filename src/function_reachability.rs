@@ -96,6 +96,44 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn for_of_loop_reclaims_before_retaining_iterator_state_at_identity_cap() {
+        let mut runtime = Runtime::new();
+        runtime.execute("var input = [1, 2]; var answer;", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() + 16;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            runtime.new_object(None).unwrap();
+        }
+
+        let value = runtime.execute(
+            "for (var item of input) { answer = { value: item }; } answer.value;",
+            &mut NoHost,
+        ).unwrap();
+        assert_eq!(value.to_number(), 2.0);
+        assert_eq!(runtime.objects.len(), limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
+    fn for_of_loop_refills_slots_before_arena_growth_reaches_identity_cap() {
+        let mut runtime = Runtime::new();
+        runtime.execute("var input = [1,2,3,4,5,6,7,8]; var answer;", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() + 32;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit - 8 {
+            runtime.new_object(None).unwrap();
+        }
+
+        let value = runtime.execute(
+            "for (var item of input) { answer = { value: item }; } answer.value;",
+            &mut NoHost,
+        ).unwrap();
+        assert_eq!(value.to_number(), 8.0);
+        assert!(runtime.objects.len() <= limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn function_expression_reclaims_before_unpublished_metadata_at_identity_cap() {
         let mut runtime = Runtime::new();
         let limit = runtime.objects.len() + 16;
