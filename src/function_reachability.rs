@@ -139,6 +139,37 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn audited_entry_replenishes_reusable_slots_before_an_inhibited_call() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 256;
+        let first_live = runtime.new_object(None).unwrap();
+        runtime.set_property(first_live, "value".into(), Value::Number(42.0)).unwrap();
+        runtime.exported_object_roots.insert(first_live);
+        runtime.limits.heap.objects = limit;
+        let retained = limit - limit / 8 - 4;
+        while runtime.objects.len() < limit {
+            let id = runtime.new_object(None).unwrap();
+            if id < retained {
+                runtime.exported_object_roots.insert(id);
+            }
+        }
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        while runtime.free_objects.len() > 3 {
+            runtime.new_object(None).unwrap();
+        }
+        assert_eq!((runtime.objects.len(), runtime.free_objects.len()), (limit, 3));
+
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        let marker = runtime.inhibit_transient_collection_for("fixture-native-call");
+        let result = (0..24).try_for_each(|_| runtime.new_object(None).map(|_| ()));
+        runtime.restore_transient_marker(marker);
+
+        result.unwrap();
+        assert_eq!(runtime.objects.len(), limit);
+        assert_eq!(runtime.get_property(first_live, "value").unwrap().to_number(), 42.0);
+    }
+
+    #[test]
     fn audited_entry_reuses_dead_objects_and_preserves_exported_aliases() {
         let mut runtime = Runtime::for_test();
         runtime.limits.heap.objects = runtime.objects.len() + 3;
@@ -383,11 +414,10 @@ impl Runtime {
 
     #[inline(never)]
     pub(super) fn collect_plain_object_candidates_at_entry(&mut self) -> Result<(), Fault> {
-        let object_slots = self.objects.len();
+        let occupied = self.objects.len() - self.free_objects.len();
         let identity_limit = self.limits.heap.objects;
-        let identity_pressure = self.free_objects.is_empty()
-            && object_slots >= identity_limit - identity_limit / 8
-            && (object_slots >= self.next_object_identity_collection_at || object_slots >= identity_limit);
+        let identity_pressure = occupied >= identity_limit - identity_limit / 8
+            && (occupied >= self.next_object_identity_collection_at || occupied >= identity_limit);
         let value_pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 8
             && self.value_bytes >= self.next_object_collection_at_bytes;
         if (!identity_pressure && !value_pressure) || !self.active_roots_are_audited() {
@@ -447,15 +477,18 @@ impl Runtime {
         self.value_bytes -= bytes - weak_refund.1;
         self.next_object_collection_at_bytes = self.value_bytes.saturating_add(8 * 1024 * 1024);
         if identity_pressure {
-            // A small sweep near the threshold can run again as soon as its
-            // free slots are reused. Spend a fraction of the remaining identity
-            // headroom before retrying a sweep that reclaimed fewer slots.
-            let retry_growth = identity_limit.saturating_sub(object_slots) / 8;
-            self.next_object_identity_collection_at = if count < retry_growth {
-                object_slots + retry_growth
+            // An audited entry can replenish reusable slots before a helper
+            // begins an unaudited allocation burst. Pace low-yield sweeps from
+            // the pre-sweep occupancy and productive sweeps from the new
+            // occupancy so a full backing array can still rebuild its reserve.
+            let headroom = identity_limit.saturating_sub(occupied);
+            let retry_from = if count < headroom / 8 {
+                occupied
             } else {
-                0
+                occupied - count
             };
+            let growth = (identity_limit.saturating_sub(retry_from) / 8).max(1);
+            self.next_object_identity_collection_at = retry_from.saturating_add(growth);
         }
         Ok(())
     }
