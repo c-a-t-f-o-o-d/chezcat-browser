@@ -7316,6 +7316,10 @@ impl Runtime {
         Ok(value)
     }
     fn copy_value(&mut self, value: &Value) -> Result<Value, Fault> {
+        if let Value::Host(handle) = value {
+            self.work_attribution.accept(WorkKind::ValueCopy, 0);
+            return Ok(Value::Host(*handle));
+        }
         self.work_as(value.bytes(), WorkKind::ValueCopy)?;
         Ok(value.clone())
     }
