@@ -20,5 +20,24 @@
     "https://wiki.mozilla.org/CA/Additional_Trust_Changes",
     "https://curl.se/docs/caextract.html"
   ],
-  "limitation": "A Mozilla-derived data subset is not the entire Firefox policy. No automatic refresh, OneCRL, revocation or CT implementation is claimed."
+  "limitation": "A Mozilla-derived data subset is not the entire Firefox policy. No automatic refresh, OneCRL, revocation or CT implementation is claimed.",
+  "verifier_review": {
+    "date_utc": "2026-12-22",
+    "source_commit": "a8023a65828a60d6c9dcfc49da1942afdf02d203",
+    "previous_review_commit": "e93dfca10ea9d9290681b95c453f05e4392cbf38",
+    "changed_input": "src/x509.rs",
+    "changed_input_commits": [
+      "a8023a65828a60d6c9dcfc49da1942afdf02d203"
+    ],
+    "reviewed_x509_sha256": "d00245b0a94599588c09f8ca79f6368a628328a0f1f9dd5d85780f15bdfdab23",
+    "server_auth_authorities_checked": 113,
+    "supported_certificate_forms": 103,
+    "selected_authorities": 98,
+    "pem_sha256": "c6a0199fe8d806aa5482fb19910b3cf7c36867739ee5e6d0225e67f86d31ae8f",
+    "standards": [
+      "https://www.rfc-editor.org/rfc/rfc4055.html#section-3.1",
+      "https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.10"
+    ],
+    "scope": "Reviewed bounded signed rfc822Name SAN constraints against all 113 pinned server-auth authorities. Mailbox local parts match exactly; DNS hosts match without case. Exact mailbox, exact host and leading-dot child-domain permissions and exclusions apply to every signed path identity. Unsupported constrained mailbox syntax and legacy subject emailAddress without SAN fail closed. HTTPS hostname matching still requires DNS/IP SAN. Root admissions, exclusions, external restrictions and generated PEM are unchanged."
+  }
 }

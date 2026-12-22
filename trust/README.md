@@ -68,7 +68,7 @@ matching root candidates undergo signature validation. Storage grows with input;
 the root limit does not preallocate a maximum-sized store.
 
 The verifier supports v3 certificates with RSA 2048–4096-bit `rsaEncryption`
-keys or named P-256/P-384 EC keys in uncompressed form. Certificate signatures
+or RSA-PSS keys, or named P-256/P-384 EC keys in uncompressed form. Certificate signatures
 may use RSA PKCS1 v1.5, RSA-PSS or ECDSA with SHA-256/384/512. Every custom root
 is parsed before path selection; unsupported entries are rejected when the
 HTTPS path is validated, never silently discarded by default-data filtering.
@@ -109,6 +109,31 @@ signature algorithm, relax no root constraint, and leave the RSA, EC and X.509
 verifier inputs unchanged. The reviewed policy pins both new source digests;
 root admissions, exclusions, provenance and generated PEM bytes stay fixed.
 The selection manifest changes only in its policy digest.
+
+The X.509 capability review in [PROVENANCE.json](mozilla/PROVENANCE.json)
+covers RSA-PSS subject keys and the described certificate name-constraint
+subset. Supported signed URI name constraints compare exact DNS authority hosts
+or one-or-more-label descendants of a leading-dot domain against every URI SAN
+on the selected path. Constrained URI SANs without a DNS authority host, as well
+as unhandled URI authority forms, fail closed. URI SANs never replace the DNS/IP
+identity required for HTTPS hostname matching.
+Signed rfc822Name constraints check every email SAN on the selected path.
+Complete mailboxes match the local part exactly and the host without case;
+plain hosts match only that host, while leading-dot domains match child hosts.
+Unsupported constrained mailbox syntax and legacy subject emailAddress
+attributes without a SAN fail closed. Email SANs do not authenticate an HTTPS
+hostname. The bounded addition does not change root selection.
+The review checks the exact verifier inputs against all 113 pinned
+server-auth authorities, including all 98 shipped roots. The root bundle
+and selection decisions retain their exact identities. Externally imposed
+constraints and leaf-issuance cutoffs still exclude the affected authorities.
+
+Every change to a reviewed verifier input must include its capability review
+and updated source provenance in the same change. Run
+`python -B tools/generate_trust.py` on the exact candidate before merging.
+The existing offline source-checks job runs this command for published
+development branches. Recheck the integrated source if a reviewed input or
+trust record changes on the base.
 
 After review, `python tools/generate_trust.py --generate` writes the deterministic
 bundle and selection manifest; `python tools/generate_trust.py` checks their

@@ -314,13 +314,26 @@ def identities(directory):
                    .add_extension(x509.KeyUsage(not ca, False, False, False, False, ca, ca, False, False), True)
                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False))
-        if ca and variant in {"nc_permitted", "nc_denied"}:
-            domain = "localhost" if variant == "nc_permitted" else "example.test"
+        if ca and variant in {"nc_permitted", "nc_denied", "uri_permitted", "uri_denied",
+                              "email_permitted", "email_denied"}:
+            if variant.startswith("uri_"):
+                domain = ".example.test" if variant == "uri_permitted" else "other.test"
+                constraint = x509.UniformResourceIdentifier(domain)
+            elif variant.startswith("email_"):
+                domain = ".example.test" if variant == "email_permitted" else "other.test"
+                constraint = x509.RFC822Name(domain)
+            else:
+                domain = "localhost" if variant == "nc_permitted" else "example.test"
+                constraint = x509.DNSName(domain)
             builder = builder.add_extension(x509.NameConstraints(
-                permitted_subtrees=[x509.DNSName(domain)], excluded_subtrees=None), False)
+                permitted_subtrees=[constraint], excluded_subtrees=None), False)
         if not ca:
             san = [x509.DNSName("wrong.invalid")] if variant == "wrong_host" else [
                 x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            if variant == "uri_leaf":
+                san.append(x509.UniformResourceIdentifier("https://service.example.test/path"))
+            if variant == "email_leaf":
+                san.append(x509.RFC822Name("Owner@service.example.test"))
             eku = ExtendedKeyUsageOID.CLIENT_AUTH if variant == "wrong_eku" else ExtendedKeyUsageOID.SERVER_AUTH
             builder = builder.add_extension(x509.SubjectAlternativeName(san), False)
             builder = builder.add_extension(x509.ExtendedKeyUsage([eku]), False)
@@ -353,6 +366,34 @@ def identities(directory):
         constrained_file = directory / (variant + "-root.pem")
         constrained_file.write_bytes(constrained.public_bytes(serialization.Encoding.PEM))
         result[variant] = {**result["RSA"], "trust_file": constrained_file}
+    uri_key = rsa_key()
+    uri_leaf = issue(name("localhost"), uri_key, root_name, root_key, variant="uri_leaf")
+    uri_cert_file = directory / "uri-leaf.pem"
+    uri_key_file = directory / "uri-leaf-key.pem"
+    uri_cert_file.write_bytes(uri_leaf.public_bytes(serialization.Encoding.PEM))
+    uri_key_file.write_bytes(uri_key.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    for variant in ("uri_permitted", "uri_denied"):
+        constrained = issue(root_name, root_key, root_name, root_key, ca=True, variant=variant)
+        constrained_file = directory / (variant + "-root.pem")
+        constrained_file.write_bytes(constrained.public_bytes(serialization.Encoding.PEM))
+        result[variant] = {**result["RSA"], "key": uri_key, "chain": [uri_leaf],
+                           "cert_file": uri_cert_file, "key_file": uri_key_file,
+                           "trust_file": constrained_file}
+    email_key = rsa_key()
+    email_leaf = issue(name("localhost"), email_key, root_name, root_key, variant="email_leaf")
+    email_cert_file = directory / "email-leaf.pem"
+    email_key_file = directory / "email-leaf-key.pem"
+    email_cert_file.write_bytes(email_leaf.public_bytes(serialization.Encoding.PEM))
+    email_key_file.write_bytes(email_key.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    for variant in ("email_permitted", "email_denied"):
+        constrained = issue(root_name, root_key, root_name, root_key, ca=True, variant=variant)
+        constrained_file = directory / (variant + "-root.pem")
+        constrained_file.write_bytes(constrained.public_bytes(serialization.Encoding.PEM))
+        result[variant] = {**result["RSA"], "key": email_key, "chain": [email_leaf],
+                           "cert_file": email_cert_file, "key_file": email_key_file,
+                           "trust_file": constrained_file}
     return result
 
 
@@ -495,7 +536,8 @@ def sign(key, scheme, message, mode):
 
 
 EARLY_REJECT = {
-    "nonempty_ems", "duplicate_ems", "bad_alpn", "duplicate_alpn", "cert_noncritical_denied",
+    "nonempty_ems", "duplicate_ems", "bad_alpn", "duplicate_alpn", "cert_noncritical_denied", "cert_uri_denied",
+    "cert_email_denied",
     "unoffered_extension", "downgrade", "old_version", "unsupported_suite", "tls13_suite",
     "compression", "empty_certificate", "bad_certificate_length", "bad_signature",
     "wrong_random_signature", "bad_pss_salt", "bad_curve", "wrong_key_scheme", "invalid_point", "ske_trailing",
@@ -935,6 +977,52 @@ def browser_checks(checks, identity, browser):
             lambda port: ["--trust-file", str(chosen["trust_file"]), f"https://localhost:{port}/scripted",
                           "--render", str(image), "--width", "640", "--height", "480"],
             expect_constrained, {"final_browser": str(browser)}, executable=browser)
+
+    # URI constraints apply to every signed URI SAN host, even though the
+    # actual HTTPS authority is authenticated by the separate DNS SAN.
+    for variant, mode, accepted in (("uri_permitted", "valid", True),
+                                    ("uri_denied", "cert_uri_denied", False)):
+        chosen = identity[variant]
+        name = "browser/uri-name-constraints/" + variant
+        image = checks.directory / (hashlib.sha256(name.encode()).hexdigest()[:16] + ".ppm")
+
+        def expect_uri(result):
+            if accepted:
+                assert result["returncode"] == 0, result["stderr"]
+                assert image.is_file() and image.read_bytes()[:3] == b"P6\n"
+                assert result.get("client_finished_verified") and result.get("http_after_finished")
+                assert result.get("clean_close")
+            else:
+                assert result["returncode"] == 1 and not image.exists()
+                assert not result.get("http_after_finished") and 23 not in result["client_record_types"]
+
+        checks.run(name, lambda listener, result: scripted_server(
+            listener, GCM_SUITES[0], 23, 0x0401, chosen, mode, False, result, False, False),
+            lambda port: ["--trust-file", str(chosen["trust_file"]), f"https://localhost:{port}/scripted",
+                          "--render", str(image), "--width", "640", "--height", "480"],
+            expect_uri, {"final_browser": str(browser)}, executable=browser)
+
+    for variant, mode, accepted in (("email_permitted", "valid", True),
+                                    ("email_denied", "cert_email_denied", False)):
+        chosen = identity[variant]
+        name = "browser/email-name-constraints/" + variant
+        image = checks.directory / (hashlib.sha256(name.encode()).hexdigest()[:16] + ".ppm")
+
+        def expect_email(result):
+            if accepted:
+                assert result["returncode"] == 0, result["stderr"]
+                assert image.is_file() and image.read_bytes()[:3] == b"P6\n"
+                assert result.get("client_finished_verified") and result.get("http_after_finished")
+                assert result.get("clean_close")
+            else:
+                assert result["returncode"] == 1 and not image.exists()
+                assert not result.get("http_after_finished") and 23 not in result["client_record_types"]
+
+        checks.run(name, lambda listener, result: scripted_server(
+            listener, GCM_SUITES[0], 23, 0x0401, chosen, mode, False, result, False, False),
+            lambda port: ["--trust-file", str(chosen["trust_file"]), f"https://localhost:{port}/scripted",
+                          "--render", str(image), "--width", "640", "--height", "480"],
+            expect_email, {"final_browser": str(browser)}, executable=browser)
 
 
 def main():

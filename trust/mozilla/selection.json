@@ -3,7 +3,7 @@
   "source_commit": "8c60e757c30b1b239bae46532b4f6d4ebb1e1cad",
   "nss_builtins_version": "2.94",
   "source_sha256": "6d177e33ab54b338edfee24dc3868585833636716a320a725137ab4a15927292",
-  "policy_sha256": "c9a58959d40295e29ce9e6d74ce0d716d5ccbf52c5846b598b4963b16dbdad93",
+  "policy_sha256": "0096b610d14f2084a972e3c0624218edede3b45de28d5d2d6707d02277253664",
   "pem_sha256": "c6a0199fe8d806aa5482fb19910b3cf7c36867739ee5e6d0225e67f86d31ae8f",
   "included_count": 98,
   "excluded_count": 69,
