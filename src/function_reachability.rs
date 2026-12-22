@@ -380,6 +380,47 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn native_filter_species_reclaims_capacity_before_constructing_its_result() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        runtime.execute(r#"
+            var flow = 0;
+            var source = [{value: 42}, {value: 7}];
+            var receiver = {offset: 3};
+            var species = {};
+            Object.defineProperty(source, "constructor", {
+                get: function () { flow = flow * 10 + 1; return species; }
+            });
+            Object.defineProperty(species, Symbol.species, {
+                get: function () { flow = flow * 10 + 2; return Array; }
+            });
+            function select(value, index, original) {
+                if (this !== receiver || original !== source) throw "wrong callback receiver";
+                flow = flow * 10 + index + 3;
+                delete original[index];
+                return value.value + this.offset > 40;
+            }
+        "#, &mut host).unwrap();
+        let lookup = |runtime: &mut Runtime, name| runtime.binding_value(runtime.global_environment, name).unwrap();
+        let source = lookup(&mut runtime, "source");
+        let Value::Object(array) = source else { panic!("source array"); };
+        let filter = runtime.get_property(array, "filter").unwrap();
+        let arguments = [lookup(&mut runtime, "select"), lookup(&mut runtime, "receiver")];
+        let value = runtime.get_property(array, "0").unwrap();
+        let dead = runtime.new_object(None).unwrap();
+        runtime.limits.heap.objects = runtime.objects.len();
+
+        let result = runtime.call_value(filter, &arguments, Value::Object(array), &mut host).unwrap();
+
+        assert!(matches!(result, Value::Object(result) if result == dead));
+        assert_eq!(runtime.get_property(dead, "length").unwrap().to_number(), 1.0);
+        let returned = runtime.get_property(dead, "0").unwrap();
+        assert!(matches!((value, returned), (Value::Object(a), Value::Object(b)) if a == b));
+        assert_eq!(lookup(&mut runtime, "flow").to_number(), 1234.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn native_iterator_result_reclaims_a_slot_and_preserves_yielded_getter_value() {
         let mut runtime = Runtime::for_test();
         let mut host = NoHost;

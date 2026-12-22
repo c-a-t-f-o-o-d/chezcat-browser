@@ -3495,7 +3495,8 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         self.check_native_call_stack("Function call")?;
         self.call_depth += 1;
-        let audited = matches!(builtin, Builtin::FunctionMethod("call" | "apply"));
+        let audited = matches!(builtin, Builtin::FunctionMethod("call" | "apply"))
+            || matches!(builtin, Builtin::ArrayMethod("filter")) && self.array_filter_has_audited_receiver(&this);
         if audited { self.transient_roots.owned_call_depth += 1; }
         let result = self.prototype_builtin_inner(builtin, args, this, host);
         self.call_depth -= 1;
