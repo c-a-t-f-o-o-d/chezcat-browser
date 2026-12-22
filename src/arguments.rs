@@ -126,13 +126,10 @@ impl Runtime {
 
     pub(super) fn materialize_arguments(&mut self, environment: usize) -> Result<(), Fault> {
         let pending = self
-            .environment_mut(environment)
+            .environment(environment)
             .arguments
-            .take()
+            .as_ref()
             .ok_or_else(|| Fault::new("Invalid pending arguments object."))?;
-        // Transfer the retained values into ordinary properties, rather than
-        // retaining the seed and the completed object at the same time.
-        self.value_bytes -= pending.bytes();
         let length = pending.values.len();
         let mut mapped = BTreeMap::new();
         if !pending.unmapped && length != 0 {
@@ -152,7 +149,12 @@ impl Runtime {
                 }
             }
         }
+        // Allocation can collect objects. Leave the pending values and callee
+        // reachable from their environment until the new slot is available.
         let id = self.new_object(None)?;
+        let pending = self.environment_mut(environment).arguments.take()
+            .expect("object allocation preserves the pending arguments");
+        self.value_bytes -= pending.bytes();
         for (index, value) in pending.values.into_iter().enumerate() {
             self.set_property(id, index.to_string(), value)?;
         }
