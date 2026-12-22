@@ -23,6 +23,14 @@ fn finite_plain_rotate(value: &str) -> bool {
         || angle.parse::<f64>().is_ok_and(|number| number == 0.0)
 }
 
+fn finite_plain_scale_x(value: &str) -> bool {
+    let Some((name, arguments)) = value.split_once('(') else { return false; };
+    name.eq_ignore_ascii_case("scaleX")
+        && arguments.strip_suffix(')').is_some_and(|argument| {
+            argument.trim().parse::<f64>().is_ok_and(f64::is_finite)
+        })
+}
+
 pub(super) fn normalize(value: &str, state: &mut State) -> Result<Result<String, TransformSyntax>, String> {
     normalize_property(value, state, "transform")
 }
@@ -32,16 +40,14 @@ pub(super) fn normalize_property(value: &str, state: &mut State, name: &str) -> 
     state.work(work)?;
     state.copies(copies)?;
     let parsed = if name == "translate" { crate::css::normalize_individual_translate(value) } else { crate::css::normalize_transform(value) };
-    // Preserve the parser's 2 KiB bound when retaining a valid rotation or
-    // visually neutral scale that the translation-only paint path cannot represent.
+    // Keep bounded specified CSSOM values for plain rotation and horizontal
+    // scale. The CSS parser has already validated the syntax and the paint
+    // path independently applies its translation grammar.
     if name == "transform" && value.len() <= 2048
         && matches!(&parsed, Err(TransformSyntax::Unsupported)) {
         let trimmed = value.trim();
-        // YouTube initializes a progress affordance at zero horizontal scale.
-        // Keep this exact CSSOM value bounded like the existing rotation case;
-        // the translation paint path does not claim general scaling.
-        if finite_plain_rotate(trimmed) || trimmed.eq_ignore_ascii_case("scale(1)")
-            || trimmed.eq_ignore_ascii_case("scaleX(0)") {
+        if finite_plain_rotate(trimmed) || finite_plain_scale_x(trimmed)
+            || trimmed.eq_ignore_ascii_case("scale(1)") {
             state.copies(trimmed.len())?;
             return Ok(Ok(trimmed.to_owned()));
         }

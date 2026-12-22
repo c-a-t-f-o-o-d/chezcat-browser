@@ -56,3 +56,30 @@ fn css_transform_trivia_actual_normalization_work_copy_refusal_and_recovery(){
  for copies in [false,true]{p.begin_job();if copies{p.state.copy_work=0}else{p.state.host_work=0}let commits=p.state.dom_commits;assert!(declaration(&before,&mut p.state).is_err());assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);}
  run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;if(s.transform!=='translateX(7px)')throw 'transform funded fresh read';s.transform='translateY(4px)';if(s.transform!=='translateY(4px)')throw 'transform funded fresh mutation';");
 }
+
+#[test]
+fn css_transform_fractional_horizontal_scale_keeps_pending_reactions() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+        var target = document.getElementById('target');
+        var style = target.style, complete;
+        var response = new Promise(function (resolve) { complete = resolve; });
+        response.then(function (text) { target.textContent = JSON.parse(text).result; });
+        requestAnimationFrame(function () {
+            style.transform = 'scaleX(0.01)';
+            if (style.transform !== 'scaleX(0.01)') throw 'fractional scale assignment';
+            style.setProperty('transform', 'SCALEX(-2.5e-1)', 'important');
+            if (style.getPropertyValue('transform') !== 'SCALEX(-2.5e-1)' ||
+                style.getPropertyPriority('transform') !== 'important') throw 'horizontal scale readback';
+            style.transform = 'scaleX(1, 2)';
+            if (style.removeProperty('transform') !== 'SCALEX(-2.5e-1)') throw 'invalid scale mutation';
+        });
+    "#);
+
+    let due = page.state.animation_due.unwrap();
+    let outcome = page.poll_timer_at(&mut doc, &mut forms, due).unwrap();
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    run(&mut doc, &mut forms, &mut page, r#"complete('{"result":"loaded"}');"#);
+    run(&mut doc, &mut forms, &mut page,
+        "if (target.textContent !== 'loaded') throw 'pending response reaction lost';");
+}
