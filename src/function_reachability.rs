@@ -170,6 +170,31 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn low_yield_sweep_defers_entry_work_but_keeps_hard_allocation_recovery() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 256;
+        runtime.limits.heap.objects = limit;
+        runtime.new_object(None).unwrap();
+        runtime.new_object(None).unwrap();
+        while runtime.objects.len() < limit {
+            let live = runtime.new_object(None).unwrap();
+            runtime.exported_object_roots.insert(live);
+        }
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        runtime.new_object(None).unwrap();
+        assert_eq!(runtime.free_objects.len(), 1);
+
+        let steps = runtime.steps;
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert_eq!(runtime.steps, steps);
+
+        runtime.new_object(None).unwrap();
+        assert!(runtime.free_objects.is_empty());
+        runtime.new_object(None).unwrap();
+        assert_eq!(runtime.objects.len(), limit);
+    }
+
+    #[test]
     fn audited_entry_reuses_dead_objects_and_preserves_exported_aliases() {
         let mut runtime = Runtime::for_test();
         runtime.limits.heap.objects = runtime.objects.len() + 3;
@@ -416,7 +441,8 @@ impl Runtime {
     pub(super) fn collect_plain_object_candidates_at_entry(&mut self) -> Result<(), Fault> {
         let occupied = self.objects.len() - self.free_objects.len();
         let identity_limit = self.limits.heap.objects;
-        let identity_pressure = occupied >= identity_limit - identity_limit / 8
+        let identity_reserve = identity_limit / 8;
+        let identity_pressure = occupied >= identity_limit - identity_reserve
             && (occupied >= self.next_object_identity_collection_at || occupied >= identity_limit);
         let value_pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 8
             && self.value_bytes >= self.next_object_collection_at_bytes;
@@ -477,18 +503,17 @@ impl Runtime {
         self.value_bytes -= bytes - weak_refund.1;
         self.next_object_collection_at_bytes = self.value_bytes.saturating_add(8 * 1024 * 1024);
         if identity_pressure {
-            // An audited entry can replenish reusable slots before a helper
-            // begins an unaudited allocation burst. Pace low-yield sweeps from
-            // the pre-sweep occupancy and productive sweeps from the new
-            // occupancy so a full backing array can still rebuild its reserve.
-            let headroom = identity_limit.saturating_sub(occupied);
-            let retry_from = if count < headroom / 8 {
+            // Keep a fraction of the initial reserve between optional sweeps.
+            // Near the cap, a few newly occupied slots give a full scan little
+            // chance to pay back its work. Hard allocation demand can retry.
+            let minimum_growth = (identity_reserve / 8).max(1);
+            let growth = |from| (identity_limit.saturating_sub(from) / 8).max(minimum_growth);
+            let retry_from = if count < growth(occupied) {
                 occupied
             } else {
                 occupied - count
             };
-            let growth = (identity_limit.saturating_sub(retry_from) / 8).max(1);
-            self.next_object_identity_collection_at = retry_from.saturating_add(growth);
+            self.next_object_identity_collection_at = retry_from.saturating_add(growth(retry_from));
         }
         Ok(())
     }
