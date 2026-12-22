@@ -310,17 +310,19 @@ def identities(directory):
         builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
                    .public_key(key.public_key()).serial_number(x509.random_serial_number())
                    .not_valid_before(before).not_valid_after(after)
-                   .add_extension(x509.BasicConstraints(ca=ca, path_length=0 if ca else None), True)
+                   .add_extension(x509.BasicConstraints(ca=ca,
+                       path_length=(1 if variant.startswith("legacy_email_") else 0) if ca else None), True)
                    .add_extension(x509.KeyUsage(not ca, False, False, False, False, ca, ca, False, False), True)
                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False))
         if ca and variant in {"nc_permitted", "nc_denied", "uri_permitted", "uri_denied",
-                              "email_permitted", "email_denied"}:
+                              "email_permitted", "email_denied",
+                              "legacy_email_permitted", "legacy_email_denied"}:
             if variant.startswith("uri_"):
                 domain = ".example.test" if variant == "uri_permitted" else "other.test"
                 constraint = x509.UniformResourceIdentifier(domain)
-            elif variant.startswith("email_"):
-                domain = ".example.test" if variant == "email_permitted" else "other.test"
+            elif variant.startswith("email_") or variant.startswith("legacy_email_"):
+                domain = ".example.test" if variant.endswith("permitted") else "other.test"
                 constraint = x509.RFC822Name(domain)
             else:
                 domain = "localhost" if variant == "nc_permitted" else "example.test"
@@ -393,6 +395,28 @@ def identities(directory):
         constrained_file.write_bytes(constrained.public_bytes(serialization.Encoding.PEM))
         result[variant] = {**result["RSA"], "key": email_key, "chain": [email_leaf],
                            "cert_file": email_cert_file, "key_file": email_key_file,
+                           "trust_file": constrained_file}
+    legacy_issuer_key = rsa_key()
+    legacy_issuer_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Legacy email issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@service.example.test")])
+    legacy_issuer = issue(legacy_issuer_name, legacy_issuer_key, root_name, root_key, ca=True)
+    legacy_leaf_key = rsa_key()
+    legacy_leaf = issue(name("localhost"), legacy_leaf_key, legacy_issuer_name,
+        legacy_issuer_key)
+    legacy_cert_file = directory / "legacy-email-leaf.pem"
+    legacy_key_file = directory / "legacy-email-leaf-key.pem"
+    legacy_cert_file.write_bytes(legacy_leaf.public_bytes(serialization.Encoding.PEM)
+        + legacy_issuer.public_bytes(serialization.Encoding.PEM))
+    legacy_key_file.write_bytes(legacy_leaf_key.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    for variant in ("legacy_email_permitted", "legacy_email_denied"):
+        constrained = issue(root_name, root_key, root_name, root_key, ca=True, variant=variant)
+        constrained_file = directory / (variant + "-root.pem")
+        constrained_file.write_bytes(constrained.public_bytes(serialization.Encoding.PEM))
+        result[variant] = {**result["RSA"], "key": legacy_leaf_key,
+                           "chain": [legacy_leaf, legacy_issuer],
+                           "cert_file": legacy_cert_file, "key_file": legacy_key_file,
                            "trust_file": constrained_file}
     return result
 
@@ -538,6 +562,7 @@ def sign(key, scheme, message, mode):
 EARLY_REJECT = {
     "nonempty_ems", "duplicate_ems", "bad_alpn", "duplicate_alpn", "cert_noncritical_denied", "cert_uri_denied",
     "cert_email_denied",
+    "cert_legacy_email_denied",
     "unoffered_extension", "downgrade", "old_version", "unsupported_suite", "tls13_suite",
     "compression", "empty_certificate", "bad_certificate_length", "bad_signature",
     "wrong_random_signature", "bad_pss_salt", "bad_curve", "wrong_key_scheme", "invalid_point", "ske_trailing",
@@ -1023,6 +1048,28 @@ def browser_checks(checks, identity, browser):
             lambda port: ["--trust-file", str(chosen["trust_file"]), f"https://localhost:{port}/scripted",
                           "--render", str(image), "--width", "640", "--height", "480"],
             expect_email, {"final_browser": str(browser)}, executable=browser)
+
+    for variant, mode, accepted in (("legacy_email_permitted", "valid", True),
+                                    ("legacy_email_denied", "cert_legacy_email_denied", False)):
+        chosen = identity[variant]
+        name = "browser/legacy-email-name-constraints/" + variant
+        image = checks.directory / (hashlib.sha256(name.encode()).hexdigest()[:16] + ".ppm")
+
+        def expect_legacy_email(result):
+            if accepted:
+                assert result["returncode"] == 0, result["stderr"]
+                assert image.is_file() and image.read_bytes()[:3] == b"P6\n"
+                assert result.get("client_finished_verified") and result.get("http_after_finished")
+                assert result.get("clean_close")
+            else:
+                assert result["returncode"] == 1 and not image.exists()
+                assert not result.get("http_after_finished") and 23 not in result["client_record_types"]
+
+        checks.run(name, lambda listener, result: scripted_server(
+            listener, GCM_SUITES[0], 23, 0x0401, chosen, mode, False, result, False, False),
+            lambda port: ["--trust-file", str(chosen["trust_file"]), f"https://localhost:{port}/scripted",
+                          "--render", str(image), "--width", "640", "--height", "480"],
+            expect_legacy_email, {"final_browser": str(browser)}, executable=browser)
 
 
 def main():

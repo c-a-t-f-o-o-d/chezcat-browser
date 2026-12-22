@@ -749,6 +749,48 @@ def run(rustc):
     add("email constraint rejects legacy issuer subject email", False,
         cert=legacy_leaf, ca=legacy_issuer,
         roots=[root_cert(root_extensions + [(email_permit, True)])])
+    permitted_legacy_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Generated issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@service.example.test")])
+    permitted_legacy_issuer = issue(permitted_legacy_name, issuer_key.public_key(), root_name,
+        root_key, issuer_extensions)
+    permitted_legacy_leaf = issue(leaf_name, leaf_key.public_key(), permitted_legacy_name,
+        issuer_key, leaf_extensions)
+    add("email constraint permits legacy issuer subject email", True,
+        cert=permitted_legacy_leaf, ca=permitted_legacy_issuer,
+        roots=[root_cert(root_extensions + [(email_permit, True)])])
+    mixed_legacy_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Generated issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@service.example.test"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@outside.test")])
+    mixed_legacy_issuer = issue(mixed_legacy_name, issuer_key.public_key(), root_name,
+        root_key, issuer_extensions)
+    mixed_legacy_leaf = issue(leaf_name, leaf_key.public_key(), mixed_legacy_name,
+        issuer_key, leaf_extensions)
+    add("email constraint checks all legacy subject mailboxes", False,
+        cert=mixed_legacy_leaf, ca=mixed_legacy_issuer,
+        roots=[root_cert(root_extensions + [(email_permit, True)])])
+    dual_legacy_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Generated issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@service.example.test"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Other@branch.example.test")])
+    dual_legacy_issuer = issue(dual_legacy_name, issuer_key.public_key(), root_name,
+        root_key, issuer_extensions)
+    dual_legacy_leaf = issue(leaf_name, leaf_key.public_key(), dual_legacy_name,
+        issuer_key, leaf_extensions)
+    add("email constraint permits all legacy subject mailboxes", True,
+        cert=dual_legacy_leaf, ca=dual_legacy_issuer,
+        roots=[root_cert(root_extensions + [(email_permit, True)])])
+    malformed_legacy_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Generated issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner name@service.example.test")])
+    malformed_legacy_issuer = issue(malformed_legacy_name, issuer_key.public_key(), root_name,
+        root_key, issuer_extensions)
+    malformed_legacy_leaf = issue(leaf_name, leaf_key.public_key(), malformed_legacy_name,
+        issuer_key, leaf_extensions)
+    add("email constraint rejects malformed legacy subject mailbox", False,
+        cert=malformed_legacy_leaf, ca=malformed_legacy_issuer,
+        roots=[root_cert(root_extensions + [(email_permit, True)])])
     for label, value in [("multiple at", "a@b@example.test"),
                          ("IP host", "127.0.0.1"),
                          ("empty local", "@example.test")]:

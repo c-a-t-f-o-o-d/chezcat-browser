@@ -23,13 +23,13 @@
   "limitation": "A Mozilla-derived data subset is not the entire Firefox policy. No automatic refresh, OneCRL, revocation or CT implementation is claimed.",
   "verifier_review": {
     "date_utc": "2026-12-22",
-    "source_commit": "a8023a65828a60d6c9dcfc49da1942afdf02d203",
-    "previous_review_commit": "e93dfca10ea9d9290681b95c453f05e4392cbf38",
+    "source_commit": "f510fd4fe60cf6241997f12879ba209a65eccd9f",
+    "previous_review_commit": "a8023a65828a60d6c9dcfc49da1942afdf02d203",
     "changed_input": "src/x509.rs",
     "changed_input_commits": [
-      "a8023a65828a60d6c9dcfc49da1942afdf02d203"
+      "f510fd4fe60cf6241997f12879ba209a65eccd9f"
     ],
-    "reviewed_x509_sha256": "d00245b0a94599588c09f8ca79f6368a628328a0f1f9dd5d85780f15bdfdab23",
+    "reviewed_x509_sha256": "6b50b1f9965c284299d9debecdc7fbaf66e707fcb85ec4e891d369cb959d12c0",
     "server_auth_authorities_checked": 113,
     "supported_certificate_forms": 103,
     "selected_authorities": 98,
@@ -38,6 +38,6 @@
       "https://www.rfc-editor.org/rfc/rfc4055.html#section-3.1",
       "https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.10"
     ],
-    "scope": "Reviewed bounded signed rfc822Name SAN constraints against all 113 pinned server-auth authorities. Mailbox local parts match exactly; DNS hosts match without case. Exact mailbox, exact host and leading-dot child-domain permissions and exclusions apply to every signed path identity. Unsupported constrained mailbox syntax and legacy subject emailAddress without SAN fail closed. HTTPS hostname matching still requires DNS/IP SAN. Root admissions, exclusions, external restrictions and generated PEM are unchanged."
+    "scope": "Reviewed bounded legacy subject emailAddress fallback against all 113 pinned server-auth authorities. When a signed path certificate has no SAN, all IA5String subject emailAddress attributes must satisfy each applicable rfc822Name constraint using exact mailbox local-part and case-insensitive DNS host rules. Unsupported or malformed constrained mailbox forms fail closed. HTTPS leaf hostname matching still requires DNS/IP SAN. Root admissions, exclusions, external restrictions and generated PEM remain unchanged."
   }
 }
