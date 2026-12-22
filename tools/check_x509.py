@@ -625,6 +625,70 @@ def run(rustc):
         add("DNS malformed " + label, False,
             ca=issuer_cert(issuer_extensions + [(x509.UnrecognizedExtension(name_oid, encoded), True)]))
 
+    uri_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("https://service.example.test/path")])))
+    uri_outside_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("https://service.example.test/path"),
+            x509.UniformResourceIdentifier("https://outside.test/path")])))
+    uri_ip_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("https://127.0.0.1/path")])))
+    uri_no_authority_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("urn:example:item")])))
+    uri_permit = x509.NameConstraints(
+        permitted_subtrees=[x509.UniformResourceIdentifier(".example.test")],
+        excluded_subtrees=None)
+    uri_exclude = x509.NameConstraints(
+        permitted_subtrees=[x509.UniformResourceIdentifier(".example.test")],
+        excluded_subtrees=[x509.UniformResourceIdentifier("service.example.test")])
+    add("URI subtree permits signed SAN host", True, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI excluded host overrides permit", False, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_exclude, True)]))
+    add("URI all SAN hosts checked", False, cert=uri_outside_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI constraint without URI SAN is inapplicable", True,
+        cert=constrained_leaf_names("localhost"),
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI constrained IP authority rejected", False, cert=uri_ip_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI constrained missing authority rejected", False, cert=uri_no_authority_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+
+    add("URI exact host permits same host", True, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.UniformResourceIdentifier("service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("URI exact host rejects child host", False, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.UniformResourceIdentifier("example.test")],
+            excluded_subtrees=None), True)]))
+    add("URI leading dot rejects base host", False, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.UniformResourceIdentifier(".service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("URI noncritical constraint still enforced", True, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, False)]))
+    for label, uri in [("userinfo", "https://user@service.example.test/path"),
+                       ("IP literal", "https://127.0.0.1/path"),
+                       ("missing authority", "urn:example:item"),
+                       ("invalid port", "https://service.example.test:bad/path")]:
+        candidate = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+            x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                x509.UniformResourceIdentifier(uri)])))
+        add("URI constrained " + label + " rejected", False, cert=candidate,
+            ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    for label, domain in [("IP host", "127.0.0.1"),
+                          ("URI syntax", "https://example.test"),
+                          ("wildcard", "*.example.test")]:
+        add("URI constraint invalid " + label, False,
+            ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+                permitted_subtrees=[x509.UniformResourceIdentifier(domain)],
+                excluded_subtrees=None), True)]))
+
     add("noncritical DNS constraint permits matching leaf", True,
         cert=constrained_leaf_names("localhost"),
         ca=constrained_ca(["localhost"], critical=False))
