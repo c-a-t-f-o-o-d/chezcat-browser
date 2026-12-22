@@ -9216,6 +9216,11 @@ impl Runtime {
         Ok(())
     }
 
+    fn array_filter_has_audited_receiver(&self, receiver: &Value) -> bool {
+        matches!(receiver, Value::Object(id) if self.objects.get(*id).is_some_and(|object|
+            !object.retired && object.length.is_some() && object.proxy.is_none()))
+    }
+
     fn array_method(
         &mut self,
         id: usize,
@@ -12725,6 +12730,9 @@ impl Runtime {
             Some(Function::Bound(_) | Function::Native(Builtin::FunctionMethod("call" | "apply") | Builtin::Eval)) =>
                 (true, false, false),
             Some(Function::Native(Builtin::Collection(collections::Op::Next(_)))) =>
+                (true, false, false),
+            Some(Function::Native(Builtin::ArrayMethod("filter")))
+                if self.array_filter_has_audited_receiver(&this) =>
                 (true, false, false),
             Some(Function::Host { object, method: "dispatchEvent", receiver_required: true, constructible: false, .. })
                 if matches!(&this, Value::Host(receiver) if host.synchronous_event_dispatch(*receiver, "dispatchEvent"))
