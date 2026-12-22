@@ -2234,7 +2234,22 @@ fn retire_idle(connection: &mut Connection<'_>, cancel: &AtomicBool) {
             script: None,
         };
         drop(deadline);
-        let _ = connection.stream.close();
+        if connection.stream.close().is_ok()
+            && connection.stream.protocol().is_some()
+            && !connection.stream.peer_closed()
+        {
+            // The peer may already have sent close_notify after the framed
+            // response. Consume it before retiring the socket so Windows does
+            // not reset a connection with unread authenticated alert bytes.
+            // Give an unresponsive peer only one socket poll after our alert.
+            // Failure here cannot invalidate a complete HTTP response or
+            // retain the connection.
+            if let Ok(mut deadline) = connection.deadline.lock() {
+                deadline.hard = Instant::now() + POLL_TIMEOUT;
+            }
+            let mut unused = [0];
+            let _ = connection.stream.read(&mut unused);
+        }
     }
 }
 
