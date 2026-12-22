@@ -7716,6 +7716,18 @@ impl Runtime {
         environment: usize,
         this: &Value,
     ) -> Result<Value, Fault> {
+        if self.objects.len() >= self.limits.heap.objects && self.free_objects.is_empty() {
+            // Function metadata and its constructible prototype need object slots.
+            // Reclaim before the unpublished function inhibits collection.
+            let marker = self.root_marker();
+            let result = (|| {
+                self.push_transient_value(this)?;
+                self.push_transient_root(function_reachability::Edge::Environment(environment))?;
+                self.collect_plain_object_candidates_at_entry()
+            })();
+            self.restore_root_marker(marker);
+            result?;
+        }
         let marker = self.inhibit_transient_collection();
         let result = self.make_function_unpublished(program, template, environment, this);
         self.restore_transient_marker(marker);

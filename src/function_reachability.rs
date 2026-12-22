@@ -96,6 +96,22 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn function_expression_reclaims_before_unpublished_metadata_at_identity_cap() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 16;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            runtime.new_object(None).unwrap();
+        }
+
+        let function = runtime.compile_handler("return 42;").unwrap();
+        let answer = runtime.invoke(function, &[], Value::Undefined, &mut NoHost).unwrap();
+        assert_eq!(answer.to_number(), 42.0);
+        assert_eq!(runtime.objects.len(), limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn class_definition_uses_retired_object_slots_at_the_identity_cap() {
         let mut runtime = Runtime::new();
         let limit = runtime.objects.len() + 12;
