@@ -296,7 +296,7 @@ impl Runtime {
         } else {
             variables
         };
-        self.prepare_scopes(program, &function.body, body, variables, true, host)?;
+        self.prepare_function_body_scopes(program, template, body, variables, host)?;
         Ok(body)
     }
 }
