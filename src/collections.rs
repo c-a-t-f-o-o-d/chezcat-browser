@@ -248,6 +248,10 @@ pub(super) struct IteratorData {
     text: Option<StringIteratorText>,
 }
 impl IteratorData {
+    pub(super) fn retained_bytes(&self) -> Result<usize, Fault> {
+        self.text.as_ref().map_or(Ok(0), StringIteratorText::backing_bytes)
+    }
+
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
         match self.source {
             Some(IteratorSource::Ordinary(id)) => add(super::function_reachability::Edge::Object(id)),
