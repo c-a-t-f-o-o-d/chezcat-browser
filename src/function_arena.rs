@@ -12,6 +12,7 @@ pub(super) struct Arena {
     pub(super) environments_retired: usize,
     pub(super) scope_retired: usize,
     pub(super) next_collection_at: usize,
+    pub(super) low_yield_retry_at: usize,
     #[cfg(test)]
     pub(super) disable_collection: bool,
     #[cfg(test)]

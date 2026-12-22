@@ -68,6 +68,33 @@ mod plain_object_retirement_tests {
         assert_eq!(used, steps - 1);
     }
 
+
+    #[test]
+    fn retained_pressure_bypasses_low_yield_collection_delay() {
+        let mut runtime = Runtime::new();
+        runtime.execute(
+            "var box = {}; box.dead = () => 0; function tick() { return 7; } 0;",
+            &mut NoHost,
+        ).unwrap();
+        while runtime.functions.capacity() < 1024
+            || runtime.function_arena.occupied < runtime.functions.capacity() * 4 / 5
+        {
+            runtime.native_function(Builtin::IsNaN, "fixture").unwrap();
+        }
+        assert_eq!(runtime.execute("box.dead = null; tick();", &mut NoHost).unwrap().to_number(), 7.0);
+        assert_eq!((runtime.function_arena.collections, runtime.function_arena.retired), (1, 1));
+
+        let churn = "for (var i = 0; i < 40; i++) { box.temp = () => 0; box.temp = null; tick(); } 0;";
+        runtime.execute(churn, &mut NoHost).unwrap();
+        assert_eq!((runtime.function_arena.collections, runtime.function_arena.retired), (1, 1));
+
+        // Cross the retained-pressure threshold with allocations still inside the backoff interval.
+        runtime.limits.heap.retained_values = runtime.value_bytes * 5 / 4;
+        assert_eq!(runtime.execute("tick();", &mut NoHost).unwrap().to_number(), 7.0);
+        assert_eq!((runtime.function_arena.collections, runtime.function_arena.retired), (2, 41));
+        assert!(runtime.transient_registration_is_empty());
+    }
+
     #[test]
     fn audited_entry_reuses_dead_objects_and_preserves_exported_aliases() {
         let mut runtime = Runtime::for_test();
@@ -399,9 +426,14 @@ impl Runtime {
         let threshold = if self.limits.test_entry_arenas { self.limits.capacity.functions * 3 / 4 } else { threshold };
         let pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 4;
         let demand = self.function_count_refused(1) || self.function_arena.free_is_empty_and_full(self.functions.len(), self.functions.capacity());
+        let next_collection_at = if pressure {
+            self.function_arena.next_collection_at
+        } else {
+            self.function_arena.next_collection_at.max(self.function_arena.low_yield_retry_at)
+        };
         if self.object_assigned_closures.is_empty() && (!include_scope || self.scope_assigned_closures.is_empty())
             || (self.function_arena.occupied < threshold && !pressure)
-            || self.function_arena.allocations < self.function_arena.next_collection_at
+            || self.function_arena.allocations < next_collection_at
                 && !(allocation_demand && demand)
             || !self.active_roots_are_audited() {
             return Ok(());
@@ -476,10 +508,19 @@ impl Runtime {
         self.function_arena.retired = self.function_arena.retired.saturating_add(functions);
         self.function_arena.environments_retired = self.function_arena.environments_retired.saturating_add(environments);
         self.function_arena.scope_retired = self.function_arena.scope_retired.saturating_add(scope_functions);
-        let interval = if functions == 0 { (self.function_arena.occupied / 4).max(32) } else { 32 };
+        let retry_window = (self.function_arena.occupied / 4).max(32);
         #[cfg(test)]
-        let interval = if self.limits.test_entry_arenas { 32 } else { interval };
-        self.function_arena.next_collection_at = self.function_arena.allocations.saturating_add(interval);
+        let retry_window = if self.limits.test_entry_arenas { 32 } else { retry_window };
+        let allocations = self.function_arena.allocations;
+        let interval = if functions == 0 { retry_window } else { 32 };
+        self.function_arena.next_collection_at = allocations.saturating_add(interval);
+        // A small refund still leaves nearly the same graph to trace. Delay a
+        // speculative retry unless allocation demand or retained pressure returns.
+        self.function_arena.low_yield_retry_at = if functions != 0 && functions < retry_window {
+            allocations.saturating_add(retry_window)
+        } else {
+            0
+        };
         Ok(())
     }
 
