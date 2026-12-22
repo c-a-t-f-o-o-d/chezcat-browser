@@ -70,12 +70,15 @@ document.title='standalone-event-target-ok';
         let bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};assert!(bridge.standalone_target_owner(0x9000_ffff).is_none());assert!(!bridge.dispatch_receiver(0x9000_ffff));assert!(!bridge.exposed_native_prototype(0x9000_ffff));
     }
     fn start(source: &str) -> (Document, Forms, Page, Outcome) {
+        start_with_page(source, Page::for_test())
+    }
+
+    fn start_with_page(source: &str, mut page: Page) -> (Document, Forms, Page, Outcome) {
         let mut doc = crate::html::parse(
             "<html><body><div id=p><button id=b type=button>Click</button></div></body></html>",
         );
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
-        let mut page = Page::for_test();
         let outcome = page.start(
             &mut doc,
             &mut forms,
@@ -87,6 +90,45 @@ document.title='standalone-event-target-ok';
         );
         (doc, forms, page, outcome)
     }
+
+    #[test]
+    fn synchronous_dispatch_reclaims_listener_temporaries_and_keeps_caller_roots() {
+        let mut limits = crate::javascript::limits::BROWSER;
+        limits.heap.objects = 2048;
+        let (doc, _, page, outcome) = start_with_page(
+            r#"
+var b = document.getElementById('b'), p = document.getElementById('p');
+var fixtureEvent = new Event('measure', {bubbles: true, cancelable: true});
+var total = 0, order = '';
+function read(item) { return item.value; }
+b.addEventListener('measure', function (current) {
+    if (this !== b || current !== fixtureEvent || current.isTrusted) throw 'event listener identity';
+    for (var i = 0; i < 4096; i++) total += read({value: i});
+    current.preventDefault();
+    order += 'b';
+});
+p.addEventListener('measure', {
+    handleEvent(current) {
+        if (current !== fixtureEvent || current.currentTarget !== p) throw 'listener object';
+        order += 'p';
+    }
+});
+function verify(pending, result) {
+    if (pending.value !== 42 || result !== false || total !== 4096 * 4095 / 2 ||
+        order !== 'bp' || fixtureEvent.currentTarget !== null || !fixtureEvent.defaultPrevented) {
+        throw 'dispatch result, caller root or event state';
+    }
+    document.title = 'audited dispatch complete';
+}
+verify({value: 42}, b.dispatchEvent(fixtureEvent));
+"#,
+            Page::with_limits(limits),
+        );
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "audited dispatch complete");
+        assert!(page.state.synthetic_dispatches.is_empty());
+    }
+
     #[test]
     fn synchronous_dispatch_real_identity_order_cancel_and_persistent_fields() {
         let (doc, _, page, outcome) = start(
