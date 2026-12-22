@@ -29,6 +29,15 @@ impl Runtime {
             if !self.from_constructor(&constructor)? {
                 return Err(Fault::exception("TypeError", "Array species must be a constructor."));
             }
+            if length == 0 && self.objects.len() >= self.limits.heap.objects && self.free_objects.is_empty()
+                && matches!(&constructor, Value::Function(id)
+                    if matches!(self.functions.get(*id), Some(Function::Native(Builtin::Array))))
+            {
+                // The source and the observed species are live. Reclaim a
+                // slot before entering the guarded zero-length constructor.
+                self.push_transient_value(source)?;
+                self.collect_plain_object_candidates_at_entry()?;
+            }
             let target = self.construct_value(constructor, &[Value::Number(length as f64)], host)?;
             self.ordinary_required(&target)?;
             Ok(target)
