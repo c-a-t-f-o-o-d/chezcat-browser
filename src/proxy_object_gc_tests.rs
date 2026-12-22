@@ -373,8 +373,8 @@ fn proxy_gc_metered_edges_and_weak_sweep_failure_preserve_previous_state() {
     runtime.objects[proxy].proxy = record;
     assert_eq!(
         with_record,
-        usize::MAX - meter.remaining.unwrap() + 2,
-        "two fixed endpoint edges; proxy-free roots keep previous charges"
+        usize::MAX - meter.remaining.unwrap() + 16 + 2,
+        "ordinary-to-native allowance and two fixed proxy endpoint edges"
     );
 
     let (mut runtime, map, members, _, proxy, _, callback) = weak_cycle();
