@@ -314,6 +314,10 @@ def identities(directory):
                    .add_extension(x509.KeyUsage(not ca, False, False, False, False, ca, ca, False, False), True)
                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False))
+        if ca and variant in {"nc_permitted", "nc_denied"}:
+            domain = "localhost" if variant == "nc_permitted" else "example.test"
+            builder = builder.add_extension(x509.NameConstraints(
+                permitted_subtrees=[x509.DNSName(domain)], excluded_subtrees=None), False)
         if not ca:
             san = [x509.DNSName("wrong.invalid")] if variant == "wrong_host" else [
                 x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
@@ -344,6 +348,11 @@ def identities(directory):
                                              serialization.NoEncryption()))
         result[kind] = {"key": key, "chain": [cert], "cert_file": cert_file,
                         "key_file": key_file, "trust_file": trust_file, "other_file": other_file}
+    for variant in ("nc_permitted", "nc_denied"):
+        constrained = issue(root_name, root_key, root_name, root_key, ca=True, variant=variant)
+        constrained_file = directory / (variant + "-root.pem")
+        constrained_file.write_bytes(constrained.public_bytes(serialization.Encoding.PEM))
+        result[variant] = {**result["RSA"], "trust_file": constrained_file}
     return result
 
 
@@ -486,7 +495,7 @@ def sign(key, scheme, message, mode):
 
 
 EARLY_REJECT = {
-    "nonempty_ems", "duplicate_ems", "bad_alpn", "duplicate_alpn",
+    "nonempty_ems", "duplicate_ems", "bad_alpn", "duplicate_alpn", "cert_noncritical_denied",
     "unoffered_extension", "downgrade", "old_version", "unsupported_suite", "tls13_suite",
     "compression", "empty_certificate", "bad_certificate_length", "bad_signature",
     "wrong_random_signature", "bad_pss_salt", "bad_curve", "wrong_key_scheme", "invalid_point", "ske_trailing",
@@ -901,6 +910,31 @@ def browser_checks(checks, identity, browser):
             lambda port: ["--trust-file", str(trust), f"https://localhost:{port}/scripted",
                           "--render", str(image), "--width", "640", "--height", "480"],
             expect, {"final_browser": str(browser)}, executable=browser)
+
+    # The real App receives the same signed leaf with a constrained explicit
+    # root. Only the noncritical extension's permitted DNS subtree differs.
+    suite = GCM_SUITES[0]
+    for variant, mode, accepted in (("nc_permitted", "valid", True),
+                                    ("nc_denied", "cert_noncritical_denied", False)):
+        chosen = identity[variant]
+        name = "browser/noncritical-name-constraints/" + variant
+        image = checks.directory / (hashlib.sha256(name.encode()).hexdigest()[:16] + ".ppm")
+
+        def expect_constrained(result):
+            if accepted:
+                assert result["returncode"] == 0, result["stderr"]
+                assert image.is_file() and image.read_bytes()[:3] == b"P6\n"
+                assert result.get("client_finished_verified") and result.get("http_after_finished")
+                assert result.get("clean_close")
+            else:
+                assert result["returncode"] == 1 and not image.exists()
+                assert not result.get("http_after_finished") and 23 not in result["client_record_types"]
+
+        checks.run(name, lambda listener, result: scripted_server(
+            listener, suite, 23, 0x0401, chosen, mode, False, result, False, False),
+            lambda port: ["--trust-file", str(chosen["trust_file"]), f"https://localhost:{port}/scripted",
+                          "--render", str(image), "--width", "640", "--height", "480"],
+            expect_constrained, {"final_browser": str(browser)}, executable=browser)
 
 
 def main():

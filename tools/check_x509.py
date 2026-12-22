@@ -625,6 +625,17 @@ def run(rustc):
         add("DNS malformed " + label, False,
             ca=issuer_cert(issuer_extensions + [(x509.UnrecognizedExtension(name_oid, encoded), True)]))
 
+    add("noncritical DNS constraint permits matching leaf", True,
+        cert=constrained_leaf_names("localhost"),
+        ca=constrained_ca(["localhost"], critical=False))
+    add("noncritical DNS excluded subtree still rejects", False,
+        cert=constrained_leaf_names("bad.example.test"),
+        ca=constrained_ca(["example.test"], ["bad.example.test"], critical=False),
+        host="bad.example.test")
+    add("noncritical IP constraint permits matching leaf", True,
+        cert=ip_only_leaf, ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.IPAddress(ipaddress.ip_network("127.0.0.0/8"))],
+            excluded_subtrees=None), False)]), host="127.0.0.1")
     for extension in [
         x509.NameConstraints(permitted_subtrees=[x509.DNSName("localhost")], excluded_subtrees=None),
         x509.PolicyConstraints(require_explicit_policy=0, inhibit_policy_mapping=None),
@@ -632,7 +643,7 @@ def run(rustc):
         x509.UnrecognizedExtension(ObjectIdentifier("2.5.29.33"), b"\x30\x00"),
         x509.TLSFeature([x509.TLSFeatureType.status_request]),
     ]:
-        add("unsupported noncritical " + extension.oid.dotted_string, False,
+        add("noncritical extension still constrains or rejects " + extension.oid.dotted_string, False,
             ca=issuer_cert(issuer_extensions + [(extension, False)]))
     unknown = x509.UnrecognizedExtension(ObjectIdentifier("1.2.3.4.5"), b"\x05\x00")
     add("unknown critical extension", False, cert=leaf_cert(leaf_extensions + [(unknown, True)]))
