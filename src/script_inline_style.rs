@@ -828,10 +828,8 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     Ok(Some(result))
 }
 
-/// Edit a represented side without allowing an old shorthand to reset it.
-/// Siblings stay at the parent's source position and keep its priority.
-fn replace_scroll_spacing_side(existing: &str, name: &str, family: &str, sides: &[&str; 4], side: usize, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
-    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+fn scroll_spacing_side_unchanged(existing: &str, name: &str, family: &str, value: &str, priority: &str, state: &mut State) -> Result<bool, String> {
+    state.work(existing.len().saturating_add(1))?;
     let logical = if family == "scroll-margin" {
         ["scroll-margin-inline", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start", "scroll-margin-block-end"]
     } else {
@@ -849,9 +847,17 @@ fn replace_scroll_spacing_side(existing: &str, name: &str, family: &str, sides: 
             } else { raw };
             let (prior, _) = crate::css::declaration_priority(raw);
             let later_logical = crate::css::declaration_items(existing).enumerate().any(|(i, item)| i > index && declaration(item).is_some_and(|(key, _)| logical.iter().any(|name| same_name(key, name))));
-            if prior == value && important == priority.eq_ignore_ascii_case("important") && !later_logical { return Ok(None); }
+            if prior == value && important == priority.eq_ignore_ascii_case("important") && !later_logical { return Ok(true); }
         }
     }
+    Ok(false)
+}
+
+/// Edit a represented side without allowing an old shorthand to reset it.
+/// Siblings stay at the parent's source position and keep its priority.
+fn replace_scroll_spacing_side(existing: &str, name: &str, family: &str, sides: &[&str; 4], side: usize, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    if scroll_spacing_side_unchanged(existing, name, family, value, priority, state)? { return Ok(None); }
     let mut result = String::new();
     let mut append = |text: &str, state: &mut State| -> Result<(), String> {
         if result.len().saturating_add(text.len()) > limit { return Err("Inline style exceeds the host string limit.".into()); }
@@ -922,6 +928,9 @@ pub(super) fn replace_pending_scroll(existing: &str, name: &str, value: &str, pr
         }
     }
     if old.is_empty() && !capture { return Ok(None); }
+    if let Some((family, _, _)) = side {
+        if capture && scroll_spacing_side_unchanged(existing, name, family, value, priority, state)? { return Ok(Some((None, Vec::new()))); }
+    }
     let mut records = pending_scroll::copy_records(old, &mut |work, copies| { state.work(work)?; state.copies(copies) })?;
     if capture {
         let (family, names, target) = side.unwrap();
