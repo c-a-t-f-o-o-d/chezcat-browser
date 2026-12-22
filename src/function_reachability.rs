@@ -43,6 +43,32 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn ordinary_edges_keep_their_object_values_under_the_reduced_step_allowance() {
+        let mut runtime = Runtime::new();
+        let parent = runtime.new_object(None).unwrap();
+        let child = runtime.new_object(None).unwrap();
+        runtime.set_property(parent, "child".into(), Value::Object(child)).unwrap();
+        let trace = |exported: &[Value], steps| {
+            let mut meter = Meter { remaining: Some(steps), deadline: runtime.job_deadline };
+            let result = runtime.trace_root_graph_candidate_policy(exported, true, true, false, false, true, &mut meter);
+            (result, steps - meter.remaining.unwrap())
+        };
+        let (unrooted, base_steps) = trace(&[], 1_000_000);
+        let unrooted = unrooted.unwrap();
+        assert!(!unrooted.objects[parent] && !unrooted.objects[child]);
+
+        // The exported root, two ordinary visits, and the stored property.
+        let steps = base_steps + 1 + 2 * (1 + 16) + 4;
+        let (rooted, used) = trace(&[Value::Object(parent)], steps);
+        let rooted = rooted.unwrap();
+        assert!(rooted.objects[parent] && rooted.objects[child]);
+        assert_eq!(used, steps);
+        let (refused, used) = trace(&[Value::Object(parent)], steps - 1);
+        assert_eq!(refused.err(), Some("Execution step limit reached during reachability."));
+        assert_eq!(used, steps - 1);
+    }
+
+    #[test]
     fn audited_entry_reuses_dead_objects_and_preserves_exported_aliases() {
         let mut runtime = Runtime::for_test();
         runtime.limits.heap.objects = runtime.objects.len() + 3;
@@ -130,9 +156,12 @@ impl Edge {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectShape { Retired, Ordinary, Native }
+
 struct Graph {
     objects: Vec<bool>,
-    occupied_objects: Vec<bool>,
+    object_shapes: Vec<ObjectShape>,
     functions: Vec<bool>,
     occupied_functions: Vec<bool>,
     environments: Vec<bool>,
@@ -179,9 +208,17 @@ impl Graph {
         let mut weak_collections = Vec::new();
         let nonempty_weak_collections = runtime.weak_collection_count.min(runtime.collection_entries);
         weak_collections.try_reserve_exact(nonempty_weak_collections).map_err(|_| "Unable to allocate bounded weak collection reachability scratch.")?;
-        let mut occupied_objects = bitmap(runtime.objects.len())?;
-        for (id, object) in runtime.objects.iter().enumerate() { occupied_objects[id] = !object.retired; }
-        Ok(Self { objects: bitmap(runtime.objects.len())?, occupied_objects, functions: bitmap(runtime.functions.len())?, occupied_functions,
+        // The graph is a synchronous snapshot. Reuse the same slot
+        // classification when deciding seeds, edges, and retirement.
+        let mut object_shapes = Vec::new();
+        object_shapes.try_reserve_exact(runtime.objects.len())
+            .map_err(|_| "Unable to allocate bounded reachability scratch.")?;
+        object_shapes.extend(runtime.objects.iter().map(|object| {
+            if object.retired { ObjectShape::Retired }
+            else if Runtime::plain_array_storage(object) { ObjectShape::Ordinary }
+            else { ObjectShape::Native }
+        }));
+        Ok(Self { objects: bitmap(runtime.objects.len())?, object_shapes, functions: bitmap(runtime.functions.len())?, occupied_functions,
             environments: bitmap(runtime.environments.len())?, pending, weak_collections, invalid: false, origin: "seed", source: None })
     }
 
@@ -197,7 +234,7 @@ impl Graph {
 
     fn add(&mut self, edge: Edge) {
         if let Edge::Object(id) = edge {
-            if !self.occupied_objects.get(id).copied().unwrap_or(false) {
+            if self.object_shapes.get(id).is_none_or(|shape| *shape == ObjectShape::Retired) {
                 if !self.invalid {
                     eprintln!("reachability diagnostic: invalid object id={id}, origin={}, source={:?}", self.origin, self.source);
                 }
@@ -294,8 +331,7 @@ impl Runtime {
             let mut properties = 0usize;
             let mut bytes = weak_refund.1;
             for (id, object) in self.objects.iter().enumerate() {
-                if object.retired || graph.objects[id] { continue; }
-                if !Self::plain_array_storage(object) { continue; }
+                if graph.objects[id] || graph.object_shapes[id] != ObjectShape::Ordinary { continue; }
                 let property_count = object.properties.len().checked_add(object.symbol_properties.len())
                     .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
                 meter.charge(property_count.saturating_mul(2)).map_err(Fault::new)?;
@@ -325,7 +361,7 @@ impl Runtime {
         }
         self.commit_weak_collection_sweep(&graph, weak_refund);
         for (id, object) in self.objects.iter_mut().enumerate() {
-            if object.retired || graph.objects[id] || !Self::plain_array_storage(object) { continue; }
+            if graph.objects[id] || graph.object_shapes[id] != ObjectShape::Ordinary { continue; }
             object.properties = StringProperties::new();
             object.symbol_properties = BTreeMap::new();
             object.prototype = None;
@@ -655,6 +691,16 @@ impl Runtime {
         graph.origin = "conservative objects";
         for (id, object) in self.objects.iter().enumerate() {
             meter.charge(1)?;
+            match graph.object_shapes[id] {
+                ObjectShape::Retired => continue,
+                ObjectShape::Ordinary => {
+                    if conservative_candidates && keep_array_seeds && object.length.is_some() {
+                        graph.add(Edge::Object(id));
+                    }
+                    continue;
+                }
+                ObjectShape::Native => {}
+            }
             if self.weak_collection_count != 0 && object.collection.as_ref().is_some_and(collections::Data::is_weak_collection) {
                 if object.collection.as_ref().unwrap().weak_slot_count() != 0 {
                     if graph.weak_collections.len() >= nonempty_weak_collection_limit {
@@ -669,8 +715,7 @@ impl Runtime {
             // A wrapper is not an opaque native root. Its target/handler edges
             // exist only after the wrapper is independently reached.
             if object.proxy.is_some() { continue; }
-            let plain = (object.length.is_none() || !keep_array_seeds) && Self::plain_array_storage(object);
-            if object.promise.is_some() || conservative_candidates && !plain { graph.add(Edge::Object(id)); }
+            if object.promise.is_some() || conservative_candidates { graph.add(Edge::Object(id)); }
         }
         graph.origin = "promises";
         meter.charge(self.promises.reachability_cost())?;
@@ -706,9 +751,9 @@ impl Runtime {
             meter.charge(1)?;
             graph.origin = "strong edge";
             graph.source = Some(edge);
-            let mut add = |edge| graph.add(edge);
             match edge {
                 Edge::Environment(id) => {
+                    let mut add = |edge| graph.add(edge);
                     let Some(environment) = self.environments[id].as_ref() else { add(Edge::Environment(usize::MAX)); continue; };
                     meter.charge(2 + environment.bindings.len() * 2 + environment.arguments.as_ref().map_or(0, arguments::Pending::reachability_cost)
                         + usize::from(environment.invocation.is_some()) * 6)?;
@@ -720,6 +765,7 @@ impl Runtime {
                     if let Some(invocation) = &environment.invocation { invocation.reachability_edges(&mut add); }
                 }
                 Edge::Function(id) => {
+                    let mut add = |edge| graph.add(edge);
                     meter.charge(16 + match &self.functions[id] { Function::Bound(bound) => bound.reachability_cost(), _ => 0 })?;
                     let Some(&properties) = self.function_properties.get(id) else { add(Edge::Object(usize::MAX)); continue; };
                     add(Edge::Object(properties));
@@ -742,13 +788,21 @@ impl Runtime {
                     }
                 }
                 Edge::Object(id) => {
+                    let ordinary = graph.object_shapes[id] == ObjectShape::Ordinary;
+                    let mut add = |edge| graph.add(edge);
                     let object = &self.objects[id];
-                    meter.charge(32 + (object.properties.len() + object.symbol_properties.len()) * 4
-                        + object.collection.as_ref().map_or(0, collections::Data::reachability_cost)
-                        + object.promise.as_ref().map_or(0, promises::Data::reachability_cost)
-                        + object.generator.as_ref().map_or(0, generator_functions::State::reachability_cost)
-                        + object.form_data.as_deref().map_or(0, form_data_api::Data::reachability_cost)
-                        + if object.proxy.is_some() { 2 } else { 0 })?;
+                    let property_steps = (object.properties.len() + object.symbol_properties.len()) * 4;
+                    // Ordinary slots still check external walker filters,
+                    // prototype, and property edges. The native storage
+                    // probes and their fixed allowance are unnecessary.
+                    let overhead = if ordinary { 16 } else {
+                        32 + object.collection.as_ref().map_or(0, collections::Data::reachability_cost)
+                            + object.promise.as_ref().map_or(0, promises::Data::reachability_cost)
+                            + object.generator.as_ref().map_or(0, generator_functions::State::reachability_cost)
+                            + object.form_data.as_deref().map_or(0, form_data_api::Data::reachability_cost)
+                            + usize::from(object.proxy.is_some()) * 2
+                    };
+                    meter.charge(overhead + property_steps)?;
                     if let Some(filter) = self.walkers.filter_value(id) {
                         meter.charge(1)?;
                         Edge::value(&filter, &mut add);
@@ -757,9 +811,11 @@ impl Runtime {
                         meter.charge(1)?;
                         Edge::value(&filter, &mut add);
                     }
-                    if let Some(proxy_objects::ProxyData::Live { target, handler }) = object.proxy {
-                        add(Edge::Object(target));
-                        add(Edge::Object(handler));
+                    if !ordinary {
+                        if let Some(proxy_objects::ProxyData::Live { target, handler }) = object.proxy {
+                            add(Edge::Object(target));
+                            add(Edge::Object(handler));
+                        }
                     }
                     if let Some(prototype) = object.prototype {
                         add(match prototype { Ordinary::Object(id) => Edge::Object(id), Ordinary::Function(id) => Edge::Function(id) });
@@ -770,6 +826,7 @@ impl Runtime {
                             for id in [accessors.get, accessors.set].into_iter().flatten() { add(Edge::Function(id)); }
                         }
                     }
+                    if ordinary { continue; }
                     if let Some(arguments) = &object.arguments {
                         if !arguments.mapped.is_empty() { add(Edge::Environment(arguments.environment)); }
                     }
