@@ -484,6 +484,53 @@ def run(rustc):
         cert=constrained_leaf_names("www.example.test"),
         ca=constrained_ca(["example.test"]),
         roots=[constrained_ca(["other.example.test"], root=True)], host="www.example.test")
+    add("DNS wildcard fully inside permitted subtree", True,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"]), host="www.example.test")
+    add("DNS wildcard under leading-dot permitted subtree", True,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca([".example.test"]), host="www.example.test")
+    add("DNS wildcard broader than permitted child", False,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["good.example.test"]), host="good.example.test")
+    add("DNS wildcard excluded child intersects even for other request", False,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], ["bad.example.test"]), host="good.example.test")
+    add("DNS wildcard excluded child is case insensitive", False,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], ["BAD.Example.Test"]), host="good.example.test")
+    add("DNS wildcard trailing-dot suffix still intersects excluded child", False,
+        cert=constrained_leaf_names("*.example.test."),
+        ca=constrained_ca(["example.test"], ["bad.example.test"]), host="good.example.test")
+    add("DNS wildcard does not intersect excluded grandchildren", True,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], ["deep.bad.example.test"]), host="good.example.test")
+    add("DNS wildcard does not intersect excluded descendants of child", True,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], [".bad.example.test"]), host="good.example.test")
+    add("DNS wildcard excluded leading-dot suffix blocks", False,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], [".example.test"]),
+        host="good.example.test")
+    add("DNS wildcard permitted trailing-dot suffix", True,
+        cert=constrained_leaf_names("*.example.test."),
+        ca=constrained_ca(["example.test"]), host="good.example.test")
+    add("DNS wildcard excluded ancestor blocks", False,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], ["test"]), host="good.example.test")
+    add("DNS wildcard unrelated exclusion permits", True,
+        cert=constrained_leaf_names("*.example.test"),
+        ca=constrained_ca(["example.test"], ["other.test"]), host="good.example.test")
+    add("DNS wildcard root constraint permits", True,
+        cert=constrained_leaf_names("*.example.test"),
+        roots=[constrained_ca(["example.test"], root=True)], host="good.example.test")
+    add("DNS wildcard root excluded child blocks", False,
+        cert=constrained_leaf_names("*.example.test"),
+        roots=[constrained_ca(["example.test"], ["bad.example.test"], root=True)],
+        host="good.example.test")
+    add("DNS wildcard and separate SAN both constrained", False,
+        cert=constrained_leaf_names("*.example.test", "outside.test"),
+        ca=constrained_ca(["example.test"]), host="good.example.test")
     add("DNS wildcard SAN under constraint fails closed", False,
         ca=constrained_ca(["localhost"]))
     add("DNS constraint cannot be on end entity", False,
@@ -507,6 +554,9 @@ def run(rustc):
         extensions = root_extensions if root else issuer_extensions
         return root_cert(extensions + [(nc, True)]) if root else issuer_cert(extensions + [(nc, True)])
 
+    add("IP-only constraints do not restrict DNS wildcard", True,
+        cert=constrained_leaf_names("*.example.test"), ca=ip_ca(["127.0.0.0/8"]),
+        host="good.example.test")
     add("IP IPv4 permitted range", True, cert=ip_leaf("127.9.8.7"),
         ca=ip_ca(["127.0.0.0/8"]), host="127.9.8.7")
     add("IP IPv4 outside permitted range", False, cert=ip_leaf("128.0.0.1"),
