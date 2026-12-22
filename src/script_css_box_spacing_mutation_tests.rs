@@ -394,3 +394,30 @@ fn css_scroll_spacing_side_pending_exact_funding_and_retained_refusal_are_atomic
     p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"scroll-margin-top","9px","").unwrap();drop(b);
     let copied=crate::css::pending_scroll::copy_store(&d.pending_scroll_styles,|_,_|Ok(())).unwrap();assert_eq!(copied[&n].len(),3);assert_eq!(copied[&n][0].source,d.pending_scroll_styles[&n][0].source);assert_ne!(copied[&n][0].source.as_ptr(),d.pending_scroll_styles[&n][0].source.as_ptr());
 }
+
+
+#[test]
+fn css_scroll_spacing_side_pending_duplicate_noops_and_source_order() {
+    let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+for(var family of ['scroll-margin','scroll-padding'])for(var side of ['top','right','bottom','left'])for(var important of ['', 'important']){
+ var suffix=important?'!important':'',name=family+'-'+side;
+ t.setAttribute('style','--Gap:1px 2px 3px 4px;'+family+':var(--Gap)'+suffix+';'+name+':9px'+suffix+';opacity:0.5');
+ var raw=t.getAttribute('style'),o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+ s.setProperty(name,'9px',important);if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'pending duplicate effective no-op';o.disconnect();
+}
+"#);
+    for family in ["scroll-margin","scroll-padding"] {for logical_after in [false,true] {
+        let parent=format!("{family}:var(--Gap);");let logical=format!("{family}-inline-start:45px;");
+        let raw=format!("--Gap:1px 2px 3px 4px;{}{}opacity:0.5",if logical_after{&parent}else{&logical},if logical_after{&logical}else{&parent});
+        run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').setAttribute('style','{raw}');document.getElementById('target').style.setProperty('{family}-right','9px');"));
+        // Logical computed mapping remains open; preserve its authored position.
+        let edited=d.attr(n,"style").unwrap();assert_eq!(edited.find(&format!("{family}-inline-start:")).unwrap()>edited.find(&format!("{family}-left:")).unwrap(),logical_after);
+        for values in [[1,2,3,4],[8,12,16,20]] {
+            run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').style.setProperty('--Gap','{}px {}px {}px {}px');",values[0],values[1],values[2],values[3]));
+            let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin}else{styles[n].scroll_padding};
+            assert_eq!(actual,[crate::css::Length::Px(values[0]as f32),crate::css::Length::Px(9.0),crate::css::Length::Px(values[2]as f32),crate::css::Length::Px(values[3]as f32)],"pending physical computation {family}/{logical_after}");
+        }
+    }}
+}
