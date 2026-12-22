@@ -50,7 +50,7 @@ mod plain_object_retirement_tests {
         runtime.set_property(parent, "child".into(), Value::Object(child)).unwrap();
         let trace = |exported: &[Value], steps| {
             let mut meter = Meter { remaining: Some(steps), deadline: runtime.job_deadline };
-            let result = runtime.trace_root_graph_candidate_policy(exported, true, true, false, false, true, &mut meter);
+            let result = runtime.trace_root_graph_candidate_policy(exported, true, true, false, false, RetirementCandidates::ScopeFunctions, &mut meter);
             (result, steps - meter.remaining.unwrap())
         };
         let (unrooted, base_steps) = trace(&[], 1_000_000);
@@ -243,6 +243,48 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn callback_collection_reuses_arguments_slots_and_preserves_live_mappings() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        runtime.limits.heap.objects = runtime.objects.len() + 192;
+        runtime.execute(r#"
+            var total = 0, mapped, unmapped, readMapped;
+            function keep(value) {
+                mapped = arguments;
+                readMapped = function () { return value; };
+            }
+            function keepStrict(value) {
+                'use strict';
+                unmapped = arguments;
+            }
+            function accumulate(value) { total += arguments[0]; }
+            function accumulateStrict(value) { 'use strict'; total += arguments[0]; }
+            function run() {
+                for (var i = 0; i < 384; ++i) {
+                    accumulate(1);
+                    accumulateStrict(2);
+                }
+            }
+            keep({value: 37});
+            keepStrict({value: 29});
+            queueMicrotask(run);
+            Promise.resolve().then(run);
+        "#, &mut host).unwrap();
+        let errors = runtime.microtask_checkpoint(&mut host).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let result = runtime.execute(r#"
+            if (mapped[0] !== readMapped() || mapped[0].value !== 37 || unmapped[0].value !== 29)
+                throw 'lost arguments value';
+            mapped[0] = {value: 42};
+            if (readMapped().value !== 42 || unmapped[0].value !== 29)
+                throw 'lost parameter mapping';
+            total;
+        "#, &mut host).unwrap();
+        assert_eq!(result.to_number(), 2304.0);
+        assert!(runtime.objects.len() - runtime.free_objects.len() < runtime.limits.heap.objects);
+    }
+
+    #[test]
     fn retired_weak_key_does_not_alias_a_reused_object_slot() {
         let mut runtime = Runtime::for_test();
         let baseline = runtime.objects.len();
@@ -283,7 +325,10 @@ impl Edge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ObjectShape { Retired, Ordinary, Native }
+enum ObjectShape { Retired, Ordinary, Arguments, Native }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetirementCandidates { Default, ScopeFunctions, Arguments }
 
 struct Graph {
     objects: Vec<bool>,
@@ -341,7 +386,9 @@ impl Graph {
             .map_err(|_| "Unable to allocate bounded reachability scratch.")?;
         object_shapes.extend(runtime.objects.iter().map(|object| {
             if object.retired { ObjectShape::Retired }
-            else if Runtime::plain_array_storage(object) { ObjectShape::Ordinary }
+            else if Runtime::has_plain_storage(object) {
+                if object.arguments.is_some() { ObjectShape::Arguments } else { ObjectShape::Ordinary }
+            }
             else { ObjectShape::Native }
         }));
         Ok(Self { objects: bitmap(runtime.objects.len())?, object_shapes, functions: bitmap(runtime.functions.len())?, occupied_functions,
@@ -450,7 +497,7 @@ impl Runtime {
             return Ok(());
         }
         let mut meter = Meter { remaining: Some(self.steps), deadline: self.job_deadline };
-        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, false, &mut meter);
+        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, RetirementCandidates::Arguments, &mut meter);
         self.steps = meter.remaining.unwrap();
         let graph = traced.map_err(Fault::new)?;
         let prepared = (|| {
@@ -460,7 +507,7 @@ impl Runtime {
             let mut properties = 0usize;
             let mut bytes = weak_refund.1;
             for (id, object) in self.objects.iter().enumerate() {
-                if graph.objects[id] || graph.object_shapes[id] != ObjectShape::Ordinary { continue; }
+                if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments) { continue; }
                 let property_count = object.properties.len().checked_add(object.symbol_properties.len())
                     .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
                 meter.charge(property_count.saturating_mul(2)).map_err(Fault::new)?;
@@ -490,12 +537,13 @@ impl Runtime {
         }
         self.commit_weak_collection_sweep(&graph, weak_refund);
         for (id, object) in self.objects.iter_mut().enumerate() {
-            if graph.objects[id] || graph.object_shapes[id] != ObjectShape::Ordinary { continue; }
+            if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments) { continue; }
             object.properties = StringProperties::new();
             object.symbol_properties = BTreeMap::new();
             object.prototype = None;
             object.realm = None;
             object.length = None;
+            object.arguments = None;
             object.retired = true;
             self.free_objects.push(id);
         }
@@ -556,7 +604,8 @@ impl Runtime {
         let mut meter = Meter { remaining: Some(self.steps), deadline: self.job_deadline };
         // Production MUST include permanent API/Host export pins. The test-only
         // pin-disabled audit below exists to prove transient edges independently.
-        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, include_scope, &mut meter);
+        let candidates = if include_scope { RetirementCandidates::ScopeFunctions } else { RetirementCandidates::Default };
+        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, candidates, &mut meter);
         self.steps = meter.remaining.unwrap();
         let graph = traced.map_err(Fault::new)?;
         let prepared = (|| {
@@ -775,8 +824,12 @@ impl Runtime {
     }
 
     fn plain_array_storage(object: &Object) -> bool {
+        object.arguments.is_none() && Self::has_plain_storage(object)
+    }
+
+    fn has_plain_storage(object: &Object) -> bool {
         !object.error_data && !object.window_named_properties && object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.media_source.is_none() && object.source_buffer.is_none() && object.file_reader.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.writable_stream.is_none() && object.stream_strategy.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
-            && object.promise.is_none() && object.arguments.is_none() && object.binary.is_none() && object.crypto_key.is_none() && object.collection.is_none()
+            && object.promise.is_none() && object.binary.is_none() && object.crypto_key.is_none() && object.collection.is_none()
             && object.iterator.is_none() && object.generator.is_none() && object.text.is_none() && object.regexp.is_none() && object.error_name.is_none()
             && object.proxy.is_none()
     }
@@ -784,7 +837,7 @@ impl Runtime {
     fn trace_root_graph_array_policy(&self, exported: &[Value], include_registered_exports: bool,
         conservative_candidates: bool, transient: bool, keep_array_seeds: bool, meter: &mut Meter) -> Result<Graph, &'static str> {
         self.trace_root_graph_candidate_policy(exported, include_registered_exports, conservative_candidates,
-            transient, keep_array_seeds, false, meter)
+            transient, keep_array_seeds, RetirementCandidates::Default, meter)
     }
 
     fn mark_scope_candidate_comparison(&self, include_registered_exports: bool) -> Result<Graph, &'static str> {
@@ -794,13 +847,13 @@ impl Runtime {
             || !self.transient_registration_is_empty() {
             return Err("Scope comparison requires inactive JavaScript.");
         }
-        self.trace_root_graph_candidate_policy(&[], include_registered_exports, true, false, false, true,
+        self.trace_root_graph_candidate_policy(&[], include_registered_exports, true, false, false, RetirementCandidates::ScopeFunctions,
             &mut Meter { remaining: None, deadline: self.job_deadline })
     }
 
     fn trace_root_graph_candidate_policy(&self, exported: &[Value], include_registered_exports: bool,
         conservative_candidates: bool, transient: bool, keep_array_seeds: bool,
-        include_scope_candidates: bool, meter: &mut Meter) -> Result<Graph, &'static str> {
+        candidates: RetirementCandidates, meter: &mut Meter) -> Result<Graph, &'static str> {
         meter.charge(self.objects.len() + self.functions.len() * 4 + self.environments.len())?;
         let nonempty_weak_collection_limit = self.weak_collection_count.min(self.collection_entries);
         meter.charge(nonempty_weak_collection_limit)?;
@@ -825,7 +878,7 @@ impl Runtime {
         for (id, function) in self.functions.iter().enumerate() {
             meter.charge(1)?;
             if !matches!(function, Function::Vacant) && (!matches!(function, Function::Script { .. }) || conservative_candidates && !(self.object_assigned_closures.contains(&id)
-                || include_scope_candidates && self.scope_assigned_closures.contains(&id))) {
+                || candidates == RetirementCandidates::ScopeFunctions && self.scope_assigned_closures.contains(&id))) {
                 graph.add(Edge::Function(id));
             }
         }
@@ -855,7 +908,12 @@ impl Runtime {
                     }
                     continue;
                 }
-                ObjectShape::Native => {}
+                // Arguments have traced property and mapped-environment edges.
+                // Omit their seed only when this transaction also retires dead
+                // argument slots. Environment-only sweeps must retain mappings
+                // for objects they leave in the arena.
+                ObjectShape::Arguments if candidates == RetirementCandidates::Arguments => continue,
+                ObjectShape::Arguments | ObjectShape::Native => {}
             }
             if self.weak_collection_count != 0 && object.collection.as_ref().is_some_and(collections::Data::is_weak_collection) {
                 if object.collection.as_ref().unwrap().weak_slot_count() != 0 {
