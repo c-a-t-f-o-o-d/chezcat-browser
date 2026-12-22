@@ -355,3 +355,40 @@ fn css_scroll_spacing_side_pending_substitution_survives_mutation_and_custom_pro
         }
     }}}
 }
+
+#[test]
+fn css_scroll_spacing_side_pending_cssom_enumeration_text_and_attribute_invalidation() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+t.setAttribute('style','--Gap:1px 2px 3px 4px;--Pad:5px 6px 7px 8px;scroll-margin:var(--Gap)!important;scroll-padding:var(--Pad)!important;opacity:0.5');
+s.scrollMarginTop='9px';s.scrollPaddingTop='10px';
+var raw=t.getAttribute('style'),o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+if(s.scrollMarginTop!=='9px'||s.scrollPaddingTop!=='10px'||s.getPropertyPriority('scroll-margin-top')!==''||s.getPropertyPriority('scroll-padding-top')!=='')throw 'pending edited side readback';
+for(var family of ['scroll-margin','scroll-padding'])for(var side of ['right','bottom','left']){var name=family+'-'+side;if(s.getPropertyValue(name)!==''||s.getPropertyPriority(name)!=='important')throw 'native pending value or priority';var found=false;for(var i=0;i<s.length;i++)if(s.item(i)===name)found=true;if(!found)throw 'pending enumeration';}
+if(s.length!==11||s.scrollMargin!==''||s.scrollPadding!=='')throw 'partial pending shorthand';
+var text=s.cssText;if(text.indexOf('var(--Gap)')>=0||text.indexOf('var(--Pad)')>=0||text.indexOf('scroll-margin-right:  !important;')<0||text.indexOf('scroll-padding-left:  !important;')<0)throw 'pending serialization exposed source';
+if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'pending getter mutation';o.disconnect();
+s.scrollMargin='';if(s.getPropertyPriority('scroll-margin-left')!==''||s.getPropertyPriority('scroll-padding-left')!=='important'||s.scrollPaddingTop!=='10px')throw 'pending whole reset';
+var serialized=t.getAttribute('style');t.setAttribute('style',serialized);if(s.getPropertyPriority('scroll-padding-left')!==''||s.scrollPaddingTop!=='10px')throw 'same-text attribute failed to reparse';
+t.setAttribute('style','scroll-padding:var(--Pad)!important;--Pad:4px 5px');s.scrollPaddingLeft='8px';s.cssText='opacity:0.25';if(s.length!==1||s.opacity!=='0.25'||s.getPropertyPriority('scroll-padding-top')!=='')throw 'cssText failed to invalidate pending state';
+"#);
+    assert!(d.pending_scroll_styles.is_empty());
+}
+
+#[test]
+fn css_scroll_spacing_side_pending_exact_funding_and_retained_refusal_are_atomic() {
+    let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();const FUNDS:usize=usize::MAX/4;
+    let setup="document.getElementById('target').setAttribute('style','--Gap:1px 2px 3px 4px;scroll-margin:var(--Gap)!important;opacity:0.5');";
+    run(&mut d,&mut f,&mut p,setup);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+    let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"scroll-margin-top","9px","").unwrap();let work=FUNDS-b.state.host_work;let copies=FUNDS-b.state.copy_work;drop(b);
+    for copy_budget in [false,true] {for budget in [0,if copy_budget{copies-1}else{work-1},if copy_budget{copies}else{work}] {
+        run(&mut d,&mut f,&mut p,setup);let raw=d.attr(n,"style").unwrap().to_owned();p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;if copy_budget{p.state.copy_work=budget;}else{p.state.host_work=budget;}let commits=p.state.dom_commits;let retained=p.state.retained;
+        let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,"scroll-margin-top","9px","");
+        if budget<if copy_budget{copies}else{work}{assert!(result.is_err());assert_eq!(b.doc.attr(n,"style"),Some(raw.as_str()));assert!(b.doc.pending_scroll_styles.is_empty());assert_eq!(b.state.dom_commits,commits);assert_eq!(b.state.retained,retained);}else{assert!(result.is_ok(),"{result:?}");assert_eq!(b.doc.pending_scroll_styles[&n].len(),3);}
+    }}
+    run(&mut d,&mut f,&mut p,setup);p.begin_job();let retained=p.state.retained;let limit=p.state.retained_limit;let raw=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;p.state.retained_limit=retained;
+    let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.set_style(n,"scroll-margin-top","9px","").is_err());assert_eq!(b.doc.attr(n,"style"),Some(raw.as_str()));assert!(b.doc.pending_scroll_styles.is_empty());assert_eq!(b.state.retained,retained);assert_eq!(b.state.dom_commits,commits);b.state.retained_limit=limit;drop(b);
+    p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"scroll-margin-top","9px","").unwrap();drop(b);
+    let copied=crate::css::pending_scroll::copy_store(&d.pending_scroll_styles,|_,_|Ok(())).unwrap();assert_eq!(copied[&n].len(),3);assert_eq!(copied[&n][0].source,d.pending_scroll_styles[&n][0].source);assert_ne!(copied[&n][0].source.as_ptr(),d.pending_scroll_styles[&n][0].source.as_ptr());
+}
