@@ -1130,6 +1130,31 @@ fn dns_in_subtree(name: &str, subtree: &str) -> bool {
             && name[name.len() - base.len()..].eq_ignore_ascii_case(base)
 }
 
+// A wildcard SAN represents every possible one-label child of suffix.
+// Permission requires one subtree to cover that entire set. Exclusion must
+// reject whenever even one represented hostname intersects a subtree.
+fn wildcard_within_subtree(suffix: &str, subtree: &str) -> bool {
+    let suffix = suffix.strip_suffix('.').unwrap_or(suffix);
+    let base = subtree.strip_prefix('.').unwrap_or(subtree);
+    dns_in_subtree(suffix, base)
+}
+
+fn wildcard_intersects_subtree(suffix: &str, subtree: &str) -> bool {
+    let suffix = suffix.strip_suffix('.').unwrap_or(suffix);
+    if wildcard_within_subtree(suffix, subtree) {
+        return true;
+    }
+    // The only remaining overlap is an excluded literal hostname one label
+    // below the wildcard suffix. A leading-dot subtree excludes descendants
+    // of that literal, not the literal itself.
+    let base = subtree;
+    if subtree.starts_with('.') {
+        return false;
+    }
+    base.split_once('.')
+        .is_some_and(|(label, rest)| !label.is_empty() && rest.eq_ignore_ascii_case(suffix))
+}
+
 fn check_name_constraints(
     issuer: &Certificate<'_>,
     chain: &[Certificate<'_>],
@@ -1151,13 +1176,20 @@ fn check_name_constraints(
                     if constraints.permitted.dns.is_empty() && constraints.excluded.dns.is_empty() {
                         continue;
                     }
-                    if name.contains('*') {
-                        return Err("Wildcard DNS SAN under DNS name constraints is unsupported.".into());
-                    }
-                    if constraints.excluded.dns.iter().any(|subtree| dns_in_subtree(name, subtree))
-                        || !constraints.permitted.dns.is_empty()
-                            && !constraints.permitted.dns.iter().any(|subtree| dns_in_subtree(name, subtree))
-                    {
+                    let (excluded, permitted) = if let Some(suffix) = name.strip_prefix("*.") {
+                        let excluded = constraints.excluded.dns.iter()
+                            .any(|subtree| wildcard_intersects_subtree(suffix, subtree));
+                        let permitted = constraints.permitted.dns.iter()
+                            .any(|subtree| wildcard_within_subtree(suffix, subtree));
+                        (excluded, permitted)
+                    } else {
+                        let excluded = constraints.excluded.dns.iter()
+                            .any(|subtree| dns_in_subtree(name, subtree));
+                        let permitted = constraints.permitted.dns.iter()
+                            .any(|subtree| dns_in_subtree(name, subtree));
+                        (excluded, permitted)
+                    };
+                    if excluded || !constraints.permitted.dns.is_empty() && !permitted {
                         return Err("A DNS SAN violates the issuer's name constraints.".into());
                     }
                 }
