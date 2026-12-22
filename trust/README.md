@@ -120,9 +120,11 @@ identity required for HTTPS hostname matching.
 Signed rfc822Name constraints check every email SAN on the selected path.
 Complete mailboxes match the local part exactly and the host without case;
 plain hosts match only that host, while leading-dot domains match child hosts.
-Unsupported constrained mailbox syntax and legacy subject emailAddress
-attributes without a SAN fail closed. Email SANs do not authenticate an HTTPS
-hostname. The bounded addition does not change root selection.
+When a signed path certificate has no SAN, all subject emailAddress attributes
+must satisfy the same constraints using IA5String mailbox syntax. Unsupported
+constrained mailbox syntax and malformed subject email encoding fail closed.
+Email names do not authenticate an HTTPS hostname. The bounded addition does
+not change root selection.
 The review checks the exact verifier inputs against all 113 pinned
 server-auth authorities, including all 98 shipped roots. The root bundle
 and selection decisions retain their exact identities. Externally imposed
