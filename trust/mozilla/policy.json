@@ -150,7 +150,7 @@
     "crypto_sha512.rs": "15eb24963ec8b8fccd5173c769dfce3fc3d3c7e45af535d275626974a250d8b4",
     "crypto_rsa.rs": "835d791c73cb14c52fa4df90f0c0dad882775469cc216731efd29ccc81864a87",
     "crypto_ec.rs": "fdb04839c4e8e5b9e84e40597a8a9316754ed8760ff8d938c71305f2143dedce",
-    "x509.rs": "bfc39e87a9e27655d8c304b2a2d5de41fccf97dd066cbec6404b613d7fa5053a"
+    "x509.rs": "d00245b0a94599588c09f8ca79f6368a628328a0f1f9dd5d85780f15bdfdab23"
   },
   "selection_rule": "Only supported server-auth delegators without unimplemented leaf-issuance cutoff or externally imposed subject constraints. Exclude restricted authority entirely; never broaden it."
 }

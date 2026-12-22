@@ -140,6 +140,8 @@ struct IpSubtree<'a> {
 struct NameSubtrees<'a> {
     dns: Vec<&'a str>,
     ip: Vec<IpSubtree<'a>>,
+    uri: Vec<&'a str>,
+    email: Vec<&'a str>,
 }
 
 struct NameConstraints<'a> {
@@ -150,6 +152,8 @@ struct NameConstraints<'a> {
 enum Identity<'a> {
     Dns(&'a str),
     Ip(&'a [u8]),
+    Uri(&'a str),
+    Email(&'a str),
 }
 
 #[derive(Default)]
@@ -990,6 +994,13 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                                         .into(),
                                 );
                             }
+                            if name.tag == 0x86 {
+                                extensions.identities.push(Identity::Uri(
+                                    std::str::from_utf8(name.value).expect("ASCII URI SAN")));
+                            } else {
+                                extensions.identities.push(Identity::Email(
+                                    std::str::from_utf8(name.value).expect("ASCII email SAN")));
+                            }
                         }
                         0xa0 | 0xa3 | 0xa4 | 0xa5 | 0x88 => {
                             if critical {
@@ -1045,16 +1056,16 @@ fn parse_name_constraints(value: &[u8]) -> Result<NameConstraints<'_>, String> {
     let permitted = if fields.peek() == Some(0xa0) {
         parse_name_subtrees(fields.next()?.value)?
     } else {
-        NameSubtrees { dns: Vec::new(), ip: Vec::new() }
+        NameSubtrees { dns: Vec::new(), ip: Vec::new(), uri: Vec::new(), email: Vec::new() }
     };
     let excluded = if fields.peek() == Some(0xa1) {
         parse_name_subtrees(fields.next()?.value)?
     } else {
-        NameSubtrees { dns: Vec::new(), ip: Vec::new() }
+        NameSubtrees { dns: Vec::new(), ip: Vec::new(), uri: Vec::new(), email: Vec::new() }
     };
     fields.finish()?;
-    if permitted.dns.is_empty() && permitted.ip.is_empty()
-        && excluded.dns.is_empty() && excluded.ip.is_empty() {
+    if permitted.dns.is_empty() && permitted.ip.is_empty() && permitted.uri.is_empty() && permitted.email.is_empty()
+        && excluded.dns.is_empty() && excluded.ip.is_empty() && excluded.uri.is_empty() && excluded.email.is_empty() {
         return Err("Name constraints need permitted or excluded subtrees.".into());
     }
     Ok(NameConstraints { permitted, excluded })
@@ -1062,9 +1073,9 @@ fn parse_name_constraints(value: &[u8]) -> Result<NameConstraints<'_>, String> {
 
 fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
     let mut subtrees = Reader::new(value);
-    let mut names = NameSubtrees { dns: Vec::new(), ip: Vec::new() };
+    let mut names = NameSubtrees { dns: Vec::new(), ip: Vec::new(), uri: Vec::new(), email: Vec::new() };
     while subtrees.peek().is_some() {
-        if names.dns.len() + names.ip.len() == MAX_NAME_SUBTREES {
+        if names.dns.len() + names.ip.len() + names.uri.len() + names.email.len() == MAX_NAME_SUBTREES {
             return Err("Too many name constraint subtrees.".into());
         }
         let mut subtree = Reader::new(subtrees.expect(0x30)?.value);
@@ -1073,6 +1084,12 @@ fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
         // are outside this bounded subset. Reject them rather than ignore them.
         subtree.finish()?;
         match base.tag {
+            0x81 => {
+                let email = std::str::from_utf8(base.value)
+                    .map_err(|_| "An email name constraint must be ASCII.".to_owned())?;
+                validate_email_constraint(email)?;
+                names.email.push(email);
+            }
             0x82 => {
                 let name = std::str::from_utf8(base.value)
                     .map_err(|_| "A DNS name constraint must be ASCII.".to_owned())?;
@@ -1082,6 +1099,18 @@ fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
                 }
                 validate_dns_name(ordinary, false)?;
                 names.dns.push(name);
+            }
+            0x86 => {
+                let domain = std::str::from_utf8(base.value)
+                    .map_err(|_| "A URI name constraint must be ASCII.".to_owned())?;
+                let ordinary = domain.strip_prefix('.').unwrap_or(domain);
+                if !ordinary.contains('.') || ordinary.ends_with('.') || ordinary.contains('*')
+                    || ordinary.parse::<IpAddr>().is_ok()
+                    || ordinary.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.') {
+                    return Err("Invalid URI name constraint host.".into());
+                }
+                validate_dns_name(ordinary, false)?;
+                names.uri.push(domain);
             }
             0x87 => {
                 if !matches!(base.value.len(), 8 | 32) {
@@ -1104,10 +1133,112 @@ fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
             _ => return Err("Unsupported name constraint form.".into()),
         }
     }
-    if names.dns.is_empty() && names.ip.is_empty() {
+    if names.dns.is_empty() && names.ip.is_empty() && names.uri.is_empty() && names.email.is_empty() {
         return Err("Name constraint subtrees cannot be empty.".into());
     }
     Ok(names)
+}
+
+fn uri_host(uri: &str) -> Result<&str, String> {
+    let (scheme, remainder) = uri.split_once("://")
+        .ok_or("A constrained URI SAN needs a DNS authority host.")?;
+    if !scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte)) {
+        return Err("A constrained URI SAN has an invalid scheme.".into());
+    }
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains(['@', '%', '[', ']']) {
+        return Err("A constrained URI SAN needs a DNS authority host.".into());
+    }
+    let host = if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') || port.parse::<u16>().ok().filter(|port| *port > 0).is_none() {
+            return Err("A constrained URI SAN has an invalid authority port.".into());
+        }
+        host
+    } else {
+        authority
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    validate_dns_name(host, false)?;
+    if !host.contains('.') || host.parse::<IpAddr>().is_ok()
+        || host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.') {
+        return Err("A constrained URI SAN needs a DNS authority host.".into());
+    }
+    Ok(host)
+}
+
+fn uri_in_subtree(host: &str, subtree: &str) -> bool {
+    if let Some(domain) = subtree.strip_prefix('.') {
+        host.len() > domain.len()
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+            && host[host.len() - domain.len()..].eq_ignore_ascii_case(domain)
+    } else {
+        host.eq_ignore_ascii_case(subtree)
+    }
+}
+
+fn email_mailbox_parts(mailbox: &str) -> Result<(&str, &str), String> {
+    let (local, host) = mailbox.split_once('@')
+        .ok_or("A constrained email name needs a mailbox.")?;
+    // This bounded verifier accepts dot-atom mailboxes. Quoted local parts
+    // and other RFC 5321 forms remain unsupported when email is constrained.
+    if local.is_empty() || local.len() > 64 || local.split('.').any(|atom| atom.is_empty())
+        || !local.bytes().all(|byte| byte.is_ascii_alphanumeric()
+            || b"!#$%&'*+-/=?^_`{|}~.".contains(&byte)) {
+        return Err("A constrained email mailbox has unsupported local-part syntax.".into());
+    }
+    validate_email_host(host)?;
+    Ok((local, host))
+}
+
+fn validate_email_host(host: &str) -> Result<(), String> {
+    if host.contains('@') || host.ends_with('.') || host.contains('*')
+        || host.parse::<IpAddr>().is_ok()
+        || host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.') {
+        return Err("A constrained email name needs a DNS host.".into());
+    }
+    validate_dns_name(host, false)
+}
+
+fn validate_email_constraint(constraint: &str) -> Result<(), String> {
+    if constraint.contains('@') {
+        email_mailbox_parts(constraint)?;
+    } else {
+        validate_email_host(constraint.strip_prefix('.').unwrap_or(constraint))?;
+    }
+    Ok(())
+}
+
+fn email_in_subtree(mailbox: &str, subtree: &str) -> Result<bool, String> {
+    let (local, host) = email_mailbox_parts(mailbox)?;
+    if subtree.contains('@') {
+        let (expected_local, expected_host) = email_mailbox_parts(subtree)?;
+        Ok(local == expected_local && host.eq_ignore_ascii_case(expected_host))
+    } else if let Some(domain) = subtree.strip_prefix('.') {
+        Ok(host.len() > domain.len()
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+            && host[host.len() - domain.len()..].eq_ignore_ascii_case(domain))
+    } else {
+        Ok(host.eq_ignore_ascii_case(subtree))
+    }
+}
+
+fn subject_has_email(subject: &[u8]) -> Result<bool, String> {
+    const EMAIL_OID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01];
+    let mut rdns = Reader::new(single(subject, 0x30)?.value);
+    while rdns.peek().is_some() {
+        let mut rdn = Reader::new(rdns.expect(0x31)?.value);
+        while rdn.peek().is_some() {
+            let mut attribute = Reader::new(rdn.expect(0x30)?.value);
+            let oid = attribute.expect(0x06)?.value;
+            attribute.next()?;
+            attribute.finish()?;
+            if oid == EMAIL_OID {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn ip_in_subtree(address: &[u8], subtree: &IpSubtree<'_>) -> bool {
@@ -1169,6 +1300,10 @@ fn check_name_constraints(
         if index != 0 && certificate.subject == certificate.issuer {
             continue;
         }
+        if (!constraints.permitted.email.is_empty() || !constraints.excluded.email.is_empty())
+            && !certificate.extensions.san_present && subject_has_email(certificate.subject)? {
+            return Err("A legacy subject email cannot be checked against email constraints.".into());
+        }
         for identity in &certificate.extensions.identities {
             match identity {
                 Identity::Dns(name) => {
@@ -1198,6 +1333,33 @@ fn check_name_constraints(
                             && !constraints.permitted.ip.iter().any(|subtree| ip_in_subtree(address, subtree))
                     {
                         return Err("An IP SAN violates the issuer's name constraints.".into());
+                    }
+                }
+                Identity::Uri(uri) => {
+                    if constraints.permitted.uri.is_empty() && constraints.excluded.uri.is_empty() {
+                        continue;
+                    }
+                    let host = uri_host(uri)?;
+                    if constraints.excluded.uri.iter().any(|subtree| uri_in_subtree(host, subtree))
+                        || !constraints.permitted.uri.is_empty()
+                            && !constraints.permitted.uri.iter().any(|subtree| uri_in_subtree(host, subtree)) {
+                        return Err("A URI SAN violates the issuer's name constraints.".into());
+                    }
+                }
+                Identity::Email(mailbox) => {
+                    if constraints.permitted.email.is_empty() && constraints.excluded.email.is_empty() {
+                        continue;
+                    }
+                    let mut excluded = false;
+                    for subtree in &constraints.excluded.email {
+                        excluded |= email_in_subtree(mailbox, subtree)?;
+                    }
+                    let mut permitted = false;
+                    for subtree in &constraints.permitted.email {
+                        permitted |= email_in_subtree(mailbox, subtree)?;
+                    }
+                    if excluded || !constraints.permitted.email.is_empty() && !permitted {
+                        return Err("An email SAN violates the issuer's name constraints.".into());
                     }
                 }
             }
@@ -1234,7 +1396,7 @@ fn match_hostname(extensions: &Extensions<'_>, hostname: &str) -> Result<(), Str
         validate_dns_name(hostname, false)?;
         extensions.identities.iter().any(|identity| match identity {
             Identity::Dns(pattern) => dns_matches(pattern, hostname),
-            Identity::Ip(_) => false,
+            Identity::Ip(_) | Identity::Uri(_) | Identity::Email(_) => false,
         })
     };
     if matched {

@@ -625,6 +625,138 @@ def run(rustc):
         add("DNS malformed " + label, False,
             ca=issuer_cert(issuer_extensions + [(x509.UnrecognizedExtension(name_oid, encoded), True)]))
 
+    uri_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("https://service.example.test/path")])))
+    uri_outside_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("https://service.example.test/path"),
+            x509.UniformResourceIdentifier("https://outside.test/path")])))
+    uri_ip_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("https://127.0.0.1/path")])))
+    uri_no_authority_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.UniformResourceIdentifier("urn:example:item")])))
+    uri_permit = x509.NameConstraints(
+        permitted_subtrees=[x509.UniformResourceIdentifier(".example.test")],
+        excluded_subtrees=None)
+    uri_exclude = x509.NameConstraints(
+        permitted_subtrees=[x509.UniformResourceIdentifier(".example.test")],
+        excluded_subtrees=[x509.UniformResourceIdentifier("service.example.test")])
+    add("URI subtree permits signed SAN host", True, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI excluded host overrides permit", False, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_exclude, True)]))
+    add("URI all SAN hosts checked", False, cert=uri_outside_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI constraint without URI SAN is inapplicable", True,
+        cert=constrained_leaf_names("localhost"),
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI constrained IP authority rejected", False, cert=uri_ip_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    add("URI constrained missing authority rejected", False, cert=uri_no_authority_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+
+    add("URI exact host permits same host", True, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.UniformResourceIdentifier("service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("URI exact host rejects child host", False, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.UniformResourceIdentifier("example.test")],
+            excluded_subtrees=None), True)]))
+    add("URI leading dot rejects base host", False, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.UniformResourceIdentifier(".service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("URI noncritical constraint still enforced", True, cert=uri_leaf,
+        ca=issuer_cert(issuer_extensions + [(uri_permit, False)]))
+    for label, uri in [("userinfo", "https://user@service.example.test/path"),
+                       ("IP literal", "https://127.0.0.1/path"),
+                       ("missing authority", "urn:example:item"),
+                       ("invalid port", "https://service.example.test:bad/path")]:
+        candidate = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+            x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                x509.UniformResourceIdentifier(uri)])))
+        add("URI constrained " + label + " rejected", False, cert=candidate,
+            ca=issuer_cert(issuer_extensions + [(uri_permit, True)]))
+    for label, domain in [("IP host", "127.0.0.1"),
+                          ("URI syntax", "https://example.test"),
+                          ("wildcard", "*.example.test")]:
+        add("URI constraint invalid " + label, False,
+            ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+                permitted_subtrees=[x509.UniformResourceIdentifier(domain)],
+                excluded_subtrees=None), True)]))
+
+    email_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.RFC822Name("Owner@service.example.test")])))
+    email_outside_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.RFC822Name("Owner@service.example.test"),
+            x509.RFC822Name("Owner@outside.test")])))
+    email_permit = x509.NameConstraints(
+        permitted_subtrees=[x509.RFC822Name(".example.test")], excluded_subtrees=None)
+    add("email child domain permits signed SAN", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    add("email exact host permits same host", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email exact mailbox permits same local part", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("Owner@service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email mailbox local part is case-sensitive", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("owner@service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email mailbox host is case-insensitive", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("Owner@SERVICE.EXAMPLE.TEST")],
+            excluded_subtrees=None), True)]))
+    add("email excluded mailbox overrides permit", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name(".example.test")],
+            excluded_subtrees=[x509.RFC822Name("Owner@service.example.test")]), True)]))
+    add("email all SAN mailboxes checked", False, cert=email_outside_leaf,
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    add("email child domain excludes base host", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name(".service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email exact host rejects child host", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("example.test")],
+            excluded_subtrees=None), True)]))
+    add("email constraint without email SAN is inapplicable", True,
+        cert=constrained_leaf_names("localhost"),
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    add("email noncritical constraint is enforced", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(email_permit, False)]))
+    add("email SAN cannot authenticate HTTPS host", False,
+        cert=leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+            x509.SubjectAlternativeName([x509.RFC822Name("localhost@example.test")]))),
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    legacy_issuer_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Generated issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@outside.test")])
+    legacy_issuer = issue(legacy_issuer_name, issuer_key.public_key(), root_name,
+        root_key, issuer_extensions)
+    legacy_leaf = issue(leaf_name, leaf_key.public_key(), legacy_issuer_name,
+        issuer_key, leaf_extensions)
+    add("email constraint rejects legacy issuer subject email", False,
+        cert=legacy_leaf, ca=legacy_issuer,
+        roots=[root_cert(root_extensions + [(email_permit, True)])])
+    for label, value in [("multiple at", "a@b@example.test"),
+                         ("IP host", "127.0.0.1"),
+                         ("empty local", "@example.test")]:
+        add("email malformed constraint " + label, False,
+            ca=issuer_cert(issuer_extensions + [(x509.UnrecognizedExtension(
+                ExtensionOID.NAME_CONSTRAINTS,
+                tlv(0x30, tlv(0xa0, tlv(0x30, tlv(0x81, value.encode()))))), True)]))
+
     add("noncritical DNS constraint permits matching leaf", True,
         cert=constrained_leaf_names("localhost"),
         ca=constrained_ca(["localhost"], critical=False))
