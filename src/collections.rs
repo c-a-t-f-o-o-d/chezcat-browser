@@ -978,6 +978,78 @@ impl Runtime {
         self.call_depth -= 1;
         result
     }
+    pub(super) fn call_native_iterator_next(
+        &mut self, function: usize, family: Family, this: Value, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.check_native_call_stack("Function call")?;
+        // call_value has published the receiver and arguments.
+        self.call_depth += 1;
+        self.transient_roots.owned_call_depth += 1;
+        let outer = self.transient_roots.inhibited == 0;
+        let marker = self.inhibit_transient_collection_for("native-call");
+        if outer { self.transient_roots.outer_native = Some(function); }
+        let result = self.native_iterator_next(family, this, Some(marker), host);
+        self.restore_transient_marker(marker);
+        self.transient_roots.owned_call_depth -= 1;
+        self.call_depth -= 1;
+        result
+    }
+
+    fn native_iterator_next(
+        &mut self, family: Family, this: Value, audited: Option<super::transient_roots::Marker>,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let Value::Object(id) = this else {
+            return Err(Fault::exception("TypeError", "Iterator next requires an iterator receiver."));
+        };
+        let Some(iterator) = self.object(id)?.iterator.as_ref().filter(|iterator| iterator.family == family) else {
+            return Err(Fault::exception("TypeError", "Iterator next has an incompatible receiver."));
+        };
+        let string_cursor = (family == Family::String).then_some(iterator.next);
+        let value = self.next_native_iterator(id, host)?;
+        let yielded = value.is_some();
+        let result = (|| {
+            if let Some(marker) = audited {
+                if self.transient_roots.inhibited == 1
+                    && self.objects.len() >= self.limits.heap.objects && self.free_objects.is_empty()
+                {
+                    // Traversal and observable getters have finished. Only a
+                    // fresh ordinary result remains to be allocated and filled.
+                    if let Some(value) = &value { self.push_transient_value(value)?; }
+                    self.finish_transient_inhibition(marker);
+                }
+            }
+            let object_count = self.objects.len();
+            let object = self.new_object(None)?;
+            let before = string_cursor.map(|_| (self.properties, self.value_bytes));
+            let writes = self.set_property(object, "value".into(), value.unwrap_or(Value::Undefined))
+                .and_then(|()| self.set_property(object, "done".into(), Value::Bool(!yielded)));
+            if let (Err(_), Some((properties, bytes))) = (&writes, before) {
+                // Take the refund snapshot after allocation, since that may
+                // collect objects and the returned slot may have been reused.
+                if object == object_count {
+                    self.objects.pop();
+                } else {
+                    let slot = &mut self.objects[object];
+                    slot.properties = super::StringProperties::new();
+                    slot.prototype = None;
+                    slot.realm = None;
+                    slot.retired = true;
+                    self.free_objects.push(object);
+                }
+                self.properties = properties;
+                self.value_bytes = bytes;
+            }
+            writes.map(|()| Value::Object(object))
+        })();
+        if result.is_err() && yielded {
+            if let Some(cursor) = string_cursor {
+                self.objects[id].iterator.as_mut().unwrap().next = cursor;
+            }
+        }
+        result
+    }
+
     fn collection_builtin_inner(
         &mut self,
         operation: Op,
@@ -999,52 +1071,7 @@ impl Runtime {
                     primitive=>self.array_iterator_primitive_receiver(primitive,mode),
                 }
             }
-            Op::Next(family) => {
-                let Value::Object(id) = this else {
-                    return Err(Fault::exception(
-                        "TypeError",
-                        "Iterator next requires an iterator receiver.",
-                    ));
-                };
-                if self
-                    .object(id)?
-                    .iterator
-                    .as_ref()
-                    .is_none_or(|iterator| iterator.family != family)
-                {
-                    return Err(Fault::exception(
-                        "TypeError",
-                        "Iterator next has an incompatible receiver.",
-                    ));
-                }
-                let string_cursor = (family == Family::String)
-                    .then(|| self.objects[id].iterator.as_ref().unwrap().next);
-                let value = self.next_native_iterator(id, host)?;
-                let yielded = value.is_some();
-                // The result is unpublished and has no callbacks. Snapshot
-                // after stepping so an exhausted string's refund stays final.
-                let publication = string_cursor.map(|_| (self.objects.len(), self.properties, self.value_bytes));
-                let result = (|| {
-                    let result = self.new_object(None)?;
-                    let done = value.is_none();
-                    self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
-                    self.set_property(result, "done".into(), Value::Bool(done))?;
-                    Ok(Value::Object(result))
-                })();
-                // Publishing a fresh result has no author hooks. A refusal
-                // must not consume a String item that was never delivered.
-                if result.is_err() {
-                    if let Some((objects, properties, bytes)) = publication {
-                        self.objects.truncate(objects);
-                        self.properties = properties;
-                        self.value_bytes = bytes;
-                        if yielded {
-                            self.objects[id].iterator.as_mut().unwrap().next = string_cursor.unwrap();
-                        }
-                    }
-                }
-                result
-            }
+            Op::Next(family) => self.native_iterator_next(family, this, None, host),
             Op::Method(kind, method) => {
                 if kind.is_weak() {
                     return self.weak_collection_method(kind, method, args, this, host);
