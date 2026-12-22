@@ -117,6 +117,12 @@ or one-or-more-label descendants of a leading-dot domain against every URI SAN
 on the selected path. Constrained URI SANs without a DNS authority host, as well
 as unhandled URI authority forms, fail closed. URI SANs never replace the DNS/IP
 identity required for HTTPS hostname matching.
+Signed rfc822Name constraints check every email SAN on the selected path.
+Complete mailboxes match the local part exactly and the host without case;
+plain hosts match only that host, while leading-dot domains match child hosts.
+Unsupported constrained mailbox syntax and legacy subject emailAddress
+attributes without a SAN fail closed. Email SANs do not authenticate an HTTPS
+hostname. The bounded addition does not change root selection.
 The review checks the exact verifier inputs against all 113 pinned
 server-auth authorities, including all 98 shipped roots. The root bundle
 and selection decisions retain their exact identities. Externally imposed
