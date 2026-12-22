@@ -689,6 +689,74 @@ def run(rustc):
                 permitted_subtrees=[x509.UniformResourceIdentifier(domain)],
                 excluded_subtrees=None), True)]))
 
+    email_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.RFC822Name("Owner@service.example.test")])))
+    email_outside_leaf = leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+        x509.SubjectAlternativeName([x509.DNSName("localhost"),
+            x509.RFC822Name("Owner@service.example.test"),
+            x509.RFC822Name("Owner@outside.test")])))
+    email_permit = x509.NameConstraints(
+        permitted_subtrees=[x509.RFC822Name(".example.test")], excluded_subtrees=None)
+    add("email child domain permits signed SAN", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    add("email exact host permits same host", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email exact mailbox permits same local part", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("Owner@service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email mailbox local part is case-sensitive", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("owner@service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email mailbox host is case-insensitive", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("Owner@SERVICE.EXAMPLE.TEST")],
+            excluded_subtrees=None), True)]))
+    add("email excluded mailbox overrides permit", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name(".example.test")],
+            excluded_subtrees=[x509.RFC822Name("Owner@service.example.test")]), True)]))
+    add("email all SAN mailboxes checked", False, cert=email_outside_leaf,
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    add("email child domain excludes base host", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name(".service.example.test")],
+            excluded_subtrees=None), True)]))
+    add("email exact host rejects child host", False, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+            permitted_subtrees=[x509.RFC822Name("example.test")],
+            excluded_subtrees=None), True)]))
+    add("email constraint without email SAN is inapplicable", True,
+        cert=constrained_leaf_names("localhost"),
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    add("email noncritical constraint is enforced", True, cert=email_leaf,
+        ca=issuer_cert(issuer_extensions + [(email_permit, False)]))
+    add("email SAN cannot authenticate HTTPS host", False,
+        cert=leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+            x509.SubjectAlternativeName([x509.RFC822Name("localhost@example.test")]))),
+        ca=issuer_cert(issuer_extensions + [(email_permit, True)]))
+    legacy_issuer_name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "Generated issuer"),
+        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "Owner@outside.test")])
+    legacy_issuer = issue(legacy_issuer_name, issuer_key.public_key(), root_name,
+        root_key, issuer_extensions)
+    legacy_leaf = issue(leaf_name, leaf_key.public_key(), legacy_issuer_name,
+        issuer_key, leaf_extensions)
+    add("email constraint rejects legacy issuer subject email", False,
+        cert=legacy_leaf, ca=legacy_issuer,
+        roots=[root_cert(root_extensions + [(email_permit, True)])])
+    for label, value in [("multiple at", "a@b@example.test"),
+                         ("IP host", "127.0.0.1"),
+                         ("empty local", "@example.test")]:
+        add("email malformed constraint " + label, False,
+            ca=issuer_cert(issuer_extensions + [(x509.UnrecognizedExtension(
+                ExtensionOID.NAME_CONSTRAINTS,
+                tlv(0x30, tlv(0xa0, tlv(0x30, tlv(0x81, value.encode()))))), True)]))
+
     add("noncritical DNS constraint permits matching leaf", True,
         cert=constrained_leaf_names("localhost"),
         ca=constrained_ca(["localhost"], critical=False))
