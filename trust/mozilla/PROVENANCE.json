@@ -23,17 +23,13 @@
   "limitation": "A Mozilla-derived data subset is not the entire Firefox policy. No automatic refresh, OneCRL, revocation or CT implementation is claimed.",
   "verifier_review": {
     "date_utc": "2026-12-22",
-    "source_commit": "e0bf7680ddc2adfd7ae74b703673096c52418960",
-    "previous_review_commit": "db591d2932339946e4e130a30aaf57492381a40d",
+    "source_commit": "e93dfca10ea9d9290681b95c453f05e4392cbf38",
+    "previous_review_commit": "f2c1bd05499571fa4bd6d1ee2abda69339535e6f",
     "changed_input": "src/x509.rs",
     "changed_input_commits": [
-      "d22617b8c8c9f756a514949b89e6e16e5e163b69",
-      "c9fab67e9d95cf3397bf23256ed755e44cefcfbb",
-      "dc1295e05600bf4d95488ebd1bf8080233402c3e",
-      "f15992f6e12aa4e705f5cee3cda11d535748dc69",
-      "7db543910dd13fb742e7cf84fae3c423857cba89"
+      "e93dfca10ea9d9290681b95c453f05e4392cbf38"
     ],
-    "reviewed_x509_sha256": "670fd2b1c048c0b1cf18e57df8970d39c23cd171b08f4e5399fac66a9150b03b",
+    "reviewed_x509_sha256": "a547a198508b01ab4eb9de66aa09d4a7ae258950abeee5ee3e014ad237b1de2d",
     "server_auth_authorities_checked": 113,
     "supported_certificate_forms": 103,
     "selected_authorities": 98,
@@ -42,6 +38,6 @@
       "https://www.rfc-editor.org/rfc/rfc4055.html#section-3.1",
       "https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1.10"
     ],
-    "scope": "Reviewed RSA-PSS subject keys and bounded certificate name constraints against the same NSS dataset. This review retains the previous admissions, exclusions, external constraints and distrust cutoffs."
+    "scope": "Reviewed bounded signed URI SAN host constraints against all 113 pinned server-auth authorities. Exact-host and leading-dot URI permission and exclusion apply only to valid DNS authority hosts on the signed path. Unsupported URI forms and all externally imposed constraints remain excluded or fail closed. Admissions, exclusions and generated PEM are unchanged."
   }
 }
