@@ -285,6 +285,63 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn callback_collection_reuses_iterator_slots_and_preserves_live_cursors() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        runtime.limits.heap.objects = runtime.objects.len() + 192;
+        runtime.execute(r#"
+            var total = 0;
+            var liveArray = [{value: 37}, {value: 42}].values();
+            var liveMap = new Map([['a', {value: 29}]]).values();
+            var liveText = '\ud800A'[Symbol.iterator]();
+            if (liveArray.next().value.value !== 37 || liveText.next().value.charCodeAt(0) !== 55296)
+                throw 'initial cursor';
+            var sources = new Set([2]);
+            function iteration() {
+                total += [1].values().next().value;
+                total += sources.values().next().value;
+                'temporary iterator'[Symbol.iterator]();
+            }
+            function run() {
+                for (var i = 0; i < 384; ++i) iteration();
+            }
+            queueMicrotask(run);
+        "#, &mut host).unwrap();
+        let errors = runtime.microtask_checkpoint(&mut host).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let result = runtime.execute(r#"
+            if (liveArray.next().value.value !== 42 || !liveArray.next().done ||
+                liveMap.next().value.value !== 29 || !liveMap.next().done ||
+                liveText.next().value !== 'A' || !liveText.next().done)
+                throw 'lost cursor, source, or string backing';
+            total;
+        "#, &mut host).unwrap();
+        assert_eq!(result.to_number(), 1152.0);
+        assert!(runtime.objects.len() - runtime.free_objects.len() < runtime.limits.heap.objects);
+    }
+
+    #[test]
+    fn audited_iterator_retirement_refunds_only_unreachable_string_backing() {
+        let mut runtime = Runtime::for_test();
+        runtime.limits.heap.objects = runtime.objects.len() + 2;
+        let live = runtime.new_raw_string_iterator(vec![0xd800, 65]).unwrap();
+        runtime.exported_object_roots.insert(live);
+        let raw = vec![0xd800; 128];
+        let backing = raw.capacity() * std::mem::size_of::<u16>();
+        let dead = runtime.new_raw_string_iterator(raw).unwrap();
+        let before = runtime.value_bytes;
+
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+
+        assert_eq!(runtime.value_bytes, before - backing);
+        assert!(runtime.objects[dead].retired);
+        assert!(runtime.objects[dead].iterator.is_none());
+        assert_eq!(runtime.new_object(None).unwrap(), dead);
+        let item = runtime.next_native_iterator(live, &mut NoHost).unwrap();
+        assert!(matches!(item, Some(Value::StringUnits(units)) if units == [0xd800]));
+    }
+
+    #[test]
     fn retired_weak_key_does_not_alias_a_reused_object_slot() {
         let mut runtime = Runtime::for_test();
         let baseline = runtime.objects.len();
@@ -325,10 +382,10 @@ impl Edge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ObjectShape { Retired, Ordinary, Arguments, Native }
+enum ObjectShape { Retired, Ordinary, Arguments, Iterator, Native }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RetirementCandidates { Default, ScopeFunctions, Arguments }
+enum RetirementCandidates { Default, ScopeFunctions, ObjectSlots }
 
 struct Graph {
     objects: Vec<bool>,
@@ -387,7 +444,12 @@ impl Graph {
         object_shapes.extend(runtime.objects.iter().map(|object| {
             if object.retired { ObjectShape::Retired }
             else if Runtime::has_plain_storage(object) {
-                if object.arguments.is_some() { ObjectShape::Arguments } else { ObjectShape::Ordinary }
+                match (object.arguments.is_some(), object.iterator.is_some()) {
+                    (false, false) => ObjectShape::Ordinary,
+                    (true, false) => ObjectShape::Arguments,
+                    (false, true) => ObjectShape::Iterator,
+                    (true, true) => ObjectShape::Native,
+                }
             }
             else { ObjectShape::Native }
         }));
@@ -497,7 +559,7 @@ impl Runtime {
             return Ok(());
         }
         let mut meter = Meter { remaining: Some(self.steps), deadline: self.job_deadline };
-        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, RetirementCandidates::Arguments, &mut meter);
+        let traced = self.trace_root_graph_candidate_policy(&[], true, true, true, false, RetirementCandidates::ObjectSlots, &mut meter);
         self.steps = meter.remaining.unwrap();
         let graph = traced.map_err(Fault::new)?;
         let prepared = (|| {
@@ -507,12 +569,16 @@ impl Runtime {
             let mut properties = 0usize;
             let mut bytes = weak_refund.1;
             for (id, object) in self.objects.iter().enumerate() {
-                if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments) { continue; }
+                if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator) { continue; }
                 let property_count = object.properties.len().checked_add(object.symbol_properties.len())
                     .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
                 meter.charge(property_count.saturating_mul(2)).map_err(Fault::new)?;
                 count = count.checked_add(1).ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
                 properties = properties.checked_add(property_count).ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
+                if let Some(iterator) = &object.iterator {
+                    bytes = bytes.checked_add(iterator.retained_bytes()?)
+                        .ok_or_else(|| Fault::new("Invalid iterator retirement accounting."))?;
+                }
                 for (name, property) in object.properties.iter() {
                     bytes = bytes.checked_add(name.byte_len()).and_then(|total| total.checked_add(property.value.bytes()))
                         .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
@@ -537,13 +603,14 @@ impl Runtime {
         }
         self.commit_weak_collection_sweep(&graph, weak_refund);
         for (id, object) in self.objects.iter_mut().enumerate() {
-            if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments) { continue; }
+            if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator) { continue; }
             object.properties = StringProperties::new();
             object.symbol_properties = BTreeMap::new();
             object.prototype = None;
             object.realm = None;
             object.length = None;
             object.arguments = None;
+            object.iterator = None;
             object.retired = true;
             self.free_objects.push(id);
         }
@@ -824,13 +891,13 @@ impl Runtime {
     }
 
     fn plain_array_storage(object: &Object) -> bool {
-        object.arguments.is_none() && Self::has_plain_storage(object)
+        object.arguments.is_none() && object.iterator.is_none() && Self::has_plain_storage(object)
     }
 
     fn has_plain_storage(object: &Object) -> bool {
         !object.error_data && !object.window_named_properties && object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.media_source.is_none() && object.source_buffer.is_none() && object.file_reader.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.writable_stream.is_none() && object.stream_strategy.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
             && object.promise.is_none() && object.binary.is_none() && object.crypto_key.is_none() && object.collection.is_none()
-            && object.iterator.is_none() && object.generator.is_none() && object.text.is_none() && object.regexp.is_none() && object.error_name.is_none()
+            && object.generator.is_none() && object.text.is_none() && object.regexp.is_none() && object.error_name.is_none()
             && object.proxy.is_none()
     }
 
@@ -908,12 +975,11 @@ impl Runtime {
                     }
                     continue;
                 }
-                // Arguments have traced property and mapped-environment edges.
-                // Omit their seed only when this transaction also retires dead
-                // argument slots. Environment-only sweeps must retain mappings
-                // for objects they leave in the arena.
-                ObjectShape::Arguments if candidates == RetirementCandidates::Arguments => continue,
-                ObjectShape::Arguments | ObjectShape::Native => {}
+                // These types have traced edges. Keep their seeds in passes
+                // that leave the object slots in place.
+                ObjectShape::Arguments | ObjectShape::Iterator
+                    if candidates == RetirementCandidates::ObjectSlots => continue,
+                ObjectShape::Arguments | ObjectShape::Iterator | ObjectShape::Native => {}
             }
             if self.weak_collection_count != 0 && object.collection.as_ref().is_some_and(collections::Data::is_weak_collection) {
                 if object.collection.as_ref().unwrap().weak_slot_count() != 0 {
