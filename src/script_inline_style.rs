@@ -828,6 +828,82 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     Ok(Some(result))
 }
 
+/// Edit a represented side without allowing an old shorthand to reset it.
+/// Siblings stay at the parent's source position and keep its priority.
+fn replace_scroll_spacing_side(existing: &str, name: &str, family: &str, sides: &[&str; 4], side: usize, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    let logical = if family == "scroll-margin" {
+        ["scroll-margin-inline", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start", "scroll-margin-block-end"]
+    } else {
+        ["scroll-padding-inline", "scroll-padding-inline-start", "scroll-padding-inline-end", "scroll-padding-block", "scroll-padding-block-start", "scroll-padding-block-end"]
+    };
+    if !value.is_empty() {
+        if let Some((index, raw)) = winner(existing, name, state)? {
+            let direct = raw_winner_with_priority(existing, name, state)?;
+            let whole = raw_winner_with_priority(existing, family, state)?;
+            let important = direct.filter(|(i, _, _)| *i == index).or(whole.filter(|(i, _, _)| *i == index)).is_some_and(|(_, _, important)| important);
+            let clean;
+            let raw = if raw.contains("/*") {
+                state.work(raw.len())?; state.copies(raw.len())?;
+                clean = crate::css::without_comments(raw); clean.as_str()
+            } else { raw };
+            let (prior, _) = crate::css::declaration_priority(raw);
+            let later_logical = crate::css::declaration_items(existing).enumerate().any(|(i, item)| i > index && declaration(item).is_some_and(|(key, _)| logical.iter().any(|name| same_name(key, name))));
+            if prior == value && important == priority.eq_ignore_ascii_case("important") && !later_logical { return Ok(None); }
+        }
+    }
+    let mut result = String::new();
+    let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+        if result.len().saturating_add(text.len()) > limit { return Err("Inline style exceeds the host string limit.".into()); }
+        state.work(text.len())?; state.copies(text.len())?;
+        result.try_reserve(text.len()).map_err(|_| "Inline style allocation failed.")?;
+        result.push_str(text); Ok(())
+    };
+    let mut offset = 0;
+    for item in crate::css::declaration_items(existing) {
+        offset += item.len(); let separator = offset < existing.len(); if separator { offset += 1; }
+        if let Some((key, raw)) = declaration(item) {
+            if same_name(key, name) { continue; }
+            if same_name(key, family) {
+                let clean;
+                let raw = if raw.contains("/*") {
+                    state.work(raw.len())?; state.copies(raw.len())?;
+                    clean = crate::css::without_comments(raw); clean.as_str()
+                } else { raw };
+                let (specified, important) = crate::css::declaration_priority(raw);
+                if finite_value_valid(family, specified, state)? {
+                    for (i, component) in sides.iter().enumerate() {
+                        if i == side { continue; }
+                        let part = physical_box_component_source(specified, i, state)?;
+                        // A pending shorthand cannot be decomposed into independent
+                        // text values. Preserve the attribute atomically until a
+                        // retained declaration representation can carry it.
+                        if part.is_empty() { return Err("Pending scroll-spacing shorthand requires retained component substitution.".into()); }
+                        append(component, state)?; append(":", state)?; append(part, state)?;
+                        if important { append(" !important", state)?; }
+                        append(";", state)?;
+                    }
+                    continue;
+                }
+            }
+        }
+        append(item, state)?; if separator { append(";", state)?; }
+    }
+    drop(append);
+    if !value.is_empty() {
+        let separator = !result.is_empty() && !result.ends_with(';');
+        let extra = name.len().saturating_add(value.len()).saturating_add(2).saturating_add(usize::from(separator)).saturating_add(if priority.eq_ignore_ascii_case("important") { 11 } else { 0 });
+        if result.len().saturating_add(extra) > limit { return Err("Inline style exceeds the host string limit.".into()); }
+        state.work(extra)?; state.copies(extra)?;
+        result.try_reserve(extra).map_err(|_| "Inline style allocation failed.")?;
+        if separator { result.push(';'); }
+        result.push_str(name); result.push(':'); result.push_str(value);
+        if priority.eq_ignore_ascii_case("important") { result.push_str(" !important"); }
+        result.push(';');
+    }
+    Ok(Some(result))
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -838,6 +914,21 @@ pub(super) fn replace(
 ) -> Result<Option<String>, String> {
     if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
+    }
+    let scroll_side = match name {
+        "scroll-margin-top" => Some(("scroll-margin", 0)), "scroll-margin-right" => Some(("scroll-margin", 1)),
+        "scroll-margin-bottom" => Some(("scroll-margin", 2)), "scroll-margin-left" => Some(("scroll-margin", 3)),
+        "scroll-padding-top" => Some(("scroll-padding", 0)), "scroll-padding-right" => Some(("scroll-padding", 1)),
+        "scroll-padding-bottom" => Some(("scroll-padding", 2)), "scroll-padding-left" => Some(("scroll-padding", 3)),
+        _ => None,
+    };
+    if let Some((family, side)) = scroll_side {
+        state.work(existing.len().saturating_mul(2).saturating_add(1))?;
+        if raw_winner(existing, family, state)?.is_some() {
+            let sides = if family == "scroll-margin" { ["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"] }
+                else { ["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"] };
+            return replace_scroll_spacing_side(existing, name, family, &sides, side, value, priority, limit, state);
+        }
     }
     if name == "font" {
         return if value.is_empty() {

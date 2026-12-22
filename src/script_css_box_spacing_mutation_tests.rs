@@ -286,3 +286,72 @@ fn css_scroll_spacing_whole_exact_work_copy_string_refusal_and_atomic_recovery()
     p.begin_job();p.state.copy_work=0;assert_eq!(replace("opacity:0.5;--scroll-margin:kept","scroll-margin","","",0,&mut p.state).unwrap(),None);
     run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.scrollMargin='-6px';s.scrollPadding='10px';s.scrollMargin='';s.scrollPadding='';if(s.scrollMarginLeft!==''||s.scrollPaddingTop!==''||s.opacity!=='0.5')throw 'funded scroll recovery';");
 }
+
+#[test]
+fn css_scroll_spacing_side_edits_preserve_siblings_priorities_and_atomic_notifications() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,sides=['top','right','bottom','left'],ends=['Top','Right','Bottom','Left'];
+for(var pair of [['scroll-margin','scrollMargin'],['scroll-padding','scrollPadding']])for(var side=0;side<4;side++)for(var mode of ['method','member','important','remove','empty','empty-member']){
+ var family=pair[0],camel=pair[1],name=family+'-'+sides[side],clear=mode==='remove'||mode==='empty'||mode==='empty-member';
+ t.setAttribute('style',family+':1px 2px 3px 4px!important;'+name+':12px;opacity:0.5;--kept:yes');
+ var before=t.getAttribute('style'),o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});
+ if(mode==='method')s.setProperty(name,'9px','');if(mode==='member')s[camel+ends[side]]='9px';if(mode==='important')s.setProperty(name,'9px','important');if(mode==='remove')s.removeProperty(name);if(mode==='empty')s.setProperty(name,'','');if(mode==='empty-member')s[camel+ends[side]]='';
+ for(var i=0;i<4;i++){var expected=i===side?(clear?'':'9px'):String(i+1)+'px',priority=i===side?(mode==='important'?'important':''):'important';if(s.getPropertyValue(family+'-'+sides[i])!==expected||s[camel+ends[i]]!==expected||s.getPropertyPriority(family+'-'+sides[i])!==priority)throw 'side value or retained priority';}
+ if(s.opacity!=='0.5'||s.getPropertyValue('--kept').trim()!=='yes')throw 'unrelated source';var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==before)throw 'side atomic notification';
+ var raw=t.getAttribute('style');s.setProperty(name,clear?'':'9px',mode==='important'?'important':'');if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'repeat side mutation';o.disconnect();
+}
+"#);
+}
+
+#[test]
+fn css_scroll_spacing_side_noops_invalid_and_detached_handles_preserve_source() {
+    let(mut d,mut f,mut p)=fixture();
+    run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style;
+for(var family of ['scroll-margin','scroll-padding']){
+ t.setAttribute('style',family+':/* var(--Ignored) */calc(1px + 2px) 4px!important;opacity:0.5');var raw=t.getAttribute('style'),o=new MutationObserver(function(){});o.observe(t,{attributes:true});
+ s.setProperty(family+'-left','4px','important');if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'effective parent no-op';
+ for(var bad of ['nonsense','1px 2px','calc(','1/**/0px'])s.setProperty(family+'-left',bad,'important');s.setProperty(family+'-left','8px','urgent');if(t.getAttribute('style')!==raw||o.takeRecords().length)throw 'invalid side edit';o.disconnect();
+ t.remove();s.setProperty(family+'-left','8px','');if(s.getPropertyValue(family+'-top')!=='calc(1px + 2px)'||s.getPropertyValue(family+'-left')!=='8px'||s.getPropertyPriority(family+'-top')!=='important')throw 'detached side edit';document.body.appendChild(t);
+}
+"#);
+}
+
+#[test]
+fn css_scroll_spacing_side_exact_work_copy_string_refusal_and_recovery() {
+    let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();const FUNDS:usize=usize::MAX/4;
+    for family in ["scroll-margin","scroll-padding"] {for value in ["9px",""] {
+        let name=format!("{family}-left");let raw=format!("--quoted:\"a;b\";{family}:1px 2px 3px 4px!important;{family}-left:12px;{family}-inline-start:7px;opacity:0.5;--Tone:red");
+        for copies in [false,true] {
+            p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;let output=replace(&raw,&name,value,"",usize::MAX,&mut p.state).unwrap().unwrap();let needed=FUNDS-if copies{p.state.copy_work}else{p.state.host_work};assert!(needed>1);
+            assert!(output.contains("--quoted:\"a;b\";")&&output.contains(&format!("{family}-inline-start:7px;"))&&output.contains("opacity:0.5;--Tone:red"));
+            for budget in [0,needed-1,needed] {
+                p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;if copies{p.state.copy_work=budget;}else{p.state.host_work=budget;}
+                let result=replace(&raw,&name,value,"",usize::MAX,&mut p.state);assert_eq!(result.is_ok(),budget==needed);if let Ok(actual)=result{assert_eq!(actual,Some(output.clone()));}
+            }
+            p.begin_job();assert!(replace(&raw,&name,value,"",output.len()-1,&mut p.state).is_err());p.begin_job();assert_eq!(replace(&raw,&name,value,"",output.len(),&mut p.state).unwrap(),Some(output));
+        }
+        let setup=format!("document.getElementById('target').setAttribute('style','{family}:1px 2px 3px 4px!important;opacity:0.5');");
+        run(&mut d,&mut f,&mut p,&setup);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
+        let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,&name,value,"").unwrap();let work=FUNDS-b.state.host_work;let copies=FUNDS-b.state.copy_work;drop(b);
+        for copy_budget in [false,true] {for budget in [0,if copy_budget{copies-1}else{work-1},if copy_budget{copies}else{work}] {
+            run(&mut d,&mut f,&mut p,&setup);let before=d.attr(n,"style").unwrap().to_owned();p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;if copy_budget{p.state.copy_work=budget;}else{p.state.host_work=budget;}let commits=p.state.dom_commits;
+            let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,&name,value,"");if budget<if copy_budget{copies}else{work}{assert!(result.is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);}else{assert!(result.is_ok());assert_eq!(b.state.dom_commits,commits.and_then(|v|v.checked_add(1)));}
+        }}
+    }}
+}
+
+#[test]
+fn css_scroll_spacing_side_pending_substitution_survives_mutation_and_custom_property_changes() {
+    let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
+    for family in ["scroll-margin","scroll-padding"] {for side in 0..4 {for clear in [false,true] {
+        let setup=format!("document.getElementById('target').setAttribute('style','--Gap:1px 2px 3px 4px;{family}:var(--Gap)!important;opacity:0.5');");run(&mut d,&mut f,&mut p,&setup);
+        let name=format!("{family}-{}",["top","right","bottom","left"][side]);p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,&name,if clear{""}else{"9px"},"");assert!(result.is_ok(),"Pending-substitution qualification must succeed without losing sibling semantics: {family}/{side}/clear={clear}: {result:?}");drop(b);
+        for values in [[1,2,3,4],[8,12,16,20]] {
+            let update=format!("document.getElementById('target').style.setProperty('--Gap','{}px {}px {}px {}px');",values[0],values[1],values[2],values[3]);run(&mut d,&mut f,&mut p,&update);
+            let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin}else{styles[n].scroll_padding};
+            for i in 0..4 {let expected=if i==side{if clear{if family=="scroll-margin"{crate::css::Length::Px(0.0)}else{crate::css::Length::Auto}}else{crate::css::Length::Px(9.0)}}else{crate::css::Length::Px(values[i]as f32)};assert_eq!(actual[i],expected,"pending sibling {family}/{side}/{i}");}
+        }
+    }}}
+}
