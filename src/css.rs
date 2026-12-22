@@ -1506,9 +1506,9 @@ fn compute_cascade(
             {
                 let pending_view;
                 let text = if let Some(records) = doc.pending_scroll_styles.get(&index) {
-                    let mut pending_meter = if transform_meter.is_some() { transform_meter.as_deref_mut() } else { meter.as_deref_mut() };
+                    // Charge the selected meter without unifying its independent lifetime.
                     pending_view = pending_scroll::source(prefix(text, 16_384), records, false, |work, copies| {
-                        if let Some(meter) = pending_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
+                        if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } else if let Some(meter) = meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
                     })?;
                     pending_view.as_str()
                 } else { prefix(text, 16_384) };
@@ -1799,9 +1799,9 @@ fn compute_cascade(
             }
             let retained_scroll = if priority.1 { doc.pending_scroll_styles.get(&index).and_then(|records| records.iter().find(|r| r.name == declaration.name)) } else { None };
             let projected_scroll = if let Some(record) = retained_scroll {
-                let mut pending_meter = if transform_meter.is_some() { transform_meter.as_deref_mut() } else { meter.as_deref_mut() };
+                // Charge the selected meter without unifying its independent lifetime.
                 Some(pending_scroll::whole(record, declaration.stylesheet, |work, copies| {
-                    if let Some(meter) = pending_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
+                    if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } else if let Some(meter) = meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
                 })?)
             } else { None };
             let box_declaration = projected_scroll.as_ref().unwrap_or(declaration);
