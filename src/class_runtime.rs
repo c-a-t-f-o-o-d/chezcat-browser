@@ -67,7 +67,9 @@ impl Runtime {
         // Every callable owns one metadata object; the constructor additionally
         // owns its genuine instance prototype. No class-member getter executes.
         let objects = functions.checked_add(1).ok_or_else(|| Fault::new("Class object capacity overflow."))?;
-        if objects > self.limits.heap.objects.saturating_sub(self.objects.len()) {
+        let available_objects = self.limits.heap.objects.saturating_sub(self.objects.len())
+            .saturating_add(self.free_objects.len());
+        if objects > available_objects {
             return Err(Fault::new(format!("Object identity limit reached ({} per document).", self.limits.heap.objects)));
         }
         self.work_as(functions.saturating_mul(std::mem::size_of::<class_parser::Member>()), WorkKind::PatternPreparation)?;
