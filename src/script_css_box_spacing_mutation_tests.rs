@@ -380,6 +380,8 @@ t.setAttribute('style','scroll-padding:var(--Pad)!important;--Pad:4px 5px');s.sc
 fn css_scroll_spacing_side_pending_exact_funding_and_retained_refusal_are_atomic() {
     let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();const FUNDS:usize=usize::MAX/4;
     let setup="document.getElementById('target').setAttribute('style','--Gap:1px 2px 3px 4px;scroll-margin:var(--Gap)!important;opacity:0.5');";
+    // Compare exact budgets with the same already-reserved owner backing.
+    run(&mut d,&mut f,&mut p,setup);p.begin_job();let mut warm=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};warm.set_style(n,"scroll-margin-top","9px","").unwrap();drop(warm);
     run(&mut d,&mut f,&mut p,setup);p.begin_job();p.state.host_work=FUNDS;p.state.copy_work=FUNDS;
     let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};b.set_style(n,"scroll-margin-top","9px","").unwrap();let work=FUNDS-b.state.host_work;let copies=FUNDS-b.state.copy_work;drop(b);
     for copy_budget in [false,true] {for budget in [0,if copy_budget{copies-1}else{work-1},if copy_budget{copies}else{work}] {
