@@ -380,6 +380,65 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn native_iterator_result_reclaims_a_slot_and_preserves_yielded_getter_value() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        runtime.execute(r#"
+            var payload = {value: 42};
+            var source = {length: 1, get 0() {
+                var result = payload;
+                payload = null;
+                return result;
+            }};
+            var iterator = Array.prototype.values.call(source);
+        "#, &mut host).unwrap();
+        let iterator = runtime.binding_value(runtime.global_environment, "iterator").unwrap();
+        let Value::Object(id) = iterator else { panic!("iterator object"); };
+        let next = runtime.get_property(id, "next").unwrap();
+        let payload = runtime.binding_value(runtime.global_environment, "payload").unwrap();
+        let dead = runtime.new_object(None).unwrap();
+        runtime.limits.heap.objects = runtime.objects.len();
+
+        let result = runtime.call_value(next, &[], Value::Object(id), &mut host).unwrap();
+
+        assert!(matches!(result, Value::Object(result) if result == dead));
+        let value = runtime.get_property(dead, "value").unwrap();
+        let Value::Object(value) = value else { panic!("getter result"); };
+        assert!(matches!(payload, Value::Object(expected) if value == expected));
+        assert_eq!(runtime.get_property(value, "value").unwrap().to_number(), 42.0);
+        assert!(matches!(runtime.get_property(dead, "done").unwrap(), Value::Bool(false)));
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
+    fn native_string_iterator_result_rolls_back_recycled_slot_and_cursor() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let id = runtime.new_raw_string_iterator(vec![0xd800]).unwrap();
+        let next = runtime.get_property(id, "next").unwrap();
+        let dead = runtime.new_object(None).unwrap();
+        runtime.limits.heap.objects = runtime.objects.len();
+        let limit = runtime.limits.heap.properties;
+        let before = (runtime.properties, runtime.value_bytes);
+        runtime.limits.heap.properties = runtime.properties + 1;
+
+        let error = runtime.call_value(next.clone(), &[], Value::Object(id), &mut host).unwrap_err();
+
+        let message = error.display();
+        assert!(message.contains("Object property limit"), "{message}");
+        assert!(runtime.objects[dead].retired);
+        assert!(runtime.free_objects.contains(&dead));
+        assert_eq!((runtime.properties, runtime.value_bytes), before);
+        assert!(runtime.transient_registration_is_empty());
+
+        runtime.limits.heap.properties = limit;
+        let result = runtime.call_value(next, &[], Value::Object(id), &mut host).unwrap();
+        assert!(matches!(result, Value::Object(result) if result == dead));
+        let value = runtime.get_property(dead, "value").unwrap();
+        assert!(matches!(value, Value::StringUnits(units) if units == [0xd800]));
+    }
+
+    #[test]
     fn retired_weak_key_does_not_alias_a_reused_object_slot() {
         let mut runtime = Runtime::for_test();
         let baseline = runtime.objects.len();

@@ -12724,6 +12724,8 @@ impl Runtime {
             Some(Function::Script { .. }) => (false, false, false),
             Some(Function::Bound(_) | Function::Native(Builtin::FunctionMethod("call" | "apply") | Builtin::Eval)) =>
                 (true, false, false),
+            Some(Function::Native(Builtin::Collection(collections::Op::Next(_)))) =>
+                (true, false, false),
             Some(Function::Host { object, method: "dispatchEvent", receiver_required: true, constructible: false, .. })
                 if matches!(&this, Value::Host(receiver) if host.synchronous_event_dispatch(*receiver, "dispatchEvent"))
                     && !host.promise_returning_operation(*object, "dispatchEvent") =>
@@ -12998,6 +13000,10 @@ impl Runtime {
             }
             Some(Function::Native(Builtin::TextEncoding(operation))) => {
                 return self.text_encoding_builtin(*operation, args, this, host);
+            }
+            Some(Function::Native(Builtin::Collection(collections::Op::Next(family)))) => {
+                let family = *family;
+                return self.call_native_iterator_next(index, family, this, host);
             }
             Some(Function::Native(Builtin::Collection(operation))) => {
                 return self.collection_builtin(*operation, args, this, host);
