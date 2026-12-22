@@ -795,10 +795,9 @@ impl Runtime {
                         done(result.map_err(located)?)
                     }
                     Transition::WriteAssignment(write) => {
-                        let marker = self.publish_heap_roots(&scratch, env, this, None, Some(&write.reference),
-                            completed.as_ref()).map_err(located)?;
-                        let result = self.push_transient_value(&write.value)
-                            .and_then(|()| self.finish_assignment_write(write, host));
+                        let marker = self.publish_heap_assignment_roots(&scratch, env, this,
+                            completed.as_ref(), &write).map_err(located)?;
+                        let result = self.finish_assignment_write(write, host);
                         self.restore_transient_marker(marker);
                         done(result.map_err(located)?)
                     }
@@ -836,6 +835,20 @@ impl Runtime {
         }
         debug_assert!(scratch.arguments.is_empty());
         Ok(value(completed.expect("root expression completion")))
+    }
+
+    // Return the completed root scope before entering an author setter.
+    #[inline(never)]
+    fn publish_heap_assignment_roots(
+        &mut self, scratch: &Scratch<'_>, env: usize, this: &Value,
+        completed: Option<&Completion>, write: &AssignmentWrite,
+    ) -> Result<Marker, Fault> {
+        let marker = self.publish_heap_roots(scratch, env, this, None, Some(&write.reference), completed)?;
+        if let Err(error) = self.push_transient_value(&write.value) {
+            self.restore_transient_marker(marker);
+            return Err(error);
+        }
+        Ok(marker)
     }
 
     // Walk and resume heap frames until an explicit callback action is ready.
