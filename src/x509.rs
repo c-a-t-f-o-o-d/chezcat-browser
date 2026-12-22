@@ -1223,22 +1223,43 @@ fn email_in_subtree(mailbox: &str, subtree: &str) -> Result<bool, String> {
     }
 }
 
-fn subject_has_email(subject: &[u8]) -> Result<bool, String> {
+fn subject_emails(subject: &[u8]) -> Result<Vec<&str>, String> {
     const EMAIL_OID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01];
     let mut rdns = Reader::new(single(subject, 0x30)?.value);
+    let mut emails = Vec::new();
     while rdns.peek().is_some() {
         let mut rdn = Reader::new(rdns.expect(0x31)?.value);
         while rdn.peek().is_some() {
             let mut attribute = Reader::new(rdn.expect(0x30)?.value);
             let oid = attribute.expect(0x06)?.value;
-            attribute.next()?;
+            let value = attribute.next()?;
             attribute.finish()?;
             if oid == EMAIL_OID {
-                return Ok(true);
+                if value.tag != 0x16 {
+                    return Err("A legacy subject email needs IA5String encoding.".into());
+                }
+                let email = std::str::from_utf8(value.value)
+                    .map_err(|_| "A legacy subject email must be ASCII.".to_owned())?;
+                emails.push(email);
             }
         }
     }
-    Ok(false)
+    Ok(emails)
+}
+
+fn check_email_constraints(mailbox: &str, constraints: &NameConstraints<'_>) -> Result<(), String> {
+    let mut excluded = false;
+    for subtree in &constraints.excluded.email {
+        excluded |= email_in_subtree(mailbox, subtree)?;
+    }
+    let mut permitted = false;
+    for subtree in &constraints.permitted.email {
+        permitted |= email_in_subtree(mailbox, subtree)?;
+    }
+    if excluded || !constraints.permitted.email.is_empty() && !permitted {
+        return Err("An email identity violates the issuer's name constraints.".into());
+    }
+    Ok(())
 }
 
 fn ip_in_subtree(address: &[u8], subtree: &IpSubtree<'_>) -> bool {
@@ -1301,8 +1322,10 @@ fn check_name_constraints(
             continue;
         }
         if (!constraints.permitted.email.is_empty() || !constraints.excluded.email.is_empty())
-            && !certificate.extensions.san_present && subject_has_email(certificate.subject)? {
-            return Err("A legacy subject email cannot be checked against email constraints.".into());
+            && !certificate.extensions.san_present {
+            for mailbox in subject_emails(certificate.subject)? {
+                check_email_constraints(mailbox, constraints)?;
+            }
         }
         for identity in &certificate.extensions.identities {
             match identity {
@@ -1350,17 +1373,7 @@ fn check_name_constraints(
                     if constraints.permitted.email.is_empty() && constraints.excluded.email.is_empty() {
                         continue;
                     }
-                    let mut excluded = false;
-                    for subtree in &constraints.excluded.email {
-                        excluded |= email_in_subtree(mailbox, subtree)?;
-                    }
-                    let mut permitted = false;
-                    for subtree in &constraints.permitted.email {
-                        permitted |= email_in_subtree(mailbox, subtree)?;
-                    }
-                    if excluded || !constraints.permitted.email.is_empty() && !permitted {
-                        return Err("An email SAN violates the issuer's name constraints.".into());
-                    }
+                    check_email_constraints(mailbox, constraints)?;
                 }
             }
         }
