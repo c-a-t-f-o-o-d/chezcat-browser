@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 const MAX_KEY_BYTES: usize = 4096;
 const KEY_WORDS: usize = 8;
+const FINGERPRINT_MIN_RULES: usize = KEY_WORDS * 64;
 type Keys = [u64; KEY_WORDS];
 
 #[derive(Clone, Copy)]
@@ -19,7 +20,7 @@ fn selector_key(selector: &Selector) -> Option<(Kind, &str)> {
     part.tag.as_deref().map(|name| (Kind::Tag, name))
 }
 
-fn bucket(kind: Kind, name: &str, mask: usize) -> usize {
+fn key_hash(kind: Kind, name: &str) -> u32 {
     // Fold tag and attribute names even where matching is case-sensitive.
     // Collisions can only add candidates. The full matcher checks each one.
     let hash = name.bytes().fold(0x811c9dc5u32 ^ kind as u32, |hash, byte| {
@@ -29,7 +30,11 @@ fn bucket(kind: Kind, name: &str, mask: usize) -> usize {
         };
         (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
     });
-    ((hash ^ (hash >> 16)) as usize) & mask
+    hash ^ (hash >> 16)
+}
+
+fn fingerprint(hash: u32) -> u64 {
+    1 << ((hash >> 16) & 63)
 }
 
 pub(super) struct RuleCandidates {
@@ -40,11 +45,18 @@ pub(super) struct RuleCandidates {
     occupied: Keys,
     has_unkeyed: bool,
     needed: [bool; 4],
+    fingerprints: Vec<u64>,
 }
 
 pub(super) enum Candidates<'a> {
     All(std::ops::Range<usize>),
-    Selected { bits: Cow<'a, [u64]>, word: usize, remaining: u64 },
+    Selected {
+        bits: Cow<'a, [u64]>,
+        word: usize,
+        remaining: u64,
+        fingerprints: &'a [u64],
+        element_fingerprint: u64,
+    },
 }
 
 impl Iterator for Candidates<'_> {
@@ -52,15 +64,17 @@ impl Iterator for Candidates<'_> {
     fn next(&mut self) -> Option<usize> {
         match self {
             Self::All(indices) => indices.next(),
-            Self::Selected { bits, word, remaining } => {
+            Self::Selected { bits, word, remaining, fingerprints, element_fingerprint } => loop {
                 while *remaining == 0 {
                     *word += 1;
                     *remaining = *bits.get(*word)?;
                 }
                 let next = *word * 64 + remaining.trailing_zeros() as usize;
                 *remaining &= *remaining - 1;
-                Some(next)
-            }
+                if fingerprints.get(next).is_none_or(|key| *key == 0 || key & *element_fingerprint != 0) {
+                    return Some(next);
+                }
+            },
         }
     }
 }
@@ -70,15 +84,20 @@ impl RuleCandidates {
         let words = rules.len().div_ceil(64);
         let buckets = rules.len().clamp(64, KEY_WORDS * 64).next_power_of_two();
         let storage = (buckets + 1) * words;
+        let fingerprint_count = if rules.len() >= FINGERPRINT_MIN_RULES { rules.len() } else { 0 };
         if let Some(meter) = meter.as_deref_mut() {
-            meter.copies(size_of::<Self>() + storage * size_of::<u64>())?;
-            meter.work(storage)?;
+            meter.copies(size_of::<Self>() + (storage + fingerprint_count) * size_of::<u64>())?;
+            meter.work(storage + fingerprint_count)?;
         }
         let mut rows = Vec::new();
         rows.try_reserve_exact(storage).map_err(|_| "Cannot allocate CSS rule index.")?;
         rows.resize(storage, 0);
+        let mut fingerprints = Vec::new();
+        fingerprints.try_reserve_exact(fingerprint_count).map_err(|_| "Cannot allocate CSS rule fingerprints.")?;
+        fingerprints.resize(fingerprint_count, 0);
         let mut index = Self {
             rows, words, mask: buckets - 1, occupied: [0; KEY_WORDS], has_unkeyed: false, needed: [false; 4],
+            fingerprints,
         };
         // Build-only row counts. A common base class should not make every
         // element with that class visit all of its component variants.
@@ -89,6 +108,7 @@ impl RuleCandidates {
         for (order, rule) in rules.iter().enumerate() {
             let bit = 1u64 << (order % 64);
             let word = order / 64;
+            let mut alternatives = 0;
             'list: for selector in &rule.selectors {
                 if let Some(meter) = meter.as_deref_mut() { meter.work(1)?; }
                 // Generated ::before boxes are matched against their originating
@@ -107,12 +127,14 @@ impl RuleCandidates {
                         // negations, relatives or ancestors of the subject.
                         index.has_unkeyed = true;
                         index.rows[word] |= bit;
+                        alternatives = 0;
                         break 'list;
                     };
                     if let Some(meter) = meter.as_deref_mut() {
-                        meter.work(name.len() + usize::from(loads.is_some()))?;
+                        meter.work(name.len() + usize::from(loads.is_some()) + usize::from(fingerprint_count != 0))?;
                     }
-                    let mut key = bucket(kind, name, index.mask);
+                    let mut hash = key_hash(kind, name);
+                    let mut key = hash as usize & index.mask;
                     if let Some(loads) = &mut loads {
                         // Each class in the same subject compound is required.
                         // Pick just one row, keeping the first on ties. A
@@ -121,8 +143,12 @@ impl RuleCandidates {
                             for class in part.classes.iter().skip(1) {
                                 if loads[key] == 0 { break; }
                                 if let Some(meter) = meter.as_deref_mut() { meter.work(1 + class.len())?; }
-                                let other = bucket(kind, class, index.mask);
-                                if loads[other] < loads[key] { key = other; }
+                                let other_hash = key_hash(kind, class);
+                                let other = other_hash as usize & index.mask;
+                                if loads[other] < loads[key] {
+                                    key = other;
+                                    hash = other_hash;
+                                }
                             }
                         }
                         if index.rows[(key + 1) * words + word] & bit == 0 {
@@ -132,8 +158,13 @@ impl RuleCandidates {
                     index.needed[kind as usize] = true;
                     index.occupied[key / 64] |= 1 << (key % 64);
                     index.rows[(key + 1) * words + word] |= bit;
+                    alternatives |= fingerprint(hash);
                 }
             }
+            // Each keyed alternative needs its chosen subject key. Use a
+            // second piece of the hash to reject row collisions before the
+            // full matcher. Zero keeps an unkeyed alternative unconditional.
+            if let Some(mask) = index.fingerprints.get_mut(order) { *mask = alternatives; }
         }
         Ok(index)
     }
@@ -148,9 +179,12 @@ impl RuleCandidates {
             return all();
         };
         let mut keys = [0u64; KEY_WORDS];
+        let mut element_fingerprint = 0;
         let mut include = |kind, name: &str| {
-            let key = bucket(kind, name, self.mask);
+            let hash = key_hash(kind, name);
+            let key = hash as usize & self.mask;
             keys[key / 64] |= 1 << (key % 64);
+            element_fingerprint |= fingerprint(hash);
         };
         if self.needed[Kind::Tag as usize] {
             let local = expanded_name.first().and_then(|name| name.local.as_ref());
@@ -219,7 +253,52 @@ impl RuleCandidates {
             }
         }
         let Some(bits) = rows else { return Ok(Candidates::All(0..0)); };
-        if let Some(meter) = meter { meter.work(self.words)?; }
-        Ok(Candidates::Selected { remaining: bits[0], word: 0, bits })
+        if let Some(meter) = meter {
+            meter.work(self.words)?;
+            if !self.fingerprints.is_empty() {
+                meter.work(bits.iter().map(|word| word.count_ones() as usize).sum())?;
+            }
+        }
+        Ok(Candidates::Selected {
+            remaining: bits[0], word: 0, bits, fingerprints: &self.fingerprints, element_fingerprint,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_index_filters_row_collisions_and_keeps_grouped_and_unkeyed_rules() {
+        let target_hash = key_hash(Kind::Class, "probe");
+        let mask = KEY_WORDS * 64 - 1;
+        let collision = (0..8192).find_map(|i| {
+            let name = format!("collision-{i}");
+            let hash = key_hash(Kind::Class, &name);
+            (hash as usize & mask == target_hash as usize & mask
+                && fingerprint(hash) != fingerprint(target_hash)).then_some(name)
+        }).expect("distinct fingerprints in one row");
+        let mut source = format!(
+            ".probe{{opacity:.2}} .{collision}{{opacity:.1}} .{collision},.probe{{opacity:.4}} *{{opacity:.6}}"
+        );
+        use std::fmt::Write;
+        for i in 0..FINGERPRINT_MIN_RULES {
+            write!(source, ".unused-{i}{{opacity:.1}}").unwrap();
+        }
+        let mut rules = Vec::new();
+        parse_sheet(&source, &mut rules);
+        let doc = crate::html::parse("<p id=target class=probe></p>");
+        let target = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("target")).unwrap();
+        let parents = vec![None; doc.nodes.len()];
+        let context = MatchContext {
+            doc: &doc, parents: &parents, previous_elements: &parents, sibling_slots: None,
+            checked: None, charge_text: false, scope: None, relative_anchor: None,
+        };
+        let index = RuleCandidates::build(&rules, None).unwrap();
+        let selected = index.for_element(&context, target, rules.len(), None).unwrap().collect::<Vec<_>>();
+        assert!(selected.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(selected.starts_with(&[0, 2, 3]), "{selected:?}");
+        assert!(!selected.contains(&1));
     }
 }
