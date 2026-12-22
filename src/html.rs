@@ -209,6 +209,7 @@ pub struct Document {
     pub(crate) cssom_style_authorized: HashSet<usize>,
     /// Attribute writes after parse must see all installed meta policies.
     pub(crate) mutated_style_attributes: HashSet<usize>,
+    pub(crate) pending_scroll_styles: crate::css::pending_scroll::Store,
 }
 
 #[derive(Clone, Copy)]
@@ -751,6 +752,7 @@ fn parse_internal_with_svg(
         style_policy: crate::csp::PolicySet::default(),
         cssom_style_authorized: HashSet::new(),
         mutated_style_attributes: HashSet::new(),
+        pending_scroll_styles: crate::css::pending_scroll::Store::new(),
         parser_script_failures: Vec::new(),
         parser_async_scripts: None,
         initial_details_closed: Vec::new(),
