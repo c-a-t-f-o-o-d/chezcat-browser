@@ -297,6 +297,7 @@ pub(super) struct Arena {
     transform_then: Option<TransformThen>,
     jobs: VecDeque<QueuedJob>,
     pending_rejections: Vec<usize>,
+    first_diagnostic_rejection: Option<usize>,
     rejection_notifications: VecDeque<RejectionNotification>,
     saw_outstanding_rejection: bool,
     rejection_notifications_retired: bool,
@@ -1293,6 +1294,10 @@ impl Runtime {
         data.state = if let Some(source) = rejection {
             data.rejection_source = source;
             data.reported |= source == ClassicErrorVisibility::Muted;
+            if !data.handled && !data.reported {
+                let first = &mut self.promises.first_diagnostic_rejection;
+                *first = Some(first.map_or(promise, |previous| previous.min(promise)));
+            }
             State::Rejected(value.clone())
         } else {
             State::Fulfilled(value.clone())
@@ -2655,6 +2660,40 @@ impl Runtime {
     /// Drain FIFO Promise/queueMicrotask jobs without resetting the host's job
     /// allowance. Ordinary callback errors and unhandled rejections are bounded
     /// diagnostics; resource/capability failures cancel pending work and return.
+    fn report_diagnostic_rejections(&mut self, diagnostics: &mut Vec<String>) -> Result<(), Fault> {
+        let slots = self.objects.len();
+        let start = self.promises.first_diagnostic_rejection.unwrap_or(slots).min(slots);
+        // Uninspected slots still cost one step each. Use the ordinary step at
+        // every clock/interrupt boundary and at exact step exhaustion.
+        let mut skipped = start;
+        while skipped != 0 {
+            if self.steps & 255 == 0 {
+                self.step()?;
+                skipped -= 1;
+            }
+            let run = skipped.min(self.steps & 255);
+            self.steps -= run;
+            skipped -= run;
+        }
+        for index in start..slots {
+            self.step()?;
+            let Some(data) = &mut self.objects[index].promise else { continue };
+            if let State::Rejected(value) = &data.state {
+                if !data.handled && !data.reported {
+                    data.reported = true;
+                    if diagnostics.len() < MAX_DIAGNOSTICS {
+                        diagnostics.push(format!(
+                            "Unhandled Promise rejection: {}",
+                            bounded_diagnostic(&value.to_text())
+                        ));
+                    }
+                }
+            }
+        }
+        self.promises.first_diagnostic_rejection = None;
+        Ok(())
+    }
+
     pub fn microtask_checkpoint(&mut self, host: &mut dyn Host) -> Result<Vec<String>, String> {
         self.flush_native_microtask_cancellations(host);
         if self.job_failed_fatally || self.promises.draining || self.call_depth != 0 || self.eval_depth != 0 {
@@ -2711,26 +2750,7 @@ impl Runtime {
             }
             self.flush_transform_observer_cleanup()?;
             self.publish_promise_rejections()?;
-            // This scan runs after every host callback, including an empty
-            // animation callback. It shares that job's work/deadline allowance.
-            for index in 0..self.objects.len() {
-                self.step()?;
-                let object = &mut self.objects[index];
-                if let Some(data) = &mut object.promise {
-                    if let State::Rejected(value) = &data.state {
-                        if !data.handled && !data.reported {
-                            data.reported = true;
-                            if diagnostics.len() < MAX_DIAGNOSTICS {
-                                diagnostics.push(format!(
-                                    "Unhandled Promise rejection: {}",
-                                    bounded_diagnostic(&value.to_text())
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(())
+            self.report_diagnostic_rejections(&mut diagnostics)
         })();
         self.promises.draining = false;
         if let Err(error) = &result { self.record_stage_fault("microtask", error); }
@@ -2767,6 +2787,7 @@ impl Runtime {
     /// Native tickets and their deque backing remain charged until a host entry
     /// acknowledges cancellation; Page teardown also retires its native owner.
     pub fn cancel_microtasks(&mut self) {
+        self.promises.first_diagnostic_rejection = None;
         self.clear_pending_rejections();
         self.promises.jobs.retain_mut(|(_, job)| {
             match job {
@@ -2879,6 +2900,38 @@ mod tests {
         runtime.limits.capacity.promises = limit;
         assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
         assert_eq!(runtime.execute("seen;", &mut NoHost).unwrap().to_number(), 42.0);
+    }
+
+    #[test]
+    fn promise_checkpoint_keeps_rejection_order_and_empty_scan_step_boundaries() {
+        let mut runtime = Runtime::new();
+        for _ in 0..513 {
+            runtime.new_object(None).unwrap();
+        }
+        let first = runtime.new_stream_reader_promise(false).unwrap();
+        let second = runtime.new_stream_reader_promise(false).unwrap();
+        runtime.promise_settle(second, Value::String("second".into()), true).unwrap();
+        runtime.promise_settle(first, Value::String("first".into()), true).unwrap();
+        let slots = runtime.objects.len();
+        for expected in [
+            &["Unhandled Promise rejection: first", "Unhandled Promise rejection: second"][..],
+            &[][..],
+        ] {
+            runtime.begin_job();
+            let before = runtime.steps;
+            assert_eq!(runtime.microtask_checkpoint(&mut NoHost).unwrap(), expected);
+            assert_eq!(before - runtime.steps, slots);
+        }
+        runtime.begin_job();
+        runtime.steps = slots - 1;
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap_err().contains("step limit"));
+        assert_eq!(runtime.steps, 0);
+        runtime.begin_job();
+        runtime.steps = 512;
+        runtime.job_deadline = Instant::now();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap_err().contains("time limit"));
+        runtime.begin_job();
+        assert!(runtime.microtask_checkpoint(&mut NoHost).unwrap().is_empty());
     }
 
     #[test]
