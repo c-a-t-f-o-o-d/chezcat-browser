@@ -96,6 +96,23 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn class_definition_uses_retired_object_slots_at_the_identity_cap() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 12;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            runtime.new_object(None).unwrap();
+        }
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert_eq!((runtime.objects.len(), runtime.free_objects.len()), (limit, 12));
+
+        let value = runtime.execute("class C { static result() { return 42; } } C.result();", &mut NoHost).unwrap();
+        assert_eq!(value.to_number(), 42.0);
+        assert_eq!(runtime.objects.len(), limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn low_yield_object_collection_preserves_hard_identity_demand() {
         let mut runtime = Runtime::new();
         let limit = runtime.objects.len() + 256;
