@@ -8,7 +8,7 @@
 use super::optional_chaining::{CallTarget, Completion, Step};
 use super::{
     logical_short_circuits, Argument, ExprId, ExprKind, Fault, Host, Program, PropertyKey, Reference,
-    Runtime, Value, DOCUMENT_ALL_HANDLE,
+    Runtime, Value, WorkKind, DOCUMENT_ALL_HANDLE,
 };
 #[cfg(test)]
 use super::MAX_EVALUATION_FRAME_SLOTS;
@@ -372,6 +372,11 @@ enum Transition<'p> {
     Immediate(ExprId),
 }
 
+enum LeafMemberRead<'p> {
+    Computed(Reference),
+    Literal { receiver: Value, name: &'p str },
+}
+
 fn value(completion: Completion) -> Value {
     match completion {
         Completion::Value(value) => value,
@@ -650,16 +655,15 @@ impl Runtime {
 
     // The caller has checked that the logical parent and child fit in
     // existing scratch storage. Keep the child's admission and guard.
-    #[allow(clippy::too_many_arguments)]
-    fn eval_member_leaf(
+    fn eval_member_leaf<T>(
         &mut self, program: &Rc<Program>, member: ExprId, operand: ExprId,
-        env: usize, this: &Value, host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
+        evaluate: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         self.step().and_then(|()| self.check_pending_evaluation())
             .map_err(|error| error.at_program(program, program.exprs[member].at))?;
         self.evaluation_frames += 1;
         let marker = self.inhibit_transient_collection_for("immediate-expression");
-        let result = self.eval_heap_immediate(program, operand, env, this, host);
+        let result = evaluate(self);
         self.restore_transient_marker(marker);
         let result = result.map_err(|error| error.at_program(program, program.exprs[operand].at))?;
         self.evaluation_frames -= 1;
@@ -668,11 +672,12 @@ impl Runtime {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_leaf_member_read(
-        &mut self, program: &Rc<Program>, member: ExprId, base: ExprId, key: ExprId,
+    fn eval_leaf_member_read<'p>(
+        &mut self, program: &'p Rc<Program>, member: ExprId, base: ExprId, key: ExprId,
         env: usize, this: &Value, host: &mut dyn Host,
-    ) -> Result<(Reference, usize), Fault> {
-        let receiver = self.eval_member_leaf(program, member, base, env, this, host)?;
+    ) -> Result<(LeafMemberRead<'p>, usize), Fault> {
+        let receiver = self.eval_member_leaf(program, member, base,
+            |runtime| runtime.eval_heap_immediate(program, base, env, this, host))?;
         // ReadBase and ReadKey publish no roots. Run the usual release
         // at the same point after each guarded operand.
         self.restore_root_marker(self.root_marker());
@@ -680,9 +685,32 @@ impl Runtime {
         // The original ReadBase transition keeps the receiver live during
         // key evaluation. Its payload stays charged through property access.
         self.charge_evaluation_payload(payload)?;
-        let key = self.eval_member_leaf(program, member, key, env, this, host)?;
+        let read = if let ExprKind::Literal(Value::String(name)) = &program.exprs[key].kind {
+            // The program owns the immutable key for the full read. Charge
+            // the same literal evaluation without allocating a second string.
+            self.eval_member_leaf(program, member, key,
+                |runtime| runtime.work_as(name.len(), WorkKind::ValueCopy))?;
+            LeafMemberRead::Literal { receiver, name }
+        } else {
+            let key = self.eval_member_leaf(program, member, key,
+                |runtime| runtime.eval_heap_immediate(program, key, env, this, host))?;
+            LeafMemberRead::Computed(Reference::ComputedProperty(receiver, key))
+        };
         self.restore_root_marker(self.root_marker());
-        Ok((Reference::ComputedProperty(receiver, key), payload))
+        Ok((read, payload))
+    }
+
+    #[inline(never)]
+    fn finish_literal_member_read(
+        &mut self, scratch: &Scratch<'_>, env: usize, this: &Value, receiver: Value,
+        name: &str, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let rooted = Completion::Value(receiver);
+        let marker = self.publish_heap_roots(scratch, env, this, None, None, Some(&rooted))?;
+        let receiver = value(rooted);
+        let result = self.step().and_then(|()| self.read_computed_string_key(&receiver, name, host));
+        self.restore_transient_marker(marker);
+        result
     }
 
     fn push_evaluation<'p>(
@@ -773,11 +801,18 @@ impl Runtime {
                             Transition::Read(reference, _) => reference,
                             Transition::ReadLeafMember { base, key } => {
                                 debug_assert!(completed.is_none());
-                                let (reference, payload) = self.eval_leaf_member_read(
+                                let (read, payload) = self.eval_leaf_member_read(
                                     program, frame.id, base, key, env, this, host,
                                 )?;
                                 frame_payload = payload;
-                                reference
+                                match read {
+                                    LeafMemberRead::Computed(reference) => reference,
+                                    LeafMemberRead::Literal { receiver, name } => {
+                                        break self.finish_literal_member_read(
+                                            &scratch, env, this, receiver, name, host,
+                                        ).map(done).map_err(located)?;
+                                    }
+                                }
                             }
                             _ => unreachable!(),
                         };
