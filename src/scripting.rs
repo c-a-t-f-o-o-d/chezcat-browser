@@ -3817,6 +3817,9 @@ impl Bridge<'_> {
             attrs.push(crate::html::Attribute { name, value });
         }
         if style_attribute {
+            if let Some(records) = self.doc.pending_scroll_styles.remove(&node) {
+                self.state.retained = self.state.retained.saturating_sub(crate::css::pending_scroll::records_bytes(&records));
+            }
             self.doc.cssom_style_authorized.remove(&node);
             self.doc.mutated_style_attributes.insert(node);
         }
@@ -4460,6 +4463,11 @@ impl Bridge<'_> {
         self.state.copies(existing.len().saturating_add(name.len()).saturating_add(value.len()).saturating_add(14))?;
         let limit = self.state.limits.host.string_bytes;
         let value = if crate::css::whitespace_component_property(name){crate::css::easing_trim(value)}else{value.trim()};
+        let old_pending = self.doc.pending_scroll_styles.get(&node).map_or(&[][..], |v| v.as_slice());
+        if let Some((style, records)) = script_inline_style::replace_pending_scroll(existing, name, value, priority, old_pending, limit, self.state)? {
+            let Some(style) = style else { return Ok(()); };
+            return self.commit_pending_scroll_style(node, style, records);
+        }
         let Some(style) = script_inline_style::replace(existing, name, value, priority, limit, self.state)? else { return Ok(()); };
         self.attribute(node, "style", Some(style))?;
         self.doc.cssom_style_authorized.insert(node);
@@ -11544,6 +11552,7 @@ fn document_bytes(doc: &Document) -> usize {
     doc.nodes.capacity()*size_of::<Node>() + doc.title.capacity()
         + doc.initial_details_closed.capacity() * size_of::<usize>()
         + doc.style_policy.owned_bytes()
+        + crate::css::pending_scroll::store_bytes(&doc.pending_scroll_styles)
         + (doc.cssom_style_authorized.capacity() + doc.mutated_style_attributes.capacity()) * size_of::<usize>()
         + doc.nodes.iter().map(|node| node_bytes(node) + child_link_bytes(&node.children)).sum::<usize>()
 }

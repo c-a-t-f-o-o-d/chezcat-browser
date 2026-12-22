@@ -828,6 +828,196 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
     Ok(Some(result))
 }
 
+fn scroll_spacing_side_unchanged(existing: &str, name: &str, family: &str, value: &str, priority: &str, state: &mut State) -> Result<bool, String> {
+    state.work(existing.len().saturating_add(1))?;
+    let logical = if family == "scroll-margin" {
+        ["scroll-margin-inline", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start", "scroll-margin-block-end"]
+    } else {
+        ["scroll-padding-inline", "scroll-padding-inline-start", "scroll-padding-inline-end", "scroll-padding-block", "scroll-padding-block-start", "scroll-padding-block-end"]
+    };
+    if !value.is_empty() {
+        if let Some((index, raw)) = winner(existing, name, state)? {
+            let direct = raw_winner_with_priority(existing, name, state)?;
+            let whole = raw_winner_with_priority(existing, family, state)?;
+            let important = direct.filter(|(i, _, _)| *i == index).or(whole.filter(|(i, _, _)| *i == index)).is_some_and(|(_, _, important)| important);
+            let clean;
+            let raw = if raw.contains("/*") {
+                state.work(raw.len())?; state.copies(raw.len())?;
+                clean = crate::css::without_comments(raw); clean.as_str()
+            } else { raw };
+            let (prior, _) = crate::css::declaration_priority(raw);
+            let later_logical = crate::css::declaration_items(existing).enumerate().any(|(i, item)| i > index && declaration(item).is_some_and(|(key, _)| logical.iter().any(|name| same_name(key, name))));
+            if prior == value && important == priority.eq_ignore_ascii_case("important") && !later_logical { return Ok(true); }
+        }
+    }
+    Ok(false)
+}
+
+/// Edit a represented side without allowing an old shorthand to reset it.
+/// Siblings stay at the parent's source position and keep its priority.
+fn replace_scroll_spacing_side(existing: &str, name: &str, family: &str, sides: &[&str; 4], side: usize, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+    if scroll_spacing_side_unchanged(existing, name, family, value, priority, state)? { return Ok(None); }
+    let mut result = String::new();
+    let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+        if result.len().saturating_add(text.len()) > limit { return Err("Inline style exceeds the host string limit.".into()); }
+        state.work(text.len())?; state.copies(text.len())?;
+        result.try_reserve(text.len()).map_err(|_| "Inline style allocation failed.")?;
+        result.push_str(text); Ok(())
+    };
+    let mut offset = 0;
+    for item in crate::css::declaration_items(existing) {
+        offset += item.len(); let separator = offset < existing.len(); if separator { offset += 1; }
+        if let Some((key, raw)) = declaration(item) {
+            if same_name(key, name) { continue; }
+            if same_name(key, family) {
+                let clean;
+                let raw = if raw.contains("/*") {
+                    state.work(raw.len())?; state.copies(raw.len())?;
+                    clean = crate::css::without_comments(raw); clean.as_str()
+                } else { raw };
+                let (specified, important) = crate::css::declaration_priority(raw);
+                if finite_value_valid(family, specified, state)? {
+                    for (i, component) in sides.iter().enumerate() {
+                        if i == side { continue; }
+                        let part = physical_box_component_source(specified, i, state)?;
+                        // A pending shorthand cannot be decomposed into independent
+                        // text values. Preserve the attribute atomically until a
+                        // retained declaration representation can carry it.
+                        if part.is_empty() { return Err("Pending scroll-spacing shorthand requires retained component substitution.".into()); }
+                        append(component, state)?; append(":", state)?; append(part, state)?;
+                        if important { append(" !important", state)?; }
+                        append(";", state)?;
+                    }
+                    continue;
+                }
+            }
+        }
+        append(item, state)?; if separator { append(";", state)?; }
+    }
+    drop(append);
+    if !value.is_empty() {
+        let separator = !result.is_empty() && !result.ends_with(';');
+        let extra = name.len().saturating_add(value.len()).saturating_add(2).saturating_add(usize::from(separator)).saturating_add(if priority.eq_ignore_ascii_case("important") { 11 } else { 0 });
+        if result.len().saturating_add(extra) > limit { return Err("Inline style exceeds the host string limit.".into()); }
+        state.work(extra)?; state.copies(extra)?;
+        result.try_reserve(extra).map_err(|_| "Inline style allocation failed.")?;
+        if separator { result.push(';'); }
+        result.push_str(name); result.push(':'); result.push_str(value);
+        if priority.eq_ignore_ascii_case("important") { result.push_str(" !important"); }
+        result.push(';');
+    }
+    Ok(Some(result))
+}
+
+/// Capture pending shorthand components before editing their represented side.
+/// A native record carries the original shorthand; its serialized value is empty.
+pub(super) fn replace_pending_scroll(existing: &str, name: &str, value: &str, priority: &str, old: &[crate::css::pending_scroll::Component], limit: usize, state: &mut State) -> Result<Option<(Option<String>, Vec<crate::css::pending_scroll::Component>)>, String> {
+    use crate::css::pending_scroll::{self, Component};
+    let side = pending_scroll::side(name);
+    if old.is_empty() && side.is_none() { return Ok(None); }
+    let mut capture = false;
+    if let Some((family, _, _)) = side {
+        state.work(existing.len().saturating_mul(4).saturating_add(1))?;
+        for item in crate::css::declaration_items(existing) {
+            let Some((key, raw)) = declaration(item) else { continue; };
+            if !same_name(key, family) { continue; }
+            state.work(raw.len())?; state.copies(raw.len())?;
+            let clean = crate::css::without_comments(raw); let (specified, _) = crate::css::declaration_priority(&clean);
+            if finite_value_valid(family, specified, state)? && physical_box_component_source(specified, 0, state)?.is_empty() { capture = true; }
+        }
+    }
+    if old.is_empty() && !capture { return Ok(None); }
+    if let Some((family, _, _)) = side {
+        if capture && scroll_spacing_side_unchanged(existing, name, family, value, priority, state)? { return Ok(Some((None, Vec::new()))); }
+    }
+    let mut records = pending_scroll::copy_records(old, &mut |work, copies| { state.work(work)?; state.copies(copies) })?;
+    if capture {
+        let (family, names, target) = side.unwrap();
+        // Each component keeps the winning declaration's original position.
+        let mut components = Vec::new();
+        state.copies(4 * std::mem::size_of::<(usize, &'static str, String, bool, bool)>())?;
+        components.try_reserve_exact(4).map_err(|_| "Cannot reserve pending scroll winners.")?;
+        for (i, component) in names.iter().enumerate() {
+            if i == target { continue; }
+            let Some((index, specified)) = winner(existing, component, state)? else { continue; };
+            let direct = raw_winner_with_priority(existing, component, state)?;
+            let whole = raw_winner_with_priority(existing, family, state)?;
+            let (_, raw, important) = direct.filter(|(n, _, _)| *n == index).or(whole.filter(|(n, _, _)| *n == index)).ok_or("Missing pending scroll winner.")?;
+            let pending = specified.is_empty();
+            let source = if pending { raw } else { specified };
+            state.work(source.len())?; state.copies(source.len())?;
+            let clean = crate::css::without_comments(source); let (source, _) = crate::css::declaration_priority(&clean);
+            state.copies(source.len())?;
+            let mut copied = String::new(); copied.try_reserve_exact(source.len()).map_err(|_| "Cannot reserve pending scroll value.")?; copied.push_str(source);
+            components.push((index, *component, copied, important, pending));
+        }
+        records.retain(|r| !names.contains(&r.name));
+        state.copies(components.len().saturating_mul(std::mem::size_of::<Component>()))?;
+        records.try_reserve_exact(components.len()).map_err(|_| "Cannot reserve pending scroll records.")?;
+        let mut result = String::new();
+        let mut append = |text: &str, state: &mut State| -> Result<(), String> {
+            if result.len().saturating_add(text.len()) > limit { return Err("Inline style exceeds the host string limit.".into()); }
+            state.work(text.len())?; state.copies(text.len())?;
+            result.try_reserve(text.len()).map_err(|_| "Cannot reserve pending scroll declaration text.")?; result.push_str(text); Ok(())
+        };
+        let mut offset = 0;
+        for (index, item) in crate::css::declaration_items(existing).enumerate() {
+            offset += item.len(); let separator = offset < existing.len(); if separator { offset += 1; }
+            let belongs = declaration(item).is_some_and(|(key, _)| same_name(key, family) || names.iter().any(|n| same_name(key, n)));
+            if !belongs { append(item, state)?; if separator { append(";", state)?; } }
+            for (_, component, source, important, pending) in components.iter().filter(|(n, _, _, _, _)| *n == index) {
+                append(component, state)?; append(": ", state)?; if !pending { append(source, state)?; }
+                if *important { append(" !important", state)?; } append(";", state)?;
+            }
+        }
+        drop(append);
+        for (_, component, source, important, pending) in components { if pending { records.push(Component { name: component, source, important }); } }
+        let style = if value.is_empty() { Some(result) } else { replace(&result, name, value, priority, limit, state)? };
+        return Ok(Some((style, records)));
+    }
+    let tracked = records.iter().any(|r| r.name == name);
+    if matches!(name, "scroll-margin" | "scroll-padding") { records.retain(|r| pending_scroll::side(r.name).is_none_or(|(family, _, _)| family != name)); }
+    if tracked {
+        records.retain(|r| r.name != name);
+        state.work(existing.len().saturating_mul(4).saturating_add(1))?;
+        let mut result = String::new();
+        for item in crate::css::declaration_items(existing) {
+            if declaration(item).is_some_and(|(key, _)| same_name(key, name)) { continue; }
+            let extra = item.len().saturating_add(1);
+            if result.len().saturating_add(extra) > limit { return Err("Inline style exceeds the host string limit.".into()); }
+            state.work(extra)?; state.copies(extra)?; result.try_reserve(extra).map_err(|_| "Cannot reserve pending scroll removal.")?; result.push_str(item); result.push(';');
+        }
+        let style = if value.is_empty() { Some(result) } else { replace(&result, name, value, priority, limit, state)? };
+        return Ok(Some((style, records)));
+    }
+    Ok(Some((replace(existing, name, value, priority, limit, state)?, records)))
+}
+
+impl Bridge<'_> {
+    pub(super) fn commit_pending_scroll_style(&mut self, node: usize, style: String, records: Vec<crate::css::pending_scroll::Component>) -> Result<(), String> {
+        use crate::css::pending_scroll;
+        let store = &self.doc.pending_scroll_styles;
+        let mut replacement = None;
+        let mut backing = 0;
+        if !records.is_empty() && !store.contains_key(&node) && store.len() == store.capacity() {
+            self.state.copies(pending_scroll::backing_bytes(store.len().saturating_add(1)))?;
+            let mut next = pending_scroll::Store::new(); next.try_reserve(store.len().saturating_add(1)).map_err(|_| "Cannot reserve pending scroll owners.")?;
+            backing = pending_scroll::backing_bytes(next.capacity()).saturating_sub(pending_scroll::backing_bytes(store.capacity()));
+            replacement = Some(next);
+        }
+        let bytes = if records.is_empty() { 0 } else { pending_scroll::records_bytes(&records) };
+        let retained = self.state.retained;
+        self.state.replace_storage(0, bytes.saturating_add(backing), bytes.saturating_add(backing))?;
+        if let Err(error) = self.attribute(node, "style", Some(style)) { self.state.retained = retained; return Err(error); }
+        if let Some(mut next) = replacement { next.extend(self.doc.pending_scroll_styles.drain()); self.doc.pending_scroll_styles = next; }
+        if !records.is_empty() { self.doc.pending_scroll_styles.insert(node, records); }
+        self.doc.cssom_style_authorized.insert(node);
+        Ok(())
+    }
+}
+
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -838,6 +1028,21 @@ pub(super) fn replace(
 ) -> Result<Option<String>, String> {
     if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
+    }
+    let scroll_side = match name {
+        "scroll-margin-top" => Some(("scroll-margin", 0)), "scroll-margin-right" => Some(("scroll-margin", 1)),
+        "scroll-margin-bottom" => Some(("scroll-margin", 2)), "scroll-margin-left" => Some(("scroll-margin", 3)),
+        "scroll-padding-top" => Some(("scroll-padding", 0)), "scroll-padding-right" => Some(("scroll-padding", 1)),
+        "scroll-padding-bottom" => Some(("scroll-padding", 2)), "scroll-padding-left" => Some(("scroll-padding", 3)),
+        _ => None,
+    };
+    if let Some((family, side)) = scroll_side {
+        state.work(existing.len().saturating_mul(2).saturating_add(1))?;
+        if raw_winner(existing, family, state)?.is_some() {
+            let sides = if family == "scroll-margin" { ["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"] }
+                else { ["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"] };
+            return replace_scroll_spacing_side(existing, name, family, &sides, side, value, priority, limit, state);
+        }
     }
     if name == "font" {
         return if value.is_empty() {
@@ -1019,6 +1224,11 @@ impl Bridge<'_> {
         if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && !crate::css::inline_border_reset_property(&name) && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
         let raw = self.doc.attr(node, "style").unwrap_or("");
         if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
+        let pending_view;
+        let raw = if let Some(records) = self.doc.pending_scroll_styles.get(&node) {
+            pending_view = crate::css::pending_scroll::source(raw, records, false, |work, copies| { self.state.work(work)?; self.state.copies(copies) })?;
+            pending_view.as_str()
+        } else { raw };
         if font_component(&name) {
             let important = font_declaration(raw, &name, self.state)?.is_some_and(|(_, priority)| priority);
             return self.string(if important { "important" } else { "" });
@@ -1036,6 +1246,11 @@ impl Bridge<'_> {
         if raw.len() > self.state.limits.host.string_bytes {
             return Err("Inline CSS exceeds the string limit.".into());
         }
+        let pending_view;
+        let raw = if let Some(records) = self.doc.pending_scroll_styles.get(&node) {
+            pending_view = crate::css::pending_scroll::source(raw, records, false, |work, copies| { self.state.work(work)?; self.state.copies(copies) })?;
+            pending_view.as_str()
+        } else { raw };
         // The scanner, canonical property names and bounded cascade ordering
         // are temporary per query. Neither a failed parse nor a read mutates the DOM.
         self.state.work(1 + raw.len().saturating_mul(4))?;

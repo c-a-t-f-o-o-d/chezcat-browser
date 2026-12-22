@@ -103,6 +103,13 @@ impl Bridge<'_> {
         let raw = self.doc.attr(node, "style").unwrap_or("");
         self.state.copies(raw.len())?;
         let raw = script_clone_node::copy_text(raw)?;
+        if let Some(records) = self.doc.pending_scroll_styles.get(&node) {
+            let records = crate::css::pending_scroll::copy_records(records, &mut |work, copies| { self.state.work(work)?; self.state.copies(copies) })?;
+            let view = crate::css::pending_scroll::source(&raw, &records, false, |work, copies| { self.state.work(work)?; self.state.copies(copies) })?;
+            let text = self.css_text_block(&view, true)?;
+            let text = crate::css::pending_scroll::source(&text, &records, true, |work, copies| { self.state.work(work)?; self.state.copies(copies) })?;
+            return self.string(&text);
+        }
         let text = self.css_text_block(&raw, true)?;
         self.string(&text)
     }
