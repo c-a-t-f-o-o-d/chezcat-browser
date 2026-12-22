@@ -112,7 +112,12 @@ The selection manifest changes only in its policy digest.
 
 The X.509 capability review in [PROVENANCE.json](mozilla/PROVENANCE.json)
 covers RSA-PSS subject keys and the described certificate name-constraint
-subset. The review checks the exact verifier inputs against all 113 pinned
+subset. Supported signed URI name constraints compare exact DNS authority hosts
+or one-or-more-label descendants of a leading-dot domain against every URI SAN
+on the selected path. Constrained URI SANs without a DNS authority host, as well
+as unhandled URI authority forms, fail closed. URI SANs never replace the DNS/IP
+identity required for HTTPS hostname matching.
+The review checks the exact verifier inputs against all 113 pinned
 server-auth authorities, including all 98 shipped roots. The root bundle
 and selection decisions retain their exact identities. Externally imposed
 constraints and leaf-issuance cutoffs still exclude the affected authorities.
