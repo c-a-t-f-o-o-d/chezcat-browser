@@ -81,6 +81,8 @@ mod box_spacing;
 mod scroll_margin;
 #[path="css_scroll_padding.rs"]
 mod scroll_padding;
+#[path = "css_pending_scroll.rs"]
+pub(crate) mod pending_scroll;
 #[path="css_image_placement.rs"]
 mod image_placement;
 #[cfg(test)]
@@ -1502,10 +1504,18 @@ fn compute_cascade(
             if doc.cssom_style_authorized.contains(&index)
                 || doc.style_policy.allows_style_attribute(policy_node, text).is_ok()
             {
+                let pending_view;
+                let text = if let Some(records) = doc.pending_scroll_styles.get(&index) {
+                    let mut pending_meter = if transform_meter.is_some() { transform_meter.as_deref_mut() } else { meter.as_deref_mut() };
+                    pending_view = pending_scroll::source(prefix(text, 16_384), records, false, |work, copies| {
+                        if let Some(meter) = pending_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
+                    })?;
+                    pending_view.as_str()
+                } else { prefix(text, 16_384) };
                 if let Some(meter) = transform_meter.as_deref_mut() {
-                    parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,Some(meter))?
+                    parse_declarations_inner(text,MAX_DECLARATIONS,true,Some(meter))?
                 } else {
-                    parse_declarations_inner(prefix(text, 16_384),MAX_DECLARATIONS,true,meter.as_deref_mut())?
+                    parse_declarations_inner(text,MAX_DECLARATIONS,true,meter.as_deref_mut())?
                 }
             } else { Vec::new() }
         } else { Vec::new() };
@@ -1787,6 +1797,15 @@ fn compute_cascade(
                 }
                 continue;
             }
+            let retained_scroll = if priority.1 { doc.pending_scroll_styles.get(&index).and_then(|records| records.iter().find(|r| r.name == declaration.name)) } else { None };
+            let projected_scroll = if let Some(record) = retained_scroll {
+                let mut pending_meter = if transform_meter.is_some() { transform_meter.as_deref_mut() } else { meter.as_deref_mut() };
+                Some(pending_scroll::whole(record, declaration.stylesheet, |work, copies| {
+                    if let Some(meter) = pending_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
+                })?)
+            } else { None };
+            let box_declaration = projected_scroll.as_ref().unwrap_or(declaration);
+            let saved_scroll = (style.scroll_margin, style.scroll_padding);
             let mut apply_box = |budget: &mut custom_properties::Budget| {
                 if z_index::apply(&mut style,&parent,declaration,priority.1,&mut sheet_z_index,&variables[index],budget){true}
                 else if interaction_style::apply(&mut style,&parent,declaration,priority.1,hidden_until_found,&mut sheet_interaction,&variables[index],budget){true}
@@ -1799,7 +1818,7 @@ fn compute_cascade(
                 } else if custom_properties::apply_overflow(&mut style,&parent,declaration,&variables[index],budget,&mut overflow_known[index],parent_overflow_known) {
                     true
                 } else {
-                    custom_properties::apply_box_with_parent(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
+                    custom_properties::apply_box_with_parent(&mut style,&parent,box_declaration,&variables[index],budget,has_element_parent)
                 }
             };
             let applied = if let Some(meter) = meter.as_deref_mut() {
@@ -1813,7 +1832,11 @@ fn compute_cascade(
                 } else { apply_box(&mut variable_budget) }
             } else { apply_box(&mut variable_budget) };
             if !applied {
-                apply(&mut style, &parent, declaration, has_element_parent);
+                apply(&mut style, &parent, box_declaration, has_element_parent);
+            }
+            if let Some(record) = retained_scroll {
+                let (family, _, side) = pending_scroll::side(record.name).ok_or("Unknown native pending scroll side.")?;
+                for i in 0..4 { if i != side { if family == "scroll-margin" { style.scroll_margin[i] = saved_scroll.0[i]; } else { style.scroll_padding[i] = saved_scroll.1[i]; } } }
             }
             if !priority.1 && declaration.name == "align-items" { sheet_align_items = style.align_items; }
             if !priority.1 && declaration.name == "align-self" { sheet_align_self = style.align_self; }
