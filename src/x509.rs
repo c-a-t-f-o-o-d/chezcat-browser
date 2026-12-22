@@ -1013,9 +1013,8 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                 }
             }
             [0x55, 0x1d, 0x1e] => {
-                if !critical {
-                    return Err("A name constraints extension must be critical.".into());
-                }
+                // Enforce supported constraints even when an issuer marks them
+                // noncritical. Unhandled forms still fail in the parser.
                 extensions.name_constraints = Some(parse_name_constraints(value)?);
             }
             // These extensions constrain authorization. Never ignore them just
