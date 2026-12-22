@@ -386,6 +386,15 @@ enum Transition<'p> {
     Read(Reference, ReadEnd),
     ReadLeafMember { base: ExprId, key: ExprId },
     Immediate(ExprId),
+    WriteAssignment(AssignmentWrite),
+}
+
+struct AssignmentWrite {
+    reference: Reference,
+    value: Value,
+    returned: Value,
+    object_candidate: Option<usize>,
+    scope_candidate: Option<usize>,
 }
 
 enum LeafMemberRead<'p> {
@@ -785,6 +794,14 @@ impl Runtime {
                         let result = self.finish_heap_immediate(program, id, &scratch, env, this, completed.as_ref(), host);
                         done(result.map_err(located)?)
                     }
+                    Transition::WriteAssignment(write) => {
+                        let marker = self.publish_heap_roots(&scratch, env, this, None, Some(&write.reference),
+                            completed.as_ref()).map_err(located)?;
+                        let result = self.push_transient_value(&write.value)
+                            .and_then(|()| self.finish_assignment_write(write, host));
+                        self.restore_transient_marker(marker);
+                        done(result.map_err(located)?)
+                    }
                     // Forwarding a reference neither invokes user code nor enters the collector.
                     Transition::Read(reference, ReadEnd::Reference) => Transition::Done(Completion::Reference(reference)),
                     action @ (Transition::Read(_, ReadEnd::Value) | Transition::ReadLeafMember { .. }) => {
@@ -857,7 +874,7 @@ impl Runtime {
             ).map_err(|error| position.locate(program, error))?;
             match transition {
                 action @ (Transition::Invoke(_) | Transition::Spread(..) | Transition::Read(_, ReadEnd::Value)
-                    | Transition::ReadLeafMember { .. } | Transition::Immediate(_)) =>
+                    | Transition::ReadLeafMember { .. } | Transition::Immediate(_) | Transition::WriteAssignment(_)) =>
                     return Ok(Some((position, action))),
                 Transition::Read(reference, ReadEnd::Reference) =>
                     self.apply_heap_transition(program, position, Transition::Done(Completion::Reference(reference)), scratch, completed)?,
@@ -898,7 +915,7 @@ impl Runtime {
                 *completed = Some(result);
             }
             Transition::Invoke(_) | Transition::Spread(..) | Transition::Read(..)
-                | Transition::ReadLeafMember { .. } | Transition::Immediate(_) => unreachable!(),
+                | Transition::ReadLeafMember { .. } | Transition::Immediate(_) | Transition::WriteAssignment(_) => unreachable!(),
         }
         Ok(())
     }
@@ -1211,10 +1228,21 @@ impl Runtime {
                 let scope_candidate = if op == "=" && matches!(&reference, Reference::Binding(_, _)) {
                     self.fresh_anonymous_scope_closure(program, right, &result)
                 } else { None };
-                self.write_reference(reference, result, host)?;
-                if let Some(id) = candidate { self.object_assigned_closures.insert(id); }
-                if let Some(id) = scope_candidate { self.scope_assigned_closures.insert(id); }
-                Ok(done(returned))
+                let write = AssignmentWrite {
+                    reference, value: result, returned, object_candidate: candidate, scope_candidate,
+                };
+                let limit = self.limits.heap.objects;
+                // Ordinary bindings have no author setter. Under object
+                // pressure, move property writes out of the transition guard
+                // so a nested author setter can collect with published roots.
+                if self.transient_roots.inhibited == 1
+                    && self.objects.len() - self.free_objects.len() >= limit - limit / 8
+                    && !matches!(&write.reference, Reference::Binding(..))
+                {
+                    Ok(Transition::WriteAssignment(write))
+                } else {
+                    self.finish_assignment_write(write, host).map(done)
+                }
             }
             State::PatternValue(pattern) => {
                 let result = value(completion);
@@ -1234,6 +1262,15 @@ impl Runtime {
             }
             _ => unreachable!(),
         }
+    }
+
+    fn finish_assignment_write(
+        &mut self, write: AssignmentWrite, host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        self.write_reference(write.reference, write.value, host)?;
+        if let Some(id) = write.object_candidate { self.object_assigned_closures.insert(id); }
+        if let Some(id) = write.scope_candidate { self.scope_assigned_closures.insert(id); }
+        Ok(write.returned)
     }
 
     #[inline(never)]
