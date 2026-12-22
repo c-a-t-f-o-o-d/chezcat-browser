@@ -651,10 +651,13 @@ impl Runtime {
         if let Some(index) = self.typed_numeric_key(id, name)? {
             return Ok(self.typed_index_valid(id, index));
         }
-        Ok(object.properties.contains_key(name)
+        Ok(self.owns_named_property(id, object, name))
+    }
+
+    fn owns_named_property(&self, id: usize, object: &super::Object, name: &str) -> bool {
+        object.properties.contains_key(name)
             || self.string_object_index(id, name).is_some()
             || name == "length" && object.length.is_some()
-        )
     }
 
     pub(super) fn property_owner(
@@ -675,16 +678,25 @@ impl Runtime {
     ) -> Result<Option<usize>, Fault> {
         loop {
             self.step()?;
-            let id = self.ordinary_id(value)?;
-            if self.objects[id].proxy.is_some() || self.owns_property(id, name)? {
+            let id = match value {
+                Ordinary::Object(id) => id,
+                Ordinary::Function(_) => self.ordinary_id(value)?,
+            };
+            let object = self.object(id)?;
+            if object.proxy.is_some() {
                 return Ok(Some(id));
             }
-            // Integer-indexed exotic objects do not consult their prototype
-            // for a canonical numeric key that is outside the view.
-            if self.typed_numeric_key(id, name)?.is_some() {
-                return Ok(None);
+            // A canonical numeric key stops a typed view's prototype lookup
+            // even when its index is outside the view.
+            if object.binary.is_some() {
+                if let Some(index) = self.typed_numeric_key(id, name)? {
+                    return Ok(self.typed_index_valid(id, index).then_some(id));
+                }
             }
-            let Some(prototype) = self.objects[id].prototype else {
+            if self.owns_named_property(id, object, name) {
+                return Ok(Some(id));
+            }
+            let Some(prototype) = object.prototype else {
                 return Ok(None);
             };
             value = prototype;
