@@ -5562,6 +5562,7 @@ pub struct Runtime {
     // selects the full scan if there was no scratch space for this index.
     environment_root_objects: Option<Vec<usize>>,
     next_object_collection_at_bytes: usize,
+    next_object_identity_collection_at: usize,
     history_graph_cache: Option<history_state::CachedGraph>,
     history_graph_scratch_bytes: usize,
     history_graph_uses_heap: bool,
@@ -5758,6 +5759,7 @@ impl Runtime {
             free_objects: Vec::new(),
             environment_root_objects: Some(Vec::new()),
             next_object_collection_at_bytes: 0,
+            next_object_identity_collection_at: 0,
             symbols: Vec::new(),
             symbol_registry: BTreeMap::new(),
             symbol_prototype: None,
