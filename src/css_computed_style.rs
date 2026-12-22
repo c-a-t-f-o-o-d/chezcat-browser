@@ -264,6 +264,8 @@ impl ComputedProperties {
         if !self.0.complete {return Err(ComputedStyleUnavailable);}
         self.0.touch_actions.get(&node).copied().unwrap_or(Some(TouchAction::AUTO)).map(Some).ok_or(ComputedStyleUnavailable)
     }
+    pub(crate) fn is_complete(&self) -> bool { self.0.complete }
+
     pub(crate) fn has_opacity_paint(&self) -> bool { !self.0.opacities.is_empty() }
     #[cfg(test)]
     pub(super) fn transform_storage_len(&self) -> usize { self.0.transforms.len() }

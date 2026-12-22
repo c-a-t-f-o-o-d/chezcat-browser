@@ -255,7 +255,7 @@ impl WorkerSvg {
     pub(super) fn prepare(&mut self, document: &Document, forms: &Forms, styles: &HashMap<usize, String>,
         cache: &mut Option<css::StylesheetCache>,
         images: &Images, sizes: &HashMap<usize, (usize, usize)>, old_inline: &std::collections::HashSet<usize>,
-        interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
+        cascade: Option<css::CascadeOutput>, interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
         if self.sources.is_empty() && old_inline.is_empty() && !document.nodes.iter().any(|n| n.namespace == Namespace::Svg) {
             return None;
         }
@@ -273,7 +273,7 @@ impl WorkerSvg {
         }
         let started = std::time::Instant::now();
         let mut notice = String::new();
-        let mut cascade = None;
+        let mut cascade = cascade;
         refresh_sources(document, forms, styles, cache, &mut images, &mut self.sources,
             &mut notice, started, Some(interrupt), Some(&mut cascade));
         sizes.extend(self.sources.iter().filter_map(|(&id, source)| source.intrinsic.map(|size| (id, size))));
@@ -384,7 +384,8 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
         let mut success=true;
         let mut previous = std::mem::take(sources);
         let mut source_budget = SourceBudget::default();
-        let mut computed=None;
+        let mut computed = layout.as_deref().and_then(Option::as_ref)
+            .map(|cascade| Ok(cascade.computed_properties.clone()));
         let mut stack = Vec::new();
         if stack.try_reserve(1).is_err() {
             for id in previous.keys() {
@@ -416,9 +417,8 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                     let cascade=css::compute_with_environment_and_properties_budgeted_cached(document,styles,Some(&checked),document.media_environment,&mut budget,cache.as_ref());
                     computed = Some(cascade.map(|output| {
                         *cache = output.stylesheet_cache.clone();
-                        // Only this synchronous paint uses the exact same DOM,
-                        // form state, sheets and media. Never cache a cascade
-                        // across page turns. SVG admission keeps its deadline.
+                        // HTML layout and inline SVG use the same cascade.
+                        // Keep SVG traversal and raster admission on its own deadline.
                         if let Some(slot) = layout.take() {
                             let properties = output.computed_properties.clone();
                             *slot = Some(output);
