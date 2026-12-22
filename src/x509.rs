@@ -140,6 +140,7 @@ struct IpSubtree<'a> {
 struct NameSubtrees<'a> {
     dns: Vec<&'a str>,
     ip: Vec<IpSubtree<'a>>,
+    uri: Vec<&'a str>,
 }
 
 struct NameConstraints<'a> {
@@ -150,6 +151,7 @@ struct NameConstraints<'a> {
 enum Identity<'a> {
     Dns(&'a str),
     Ip(&'a [u8]),
+    Uri(&'a str),
 }
 
 #[derive(Default)]
@@ -990,6 +992,10 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                                         .into(),
                                 );
                             }
+                            if name.tag == 0x86 {
+                                extensions.identities.push(Identity::Uri(
+                                    std::str::from_utf8(name.value).expect("ASCII URI SAN")));
+                            }
                         }
                         0xa0 | 0xa3 | 0xa4 | 0xa5 | 0x88 => {
                             if critical {
@@ -1045,16 +1051,16 @@ fn parse_name_constraints(value: &[u8]) -> Result<NameConstraints<'_>, String> {
     let permitted = if fields.peek() == Some(0xa0) {
         parse_name_subtrees(fields.next()?.value)?
     } else {
-        NameSubtrees { dns: Vec::new(), ip: Vec::new() }
+        NameSubtrees { dns: Vec::new(), ip: Vec::new(), uri: Vec::new() }
     };
     let excluded = if fields.peek() == Some(0xa1) {
         parse_name_subtrees(fields.next()?.value)?
     } else {
-        NameSubtrees { dns: Vec::new(), ip: Vec::new() }
+        NameSubtrees { dns: Vec::new(), ip: Vec::new(), uri: Vec::new() }
     };
     fields.finish()?;
-    if permitted.dns.is_empty() && permitted.ip.is_empty()
-        && excluded.dns.is_empty() && excluded.ip.is_empty() {
+    if permitted.dns.is_empty() && permitted.ip.is_empty() && permitted.uri.is_empty()
+        && excluded.dns.is_empty() && excluded.ip.is_empty() && excluded.uri.is_empty() {
         return Err("Name constraints need permitted or excluded subtrees.".into());
     }
     Ok(NameConstraints { permitted, excluded })
@@ -1062,9 +1068,9 @@ fn parse_name_constraints(value: &[u8]) -> Result<NameConstraints<'_>, String> {
 
 fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
     let mut subtrees = Reader::new(value);
-    let mut names = NameSubtrees { dns: Vec::new(), ip: Vec::new() };
+    let mut names = NameSubtrees { dns: Vec::new(), ip: Vec::new(), uri: Vec::new() };
     while subtrees.peek().is_some() {
-        if names.dns.len() + names.ip.len() == MAX_NAME_SUBTREES {
+        if names.dns.len() + names.ip.len() + names.uri.len() == MAX_NAME_SUBTREES {
             return Err("Too many name constraint subtrees.".into());
         }
         let mut subtree = Reader::new(subtrees.expect(0x30)?.value);
@@ -1082,6 +1088,18 @@ fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
                 }
                 validate_dns_name(ordinary, false)?;
                 names.dns.push(name);
+            }
+            0x86 => {
+                let domain = std::str::from_utf8(base.value)
+                    .map_err(|_| "A URI name constraint must be ASCII.".to_owned())?;
+                let ordinary = domain.strip_prefix('.').unwrap_or(domain);
+                if !ordinary.contains('.') || ordinary.ends_with('.') || ordinary.contains('*')
+                    || ordinary.parse::<IpAddr>().is_ok()
+                    || ordinary.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.') {
+                    return Err("Invalid URI name constraint host.".into());
+                }
+                validate_dns_name(ordinary, false)?;
+                names.uri.push(domain);
             }
             0x87 => {
                 if !matches!(base.value.len(), 8 | 32) {
@@ -1104,10 +1122,48 @@ fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
             _ => return Err("Unsupported name constraint form.".into()),
         }
     }
-    if names.dns.is_empty() && names.ip.is_empty() {
+    if names.dns.is_empty() && names.ip.is_empty() && names.uri.is_empty() {
         return Err("Name constraint subtrees cannot be empty.".into());
     }
     Ok(names)
+}
+
+fn uri_host(uri: &str) -> Result<&str, String> {
+    let (scheme, remainder) = uri.split_once("://")
+        .ok_or("A constrained URI SAN needs a DNS authority host.")?;
+    if !scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte)) {
+        return Err("A constrained URI SAN has an invalid scheme.".into());
+    }
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains(['@', '%', '[', ']']) {
+        return Err("A constrained URI SAN needs a DNS authority host.".into());
+    }
+    let host = if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') || port.parse::<u16>().ok().filter(|port| *port > 0).is_none() {
+            return Err("A constrained URI SAN has an invalid authority port.".into());
+        }
+        host
+    } else {
+        authority
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    validate_dns_name(host, false)?;
+    if !host.contains('.') || host.parse::<IpAddr>().is_ok()
+        || host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.') {
+        return Err("A constrained URI SAN needs a DNS authority host.".into());
+    }
+    Ok(host)
+}
+
+fn uri_in_subtree(host: &str, subtree: &str) -> bool {
+    if let Some(domain) = subtree.strip_prefix('.') {
+        host.len() > domain.len()
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+            && host[host.len() - domain.len()..].eq_ignore_ascii_case(domain)
+    } else {
+        host.eq_ignore_ascii_case(subtree)
+    }
 }
 
 fn ip_in_subtree(address: &[u8], subtree: &IpSubtree<'_>) -> bool {
@@ -1200,6 +1256,17 @@ fn check_name_constraints(
                         return Err("An IP SAN violates the issuer's name constraints.".into());
                     }
                 }
+                Identity::Uri(uri) => {
+                    if constraints.permitted.uri.is_empty() && constraints.excluded.uri.is_empty() {
+                        continue;
+                    }
+                    let host = uri_host(uri)?;
+                    if constraints.excluded.uri.iter().any(|subtree| uri_in_subtree(host, subtree))
+                        || !constraints.permitted.uri.is_empty()
+                            && !constraints.permitted.uri.iter().any(|subtree| uri_in_subtree(host, subtree)) {
+                        return Err("A URI SAN violates the issuer's name constraints.".into());
+                    }
+                }
             }
         }
     }
@@ -1234,7 +1301,7 @@ fn match_hostname(extensions: &Extensions<'_>, hostname: &str) -> Result<(), Str
         validate_dns_name(hostname, false)?;
         extensions.identities.iter().any(|identity| match identity {
             Identity::Dns(pattern) => dns_matches(pattern, hostname),
-            Identity::Ip(_) => false,
+            Identity::Ip(_) | Identity::Uri(_) => false,
         })
     };
     if matched {
