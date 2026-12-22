@@ -30,5 +30,7 @@ jobs:
           publication.check_receipts('HEAD')
           publication.check_assets('HEAD')
           print('Package version:', package_version()[0])
+      - name: Verify reviewed trust data
+        run: python -B tools/generate_trust.py
       - name: Public summary safety controls
         run: python tools/check_public_ci_summary.py
