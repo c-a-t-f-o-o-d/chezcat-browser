@@ -489,10 +489,82 @@ def run(rustc):
     add("DNS constraint cannot be on end entity", False,
         cert=leaf_cert(leaf_extensions + [(x509.NameConstraints(
             permitted_subtrees=[x509.DNSName("localhost")], excluded_subtrees=None), True)]))
-    add("DNS unsupported IP constraint fails closed", False,
-        ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
+    add("IP permitted constraint allows signed server IP", True,
+        cert=ip_only_leaf, ca=issuer_cert(issuer_extensions + [(x509.NameConstraints(
             permitted_subtrees=[x509.IPAddress(ipaddress.ip_network("127.0.0.0/8"))],
-            excluded_subtrees=None), True)]))
+            excluded_subtrees=None), True)]), host="127.0.0.1")
+    def ip_leaf(*addresses):
+        return leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+                                 x509.SubjectAlternativeName([
+                                     x509.IPAddress(ipaddress.ip_address(value)) for value in addresses])))
+
+    def ip_ca(permitted=None, excluded=None, *, root=False):
+        nc = x509.NameConstraints(
+            permitted_subtrees=None if permitted is None else [
+                x509.IPAddress(ipaddress.ip_network(value)) for value in permitted],
+            excluded_subtrees=None if excluded is None else [
+                x509.IPAddress(ipaddress.ip_network(value)) for value in excluded])
+        extensions = root_extensions if root else issuer_extensions
+        return root_cert(extensions + [(nc, True)]) if root else issuer_cert(extensions + [(nc, True)])
+
+    add("IP IPv4 permitted range", True, cert=ip_leaf("127.9.8.7"),
+        ca=ip_ca(["127.0.0.0/8"]), host="127.9.8.7")
+    add("IP IPv4 outside permitted range", False, cert=ip_leaf("128.0.0.1"),
+        ca=ip_ca(["127.0.0.0/8"]), host="128.0.0.1")
+    add("IP IPv4 excluded range overrides permit", False, cert=ip_leaf("127.9.8.7"),
+        ca=ip_ca(["127.0.0.0/8"], ["127.9.0.0/16"]), host="127.9.8.7")
+    add("IP IPv4 outside excluded range", True, cert=ip_leaf("127.8.8.7"),
+        ca=ip_ca(["127.0.0.0/8"], ["127.9.0.0/16"]), host="127.8.8.7")
+    add("IP IPv6 permitted range", True, cert=ip_leaf("2001:db8::7"),
+        ca=ip_ca(["2001:db8::/32"]), host="2001:db8::7")
+    add("IP IPv6 outside permitted range", False, cert=ip_leaf("2001:db9::7"),
+        ca=ip_ca(["2001:db8::/32"]), host="2001:db9::7")
+    add("IP IPv6 excluded range", False, cert=ip_leaf("2001:db8:1::7"),
+        ca=ip_ca(["2001:db8::/32"], ["2001:db8:1::/48"]), host="2001:db8:1::7")
+    add("IP IPv4 zero-mask range permits any IPv4", True,
+        cert=ip_leaf("203.0.113.9"), ca=ip_ca(["0.0.0.0/0"]), host="203.0.113.9")
+    add("IP IPv4 exact-host mask", True,
+        cert=ip_leaf("127.0.0.1"), ca=ip_ca(["127.0.0.1/32"]), host="127.0.0.1")
+    add("IP IPv4 range does not permit IPv6 SAN", False,
+        cert=ip_leaf("127.0.0.1", "::1"), ca=ip_ca(["127.0.0.0/8"]), host="127.0.0.1")
+    add("IP all SANs must satisfy range", False, cert=ip_leaf("127.0.0.1", "128.0.0.1"),
+        ca=ip_ca(["127.0.0.0/8"]), host="127.0.0.1")
+    add("IP all SANs permitted", True, cert=ip_leaf("127.0.0.1", "127.9.8.7"),
+        ca=ip_ca(["127.0.0.0/8"]), host="127.0.0.1")
+    add("IP-only constraint does not restrict DNS SAN", True,
+        cert=constrained_leaf_names("localhost"), ca=ip_ca(["127.0.0.0/8"]))
+    add("IP root constraint permits leaf", True, cert=ip_leaf("127.0.0.1"),
+        roots=[ip_ca(["127.0.0.0/8"], root=True)], host="127.0.0.1")
+    add("IP root constraint rejects leaf", False, cert=ip_leaf("127.0.0.1"),
+        roots=[ip_ca(["10.0.0.0/8"], root=True)], host="127.0.0.1")
+    add("IP root and intermediate intersection permits", True, cert=ip_leaf("127.0.0.1"),
+        ca=ip_ca(["127.0.0.0/8"]), roots=[ip_ca(["127.0.0.0/24"], root=True)],
+        host="127.0.0.1")
+    add("IP root and intermediate intersection rejects", False, cert=ip_leaf("127.1.0.1"),
+        ca=ip_ca(["127.0.0.0/8"]), roots=[ip_ca(["127.0.0.0/24"], root=True)],
+        host="127.1.0.1")
+    mixed_names = x509.NameConstraints(permitted_subtrees=[x509.DNSName("localhost"),
+        x509.IPAddress(ipaddress.ip_network("127.0.0.0/8"))], excluded_subtrees=None)
+    add("mixed DNS and IP constraints permit both forms", True,
+        cert=leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+            x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]))),
+        ca=issuer_cert(issuer_extensions + [(mixed_names, True)]), host="127.0.0.1")
+    add("mixed DNS and IP constraints reject outside IP", False,
+        cert=leaf_cert(replace(leaf_extensions, ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+            x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                x509.IPAddress(ipaddress.ip_address("128.0.0.1"))]))),
+        ca=issuer_cert(issuer_extensions + [(mixed_names, True)]), host="localhost")
+    for label, raw in [
+        ("short IPv4 range", bytes.fromhex("7f000000ffffff")),
+        ("long IPv4 range", bytes.fromhex("7f000000ffffff0000")),
+        ("non-CIDR mask", bytes.fromhex("7f000000ff00ff00")),
+        ("unmasked host bits", bytes.fromhex("7f000001ff000000")),
+    ]:
+        encoded = tlv(0x30, tlv(0xa0, tlv(0x30, tlv(0x87, raw))))
+        add("IP malformed " + label, False,
+            ca=issuer_cert(issuer_extensions + [(
+                x509.UnrecognizedExtension(ExtensionOID.NAME_CONSTRAINTS, encoded), True)]))
     name_oid = ExtensionOID.NAME_CONSTRAINTS
     for label, encoded in [
         ("empty", bytes.fromhex("3000")),
