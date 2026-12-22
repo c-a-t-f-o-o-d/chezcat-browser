@@ -11864,9 +11864,26 @@ impl Runtime {
         // Dictionary conversion retains earlier getter results while invoking
         // later getters. Direct Host member calls do not enter call_value.
         let marker = self.inhibit_transient_collection();
-        let result = self.call_host_unpublished(object, method, args, host);
+        let result = self.call_host_unpublished(object, method, args, None, host);
         self.restore_transient_marker(marker);
         result
+    }
+
+    #[inline(never)]
+    fn call_host_dispatch_event(
+        &mut self, object: u32, args: &[Value], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        // call_value has published this receiver and the original arguments.
+        // Keep the preparation guard through native validation and snapshot
+        // creation. Dispatch then holds only its registered native token.
+        let marker = self.inhibit_transient_collection();
+        self.call_depth += 1;
+        self.transient_roots.owned_call_depth += 1;
+        let result = self.call_host_unpublished(object, "dispatchEvent", args, Some(marker), host);
+        self.transient_roots.owned_call_depth -= 1;
+        self.call_depth -= 1;
+        self.restore_transient_marker(marker);
+        self.checked_value(result?)
     }
 
     fn require_host_arguments(
@@ -11941,6 +11958,7 @@ impl Runtime {
         object: u32,
         method: &str,
         args: &[Value],
+        dispatch_inhibition: Option<transient_roots::Marker>,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         self.validate_native_access(object, host)?;
@@ -12327,6 +12345,9 @@ impl Runtime {
         }
         if host.synchronous_event_dispatch(object,method) {
             let token=host.begin_event_dispatch(object,args).map_err(Fault::new)?;
+            if let Some(marker) = dispatch_inhibition {
+                self.finish_transient_inhibition(marker);
+            }
             return self.dispatch_native_event(token, host).map(Value::Bool);
         }
         if let Some(result) = self.abort_native_operation(object, method, args, host) {
@@ -12703,6 +12724,10 @@ impl Runtime {
             Some(Function::Script { .. }) => (false, false, false),
             Some(Function::Bound(_) | Function::Native(Builtin::FunctionMethod("call" | "apply") | Builtin::Eval)) =>
                 (true, false, false),
+            Some(Function::Host { object, method: "dispatchEvent", receiver_required: true, constructible: false, .. })
+                if matches!(&this, Value::Host(receiver) if host.synchronous_event_dispatch(*receiver, "dispatchEvent"))
+                    && !host.promise_returning_operation(*object, "dispatchEvent") =>
+                (true, false, false),
             Some(Function::Host { object, method, receiver_required: true, constructible: false, .. })
                 if args.is_empty() && matches!(this, Value::Host(_)) =>
                 (true, true, host.native_leaf_getter(*object, method)),
@@ -13077,6 +13102,9 @@ impl Runtime {
                     }
                 }
                 self.check_native_call_stack("Function call")?;
+                if method == "dispatchEvent" && host.synchronous_event_dispatch(object, method) {
+                    return self.call_host_dispatch_event(object, args, host);
+                }
                 self.call_depth += 1;
                 let result = if receiver_required && args.is_empty()
                     && matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName"
