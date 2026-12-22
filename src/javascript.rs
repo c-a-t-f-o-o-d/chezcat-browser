@@ -12691,25 +12691,32 @@ impl Runtime {
         // Audited native leaf getters cannot reenter Script or expose arena
         // edges. The native-call inhibition below covers their full dispatch;
         // a redundant callee root need not consume scratch for every DOM read.
-        let leaf = args.is_empty() && matches!(this, Value::Host(_))
-            && matches!(&function, Value::Function(id) if matches!(self.functions.get(*id),
-                Some(Function::Host {object,method,receiver_required:true,constructible:false,..})
-                    if host.native_leaf_getter(*object,method)));
+        let definition = match &function {
+            Value::Function(id) => self.functions.get(*id),
+            _ => None,
+        };
+        let (native_caller, suspend_collection, leaf) = match definition {
+            Some(Function::Script { .. }) => (false, false, false),
+            Some(Function::Bound(_) | Function::Native(Builtin::FunctionMethod("call" | "apply") | Builtin::Eval)) =>
+                (true, false, false),
+            Some(Function::Host { object, method, receiver_required: true, constructible: false, .. })
+                if args.is_empty() && matches!(this, Value::Host(_)) =>
+                (true, true, host.native_leaf_getter(*object, method)),
+            _ => (true, true, false),
+        };
         let marker = if leaf {
             let marker=self.transient_marker();
             self.transient_roots.calls+=1;
             self.transient_roots.call_scopes=self.transient_roots.call_scopes.saturating_add(1);
             marker
         } else {self.publish_call_inputs(&function, &this, args)?};
-        if !matches!(&function, Value::Function(id) if matches!(self.functions.get(*id),
-            Some(Function::Script { .. } | Function::Bound(_)
-                | Function::Native(Builtin::FunctionMethod("call" | "apply") | Builtin::Eval)))) {
+        if suspend_collection {
             if self.transient_roots.inhibited == 0 {
                 self.transient_roots.outer_native = match function { Value::Function(id) => Some(id), _ => None };
             }
             self.inhibit_transient_collection_for("native-call");
         }
-        let result = self.call_value_routed(function, args, this, host);
+        let result = self.call_value_routed(function, args, this, native_caller, host);
         self.restore_transient_marker(marker);
         result
     }
@@ -12745,9 +12752,10 @@ impl Runtime {
         result
     }
 
-    fn call_value_routed(&mut self, function: Value, args: &[Value], this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        if self.changes_native_access_caller(&function) {
-            return self.call_with_native_access_caller(function, args, this, host);
+    fn call_value_routed(&mut self, function: Value, args: &[Value], this: Value,
+        native_caller: bool, host: &mut dyn Host) -> Result<Value, Fault> {
+        if native_caller != self.native_access_caller.is_some() {
+            return self.call_with_native_access_caller(function, args, this, native_caller, host);
         }
         let realm = match &function { Value::Function(id) => self.function_realms.get(*id).copied().unwrap_or(self.active_realm), _ => self.active_realm };
         if realm == self.active_realm { return self.call_value_in_realm(function, args, this, host); }
@@ -12765,12 +12773,10 @@ impl Runtime {
     // Keep that frame off ordinary recursive Script calls on small test stacks.
     #[inline(never)]
     fn call_with_native_access_caller(&mut self, function: Value, args: &[Value], this: Value,
-        host: &mut dyn Host) -> Result<Value, Fault> {
+        native_caller: bool, host: &mut dyn Host) -> Result<Value, Fault> {
         let realm = match &function { Value::Function(id) => self.function_realms.get(*id).copied().unwrap_or(self.active_realm), _ => self.active_realm };
         let previous = self.native_access_caller;
-        self.native_access_caller = if matches!(&function, Value::Function(id) if matches!(self.functions.get(*id), Some(Function::Script { .. }))) {
-            None
-        } else { Some(self.browser_global.map(|(window, _)| window)) };
+        self.native_access_caller = native_caller.then(|| self.browser_global.map(|(window, _)| window));
         let result = if realm == self.active_realm { self.call_value_in_realm(function, args, this, host) }
             else { self.with_intrinsic_realm(realm, |runtime| runtime.call_value_in_realm(function, args, this, host)) };
         self.native_access_caller = previous;
