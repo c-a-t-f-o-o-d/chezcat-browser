@@ -540,8 +540,136 @@ impl<'a> PopupSurface<'a> {
     }
 }
 
+const MAX_VIEWPORT_CASCADE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct CascadeDocumentKey {
+    generation: u64,
+    nodes: usize,
+    kind: crate::html::DocumentKind,
+    mode: crate::html::DocumentMode,
+    script_enabled: bool,
+    limits: crate::css::StylesheetLimits,
+    focus: Option<usize>,
+    hover: Option<usize>,
+    fragment: Option<usize>,
+    checked: Vec<(usize, bool)>,
+}
+
+impl CascadeDocumentKey {
+    fn read(page: &PageDocument) -> Option<Self> {
+        let document = &page.document;
+        // Pending native scroll declarations carry additional state. Their
+        // existing live resolver remains responsible for every projection.
+        if !document.pending_scroll_styles.is_empty() {
+            return None;
+        }
+        let generation = page.scripting.as_ref()?.dom_commit_generation()?;
+        let mut checked = Vec::new();
+        for (&node, control) in &page.forms.controls {
+            if matches!(control.kind, Kind::Checkbox | Kind::Radio) {
+                checked.push((node, control.checked));
+            }
+        }
+        checked.sort_unstable();
+        Some(Self {
+            generation,
+            nodes: document.nodes.len(),
+            kind: document.kind,
+            mode: document.mode,
+            script_enabled: document.scripting_enabled,
+            limits: document.stylesheet_limits,
+            focus: document.native_focus.get(),
+            hover: document.native_hover.get(),
+            fragment: document.fragment_target.get(),
+            checked,
+        })
+    }
+}
+
+/// One completed cascade on the document's owning thread. The request token
+/// identifies the captured stylesheet sources and media environment.
+pub(super) struct CachedViewportCascade {
+    request: Arc<()>,
+    key: CascadeDocumentKey,
+    style_policy: crate::csp::PolicySet,
+    withheld_styles: HashSet<usize>,
+    style_authorizations: HashSet<usize>,
+    changed_style_attributes: HashSet<usize>,
+    cascade: crate::css::CascadeOutput,
+}
+
+impl CachedViewportCascade {
+    fn copy_cascade(source: &crate::css::CascadeOutput) -> Option<crate::css::CascadeOutput> {
+        let mut styles = Vec::new();
+        styles.try_reserve_exact(source.styles.len()).ok()?;
+        styles.extend(source.styles.iter().cloned());
+        Some(crate::css::CascadeOutput {
+            has_hover: source.has_hover,
+            styles,
+            computed_properties: source.computed_properties.clone(),
+            stylesheet_cache: source.stylesheet_cache.clone(),
+        })
+    }
+
+    fn capture(
+        request: &Arc<()>,
+        key: CascadeDocumentKey,
+        document: &Document,
+        source: &crate::css::CascadeOutput,
+    ) -> Option<Self> {
+        if !source.computed_properties.is_complete() || source.stylesheet_cache.is_none() {
+            return None;
+        }
+        let explicit_inputs = document.withheld_inline_styles.capacity()
+            .saturating_add(document.cssom_style_authorized.capacity())
+            .saturating_add(document.mutated_style_attributes.capacity())
+            .saturating_mul(4 * std::mem::size_of::<usize>())
+            .saturating_add(document.style_policy.clone_work_bytes())
+            .saturating_add(key.checked.capacity().saturating_mul(std::mem::size_of::<(usize, bool)>()));
+        let bytes = source.styles.iter().fold(explicit_inputs, |total, style| {
+            let family_bytes = style.font_families.iter().fold(0usize, |total, family| {
+                total.saturating_add(std::mem::size_of::<String>()).saturating_add(family.len())
+            });
+            total.saturating_add(std::mem::size_of::<crate::css::Style>())
+                .saturating_add(family_bytes)
+                .saturating_add(style.background_image.as_ref().map_or(0, |image| image.url.len()))
+        });
+        if bytes > MAX_VIEWPORT_CASCADE_BYTES {
+            return None;
+        }
+        Some(Self {
+            request: request.clone(),
+            key,
+            style_policy: document.style_policy.clone(),
+            withheld_styles: document.withheld_inline_styles.clone(),
+            style_authorizations: document.cssom_style_authorized.clone(),
+            changed_style_attributes: document.mutated_style_attributes.clone(),
+            cascade: Self::copy_cascade(source)?,
+        })
+    }
+
+    fn reuse(
+        &self,
+        request: &Arc<()>,
+        key: &CascadeDocumentKey,
+        document: &Document,
+    ) -> Option<crate::css::CascadeOutput> {
+        if !Arc::ptr_eq(&self.request, request) || &self.key != key
+            || self.style_policy != document.style_policy
+            || self.withheld_styles != document.withheld_inline_styles
+            || self.style_authorizations != document.cssom_style_authorized
+            || self.changed_style_attributes != document.mutated_style_attributes
+        {
+            return None;
+        }
+        Self::copy_cascade(&self.cascade)
+    }
+}
+
 /// One shell presentation revision covers input, resource state and viewport changes.
 pub(crate) struct ViewportRequest {
+    cascade_request: Arc<()>,
     password_location: Location,
     password_base: Location,
     password_verification: bool,
@@ -751,6 +879,7 @@ impl App {
                 }
             });
         Some(ViewportRequest {
+            cascade_request: Arc::new(()),
             password_location: self.location.clone(),
             password_base: self.base_location.clone(),
             password_verification: false,
@@ -856,9 +985,17 @@ impl ViewportRequest {
         let document = alternate.as_ref().unwrap_or(&page.document);
         let no_styles = HashMap::new();
         let no_sizes = HashMap::new();
+        let cache_allowed = alternate.is_none() && !self.password_verification;
+        let cascade_key = if cache_allowed && page.viewport_cascade.is_some() {
+            CascadeDocumentKey::read(page)
+        } else { None };
+        let reusable_cascade = cascade_key.as_ref().and_then(|key| {
+            page.viewport_cascade.as_ref()?.reuse(&self.cascade_request, key, document)
+        });
+        let reused_cascade = reusable_cascade.is_some();
         let mut svg = if alternate.is_none() {
             page.svg.prepare(document, &page.forms, &self.styles, &mut page.stylesheet_cache,
-                &raster.images, &self.natural_sizes, &self.previous_svg, interrupt)
+                &raster.images, &self.natural_sizes, &self.previous_svg, reusable_cascade, interrupt)
         } else { None };
         let document_checked = |node| {
             page.forms
@@ -869,6 +1006,12 @@ impl ViewportRequest {
         };
         let checked = |node| if alternate.is_some() { None } else { document_checked(node) };
         let shared_cascade = svg.as_mut().and_then(|turn| turn.cascade.take());
+        if cache_allowed && !reused_cascade {
+            page.viewport_cascade = shared_cascade.as_ref().and_then(|cascade| {
+                let key = cascade_key.or_else(|| CascadeDocumentKey::read(page))?;
+                CachedViewportCascade::capture(&self.cascade_request, key, document, cascade)
+            });
+        }
         let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
@@ -1170,6 +1313,74 @@ mod tests {
         let pixel = (app.content_top() + 205) as usize * expected.width + 5;
         assert_eq!(expected.pixels[pixel], 0x228844);
         assert_eq!(frame.canvas.pixels[pixel], expected.pixels[pixel]);
+    }
+
+
+    #[test]
+    fn owner_raster_reuses_only_the_complete_cascade_for_the_current_inputs() {
+        let source = r#"
+            <!doctype html><style id="sheet">
+                #tile { width: 20px; height: 16px }
+                #trigger:checked + #tile { width: 60px }
+                #trigger:focus + #tile { width: 80px }
+            </style><body><input id="trigger" type="checkbox"><div id="tile"></div>
+            <svg id="icon" width="20" height="20" viewBox="0 0 20 20">
+                <rect width="20" height="20" fill="green"/>
+            </svg>"#;
+        let mut app = App::new();
+        app.resize(640, 480);
+        let viewport = app.capture_viewport_request(1, None).unwrap();
+        let mut page = PageDocument::new(html::parse(source));
+        page.document.scripting_enabled = true;
+        let mut scripting = crate::scripting::Page::new();
+        assert_eq!(scripting.start(&mut page.document, &mut page.forms, &[]).errors, 0);
+        page.scripting = Some(scripting);
+        let node = |id| (0..page.document.nodes.len())
+            .find(|&node| page.document.attr(node, "id") == Some(id)).unwrap();
+        let (trigger, tile, sheet, icon) = (node("trigger"), node("tile"), node("sheet"), node("icon"));
+        let signal = ExecutionInterrupt::new();
+        let width = |frame: &NativePageFrame| frame.viewport.border_rects[tile].unwrap().width;
+
+        let initial = viewport.render(&mut page, &signal).unwrap();
+        let original_styles = page.viewport_cascade.as_ref().unwrap().cascade.styles.as_ptr();
+        assert_eq!(width(&initial), 20);
+        let generation = initial.dom_generation;
+        page.document.title = "New title at the same cascade generation".into();
+        let repeated = viewport.render(&mut page, &signal).unwrap();
+        assert_eq!(page.viewport_cascade.as_ref().unwrap().cascade.styles.as_ptr(), original_styles);
+        assert_eq!(repeated.dom_generation, generation);
+        assert_eq!(repeated.title, page.document.title);
+        assert_eq!(initial.inline_images[&icon].pixels, repeated.inline_images[&icon].pixels);
+        assert_eq!(initial.canvas.pixels, repeated.canvas.pixels);
+
+        page.forms.controls.get_mut(&trigger).unwrap().checked = true;
+        let checked = viewport.render(&mut page, &signal).unwrap();
+        assert_eq!(width(&checked), 60);
+        assert_eq!(checked.dom_generation, generation);
+        page.document.native_focus.set(Some(trigger));
+        let focused = viewport.render(&mut page, &signal).unwrap();
+        assert_eq!(width(&focused), 80);
+        assert_eq!(focused.dom_generation, generation);
+
+        page.document.withheld_inline_styles.insert(sheet);
+        let withheld = viewport.render(&mut page, &signal).unwrap();
+        assert_ne!(width(&withheld), 80);
+        assert_eq!(withheld.dom_generation, generation);
+        page.document.withheld_inline_styles.remove(&sheet);
+        let edited = page.scripting.as_mut().unwrap().console_eval(&mut page.document, &mut page.forms,
+            "document.getElementById('tile').style.width='42px'");
+        assert_eq!(edited.errors, 0);
+        let mutated = viewport.render(&mut page, &signal).unwrap();
+        assert_eq!(width(&mutated), 42);
+        assert_ne!(mutated.dom_generation, generation);
+
+        app.resize(520, 480);
+        let smaller = app.capture_viewport_request(1, None).unwrap();
+        let resized = smaller.render(&mut page, &signal).unwrap();
+        assert_eq!(resized.canvas.width, 520);
+        assert_eq!(width(&resized), 42);
+        assert!(Arc::ptr_eq(&page.viewport_cascade.as_ref().unwrap().request, &smaller.cascade_request));
+        assert!(!Arc::ptr_eq(&viewport.cascade_request, &smaller.cascade_request));
     }
 
     #[test]
