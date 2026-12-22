@@ -27,7 +27,7 @@ pub const MAX_ROOTS: usize = 1024;
 const MAX_PEM_BYTES: usize = 12 * 1024 * 1024;
 const MAX_EXTENSIONS: usize = 64;
 const MAX_SAN_NAMES: usize = 256;
-const MAX_DNS_SUBTREES: usize = 32;
+const MAX_NAME_SUBTREES: usize = 32;
 const MAX_ROOT_CANDIDATES: usize = 8;
 
 #[derive(Debug)]
@@ -132,9 +132,19 @@ struct BasicConstraints {
     critical: bool,
 }
 
-struct DnsConstraints<'a> {
-    permitted: Vec<&'a str>,
-    excluded: Vec<&'a str>,
+struct IpSubtree<'a> {
+    network: &'a [u8],
+    mask: &'a [u8],
+}
+
+struct NameSubtrees<'a> {
+    dns: Vec<&'a str>,
+    ip: Vec<IpSubtree<'a>>,
+}
+
+struct NameConstraints<'a> {
+    permitted: NameSubtrees<'a>,
+    excluded: NameSubtrees<'a>,
 }
 
 enum Identity<'a> {
@@ -150,7 +160,7 @@ struct Extensions<'a> {
     subject_key_id: Option<&'a [u8]>,
     authority_key_id: Option<&'a [u8]>,
     identities: Vec<Identity<'a>>,
-    name_constraints: Option<DnsConstraints<'a>>,
+    name_constraints: Option<NameConstraints<'a>>,
     san_present: bool,
     san_critical: bool,
 }
@@ -1006,7 +1016,7 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                 if !critical {
                     return Err("A name constraints extension must be critical.".into());
                 }
-                extensions.name_constraints = Some(parse_dns_constraints(value)?);
+                extensions.name_constraints = Some(parse_name_constraints(value)?);
             }
             // These extensions constrain authorization. Never ignore them just
             // because a certificate incorrectly marked them noncritical.
@@ -1031,50 +1041,80 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
     Ok(extensions)
 }
 
-fn parse_dns_constraints(value: &[u8]) -> Result<DnsConstraints<'_>, String> {
+fn parse_name_constraints(value: &[u8]) -> Result<NameConstraints<'_>, String> {
     let mut fields = Reader::new(single(value, 0x30)?.value);
     let permitted = if fields.peek() == Some(0xa0) {
-        parse_dns_subtrees(fields.next()?.value)?
+        parse_name_subtrees(fields.next()?.value)?
     } else {
-        Vec::new()
+        NameSubtrees { dns: Vec::new(), ip: Vec::new() }
     };
     let excluded = if fields.peek() == Some(0xa1) {
-        parse_dns_subtrees(fields.next()?.value)?
+        parse_name_subtrees(fields.next()?.value)?
     } else {
-        Vec::new()
+        NameSubtrees { dns: Vec::new(), ip: Vec::new() }
     };
     fields.finish()?;
-    if permitted.is_empty() && excluded.is_empty() {
-        return Err("Name constraints need permitted or excluded DNS subtrees.".into());
+    if permitted.dns.is_empty() && permitted.ip.is_empty()
+        && excluded.dns.is_empty() && excluded.ip.is_empty() {
+        return Err("Name constraints need permitted or excluded subtrees.".into());
     }
-    Ok(DnsConstraints { permitted, excluded })
+    Ok(NameConstraints { permitted, excluded })
 }
 
-fn parse_dns_subtrees(value: &[u8]) -> Result<Vec<&str>, String> {
+fn parse_name_subtrees(value: &[u8]) -> Result<NameSubtrees<'_>, String> {
     let mut subtrees = Reader::new(value);
-    let mut names = Vec::new();
+    let mut names = NameSubtrees { dns: Vec::new(), ip: Vec::new() };
     while subtrees.peek().is_some() {
-        if names.len() == MAX_DNS_SUBTREES {
-            return Err("Too many DNS name constraint subtrees.".into());
+        if names.dns.len() + names.ip.len() == MAX_NAME_SUBTREES {
+            return Err("Too many name constraint subtrees.".into());
         }
         let mut subtree = Reader::new(subtrees.expect(0x30)?.value);
-        let base = subtree.expect(0x82)?.value;
+        let base = subtree.next()?;
         // Explicit minimum and maximum, including a DER-encoded default zero,
         // are outside this bounded subset. Reject them rather than ignore them.
         subtree.finish()?;
-        let name = std::str::from_utf8(base)
-            .map_err(|_| "A DNS name constraint must be ASCII.".to_owned())?;
-        let ordinary = name.strip_prefix('.').unwrap_or(name);
-        if ordinary.ends_with('.') || ordinary.contains('*') {
-            return Err("Invalid DNS name constraint.".into());
+        match base.tag {
+            0x82 => {
+                let name = std::str::from_utf8(base.value)
+                    .map_err(|_| "A DNS name constraint must be ASCII.".to_owned())?;
+                let ordinary = name.strip_prefix('.').unwrap_or(name);
+                if ordinary.ends_with('.') || ordinary.contains('*') {
+                    return Err("Invalid DNS name constraint.".into());
+                }
+                validate_dns_name(ordinary, false)?;
+                names.dns.push(name);
+            }
+            0x87 => {
+                if !matches!(base.value.len(), 8 | 32) {
+                    return Err("An IP name constraint needs 8 or 32 octets.".into());
+                }
+                let (network, mask) = base.value.split_at(base.value.len() / 2);
+                let mut saw_zero = false;
+                for bit in 0..mask.len() * 8 {
+                    if mask[bit / 8] & (0x80 >> (bit % 8)) == 0 {
+                        saw_zero = true;
+                    } else if saw_zero {
+                        return Err("An IP name constraint mask must be CIDR-contiguous.".into());
+                    }
+                }
+                if network.iter().zip(mask).any(|(&address, &bits)| address & !bits != 0) {
+                    return Err("An IP name constraint has host bits outside its mask.".into());
+                }
+                names.ip.push(IpSubtree { network, mask });
+            }
+            _ => return Err("Unsupported name constraint form.".into()),
         }
-        validate_dns_name(ordinary, false)?;
-        names.push(name);
     }
-    if names.is_empty() {
-        return Err("DNS name constraint subtrees cannot be empty.".into());
+    if names.dns.is_empty() && names.ip.is_empty() {
+        return Err("Name constraint subtrees cannot be empty.".into());
     }
     Ok(names)
+}
+
+fn ip_in_subtree(address: &[u8], subtree: &IpSubtree<'_>) -> bool {
+    address.len() == subtree.network.len()
+        && address.iter().zip(subtree.network).zip(subtree.mask)
+            .all(|((&actual, &network), &mask)| actual & mask == network)
 }
 
 fn dns_in_subtree(name: &str, subtree: &str) -> bool {
@@ -1106,15 +1146,29 @@ fn check_name_constraints(
             continue;
         }
         for identity in &certificate.extensions.identities {
-            let Identity::Dns(name) = identity else { continue; };
-            if name.contains('*') {
-                return Err("Wildcard DNS SAN under name constraints is unsupported.".into());
-            }
-            if constraints.excluded.iter().any(|subtree| dns_in_subtree(name, subtree))
-                || !constraints.permitted.is_empty()
-                    && !constraints.permitted.iter().any(|subtree| dns_in_subtree(name, subtree))
-            {
-                return Err("A DNS SAN violates the issuer's name constraints.".into());
+            match identity {
+                Identity::Dns(name) => {
+                    if constraints.permitted.dns.is_empty() && constraints.excluded.dns.is_empty() {
+                        continue;
+                    }
+                    if name.contains('*') {
+                        return Err("Wildcard DNS SAN under DNS name constraints is unsupported.".into());
+                    }
+                    if constraints.excluded.dns.iter().any(|subtree| dns_in_subtree(name, subtree))
+                        || !constraints.permitted.dns.is_empty()
+                            && !constraints.permitted.dns.iter().any(|subtree| dns_in_subtree(name, subtree))
+                    {
+                        return Err("A DNS SAN violates the issuer's name constraints.".into());
+                    }
+                }
+                Identity::Ip(address) => {
+                    if constraints.excluded.ip.iter().any(|subtree| ip_in_subtree(address, subtree))
+                        || !constraints.permitted.ip.is_empty()
+                            && !constraints.permitted.ip.iter().any(|subtree| ip_in_subtree(address, subtree))
+                    {
+                        return Err("An IP SAN violates the issuer's name constraints.".into());
+                    }
+                }
             }
         }
     }
