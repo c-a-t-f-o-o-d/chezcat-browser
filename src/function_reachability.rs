@@ -342,6 +342,44 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn pressured_assignment_setter_reclaims_objects_and_preserves_evaluator_roots() {
+        let mut runtime = Runtime::for_test();
+        let mut host = NoHost;
+        let limit = runtime.objects.len() + 256;
+        runtime.limits.heap.objects = limit;
+        runtime.execute(r#"
+            var total = 0;
+            var saved;
+            function consume(object) { total += object.value; }
+            var target = {
+                set item(input) {
+                    for (var i = 0; i < 384; ++i) consume({value: 1});
+                    if (input.value !== 2) throw 'lost setter input';
+                    saved = input;
+                }
+            };
+            function verify(earlier, assigned) {
+                if (earlier.value !== 37 || assigned !== saved || assigned.value !== 2)
+                    throw 'lost suspended assignment roots';
+            }
+            queueMicrotask(function () {
+                verify({value: 37}, target.item = {value: 2});
+            });
+        "#, &mut host).unwrap();
+        while runtime.objects.len() < limit - 12 {
+            runtime.new_object(None).unwrap();
+        }
+        // A previous low-yield pass can delay speculative sweeps. Hard
+        // allocation must still recover from the fully audited setter call.
+        runtime.next_object_identity_collection_at = limit + 1;
+        let errors = runtime.microtask_checkpoint(&mut host).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let result = runtime.execute("total;", &mut host).unwrap();
+        assert_eq!(result.to_number(), 384.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn retired_weak_key_does_not_alias_a_reused_object_slot() {
         let mut runtime = Runtime::for_test();
         let baseline = runtime.objects.len();
