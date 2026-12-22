@@ -4940,27 +4940,47 @@ fn collect_var_names(program: &Program, statements: &[StmtId]) -> Vec<String> {
         .expect("uncharged parser scope walk")
 }
 
+enum VarScopeEvent {
+    Charge(usize),
+    Pattern(binding_patterns::Id),
+}
+
 fn collect_var_names_with_work(
     program: &Program,
     statements: &[StmtId],
     mut charge: impl FnMut(usize) -> Result<(), Fault>,
 ) -> Result<Vec<String>, Fault> {
-    charge(std::mem::size_of_val(statements))?;
     let mut names = Vec::new();
+    walk_var_scope(program, statements, |event| match event {
+        VarScopeEvent::Charge(bytes) => charge(bytes),
+        VarScopeEvent::Pattern(pattern) => {
+            names.extend(program.pattern_names_with_work(pattern, &mut charge)?);
+            Ok(())
+        }
+    })?;
+    Ok(names)
+}
+
+fn walk_var_scope<E>(
+    program: &Program,
+    statements: &[StmtId],
+    mut visit: impl FnMut(VarScopeEvent) -> Result<(), E>,
+) -> Result<(), E> {
+    visit(VarScopeEvent::Charge(std::mem::size_of_val(statements)))?;
     let mut pending = statements.to_vec();
     while let Some(statement) = pending.pop() {
         // Charge the statements visited and the names actually copied. A tiny
         // function inside a large script must not pay for unrelated source on
         // every call. Program/token/depth caps still bound each complete walk.
-        charge(std::mem::size_of::<StmtId>())?;
+        visit(VarScopeEvent::Charge(std::mem::size_of::<StmtId>()))?;
         match &program.stmts[statement].kind {
             StmtKind::Declare(Declaration::Var, declarations) => {
                 for (pattern, _) in declarations {
-                    names.extend(program.pattern_names_with_work(*pattern, &mut charge)?);
+                    visit(VarScopeEvent::Pattern(*pattern))?;
                 }
             }
             StmtKind::Block(body) | StmtKind::Switch { body, .. } => {
-                charge(std::mem::size_of_val(body.as_slice()))?;
+                visit(VarScopeEvent::Charge(std::mem::size_of_val(body.as_slice())))?;
                 pending.extend(body);
             }
             StmtKind::If(_, yes, no) => {
@@ -4986,7 +5006,53 @@ fn collect_var_names_with_work(
             _ => {}
         }
     }
-    Ok(names)
+    Ok(())
+}
+
+// Cache only small walks with named bindings. Store pattern indices and the
+// ordered charges, so the cache contains no live values or binding state.
+#[derive(Clone, Copy, Default)]
+struct VarScopeRecipe {
+    charges: [u16; Self::MAX_CHARGES],
+    charge_count: usize,
+    total_charge: usize,
+    names: [u32; 4],
+    name_count: usize,
+}
+
+impl VarScopeRecipe {
+    const MAX_CHARGES: usize = 24;
+
+    fn charge(&mut self, bytes: usize) -> Result<(), ()> {
+        // Reject a long block before the dry walk extends its worklist.
+        if bytes > Self::MAX_CHARGES * std::mem::size_of::<StmtId>() { return Err(()); }
+        *self.charges.get_mut(self.charge_count).ok_or(())? = bytes as u16;
+        self.charge_count += 1;
+        self.total_charge += bytes;
+        Ok(())
+    }
+
+    fn from_body(program: &Program, body: &[StmtId]) -> Option<Self> {
+        if body.len() >= Self::MAX_CHARGES { return None; }
+        let mut recipe = Self::default();
+        walk_var_scope(program, body, |event| match event {
+            VarScopeEvent::Charge(bytes) => recipe.charge(bytes),
+            VarScopeEvent::Pattern(pattern) => {
+                let name = program.pattern_name(pattern).ok_or(())?;
+                *recipe.names.get_mut(recipe.name_count).ok_or(())? = u32::try_from(pattern).map_err(|_| ())?;
+                recipe.name_count += 1;
+                recipe.charge(std::mem::size_of::<binding_patterns::Pattern>())?;
+                recipe.charge(name.len())
+            }
+        }).ok()?;
+        Some(recipe)
+    }
+}
+
+struct VarScopeCacheEntry {
+    owner: std::rc::Weak<Program>,
+    template: usize,
+    recipe: Option<VarScopeRecipe>,
 }
 
 fn validate_program(program: &Program, goal: SourceGoal) -> Result<(), Fault> {
@@ -5482,6 +5548,7 @@ enum LoopIterator {
 pub struct Runtime {
     environments: Vec<Option<Environment>>,
     free_environments: Vec<usize>,
+    var_scope_cache: [Option<VarScopeCacheEntry>; 4],
     functions: Vec<Function>,
     function_arena: function_arena::Arena,
     /// Ordinary own properties and [[Prototype]] of each callable identity.
@@ -5680,6 +5747,7 @@ impl Runtime {
                 bindings: BTreeMap::new(),
             })],
             free_environments: Vec::new(),
+            var_scope_cache: [const { None }; 4],
             functions: Vec::new(),
             function_arena: function_arena::Arena::default(),
             function_properties: Vec::new(),
@@ -7740,9 +7808,52 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         let marker = self.inhibit_transient_collection();
-        let result = self.prepare_scopes_unpublished(program, body, environment, variable_environment, function_scope, host);
+        let result = self.prepare_scopes_unpublished(program, body, environment, variable_environment, function_scope, None, host);
         self.restore_transient_marker(marker);
         result
+    }
+
+    fn prepare_function_body_scopes(
+        &mut self, program: &Rc<Program>, template: usize, environment: usize,
+        variable_environment: usize, host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        let marker = self.inhibit_transient_collection();
+        let body = &program.templates[template].body;
+        let result = self.prepare_scopes_unpublished(program, body, environment, variable_environment, true, Some(template), host);
+        self.restore_transient_marker(marker);
+        result
+    }
+
+    #[inline(never)]
+    fn invocation_var_names(
+        &mut self, program: &Rc<Program>, body: &[StmtId], template: Option<usize>,
+    ) -> Result<Vec<String>, Fault> {
+        if let Some(template) = template {
+            let slot = template % self.var_scope_cache.len();
+            let entry = &mut self.var_scope_cache[slot];
+            if !entry.as_ref().is_some_and(|e| e.owner.as_ptr() == Rc::as_ptr(program) && e.template == template) {
+                *entry = Some(VarScopeCacheEntry {
+                    owner: Rc::downgrade(program),
+                    template,
+                    recipe: VarScopeRecipe::from_body(program, body),
+                });
+            }
+            if let Some(recipe) = entry.as_ref().and_then(|e| e.recipe) {
+                if let Some(remaining) = self.copy_bytes.checked_sub(recipe.total_charge) {
+                    self.copy_bytes = remaining;
+                    self.work_attribution.accept_many(WorkKind::ScopeNames, recipe.total_charge, recipe.charge_count);
+                } else {
+                    // Reproduce the exact failing charge and accepted prefix.
+                    for &bytes in &recipe.charges[..recipe.charge_count] {
+                        self.work_as(usize::from(bytes), WorkKind::ScopeNames)?;
+                    }
+                }
+                return Ok(recipe.names[..recipe.name_count].iter()
+                    .map(|&id| program.pattern_name(id as usize).unwrap().to_owned())
+                    .collect());
+            }
+        }
+        collect_var_names_with_work(program, body, |bytes| self.work_as(bytes, WorkKind::ScopeNames))
     }
 
     fn prepare_scopes_unpublished(
@@ -7752,13 +7863,14 @@ impl Runtime {
         environment: usize,
         variable_environment: usize,
         function_scope: bool,
+        template: Option<usize>,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.work_as(std::mem::size_of_val(body), WorkKind::ScopeNames)?;
         // Check the complete scope before creating bindings or running a host
         // call. This also catches cross-script let/var collisions at global scope.
         let variable_names = if function_scope {
-            collect_var_names_with_work(program, body, |bytes| self.work_as(bytes, WorkKind::ScopeNames))?
+            self.invocation_var_names(program, body, template)?
         } else {
             Vec::new()
         };
@@ -16491,6 +16603,47 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
             result("typeof missing + ':' + typeof null + ':' + typeof function(){};"),
             "undefined:object:function"
         );
+    }
+
+    #[test]
+    fn cached_var_scope_keeps_names_and_exact_copy_refusals() {
+        let mut regexp_work = 100_000;
+        let program = Rc::new(Parser::parse(
+            "function f(){var first;if(false){var middle;}var tail;}",
+            &mut regexp_work,
+        ).unwrap());
+        let body = &program.templates[0].body;
+        let recipe = VarScopeRecipe::from_body(&program, body).unwrap();
+        let mut runtimes = [(None, Runtime::for_test()), (Some(0), Runtime::for_test())];
+        for budget in 0..=recipe.total_charge {
+            let mut observed = Vec::new();
+            for (template, runtime) in &mut runtimes {
+                runtime.begin_job();
+                runtime.copy_bytes = budget;
+                let result = runtime.invocation_var_names(&program, body, *template);
+                let left = runtime.copy_bytes;
+                if let Ok(names) = &result {
+                    assert_eq!(names, &["tail", "middle", "first"]);
+                    // Include the accepted totals and count in the diagnostic
+                    // following a successful scope walk as well.
+                    assert!(runtime.work_as(left + 1, WorkKind::ScopeNames).is_err());
+                }
+                observed.push((
+                    result.map_err(|fault| fault.message),
+                    left,
+                    runtime.work_attribution.failure_report(),
+                ));
+            }
+            assert_eq!(observed[0], observed[1], "scope work budget {budget}");
+        }
+
+        let other = Rc::new(Parser::parse("function g(){var [fresh]=[1];}", &mut regexp_work).unwrap());
+        let other_body = &other.templates[0].body;
+        assert!(VarScopeRecipe::from_body(&other, other_body).is_none());
+        let (_, runtime) = &mut runtimes[1];
+        runtime.begin_job();
+        assert_eq!(runtime.invocation_var_names(&other, other_body, Some(0)).unwrap(), ["fresh"]);
+        assert_eq!(runtime.invocation_var_names(&program, body, Some(0)).unwrap(), ["tail", "middle", "first"]);
     }
 
     #[test]
