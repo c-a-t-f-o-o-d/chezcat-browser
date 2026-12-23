@@ -27,6 +27,7 @@ pub struct Decoder {
     /// the CELT decoder ready for the next one.
     warmed: bool,
     final_range: Option<u32>,
+    damaged: u64,
 }
 
 /// Samples of one frame. The second channel is unused for one output.
@@ -44,6 +45,7 @@ impl Decoder {
             mode: None,
             warmed: false,
             final_range: None,
+            damaged: 0,
         })
     }
 
@@ -66,6 +68,11 @@ impl Decoder {
     /// the frame was empty, `None` if it was lost or damaged.
     pub fn final_range(&self) -> Option<u32> {
         self.final_range
+    }
+
+    /// Frames concealed so far because their contents were damaged.
+    pub fn damaged_frames(&self) -> u64 {
+        self.damaged
     }
 
     /// Appends `packet.samples()` samples to each output channel. Empty and
@@ -110,6 +117,7 @@ impl Decoder {
                 *self = before;
             }
             self.final_range = None;
+            self.damaged += 1;
         }
         frame.ok()
     }
@@ -236,9 +244,13 @@ impl Decoder {
         }
         let rate = silk_rate(toc);
         let mut dec = RangeDecoder::new(first);
-        let signals = self
-            .silk
-            .decode(&mut dec, rate, samples / 48, coded, Layer::Redundant)?;
+        let before = self.silk.clone();
+        let layer = Layer::Redundant;
+        let decoded = self.silk.decode(&mut dec, rate, samples / 48, coded, layer);
+        let Ok(signals) = decoded else {
+            self.silk = before;
+            return self.conceal(samples, output);
+        };
         let mut frame = [vec![], vec![]];
         self.resample(rate, signals, &mut frame);
         if self.mode == Some(Mode::Hybrid) {
@@ -365,23 +377,38 @@ fn find_redundancy(
 pub struct StreamDecoder {
     head: OpusHead,
     streams: Vec<Decoder>,
-    gain: f32,
+    routes: Vec<(usize, usize, f32)>,
     /// Samples per channel still to be dropped.
     skip: usize,
+    /// Decoded channels, kept for their memory.
+    decoded: Vec<Vec<f32>>,
 }
 
 impl StreamDecoder {
     /// Fails if `head` breaks a rule of its mapping family, or if the family is
     /// unknown (RFC 8486 section 5.2).
     pub fn new(head: OpusHead) -> Result<Self, OpusError> {
+        let skip = usize::from(head.pre_skip);
+        let mut decoder = Self::untrimmed(head)?;
+        decoder.skip = skip;
+        Ok(decoder)
+    }
+
+    /// Like `new`, for a caller that drops the pre-skip itself.
+    pub fn untrimmed(head: OpusHead) -> Result<Self, OpusError> {
         head.validate()?;
         let streams = (0..head.streams)
             .map(|i| Decoder::new(1 + usize::from(i < head.coupled_streams)))
             .collect::<Result<_, _>>()?;
+        let gain = 10f32.powf(head.output_gain_db() / 20.0);
+        let mut routes = routes(&head.mapping, usize::from(head.channels));
+        routes.iter_mut().for_each(|route| route.2 *= gain);
+        let decoded = usize::from(head.streams) + usize::from(head.coupled_streams);
         Ok(Self {
-            gain: 10f32.powf(head.output_gain_db() / 20.0),
-            skip: usize::from(head.pre_skip),
             streams,
+            routes,
+            skip: 0,
+            decoded: vec![Vec::new(); decoded],
             head,
         })
     }
@@ -398,46 +425,111 @@ impl StreamDecoder {
         self.skip = skip;
     }
 
+    /// See `CeltDecoder::set_phase_inversion`. For all streams.
+    pub fn set_phase_inversion(&mut self, on: bool) {
+        for decoder in self.streams.iter_mut().filter(|d| d.channels == 2) {
+            decoder.set_phase_inversion(on);
+        }
+    }
+
+    /// Frames of all streams concealed so far because they were damaged.
+    pub fn damaged_frames(&self) -> u64 {
+        self.streams.iter().map(Decoder::damaged_frames).sum()
+    }
+
     /// Decodes one packet to interleaved samples with a nominal range of -1 to
     /// 1, not clipped. If the packet is malformed nothing changes.
     pub fn decode(&mut self, data: &[u8]) -> Result<Vec<f32>, OpusError> {
-        let packets = split_multistream(data, self.head.streams)?;
-        let mut packets = packets.iter();
-        self.run(|decoder, output| match packets.next() {
-            Some(packet) => decoder.decode(packet, output),
-            None => Err(OpusError::Truncated),
+        let mut output = Vec::new();
+        self.decode_into(&self.split(data)?, &mut output)?;
+        Ok(output)
+    }
+
+    /// Splits a packet into one for each stream.
+    pub fn split<'a>(&self, data: &'a [u8]) -> Result<Vec<Packet<'a>>, OpusError> {
+        split_multistream(data, self.head.streams)
+    }
+
+    /// Like `decode` for a packet from `split`, but appends to `output`.
+    pub fn decode_into(
+        &mut self,
+        packets: &[Packet<'_>],
+        output: &mut Vec<f32>,
+    ) -> Result<(), OpusError> {
+        self.check(packets)?;
+        self.run(output, |i, decoder, decoded| {
+            decoder.decode(&packets[i], decoded)
         })
+    }
+
+    fn check(&self, packets: &[Packet<'_>]) -> Result<(), OpusError> {
+        if packets.len() != self.streams.len() {
+            return Err(OpusError::CoderParameter);
+        }
+        Ok(())
     }
 
     /// Replaces a lost packet of `samples` samples per channel at 48 kHz.
     pub fn conceal(&mut self, samples: usize) -> Result<Vec<f32>, OpusError> {
-        self.run(|decoder, output| decoder.conceal(samples, output))
+        let mut output = Vec::new();
+        self.conceal_into(samples, &mut output)?;
+        Ok(output)
+    }
+
+    /// Like `conceal`, but appends to `output`.
+    pub fn conceal_into(&mut self, samples: usize, output: &mut Vec<f32>) -> Result<(), OpusError> {
+        self.run(output, |_, decoder, decoded| {
+            decoder.conceal(samples, decoded)
+        })
+    }
+
+    /// Like `conceal_into` for a loss just before the packet `next`, which must
+    /// be decoded next. Its low-rate copies fill the end of the loss.
+    pub fn recover_into(
+        &mut self,
+        next: &[Packet<'_>],
+        samples: usize,
+        output: &mut Vec<f32>,
+    ) -> Result<(), OpusError> {
+        self.check(next)?;
+        self.run(output, |i, decoder, decoded| {
+            // Streams may differ in frame size, but not in what was lost.
+            match samples.checked_sub(next[i].toc.frame_samples() as usize) {
+                Some(before) => {
+                    decoder.conceal(before, decoded)?;
+                    decoder.recover(&next[i], decoded)
+                }
+                None => decoder.conceal(samples, decoded),
+            }
+        })
     }
 
     fn run(
         &mut self,
-        mut step: impl FnMut(&mut Decoder, &mut [Vec<f32>]) -> Result<(), OpusError>,
-    ) -> Result<Vec<f32>, OpusError> {
+        output: &mut Vec<f32>,
+        mut step: impl FnMut(usize, &mut Decoder, &mut [Vec<f32>]) -> Result<(), OpusError>,
+    ) -> Result<(), OpusError> {
+        self.decoded.iter_mut().for_each(Vec::clear);
         // Coupled streams come first and take two decoded channels each.
-        let mut decoded: Vec<Vec<f32>> = Vec::new();
-        for decoder in &mut self.streams {
-            let first = decoded.len();
-            decoded.resize(first + decoder.channels, Vec::new());
-            step(decoder, &mut decoded[first..])?;
+        let mut rest = &mut self.decoded[..];
+        for (i, decoder) in self.streams.iter_mut().enumerate() {
+            let (own, others) = rest.split_at_mut(decoder.channels);
+            step(i, decoder, own)?;
+            rest = others;
         }
-        let samples = decoded.first().map_or(0, Vec::len);
+        let samples = self.decoded.first().map_or(0, Vec::len);
         let drop = self.skip.min(samples);
         self.skip -= drop;
-        let channels = self.channels();
-        let mut output = vec![0.0; (samples - drop) * channels];
-        for (c, i, weight) in routes(&self.head.mapping, channels) {
-            let gain = self.gain * weight;
-            let to = output.iter_mut().skip(c).step_by(channels);
-            for (y, x) in to.zip(&decoded[i][drop..]) {
+        let channels = usize::from(self.head.channels);
+        let start = output.len();
+        output.resize(start + (samples - drop) * channels, 0.0);
+        for &(c, i, gain) in &self.routes {
+            let to = output[start..].iter_mut().skip(c).step_by(channels);
+            for (y, x) in to.zip(&self.decoded[i][drop..]) {
                 *y += gain * x;
             }
         }
-        Ok(output)
+        Ok(())
     }
 }
 
