@@ -9985,8 +9985,18 @@ impl Runtime {
         let mut last = Some(Value::Undefined);
         while let Some(key) = self.loop_next(&mut iterator, host)? {
             self.step()?;
+            let limit = self.limits.heap.objects;
+            let available = limit.saturating_sub(self.objects.len())
+                .saturating_add(self.free_objects.len());
+            let open_body = !matches!(iterator, LoopIterator::ProxyKeys(_))
+                && self.transient_roots.inhibited == 1
+                && self.objects.len() >= limit.saturating_sub(limit / 8)
+                && available <= limit / 4;
             let mut iteration_scope = None;
+            let body_roots = self.root_marker();
+            let mut body_collection_open = false;
             let completion = (|| {
+                if open_body { self.push_transient_value(&key)?; }
                 let body_env = if let Some((kind, pattern)) = lexical {
                     let scope = self.new_lexical_iteration_scope(program, env, kind, *pattern)?;
                     iteration_scope = Some(scope);
@@ -10035,8 +10045,31 @@ impl Runtime {
                     }
                     env
                 };
+                if open_body {
+                    // The outer iterator and last completion remain in Rust
+                    // locals while this body can recursively enter more loops.
+                    // Publish their arena edges before allowing those nested
+                    // bodies to collect at the object identity boundary.
+                    self.push_transient_value(this)?;
+                    self.push_transient_root(function_reachability::Edge::Environment(env))?;
+                    self.push_transient_root(function_reachability::Edge::Environment(body_env))?;
+                    if let Some(value) = &last { self.push_transient_value(value)?; }
+                    match &iterator {
+                        LoopIterator::Keys(source, _) => self.push_transient_value(source)?,
+                        LoopIterator::Values(record) => {
+                            let mut edges = Vec::new();
+                            record.reachability_edges(&mut |edge| edges.push(edge));
+                            for edge in edges { self.push_transient_root(edge)?; }
+                        }
+                        LoopIterator::ProxyKeys(_) => unreachable!(),
+                    }
+                    self.finish_transient_inhibition(outer_marker);
+                    body_collection_open = true;
+                }
                 self.statement(program, *body, body_env, this, host)
             })();
+            if body_collection_open { let _ = self.inhibit_transient_collection(); }
+            if open_body { self.restore_root_marker(body_roots); }
             if let Some(scope) = iteration_scope {
                 self.release_environment(scope);
             }
