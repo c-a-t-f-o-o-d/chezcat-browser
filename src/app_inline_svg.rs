@@ -113,7 +113,8 @@ fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
         "xml:space" => matches!(attr.value.as_str(), "default" | "preserve"),
         // The bounded CSS parser consumes the entire value and cannot
         // produce a URL, a paint server or another declaration.
-        "fill" | "stroke" => css::parse_solid_color(&attr.value).is_some(),
+        "fill" | "stroke" => css::parse_solid_color(&attr.value).is_some()
+            || crate::image::SvgPaint::local_server(&attr.value),
         _ => false,
     }
 }
@@ -185,7 +186,7 @@ fn references(attrs: &[crate::html::Attribute], style: &crate::image::SvgStyle, 
             rest = &rest[end..];
         }
     }
-    for id in style.paint_servers().into_iter().flatten() { push(id)?; }
+    for id in style.local_targets() { push(id)?; }
     Ok(())
 }
 
@@ -949,3 +950,7 @@ mod tests {
 #[cfg(test)]
 #[path = "app_svg_symbol_tests.rs"]
 mod symbol_tests;
+
+#[cfg(test)]
+#[path = "app_svg_presentation_tests.rs"]
+mod presentation_tests;

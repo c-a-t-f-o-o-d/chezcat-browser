@@ -8,6 +8,10 @@ use super::{dimensions, pixel, reserved, Bitmap, ImageResult};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[path="image_svg_dash.rs"]
+mod dash;
+#[path="image_svg_presentation.rs"]
+mod presentation;
 #[path="image_svg_geometry.rs"]
 mod geometry;
 #[path = "image_svg_blend.rs"]
@@ -549,13 +553,21 @@ fn number_attr(node: &Node, key: &str, default: f64, reference: f64) -> ImageRes
     node.attr(key).map_or(Ok(default), |v| length(v, reference))
 }
 
+/// Paint used when a server reference cannot be resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fallback {
+    None,
+    Current,
+    Solid(u32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Paint {
     None,
     Unavailable,
     Solid(u32),
     Current,
-    Server(Arc<str>),
+    Server(Arc<str>, Fallback),
 }
 #[derive(Clone, Copy)]
 enum Cap {
@@ -583,15 +595,19 @@ pub(crate) struct ComputedValues {
 #[derive(Clone, Debug, PartialEq)]
 struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32,detached:bool }
 impl PaintContext {
+    /// No ancestor in this image carries the page cascade.
+    fn root(&self,origin:Option<&Self>)->bool {self.detached||origin.is_none()}
+    fn own_record(&self,origin:Option<&Self>)->bool {
+        match (&self.values,origin.filter(|_|!self.detached).and_then(|origin|origin.values.as_ref())) {
+            (Some(own),Some(parent))=>!Arc::ptr_eq(own,parent),
+            (own,_)=>own.is_some(),
+        }
+    }
     /// Which of color, fill and stroke this element's own declarations set.
     /// Elements without paint declarations share their DOM parent's record.
     fn specified(&self,origin:Option<&Self>)->[bool;3] {
-        let Some(origin)=origin.filter(|_|!self.detached) else {return [true;3];};
-        match (&self.values,&origin.values) {
-            (Some(own),Some(parent)) if !Arc::ptr_eq(own,parent)=>own.specified,
-            (Some(own),None)=>own.specified,
-            _=>[false;3],
-        }
+        if self.detached||origin.is_none() {return [true;3];}
+        self.values.as_ref().filter(|_|self.own_record(origin)).map_or([false;3],|own|own.specified)
     }
 }
 impl ComputedValues {
@@ -628,15 +644,20 @@ impl ComputedValues {
         let mut records=[None;4];
         if let Some(g)=&self.geometry {records[0]=Some((Arc::as_ptr(g) as usize,std::mem::size_of::<geometry::Geometry>()+2*std::mem::size_of::<usize>()));}
         if let Some(p)=self.paint.as_ref().and_then(|p|p.values.as_ref()) {
-            records[1]=Some((Arc::as_ptr(p) as usize,std::mem::size_of::<PaintValues>()+2*std::mem::size_of::<usize>()));
-            for (at,value) in [&p.fill,&p.stroke].into_iter().enumerate() {if let Paint::Server(id)=value {records[at+2]=Some((Arc::as_ptr(id) as *const u8 as usize,(id.len()+3*std::mem::size_of::<usize>()-1)&!(std::mem::size_of::<usize>()-1)));}}
+            records[1]=Some((Arc::as_ptr(p) as usize,std::mem::size_of::<PaintValues>()+2*std::mem::size_of::<usize>()+p.declared_bytes()));
+            for (at,value) in [&p.fill,&p.stroke].into_iter().enumerate() {if let Paint::Server(id,_)=value {records[at+2]=Some((Arc::as_ptr(id) as *const u8 as usize,(id.len()+3*std::mem::size_of::<usize>()-1)&!(std::mem::size_of::<usize>()-1)));}}
         }
         records
     }
-    pub(crate) fn paint_servers(&self)->[Option<&str>;2] {
-        self.paint.as_ref().and_then(|p|p.values.as_ref()).map_or([None;2],|p|[&p.fill,&p.stroke].map(|paint|match paint {
-            Paint::Server(id)=>Some(id.as_ref()),_=>None,
-        }))
+    /// Local targets named by computed paint, clipping and masking.
+    pub(crate) fn local_targets(&self)->impl Iterator<Item=&str> {
+        self.paint.as_ref().and_then(|p|p.values.as_deref()).into_iter().flat_map(|p| {
+            let servers=[&p.fill,&p.stroke].into_iter().filter_map(|paint|match paint {
+                Paint::Server(id,_)=>Some(id.as_ref()),_=>None,
+            });
+            servers.chain(p.declared().filter(|(key,_)|matches!(*key,"clip-path"|"mask"|"mask-image"))
+                .filter_map(|(_,value)|value.and_then(|value|crate::svg_reference::effect(value).ok().flatten())))
+        })
     }
     pub(crate) fn mark_unknown(&mut self, key: &str) {
         if key == "vector-effect" { self.vector_effect = None; }
@@ -693,6 +714,9 @@ struct Style {
     cap: Cap,
     join: Join,
     miter: f64,
+    dash: Option<Arc<[f64]>>,
+    dash_offset: f64,
+    stroke_first: bool,
     visible: bool,
     display: bool,
     overflow_visible: bool,
@@ -727,6 +751,9 @@ impl Default for Style {
             cap: Cap::Butt,
             join: Join::Miter,
             miter: 4.,
+            dash: None,
+            dash_offset: 0.,
+            stroke_first: false,
             visible: true,
             display: true,
             overflow_visible: false,
@@ -738,10 +765,50 @@ impl Default for Style {
 }
 
 impl Style {
+    fn copy(&mut self, from: &Self, key: &str) {
+        match key {
+            "color" => {
+                self.color = from.color;
+                self.color_known = from.color_known;
+            }
+            "fill" => self.fill = from.fill.clone(),
+            "stroke" => self.stroke = from.stroke.clone(),
+            "opacity" => self.opacity = from.opacity,
+            "fill-opacity" => self.fill_alpha = from.fill_alpha,
+            "stroke-opacity" => self.stroke_alpha = from.stroke_alpha,
+            "stroke-width" => self.width = from.width,
+            "stroke-dasharray" => self.dash = from.dash.clone(),
+            "stroke-dashoffset" => self.dash_offset = from.dash_offset,
+            "paint-order" => self.stroke_first = from.stroke_first,
+            "fill-rule" => self.even_odd = from.even_odd,
+            "clip-rule" => self.clip_even_odd = from.clip_even_odd,
+            "clip-path" => self.clip = from.clip.clone(),
+            "mask" => {
+                self.mask = from.mask.clone();
+                self.mask_mode = from.mask_mode;
+            }
+            "mask-image" => self.mask = from.mask.clone(),
+            "mask-type" => self.mask_alpha = from.mask_alpha,
+            "mask-mode" => self.mask_mode = from.mask_mode,
+            "stroke-linecap" => self.cap = from.cap,
+            "stroke-linejoin" => self.join = from.join,
+            "stroke-miterlimit" => self.miter = from.miter,
+            "display" => self.display = from.display,
+            "overflow" => self.overflow_visible = from.overflow_visible,
+            "visibility" => self.visible = from.visible,
+            "stop-color" => {
+                self.stop_color = from.stop_color;
+                self.stop_current = from.stop_current;
+            }
+            "stop-opacity" => self.stop_alpha = from.stop_alpha,
+            _ => {}
+        }
+    }
+
     // currentColor stays symbolic for inheritance, so an unavailable color only
     // refuses the paint that finally depends on it.
     fn available<'a>(&self, paint: &'a Paint) -> &'a Paint {
-        if !self.color_known && matches!(paint, Paint::Current) { &Paint::Unavailable } else { paint }
+        if !self.color_known && matches!(paint, Paint::Current | Paint::Server(_, Fallback::Current)) { &Paint::Unavailable } else { paint }
     }
 }
 
@@ -778,27 +845,6 @@ fn color(text: &str) -> ImageResult<u32> {
     Err(format!("Unsupported SVG color {text:?}. Use hexadecimal or RGB colors."))
 }
 
-fn paint(text: &str) -> ImageResult<Paint> {
-    let value = text.trim();
-    match value {
-        "none" => Ok(Paint::None),
-        "currentColor" | "currentcolor" => Ok(Paint::Current),
-        _ if value.starts_with("url(") => {
-            let inner = value
-                .strip_prefix("url(")
-                .and_then(|v| v.strip_suffix(')'))
-                .ok_or("Invalid SVG paint URL.")?
-                .trim()
-                .trim_matches(['\'', '"']);
-            let id = crate::svg_reference::fragment(inner)
-                .filter(|v| !v.is_empty() && !v.contains(char::is_whitespace))
-                .ok_or("SVG paint servers must be local fragment references.")?;
-            Ok(Paint::Server(id.into()))
-        }
-        _ => color(value).map(Paint::Solid),
-    }
-}
-
 fn local_effect(text: &str) -> ImageResult<Option<Arc<str>>> {
     crate::svg_reference::effect(text).map(|id|id.map(Into::into)).map_err(Into::into)
 }
@@ -821,17 +867,18 @@ fn declarations(text:&str)->ImageResult<Vec<SvgDeclaration>> {
     Ok(out)
 }
 
+/// Apply one declaration. False reports an invalid value, which changes nothing.
 fn style_property(
     style: &mut Style,
     parent: &Style,
     key: &str,
     value: &str,
     viewport: Point,
-) -> ImageResult<()> {
+) -> ImageResult<bool> {
     if key == "vector-effect" {
         style.non_scaling_stroke = vector_effect(value, Some(parent.non_scaling_stroke))
             .ok_or_else(unsupported_effect)?;
-        return Ok(());
+        return Ok(true);
     }
     if key == "isolation" {
         style.isolate = match value.trim().to_ascii_lowercase().as_str() {
@@ -840,81 +887,68 @@ fn style_property(
             "inherit" => parent.isolate,
             _ => return Err("Unsupported SVG isolation.".into()),
         };
-        return Ok(());
+        return Ok(true);
     }
     if key == "mix-blend-mode" {
         style.blend_mode = BlendMode::parse(value, parent.blend_mode)?;
-        return Ok(());
+        return Ok(true);
     }
-    if value == "inherit" {
+    match value.trim().to_ascii_lowercase().as_str() {
         // Resolve explicit inheritance against the parent, not an earlier
         // declaration on this same element. Opacity/display do not otherwise inherit.
-        match key {
-            "color" => {style.color = parent.color;style.color_known=parent.color_known;},
-            "fill" => style.fill = parent.fill.clone(),
-            "stroke" => style.stroke = parent.stroke.clone(),
-            "opacity" => style.opacity = parent.opacity,
-            "fill-opacity" => style.fill_alpha = parent.fill_alpha,
-            "stroke-opacity" => style.stroke_alpha = parent.stroke_alpha,
-            "stroke-width" => style.width = parent.width,
-            "fill-rule" => style.even_odd = parent.even_odd,
-            "clip-rule" => style.clip_even_odd = parent.clip_even_odd,
-            "clip-path" => style.clip = parent.clip.clone(),
-            "mask" => {
-                style.mask = parent.mask.clone();
-                style.mask_mode = parent.mask_mode;
-            }
-            "mask-image" => style.mask = parent.mask.clone(),
-            "mask-type" => style.mask_alpha = parent.mask_alpha,
-            "mask-mode" => style.mask_mode = parent.mask_mode,
-            "stroke-linecap" => style.cap = parent.cap,
-            "stroke-linejoin" => style.join = parent.join,
-            "stroke-miterlimit" => style.miter = parent.miter,
-            "display" => style.display = parent.display,
-            "overflow" => style.overflow_visible = parent.overflow_visible,
-            "visibility" => style.visible = parent.visible,
-            "stop-color" => {
-                style.stop_color = parent.stop_color;
-                style.stop_current = parent.stop_current;
-            }
-            "stop-opacity" => style.stop_alpha = parent.stop_alpha,
-            _ => {}
+        "inherit" => {
+            style.copy(parent, key);
+            return Ok(true);
         }
-        return Ok(());
+        "unset" | "revert" if presentation::inherited(key) => {
+            style.copy(parent, key);
+            return Ok(true);
+        }
+        "initial" | "unset" | "revert" => {
+            style.copy(&Style { overflow_visible: true, ..Style::default() }, key);
+            return Ok(true);
+        }
+        _ => {}
+    }
+    let value = value.trim();
+    let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
+    let fonts = (style.font_size, style.root_font_size);
+    let measure = |text: &str| presentation::length(text, diagonal, fonts);
+    // Each property leaves the previous value in place when its own is invalid.
+    macro_rules! assign {
+        ($target:expr, $value:expr) => {
+            match $value {
+                Some(value) => $target = value,
+                None => return Ok(false),
+            }
+        };
     }
     match key {
         "color" => {
-            style.color_known=!value.eq_ignore_ascii_case("currentcolor")||parent.color_known;
-            style.color = if value.eq_ignore_ascii_case("currentcolor") {
-                parent.color
+            if value.eq_ignore_ascii_case("currentcolor") {
+                style.color = parent.color;
+                style.color_known = parent.color_known;
             } else {
-                color(value)?
+                assign!(style.color, presentation::color(value)?);
+                style.color_known = true;
+            }
+        }
+        "fill" => assign!(style.fill, presentation::paint(value)?),
+        "stroke" => assign!(style.stroke, presentation::paint(value)?),
+        "opacity" => assign!(style.opacity, presentation::alpha(value)?),
+        "fill-opacity" => assign!(style.fill_alpha, presentation::alpha(value)?),
+        "stroke-opacity" => assign!(style.stroke_alpha, presentation::alpha(value)?),
+        "stop-opacity" => assign!(style.stop_alpha, presentation::alpha(value)?),
+        "stroke-width" => assign!(style.width, measure(value)?.filter(|width| *width >= 0.)),
+        "stroke-dasharray" => assign!(style.dash, dash::parse(value, &measure)?),
+        "stroke-dashoffset" => assign!(style.dash_offset, measure(value)?),
+        "fill-rule" | "clip-rule" => {
+            let rule = match value {
+                "nonzero" => Some(false),
+                "evenodd" => Some(true),
+                _ => None,
             };
-        }
-        "fill" => style.fill = paint(value)?,
-        "stroke" => style.stroke = paint(value)?,
-        "opacity" => style.opacity = length(value, 1.)?.clamp(0., 1.),
-        "fill-opacity" => style.fill_alpha = length(value, 1.)?.clamp(0., 1.),
-        "stroke-opacity" => style.stroke_alpha = length(value, 1.)?.clamp(0., 1.),
-        "stroke-width" => {
-            style.width = length(value, viewport.0.hypot(viewport.1) / 2f64.sqrt())?;
-            if style.width < 0. {
-                return Err("SVG stroke width cannot be negative.".into());
-            }
-        }
-        "fill-rule" => {
-            style.even_odd = match value {
-                "nonzero" => false,
-                "evenodd" => true,
-                _ => return Err("Unsupported SVG fill rule.".into()),
-            }
-        }
-        "clip-rule" => {
-            style.clip_even_odd = match value {
-                "nonzero" => false,
-                "evenodd" => true,
-                _ => return Err("Unsupported SVG clip rule.".into()),
-            }
+            if key == "fill-rule" { assign!(style.even_odd, rule) } else { assign!(style.clip_even_odd, rule) }
         }
         "clip-path" => style.clip = local_effect(value)?,
         "mask" | "mask-image" => {
@@ -923,92 +957,65 @@ fn style_property(
                 style.mask_mode = None;
             }
         }
-        "mask-type" => {
-            style.mask_alpha = match value {
-                "alpha" => true,
-                "luminance" => false,
-                _ => return Err("Unsupported SVG mask type.".into()),
-            }
-        }
-        "mask-mode" => {
-            style.mask_mode = match value {
-                "match-source" => None,
-                "alpha" => Some(true),
-                "luminance" => Some(false),
-                _ => return Err("Unsupported SVG mask mode.".into()),
-            }
-        }
-        "stroke-linecap" => {
-            style.cap = match value {
-                "butt" => Cap::Butt,
-                "round" => Cap::Round,
-                "square" => Cap::Square,
-                _ => return Err("Unsupported SVG line cap.".into()),
-            }
-        }
-        "stroke-linejoin" => {
-            style.join = match value {
-                "miter" => Join::Miter,
-                "round" => Join::Round,
-                "bevel" => Join::Bevel,
-                _ => return Err("Unsupported SVG line join.".into()),
-            }
-        }
-        "stroke-miterlimit" => {
-            style.miter = length(value, 1.)?;
-            if style.miter < 1. {
-                return Err("SVG miter limit must be at least one.".into());
-            }
-        }
+        "mask-type" => assign!(style.mask_alpha, match value {
+            "alpha" => Some(true),
+            "luminance" => Some(false),
+            _ => None,
+        }),
+        "mask-mode" => assign!(style.mask_mode, match value {
+            "match-source" => Some(None),
+            "alpha" => Some(Some(true)),
+            "luminance" => Some(Some(false)),
+            _ => None,
+        }),
+        "stroke-linecap" => assign!(style.cap, match value {
+            "butt" => Some(Cap::Butt),
+            "round" => Some(Cap::Round),
+            "square" => Some(Cap::Square),
+            _ => None,
+        }),
+        "stroke-linejoin" => assign!(style.join, match value {
+            "miter" => Some(Join::Miter),
+            "round" => Some(Join::Round),
+            "bevel" => Some(Join::Bevel),
+            _ => None,
+        }),
+        "stroke-miterlimit" => assign!(style.miter, presentation::number(value)?.filter(|limit| *limit >= 0.)),
+        "paint-order" => assign!(style.stroke_first, presentation::stroke_first(value)),
         "display" => style.display = value != "none",
         // Nested viewports are hidden by the user agent style. Without a
         // scrolling mechanism auto shows the content and scroll clips it.
-        "overflow" => {
-            let mut words = value.split_ascii_whitespace();
-            let known = |word: &str| matches!(word, "visible" | "auto" | "hidden" | "scroll" | "clip");
-            style.overflow_visible = match (words.next(), words.next(), words.next()) {
-                (Some(one), None, None) if known(one) => matches!(one, "visible" | "auto"),
-                (Some(one), Some(two), None) if known(one) && known(two) => {
-                    matches!(one, "visible" | "auto") && matches!(two, "visible" | "auto")
-                }
-                (Some("initial" | "unset"), None, None) => true,
-                _ => style.overflow_visible,
-            };
-        }
-        "visibility" => {
-            style.visible = match value {
-                "visible" => true,
-                "hidden" | "collapse" => false,
-                _ => return Err("Unsupported SVG visibility.".into()),
-            }
-        }
+        "overflow" => assign!(style.overflow_visible, presentation::overflow_visible(value)),
+        "visibility" => assign!(style.visible, match value {
+            "visible" => Some(true),
+            "hidden" | "collapse" => Some(false),
+            _ => None,
+        }),
         "stop-color" => {
-            style.stop_current = value.eq_ignore_ascii_case("currentcolor");
-            if !style.stop_current {
-                style.stop_color = color(value)?;
+            if value.eq_ignore_ascii_case("currentcolor") {
+                style.stop_current = true;
+            } else {
+                assign!(style.stop_color, presentation::color(value)?);
+                style.stop_current = false;
             }
         }
-        "stop-opacity" => style.stop_alpha = length(value, 1.)?.clamp(0., 1.),
-        "stroke-dasharray" if value == "none" => {}
-        "filter" if value == "none" => {}
+        "filter" | "marker" | "marker-start" | "marker-mid" | "marker-end" if value == "none" => {}
         "color-interpolation" if matches!(value, "sRGB" | "srgb") => {}
-        "stroke-dasharray"
-        | "stroke-dashoffset"
-        | "filter"
+        "filter"
         | "mask-composite"
         | "mask-position"
         | "mask-size"
         | "mask-repeat"
         | "mask-origin"
         | "mask-clip"
-        | "paint-order"
+        | "marker"
         | "marker-start"
         | "marker-mid"
         | "marker-end"
         | "color-interpolation" => return Err(format!("SVG property {key:?} is not implemented.")),
         _ => {}
     }
-    Ok(())
+    Ok(true)
 }
 
 struct Rule {
@@ -1107,7 +1114,34 @@ fn rules(nodes: &[Node]) -> ImageResult<Vec<Rule>> {
     Ok(out)
 }
 
+/// Apply a value the page cascade already checked. None is unavailable.
+fn declared(style:&mut Style,parent:&Style,key:&str,value:Option<&str>,viewport:Point)->ImageResult<()> {
+    style_property(style,parent,key,value.ok_or("SVG computed paint is unavailable.")?,viewport).map(|_|())
+}
+
 fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,context:Option<&ComputedValues>,origin:Option<&ComputedValues>)->ImageResult<Style> {
+    // The inline document's typed cascade has already applied hints, matched
+    // rules, variables and priority. Do not replay lower-priority raw values.
+    let supplied = |key: &str| context.is_some_and(|c| {
+        matches!(key, "font-size" | "vector-effect")
+            || c.paint.is_some() && PaintValues::property(key)
+    });
+    // Other presentation attributes stay hints below the typed declarations,
+    // which already include the inline style and its priority.
+    let cascade=context.and_then(|c|c.paint.as_ref()).filter(|paint|paint.known);
+    let typed=cascade.and_then(|paint|paint.values.as_deref());
+    let source=origin.and_then(|value|value.paint.as_ref());
+    // Values from ancestors outside this image sit below its own attributes.
+    let ancestors;
+    let parent=match typed.filter(|values|cascade.is_some_and(|paint|paint.root(source))&&values.inherits()) {
+        Some(values)=>{
+            let mut base=parent.clone();
+            if let Some(c)=context{base.font_size=c.font;base.root_font_size=c.root_font;}
+            for (key,value) in values.inherited(){declared(&mut base,parent,key,value,viewport)?;}
+            ancestors=base;&ancestors
+        }
+        None=>parent,
+    };
     let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.mask=None;style.mask_alpha=false;style.mask_mode=None;style.stop_color=0xff000000;style.stop_current=false;style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
     style.non_scaling_stroke = false;
     style.blend_mode = BlendMode::Normal;
@@ -1117,30 +1151,38 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
     fn paint(style:&mut Style,parent:&Style,key:&str,value:&str,viewport:Point,css:bool)->ImageResult<()> {
         if geometry::property(key).is_some(){return Ok(());}
         if key=="font-size"{return geometry::font_size(style,parent,value,css);}
-        style_property(style,parent,key,value,viewport)
+        style_property(style,parent,key,value,viewport).map(|_|())
     }
-    // The inline document's typed cascade has already applied hints, matched
-    // rules, variables and priority. Do not replay lower-priority raw values.
-    let supplied = |key: &str| context.is_some_and(|c| {
-        matches!(key, "font-size" | "vector-effect")
-            || c.paint.is_some() && PaintValues::property(key)
-    });
-    for (key, value) in &node.attrs {
-        if key.starts_with("on") {
-            return Err("SVG event handlers are not executed in image documents.".into());
-        }
-        if !supplied(key) {
-            paint(&mut style, parent, key, value, viewport, false)?;
-        }
+    if node.attrs.iter().any(|(key, _)| key.starts_with("on")) {
+        return Err("SVG event handlers are not executed in image documents.".into());
     }
-    for important in [false, true] {
-        let matched = rules.iter().filter(|r| selector_match(&r.selector, node))
-            .flat_map(|r| &r.properties);
-        for d in matched.chain(&inline) {
-            if d.important == important && !supplied(&d.key) {
-                paint(&mut style, parent, &d.key, &d.value, viewport, true)?;
+    if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;}
+    // Font-relative lengths need this element's final font size.
+    for fonts in [true, false] {
+        for (key, value) in node.attrs.iter().filter(|(key, _)| (key == "font-size") == fonts) {
+            if !supplied(key) {
+                paint(&mut style, parent, key, value, viewport, false)?;
             }
         }
+        for important in [false, true] {
+            let matched = rules.iter().filter(|r| selector_match(&r.selector, node))
+                .flat_map(|r| &r.properties);
+            for d in matched.chain(&inline) {
+                if d.important != important || (d.key == "font-size") != fonts || supplied(&d.key) {
+                    continue;
+                }
+                if cascade.is_some() && presentation::index(&d.key).is_some() {
+                    // The typed cascade owns this value. Only keep refusing
+                    // inline effects that are valid but not implemented.
+                    if !d.value.to_ascii_lowercase().contains("var(") {
+                        paint(&mut style.clone(), parent, &d.key, &d.value, viewport, true)?;
+                    }
+                } else {
+                    paint(&mut style, parent, &d.key, &d.value, viewport, true)?;
+                }
+            }
+        }
+        if fonts && outer && context.is_none() {style.root_font_size=style.font_size;}
     }
     if outer{style.root_font_size=style.font_size;}
     if let Some(context)=context {
@@ -1154,10 +1196,15 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
             // A use instance inherits from its host, not from the ancestors of
             // the definition. Keep the rendering parent's values unless this
             // element's own cascade supplied them.
-            let own=paint.specified(origin.and_then(|value|value.paint.as_ref()));
+            let own=paint.specified(source);
             if own[0]{style.color=values.color.unwrap_or(0);style.color_known=values.color.is_some();}
             if own[1]{style.fill=values.fill.clone();}
             if own[2]{style.stroke=values.stroke.clone();}
+            if paint.own_record(source) {
+                for (key,value) in values.declared() {
+                    declared(&mut style,parent,key,value,viewport)?;
+                }
+            }
         }
         return Ok(style);
     }
@@ -2749,12 +2796,19 @@ impl Renderer<'_> {
             Paint::Unavailable => return Err("SVG computed paint is unavailable.".into()),
             Paint::Solid(color) => return Ok(Some(Brush::Solid(*color))),
             Paint::Current => return Ok(Some(Brush::Solid(current))),
-            Paint::Server(id) => id,
+            Paint::Server(id, fallback) => {
+                let target = self.ids.get(id.as_ref()).copied().filter(|&at| {
+                    matches!(self.nodes[at].name.as_str(), "linearGradient" | "radialGradient" | "pattern")
+                });
+                match (target, fallback) {
+                    (Some(target), _) => target,
+                    (None, Fallback::None) => return Ok(None),
+                    (None, Fallback::Current) => return Ok(Some(Brush::Solid(current))),
+                    (None, Fallback::Solid(color)) => return Ok(Some(Brush::Solid(*color))),
+                }
+            }
         };
-        let mut index = *self
-            .ids
-            .get(id.as_ref())
-            .ok_or("SVG paint server was not found.")?;
+        let mut index = id;
         let host = index;
         let kind = self.nodes[index].name.clone();
         if !matches!(kind.as_str(), "linearGradient" | "radialGradient") {
@@ -2905,6 +2959,47 @@ impl Renderer<'_> {
         })))
     }
 
+    /// The stroke outline of a shape and the matrix that places it.
+    fn outline(&mut self, index: usize, path: &Path, style: &Style, matrix: Matrix) -> ImageResult<Option<(Path, Matrix)>> {
+        // SVG 2 VectorEffects. Compute the outline (including dashes, caps
+        // and joins) in viewport coordinates. The fill and brush still use
+        // the original user space and object bounds.
+        let mut placed = None;
+        if style.non_scaling_stroke {
+            if matrix.inverse().is_none() {
+                return Ok(None);
+            }
+            let mut copy = path.clone();
+            for point in copy.iter_mut().flat_map(|contour| &mut contour.points) {
+                self.work.tick(1)?;
+                *point = matrix.point(*point);
+                check_point(*point)?;
+            }
+            placed = Some(copy);
+        }
+        let matrix = if placed.is_some() { Matrix::ID } else { matrix };
+        let path = placed.as_ref().unwrap_or(path);
+        let Some(pattern) = &style.dash else {
+            return Ok(Some((stroke(path, style, matrix, &mut self.work)?, matrix)));
+        };
+        let author = self.nodes[index].attr("pathLength").and_then(|text| presentation::number(text.trim()).ok().flatten());
+        let scale = match author.filter(|length| *length >= 0.) {
+            Some(length) => dash::length(path, &mut self.work)? / length,
+            None => 1.,
+        };
+        // A zero path length makes every dash longer than the path.
+        if !scale.is_finite() {
+            return Ok(Some((stroke(path, style, matrix, &mut self.work)?, matrix)));
+        }
+        let pattern: Vec<f64> = pattern.iter().map(|value| value * scale).collect();
+        if pattern.iter().sum::<f64>() <= 0. {
+            return Ok(Some((stroke(path, style, matrix, &mut self.work)?, matrix)));
+        }
+        let dot = (!matches!(style.cap, Cap::Butt)).then_some(style.width * 5e-4);
+        let dashes = dash::split(path, &pattern, style.dash_offset * scale, dot, &mut self.work)?;
+        Ok(Some((stroke(&dashes, style, matrix, &mut self.work)?, matrix)))
+    }
+
     fn body(
         &mut self,
         index: usize,
@@ -2957,53 +3052,24 @@ impl Renderer<'_> {
                 if !style.visible {
                     return Ok(());
                 }
-                let mut path = shape(&self.nodes[index], &style, matrix, self.viewport, &mut self.work)?;
+                let path = shape(&self.nodes[index], &style, matrix, self.viewport, &mut self.work)?;
                 let Some(bounds) = bounds(&path) else {
                     return Ok(());
                 };
-                if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
-                    fill(
-                        &path,
-                        matrix,
-                        style.even_odd,
-                        &brush,
-                        style.fill_alpha,
-                        self.width,
-                        self.height,
-                        pixels,
-                        &mut self.work,
-                    )?;
-                }
-                if style.width > 0. {
-                    if let Some(brush) = self.brush(style.available(&style.stroke), style.color, matrix, bounds)? {
-                        // SVG 2 VectorEffects. Compute the outline (including caps
-                        // and joins) in viewport coordinates. The fill and brush
-                        // still use the original user space and object bounds.
-                        let stroke_matrix = if style.non_scaling_stroke {
-                            if matrix.inverse().is_none() {
-                                return Ok(());
-                            }
-                            for point in path.iter_mut().flat_map(|c| &mut c.points) {
-                                self.work.tick(1)?;
-                                *point = matrix.point(*point);
-                                check_point(*point)?;
-                            }
-                            Matrix::ID
-                        } else {
-                            matrix
+                for stroking in [style.stroke_first, !style.stroke_first] {
+                    if !stroking {
+                        if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
+                            fill(&path, matrix, style.even_odd, &brush, style.fill_alpha,
+                                self.width, self.height, pixels, &mut self.work)?;
+                        }
+                    } else if style.width > 0. {
+                        let Some(brush) = self.brush(style.available(&style.stroke), style.color, matrix, bounds)? else {
+                            continue;
                         };
-                        let outline = stroke(&path, style, stroke_matrix, &mut self.work)?;
-                        fill(
-                            &outline,
-                            stroke_matrix,
-                            false,
-                            &brush,
-                            style.stroke_alpha,
-                            self.width,
-                            self.height,
-                            pixels,
-                            &mut self.work,
-                        )?;
+                        if let Some((outline, matrix)) = self.outline(index, &path, style, matrix)? {
+                            fill(&outline, matrix, false, &brush, style.stroke_alpha,
+                                self.width, self.height, pixels, &mut self.work)?;
+                        }
                     }
                 }
             }
@@ -3536,7 +3602,8 @@ mod tests {
         reject("<rect width='3'height='4'/>", "whitespace");
         reject("<rect width='3' width='4'/>", "Duplicate");
         reject("<title>&unknown;</title>", "character references");
-        reject("<rect fill='#ééé'/>", "hexadecimal");
+        // An invalid color keeps the inherited fill.
+        assert_eq!(at(&svg("<rect width='4' height='4' fill='#ééé'/>"), 1, 1), 0xff000000);
         assert!(
             super::super::decode(b"<!DOCTYPE svg [<!ENTITY e 'x'>]><svg/>")
                 .unwrap_err()
@@ -3808,3 +3875,6 @@ mod geometry_tests;
 #[cfg(test)]
 #[path="image_svg_viewport_tests.rs"]
 mod viewport_tests;
+#[cfg(test)]
+#[path="image_svg_presentation_tests.rs"]
+mod presentation_tests;
