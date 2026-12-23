@@ -166,7 +166,8 @@ impl Bridge<'_> {
             .ok_or("Parsed document payload overflow.")?;
         entries.push(Entry::Node(InertNode {
             kind: Kind::Document(DocumentNodes {
-                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:"text/html", encoding:parsed.encoding,
+                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:std::borrow::Cow::Borrowed("text/html"), encoding:parsed.encoding,
+                origin:WINDOW, allow_declarative_shadow_roots:false,
                 implementation, doctype:doctype_position.map(handle), url, base_url_override:None,
                 html:Some(handle(html)), head:Some(handle(head)), body:Some(handle(body)),
                 title:std::mem::take(&mut parsed.title),
@@ -200,7 +201,7 @@ impl Bridge<'_> {
                 .and_then(|bytes|bytes.checked_add(children.capacity()*size_of::<u32>()))
                 .ok_or("Parsed source payload overflow.")?;
             source.children = Vec::new();
-            generated.push(GeneratedNode { node:Rc::new(source), unsafe_nonce:parsed.nonce_unsafe_nodes.contains(&local) });
+            generated.push(GeneratedNode { node:Rc::new(source), unsafe_nonce:parsed.nonce_unsafe_nodes.contains(&local), control:None });
             entries.push(Entry::Node(InertNode {
                 kind:Kind::Parsed { source:ParsedSource::Generated(generated_base+offset), initial_template:None },
                 owner:topology[local].1, parent:topology[local].0, children,

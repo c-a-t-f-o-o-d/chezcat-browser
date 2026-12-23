@@ -137,4 +137,43 @@ impl Forms {
         }
         Ok(plan)
     }
+
+    /// Give an unpublished imported control the changed state of its inert copy.
+    pub(crate) fn restore_copied_state(
+        &self,
+        plan: &mut SelectFormPlan,
+        node: usize,
+        value: Option<&Editor>,
+        checked: Option<bool>,
+        retained_limit: usize,
+        mut charge: impl FnMut(usize, usize) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(control) = plan.additions.get_mut(&node) else { return Ok(()); };
+        if let Some(checked) = checked.filter(|_| matches!(control.kind, Kind::Checkbox | Kind::Radio)) {
+            control.checked = checked;
+            control.dirty_checked = true;
+        }
+        let Some(value) = value.filter(|_| matches!(control.kind, Kind::Text | Kind::TextArea)) else { return Ok(()); };
+        let bytes = value.chars.len().checked_mul(std::mem::size_of::<char>()).ok_or("Imported control value overflow.")?;
+        charge(self.default_scan_work().saturating_add(value.chars.len()), bytes)?;
+        let mut chars = Vec::new();
+        chars.try_reserve_exact(value.chars.len()).map_err(|_| "Imported control value reservation failed.")?;
+        chars.extend_from_slice(&value.chars);
+        plan.retained_bytes = plan.retained_bytes
+            .saturating_sub(control.value.chars.capacity() * std::mem::size_of::<char>())
+            .checked_add(chars.capacity() * std::mem::size_of::<char>())
+            .filter(|bytes| *bytes <= retained_limit)
+            .ok_or("Imported control value exceeds the retained allowance.")?;
+        control.value.cursor = chars.len();
+        control.value.anchor = chars.len();
+        control.value.offset = 0;
+        control.value.chars = chars;
+        control.dirty_value = true;
+        let payload = plan.additions.values().try_fold(self.text_payload(None)?, |total, control|
+            total.checked_add(text_inputs::control_payload(control)?).ok_or_else(|| String::from("Native form payload overflow.")))?;
+        if payload > MAX_TOTAL_VALUE_BYTES {
+            return Err("Combined form names, values and defaults exceed 128 KiB during import.".into());
+        }
+        Ok(())
+    }
 }

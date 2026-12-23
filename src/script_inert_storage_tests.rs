@@ -145,7 +145,7 @@ fn browser_inert_storage_joint_exact_backing_and_copy_refusal_publish_neither_ve
     bridge.state.inert_documents.entries.push(Entry::Parser);
     bridge.state.inert_documents.generated.push(GeneratedNode {
         node: Rc::new(Node { kind: NodeKind::Text("x".into()), children: Vec::new(), namespace: crate::html::Namespace::None }),
-        unsafe_nonce: false,
+        unsafe_nonce: false, control: None,
     });
     assert_eq!(bridge.state.copy_work, 0);
 }
