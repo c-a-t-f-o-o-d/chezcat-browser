@@ -99,13 +99,7 @@ impl Bridge<'_> {
         let copied=work.saturating_add(if map.is_some(){self.state.dom.child_lists.len()}else{0});
         self.state.copies(self.state.dom.child_lists.movement_bytes(copied))?;
         let (handle,replacement,added)=self.prepare_node_list("identity",payload)?;
-        let list = if self.template_receiver(object) {
-            // Parsed template members are exposed only through content.
-            NodeList::Snapshot(Vec::new())
-        } else {
-            NodeList::Children(root)
-        };
-        self.commit_node_list(list,replacement,added,payload);
+        self.commit_node_list(NodeList::Children(root),replacement,added,payload);
         self.state.dom.child_lists.commit(map);
         self.state.dom.child_lists.insert(root, handle);
         Ok(Value::Host(handle))
@@ -223,7 +217,8 @@ impl Bridge<'_> {
             self.state.rebuild(self.doc)?;
             self.state.work(1)?;
             self.check_iframe_child_topology(root)?;
-            let children = &self.doc.nodes.get(root).ok_or("Invalid childNodes owner.")?.children;
+            if root >= self.doc.nodes.len() { return Err("Invalid childNodes owner.".into()); }
+            let children = self.doc.dom_children(root);
             if property == "length" { return Ok(Value::Number(children.len() as f64)); }
             return Ok(collection_index(property).and_then(|index| children.get(index))
                 .map_or(Value::Undefined, |&node| Value::Host(node_handle(node))));
@@ -294,7 +289,7 @@ impl Bridge<'_> {
         while let Some(node)=current {
             self.state.work(1)?;
             let name=tag(self.doc,node);
-            let inert=dom_tree::inert_dom_tag(name,self.doc.scripting_enabled);
+            let inert=self.doc.inert_children(node);
             let visible=(!inert||dom_tree::exposes_query_host(name,self.doc.nodes[node].namespace))
                 &&(self.state.tree.active.get(node).copied().unwrap_or(false)||self.state.detached_nodes.contains(&node));
             if visible&&matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){self.query_push(&mut candidates,node,available)?;}

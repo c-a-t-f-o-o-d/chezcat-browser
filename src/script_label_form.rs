@@ -61,7 +61,7 @@ impl Bridge<'_>{
   while let Some(node)=pending.pop(){
    visited=visited.checked_add(1).filter(|&n|n<=maximum).ok_or("Invalid or cyclic label form tree.")?;self.state.work(lookup)?;
    if self.label_id_matches(node,control,attribute)?{return if physical&&self.form_count_physical_record(node){Ok(if self.label_is_html_form(node)?{Value::Host(node)}else{Value::Null})}else{self.label_checked_form(node)};}
-   if self.template_receiver(node){continue;}
+   if self.template_children_parked(node){continue;}
    let count=self.label_child_count(node)?;
    for at in (0..count).rev(){self.state.work(lookup)?;let child=self.label_child_at(node,at)?;self.label_pending_push(&mut pending,child,available)?;}
   }

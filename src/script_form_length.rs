@@ -42,7 +42,7 @@ impl Bridge<'_>{
    if self.label_element_facts(current).is_some_and(|(ns,tag,_)|ns==Namespace::Html&&tag=="iframe"){
     for at in 0..self.label_child_count(current)?{self.state.work(lookup)?;script_text_content::deadline(self.state)?;if self.label_element_facts(self.label_child_at(current,at)?).is_some(){return Err("Legacy iframe fallback topology requires its native text ownership hooks.".into());}}
    }
-   if !self.template_receiver(current)&&self.label_child_count(current)?>0{self.state.work(lookup)?;current=self.label_child_at(current,0)?;continue;}
+   if !self.template_children_parked(current)&&self.label_child_count(current)?>0{self.state.work(lookup)?;current=self.label_child_at(current,0)?;continue;}
    let mut cursor=current;let mut ascents=0usize;
    loop{
     if cursor==root{script_text_content::deadline(self.state)?;return Ok(Value::Number(length as f64));}

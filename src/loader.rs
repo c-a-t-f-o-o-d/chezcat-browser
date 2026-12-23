@@ -3048,7 +3048,9 @@ pub(crate) fn inert_nodes(doc: &Document, noscript: bool) -> Vec<bool> {
     let mut inert = vec![false; doc.nodes.len()];
     for (i, node) in doc.nodes.iter().enumerate() {
         if inert[i]
-            || matches!(&node.kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "template" | "iframe" | "object") || noscript && tag == "noscript")
+            || matches!(&node.kind, NodeKind::Element { tag, .. }
+                if matches!(tag.as_str(), "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&i)
+                    || noscript && tag == "noscript")
         {
             inert[i] = true;
             for child in &node.children {

@@ -5,8 +5,8 @@ fn failure(message:&str)->(&'static str,String){("NotSupportedError",message.int
 // OPTION descendants retain their independent cloning/lifecycle admission.
 fn needs_clone_hooks(tag:&str)->bool{matches!(tag,"script"|"link"|"img"|"iframe"|"frame"|"object"|"embed"|"input"|"textarea"|"select"|"option"|"button"|"form"|"fieldset"|"audio"|"video"|"source"|"canvas")}
 impl Bridge<'_>{
- fn import_children_count(&self,source:u32)->Option<usize>{if self.template_receiver(source)&&!self.inert_clone_receiver(source)&&self.template_source(source).is_some_and(|(_,initial)|initial.is_some()){return Some(0);}self.inert_children(source).map(<[u32]>::len).or_else(||node_index(source).filter(|&n|self.dom_accessible(n)).map(|n|self.doc.nodes[n].children.len()))}
- fn append_import_children(&self,source:u32,mut push:impl FnMut(u32)){if self.template_receiver(source)&&!self.inert_clone_receiver(source)&&self.template_source(source).is_some_and(|(_,initial)|initial.is_some()){return;}if let Some(children)=self.inert_children(source){for &child in children{push(child);}}else if let Some(index)=node_index(source){for &child in &self.doc.nodes[index].children{push(node_handle(child));}}}
+ fn import_children_count(&self,source:u32)->Option<usize>{if self.template_children_parked(source){return Some(0);}self.inert_children(source).map(<[u32]>::len).or_else(||node_index(source).filter(|&n|self.dom_accessible(n)).map(|n|self.doc.nodes[n].children.len()))}
+ fn append_import_children(&self,source:u32,mut push:impl FnMut(u32)){if self.template_children_parked(source){return;}if let Some(children)=self.inert_children(source){for &child in children{push(child);}}else if let Some(index)=node_index(source){for &child in &self.doc.nodes[index].children{push(node_handle(child));}}}
  pub(in crate::scripting) fn validate_inert_document_import(&mut self,target:u32,source:u32,deep:bool)->Result<bool,(&'static str,String)>{
   if !self.inert_document(target){return Err(("TypeError","Import destination requires a genuine inert Document.".into()));}
   if self.attr_receiver(source){return Ok(false);}

@@ -167,7 +167,7 @@ impl Bridge<'_> {
             self.state.work(text.used_bytes())?;
             Ok(text.utf16_len())
         } else {
-            Ok(item.children.len())
+            Ok(self.doc.dom_children(node).len())
         }
     }
     pub(in crate::scripting) fn range_parent(&mut self, handle: u32) -> Result<Option<u32>, String> {
@@ -742,7 +742,7 @@ impl Bridge<'_> {
                 };
                 output.extend(text.encode_utf16().skip(start).take(count));
             } else {
-                let children = &self.doc.nodes[node].children;
+                let children = self.doc.dom_children(node);
                 self.state.work(children.len())?;
                 stack
                     .try_reserve(children.len())

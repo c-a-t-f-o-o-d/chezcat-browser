@@ -28,7 +28,7 @@ impl Bridge<'_>{
    self.validate_svg_activation_edge(parent,handle).map_err(|message|("NotSupportedError",message))?;
    if node.owner!=owner{return Err(("NotSupportedError","Direct insertion source owners are inconsistent.".into()));}
    let raw=self.parsed_source(raw).ok_or(("NotSupportedError","Direct insertion source payload is unavailable.".into()))?.0;
-   if !template_node_can_park(raw){return Err(("NotSupportedError","Direct insertion requires unsupported activation capabilities or namespace provenance.".into()));}
+   if !template_node_can_promote(raw){return Err(("NotSupportedError","Direct insertion requires unsupported activation capabilities or namespace provenance.".into()));}
    pending.try_reserve(node.children.len()).map_err(|_|("NotSupportedError","Cannot reserve direct insertion descendants.".into()))?;pending.extend(node.children.iter().rev().map(|&child|(child,handle)));
   }
   Ok(())

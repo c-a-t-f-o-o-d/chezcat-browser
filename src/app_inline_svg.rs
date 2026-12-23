@@ -148,7 +148,7 @@ impl<'a> Targets<'a> {
                         found.entry(name).or_insert(Target { node: at, parent });
                     }
                     // Template contents belong to a separate inert document.
-                    if tag == "template" && node.namespace == Namespace::Html { continue; }
+                    if doc.parked_template(at) { continue; }
                 }
                 stack.try_reserve(node.children.len()).map_err(failed)?;
                 stack.extend(node.children.iter().rev().map(|&child| (child, Some(at))));

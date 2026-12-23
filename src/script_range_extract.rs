@@ -75,8 +75,8 @@ impl Bridge<'_>{
    let count=self.inert_children(node).ok_or("Inert Range extraction child links are unavailable.")?.len();self.state.work(count)?;let bytes=count.checked_mul(size_of::<Task>()).ok_or("Inert Range extraction traversal overflow.")?;
    self.extraction_scratch(plan,pending,bytes)?;pending.try_reserve_exact(count).map_err(|_|"Cannot reserve inert Range extraction children.")?;pending.extend(self.inert_children(node).unwrap().iter().rev().map(|&node|Task::Visit{node,parent}));
   }else{
-   let index=self.range_node(node)?;let count=self.doc.nodes[index].children.len();self.state.work(count)?;let bytes=count.checked_mul(size_of::<Task>()).ok_or("Range extraction traversal overflow.")?;
-   self.extraction_scratch(plan,pending,bytes)?;pending.try_reserve_exact(count).map_err(|_|"Cannot reserve extraction child traversal.")?;pending.extend(self.doc.nodes[index].children.iter().rev().map(|&index|Task::Visit{node:node_handle(index),parent}));
+   let index=self.range_node(node)?;let count=self.doc.dom_children(index).len();self.state.work(count)?;let bytes=count.checked_mul(size_of::<Task>()).ok_or("Range extraction traversal overflow.")?;
+   self.extraction_scratch(plan,pending,bytes)?;pending.try_reserve_exact(count).map_err(|_|"Cannot reserve extraction child traversal.")?;pending.extend(self.doc.dom_children(index).iter().rev().map(|&index|Task::Visit{node:node_handle(index),parent}));
   }Ok(())
  }
 }

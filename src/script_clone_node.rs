@@ -100,7 +100,7 @@ impl Bridge<'_> {
     }
 
     fn template_import_source(&self,object:u32)->Option<ImportSource<'_>>{
-        self.inert_import_source(object).or_else(||{if self.template_receiver(object){let index=node_index(object)?;Some(ImportSource::Parsed{node:self.doc.nodes.get(index)?,unsafe_nonce:self.doc.nonce_unsafe_nodes.contains(&index)})}else{None}})
+        self.inert_import_source(object)
     }
     // Inert data acquires a new owner without interpreting its literal text.
     fn passive_inert_noscript_host(&mut self, object:u32)->Result<bool,String>{
@@ -124,13 +124,13 @@ impl Bridge<'_> {
         }))
     }
 
-    fn template_import_children(&self,object:u32)->Option<&[u32]>{if self.template_receiver(object){Some(&[])}else{self.inert_children(object)}}
+    fn template_import_children(&self,object:u32)->Option<&[u32]>{self.inert_children(object)}
     pub(super) fn import_node(&mut self, args: &[Value], fields: Option<&[(&str, Value)]>) -> Result<Value, String> {
         self.validate_import_node_kind(args).map_err(|(_,message)|message)?;
         let Some(Value::Host(source)) = args.first() else { return Err("importNode requires a Node.".into()); };
         let deep=import_subtree(args,fields);
         if self.attr_receiver(*source){return self.clone_attribute_node(*source,Some(DOCUMENT));}
-        if !self.inert_clone_receiver(*source)&&!self.template_receiver(*source) {
+        if !self.inert_clone_receiver(*source) {
             return self.clone_node(*source, deep);
         }
         if !deep&&self.inert_interface(*source)==Some("HTMLTextAreaElement"){return Err("Shallow inert TEXTAREA import requires raw-value cloning; no node was created.".into());}
@@ -239,13 +239,21 @@ impl Bridge<'_> {
         }
         let form_plan=self.prepare_imported_controls(&mut staged,bytes)?;
         let bytes=bytes.checked_add(form_plan.as_ref().map_or(0,|plan|plan.retained_bytes)).ok_or("Imported native control payload overflow.")?;
+        self.publish_template_copies(&templates,deep,staged,bytes,form_plan)
+    }
+
+    // Copied hosts and their separate contents publish together or not at all.
+    fn publish_template_copies(&mut self,templates:&[(u32,u32)],deep:bool,staged:Vec<DetachedCopy>,bytes:usize,
+        form_plan:Option<forms::SelectFormPlan>)->Result<Value,String>
+    {
         if templates.is_empty(){return self.publish_detached_copy(staged,bytes,form_plan);}
+        let base=self.doc.nodes.len();
         let checkpoint=self.template_import_checkpoint();
         let result=(||{
             // Reserve the outer identities before content clones can claim
             // native slots. These unpublished placeholders roll back together.
             self.reserve_detached_import_slots(staged.len(),bytes)?;
-            self.prepare_main_template_contents(&templates,deep)?;
+            self.prepare_main_template_contents(templates,deep)?;
             self.publish_detached_copy_at(base,true,staged,bytes,form_plan)
         })();
         if result.is_err(){self.rollback_template_import(checkpoint);}result
@@ -255,7 +263,6 @@ impl Bridge<'_> {
         self.validate_clone_receiver(object).map_err(|(_, message)| message)?;
         if self.attr_receiver(object){return self.clone_attribute_node(object,None);}
         self.validate_document_clone(object,deep).map_err(|(_,message)|message)?;
-        if self.template_receiver(object)&&!self.inert_clone_receiver(object){return self.import_node(&[Value::Host(object),Value::Bool(deep)],None);}
         if self.inert_clone_receiver(object) {return self.clone_inert_tree(object,deep);}
         let root = self.dom_node(object)?;
         let base = self.doc.nodes.len();
@@ -271,6 +278,7 @@ impl Bridge<'_> {
         let mut staged = Vec::new();
         let mut textareas = Vec::new();
         let mut checkables = Vec::new();
+        let mut templates = Vec::new();
         let mut bytes = 0usize;
         while staged.len() < plan.len() {
             let offset = staged.len();
@@ -289,7 +297,11 @@ impl Bridge<'_> {
             if image{self.validate_plain_image(source)?;}
             let passive_noscript = tag(self.doc,source)=="noscript" && self.movable_noscript_host(source)?;
             let item = &self.doc.nodes[source];
-            let children = if deep { item.children.as_slice() } else { &[] };
+            let children = if deep { self.doc.dom_children(source) } else { &[] };
+            if self.doc.is_template(source) {
+                templates.try_reserve(1).map_err(|_| "Cannot reserve cloned template hosts.")?;
+                templates.push((node_handle(source), node_handle(base + offset)));
+            }
             if style&&children.iter().any(|&child|!matches!(self.doc.nodes[child].kind,NodeKind::Text(_) | NodeKind::Cdata(_))){return Err("Cloned STYLE requires plain direct text children.".into());}
             self.state.work(1 + children.len())?;
             if children.len() > remaining - plan.len() {
@@ -310,7 +322,7 @@ impl Bridge<'_> {
                 let radio = tag == "input" && self.owned_native_radio(source);
                 let checkbox = tag == "input" && self.owned_native_checkbox(source) && self.doc.attr(source,"form").is_none();
                 let svg=item.namespace==crate::html::Namespace::Svg;
-                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || textarea || text_input || radio || checkbox || image || style || script.is_some())
+                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())
                     || attrs.iter().any(|attr| attr.name.namespace.is_empty()
                         && (script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")))) {
                     return Err("Cloning this element or its native state is not implemented.".into());
@@ -409,7 +421,7 @@ impl Bridge<'_> {
         }
         let bytes = bytes.checked_add(form_plan.as_ref().map_or(0, |plan| plan.retained_bytes))
             .ok_or("DOM/native control clone size overflow.")?;
-        self.publish_detached_copy(staged, bytes, form_plan)
+        self.publish_template_copies(&templates, deep, staged, bytes, form_plan)
     }
 
     fn publish_detached_copy(&mut self, staged: Vec<DetachedCopy>, bytes: usize,
@@ -464,6 +476,11 @@ impl Bridge<'_> {
             let (growth,bytes)=self.prepare_main_nodes(count,available)?;(Some(growth),bytes)
         };
         self.doc.nonce_unsafe_nodes.try_reserve(nonce_count).map_err(|_| "DOM clone nonce reservation failed.")?;
+        self.state.work(count)?;
+        let owned = |copy: &DetachedCopy| copy.node.namespace == crate::html::Namespace::Html && !copy.node.children.is_empty()
+            && matches!(&copy.node.kind, NodeKind::Element { tag, .. } if tag == "template");
+        self.doc.ordinary_templates.try_reserve(staged.iter().filter(|copy| owned(copy)).count())
+            .map_err(|_| "Cannot reserve cloned template child ownership.")?;
         // Reserve once through the last started clone, before publishing any node.
         let script_start = staged.iter().rposition(|copy| copy.script.as_ref().is_some_and(|script| script.already_started))
             .map(|offset| self.prepare_dynamic_script_start(base + offset, 0)).transpose()?;
@@ -477,6 +494,7 @@ impl Bridge<'_> {
         for (offset,copy) in staged.into_iter().enumerate() {
             let node = base+offset;
             for (slot,&child) in copy.node.children.iter().enumerate() {self.state.tree.sibling_slots[child]=slot;}
+            if owned(&copy) { self.doc.ordinary_templates.insert(node); }
             if reserved {self.doc.nodes[node]=copy.node;}else{self.doc.nodes.push(copy.node);}
             self.state.dom.created.insert(node);
             self.state.detached_nodes.insert(node);

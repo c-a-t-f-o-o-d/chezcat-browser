@@ -16,8 +16,8 @@ impl Bridge<'_>{
     let count=self.inert_children(range.start.node).ok_or_else(||Fatal("Inert Range insertion child links are unavailable.".into()))?.len();self.state.work(count).map_err(Fatal)?;
     (range.start.node,self.inert_children(range.start.node).unwrap().get(range.start.offset).copied())
    }else{
-    let start=self.range_node(range.start.node).map_err(Fatal)?;self.state.work(self.doc.nodes[start].children.len()).map_err(Fatal)?;
-    let reference=self.doc.nodes[start].children.get(range.start.offset).copied().map(node_handle);(range.start.node,reference)
+    let start=self.range_node(range.start.node).map_err(Fatal)?;self.state.work(self.doc.dom_children(start).len()).map_err(Fatal)?;
+    let reference=self.doc.dom_children(start).get(range.start.offset).copied().map(node_handle);(range.start.node,reference)
    }
   };
   let kind=self.range_native_type(incoming);
