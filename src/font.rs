@@ -487,6 +487,24 @@ impl Font {
         }
     }
 
+    /// Contours of on-curve and off-curve points in em units, with y upward.
+    /// Vector consumers flatten these at their own precision.
+    pub(crate) fn contours(&self, glyph: u16) -> Result<Vec<Vec<(f64, f64, bool)>>> {
+        let mut component_budget = MAX_COMPONENTS;
+        let outline = self.outline(glyph, &mut Vec::new(), &mut component_budget)?;
+        let units = f64::from(self.units);
+        let mut first = 0;
+        Ok(outline
+            .ends
+            .iter()
+            .map(|&end| {
+                let contour = &outline.points[first..=end];
+                first = end + 1;
+                contour.iter().map(|p| (f64::from(p.x) / units, f64::from(p.y) / units, p.on)).collect()
+            })
+            .collect())
+    }
+
     pub fn rasterize(&self, glyph: u16, size: f32) -> Result<GlyphBitmap> {
         if !size.is_finite() || !(0.25..=512.0).contains(&size) {
             return Err("Font pixel size must be between 0.25 and 512.".into());

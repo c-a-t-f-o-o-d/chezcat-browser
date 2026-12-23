@@ -12,6 +12,10 @@ use std::sync::Arc;
 mod dash;
 #[path="image_svg_presentation.rs"]
 mod presentation;
+#[path="image_svg_text.rs"]
+mod text;
+#[path="image_svg_text_style.rs"]
+mod text_style;
 #[path="image_svg_geometry.rs"]
 mod geometry;
 #[path = "image_svg_blend.rs"]
@@ -151,6 +155,28 @@ fn entity_text(text: &str) -> ImageResult<String> {
     Ok(output)
 }
 
+/// Character data keeps its place among the children of text content. Other
+/// elements only need their combined text.
+fn append_text(nodes: &mut Vec<Node>, stack: &[usize], parent: usize, text: &str) -> ImageResult<()> {
+    let content = matches!(nodes[parent].name.as_str(), "text" | "tspan" | "textPath" | "a")
+        && stack.iter().any(|&index| nodes[index].name == "text");
+    if !content {
+        nodes[parent].text.push_str(text);
+        return Ok(());
+    }
+    if let Some(&last) = nodes[parent].children.last().filter(|&&last| nodes[last].name == "#text") {
+        nodes[last].text.push_str(text);
+        return Ok(());
+    }
+    if nodes.len() >= MAX_NODES {
+        return Err("SVG element or nesting limit reached.".into());
+    }
+    let index = nodes.len();
+    nodes.push(Node { name: "#text".into(), attrs: Attributes::new(), children: Vec::new(), parent: Some(parent), text: text.into() });
+    nodes[parent].children.push(index);
+    Ok(())
+}
+
 fn parse_xml(text: &str, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
     let text = text.trim_start_matches('\u{feff}');
     let bytes = text.as_bytes();
@@ -163,7 +189,7 @@ fn parse_xml(text: &str, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
         if bytes[at] != b'<' {
             let end = at + text[at..].find('<').unwrap_or(bytes.len() - at);
             if let Some(&parent) = stack.last() {
-                nodes[parent].text.push_str(&entity_text(&text[at..end])?);
+                append_text(&mut nodes, &stack, parent, &entity_text(&text[at..end])?)?;
             } else if !text[at..end].trim().is_empty() {
                 return Err("SVG text occurs outside the root element.".into());
             }
@@ -187,7 +213,7 @@ fn parse_xml(text: &str, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
             let parent = *stack
                 .last()
                 .ok_or("SVG CDATA needs a containing element.")?;
-            nodes[parent].text.push_str(&text[at + 9..at + 9 + end]);
+            append_text(&mut nodes, &stack, parent, &text[at + 9..at + 9 + end])?;
             at += 9 + end + 3;
             continue;
         }
@@ -705,6 +731,7 @@ struct Style {
     geometry_unknown:u16,
     font_size:f64,
     root_font_size:f64,
+    text: Arc<text_style::TextStyle>,
     even_odd: bool,
     clip_even_odd: bool,
     clip: Option<Arc<str>>,
@@ -742,6 +769,7 @@ impl Default for Style {
             geometry_unknown:0,
             font_size:16.,
             root_font_size:16.,
+            text: Arc::default(),
             even_odd: false,
             clip_even_odd: false,
             clip: None,
@@ -892,6 +920,9 @@ fn style_property(
     if key == "mix-blend-mode" {
         style.blend_mode = BlendMode::parse(value, parent.blend_mode)?;
         return Ok(true);
+    }
+    if let Some(result) = text_style::apply(style, parent, key, value) {
+        return result;
     }
     match value.trim().to_ascii_lowercase().as_str() {
         // Resolve explicit inheritance against the parent, not an earlier
@@ -1147,6 +1178,7 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
     style.blend_mode = BlendMode::Normal;
     style.isolate = false;
     style.overflow_visible = false;
+    style.text = text_style::TextStyle::child(&style.text);
     let inline=node.attr("style").map(declarations).transpose()?.unwrap_or_default();
     fn paint(style:&mut Style,parent:&Style,key:&str,value:&str,viewport:Point,css:bool)->ImageResult<()> {
         if geometry::property(key).is_some(){return Ok(());}
@@ -1159,7 +1191,7 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
     if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;}
     // Font-relative lengths need this element's final font size.
     for fonts in [true, false] {
-        for (key, value) in node.attrs.iter().filter(|(key, _)| (key == "font-size") == fonts) {
+        for (key, value) in node.attrs.iter().filter(|(key, _)| matches!(key.as_str(), "font-size" | "font") == fonts) {
             if !supplied(key) {
                 paint(&mut style, parent, key, value, viewport, false)?;
             }
@@ -1168,7 +1200,7 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
             let matched = rules.iter().filter(|r| selector_match(&r.selector, node))
                 .flat_map(|r| &r.properties);
             for d in matched.chain(&inline) {
-                if d.important != important || (d.key == "font-size") != fonts || supplied(&d.key) {
+                if d.important != important || matches!(d.key.as_str(), "font-size" | "font") != fonts || supplied(&d.key) {
                     continue;
                 }
                 if cascade.is_some() && presentation::index(&d.key).is_some() {
@@ -1182,7 +1214,7 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
                 }
             }
         }
-        if fonts && outer && context.is_none() {style.root_font_size=style.font_size;}
+        if let Some(context)=context {style.font_size=context.font;} else if fonts && outer {style.root_font_size=style.font_size;}
     }
     if outer{style.root_font_size=style.font_size;}
     if let Some(context)=context {
@@ -2513,6 +2545,16 @@ impl Renderer<'_> {
                 }
                 Ok(bounds(&path))
             }
+            "text" => {
+                let mut cells = self.text(index, style, device.multiply(matrix)?)?.cells;
+                for contour in &mut cells {
+                    self.work.tick(contour.points.len())?;
+                    for point in &mut contour.points {
+                        *point = matrix.point(*point);
+                    }
+                }
+                Ok(bounds(&cells))
+            }
             _ => Ok(None),
         }
     }
@@ -2603,8 +2645,8 @@ impl Renderer<'_> {
             "use" => {
                 if let Some(instance) = self.local_use(index, &style)? {
                     if !matches!(self.nodes[instance.target].name.as_str(), "rect" | "circle" | "ellipse"
-                        | "line" | "polygon" | "polyline" | "path") {
-                        return Err("SVG clipPath use must directly reference a supported basic shape or path.".into());
+                        | "line" | "polygon" | "polyline" | "path" | "text") {
+                        return Err("SVG clipPath use must directly reference a supported basic shape, path or text.".into());
                     }
                     self.clip_child(instance.target, &style, matrix.multiply(instance.translation)?)?
                 } else { Clip::Empty }
@@ -2614,6 +2656,10 @@ impl Renderer<'_> {
                     let path = shape(&self.nodes[index], &style, matrix, self.viewport, &mut self.work)?;
                     Clip::geometry(&path, matrix, style.clip_even_odd, &mut self.work)?
                 } else { Clip::Empty }
+            }
+            "text" => {
+                let pieces = self.text(index, &style, matrix)?.pieces;
+                Clip::Union(pieces.iter().map(|(_, path)| Clip::geometry(path, matrix, false, &mut self.work)).collect::<ImageResult<_>>()?)
             }
             _ => return Err(format!("SVG clipPath child {name:?} is not implemented; use shapes, paths or direct shape references.")),
         };
@@ -3000,6 +3046,37 @@ impl Renderer<'_> {
         Ok(Some((stroke(&dashes, style, matrix, &mut self.work)?, matrix)))
     }
 
+    /// Fill and stroke one path in the element's paint order.
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &mut self,
+        index: usize,
+        path: &Path,
+        style: &Style,
+        matrix: Matrix,
+        bounds: Bounds,
+        even_odd: bool,
+        pixels: &mut [u32],
+    ) -> ImageResult<()> {
+        for stroking in [style.stroke_first, !style.stroke_first] {
+            if !stroking {
+                if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
+                    fill(path, matrix, even_odd, &brush, style.fill_alpha,
+                        self.width, self.height, pixels, &mut self.work)?;
+                }
+            } else if style.width > 0. {
+                let Some(brush) = self.brush(style.available(&style.stroke), style.color, matrix, bounds)? else {
+                    continue;
+                };
+                if let Some((outline, matrix)) = self.outline(index, path, style, matrix)? {
+                    fill(&outline, matrix, false, &brush, style.stroke_alpha,
+                        self.width, self.height, pixels, &mut self.work)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn body(
         &mut self,
         index: usize,
@@ -3056,22 +3133,7 @@ impl Renderer<'_> {
                 let Some(bounds) = bounds(&path) else {
                     return Ok(());
                 };
-                for stroking in [style.stroke_first, !style.stroke_first] {
-                    if !stroking {
-                        if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
-                            fill(&path, matrix, style.even_odd, &brush, style.fill_alpha,
-                                self.width, self.height, pixels, &mut self.work)?;
-                        }
-                    } else if style.width > 0. {
-                        let Some(brush) = self.brush(style.available(&style.stroke), style.color, matrix, bounds)? else {
-                            continue;
-                        };
-                        if let Some((outline, matrix)) = self.outline(index, &path, style, matrix)? {
-                            fill(&outline, matrix, false, &brush, style.stroke_alpha,
-                                self.width, self.height, pixels, &mut self.work)?;
-                        }
-                    }
-                }
+                self.paint(index, &path, style, matrix, bounds, style.even_odd, pixels)?;
             }
             "script" => return Err("SVG scripts are not executed in image documents.".into()),
             "image" => {
@@ -3080,12 +3142,17 @@ impl Renderer<'_> {
                         .into(),
                 )
             }
-            "text" | "tspan" | "textPath" => {
-                return Err(
-                    "SVG text rendering is not implemented; convert text to paths for this subset."
-                        .into(),
-                )
+            "text" => {
+                let layout = self.text(index, style, matrix)?;
+                // Paint servers use the box of the complete text element.
+                if let Some(bounds) = bounds(&layout.cells) {
+                    for (style, path) in &layout.pieces {
+                        self.paint(index, path, style, matrix, bounds, false, pixels)?;
+                    }
+                }
             }
+            // Text content elements only render inside text.
+            "tspan" | "textPath" => {}
             _ => return Err(format!("SVG element {name:?} is not implemented.")),
         }
         Ok(())
@@ -3597,7 +3664,7 @@ mod tests {
         }
         reject("<rect onclick='x()'/>", "handlers");
         reject("<image href='https://example.invalid/x'/>", "external");
-        reject("<text>word</text>", "text rendering");
+        reject("<text><textPath href='#x'>word</textPath></text>", "textPath");
         reject("<rect filter='url(#x)'/>", "not implemented");
         reject("<rect width='3'height='4'/>", "whitespace");
         reject("<rect width='3' width='4'/>", "Duplicate");
@@ -3878,3 +3945,6 @@ mod viewport_tests;
 #[cfg(test)]
 #[path="image_svg_presentation_tests.rs"]
 mod presentation_tests;
+#[cfg(test)]
+#[path="image_svg_text_tests.rs"]
+mod text_tests;
