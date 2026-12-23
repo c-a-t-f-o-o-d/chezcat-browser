@@ -42,6 +42,7 @@ impl Runtime {
         program: &Program,
         template: usize,
         values: &[Value],
+        has_parameter_expressions: bool,
     ) -> Result<(), Fault> {
         let function = &program.templates[template];
         // A named arguments parameter suppresses the implicit binding, including
@@ -67,7 +68,7 @@ impl Runtime {
                 return Ok(());
             }
         }
-        let body = if function.has_parameter_expressions(program) {
+        let body = if has_parameter_expressions {
             &[][..]
         } else {
             function.body.as_slice()
