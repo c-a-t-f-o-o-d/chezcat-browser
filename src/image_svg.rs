@@ -16,6 +16,13 @@ mod presentation;
 mod xml;
 use xml::parse_xml;
 pub(super) use xml::looks_like;
+#[path="image_svg_selector.rs"]
+mod selector;
+#[path="image_svg_stylesheet.rs"]
+mod stylesheet;
+use stylesheet::declarations;
+#[path="image_svg_transform.rs"]
+mod transforms;
 #[path="image_svg_document.rs"]
 mod document;
 #[path="image_svg_pattern.rs"]
@@ -523,6 +530,8 @@ struct Style {
     dash_offset: f64,
     paint_order: [presentation::Layer; 3],
     markers: [Option<Arc<str>>; 3],
+    transform: transforms::Transform,
+    variables: stylesheet::Variables,
     visible: bool,
     display: bool,
     overflow_visible: bool,
@@ -562,6 +571,8 @@ impl Default for Style {
             dash_offset: 0.,
             paint_order: presentation::NORMAL_ORDER,
             markers: [None, None, None],
+            transform: transforms::Transform::default(),
+            variables: stylesheet::Variables::default(),
             visible: true,
             display: true,
             overflow_visible: false,
@@ -613,6 +624,7 @@ impl Style {
                 self.stop_current = from.stop_current;
             }
             "stop-opacity" => self.stop_alpha = from.stop_alpha,
+            "transform" | "transform-origin" | "transform-box" => self.transform.copy(&from.transform, key),
             _ => {}
         }
     }
@@ -661,25 +673,6 @@ fn local_effect(text: &str) -> ImageResult<Option<Arc<str>>> {
     crate::svg_reference::effect(text).map(|id|id.map(Into::into)).map_err(Into::into)
 }
 
-#[derive(Clone)]
-struct SvgDeclaration {key:String,value:String,important:bool}
-fn declarations(text:&str)->ImageResult<Vec<SvgDeclaration>> {
-    let mut out=Vec::new();
-    for declaration in text.split(';') {
-        let declaration=declaration.trim();if declaration.is_empty(){continue;}
-        // CSS drops an invalid declaration and keeps the others.
-        let Some((key,value))=declaration.split_once(':') else {continue;};
-        if out.len()>=64{return Err("SVG style declaration limit reached.".into());}
-        let key=key.trim().to_ascii_lowercase();
-        if matches!(key.as_str(),"transform"|"transform-origin"|"transform-box"|"d"){return Err(format!("SVG CSS geometry property {key:?} is not implemented."));}
-        let (value,important)=if let Some((value,priority))=value.rsplit_once('!') {
-            if !priority.trim().eq_ignore_ascii_case("important"){continue;}(value.trim(),true)
-        }else{(value.trim(),false)};
-        out.push(SvgDeclaration{key,value:value.into(),important});
-    }
-    Ok(out)
-}
-
 /// Apply one declaration. False reports an invalid value, which changes nothing.
 fn style_property(
     style: &mut Style,
@@ -705,6 +698,12 @@ fn style_property(
     if key == "mix-blend-mode" {
         style.blend_mode = BlendMode::parse(value, parent.blend_mode)?;
         return Ok(true);
+    }
+    let wide = ["inherit", "initial", "unset", "revert"].iter().any(|word| value.trim().eq_ignore_ascii_case(word));
+    if !wide {
+        if let Some(result) = style.transform.apply(key, value.trim(), (style.font_size, style.root_font_size)) {
+            return result;
+        }
     }
     if let Some(result) = text_style::apply(style, parent, key, value) {
         return result;
@@ -841,108 +840,12 @@ fn style_property(
     Ok(true)
 }
 
-struct Rule {
-    selector: String,
-    specificity: (usize, usize, usize),
-    properties: Vec<SvgDeclaration>,
-}
-fn selector_match(selector: &str, node: &Node) -> bool {
-    let mut at = 0;
-    let bytes = selector.as_bytes();
-    if bytes.first().is_some_and(|b| *b != b'.' && *b != b'#') {
-        while at < bytes.len() && !matches!(bytes[at], b'.' | b'#') {
-            at += 1;
-        }
-        if &selector[..at] != "*" && selector[..at] != node.name {
-            return false;
-        }
-    }
-    while at < bytes.len() {
-        let kind = bytes[at];
-        at += 1;
-        let start = at;
-        while at < bytes.len() && !matches!(bytes[at], b'.' | b'#') {
-            at += 1;
-        }
-        let name = &selector[start..at];
-        let matches = if kind == b'#' {
-            node.attr("id") == Some(name)
-        } else {
-            node.attr("class")
-                .is_some_and(|v| v.split_ascii_whitespace().any(|v| v == name))
-        };
-        if !matches {
-            return false;
-        }
-    }
-    true
-}
-
-fn rules(nodes: &[Node]) -> ImageResult<Vec<Rule>> {
-    let mut out = Vec::new();
-    let mut bytes = 0usize;
-    for node in nodes.iter().filter(|n| n.name == "style") {
-        let mut text = node.text.as_str();
-        while !text.trim().is_empty() {
-            text = text.trim_start();
-            if text.starts_with("/*") {
-                let end = text[2..].find("*/").ok_or("Unclosed SVG CSS comment.")?;
-                text = &text[end + 4..];
-                continue;
-            }
-            let (open, body) = text.split_once('{').ok_or("Invalid SVG stylesheet.")?;
-            let (close, rest) = body
-                .split_once('}')
-                .ok_or("Unclosed SVG stylesheet rule.")?;
-            let properties = declarations(close)?;
-            for selector in open.split(',') {
-                let selector = selector.trim();
-                if selector.is_empty()
-                    || selector.bytes().any(|c| {
-                        !(c.is_ascii_alphanumeric()
-                            || matches!(c, b'-' | b'_' | b'.' | b'#' | b'*'))
-                    })
-                {
-                    return Err(
-                        "SVG stylesheets support simple element, class and id selectors only."
-                            .into(),
-                    );
-                }
-                if out.len() >= 512 {
-                    return Err("SVG stylesheet rule limit reached.".into());
-                }
-                let specificity = (
-                    selector.matches('#').count(),
-                    selector.matches('.').count(),
-                    usize::from(!selector.starts_with(['.', '#', '*'])),
-                );
-                bytes += selector.len()
-                    + properties
-                        .iter()
-                        .map(|d| d.key.len() + d.value.len())
-                        .sum::<usize>();
-                if bytes > 4 * MAX_SOURCE {
-                    return Err("SVG expanded stylesheet limit reached (4 MiB).".into());
-                }
-                out.push(Rule {
-                    selector: selector.into(),
-                    specificity,
-                    properties: properties.clone(),
-                });
-            }
-            text = rest;
-        }
-    }
-    out.sort_by_key(|r| r.specificity);
-    Ok(out)
-}
-
 /// Apply a value the page cascade already checked. None is unavailable.
 fn declared(style:&mut Style,parent:&Style,key:&str,value:Option<&str>,viewport:Point)->ImageResult<()> {
     style_property(style,parent,key,value.ok_or("SVG computed paint is unavailable.")?,viewport).map(|_|())
 }
 
-fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,context:Option<&ComputedValues>,origin:Option<&ComputedValues>)->ImageResult<Style> {
+fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,outer:bool,context:Option<&ComputedValues>,origin:Option<&ComputedValues>)->ImageResult<Style> {
     // The inline document's typed cascade has already applied hints, matched
     // rules, variables and priority. Do not replay lower-priority raw values.
     let supplied = |key: &str| context.is_some_and(|c| {
@@ -970,6 +873,7 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
     style.blend_mode = BlendMode::Normal;
     style.isolate = false;
     style.overflow_visible = false;
+    style.transform = transforms::Transform::default();
     style.text = text_style::TextStyle::child(&style.text);
     let inline=node.attr("style").map(declarations).transpose()?.unwrap_or_default();
     fn paint(style:&mut Style,parent:&Style,key:&str,value:&str,viewport:Point,css:bool)->ImageResult<()> {
@@ -977,6 +881,20 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
         if key=="font-size"{return geometry::font_size(style,parent,value,css);}
         style_property(style,parent,key,value,viewport).map(|_|())
     }
+    if context.is_some() {
+        if let Some(d) = inline.iter().find(|d| matches!(d.key.as_str(), "transform" | "transform-origin" | "transform-box")) {
+            return Err(format!("SVG CSS geometry property {:?} is not implemented.", d.key));
+        }
+    }
+    let declared_here = rules.iter().flat_map(|block| block.iter()).chain(&inline);
+    // The page cascade has already substituted custom properties for inline markup.
+    if context.is_none() {
+        style.variables = stylesheet::variables(&parent.variables, declared_here.clone());
+    }
+    let variables = style.variables.clone();
+    let used = |value: &'_ str| -> String {
+        if context.is_none() { stylesheet::substituted(value, &variables).into_owned() } else { value.to_owned() }
+    };
     // Image documents ignore event handlers. Inline markup must not lose them.
     if context.is_some() && node.attrs.iter().any(|(key, _)| key.starts_with("on")) {
         return Err("SVG event handlers are not executed in image documents.".into());
@@ -986,13 +904,14 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
     for fonts in [true, false] {
         for (key, value) in node.attrs.iter().filter(|(key, _)| matches!(key.as_str(), "font-size" | "font") == fonts) {
             if !supplied(key) {
-                paint(&mut style, parent, key, value, viewport, false)?;
+                // The transform attribute has its own syntax and stays a hint.
+                if key != "transform" {
+                    paint(&mut style, parent, key, &used(value), viewport, false)?;
+                }
             }
         }
         for important in [false, true] {
-            let matched = rules.iter().filter(|r| selector_match(&r.selector, node))
-                .flat_map(|r| &r.properties);
-            for d in matched.chain(&inline) {
+            for d in declared_here.clone() {
                 if d.important != important || matches!(d.key.as_str(), "font-size" | "font") != fonts || supplied(&d.key) {
                     continue;
                 }
@@ -1003,7 +922,7 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
                         paint(&mut style.clone(), parent, &d.key, &d.value, viewport, true)?;
                     }
                 } else {
-                    paint(&mut style, parent, &d.key, &d.value, viewport, true)?;
+                    paint(&mut style, parent, &d.key, &used(&d.value), viewport, true)?;
                 }
             }
         }
@@ -1033,10 +952,13 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
         }
         return Ok(style);
     }
-    for (key,value) in &node.attrs {geometry::apply(&mut style,parent,&node.name,key,value,false,outer)?;}
-    for important in [false,true] {
-        for rule in rules {if selector_match(&rule.selector,node){for d in &rule.properties {if d.important==important{geometry::apply(&mut style,parent,&node.name,&d.key,&d.value,true,outer)?;}}}}
-        for d in &inline {if d.important==important{geometry::apply(&mut style,parent,&node.name,&d.key,&d.value,true,outer)?;}}
+    for (key, value) in node.attrs.iter().filter(|(key, _)| geometry::property(key).is_some()) {
+        geometry::apply(&mut style, parent, &node.name, key, &used(value), false, outer)?;
+    }
+    for important in [false, true] {
+        for d in declared_here.clone().filter(|d| d.important == important && geometry::property(&d.key).is_some()) {
+            geometry::apply(&mut style, parent, &node.name, &d.key, &used(&d.value), true, outer)?;
+        }
     }
     Ok(style)
 }
@@ -2169,10 +2091,10 @@ struct Viewport {
 struct Renderer<'a> {
     nodes: Vec<Node>,
     geometry:Option<&'a [ComputedValues]>,
-    rules: Vec<Rule>,
+    /// Matching style sheet blocks for each element.
+    rules: Vec<Vec<stylesheet::Block>>,
     ids: HashMap<String, usize>,
     styles: Vec<Style>,
-    rule_cost: usize,
     width: usize,
     height: usize,
     viewport: Point,
@@ -2338,7 +2260,8 @@ impl Renderer<'_> {
         if !style.display && self.nodes[index].name != "symbol" {
             return Ok(None);
         }
-        let matrix = matrix.multiply(transform(self.nodes[index].attr("transform"))?)?;
+        let placement = self.placement(index, &style, device.multiply(matrix)?, visited, size)?;
+        let matrix = matrix.multiply(placement)?;
         visited.push(index);
         let result = self.bounds_body(index, &style, matrix, device, visited, size)?;
         visited.pop();
@@ -2483,9 +2406,11 @@ impl Renderer<'_> {
         } else {
             Matrix::ID
         };
+        let style = self.styles[index].clone();
+        let placement = self.placement(index, &style, matrix, &mut Vec::new(), None)?;
         let matrix = matrix
             .multiply(units)?
-            .multiply(transform(self.nodes[index].attr("transform"))?)?;
+            .multiply(placement)?;
         self.enter_clip(index)?;
         let old_viewport = self.viewport;
         if object {
@@ -2520,7 +2445,7 @@ impl Renderer<'_> {
             self.active.pop();
             return Ok(Clip::Empty);
         }
-        let matrix = matrix.multiply(transform(self.nodes[index].attr("transform"))?)?;
+        let matrix = matrix.multiply(self.placement(index, &style, matrix, &mut Vec::new(), None)?)?;
         let mut clip = match name.as_str() {
             "use" => {
                 if let Some(instance) = self.local_use(index, &style)? {
@@ -2702,11 +2627,11 @@ impl Renderer<'_> {
             .iter()
             .map(|(a,b)|a.len()+b.len())
             .sum::<usize>()
-            + self.rule_cost
+            + self.rules[index].iter().flat_map(|block| block.iter()).map(|d| d.key.len() + d.value.len()).sum::<usize>()
             + 1;
         self.work.tick(cost.checked_mul(4).ok_or("SVG style work overflow.")?)?;
         let origin=self.nodes[index].parent;
-        computed(&self.nodes[index], parent, &self.rules, self.viewport,index==0,self.geometry.map(|values|&values[index]),
+        computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.map(|values|&values[index]),
             origin.and_then(|parent|self.geometry.map(|values|&values[parent])))
     }
 
@@ -3080,7 +3005,7 @@ impl Renderer<'_> {
         let matrix = if index == 0 {
             matrix
         } else {
-            matrix.multiply(transform(self.nodes[index].attr("transform"))?)?
+            matrix.multiply(self.placement(index, &style, matrix, &mut Vec::new(), size)?)?
         };
         self.active.push(index);
         if style.opacity < 1. || style.clip.is_some() || style.mask.is_some()
@@ -3243,16 +3168,24 @@ fn rasterize(
     let view_box = parse_view_box(root)?;
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
-    let rules=rules(&nodes)?;
-    let root_style=computed(root,&Style::default(),&rules,fallback,true,geometry.and_then(|values|values.first()),None)?;
-    let explicit_width=geometry::resolve(&root_style,"width",fallback.0)?;
-    let explicit_height=geometry::resolve(&root_style,"height",fallback.1)?;
-    let mut width=explicit_width.unwrap_or(fallback.0);let mut height=explicit_height.unwrap_or(fallback.1);
-    if scalable_view_box.is_some(){
-        if explicit_width.is_some()&&explicit_height.is_none(){height=width*fallback.1/fallback.0;}
-        else if explicit_height.is_some()&&explicit_width.is_none(){width=height*fallback.0/fallback.1;}
-    }
-    if let Some((used_width,used_height))=used {width=used_width as f64;height=used_height as f64;}
+    let context = geometry.and_then(|values| values.first());
+    let measured = |style: &Style| -> ImageResult<(f64, f64)> {
+        if let Some((width, height)) = used {
+            return Ok((width as f64, height as f64));
+        }
+        let explicit = (geometry::resolve(style, "width", fallback.0)?, geometry::resolve(style, "height", fallback.1)?);
+        Ok(match explicit {
+            (Some(width), None) if scalable_view_box.is_some() => (width, width * fallback.1 / fallback.0),
+            (None, Some(height)) if scalable_view_box.is_some() => (height * fallback.0 / fallback.1, height),
+            (width, height) => (width.unwrap_or(fallback.0), height.unwrap_or(fallback.1)),
+        })
+    };
+    // Media queries see the size that the image has without its style sheets.
+    let plain = measured(&computed(root, &Style::default(), &[], fallback, true, context, None)?)?;
+    let environment = crate::css::MediaEnvironment { width: plain.0, height: plain.1, hover: crate::css::Hover::None };
+    let rules = stylesheet::matched(&nodes, environment, &mut work)?;
+    let root_style = computed(root, &Style::default(), &rules[0], fallback, true, context, None)?;
+    let (width, height) = measured(&root_style)?;
     if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
         return Err("SVG image dimensions must be positive.".into());
     }
@@ -3271,18 +3204,10 @@ fn rasterize(
         return Ok(SvgRaster::Painted(Bitmap { width, height, pixels }));
     }
     let (view, viewport) = viewbox(root, scalable_view_box, width as f64, height as f64)?;
-    let matrix = transform(root.attr("transform"))?.multiply(view)?;
-    let rule_cost = rules
-        .iter()
-        .map(|rule| {
-            rule.selector.len()
-                + rule
-                    .properties
-                    .iter()
-                    .map(|d| d.key.len() + d.value.len())
-                    .sum::<usize>()
-        })
-        .sum();
+    // The outermost element is a CSS box, which transforms about its center.
+    let size = (width as f64, height as f64);
+    let fonts = (root_style.font_size, root_style.root_font_size);
+    let matrix = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", fonts)?.multiply(view)?;
     let mut ids = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
         if let Some(id) = node.attr("id") {
@@ -3295,7 +3220,6 @@ fn rasterize(
         geometry,
         rules,
         ids,
-        rule_cost,
         width,
         height,
         viewport,
@@ -3496,11 +3420,11 @@ mod tests {
         let external = svg(r#"<use href="https://example.invalid/logo.svg#x"/><rect width="4" height="4" fill="red"/>"#);
         assert_eq!((at(&external, 1, 1), at(&external, 9, 9)), (0xffff0000, 0));
         reject(
-            r#"<style>g rect {fill:red}</style><rect width="30" height="30"/>"#,
+            r#"<style>g:has(rect) {fill:red}</style><rect width="30" height="30"/>"#,
             "selectors",
         );
         reject(
-            r#"<rect width="30" height="30" style="transform:scale(2)"/>"#,
+            r#"<rect width="30" height="30" style="d:path('M0 0')"/>"#,
             "geometry",
         );
     }
@@ -3835,3 +3759,6 @@ mod servers_tests;
 #[cfg(test)]
 #[path="image_svg_document_tests.rs"]
 mod document_tests;
+#[cfg(test)]
+#[path="image_svg_stylesheet_tests.rs"]
+mod stylesheet_tests;
