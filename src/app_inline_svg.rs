@@ -91,28 +91,6 @@ fn escaped(out: &mut String, text: &str) -> Result<(), String> {
 // SVG 1.1 background buffers can only be read by filter primitives. No such
 // primitive is admitted here. Recognize the legacy container hint without
 // creating a buffer or changing how any unsupported filter is handled.
-fn passive_background_hint(value: &str) -> bool {
-    if value.len() > 256 {
-        return false;
-    }
-    let mut words = value.split_ascii_whitespace();
-    match words.next() {
-        Some("accumulate" | "inherit") => words.next().is_none(),
-        Some("new") => {
-            let mut count = 0;
-            for word in words {
-                let Ok(number) = word.parse::<f64>() else { return false };
-                if !number.is_finite() || count >= 4 || (count >= 2 && number < 0.0) {
-                    return false;
-                }
-                count += 1;
-            }
-            count == 0 || count == 4
-        }
-        _ => false,
-    }
-}
-
 // Rendering a connected shape does not grant permission to transfer or
 // mutate it. Keep references on the DOM allowlist, including their namespaces.
 fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
@@ -128,7 +106,7 @@ fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
     match attr.name.qualified.as_str() {
         "version" if tag == "svg" => matches!(attr.value.as_str(), "1.0" | "1.1" | "2.0"),
         "enable-background" if matches!(tag, "svg" | "g" | "defs" | "symbol" | "mask" | "clipPath") => {
-            passive_background_hint(&attr.value)
+            crate::svg_reference::passive_background_hint(&attr.value)
         }
         // The HTML parser retains this exact qualified spelling. Shape-only
         // islands still reject text, regardless of the whitespace hint.
