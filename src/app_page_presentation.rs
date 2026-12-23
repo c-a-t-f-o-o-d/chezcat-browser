@@ -995,7 +995,7 @@ impl ViewportRequest {
         let reused_cascade = reusable_cascade.is_some();
         let mut svg = if alternate.is_none() {
             page.svg.prepare(document, &page.forms, &self.styles, &mut page.stylesheet_cache,
-                &raster.images, &self.natural_sizes, &self.previous_svg, reusable_cascade, interrupt)
+                &raster.images, &self.natural_sizes, &self.previous_svg, reusable_cascade, reused_cascade, interrupt)
         } else { None };
         let document_checked = |node| {
             page.forms
@@ -1342,11 +1342,13 @@ mod tests {
         let width = |frame: &NativePageFrame| frame.viewport.border_rects[tile].unwrap().width;
 
         let initial = viewport.render(&mut page, &signal).unwrap();
+        assert_eq!(page.svg.source_scans_for_test(), 1);
         let original_styles = page.viewport_cascade.as_ref().unwrap().cascade.styles.as_ptr();
         assert_eq!(width(&initial), 20);
         let generation = initial.dom_generation;
         page.document.title = "New title at the same cascade generation".into();
         let repeated = viewport.render(&mut page, &signal).unwrap();
+        assert_eq!(page.svg.source_scans_for_test(), 1);
         assert_eq!(page.viewport_cascade.as_ref().unwrap().cascade.styles.as_ptr(), original_styles);
         assert_eq!(repeated.dom_generation, generation);
         assert_eq!(repeated.title, page.document.title);
@@ -1381,6 +1383,14 @@ mod tests {
         assert_eq!(width(&resized), 42);
         assert!(Arc::ptr_eq(&page.viewport_cascade.as_ref().unwrap().request, &smaller.cascade_request));
         assert!(!Arc::ptr_eq(&viewport.cascade_request, &smaller.cascade_request));
+        let before_svg = resized.inline_images[&icon].pixels.clone();
+        let scan_count = page.svg.source_scans_for_test();
+        let changed_svg = page.scripting.as_mut().unwrap().console_eval(&mut page.document, &mut page.forms,
+            "document.querySelector('svg rect').setAttribute('fill','#bc1234')");
+        assert_eq!(changed_svg.errors, 0);
+        let updated = smaller.render(&mut page, &signal).unwrap();
+        assert_eq!(page.svg.source_scans_for_test(), scan_count + 1);
+        assert_ne!(updated.inline_images[&icon].pixels, before_svg);
     }
 
     #[test]

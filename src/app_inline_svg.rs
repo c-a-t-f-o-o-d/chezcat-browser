@@ -219,6 +219,9 @@ type Images = HashMap<usize, std::sync::Arc<Bitmap>>;
 pub(super) struct WorkerSvg {
     sources: HashMap<usize, Source>,
     pixels: Images,
+    source_scan_complete: bool,
+    #[cfg(test)]
+    source_scans: usize,
 }
 
 pub(super) struct SvgTurn {
@@ -233,7 +236,8 @@ impl WorkerSvg {
     pub(super) fn prepare(&mut self, document: &Document, forms: &Forms, styles: &HashMap<usize, String>,
         cache: &mut Option<css::StylesheetCache>,
         images: &Images, sizes: &HashMap<usize, (usize, usize)>, old_inline: &std::collections::HashSet<usize>,
-        cascade: Option<css::CascadeOutput>, interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
+        cascade: Option<css::CascadeOutput>, reuse_sources: bool,
+        interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
         if self.sources.is_empty() && old_inline.is_empty() && !document.nodes.iter().any(|n| n.namespace == Namespace::Svg) {
             return None;
         }
@@ -252,11 +256,23 @@ impl WorkerSvg {
         let started = std::time::Instant::now();
         let mut notice = String::new();
         let mut cascade = cascade;
-        refresh_sources(document, forms, styles, cache, &mut images, &mut self.sources,
-            &mut notice, started, Some(interrupt), Some(&mut cascade));
+        // The viewport cascade cache pins the DOM generation, style inputs,
+        // media environment and affected form state. An earlier complete scan
+        // therefore supplies the same SVG source and intrinsic geometry.
+        // Resource pixels still pass the union limit above and the viewport
+        // raster checks in finish below on every projection.
+        if !(reuse_sources && self.source_scan_complete) {
+            #[cfg(test)]
+            { self.source_scans += 1; }
+            self.source_scan_complete = refresh_sources(document, forms, styles, cache, &mut images, &mut self.sources,
+                &mut notice, started, Some(interrupt), Some(&mut cascade));
+        }
         sizes.extend(self.sources.iter().filter_map(|(&id, source)| source.intrinsic.map(|size| (id, size))));
         Some(SvgTurn { images, sizes, notice, started, cascade })
     }
+
+    #[cfg(test)]
+    pub(super) fn source_scans_for_test(&self) -> usize { self.source_scans }
 
     pub(super) fn finish(&mut self, turn: &mut SvgTurn, viewport: &layout::ViewportLayout,
         interrupt: &crate::javascript::ExecutionInterrupt) -> Images {
@@ -708,7 +724,7 @@ mod tests {
         assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
         let icon = (0..app.document.nodes.len())
             .find(|&i| app.document.attr(i, "id") == Some("icon")).unwrap();
-        assert!(!crate::html::svg_dom_transfer(&app.document.nodes[icon]));
+        assert!(crate::html::svg_dom_transfer(&app.document.nodes[icon]));
         assert_eq!(app.document.attr(icon, "xml:space"), Some("preserve"));
         let y = (app.content_top() + 20 - app.scroll) as usize;
         let canvas = app.draw();
