@@ -7181,6 +7181,13 @@ impl Runtime {
             }
             fault
         })?;
+        // Parsing grows these immutable arenas geometrically. Compact a
+        // meaningful excess before the retained-value admission check so
+        // unused slots do not consume the document's persistent value budget.
+        if program.finished_arena_slack() >= 1_048_576 {
+            self.work_as(program.finished_arena_occupied(), WorkKind::ProgramCompilation)?;
+            program.compact_finished_arenas();
+        }
         program.classic_report_url = classic_report_url;
         let program = Rc::new(program);
         if let Some(parameters) = handler_parameters {

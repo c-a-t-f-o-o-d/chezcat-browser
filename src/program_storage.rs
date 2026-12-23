@@ -12,6 +12,33 @@ fn literal(value:&Value)->usize {
     }
 }
 impl Program {
+    pub(super) fn finished_arena_slack(&self) -> usize {
+        fn slack<T>(values: &Vec<T>) -> usize {
+            values.capacity().saturating_sub(values.len()).saturating_mul(std::mem::size_of::<T>())
+        }
+        slack(&self.exprs).saturating_add(slack(&self.stmts))
+            .saturating_add(slack(&self.templates)).saturating_add(slack(&self.classes))
+            .saturating_add(slack(&self.patterns)).saturating_add(slack(&self.body))
+    }
+
+    pub(super) fn finished_arena_occupied(&self) -> usize {
+        fn occupied<T>(values: &Vec<T>) -> usize {
+            values.len().saturating_mul(std::mem::size_of::<T>())
+        }
+        occupied(&self.exprs).saturating_add(occupied(&self.stmts))
+            .saturating_add(occupied(&self.templates)).saturating_add(occupied(&self.classes))
+            .saturating_add(occupied(&self.patterns)).saturating_add(occupied(&self.body))
+    }
+
+    pub(super) fn compact_finished_arenas(&mut self) {
+        self.exprs.shrink_to_fit();
+        self.stmts.shrink_to_fit();
+        self.templates.shrink_to_fit();
+        self.classes.shrink_to_fit();
+        self.patterns.shrink_to_fit();
+        self.body.shrink_to_fit();
+    }
+
     pub(super) fn retained_payload_bytes(&self,mut tick:impl FnMut()->Result<(),Fault>)->Result<usize,Fault> {
         let mut bytes=std::mem::size_of::<Self>()+2*std::mem::size_of::<usize>()+self.source.capacity();
         if let Some(url) = &self.classic_report_url {
