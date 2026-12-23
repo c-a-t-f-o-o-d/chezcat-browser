@@ -100,6 +100,9 @@ pub(super) fn dom_attribute(tag:&str,name:&super::AttributeName,value:&str)->boo
         _=>false,
     };}
     let key=match name.qualified.as_str(){"viewBox"=>"viewbox","preserveAspectRatio"=>"preserveaspectratio","pathLength"=>"pathlength","maskUnits"=>"maskunits","maskContentUnits"=>"maskcontentunits","clipPathUnits"=>"clippathunits","gradientUnits"=>"gradientunits","gradientTransform"=>"gradienttransform","spreadMethod"=>"spreadmethod",name=>name};
+    // The checked template parser preserves this legacy XML spelling as a
+    // null-namespace attribute. Transfer only its bounded passive values.
+    if key=="xml:space"{return matches!(value,"default"|"preserve");}
     if key.contains(':'){return false;}
     let tag=match tag{"clipPath"=>"clippath","linearGradient"=>"lineargradient","radialGradient"=>"radialgradient",name=>name};passive_attribute(tag,key,value)
 }
@@ -178,6 +181,14 @@ mod tests {
             let markup=format!("<svg {attribute}><path d='M0 0'/></svg>");
             assert!(parse_fragment(&markup,"template",true).is_err(),"{attribute}");
         }
+    }
+
+    #[test]
+    fn checked_svg_space_transfer_preserves_bounded_values() {
+        let doc=parse_fragment("<svg id=root xml:space='preserve'><path d='M0 0H1V1Z'/></svg>","template",true).unwrap();
+        assert!(crate::html::svg_dom_transfer(node(&doc,"root")));
+        let doc=parse_fragment("<svg id=root xml:space='default'><path d='M0 0H1V1Z'/></svg>","template",true).unwrap();
+        assert!(crate::html::svg_dom_transfer(node(&doc,"root")));
     }
 
     fn node<'a>(doc: &'a Document, id: &str) -> &'a Node {
