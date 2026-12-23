@@ -158,6 +158,19 @@ mod tests {
         fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { Err("No fixture host call.".into()) }
     }
 
+    #[test]
+    fn repeated_script_calls_100000_timing_fixture() {
+        let mut runtime = Runtime::new();
+        let start = std::time::Instant::now();
+        let result = runtime.execute(
+            "function add_one(value){return value+1;} var total=0; for(var i=0;i<100000;i++)total=add_one(total); total;",
+            &mut NoHost,
+        );
+        eprintln!("SCRIPT_CALL_MICROS={}", start.elapsed().as_micros());
+        assert_eq!(result.unwrap().to_number(), 100000.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
     #[inline(never)]
     fn toward_floor(runtime: &Runtime, entered: usize) -> (usize, Fault) {
         #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", target_pointer_width = "64"))]

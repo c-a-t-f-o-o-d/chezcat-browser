@@ -12913,6 +12913,7 @@ impl Runtime {
             if self.is_derived_script_constructor(index) {
                 self.call_derived_script_value(index, args, this, new_target, host)
             } else {
+                self.check_native_call_stack("Function call")?;
                 self.call_script_value(index, args, this, new_target, host)
             }
         })();
@@ -13338,7 +13339,8 @@ impl Runtime {
     fn call_script_value(
         &mut self, index: usize, args: &[Value], this: Value, new_target: Option<usize>, host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        self.check_native_call_stack("Function call")?;
+        // Ordinary calls passed the native-stack guard in preflight. Script
+        // construction checks immediately before this entry as well.
         let Function::Script {
             program,
             template,
