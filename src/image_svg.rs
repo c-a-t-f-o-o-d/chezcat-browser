@@ -12,6 +12,12 @@ use std::sync::Arc;
 mod dash;
 #[path="image_svg_presentation.rs"]
 mod presentation;
+#[path="image_svg_xml.rs"]
+mod xml;
+use xml::parse_xml;
+pub(super) use xml::looks_like;
+#[path="image_svg_document.rs"]
+mod document;
 #[path="image_svg_pattern.rs"]
 mod pattern;
 #[path="image_svg_marker.rs"]
@@ -89,281 +95,6 @@ impl Work<'_> {
     }
 }
 
-pub(super) fn looks_like(data: &[u8]) -> bool {
-    // A byte limit must not cut a UTF-8 sequence in half. The outer image
-    // loader already caps input; the SVG decoder applies its tighter limit.
-    let Ok(text) = std::str::from_utf8(data) else {
-        return false;
-    };
-    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
-    loop {
-        if rest.starts_with("<svg") {
-            return rest
-                .as_bytes()
-                .get(4)
-                .is_some_and(|c| c.is_ascii_whitespace() || *c == b'>' || *c == b'/');
-        }
-        let ending = if rest.starts_with("<?xml") {
-            "?>"
-        } else if rest.starts_with("<!--") {
-            "-->"
-        } else {
-            return rest.starts_with("<!DOCTYPE svg");
-        };
-        let Some(end) = rest.find(ending) else {
-            return false;
-        };
-        rest = rest[end + ending.len()..].trim_start();
-    }
-}
-
-fn xml_name(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':' | b'.')
-}
-
-fn entity_text(text: &str) -> ImageResult<String> {
-    let mut output = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        output.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-        let end = rest
-            .find(';')
-            .filter(|&n| n <= 16)
-            .ok_or("Invalid SVG XML character reference.")?;
-        let name = &rest[..end];
-        let scalar = match name {
-            "amp" => '&',
-            "lt" => '<',
-            "gt" => '>',
-            "quot" => '"',
-            "apos" => '\'',
-            _ => {
-                let number = if let Some(value) = name.strip_prefix("#x") {
-                    u32::from_str_radix(value, 16).ok()
-                } else if let Some(value) = name.strip_prefix('#') {
-                    value.parse::<u32>().ok()
-                } else {
-                    None
-                };
-                number
-                    .and_then(char::from_u32)
-                    .filter(|&c| c != '\0' && (!c.is_control() || matches!(c, '\n' | '\r' | '\t')))
-                    .ok_or("SVG only supports built-in XML and Unicode character references.")?
-            }
-        };
-        output.push(scalar);
-        rest = &rest[end + 1..];
-    }
-    output.push_str(rest);
-    Ok(output)
-}
-
-/// Character data keeps its place among the children of text content. Other
-/// elements only need their combined text.
-fn append_text(nodes: &mut Vec<Node>, stack: &[usize], parent: usize, text: &str) -> ImageResult<()> {
-    let content = matches!(nodes[parent].name.as_str(), "text" | "tspan" | "textPath" | "a")
-        && stack.iter().any(|&index| nodes[index].name == "text");
-    if !content {
-        nodes[parent].text.push_str(text);
-        return Ok(());
-    }
-    if let Some(&last) = nodes[parent].children.last().filter(|&&last| nodes[last].name == "#text") {
-        nodes[last].text.push_str(text);
-        return Ok(());
-    }
-    if nodes.len() >= MAX_NODES {
-        return Err("SVG element or nesting limit reached.".into());
-    }
-    let index = nodes.len();
-    nodes.push(Node { name: "#text".into(), attrs: Attributes::new(), children: Vec::new(), parent: Some(parent), text: text.into() });
-    nodes[parent].children.push(index);
-    Ok(())
-}
-
-fn parse_xml(text: &str, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
-    let text = text.trim_start_matches('\u{feff}');
-    let bytes = text.as_bytes();
-    let mut nodes = Vec::<Node>::new();
-    let mut stack = Vec::<usize>::new();
-    let mut at = 0usize;
-    let mut declared = false;
-    while at < bytes.len() {
-        work.tick(1)?;
-        if bytes[at] != b'<' {
-            let end = at + text[at..].find('<').unwrap_or(bytes.len() - at);
-            if let Some(&parent) = stack.last() {
-                append_text(&mut nodes, &stack, parent, &entity_text(&text[at..end])?)?;
-            } else if !text[at..end].trim().is_empty() {
-                return Err("SVG text occurs outside the root element.".into());
-            }
-            at = end;
-            continue;
-        }
-        if text[at..].starts_with("<!--") {
-            let end = text[at + 4..]
-                .find("-->")
-                .ok_or("Unterminated SVG XML comment.")?;
-            if text[at + 4..at + 4 + end].contains("--") {
-                return Err("Invalid SVG XML comment.".into());
-            }
-            at += 4 + end + 3;
-            continue;
-        }
-        if text[at..].starts_with("<![CDATA[") {
-            let end = text[at + 9..]
-                .find("]]>")
-                .ok_or("Unterminated SVG CDATA.")?;
-            let parent = *stack
-                .last()
-                .ok_or("SVG CDATA needs a containing element.")?;
-            append_text(&mut nodes, &stack, parent, &text[at + 9..at + 9 + end])?;
-            at += 9 + end + 3;
-            continue;
-        }
-        if text[at..].starts_with("<?") {
-            if !nodes.is_empty()
-                || declared
-                || !text[at..].starts_with("<?xml")
-                || !bytes.get(at + 5).is_some_and(u8::is_ascii_whitespace)
-            {
-                return Err("SVG processing instructions are not supported.".into());
-            }
-            declared = true;
-            let end = text[at + 2..]
-                .find("?>")
-                .ok_or("Unterminated SVG XML declaration.")?;
-            let declaration = &text[at + 2..at + 2 + end];
-            if declaration.contains("encoding")
-                && !declaration.to_ascii_lowercase().contains("utf-8")
-            {
-                return Err("SVG XML must use UTF-8.".into());
-            }
-            at += 2 + end + 2;
-            continue;
-        }
-        if text[at..].starts_with("<!") {
-            return Err("SVG document types and entity declarations are not supported.".into());
-        }
-        at += 1;
-        let closing = bytes.get(at) == Some(&b'/');
-        if closing {
-            at += 1;
-        }
-        let start = at;
-        while bytes.get(at).is_some_and(|&b| xml_name(b)) {
-            at += 1;
-        }
-        if start == at || !bytes[start].is_ascii_alphabetic() {
-            return Err("Invalid SVG XML element name.".into());
-        }
-        let name = &text[start..at];
-        let mut attrs = Vec::new();
-        let mut self_closing = false;
-        loop {
-            let separated = bytes.get(at).is_some_and(u8::is_ascii_whitespace);
-            while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-                at += 1;
-            }
-            match bytes.get(at) {
-                Some(b'>') => {
-                    at += 1;
-                    break;
-                }
-                Some(b'/') if !closing && bytes.get(at + 1) == Some(&b'>') => {
-                    at += 2;
-                    self_closing = true;
-                    break;
-                }
-                None => return Err("Truncated SVG XML tag.".into()),
-                _ if closing => return Err("Invalid SVG closing tag.".into()),
-                _ => {}
-            }
-            if !separated {
-                return Err("SVG XML attributes require whitespace separation.".into());
-            }
-            if attrs.len() >= 64 {
-                return Err("SVG attribute limit reached (64 per element).".into());
-            }
-            let start = at;
-            while bytes.get(at).is_some_and(|&b| xml_name(b)) {
-                at += 1;
-            }
-            if start == at {
-                return Err("Invalid SVG XML attribute name.".into());
-            }
-            let key = &text[start..at];
-            if attrs.iter().any(|(old, _)| old == key) {
-                return Err("Duplicate SVG XML attribute.".into());
-            }
-            while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-                at += 1;
-            }
-            if bytes.get(at) != Some(&b'=') {
-                return Err("SVG XML attributes require values.".into());
-            }
-            at += 1;
-            while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-                at += 1;
-            }
-            let quote = *bytes
-                .get(at)
-                .filter(|&&b| matches!(b, b'\'' | b'"'))
-                .ok_or("SVG attribute values must be quoted.")?;
-            at += 1;
-            let start = at;
-            while bytes.get(at).is_some_and(|&b| b != quote) {
-                if bytes[at] == b'<' {
-                    return Err("Invalid '<' in SVG attribute.".into());
-                }
-                at += 1;
-            }
-            if at == bytes.len() {
-                return Err("Truncated SVG attribute value.".into());
-            }
-            attrs.push((key.to_owned(), entity_text(&text[start..at])?));
-            at += 1;
-        }
-        if closing {
-            let index = stack.pop().ok_or("Unexpected SVG closing tag.")?;
-            if nodes[index].name != name {
-                return Err("Mismatched SVG XML closing tag.".into());
-            }
-        } else {
-            if nodes.len() >= MAX_NODES || stack.len() >= MAX_DEPTH {
-                return Err("SVG XML node or nesting limit reached.".into());
-            }
-            if stack.is_empty() && !nodes.is_empty() {
-                return Err("SVG needs exactly one root element.".into());
-            }
-            let index = nodes.len();
-            nodes.push(Node {
-                name: name.into(),
-                attrs,
-                children: Vec::new(),
-                parent: stack.last().copied(),
-                text: String::new(),
-            });
-            if let Some(&parent) = stack.last() {
-                nodes[parent].children.push(index);
-            }
-            if !self_closing {
-                stack.push(index);
-            }
-        }
-    }
-    if !stack.is_empty() || nodes.first().is_none_or(|n| n.name != "svg") {
-        return Err("SVG root element is missing or unclosed.".into());
-    }
-    if nodes[0]
-        .attr("xmlns")
-        .is_some_and(|value| value != "http://www.w3.org/2000/svg")
-    {
-        return Err("Unsupported SVG namespace.".into());
-    }
-    Ok(nodes)
-}
-
 #[derive(Clone, Copy)]
 struct Matrix([f64; 6]);
 impl Matrix {
@@ -428,9 +159,40 @@ impl<'a> Numbers<'a> {
         self.at < self.text.len()
     }
     fn number(&mut self)->ImageResult<f64> {
-        let value=self.raw_number()?;
+        self.finite()?.ok_or_else(|| "SVG expected a finite number.".into())
+    }
+    /// A number, None for a syntax error, or an error beyond the limit.
+    fn finite(&mut self) -> ImageResult<Option<f64>> {
+        let Ok(value) = self.raw_number() else {
+            return Ok(None);
+        };
         if !value.is_finite()||value.abs()>1e7{return Err("SVG coordinate exceeds its finite 10-million-unit limit.".into());}
-        Ok(value)
+        Ok(Some(value))
+    }
+    /// All parameters of one path segment. None is a syntax error.
+    fn parameters(&mut self, command: u8) -> ImageResult<Option<[f64; 7]>> {
+        let count = match command {
+            b'Z' => 0,
+            b'H' | b'V' => 1,
+            b'M' | b'L' | b'T' => 2,
+            b'S' | b'Q' => 4,
+            b'C' => 6,
+            b'A' => 7,
+            _ => return Ok(None),
+        };
+        let mut out = [0.; 7];
+        for (at, value) in out.iter_mut().enumerate().take(count) {
+            let next = if command == b'A' && matches!(at, 3 | 4) {
+                self.flag().ok().map(f64::from)
+            } else {
+                self.finite()?
+            };
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            *value = next;
+        }
+        Ok(Some(out))
     }
     fn raw_number(&mut self)->ImageResult<f64> {
         self.spaces();
@@ -455,16 +217,14 @@ impl<'a> Numbers<'a> {
             return Err("SVG expected a finite number.".into());
         }
         if b.get(self.at).is_some_and(|v| matches!(*v, b'e' | b'E')) {
-            self.at += 1;
-            if b.get(self.at).is_some_and(|v| matches!(*v, b'+' | b'-')) {
-                self.at += 1;
+            let mut end = self.at + 1;
+            if b.get(end).is_some_and(|v| matches!(*v, b'+' | b'-')) {
+                end += 1;
             }
-            let exponent = self.at;
-            while b.get(self.at).is_some_and(u8::is_ascii_digit) {
-                self.at += 1;
-            }
-            if exponent == self.at {
-                return Err("Invalid SVG numeric exponent.".into());
+            // Without digits the letter starts a unit such as em.
+            while b.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+                self.at = end;
             }
         }
         let value = self.text[start..self.at]
@@ -482,27 +242,27 @@ impl<'a> Numbers<'a> {
             _ => Err("SVG arc flags must be 0 or 1.".into()),
         }
     }
-    fn pair(&mut self) -> ImageResult<Point> {
-        Ok((self.number()?, self.number()?))
-    }
 }
 
-fn numbers(text: &str) -> ImageResult<Vec<f64>> {
+/// A short list of numbers. None is a syntax error.
+fn numbers(text: &str) -> ImageResult<Option<Vec<f64>>> {
     let mut reader = Numbers::new(text);
     let mut out = Vec::new();
     while reader.more() {
-        if out.len() >= 16 {
-            return Err("Too many SVG numeric parameters.".into());
-        }
-        out.push(reader.number()?);
+        let Some(value) = reader.finite()?.filter(|_| out.len() < 16) else {
+            return Ok(None);
+        };
+        out.push(value);
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
+/// An invalid transform list has no effect.
 fn transform(text: Option<&str>) -> ImageResult<Matrix> {
-    let Some(text) = text else {
-        return Ok(Matrix::ID);
-    };
+    Ok(text.map_or(Ok(None), transform_list)?.unwrap_or(Matrix::ID))
+}
+
+fn transform_list(text: &str) -> ImageResult<Option<Matrix>> {
     let mut reader = Numbers::new(text);
     let mut matrix = Matrix::ID;
     let mut count = 0;
@@ -523,14 +283,15 @@ fn transform(text: Option<&str>) -> ImageResult<Matrix> {
         let name = &text[start..reader.at];
         reader.spaces();
         if text.as_bytes().get(reader.at) != Some(&b'(') {
-            return Err("Invalid SVG transform.".into());
+            return Ok(None);
         }
         reader.at += 1;
-        let end = reader.at
-            + text[reader.at..]
-                .find(')')
-                .ok_or("Unclosed SVG transform.")?;
-        let values = numbers(&text[reader.at..end])?;
+        let Some(end) = text[reader.at..].find(')').map(|end| reader.at + end) else {
+            return Ok(None);
+        };
+        let Some(values) = numbers(&text[reader.at..end])? else {
+            return Ok(None);
+        };
         reader.at = end + 1;
         let next = match (name, values.as_slice()) {
             ("matrix", [a, b, c, d, e, f]) => Matrix([*a, *b, *c, *d, *e, *f]),
@@ -550,11 +311,11 @@ fn transform(text: Option<&str>) -> ImageResult<Matrix> {
             }
             ("skewX", [angle]) => Matrix([1., 0., angle.to_radians().tan(), 1., 0., 0.]),
             ("skewY", [angle]) => Matrix([1., angle.to_radians().tan(), 0., 1., 0., 0.]),
-            _ => return Err("Unsupported SVG transform or parameter count.".into()),
+            _ => return Ok(None),
         };
         matrix = matrix.multiply(next)?;
     }
-    Ok(matrix)
+    Ok(Some(matrix))
 }
 
 fn length(text: &str, reference: f64) -> ImageResult<f64> {
@@ -580,7 +341,20 @@ fn length(text: &str, reference: f64) -> ImageResult<f64> {
 }
 
 fn number_attr(node: &Node, key: &str, default: f64, reference: f64) -> ImageResult<f64> {
-    node.attr(key).map_or(Ok(default), |v| length(v, reference))
+    let Some(text) = node.attr(key) else {
+        return Ok(default);
+    };
+    // Invalid values use the default. Valid units that need a font or the
+    // window stay an explicit error in length().
+    let mut reader = Numbers::new(text);
+    let valid = reader.finite()?.is_some();
+    let unit = text[reader.at..].trim();
+    if (!valid && !text.contains('('))
+        || valid && !matches!(unit, "" | "%") && !unit.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return Ok(default);
+    }
+    length(text, reference)
 }
 
 /// Paint used when a server reference cannot be resolved.
@@ -893,12 +667,13 @@ fn declarations(text:&str)->ImageResult<Vec<SvgDeclaration>> {
     let mut out=Vec::new();
     for declaration in text.split(';') {
         let declaration=declaration.trim();if declaration.is_empty(){continue;}
-        let (key,value)=declaration.split_once(':').ok_or("Invalid SVG style declaration.")?;
+        // CSS drops an invalid declaration and keeps the others.
+        let Some((key,value))=declaration.split_once(':') else {continue;};
         if out.len()>=64{return Err("SVG style declaration limit reached.".into());}
         let key=key.trim().to_ascii_lowercase();
         if matches!(key.as_str(),"transform"|"transform-origin"|"transform-box"|"d"){return Err(format!("SVG CSS geometry property {key:?} is not implemented."));}
         let (value,important)=if let Some((value,priority))=value.rsplit_once('!') {
-            if !priority.trim().eq_ignore_ascii_case("important"){return Err("Invalid SVG declaration priority.".into());}(value.trim(),true)
+            if !priority.trim().eq_ignore_ascii_case("important"){continue;}(value.trim(),true)
         }else{(value.trim(),false)};
         out.push(SvgDeclaration{key,value:value.into(),important});
     }
@@ -1202,7 +977,8 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
         if key=="font-size"{return geometry::font_size(style,parent,value,css);}
         style_property(style,parent,key,value,viewport).map(|_|())
     }
-    if node.attrs.iter().any(|(key, _)| key.starts_with("on")) {
+    // Image documents ignore event handlers. Inline markup must not lose them.
+    if context.is_some() && node.attrs.iter().any(|(key, _)| key.starts_with("on")) {
         return Err("SVG event handlers are not executed in image documents.".into());
     }
     if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;}
@@ -1457,11 +1233,16 @@ fn trace_path(
             reader.at += 1;
         }
         let upper = command.to_ascii_uppercase();
+        // A path renders up to the segment with an error.
+        // https://www.w3.org/TR/SVG2/paths.html#PathDataErrorHandling
+        let Some(p) = reader.parameters(upper)?.filter(|_| upper == b'M' || !path.is_empty()) else {
+            break;
+        };
         let relative = command.is_ascii_lowercase();
         let offset = if relative { current } else { (0., 0.) };
         let point = |p: Point| (p.0 + offset.0, p.1 + offset.1);
         if upper == b'M' {
-            let p = point(reader.pair()?);
+            let p = point((p[0], p[1]));
             let mut contour = Contour {
                 points: Vec::new(),
                 closed: false,
@@ -1496,21 +1277,21 @@ fn trace_path(
                 }
             }
             b'L' => {
-                current = point(reader.pair()?);
+                current = point((p[0], p[1]));
                 add(contour, current, work)?;
             }
             b'H' => {
-                current.0 = reader.number()? + offset.0;
+                current.0 = p[0] + offset.0;
                 add(contour, current, work)?;
             }
             b'V' => {
-                current.1 = reader.number()? + offset.1;
+                current.1 = p[0] + offset.1;
                 add(contour, current, work)?;
             }
             b'C' => {
-                let a = point(reader.pair()?);
-                let b = point(reader.pair()?);
-                let end = point(reader.pair()?);
+                let a = point((p[0], p[1]));
+                let b = point((p[2], p[3]));
+                let end = point((p[4], p[5]));
                 cubic(contour, [current, a, b, end], matrix, work)?;
                 if let Some(vertices) = &mut vertices {
                     vertices.cubic([current, a, b, end]);
@@ -1527,8 +1308,8 @@ fn trace_path(
                 } else {
                     current
                 };
-                let b = point(reader.pair()?);
-                let end = point(reader.pair()?);
+                let b = point((p[0], p[1]));
+                let end = point((p[2], p[3]));
                 cubic(contour, [current, a, b, end], matrix, work)?;
                 if let Some(vertices) = &mut vertices {
                     vertices.cubic([current, a, b, end]);
@@ -1537,8 +1318,10 @@ fn trace_path(
                 current = end;
             }
             b'Q' | b'T' => {
+                let (q, end) = if upper == b'Q' { ((p[0], p[1]), (p[2], p[3])) } else { ((0., 0.), (p[0], p[1])) };
+                let end = point(end);
                 let q = if upper == b'Q' {
-                    point(reader.pair()?)
+                    point(q)
                 } else if matches!(previous, b'Q' | b'T') {
                     (
                         2. * current.0 - quadratic_control.0,
@@ -1547,7 +1330,6 @@ fn trace_path(
                 } else {
                     current
                 };
-                let end = point(reader.pair()?);
                 let a = (
                     current.0 + (q.0 - current.0) * 2. / 3.,
                     current.1 + (q.1 - current.1) * 2. / 3.,
@@ -1564,11 +1346,9 @@ fn trace_path(
                 current = end;
             }
             b'A' => {
-                let radii = reader.pair()?;
-                let angle = reader.number()?;
-                let large = reader.flag()?;
-                let sweep = reader.flag()?;
-                let end = point(reader.pair()?);
+                let (radii, angle) = ((p[0], p[1]), p[2]);
+                let (large, sweep) = (p[3] != 0., p[4] != 0.);
+                let end = point((p[5], p[6]));
                 let directions = arc(
                     contour, current, end, radii, angle, large, sweep, matrix, work,
                 )?;
@@ -1577,7 +1357,7 @@ fn trace_path(
                 }
                 current = end;
             }
-            _ => return Err("Unsupported SVG path command or missing parameters.".into()),
+            _ => break,
         }
         if let Some(vertices) = vertices.as_deref_mut().filter(|_| matches!(upper, b'L' | b'H' | b'V')) {
             vertices.line(from, current);
@@ -1678,7 +1458,11 @@ fn shape(node: &Node, style:&Style, matrix: Matrix, viewport: Point, work: &mut 
         "polyline" | "polygon" => {
             let mut values = Numbers::new(node.attr("points").unwrap_or(""));
             while values.more() {
-                add(&mut contour, values.pair()?, work)?;
+                // The list ends at its first error, as path data does.
+                let Some([x, y, ..]) = values.parameters(b'L')? else {
+                    break;
+                };
+                add(&mut contour, (x, y), work)?;
             }
             contour.closed = node.name == "polygon";
         }
@@ -2418,8 +2202,10 @@ impl Renderer<'_> {
         let Some(href) = node.attr("href").or_else(|| node.attr("xlink:href")) else {
             return Ok(None);
         };
-        let id = crate::svg_reference::fragment(href)
-            .ok_or("SVG use cannot fetch external resources.")?;
+        let Some(id) = crate::svg_reference::fragment(href) else {
+            // An image document never requests the resource and renders nothing.
+            return if self.geometry.is_none() { Ok(None) } else { Err("SVG use cannot fetch external resources.".into()) };
+        };
         let Some(&target) = self.ids.get(id) else {
             return Ok(None);
         };
@@ -2545,6 +2331,9 @@ impl Renderer<'_> {
         {
             return Ok(None);
         }
+        if !document::admitted(&self.nodes[index]) {
+            return Ok(None);
+        }
         let style = self.style(index, parent)?;
         if !style.display && self.nodes[index].name != "symbol" {
             return Ok(None);
@@ -2601,6 +2390,10 @@ impl Renderer<'_> {
             "svg" | "g" | "a" | "clipPath" | "mask" => {
                 self.bounds_children(index, style, matrix, device, visited)
             }
+            "switch" => match self.selected(index) {
+                Some(child) => self.bounds_node(child, style, matrix, device, visited, None),
+                None => Ok(None),
+            },
             "use" => {
                 let Some(instance) = self.local_use(index, style)? else {
                     return Ok(None);
@@ -2718,7 +2511,7 @@ impl Renderer<'_> {
 
     fn clip_child(&mut self, index: usize, parent: &Style, matrix: Matrix) -> ImageResult<Clip> {
         let name = self.nodes[index].name.clone();
-        if matches!(name.as_str(), "title" | "desc" | "metadata") {
+        if document::inert(&name) || !document::admitted(&self.nodes[index]) {
             return Ok(Clip::Empty);
         }
         self.enter_clip(index)?;
@@ -3230,12 +3023,20 @@ impl Renderer<'_> {
                 };
                 self.paint(index, &path, style, matrix, bounds, style.even_odd, pixels)?;
             }
-            "script" => return Err("SVG scripts are not executed in image documents.".into()),
+            "switch" => {
+                if let Some(child) = self.selected(index) {
+                    self.element(child, style, matrix, pixels, None)?;
+                }
+            }
             "image" => {
-                return Err(
-                    "Nested images and external resource fetches in SVG are not implemented."
-                        .into(),
-                )
+                let href = self.nodes[index].attr("href").or_else(|| self.nodes[index].attr("xlink:href")).unwrap_or("").trim_start();
+                if self.geometry.is_some() || href.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+                    return Err("Nested images and external resource fetches in SVG are not implemented.".into());
+                }
+                // An image document never requests external images.
+            }
+            "foreignObject" => {
+                return Err("SVG element \"foreignObject\" is not implemented in static image documents.".into())
             }
             "text" => {
                 let layout = self.text(index, style, matrix)?;
@@ -3248,6 +3049,8 @@ impl Renderer<'_> {
             }
             // Text content elements only render inside text.
             "tspan" | "textPath" => {}
+            // Unknown elements never render. Inline markup keeps them explicit.
+            _ if self.geometry.is_none() => {}
             _ => return Err(format!("SVG element {name:?} is not implemented.")),
         }
         Ok(())
@@ -3265,6 +3068,9 @@ impl Renderer<'_> {
             return Err("SVG rendering/reference nesting limit or cycle reached.".into());
         }
         self.work.tick(1)?;
+        if index != 0 && (document::inert(&self.nodes[index].name) || !document::admitted(&self.nodes[index])) {
+            return Ok(());
+        }
         let style = self.style(index, parent)?;
         // A directly referenced symbol always renders, whatever its display.
         let instance = size.is_some() && self.nodes[index].name == "symbol";
@@ -3299,15 +3105,15 @@ impl Renderer<'_> {
     }
 }
 
-/// Negative dimensions invalidate the attribute. Zero disables rendering
+/// Invalid numbers and negative dimensions invalidate the attribute. Zero disables rendering
 /// but supplies neither intrinsic dimensions nor an aspect ratio.
 fn parse_view_box(node: &Node) -> ImageResult<Option<[f64; 4]>> {
     let Some(value) = node.attr("viewBox") else {
         return Ok(None);
     };
-    let values: [f64; 4] = numbers(value)?
-        .try_into()
-        .map_err(|_| "Invalid SVG viewBox dimensions.")?;
+    let Some(values) = numbers(value)?.and_then(|values| <[f64; 4]>::try_from(values).ok()) else {
+        return Ok(None);
+    };
     Ok((values[2] >= 0. && values[3] >= 0.).then_some(values))
 }
 
@@ -3320,46 +3126,11 @@ fn viewbox(
     let Some([x, y, w, h]) = view_box else {
         return Ok((Matrix::ID, (width, height)));
     };
-    let policy = node.attr("preserveAspectRatio").unwrap_or("xMidYMid meet");
-    let mut parts = policy.split_ascii_whitespace();
-    let mut align = parts.next().unwrap_or("xMidYMid");
-    if align == "defer" {
-        align = parts.next().unwrap_or("xMidYMid");
-    }
-    let mode = parts.next().unwrap_or("meet");
-    if parts.next().is_some() {
-        return Err("Invalid SVG preserveAspectRatio.".into());
-    }
-    if align == "none" {
-        return Ok((
-            Matrix([
-                width / w,
-                0.,
-                0.,
-                height / h,
-                -x * width / w,
-                -y * height / h,
-            ]),
-            (w, h),
-        ));
-    }
-    let scale = match mode {
-        "meet" => (width / w).min(height / h),
-        "slice" => (width / w).max(height / h),
-        _ => return Err("Unsupported SVG aspect-ratio fitting mode.".into()),
+    let (align, slice) = aspect_ratio(node.attr("preserveAspectRatio").unwrap_or("")).unwrap_or((Some((0.5, 0.5)), false));
+    let Some((horizontal, vertical)) = align else {
+        return Ok((Matrix([width / w, 0., 0., height / h, -x * width / w, -y * height / h]), (w, h)));
     };
-    let (horizontal, vertical) = match align {
-        "xMinYMin" => (0., 0.),
-        "xMidYMin" => (0.5, 0.),
-        "xMaxYMin" => (1., 0.),
-        "xMinYMid" => (0., 0.5),
-        "xMidYMid" => (0.5, 0.5),
-        "xMaxYMid" => (1., 0.5),
-        "xMinYMax" => (0., 1.),
-        "xMidYMax" => (0.5, 1.),
-        "xMaxYMax" => (1., 1.),
-        _ => return Err("Unsupported SVG aspect-ratio alignment.".into()),
-    };
+    let scale = if slice { (width / w).max(height / h) } else { (width / w).min(height / h) };
     Ok((
         Matrix([
             scale,
@@ -3371,6 +3142,32 @@ fn viewbox(
         ]),
         (w, h),
     ))
+}
+
+/// Alignment and whether the content covers the viewport. An alignment of
+/// None stretches, and an invalid value returns None.
+fn aspect_ratio(text: &str) -> Option<(Option<Point>, bool)> {
+    let mut parts = text.split_ascii_whitespace().peekable();
+    parts.next_if_eq(&"defer");
+    let align = match parts.next()? {
+        "none" => None,
+        word => {
+            let position = |word: &str| match word {
+                "Min" => Some(0.),
+                "Mid" => Some(0.5),
+                "Max" => Some(1.),
+                _ => None,
+            };
+            let word = word.strip_prefix('x').filter(|word| word.is_ascii() && word.len() == 7)?;
+            Some((position(&word[..3])?, position(word[3..].strip_prefix('Y')?)?))
+        }
+    };
+    let slice = match parts.next() {
+        None | Some("meet") => false,
+        Some("slice") => true,
+        _ => return None,
+    };
+    parts.next().is_none().then_some((align, slice))
 }
 
 pub(super) fn decode(data:&[u8],check:&dyn Fn()->ImageResult<()>)->ImageResult<Bitmap> {
@@ -3418,12 +3215,14 @@ fn rasterize(
         check,
     };
     check()?;
-    let nodes = parse_xml(text, &mut work)?;
+    let nodes = parse_xml(text, geometry.is_none(), &mut work)?;
     if let Some(values)=geometry {
         if values.len()!=nodes.len() {return Err("SVG computed geometry context does not match the source tree.".into());}
         work.tick(values.len().checked_mul(std::mem::size_of::<ComputedValues>()).ok_or("SVG computed geometry work overflow.")?)?;
     }
-    for node in &nodes {
+    // Image documents show their static state. Inline markup shares the page's
+    // scripts and clock, so it must not silently lose them.
+    for node in nodes.iter().filter(|_| geometry.is_some()) {
         if matches!(
             node.name.as_str(),
             "script"
@@ -3505,7 +3304,11 @@ fn rasterize(
     };
     let mut stack = vec![(0usize, Style::default())];
     while let Some((index, parent)) = stack.pop() {
-        let style = renderer.style(index, &parent)?;
+        let style = if index != 0 && document::inert(&renderer.nodes[index].name) {
+            parent.clone()
+        } else {
+            renderer.style(index, &parent)?
+        };
         renderer.styles[index] = style.clone();
         for &child in renderer.nodes[index].children.iter().rev() {
             stack.push((child, style.clone()));
@@ -3579,9 +3382,12 @@ mod tests {
             r#"<path d="M2 16C2 2 16 2 16 16S30 30 30 16L30 31Q16 16 2 31T2 16Z" fill="purple"/>"#,
         );
         assert!(curves.pixels.iter().filter(|p| **p >> 24 > 0).count() > 180);
-        reject(r#"<path d="M0 0 A5 5 0 2 0 20 20"/>"#, "flags");
-        reject(r#"<path d="L10 10"/>"#, "moveto");
-        reject(r#"<path d="M0 0C10 10 20"/>"#, "number");
+        // Errors end the path and keep the segments before them.
+        for empty in ["M0 0 A5 5 0 2 0 20 20", "L10 10V20H0Z", "M0 0C10 10 20"] {
+            assert!(svg(&format!(r#"<path d="{empty}"/>"#)).pixels.iter().all(|&p| p == 0), "{empty}");
+        }
+        let partial = svg(r#"<path d="M0 0H20V20H0 A5 5 0 2 0 32 32" fill="red"/>"#);
+        assert_eq!((at(&partial, 19, 19), at(&partial, 21, 21)), (0xffff0000, 0));
     }
 
     #[test]
@@ -3687,10 +3493,8 @@ mod tests {
         assert_eq!(at(&bitmap, 3, 3), 0xff123456);
         assert_eq!(at(&bitmap, 20, 3), 0xff008000);
         assert_eq!(at(&bitmap, 3, 23), 0xffffa500);
-        reject(
-            r#"<use href="https://example.invalid/logo.svg#x"/>"#,
-            "external",
-        );
+        let external = svg(r#"<use href="https://example.invalid/logo.svg#x"/><rect width="4" height="4" fill="red"/>"#);
+        assert_eq!((at(&external, 1, 1), at(&external, 9, 9)), (0xffff0000, 0));
         reject(
             r#"<style>g rect {fill:red}</style><rect width="30" height="30"/>"#,
             "selectors",
@@ -3749,16 +3553,8 @@ mod tests {
             super::super::decode(source.as_bytes()).unwrap().pixels,
             vec![0xff000000; 4]
         );
-        for body in [
-            "<script>throw 1</script>",
-            "<defs><script/></defs>",
-            "<rect><animate attributeName='x'/></rect>",
-            "<foreignObject/>",
-        ] {
-            reject(body, "static");
-        }
-        reject("<rect onclick='x()'/>", "handlers");
-        reject("<image href='https://example.invalid/x'/>", "external");
+        reject("<foreignObject/>", "static");
+        reject("<image href='data:image/png;base64,'/>", "Nested");
         reject("<text><textPath href='#x'>word</textPath></text>", "textPath");
         reject("<rect filter='url(#x)'/>", "not implemented");
         reject("<rect width='3'height='4'/>", "whitespace");
@@ -3766,16 +3562,6 @@ mod tests {
         reject("<title>&unknown;</title>", "character references");
         // An invalid color keeps the inherited fill.
         assert_eq!(at(&svg("<rect width='4' height='4' fill='#ééé'/>"), 1, 1), 0xff000000);
-        assert!(
-            super::super::decode(b"<!DOCTYPE svg [<!ENTITY e 'x'>]><svg/>")
-                .unwrap_err()
-                .contains("document types")
-        );
-        assert!(
-            super::super::decode(b"<?xml-stylesheet href='https://example.invalid/x'?><svg/>")
-                .unwrap_err()
-                .contains("processing")
-        );
     }
 
     #[test]
@@ -4024,7 +3810,7 @@ mod tests {
             layers: 0,
             check: &|| Ok(()),
         };
-        assert!(parse_xml(std::str::from_utf8(source).unwrap(), &mut work)
+        assert!(parse_xml(std::str::from_utf8(source).unwrap(), true, &mut work)
             .err()
             .unwrap()
             .contains("work limit"));
@@ -4046,3 +3832,6 @@ mod text_tests;
 #[cfg(test)]
 #[path="image_svg_servers_tests.rs"]
 mod servers_tests;
+#[cfg(test)]
+#[path="image_svg_document_tests.rs"]
+mod document_tests;
