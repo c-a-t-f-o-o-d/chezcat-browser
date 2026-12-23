@@ -9233,7 +9233,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn array_filter_has_audited_receiver(&self, receiver: &Value) -> bool {
+    fn array_map_filter_has_audited_receiver(&self, receiver: &Value) -> bool {
         matches!(receiver, Value::Object(id) if self.objects.get(*id).is_some_and(|object|
             !object.retired && object.length.is_some() && object.proxy.is_none()))
     }
@@ -12844,8 +12844,10 @@ impl Runtime {
                 (true, false, false),
             Some(Function::Native(Builtin::Collection(collections::Op::Next(_)))) =>
                 (true, false, false),
-            Some(Function::Native(Builtin::ArrayMethod("filter")))
-                if self.array_filter_has_audited_receiver(&this) =>
+            // Actual Array map/filter species paths publish their source,
+            // callback, partial output and callback results across reentry.
+            Some(Function::Native(Builtin::ArrayMethod("map" | "filter")))
+                if self.array_map_filter_has_audited_receiver(&this) =>
                 (true, false, false),
             Some(Function::Host { object, method: "dispatchEvent", receiver_required: true, constructible: false, .. })
                 if matches!(&this, Value::Host(receiver) if host.synchronous_event_dispatch(*receiver, "dispatchEvent"))
