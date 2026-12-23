@@ -540,7 +540,9 @@ impl<'a> PopupSurface<'a> {
     }
 }
 
-const MAX_VIEWPORT_CASCADE_BYTES: usize = 8 * 1024 * 1024;
+// The retained cascade is a separate style copy. Keep it bounded while
+// admitting larger documents that would otherwise recompute CSS every frame.
+const MAX_VIEWPORT_CASCADE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(PartialEq, Eq)]
 struct CascadeDocumentKey {
@@ -1199,6 +1201,34 @@ impl ViewportRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn large_cascade_fixture() -> (ViewportRequest, PageDocument, ExecutionInterrupt) {
+        let mut source = String::from("<!doctype html><style>svg{display:inline}</style><body>");
+        for _ in 0..5200 { source.push_str("<div></div>"); }
+        source.push_str("<svg width='20' height='20'><rect width='20' height='20' fill='#1976b2'/></svg>");
+        let mut app = App::new();
+        app.resize(640, 480);
+        let request = app.capture_viewport_request(1, None).unwrap();
+        let mut page = PageDocument::new(html::parse(&source));
+        page.document.scripting_enabled = true;
+        let mut scripting = crate::scripting::Page::new();
+        assert_eq!(scripting.start(&mut page.document, &mut page.forms, &[]).errors, 0);
+        page.scripting = Some(scripting);
+        (request, page, ExecutionInterrupt::new())
+    }
+
+    #[test]
+    fn owner_large_bounded_cascade_reuses_svg_sources() {
+        let (request, mut page, signal) = large_cascade_fixture();
+        let first = request.render(&mut page, &signal).unwrap();
+        assert!(page.viewport_cascade.is_some());
+        assert!(!first.inline_images.is_empty());
+        assert_eq!(page.svg.source_scans_for_test(), 1);
+        let second = request.render(&mut page, &signal).unwrap();
+        assert_eq!(page.svg.source_scans_for_test(), 1);
+        assert_eq!(first.inline_images.len(), second.inline_images.len());
+        assert_eq!(first.canvas.pixels, second.canvas.pixels);
+    }
 
     #[test]
     fn owner_reuses_only_matching_stylesheets_and_svg_pixels_across_viewports() {
