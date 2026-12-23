@@ -982,3 +982,17 @@ fn unsupported_formats_and_raster_limits_are_explicit() {
     woff[last] ^= 1;
     assert!(Font::parse(&woff).is_err());
 }
+
+#[test]
+fn contours_expose_em_unit_points_for_vector_text() {
+    let font = Font::parse(&fixture_font()).unwrap();
+    let v = font.contours(font.glyph_index('V')).unwrap();
+    assert_eq!(v.len(), 1);
+    assert_eq!((v[0].len(), v[0][0], v[0][5]), (7, (0.02, 0.7, true), (0.405, 0.0, true)));
+    let o = font.contours(font.glyph_index('o')).unwrap();
+    assert_eq!((o.len(), o[1][1]), (2, (0.18, 0.18, false)));
+    // The composite glyph includes its base outline.
+    assert!(font.contours(font.glyph_index('é')).unwrap().len() > 1);
+    assert!(font.contours(font.glyph_index(' ')).unwrap().is_empty());
+    assert!(font.contours(u16::MAX).is_err());
+}
