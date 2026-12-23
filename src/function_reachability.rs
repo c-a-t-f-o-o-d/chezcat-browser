@@ -215,6 +215,29 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn nested_for_of_body_reclaims_discarded_objects_with_live_iterators() {
+        let mut runtime = Runtime::new();
+        runtime.execute(r#"
+            var input = [37];
+            function descend(n) {
+                for (var item of input) {
+                    ({}); ({});
+                    if (n > 0) return descend(n - 1);
+                    return (function () { return item; })();
+                }
+            }
+        "#, &mut NoHost).unwrap();
+        let limit = runtime.objects.len() + 48;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            runtime.new_object(None).unwrap();
+        }
+        assert_eq!(runtime.execute("descend(20);", &mut NoHost).unwrap().to_number(), 37.0);
+        assert_eq!(runtime.objects.len(), limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn for_of_loop_refills_slots_before_arena_growth_reaches_identity_cap() {
         let mut runtime = Runtime::new();
         runtime.execute("var input = [1,2,3,4,5,6,7,8]; var answer;", &mut NoHost).unwrap();
