@@ -154,8 +154,9 @@ fn svg_viewport_missing_and_circular_use_targets_paint_nothing() {
         let img = image(&format!("<svg width='10' height='10'>{reference}<rect width='10' height='10' fill='red'/></svg>"));
         assert!(img.pixels.iter().all(|&p| p == RED), "{reference}");
     }
-    let error = super::decode(b"<svg width='4' height='4'><use href='https://unrequested.invalid/i.svg#a'/></svg>", &|| Ok(())).unwrap_err();
-    assert!(error.contains("external"), "{error}");
+    // Image documents never load external targets and draw the other content.
+    let img = image("<svg width='4' height='4'><use href='https://unrequested.invalid/i.svg#a'/><rect width='2' height='4' fill='red'/></svg>");
+    assert_eq!((img.pixels[1], img.pixels[2]), (RED, 0));
 }
 
 #[test]
