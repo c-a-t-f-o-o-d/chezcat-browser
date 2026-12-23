@@ -209,7 +209,7 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
         if node>=doc.nodes.len() || seen[node] {continue;}seen[node]=true;
         let entry=&doc.nodes[node];
         let tag=match &entry.kind {NodeKind::Element{tag,..}=>tag.as_str(),_=>""};
-        if matches!(tag,"template"|"iframe"|"object") || tag=="noscript"&&doc.scripting_enabled {continue;}
+        if matches!(tag,"template"|"iframe"|"object")&&!doc.ordinary_templates.contains(&node) || tag=="noscript"&&doc.scripting_enabled {continue;}
         if let Some(meter)=meter.as_deref_mut() {meter.work(entry.children.len())?;}
         stack.extend(entry.children.iter().rev().copied().filter(|&child|child!=0));
         if !matches!(tag,"style"|"link") {continue;}
@@ -1230,7 +1230,8 @@ fn compute_cascade(
         if let Some(parent) = parents[index] {
             inert[index] = inert[parent]
                 || matches!(&doc.nodes[parent].kind, NodeKind::Element { tag, .. }
-                    if matches!(tag.as_str(), "template" | "iframe" | "object") || doc.scripting_enabled && tag == "noscript");
+                    if matches!(tag.as_str(), "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&parent)
+                        || doc.scripting_enabled && tag == "noscript");
         }
     }
     let prepared = stylesheet_cache::prepare(doc,external,environment,previous_sheets,retain_sheets,

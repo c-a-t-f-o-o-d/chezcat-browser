@@ -29,26 +29,25 @@ impl Bridge<'_>{
   let maximum=self.doc.nodes.len().saturating_add(self.state.inert_documents.entries.len()).saturating_add(self.state.inert_documents.adopted.len());
   while let Some((handle,expected))=pending.pop(){
    if nodes.len()>=maximum{return Err(failure("Adoption source topology is inconsistent."));}
-   if old_document!=document&&self.template_receiver(handle){return Err(failure("Adopting template hosts requires their complete template-owner and adopting steps."));}
    let children=if native{
     let index=node_index(handle).filter(|&node|self.dom_accessible(node)).ok_or_else(||failure("Adoption descendant is inaccessible."))?;
     let item=&self.doc.nodes[index];
     if matches!(item.namespace,crate::html::Namespace::UnknownForeign){return Err(failure("Adoption requires known namespace provenance."));}
     if self.doc.native_focus.get()==Some(index){return Err(failure("Adopting the native focused subtree requires focus lifecycle integration."));}
-    if self.forms.controls.contains_key(&index)||matches!(&item.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"html"|"head"|"body"|"title"|"base"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source"|"template") || tag=="optgroup" && item.namespace!=crate::html::Namespace::Html){
+    if self.forms.controls.contains_key(&index)||matches!(&item.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"html"|"head"|"body"|"title"|"base"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source") || tag=="optgroup" && item.namespace!=crate::html::Namespace::Html){
      return Err(failure("Adopting native structural, resource or control state requires its dedicated lifecycle hooks."));
     }
     if item.namespace==crate::html::Namespace::Svg&&!crate::html::svg_dom_transfer(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
     if let Some(id)=self.doc.attr(index,"id").filter(|id|!id.is_empty()){if self.forms.controls.keys().any(|&control|self.doc.attr(control,"form")==Some(id)){return Err(failure("Adopting an id used by a native form association requires form ownership integration."));}}
     let actual=self.state.tree.parents.get(index).copied().flatten().map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});if actual!=expected{return Err(failure("Native adoption parent changed."));}
-    item.children.len()
+    self.doc.dom_children(index).len()
    }else{
     let node=self.state.inert_documents.node(handle).filter(|node|node.owner==old_document&&node.parent==expected).ok_or_else(||failure("Inert adoption owner or parent is inconsistent."))?;
     if matches!(self.inert_import_source(handle),Some(ImportSource::Parsed{node:Node{namespace:crate::html::Namespace::UnknownForeign,..},..})){return Err(failure("Adoption requires known namespace provenance."));}
     node.children.len()
    };
    nodes.try_reserve(1).map_err(|_|failure("Cannot reserve adoption node plan."))?;nodes.push(handle);pending.try_reserve(children).map_err(|_|failure("Cannot reserve adoption descendants."))?;
-   if native{for &child in self.doc.nodes[node_index(handle).unwrap()].children.iter().rev(){pending.push((node_handle(child),Some(handle)));}}
+   if native{for &child in self.doc.dom_children(node_index(handle).unwrap()).iter().rev(){pending.push((node_handle(child),Some(handle)));}}
    else{for &child in self.inert_children(handle).unwrap().iter().rev(){pending.push((child,Some(handle)));}}
   }
   nodes.sort_unstable();if nodes.windows(2).any(|pair|pair[0]==pair[1]){return Err(failure("Adoption repeats a native identity."));}
@@ -60,7 +59,7 @@ impl Bridge<'_>{
   if *source==DOCUMENT||self.inert_document(*source)||self.active_frame_document(*source){return Err(("NotSupportedError","A Document cannot be adopted.".into()));}
   if self.attr_receiver(*source){return Ok(());}
   let(native,old,parent)=self.adoption_source(*source)?;if old==document&&parent.is_none(){return Ok(());}
-  if native{let mut ancestor=parent;let mut steps=0usize;while let Some(handle)=ancestor{steps+=1;if steps>self.doc.nodes.len(){return Err(("NotSupportedError","Native adoption ancestor topology is inconsistent.".into()));}let index=if handle==DOCUMENT{0}else{node_index(handle).ok_or(("NotSupportedError","Native adoption ancestor is unavailable.".into()))?};let name=tag(self.doc,index);if self.forms.controls.contains_key(&index)||matches!(name,"title"|"script"|"style"|"template"|"iframe"|"object"|"select"|"option"|"optgroup"|"textarea"|"video"|"audio"|"source"){return Err(("NotSupportedError","Adopting from a native control or resource subtree requires its content hooks.".into()));}ancestor=self.state.tree.parents.get(index).copied().flatten().map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});}}
+  if native{let mut ancestor=parent;let mut steps=0usize;while let Some(handle)=ancestor{steps+=1;if steps>self.doc.nodes.len(){return Err(("NotSupportedError","Native adoption ancestor topology is inconsistent.".into()));}let index=if handle==DOCUMENT{0}else{node_index(handle).ok_or(("NotSupportedError","Native adoption ancestor is unavailable.".into()))?};let name=tag(self.doc,index);if self.forms.controls.contains_key(&index)||matches!(name,"title"|"script"|"style"|"iframe"|"object"|"select"|"option"|"optgroup"|"textarea"|"video"|"audio"|"source"){return Err(("NotSupportedError","Adopting from a native control or resource subtree requires its content hooks.".into()));}ancestor=self.state.tree.parents.get(index).copied().flatten().map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});}}
   self.adoption_tree(*source,document).map(|_|())
  }
  pub(in crate::scripting) fn adopt_node(&mut self,document:u32,args:&[Value])->Result<Value,String>{
@@ -69,6 +68,9 @@ impl Bridge<'_>{
   let(native,old,parent)=self.adoption_source(source).map_err(|(_,message)|message)?;if old==document&&parent.is_none(){return Ok(Value::Host(source));}
   if native{self.state.rebuild(self.doc)?;self.validate_node_adoption(document,args).map_err(|(_,message)|message)?;}
   let tree=self.adoption_tree(source,document).map_err(|(_,message)|message)?;
+  // A template's contents follow its host to the destination's own inert owner.
+  if tree.native{for &handle in &tree.nodes{self.own_template_children(node_index(handle).unwrap())?;}}
+  let contents=if tree.old_document!=document{self.prepare_template_contents_adoption(tree.nodes.iter().copied(),document)?}else{None};
   let count=tree.nodes.len();let lookup=(usize::BITS-count.leading_zeros()) as usize+1;self.state.work(count.checked_mul(3*(lookup+3)).ok_or("Adoption traversal work overflow.")?)?;self.state.copies(count.checked_mul(3*(lookup+6)).and_then(|n|n.checked_mul(size_of::<u32>())).ok_or("Adoption traversal copy overflow.")?)?;
   let mut indices=Vec::new();if tree.native{indices.try_reserve_exact(count).map_err(|_|"Cannot reserve adoption Range node references.")?;self.state.copies(count.checked_mul(size_of::<usize>()).ok_or("Adoption Range references overflow.")?)?;indices.extend(tree.nodes.iter().map(|&handle|node_index(handle).unwrap()));}
   let attr_changes=if tree.old_document!=document{self.prepare_attr_document_rebind(|owner|tree.nodes.binary_search(&owner).is_ok(),lookup,document)?}else{Vec::new()};
@@ -96,7 +98,7 @@ impl Bridge<'_>{
    if let Some(parent)=tree.parent{self.state.ranges_remove_inert(parent,slot.unwrap(),1);self.state.inert_documents.node_mut(parent).unwrap().children.remove(slot.unwrap());self.sync_document_children(parent);}
    for &handle in &tree.nodes{let node=self.state.inert_documents.node_mut(handle).unwrap();node.owner=document;if handle==source{node.parent=None;}}
   }
-  self.commit_attr_document_rebind(&attr_changes,document);self.state.dom_committed();Ok(Value::Host(source))
+  self.commit_attr_document_rebind(&attr_changes,document);self.commit_template_contents_adoption(contents);self.state.dom_committed();Ok(Value::Host(source))
  }
  pub(in crate::scripting) fn adoption_changes(&mut self,args:&[Value])->Result<Vec<crate::javascript::NativeChildListChange>,String>{
   let Some(Value::Host(source))=args.first()else{return Ok(Vec::new());};if self.attr_receiver(*source){return Ok(Vec::new());}if self.state.inert_documents.node(*source).is_none(){self.state.rebuild(self.doc)?;}

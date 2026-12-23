@@ -75,7 +75,7 @@ impl Bridge<'_> {
                 let name = tag(self.doc, node);
                 if self.doc.nodes[node].namespace != crate::html::Namespace::Html
                     || crate::html::is_void(name)
-                    || dom_tree::inert_dom_tag(name, self.doc.scripting_enabled)
+                    || self.doc.inert_children(node)
                 {
                     return Err("Inline stylesheet connection requires an ordinary HTML or fragment parent.".into());
                 }

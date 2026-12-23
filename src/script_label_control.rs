@@ -95,7 +95,7 @@ impl Bridge<'_>{
    if let Some(at)=explicit{
     if self.label_id_matches(node,object,at)?{if self.labelable_element(node)?{self.native_node_access(node).map_err(|(_,e)|e)?;return Ok(Value::Host(node));}return Ok(Value::Null);}
    }else if node!=object&&self.labelable_element(node)?{self.native_node_access(node).map_err(|(_,e)|e)?;return Ok(Value::Host(node));}
-   if self.template_receiver(node){continue;}
+   if self.template_children_parked(node){continue;}
    let count=self.label_child_count(node)?;
    for at in (0..count).rev(){self.state.work(lookup)?;let child=self.label_child_at(node,at)?;self.label_pending_push(&mut pending,child,available)?;}
   }

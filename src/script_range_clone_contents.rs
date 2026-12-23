@@ -110,7 +110,7 @@ impl Bridge<'_> {
                 for &child in self.state.inert_documents.node(common).unwrap().children.iter().rev(){pending.push(Pending{source:child,owner,parent:Some(0),template:None,select:true});}
             } else {
                 let index=self.range_node(common)?;
-                let children=&self.doc.nodes[index].children;
+                let children=self.doc.dom_children(index);
                 self.state.work(children.len())?;
                 pending.try_reserve_exact(children.len()).map_err(|_|"Cannot reserve Range clone roots.")?;
                 for &child in children.iter().rev() {
@@ -147,13 +147,15 @@ impl Bridge<'_> {
                 plan[parent].children.push(position);
             }
             let template=self.template_receiver(source);
-            if template {
+            // A partially contained host is copied without its contents.
+            if template && full {
                 // Lazy source contents precede assignment of unpublished IDs.
                 let Value::Host(content)=self.template_content(source)? else {unreachable!()};
                 let owner=self.state.inert_documents.node(content).ok_or("Range template content disappeared.")?.owner;
                 pending.try_reserve(1).map_err(|_|"Cannot reserve Range template contents.")?;
                 pending.push(Pending{source:content,owner,parent:None,template:Some(position),select:false});
-            } else {
+            }
+            {
                 let inert_count=self.state.inert_documents.node(source).map_or(0,|node|node.children.len());
                 self.state.work(inert_count)?;
                 let children=if let Some(node)=self.state.inert_documents.node(source) {
@@ -162,7 +164,7 @@ impl Bridge<'_> {
                     let index=self.range_node(source)?;
                     // Main source children are projected below, without an
                     // intermediate serialized or parsed representation.
-                    let children=&self.doc.nodes[index].children;
+                    let children=self.doc.dom_children(index);
                     self.state.work(children.len())?;
                     pending.try_reserve(children.len()).map_err(|_|"Cannot reserve Range child traversal.")?;
                     for &child in children.iter().rev() {

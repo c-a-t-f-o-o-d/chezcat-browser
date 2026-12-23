@@ -3911,9 +3911,7 @@ impl Bridge<'_> {
             self.state.work(1)?;
             // Template contents belong to their separate fragment, even when
             // the immutable parser input still parks source children here.
-            if self.doc.nodes[node].namespace==crate::html::Namespace::Html && tag(self.doc,node)=="template" {
-                continue;
-            }
+            if self.doc.parked_template(node) { continue; }
             self.check_iframe_child_topology(node)?;
             if let NodeKind::Text(text) | NodeKind::Cdata(text) = &self.doc.nodes[node].kind {
                 let other=script_text_replacement::bytes(&[&stack],0)?;
@@ -3939,7 +3937,7 @@ impl Bridge<'_> {
     }
 
     fn text_content_container(&self, node: usize) -> bool {
-        text_container(tag(self.doc,node))
+        text_container(tag(self.doc,node)) || self.doc.is_template(node)
             || self.doc.nodes.get(node).is_some_and(|item| item.namespace==crate::html::Namespace::Html
                 && matches!(item.kind,NodeKind::Element{..}) && (matches!(tag(self.doc,node),"output"|"optgroup"|"option") || script_clone_node::ordinary_clone_element(tag(self.doc,node))))
     }
@@ -3984,6 +3982,7 @@ impl Bridge<'_> {
         }
         // Complete validation before touching any node. Control models and
         // already-loaded script/style/image resources must never become stale.
+        self.own_template_children(node)?;
         let mut descendants = Vec::new();
         let mut stack = Vec::new();
         for &child in &self.doc.nodes[node].children {
@@ -3992,8 +3991,9 @@ impl Bridge<'_> {
         while let Some(child) = stack.pop() {
             self.state.work(1)?;
             let passive_noscript = self.movable_noscript_host(child)?;
+            if !self.doc.nodes[child].children.is_empty() { self.own_template_children(child)?; }
             if let NodeKind::Element { tag, .. } = &self.doc.nodes[child].kind {
-                if (!self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button"|"option"))&&!self.movable_template_host(child) {
+                if !self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button"|"option") {
                     return Err("textContent cannot remove controls, resources, scripts or structural elements.".into());
                 }
             }
@@ -15279,6 +15279,10 @@ mod document_template_clone_tests;
 #[cfg(test)]
 #[path="script_template_document_children_tests.rs"]
 mod template_document_children_tests;
+
+#[cfg(test)]
+#[path="script_template_host_children_tests.rs"]
+mod template_host_children_tests;
 
 #[cfg(test)]
 #[path="script_node_namespace_lookup_tests.rs"]
