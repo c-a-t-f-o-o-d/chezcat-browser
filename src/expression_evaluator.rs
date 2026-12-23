@@ -1030,6 +1030,30 @@ impl Runtime {
         completed: &mut Option<Completion>, scratch: &mut Scratch<'p>,
         env: usize, this: &Value, host: &mut dyn Host,
     ) -> Result<Transition<'p>, Fault> {
+        // A reentrant dispatch can allocate through nested callbacks while
+        // this frame is inhibited. Refill slots while its popped state is
+        // still available to publish, using the collector's retry threshold.
+        let available = self.limits.heap.objects.saturating_sub(self.objects.len())
+            .saturating_add(self.free_objects.len());
+        if self.transient_roots.inhibited == 0
+            && self.objects.len() >= self.limits.heap.objects.saturating_sub(self.limits.heap.objects / 8)
+            && available <= self.limits.heap.objects / 4
+            && self.objects.len() - self.free_objects.len() >= self.next_object_identity_collection_at
+        {
+            let marker = self.publish_heap_roots(scratch, env, this, None, None, completed.as_ref())?;
+            let mut root_error = None;
+            state.root_edges(&mut |edge| {
+                if root_error.is_none() {
+                    if let Err(error) = self.push_transient_root(edge) { root_error = Some(error); }
+                }
+            });
+            let result = match root_error {
+                Some(error) => Err(error),
+                None => self.collect_plain_object_candidates_before_guarded_window(),
+            };
+            self.restore_transient_marker(marker);
+            result?;
+        }
         let inhibited = self.inhibit_transient_collection_for("evaluator-dispatch");
         let transition = match state {
             State::Begin(mode) => self.begin_heap_expression(
