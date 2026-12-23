@@ -373,6 +373,297 @@ fn percentage_heights_need_a_definite_container_height() {
     assert_eq!(p.rects("a k"), [(0, 0, 150, 40), (0, 0, 75, 20)]);
 }
 
+/// A height that a parent assigns is a percentage basis whether or not it
+/// happens to equal the height the container already had.
+#[test]
+fn assigned_heights_resolve_percentages_at_every_size() {
+    let columns = |x| [(0, 0, 40, 40), (0, 40, 40, 60), (x, 0, 40, 60)];
+    for parent in [
+        "#o{display:flex;height:100px}",
+        "#o{display:flex;flex-direction:column;height:100px}#box{flex:1}",
+        "#o{display:flex;flex-flow:column wrap;height:100px}#box{flex:1}",
+        "#o{display:grid;height:100px}",
+        "#o{display:grid;height:200px}#box{height:50%!important}",
+        "#o{display:flex;flex-direction:column;height:100px}#m{display:flex;flex:1}",
+    ] {
+        for bounds in ["", "min-height:100px", "min-height:99px", "max-height:100px", "min-height:100px;max-height:100px", "min-height:50%"] {
+            for height in ["60%", "calc(50% + 10px)", "calc(70% - 10px)"] {
+                let css = format!("{TILE}#box{{height:auto;{bounds}}}{parent}#b,#c{{height:{height}}}#m{{width:300px}}");
+                let inner = boxes("a b c");
+                let inner = if parent.contains("#m") { format!("<div id=m>{inner}</div>") } else { inner };
+                let p = page(&css, &format!("<div id=o>{inner}</div>"));
+                assert_eq!(p.rects("a b c"), columns(150), "{parent} {bounds} {height}");
+                assert_eq!(p.rect("box"), (0, 0, 300, 100), "{parent} {bounds} {height}");
+            }
+            let css = format!("{TILE}#box{{height:auto;{bounds};flex-wrap:wrap-reverse}}{parent}#b,#c{{height:60%}}#m{{width:300px}}");
+            let inner = boxes("a b c");
+            let inner = if parent.contains("#m") { format!("<div id=m>{inner}</div>") } else { inner };
+            let p = page(&css, &format!("<div id=o>{inner}</div>"));
+            assert_eq!(p.rects("a b c"), columns(0).map(|(x, y, w, h)| (260 - if y == 0 && h == 60 { 150 } else { x }, y, w, h)),
+                "{parent} {bounds} reversed");
+        }
+    }
+    // The same holds when the assigned height equals the natural one.
+    let p = page(&format!("{TILE}#o{{display:flex;height:80px}}#box{{height:auto}}#c{{height:60%}}"),
+        &format!("<div id=o>{}</div>", boxes("a b c")));
+    assert_eq!(p.rects("a b c"), [(0, 0, 40, 40), (0, 40, 40, 40), (150, 0, 40, 48)]);
+    // Without stretching, bounds alone still give percentages no basis.
+    let p = page(&format!("{TILE}#o{{display:flex;height:100px;align-items:flex-start}}#box{{height:auto;min-height:100px}}#b,#c{{height:60%}}"),
+        &format!("<div id=o>{}</div>", boxes("a b c")));
+    assert_eq!(p.rects("b c"), [(0, 40, 40, 0), (0, 40, 40, 0)]);
+}
+
+/// Percentages of a height that is known before layout bound the columns that
+/// a shrink-to-fit width has to include.
+#[test]
+fn shrink_to_fit_width_resolves_known_percentage_heights() {
+    for height in [
+        "height:50%", "height:calc(25% + 50px)", "height:calc(60% - 20px)", "max-height:50%",
+        "max-height:calc(40% + 20px)", "height:300%;max-height:50%", "height:10%;min-height:50%",
+    ] {
+        for (parent, own) in [
+            ("#o{height:200px}", "display:inline-flex"),
+            ("#o{height:200px}#m{height:100%}", "display:inline-flex"),
+            ("html,body{height:100%}#o{height:50%}", "display:inline-flex"),
+            ("#o{height:200px;position:relative}", "position:absolute"),
+            ("#o{height:200px;display:flex}#m{display:flex}", ""),
+            ("#o{height:200px;box-sizing:border-box;border:solid red;border-width:0}", "display:inline-flex"),
+        ] {
+            let nested = parent.contains("#m");
+            for (wrap, xs) in [("wrap", [0, 0, 40]), ("wrap-reverse", [40, 40, 0])] {
+                let inner = boxes("a b c");
+                let inner = if nested { format!("<div id=m>{inner}</div>") } else { inner };
+                let p = page(
+                    &format!("{TILE}{parent}#box{{width:auto;height:auto;{own};{height};flex-wrap:{wrap}}}"),
+                    &format!("<div id=o>{inner}</div>"),
+                );
+                assert_eq!(p.rect("box"), (0, 0, 80, 100), "{parent} {height} {wrap}");
+                assert_eq!(p.rects("a b c").iter().map(|r| r.0).collect::<Vec<_>>(), xs, "{parent} {height} {wrap}");
+            }
+        }
+    }
+    // Heights that stretching or opposing insets determine are known as well.
+    for (parent, own) in [
+        ("#o{height:100px;display:flex}", "height:auto"),
+        ("#o{height:120px;display:flex}", "height:auto;margin:5px 0 15px"),
+        ("#o{height:150px;position:relative}", "height:auto;position:absolute;top:20px;bottom:30px"),
+    ] {
+        let p = page(&format!("{TILE}{parent}#box{{width:auto;{own}}}"), &format!("<div id=o>{}</div>", boxes("a b c")));
+        assert_eq!((p.rect("box").2, p.rect("box").3), (80, 100), "{parent} {own}");
+    }
+    // A percentage without a basis is automatic: one column.
+    let p = page(&format!("{TILE}#box{{display:inline-flex;width:auto;height:50%}}"), &format!("<div id=o>{}</div>", boxes("a b c")));
+    assert_eq!(p.rect("box"), (0, 0, 40, 120));
+}
+
+/// Percentages of the width being computed do not shrink the measured columns.
+#[test]
+fn shrink_to_fit_columns_use_content_widths_for_percentage_items() {
+    let item = |id: &str| format!("<div id={id} class=i><p></p></div>");
+    let body = format!("<div id=box>{}{}{}</div>", item("a"), item("b"), item("c"));
+    let css = format!("{TILE}p{{margin:0;width:48px;height:10px}}#box{{display:inline-flex;width:auto}}");
+    for (width, item) in [
+        ("width:auto", 48), ("width:50%", 48), ("width:calc(25% + 24px)", 48),
+        ("width:auto;max-width:50%", 48), ("width:auto;min-width:50%", 48), ("width:auto;max-width:calc(50% - 8px)", 40),
+    ] {
+        let p = page(&format!("{css}.i{{{width}}}"), &body);
+        assert_eq!(p.rects("box a c"), [(0, 0, 96, 100), (0, 0, item, 40), (48, 0, item, 40)], "{width}");
+    }
+}
+
+/// The minimum is the widest item and the maximum every column, so a box in a
+/// narrow container shrinks to it and lets the columns overflow.
+#[test]
+fn shrink_to_fit_columns_shrink_to_the_available_width() {
+    for (wrap, xs) in [("wrap", [0, 40]), ("wrap-reverse", [20, -20])] {
+        for (available, width) in [(200, 80), (80, 80), (60, 60), (20, 40)] {
+            let p = page(
+                &format!("{TILE}#o{{width:{available}px}}#box{{display:inline-flex;width:auto;flex-wrap:{wrap}}}"),
+                &format!("<div id=o>{}</div>", boxes("a b c")),
+            );
+            assert_eq!(p.rect("box").2, width, "{wrap} {available}");
+            if width == 60 {
+                assert_eq!([p.rect("a").0, p.rect("c").0], xs, "{wrap}");
+            }
+        }
+    }
+}
+
+#[test]
+fn check_gap_on_auto_vs_definite() {
+    let cases = [
+        ("height:80px", "25%", [0, 40, 80]),
+        ("height:auto;max-height:80px", "0px", [0, 0, 40]),
+        ("height:auto;max-height:80px", "25%", [0, 0, 40]),
+    ];
+    for (h, gap, expected) in cases {
+        let css = format!("#box{{display:flex;flex-flow:column wrap;width:200px;{h};row-gap:{gap};align-content:flex-start}}.i{{flex:none;width:40px;height:40px}}");
+        let p = page(&css, &boxes("a b c"));
+        assert_eq!([p.rect("a").0, p.rect("b").0, p.rect("c").0], expected, "{h} {gap}");
+    }
+}
+
+#[test]
+fn check_gap_calc_on_auto() {
+    let css = "#box{display:flex;flex-flow:column wrap;width:200px;height:auto;row-gap:calc(5px + 25%);align-content:flex-start}.i{flex:none;width:40px;height:40px}";
+    let p = page(css, &boxes("a b c"));
+    assert_eq!([p.rect("a").1, p.rect("b").1, p.rect("c").1], [0, 45, 90]);
+}
+
+/// A percentage row gap counts as zero while the height is automatic, also
+/// after a minimum or maximum changed it, and keeps any length added to it.
+/// https://drafts.csswg.org/css-gaps-1/#gap-percent
+#[test]
+fn percentage_row_gaps_of_automatic_heights_keep_only_their_length() {
+    let item = ".i{flex:none;width:40px;height:40px}";
+    let base = format!("#box{{display:flex;width:200px;align-content:flex-start}}{item}");
+    for (gap, length) in [("25%", 0), ("calc(5px + 25%)", 5), ("calc(25% + 5px)", 5), ("calc(25% - 5px)", 0)] {
+        let step = 40 + length;
+        for wrap in ["nowrap", "wrap", "wrap-reverse"] {
+            let x = if wrap == "wrap-reverse" { 160 } else { 0 };
+            let single = [(x, 0, 40, 40), (x, step, 40, 40), (x, 2 * step, 40, 40)];
+            for bounds in ["", "min-height:300px", "max-height:300px", "min-height:10%;max-height:50%"] {
+                let p = page(&format!("{base}#box{{flex-flow:column {wrap};row-gap:{gap};{bounds}}}"), &boxes("a b c"));
+                assert_eq!(p.rects("a b c"), single, "{wrap} {gap} {bounds}");
+            }
+            if wrap == "nowrap" { continue; }
+            // A maximum is still the limit at which columns wrap.
+            let next = if x == 0 { 40 } else { 120 };
+            for bounds in ["max-height:90px", "max-height:80px;min-height:90px"] {
+                let p = page(&format!("{base}#box{{flex-flow:column {wrap};row-gap:{gap};{bounds}}}"), &boxes("a b c"));
+                assert_eq!(p.rects("a b c"), [single[0], single[1], (next, 0, 40, 40)], "{wrap} {gap} {bounds}");
+            }
+            // The same gap applies when the items are laid out a second time.
+            let p = page(&format!("{base}#box{{flex-flow:column {wrap};row-gap:{gap};max-height:90px;align-content:stretch}}.i{{width:auto}}"),
+                &boxes("a b c"));
+            let (first, second) = if x == 0 { (0, 100) } else { (100, 0) };
+            assert_eq!(p.rects("a b c"), [(first, 0, 100, 40), (first, step, 100, 40), (second, 0, 100, 40)], "{wrap} {gap} repeated");
+            // And in the width measured for a shrink-to-fit container.
+            let p = page(&format!("{base}#box{{display:inline-flex;width:auto;flex-flow:column {wrap};row-gap:{gap};max-height:90px}}"),
+                &boxes("a b c"));
+            assert_eq!(p.rect("box").2, 80, "{wrap} {gap} shrink-to-fit");
+        }
+        // Row containers separate their lines by the same gap.
+        for bounds in ["", "min-height:200px", "max-height:50px"] {
+            let p = page(&format!("{base}#box{{width:40px;flex-flow:row wrap;row-gap:{gap};{bounds}}}"), &boxes("a b c"));
+            assert_eq!(p.rects("a b c"), [(0, 0, 40, 40), (0, step, 40, 40), (0, 2 * step, 40, 40)], "row {gap} {bounds}");
+        }
+    }
+    // A definite height, specified or assigned, remains the basis.
+    for (parent, height) in [
+        ("", "height:200px"),
+        ("", "height:300px;max-height:200px"),
+        ("#o{height:400px}", "height:50%"),
+        ("#o{display:flex;height:200px}", "height:auto"),
+        ("#o{display:flex;height:200px}", "height:auto;min-height:200px"),
+        ("#o{display:flex;flex-direction:column;height:200px}", "flex:1"),
+        ("#o{display:grid;height:200px}", "height:auto"),
+    ] {
+        for (gap, length) in [("25%", 50), ("calc(5px + 25%)", 55), ("calc(25% - 5px)", 45)] {
+            for (wrap, first, second) in [("wrap", 0, 40), ("wrap-reverse", 160, 120)] {
+                let p = page(&format!("{base}#box{{flex-flow:column {wrap};row-gap:{gap};{height}}}{parent}"),
+                    &format!("<div id=o>{}</div>", boxes("a b c")));
+                assert_eq!(p.rects("a b c"), [(first, 0, 40, 40), (first, 40 + length, 40, 40), (second, 0, 40, 40)],
+                    "{parent} {height} {gap} {wrap}");
+            }
+        }
+    }
+}
+
+/// Compare generated containers with a direct calculation of their lines, over
+/// parents that make the height definite in different ways or not, percentages mixed
+/// with lengths, minimum and maximum heights, gaps and both cross directions.
+#[test]
+fn generated_columns_match_a_direct_calculation() {
+    // A length `percent`% + `pixels` and its value against a 200px basis.
+    let length = |percent: i32, pixels: i32| match (percent, pixels) {
+        (0, _) => format!("{pixels}px"),
+        (_, 0) => format!("{percent}%"),
+        _ => format!("calc({percent}% + {pixels}px)"),
+    };
+    let mut state = 7u32;
+    let mut next = |bound: i32| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) as i32 % bound
+    };
+    for case in 0..800 {
+        let (parent, own, specified) = [
+            ("", "display:inline-flex", false),
+            ("", "display:inline-flex", false),
+            ("height:200px", "display:inline-flex", true),
+            ("height:200px;position:relative", "position:absolute;top:0;left:0", true),
+            ("height:200px;display:flex", "", true),
+            ("height:200px;display:flex", "", false),
+            ("height:200px;display:flex;flex-direction:column;align-items:flex-start", "flex:none", true),
+        ][next(7) as usize];
+        // The basis of the container is always 200px, unless there is none.
+        let definite = !parent.is_empty();
+        let mut pick = |percents: [i32; 4], pixels: [i32; 4]| {
+            let (percent, pixels) = (percents[next(4) as usize], pixels[next(4) as usize]);
+            (length(percent, pixels), (definite || percent == 0).then_some((200 * percent / 100 + pixels).max(0)))
+        };
+        let height = pick([0, 25, 50, 75], [40, 60, 90, 20]);
+        let minimum = pick([0, 0, 10, 30], [0, 10, 50, 0]);
+        let maximum = pick([0, 50, 60, 100], [90, 100, 120, 30]);
+        let (minimum, maximum) = ((minimum.0, minimum.1.unwrap_or(0)), (maximum.0, maximum.1.unwrap_or(i32::MAX)));
+        // A percentage of the content height; the lines of a cyclic one remain.
+        let resolve = |content: i32, percent: i32, pixels: i32| {
+            f64::from(content * percent).mul_add(0.01, f64::from(pixels)).round() as i32
+        };
+        let (gap_percent, gap_pixels, column_gap) =
+            ([0, 0, 5, 10][next(4) as usize], [0, 5, 10, 0][next(4) as usize], [0, 7, 3, 0][next(4) as usize]);
+        let sizes: Vec<(i32, i32, i32)> = (0..7).map(|_| {
+            let (percent, pixels) = ([0, 0, 0, 10, 20, 50][next(6) as usize], [10, 20, 30, 40][next(4) as usize]);
+            (percent, pixels, 10 + 10 * next(5))
+        }).collect();
+        // Without a basis, percentage heights are automatic: these are empty.
+        let natural = sizes.iter().map(|&(percent, pixels, _)| if percent == 0 { pixels } else { 0 }).sum::<i32>() + 6 * gap_pixels;
+        let content = if !definite { natural } else if specified { height.1.unwrap() } else { 200 }.min(maximum.1).max(minimum.1);
+        let gaps = (resolve(if definite { content } else { 0 }, gap_percent, gap_pixels), column_gap);
+        let items: Vec<(String, i32, i32)> = sizes.iter().map(|&(percent, pixels, width)| {
+            let height = if definite || percent == 0 { resolve(content, percent, pixels) } else { 0 };
+            (length(percent, pixels), width, height)
+        }).collect();
+        let reverse = next(2) == 1;
+        // Collect lines, then place them from the cross-start edge.
+        let mut lines: Vec<(i32, i32)> = Vec::new();
+        let mut places = Vec::new();
+        for &(_, width, height) in &items {
+            let line = lines.len().saturating_sub(1);
+            match lines.last_mut() {
+                Some((used, widest)) if *used + gaps.0 + height <= content => {
+                    places.push((line, *used + gaps.0));
+                    *used += gaps.0 + height;
+                    *widest = width.max(*widest);
+                }
+                _ => {
+                    places.push((lines.len(), 0));
+                    lines.push((height, width));
+                }
+            }
+        }
+        let total: i32 = lines.iter().map(|line| line.1).sum::<i32>() + gaps.1 * (lines.len() as i32 - 1);
+        let expected: Vec<Rect> = items.iter().zip(&places).map(|(&(_, width, height), &(line, y))| {
+            let start = lines[..line].iter().map(|line| line.1 + gaps.1).sum::<i32>();
+            (if reverse { total - start - width } else { start }, y, width, height)
+        }).collect();
+
+        let ids = "a b c d e f g";
+        let sizes: String = ids.split(' ').zip(&items)
+            .map(|(id, (height, width, _))| format!("#{id}{{width:{width}px;height:{height}}}")).collect();
+        let css = format!("#o{{width:2000px;{parent}}}#box{{display:flex;flex-flow:column {};align-content:flex-start;{own};\
+            height:{};min-height:{};max-height:{};gap:{} {}px}}.i{{flex:none}}{sizes}",
+            if reverse { "wrap-reverse" } else { "wrap" }, if specified { &height.0 } else { "auto" },
+            minimum.0, maximum.0, length(gap_percent, gap_pixels), gaps.1);
+        let p = page_at(&css, &format!("<div id=o>{}</div>", boxes(ids)), 2000, 400, 1.0);
+        // Baseline alignment may move an inline-level container as a whole.
+        let (x, y, width, height) = p.rect("box");
+        assert_eq!((x, width, height), (0, total, content), "case {case}: {css}");
+        let actual: Vec<Rect> = p.rects(ids).into_iter().map(|r| (r.0, r.1 - y, r.2, r.3)).collect();
+        assert_eq!(actual, expected, "case {case}: {css}");
+    }
+}
+
 #[test]
 fn grid_items_and_table_cells_never_overlap_their_columns() {
     let tall = |body: String| format!("<div id=g>{body}<div id=t></div></div>");
@@ -537,7 +828,7 @@ fn repeating_pages() -> Vec<Document> {
         <span style='background:lime'>s</span><b style='position:relative;left:1px'>r</b>\
         <u style='position:absolute;top:0'>p</u></div>");
     let items: String = ["a", "b", "c", "d", "e"].map(item).concat();
-    let css = "html,body{margin:0}.w{display:flex;flex-flow:column wrap;width:1500px;height:130px}\
+    let css = "html,body{margin:0}.w{display:flex;flex-flow:column wrap;width:4000px;height:130px}\
         .i{flex:none;height:60px;background:red}";
     [
         format!("<div class=w>{items}</div>"),
