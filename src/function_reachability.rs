@@ -43,6 +43,29 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn actual_array_map_reclaims_iterator_slots_across_callback() {
+        let mut runtime = Runtime::new();
+        runtime.execute("var input = [37, 38];", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() + 48;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            runtime.new_object(None).unwrap();
+        }
+        let value = runtime.execute(r#"
+            var output = input.map(function (item) {
+                for (var i = 0; i < 80; i++) {
+                    ({});
+                    input.values();
+                }
+                return item;
+            });
+            output[0] + output[1];
+        "#, &mut NoHost).unwrap();
+        assert_eq!(value.to_number(), 75.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn native_split_reclaims_result_slot_before_dispatch_guard() {
         let mut runtime = Runtime::new();
         let split = runtime.execute("String.prototype.split", &mut NoHost).unwrap();
