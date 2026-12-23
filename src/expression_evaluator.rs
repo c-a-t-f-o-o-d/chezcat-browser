@@ -1269,11 +1269,17 @@ impl Runtime {
                     reference, value: result, returned, object_candidate: candidate, scope_candidate,
                 };
                 let limit = self.limits.heap.objects;
-                // Ordinary bindings have no author setter. Under object
-                // pressure, move property writes out of the transition guard
-                // so a nested author setter can collect with published roots.
+                // Ordinary bindings have no author setter. A nested author
+                // setter can consume both free slots and unused arena capacity
+                // while this transition is guarded. Publish its roots in the
+                // driver before invoking the write when that window is narrow.
+                let occupied = self.objects.len() - self.free_objects.len();
+                let available = limit.saturating_sub(self.objects.len())
+                    .saturating_add(self.free_objects.len());
+                let window_pressure = self.objects.len() >= limit.saturating_sub(limit / 8)
+                    && available <= limit / 4;
                 if self.transient_roots.inhibited == 1
-                    && self.objects.len() - self.free_objects.len() >= limit - limit / 8
+                    && (occupied >= limit.saturating_sub(limit / 8) || window_pressure)
                     && !matches!(&write.reference, Reference::Binding(..))
                 {
                     Ok(Transition::WriteAssignment(write))

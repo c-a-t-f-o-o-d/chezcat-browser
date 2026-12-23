@@ -7716,14 +7716,19 @@ impl Runtime {
         environment: usize,
         this: &Value,
     ) -> Result<Value, Fault> {
-        if self.objects.len() >= self.limits.heap.objects && self.free_objects.is_empty() {
-            // Function metadata and its constructible prototype need object slots.
-            // Reclaim before the unpublished function inhibits collection.
+        let template_info = &program.templates[template];
+        let required = 1 + usize::from(template_info.constructible)
+            + usize::from(template_info.kind == FunctionKind::Generator);
+        let available = self.limits.heap.objects.saturating_sub(self.objects.len())
+            .saturating_add(self.free_objects.len());
+        if available < required {
+            // Function metadata, its constructible prototype, and a generator
+            // prototype need separate object slots under the unpublished guard.
             let marker = self.root_marker();
             let result = (|| {
                 self.push_transient_value(this)?;
                 self.push_transient_root(function_reachability::Edge::Environment(environment))?;
-                self.collect_plain_object_candidates_at_entry()
+                self.collect_plain_object_candidates_for_slots(required)
             })();
             self.restore_root_marker(marker);
             result?;
@@ -9914,15 +9919,19 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Control, Fault> {
         let occupied = self.objects.len() - self.free_objects.len();
-        if occupied >= self.limits.heap.objects
-            .saturating_sub((self.limits.heap.objects / 16).max(1)) {
+        let limit = self.limits.heap.objects;
+        let available = limit.saturating_sub(self.objects.len())
+            .saturating_add(self.free_objects.len());
+        let guarded_window = self.objects.len() >= limit.saturating_sub(limit / 8)
+            && available <= limit / 2;
+        if occupied >= limit.saturating_sub((limit / 16).max(1)) || guarded_window {
             // The loop retains iterator and assignment scratch across its body.
             // Refill reusable slots before those unpublished values inhibit GC.
             let marker = self.root_marker();
             let result = (|| {
                 self.push_transient_value(this)?;
                 self.push_transient_root(function_reachability::Edge::Environment(env))?;
-                self.collect_plain_object_candidates_at_entry()
+                self.collect_plain_object_candidates_before_guarded_window()
             })();
             self.restore_root_marker(marker);
             result?;
@@ -9930,7 +9939,7 @@ impl Runtime {
         // Iterator records, LHS snapshots and close completions are still held
         // in Rust locals. Keep the complete loop inhibited until all are ported.
         let marker = self.inhibit_transient_collection();
-        let result = self.for_each_statement_unpublished(program, id, env, this, host);
+        let result = self.for_each_statement_unpublished(program, id, env, this, host, marker);
         self.restore_transient_marker(marker);
         result
     }
@@ -9942,6 +9951,7 @@ impl Runtime {
         env: usize,
         this: &Value,
         host: &mut dyn Host,
+        outer_marker: transient_roots::Marker,
     ) -> Result<Control, Fault> {
         let (initial, source, body, of) = match &program.stmts[id].kind {
             StmtKind::ForIn(initial, source, body) => (initial, source, body, false),
@@ -10052,6 +10062,50 @@ impl Runtime {
                     return self.loop_close(&mut iterator, Ok(abrupt.update_empty(last)), host);
                 }
                 Err(error) => return self.loop_close(&mut iterator, Err(error), host),
+            }
+            if !matches!(iterator, LoopIterator::ProxyKeys(_))
+                && self.transient_roots.inhibited == 1
+            {
+                let limit = self.limits.heap.objects;
+                let available = limit.saturating_sub(self.objects.len())
+                    .saturating_add(self.free_objects.len());
+                let occupied = self.objects.len() - self.free_objects.len();
+                if self.objects.len() >= limit.saturating_sub(limit / 8)
+                    && available <= limit / 8
+                    && (occupied >= self.next_object_identity_collection_at || available == 0)
+                {
+                    // All per-iteration scratch has completed. Keep the loop's
+                    // iterator and last value visible while replenishing slots
+                    // before the next iteration starts.
+                    let roots = self.root_marker();
+                    let prepared = (|| {
+                        self.push_transient_value(this)?;
+                        self.push_transient_root(function_reachability::Edge::Environment(env))?;
+                        if let Some(value) = &last { self.push_transient_value(value)?; }
+                        match &iterator {
+                            LoopIterator::Keys(source, _) => self.push_transient_value(source)?,
+                            LoopIterator::Values(record) => {
+                                let mut edges = Vec::new();
+                                record.reachability_edges(&mut |edge| edges.push(edge));
+                                for edge in edges { self.push_transient_root(edge)?; }
+                            }
+                            LoopIterator::ProxyKeys(_) => unreachable!(),
+                        }
+                        Ok(())
+                    })();
+                    let result = prepared.and_then(|()| {
+                        self.finish_transient_inhibition(outer_marker);
+                        let result = if available == 0 {
+                            self.collect_plain_object_candidates_for_slots(1)
+                        } else {
+                            self.collect_plain_object_candidates_before_guarded_window()
+                        };
+                        let _ = self.inhibit_transient_collection();
+                        result
+                    });
+                    self.restore_root_marker(roots);
+                    result?;
+                }
             }
         }
         Ok(Control::Normal(last))
