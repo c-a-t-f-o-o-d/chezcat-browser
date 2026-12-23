@@ -220,6 +220,20 @@ impl Decoder {
         }
     }
 
+    /// Whether `packet` has a low-rate copy of the frame before it that can be
+    /// used now.
+    fn has_copy(&self, packet: &Packet<'_>) -> bool {
+        let toc = packet.toc;
+        let first = packet.frames().first().copied().unwrap_or_default();
+        let coded = 1 + usize::from(toc.is_stereo());
+        let milliseconds = toc.frame_samples() as usize / 48;
+        let mut dec = RangeDecoder::new(first);
+        toc.mode() != Mode::Celt
+            && self.mode != Some(Mode::Celt)
+            && first.len() > 1
+            && SilkDecoder::has_redundancy(&mut dec, milliseconds, coded) == Ok(true)
+    }
+
     /// Appends a replacement for the lost packet just before `packet`, which
     /// must be decoded next. It lasts one frame of `packet` and uses the
     /// low-rate copy inside where there is one, else concealment.
@@ -228,38 +242,53 @@ impl Decoder {
         packet: &Packet<'_>,
         output: &mut [Vec<f32>],
     ) -> Result<(), OpusError> {
-        let toc = packet.toc;
-        let samples = toc.frame_samples() as usize;
-        let first = packet.frames().first().copied().unwrap_or_default();
-        let coded = 1 + usize::from(toc.is_stereo());
-        let usable = toc.mode() != Mode::Celt
-            && self.mode != Some(Mode::Celt)
-            && first.len() > 1
-            && SilkDecoder::has_redundancy(&mut RangeDecoder::new(first), samples / 48, coded)?;
-        if !usable {
-            return self.conceal(samples, output);
+        if self.recover_copy(packet, true, output)? {
+            return Ok(());
         }
+        self.conceal(packet.toc.frame_samples() as usize, output)
+    }
+
+    /// Like `recover`, but appends and changes nothing and returns `false` if
+    /// there is no copy or it is damaged. Whether to `conceal` what a copy does
+    /// not cover: 20 ms of a longer frame, the side channel, or the high band.
+    fn recover_copy(
+        &mut self,
+        packet: &Packet<'_>,
+        conceal: bool,
+        output: &mut [Vec<f32>],
+    ) -> Result<bool, OpusError> {
         if output.len() != self.channels {
             return Err(OpusError::CoderParameter);
         }
+        if !self.has_copy(packet) {
+            return Ok(false);
+        }
+        let toc = packet.toc;
+        let milliseconds = toc.frame_samples() as usize / 48;
+        let first = packet.frames().first().copied().unwrap_or_default();
+        let coded = 1 + usize::from(toc.is_stereo());
         let rate = silk_rate(toc);
         let mut dec = RangeDecoder::new(first);
         let before = self.silk.clone();
-        let layer = Layer::Redundant;
-        let decoded = self.silk.decode(&mut dec, rate, samples / 48, coded, layer);
+        let layer = if conceal {
+            Layer::Redundant
+        } else {
+            Layer::RedundantOnly
+        };
+        let decoded = self.silk.decode(&mut dec, rate, milliseconds, coded, layer);
         let Ok(signals) = decoded else {
             self.silk = before;
-            return self.conceal(samples, output);
+            return Ok(false);
         };
         let mut frame = [vec![], vec![]];
         self.resample(rate, signals, &mut frame);
-        if self.mode == Some(Mode::Hybrid) {
+        if conceal && self.mode == Some(Mode::Hybrid) {
             self.conceal_celt(&mut frame)?;
         }
         self.final_range = None;
         self.warmed = false;
         append(output, frame);
-        Ok(())
+        Ok(true)
     }
 
     /// Appends a plausible continuation in place of `samples` lost samples per
@@ -502,6 +531,31 @@ impl StreamDecoder {
                 None => decoder.conceal(samples, decoded),
             }
         })
+    }
+
+    /// Like `recover_into`, but nothing is made up. A stream without a low-rate
+    /// copy is silent and keeps its state, as if it had not been asked. Returns
+    /// how many samples at the end some copy covers.
+    pub fn recover_copies_into(
+        &mut self,
+        next: &[Packet<'_>],
+        samples: usize,
+        output: &mut Vec<f32>,
+    ) -> Result<usize, OpusError> {
+        self.check(next)?;
+        let mut covered = 0;
+        self.run(output, |i, decoder, decoded| {
+            let frame = next[i].toc.frame_samples() as usize;
+            if let Some(before) = samples.checked_sub(frame) {
+                decoded.iter_mut().for_each(|c| c.resize(before, 0.0));
+                if decoder.recover_copy(&next[i], false, decoded)? {
+                    covered = covered.max(frame);
+                }
+            }
+            decoded.iter_mut().for_each(|c| c.resize(samples, 0.0));
+            Ok(())
+        })?;
+        Ok(covered)
     }
 
     fn run(

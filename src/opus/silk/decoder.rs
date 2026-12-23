@@ -62,6 +62,8 @@ pub enum Layer {
     /// The LBRR frames, which stand in for a lost previous Opus frame. What
     /// they do not cover is concealed.
     Redundant,
+    /// The same, but what they do not cover is silent.
+    RedundantOnly,
 }
 
 /// A side channel without its own LBRR frame.
@@ -146,18 +148,22 @@ impl SilkDecoder {
                 };
                 let indices = Indices::decode(dec, &context);
                 previous[c] = indices.previous();
-                if layer == Layer::Redundant {
+                if layer != Layer::Regular {
                     signals[c] = Some(state.synthesize(rate, subframes, &indices));
                 }
             }
-            if layer == Layer::Redundant {
+            if layer != Layer::Regular {
                 let n = 5 * subframes * rate.khz();
+                let replace = |state: &mut Channel| match layer {
+                    Layer::RedundantOnly => vec![0.0; n],
+                    _ => state.conceal(rate, n),
+                };
                 let [mid, coded_side] = signals;
-                let mid = mid.unwrap_or_else(|| self.mid.conceal(rate, n));
+                let mid = mid.unwrap_or_else(|| replace(&mut self.mid));
                 if channels == 2 {
                     let side = match (coded_side, side) {
                         (Some(x), _) => x,
-                        (None, Side::Lost) => self.side.conceal(rate, n),
+                        (None, Side::Lost) => replace(&mut self.side),
                         (None, Side::Absent) => {
                             self.side = Channel::default();
                             vec![0.0; n]
@@ -169,7 +175,7 @@ impl SilkDecoder {
                 }
             }
         }
-        if layer == Layer::Redundant {
+        if layer != Layer::Regular {
             return Ok(output);
         }
 
