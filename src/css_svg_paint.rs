@@ -18,13 +18,20 @@ pub(super) fn compute<'a>(
     } else {
         None
     };
+    let svg = hints.is_some();
+    // Raw presentation attributes stay with the element. They only need their
+    // own record to stay above values inherited from outside the image.
+    let layered = parent.svg_paint.as_ref().is_some_and(|paint| paint.has_declared());
+    let supplied = |name: &str| {
+        crate::image::SvgPaint::property(name) || crate::image::SvgPaint::presentation(name, svg)
+    };
     if !hints.is_some_and(|attrs| {
         attrs.iter().any(|a| {
-            a.name.namespace.is_empty() && crate::image::SvgPaint::property(&a.name.qualified)
+            a.name.namespace.is_empty()
+                && (crate::image::SvgPaint::property(&a.name.qualified)
+                    || layered && crate::image::SvgPaint::presentation(&a.name.qualified, true))
         })
-    }) && !declarations
-        .clone()
-        .any(|d| crate::image::SvgPaint::property(&d.name))
+    }) && !declarations.clone().any(|d| supplied(&d.name))
     {
         return (parent.svg_paint.clone(), parent.svg_paint_known);
     }
@@ -44,6 +51,9 @@ pub(super) fn compute<'a>(
     } else {
         crate::image::SvgPaint::unavailable()
     };
+    if budget.copy(inherited.declared_bytes().saturating_mul(2)).is_err() {
+        return (None, false);
+    }
     let mut value = inherited.inherit();
     if let Some(attrs) = hints {
         for attr in attrs {
@@ -58,12 +68,13 @@ pub(super) fn compute<'a>(
         }
     }
     for d in declarations {
-        if crate::image::SvgPaint::property(&d.name) {
+        if supplied(&d.name) {
             if budget.work(d.value.len()).is_err() {
                 return (None, false);
             }
             let substituted;
-            let text = if custom_properties::has_var(&d.value) {
+            let variable = custom_properties::has_var(&d.value);
+            let text = if variable {
                 substituted = match variables.substitute(&d.value, budget) {
                     Ok(value) => value,
                     // An oversized variable map can make one declaration
@@ -82,7 +93,11 @@ pub(super) fn compute<'a>(
             if budget.copy(parse_cost(text)).is_err() {
                 return (None, false);
             }
-            value.apply(&inherited, &d.name, text, initial);
+            // A substituted value that turns out invalid is unset instead of
+            // reviving an earlier declaration.
+            if !value.apply(&inherited, &d.name, text, initial) && variable {
+                value.apply(&inherited, &d.name, "unset", initial);
+            }
         }
     }
     (Some(Arc::new(value)), true)
