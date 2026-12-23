@@ -2,7 +2,7 @@
 //! Flex text is laid out once at its assigned width. Later height changes resize
 //! stored boxes and translate their geometry, including nested flex children.
 //! Wrapping columns only learn their line widths after measuring item heights,
-//! so their items may be laid out a second time within a shared visit budget.
+//! so their items may be laid out a second time within a shared work budget.
 use std::collections::{BTreeMap, HashMap};
 
 use crate::css::{
@@ -22,8 +22,10 @@ const MAX_WIDTH: i32 = 32_768;
 const MAX_DEPTH: usize = 128;
 const MAX_FLEX_ITEMS: usize = 2_048;
 const MAX_FLEX_WORK: usize = 4_000_000;
-/// Node visits that repeated flex layout may add to a page in total.
+/// Work that repeated flex layout may add to a page in total: one unit for each
+/// node, and one for each block of text or attribute bytes, read again.
 const MAX_FLEX_RELAYOUT: usize = 40_000;
+const RELAYOUT_BYTES_PER_UNIT: usize = 32;
 const MAX_POSITIONED: usize = 2_048;
 #[path = "layout_button_icon.rs"]
 mod button_icon;
@@ -237,6 +239,12 @@ struct FlexGroup {
     // This container or a nested flex item wraps columns, so a height assigned
     // after layout can change item widths as well as positions.
     wraps_columns: bool,
+    /// A wrapped column's automatic height after its minimum and maximum were
+    /// applied. It bounds the lines but gives percentages no definite basis.
+    bounded_height: Option<i32>,
+    /// Keep the current lines at any height, because their items' widths can
+    /// no longer follow a different set of columns.
+    lines_kept: bool,
 }
 
 enum FormattingContext {
@@ -1528,6 +1536,9 @@ struct Engine<'a> {
     flex_relayout: usize,
     // Set while positioning when an item was laid out at a superseded width.
     flex_stale: bool,
+    // Nothing will repeat the items being positioned, so columns may not need
+    // item widths other than those already laid out.
+    columns_final: bool,
     grid_budget: grid::GridBudget,
     viewport: ContainingBlock,
     parents: Vec<Option<usize>>,
@@ -1964,6 +1975,7 @@ fn format_viewport(
         placed_boxes: Vec::new(),
         flex_work: MAX_FLEX_WORK,
         flex_relayout: MAX_FLEX_RELAYOUT,
+        columns_final: false,
         flex_stale: false,
         grid_budget: grid::GridBudget::new(budget.as_deref()),
         viewport: ContainingBlock {
@@ -3234,6 +3246,8 @@ impl<'a> Engine<'a> {
     }
 
     fn finished(&self) -> bool {
+        #[cfg(test)]
+        if flex_column_wrap_tests::probe::poll() { return true; }
         self.interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled)
             || self.layout.runs.len() >= MAX_RUNS
             || self.layout.items.len() >= MAX_ITEMS
@@ -4211,9 +4225,37 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Discard everything laid out since `checkpoint`, all of it below `roots`.
-    /// Work, grid and interruption budgets stay spent; only output is undone.
-    fn rewind(&mut self, checkpoint: &Checkpoint, roots: Vec<usize>) {
+    /// The nodes that can hold output of `roots`, and the cost of laying them
+    /// out again: every node and byte of text that another pass would read.
+    /// `None` when the page's remaining budget cannot pay for `passes` of them.
+    fn relayout_nodes(&self, roots: Vec<usize>, passes: usize) -> Option<(Vec<usize>, usize)> {
+        let limit = self.flex_relayout / passes;
+        let (mut nodes, mut next) = (roots, 0);
+        let mut cost = nodes.len();
+        while let Some(&node) = nodes.get(next) {
+            next += 1;
+            let node_data = &self.doc.nodes[node];
+            let bytes = match &node_data.kind {
+                NodeKind::Text(text) | NodeKind::Cdata(text) => text.len(),
+                NodeKind::Element { attrs, .. } => attrs.iter().map(|attr| attr.value.render_projection().len()).sum(),
+                _ => 0,
+            };
+            cost += bytes / RELAYOUT_BYTES_PER_UNIT;
+            // Hidden subtrees are skipped by layout and never hold output.
+            let children: &[usize] = if self.styles[node].display == Display::None { &[] } else { &node_data.children };
+            cost += children.len();
+            if cost > limit { return None; }
+            nodes.extend(children.iter().copied().filter(|&child| child < self.boxes.len()));
+        }
+        (cost <= limit).then_some((nodes, cost * passes))
+    }
+
+    /// Discard everything laid out since `checkpoint`. Every record that can
+    /// index the released storage is released with it: those of `nodes`, which
+    /// own all of that output, and of the container's own items. Whatever stops
+    /// a later pass early then finds no output instead of stale output. Work,
+    /// grid and interruption budgets stay spent.
+    fn rewind(&mut self, checkpoint: &Checkpoint, nodes: &[usize], group: &mut FlexGroup) {
         let mark = checkpoint.mark;
         self.layout.runs.truncate(mark.runs);
         self.run_nodes.truncate(mark.runs);
@@ -4235,16 +4277,15 @@ impl<'a> Engine<'a> {
         self.pending_separator = checkpoint.separator;
         self.last_inline_unforced = checkpoint.inline_unforced;
         self.lists.clone_from(&checkpoint.lists);
-        // A later pass can stop early, so no node may keep an index into the
-        // storage released above.
-        let mut nodes = roots;
-        while let Some(node) = nodes.pop() {
+        for item in &mut group.items {
+            (item.x, item.y, item.span) = (0, 0, None);
+        }
+        for &node in nodes {
             self.boxes[node] = None;
             self.spans[node] = None;
             self.inline_boxes[node] = false;
             self.layout.client_boxes[node] = None;
             self.used_margins.remove(&node);
-            nodes.extend(self.doc.nodes[node].children.iter().copied().filter(|&child| child < self.boxes.len()));
         }
     }
 
@@ -5464,10 +5505,15 @@ impl<'a> Engine<'a> {
         }
         let gap = self.length(style.gap[1], 0, style).unwrap_or(0).clamp(0, MAX_WIDTH);
         let flow = std::mem::replace(&mut self.flow, Flow::new(0, 0, 0, style.align, style.white_space, (0, 0)));
+        let widths = [preferred, minimum].map(|width| width.clamp(0, MAX_WIDTH));
+        let passes = 1 + usize::from(widths[0] != widths[1]);
+        let nodes = self.relayout_nodes(self.layout_children(node).to_vec(), passes).map(|(nodes, cost)| {
+            self.flex_relayout -= cost;
+            nodes
+        });
         let mut measured = [None; 2];
-        for (value, width) in measured.iter_mut().zip([preferred, minimum]) {
-            if self.flex_relayout == 0 || self.finished() { break; }
-            let width = width.clamp(0, MAX_WIDTH);
+        for (value, width) in measured.iter_mut().zip(widths).take(passes) {
+            let Some(nodes) = nodes.as_ref().filter(|_| !self.finished()) else { break; };
             self.flow.right = width.max(1);
             let checkpoint = self.checkpoint();
             let mut group = self.flex_group(node, style, None, depth, width, height, limits);
@@ -5476,11 +5522,10 @@ impl<'a> Engine<'a> {
             let gaps = gap.saturating_mul(group.lines.len().saturating_sub(1) as i32);
             let total = Self::flex_column_widths(&group).fold(gaps, i32::saturating_add);
             *value = (!self.finished()).then_some(total.clamp(0, MAX_WIDTH));
-            self.flex_relayout = self.flex_relayout.saturating_sub(self.visits - checkpoint.visits);
-            self.rewind(&checkpoint, self.layout_children(node).to_vec());
+            self.rewind(&checkpoint, nodes, &mut group);
         }
         self.flow = flow;
-        Some((measured[0]?, measured[1]?))
+        Some((measured[0]?, measured[passes - 1]?))
     }
 
     /// Lay out a flex container, repeating the items when wrapped columns only
@@ -5493,15 +5538,31 @@ impl<'a> Engine<'a> {
         let mut group = self.flex_group(node, style, link, depth, width, height, limits);
         let checkpoint = self.checkpoint();
         self.flex_items(&mut group, link, depth, width, height, false);
-        let (used_height, height) = self.settle_flex(&mut group, width, height, limits, depth);
+        let repeat = if group.wraps_columns && !self.finished() {
+            self.relayout_nodes(group.items.iter().flat_map(|item| item.nodes.iter().copied()).collect(), 1)
+        } else {
+            None
+        };
+        let outer = std::mem::replace(&mut self.columns_final, repeat.is_none());
+        let (used_height, settled) = self.settle_flex(&mut group, width, height, limits, depth);
         let (left, top) = (self.flow.left, self.flow.y);
-        let visits = self.visits - checkpoint.visits;
-        if group.wraps_columns && self.flex_stale && !self.finished() && visits <= self.flex_relayout {
-            self.flex_relayout -= visits;
-            self.rewind(&checkpoint, group.items.iter().flat_map(|item| item.nodes.iter().copied()).collect());
-            self.flex_items(&mut group, link, depth, width, height, true);
-            self.position_flex(&mut group, left, top, width, height, depth);
+        #[cfg(test)]
+        if group.wraps_columns && self.flex_stale && repeat.is_none() {
+            flex_column_wrap_tests::probe::repeat_denied();
         }
+        if let Some((nodes, cost)) = repeat.filter(|_| self.flex_stale && !self.finished()) {
+            #[cfg(test)]
+            let repeat = flex_column_wrap_tests::probe::repeat_started();
+            self.flex_relayout -= cost;
+            self.rewind(&checkpoint, &nodes, &mut group);
+            drop(nodes);
+            self.flex_items(&mut group, link, depth, width, height, true);
+            self.columns_final = true;
+            self.position_flex(&mut group, left, top, width, settled, depth);
+            #[cfg(test)]
+            flex_column_wrap_tests::probe::repeat_finished(repeat);
+        }
+        self.columns_final = outer;
         self.flow.y = top.saturating_add(used_height).min(MAX_HEIGHT);
         self.flow.x = left;
         self.flow.space_pending = false;
@@ -5510,7 +5571,7 @@ impl<'a> Engine<'a> {
 
     /// Position measured items, applying minimum and maximum heights to an
     /// automatic main size before wrapped lines are final, here and in nested
-    /// containers. Returns the unbounded height and the settled reference.
+    /// containers. Returns the unbounded height and the settled height.
     fn settle_flex(
         &mut self, group: &mut FlexGroup, width: i32, height: Option<i32>, limits: [i32; 2], depth: usize,
     ) -> (i32, Option<i32>) {
@@ -5521,6 +5582,7 @@ impl<'a> Engine<'a> {
         if !group.wraps_columns || settled == used_height {
             return (used_height, height);
         }
+        group.bounded_height = Some(settled);
         self.position_flex(group, left, top, width, Some(settled), depth);
         (used_height, Some(settled))
     }
@@ -5549,6 +5611,8 @@ impl<'a> Engine<'a> {
             items: Vec::new(),
             lines: Vec::new(),
             wraps_columns: !row && style.flex_wrap,
+            bounded_height: None,
+            lines_kept: false,
         };
         for &child in self.layout_children(node) {
             if self.doc.nodes[child].kind.is_nonrendered_node() { continue; }
@@ -5716,10 +5780,7 @@ impl<'a> Engine<'a> {
         for item in &mut group.items {
             let assigned = (repeated && !item.replaced && !item.anonymous && item.height != item.natural_height)
                 .then(|| (item.height - item.edges[1]).max(0));
-            if repeated {
-                if wrapped { item.width = item.line_width; }
-                (item.x, item.y, item.span) = (0, 0, None);
-            }
+            if repeated && wrapped { item.width = item.line_width; }
             if self.finished() {
                 break;
             }
@@ -5847,14 +5908,30 @@ impl<'a> Engine<'a> {
             if let Some(formatting) = &mut record.formatting {
                 match formatting {
                     FormattingContext::Flex(group) => {
-                        self.position_flex(
-                            group,
+                        let (left, top) = (
                             record.x + record.border[3] + record.padding[3],
                             record.y + record.border[0] + record.padding[0],
-                            record.width,
-                            Some(record.height),
-                            depth + 1,
                         );
+                        // Grid rows are sized after their items were laid out, and
+                        // nothing repeats those items.
+                        let outer = self.columns_final;
+                        self.columns_final |= self.parents[node]
+                            .is_some_and(|parent| self.styles[parent].display == Display::Grid);
+                        // Columns that need other item widths would overlap when
+                        // the items cannot be repeated; keep the measured lines.
+                        let measured = (self.columns_final && group.wraps_columns && !group.lines_kept)
+                            .then(|| (group.lines.clone(), std::mem::take(&mut self.flex_stale)));
+                        self.position_flex(group, left, top, record.width, Some(record.height), depth + 1);
+                        if let Some((lines, stale)) = measured {
+                            if self.flex_stale && group.lines != lines && group.lines.len() >= lines.len() {
+                                #[cfg(test)]
+                                flex_column_wrap_tests::probe::repeat_denied();
+                                (group.lines, group.lines_kept) = (lines, true);
+                                self.position_flex(group, left, top, record.width, Some(record.height), depth + 1);
+                            }
+                            self.flex_stale = stale;
+                        }
+                        self.columns_final = outer;
                     }
                     FormattingContext::Grid(group) => {
                         self.position_grid(group, node, Some(record.height), depth + 1);
@@ -5915,7 +5992,10 @@ impl<'a> Engine<'a> {
             FlexPack::Evenly if free > 0.0 => {
                 (free / (count + 1) as f64, free / (count + 1) as f64)
             }
-            FlexPack::Around | FlexPack::Evenly => (free / 2.0, 0.0),
+            // Without space to share, distributed values fall back to the flex
+            // container's start side: `space-between` as `safe flow-start` and
+            // the others as `safe center`.
+            // https://drafts.csswg.org/css-align-3/#distribution-values
             _ => (0.0, 0.0),
         }
     }
@@ -5949,10 +6029,11 @@ impl<'a> Engine<'a> {
             .unwrap_or(0)
             .clamp(0, MAX_WIDTH);
         if !row {
+            let percentage_basis = height.filter(|_| !group.style.flex_wrap || height != group.bounded_height);
             for item in &mut group.items {
-                self.flex_parameters(item, false, height);
+                self.flex_parameters(item, false, percentage_basis);
             }
-            if group.style.flex_wrap {
+            if group.style.flex_wrap && !group.lines_kept {
                 group.lines = Self::flex_lines(&group.items, height, row_gap, false);
             }
             for line in &group.lines {
