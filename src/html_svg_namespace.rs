@@ -68,6 +68,9 @@ pub(super) fn template_refusal(tag: &Tag) -> Option<(&'static str, &str)> {
 fn passive_attribute(tag:&str,key:&str,value:&str)->bool{match key {
         // SVG 1.1 root version is document metadata, not a resource or script hook.
         "version" => tag=="svg" && value=="1.1",
+        "xml:space" => matches!(value,"default"|"preserve"),
+        "enable-background" => matches!(tag,"svg"|"g"|"defs"|"symbol"|"mask"|"clippath")
+            && crate::svg_reference::passive_background_hint(value),
         "id" | "class" | "style" | "role" | "focusable" | "tabindex" | "viewbox" | "preserveaspectratio" | "pathlength" |
         "maskunits" | "maskcontentunits" | "mask-type" |
         "clippathunits" | "gradientunits" | "gradienttransform" | "spreadmethod" | "offset" | "stop-color" | "stop-opacity" |
@@ -144,6 +147,38 @@ pub(super) fn publish(nodes: &mut [Node]) {
 mod tests {
     use super::*;
     use crate::html::{parse, parse_fragment, Document, MAX_DEPTH, MAX_NODES};
+
+    #[test]
+    fn checked_template_svg_enable_background_preserves_safe_values_and_refuses_others() {
+        for value in ["new", "new 0 0 40 20", "accumulate", "inherit"] {
+            let markup = format!("<svg id=root enable-background='{value}'><g id=group enable-background='new'><path d='M0 0H1V1Z'/></g></svg>");
+            let doc = parse_fragment(&markup, "template", true).unwrap();
+            assert_eq!(node(&doc, "root").namespace, Namespace::Svg);
+            assert_eq!(doc.attr((0..doc.nodes.len()).find(|&n| doc.attr(n,"id")==Some("root")).unwrap(), "enable-background"), Some(value));
+            assert_eq!(node(&doc, "group").namespace, Namespace::Svg);
+        }
+        for attribute in ["enable-background='new 0 0 40 20 url(#outside)'", "enable-background='new 0 0 NaN 20'",
+            "enable-background='new 0 0 -1 20'", "enable-background='new 0 0 40'",
+            "enable-background='url(#outside)'", "other:enable-background='new'"] {
+            let markup = format!("<svg {attribute}><path d='M0 0H1V1Z'/></svg>");
+            assert!(parse_fragment(&markup, "template", true).is_err(), "{attribute}");
+        }
+        assert!(parse_fragment("<svg><path enable-background='new' d='M0 0'/></svg>", "template", true).is_err());
+    }
+
+    #[test]
+    fn checked_template_svg_xml_space_preserves_supported_values_only() {
+        let doc = parse_fragment("<svg id=root xml:space='preserve'><g id=group xml:space='default'><path d='M0 0H1V1Z'/></g></svg>", "template", true).unwrap();
+        assert_eq!(node(&doc,"root").namespace,Namespace::Svg);
+        let root=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("root")).unwrap();
+        let group=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("group")).unwrap();
+        assert_eq!(doc.attr(root,"xml:space"),Some("preserve"));
+        assert_eq!(doc.attr(group,"xml:space"),Some("default"));
+        for attribute in ["xml:space='unexpected'","xml:space='preserve url(#outside)'","other:space='preserve'"] {
+            let markup=format!("<svg {attribute}><path d='M0 0'/></svg>");
+            assert!(parse_fragment(&markup,"template",true).is_err(),"{attribute}");
+        }
+    }
 
     fn node<'a>(doc: &'a Document, id: &str) -> &'a Node {
         &doc.nodes[(0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).expect(id)]
