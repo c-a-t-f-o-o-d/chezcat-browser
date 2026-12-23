@@ -44,7 +44,7 @@ pub(super) fn compute<'a>(
     } else {
         crate::image::SvgPaint::unavailable()
     };
-    let mut value = inherited.clone();
+    let mut value = inherited.inherit();
     if let Some(attrs) = hints {
         for attr in attrs {
             if attr.name.namespace.is_empty()
