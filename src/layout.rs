@@ -239,12 +239,25 @@ struct FlexGroup {
     // This container or a nested flex item wraps columns, so a height assigned
     // after layout can change item widths as well as positions.
     wraps_columns: bool,
-    /// A wrapped column's automatic height after its minimum and maximum were
-    /// applied. It bounds the lines but gives percentages no definite basis.
+    /// An automatic height that a minimum or maximum changed. It bounds wrapped
+    /// columns but gives percentages no definite basis.
     bounded_height: Option<i32>,
     /// Keep the current lines at any height, because their items' widths can
     /// no longer follow a different set of columns.
     lines_kept: bool,
+    /// A parent flex or grid container assigns this container's height, which
+    /// makes it a definite percentage basis whatever value it has.
+    height_assigned: bool,
+}
+
+impl FlexGroup {
+    fn has_height_percentages(&self) -> bool {
+        self.style.gap[0].has_percentage() || self.items.iter().any(|item| {
+            let style = &item.style;
+            [style.height, style.min_height, style.flex_basis].into_iter().chain(style.max_height)
+                .any(Length::has_percentage)
+        })
+    }
 }
 
 enum FormattingContext {
@@ -1539,6 +1552,8 @@ struct Engine<'a> {
     // Nothing will repeat the items being positioned, so columns may not need
     // item widths other than those already laid out.
     columns_final: bool,
+    // The flex item being laid out whose height its container assigns.
+    assigned_item: Option<usize>,
     grid_budget: grid::GridBudget,
     viewport: ContainingBlock,
     parents: Vec<Option<usize>>,
@@ -1976,6 +1991,7 @@ fn format_viewport(
         flex_work: MAX_FLEX_WORK,
         flex_relayout: MAX_FLEX_RELAYOUT,
         columns_final: false,
+        assigned_item: None,
         flex_stale: false,
         grid_budget: grid::GridBudget::new(budget.as_deref()),
         viewport: ContainingBlock {
@@ -4227,9 +4243,9 @@ impl<'a> Engine<'a> {
 
     /// The nodes that can hold output of `roots`, and the cost of laying them
     /// out again: every node and byte of text that another pass would read.
-    /// `None` when the page's remaining budget cannot pay for `passes` of them.
-    fn relayout_nodes(&self, roots: Vec<usize>, passes: usize) -> Option<(Vec<usize>, usize)> {
-        let limit = self.flex_relayout / passes;
+    /// `None` when the page's remaining budget cannot pay for it.
+    fn relayout_nodes(&self, roots: Vec<usize>) -> Option<(Vec<usize>, usize)> {
+        let limit = self.flex_relayout;
         let (mut nodes, mut next) = (roots, 0);
         let mut cost = nodes.len();
         while let Some(&node) = nodes.get(next) {
@@ -4247,7 +4263,7 @@ impl<'a> Engine<'a> {
             if cost > limit { return None; }
             nodes.extend(children.iter().copied().filter(|&child| child < self.boxes.len()));
         }
-        (cost <= limit).then_some((nodes, cost * passes))
+        (cost <= limit).then_some((nodes, cost))
     }
 
     /// Discard everything laid out since `checkpoint`. Every record that can
@@ -4823,12 +4839,14 @@ impl<'a> Engine<'a> {
                             let (base,min,max)=self.flex_main_limits(child_style,edges,(dimensions.preferred-edges).max(0),(dimensions.minimum-edges).max(0),true,None);
                             let contribution=|value:i32|{let mut value=f64::from((value-edges).max(0));if child_style.flex_grow==0.0{value=value.min(base);}if child_style.flex_shrink==0.0{value=value.max(base);} (value.clamp(min,max).ceil()as i32).saturating_add(edges)};
                             Intrinsic{preferred:contribution(dimensions.preferred),minimum:contribution(dimensions.minimum)}
-                        } else if !style.display.flex_container() && child_style.display.block_level()
+                        } else if (style.display.flex_container() && style.flex_wrap
+                                || !style.display.flex_container() && child_style.display.block_level())
                             && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. })
                             && self.dimension(child_style.width, None, child_style, 0).is_some() {
                             // A normal block's definite width contributes its
                             // constrained outer size even when its contents are
-                            // empty. Flex automatic minima keep the separate
+                            // empty, as does that of an item in wrapped columns.
+                            // Other flex automatic minima keep the separate
                             // content-based calculation above; percentages stay
                             // indefinite during intrinsic sizing. Text inherits
                             // style values but does not own a definite block box.
@@ -5107,8 +5125,8 @@ impl<'a> Engine<'a> {
                         }
                     }
                     if style.display.flex_container() && !row && style.flex_wrap {
-                        if let Some(columns) = self.column_wrap_intrinsic(node, &style, preferred, minimum, depth) {
-                            (preferred, minimum) = columns;
+                        if let Some(columns) = self.column_wrap_intrinsic(node, &style, preferred, depth) {
+                            preferred = columns.max(minimum);
                         }
                     }
                     // A newly joined tab minimum is also a lower bound on
@@ -5485,47 +5503,109 @@ impl<'a> Engine<'a> {
             .max().unwrap_or(0).max(0))
     }
 
-    /// Intrinsic widths of a wrapping column container are the sum of its lines
-    /// when every item is given the largest corresponding item contribution.
-    /// https://drafts.csswg.org/css-flexbox-1/#intrinsic-cross-sizes
-    fn column_wrap_intrinsic(
-        &mut self, node: usize, style: &Style, preferred: i32, minimum: i32, depth: usize,
-    ) -> Option<(i32, i32)> {
-        let padding = self.edges(style.padding, 0, style, false);
+    /// Whether the container of flex or grid item `node` sets its height after
+    /// laying it out: by flexing or stretching it, or as a grid area does.
+    /// https://drafts.csswg.org/css-flexbox-1/#definite-sizes
+    fn height_assigned(&self, node: usize) -> bool {
+        if self.assigned_item == Some(node) {
+            return true;
+        }
+        let style = &self.styles[node];
+        !matches!(style.position, Position::Absolute | Position::Fixed)
+            && self.parents[node].is_some_and(|parent| self.styles[parent].display == Display::Grid
+                && (style.height.has_percentage() || Self::stretches_height(style, &self.styles[parent])))
+    }
+
+    /// Whether an item with an automatic height stretches vertically.
+    fn stretches_height(style: &Style, parent: &Style) -> bool {
+        style.height == Length::Auto
+            && style.margin[0] != Length::Auto && style.margin[2] != Length::Auto
+            && style.align_self.unwrap_or(parent.align_items).unpack().0 == FlexAlign::Stretch
+    }
+
+    /// The content height of `node` and its minimum and maximum, as far as they
+    /// are known before layout. Percentages follow the containing blocks up to
+    /// the first height that does not depend on another.
+    fn known_height(&self, node: usize, depth: usize) -> (Option<i32>, [i32; 2]) {
+        let style = &self.styles[node];
         let border = self.border(style, 0);
+        let padding = self.edges(style.padding, 0, style, false);
         let vertical = padding[0] + padding[2] + border[0] + border[2];
+        let margin = self.edges(style.margin, 0, style, true);
+        let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
+        let parent = self.containing_parent(node);
+        let percentages = style.height.has_percentage() || style.min_height.has_percentage()
+            || style.max_height.is_some_and(Length::has_percentage);
+        // A single-line row stretches its items to its own definite height.
+        let stretched = !positioned && parent.is_some_and(|parent| {
+            let container = &self.styles[parent];
+            container.display.flex_container() && !container.flex_wrap
+                && matches!(container.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
+                && Self::stretches_height(style, container)
+        });
+        let basis = if positioned {
+            Some(self.containing_block(node, true).height)
+        } else if depth >= MAX_DEPTH || !(percentages || stretched) {
+            None
+        } else {
+            match parent {
+                Some(parent) if self.parents[parent].is_some() => self.known_height(parent, depth + 1).0,
+                // The root element refers to the initial containing block.
+                _ => Some(self.viewport.height),
+            }
+        };
         let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
-            height, style.min_height, style.max_height, None, style, vertical));
-        let height = self.dimension(style.height, None, style, vertical)
-            .map(|height| height.clamp(limits[0], limits[1]));
-        if height.is_none() && limits[1] == MAX_HEIGHT || self.boxes[node].is_some()
-            || self.grid_budget.measuring
-        {
+            height, style.min_height, style.max_height, basis, style, vertical));
+        let height = self.dimension(style.height, basis, style, vertical).or_else(|| {
+            let outer = margin[0] + margin[2] + vertical;
+            if stretched {
+                basis.map(|basis| (basis - outer).max(0))
+            } else if positioned && style.height == Length::Auto {
+                let inset = |side: usize| self.length(style.inset[side], basis.unwrap_or(0), style);
+                Some((basis? - inset(0)? - inset(2)? - outer).max(0))
+            } else {
+                None
+            }
+        });
+        (height.map(|height| height.clamp(limits[0], limits[1])), limits)
+    }
+
+    /// The nearest ancestor that is not an inline box.
+    fn containing_parent(&self, node: usize) -> Option<usize> {
+        std::iter::successors(self.parents[node], |&parent| self.parents[parent])
+            .take(MAX_DEPTH)
+            .find(|&parent| self.styles[parent].display != Display::Inline || self.parents[parent].is_none())
+    }
+
+    /// The maximum intrinsic width of a wrapping column container: the sum of
+    /// its lines when every item is given the largest item contribution. Its
+    /// minimum is the largest minimum contribution, as for a single line.
+    /// https://drafts.csswg.org/css-flexbox-1/#intrinsic-cross-sizes
+    fn column_wrap_intrinsic(&mut self, node: usize, style: &Style, preferred: i32, depth: usize) -> Option<i32> {
+        if self.boxes[node].is_some() || self.grid_budget.measuring || self.finished() {
             return None;
         }
-        let gap = self.length(style.gap[1], 0, style).unwrap_or(0).clamp(0, MAX_WIDTH);
-        let flow = std::mem::replace(&mut self.flow, Flow::new(0, 0, 0, style.align, style.white_space, (0, 0)));
-        let widths = [preferred, minimum].map(|width| width.clamp(0, MAX_WIDTH));
-        let passes = 1 + usize::from(widths[0] != widths[1]);
-        let nodes = self.relayout_nodes(self.layout_children(node).to_vec(), passes).map(|(nodes, cost)| {
-            self.flex_relayout -= cost;
-            nodes
-        });
-        let mut measured = [None; 2];
-        for (value, width) in measured.iter_mut().zip(widths).take(passes) {
-            let Some(nodes) = nodes.as_ref().filter(|_| !self.finished()) else { break; };
-            self.flow.right = width.max(1);
-            let checkpoint = self.checkpoint();
-            let mut group = self.flex_group(node, style, None, depth, width, height, limits);
-            self.flex_items(&mut group, None, depth, width, height, false);
-            self.settle_flex(&mut group, width, height, limits, depth);
-            let gaps = gap.saturating_mul(group.lines.len().saturating_sub(1) as i32);
-            let total = Self::flex_column_widths(&group).fold(gaps, i32::saturating_add);
-            *value = (!self.finished()).then_some(total.clamp(0, MAX_WIDTH));
-            self.rewind(&checkpoint, nodes, &mut group);
+        let (height, limits) = self.known_height(node, 0);
+        if height.is_none() && limits[1] == MAX_HEIGHT {
+            return None;
         }
+        let (nodes, cost) = self.relayout_nodes(self.layout_children(node).to_vec())?;
+        self.flex_relayout -= cost;
+        let gap = self.length(style.gap[1], 0, style).unwrap_or(0).clamp(0, MAX_WIDTH);
+        let width = preferred.clamp(0, MAX_WIDTH);
+        let flow = std::mem::replace(
+            &mut self.flow, Flow::new(0, width, 0, style.align, style.white_space, (0, 0)));
+        let checkpoint = self.checkpoint();
+        let mut group = self.flex_group(node, style, None, depth, width, height, limits, true);
+        // Percentage edges contribute nothing to the width being measured.
+        self.flex_items(&mut group, None, depth, 0, height, false);
+        self.settle_flex(&mut group, width, height, limits, depth);
+        let gaps = gap.saturating_mul(group.lines.len().saturating_sub(1) as i32);
+        let total = Self::flex_column_widths(&group).fold(gaps, i32::saturating_add);
+        let measured = (!self.finished()).then_some(total.clamp(0, MAX_WIDTH));
+        self.rewind(&checkpoint, &nodes, &mut group);
         self.flow = flow;
-        Some((measured[0]?, measured[passes - 1]?))
+        measured
     }
 
     /// Lay out a flex container, repeating the items when wrapped columns only
@@ -5535,11 +5615,11 @@ impl<'a> Engine<'a> {
         &mut self, node: usize, style: &Style, link: Option<usize>, depth: usize,
         width: i32, height: Option<i32>, limits: [i32; 2],
     ) -> FlexGroup {
-        let mut group = self.flex_group(node, style, link, depth, width, height, limits);
+        let mut group = self.flex_group(node, style, link, depth, width, height, limits, false);
         let checkpoint = self.checkpoint();
         self.flex_items(&mut group, link, depth, width, height, false);
         let repeat = if group.wraps_columns && !self.finished() {
-            self.relayout_nodes(group.items.iter().flat_map(|item| item.nodes.iter().copied()).collect(), 1)
+            self.relayout_nodes(group.items.iter().flat_map(|item| item.nodes.iter().copied()).collect())
         } else {
             None
         };
@@ -5579,10 +5659,13 @@ impl<'a> Engine<'a> {
         self.flex_stale = false;
         let used_height = self.position_flex(group, left, top, width, height, depth);
         let settled = used_height.clamp(limits[0], limits[1]);
-        if !group.wraps_columns || settled == used_height {
+        let resolves_percentages = height.is_none() && group.height_assigned && group.has_height_percentages();
+        if height.is_none() && !group.height_assigned && settled != used_height {
+            group.bounded_height = Some(settled);
+        }
+        if !group.wraps_columns || settled == used_height && !resolves_percentages {
             return (used_height, height);
         }
-        group.bounded_height = Some(settled);
         self.position_flex(group, left, top, width, Some(settled), depth);
         (used_height, Some(settled))
     }
@@ -5600,11 +5683,14 @@ impl<'a> Engine<'a> {
         height: Option<i32>,
         // Content-height bounds that still apply when `height` is indefinite.
         limits: [i32; 2],
+        // Measuring an intrinsic width: item percentages of it have no basis.
+        measuring: bool,
     ) -> FlexGroup {
         let row = matches!(
             style.flex_direction,
             FlexDirection::Row | FlexDirection::RowReverse
         );
+        let basis = (!measuring).then_some(width);
         let mut group = FlexGroup {
             context: self.inline_context,
             style: style.clone(),
@@ -5613,6 +5699,7 @@ impl<'a> Engine<'a> {
             wraps_columns: !row && style.flex_wrap,
             bounded_height: None,
             lines_kept: false,
+            height_assigned: self.height_assigned(node),
         };
         for &child in self.layout_children(node) {
             if self.doc.nodes[child].kind.is_nonrendered_node() { continue; }
@@ -5671,8 +5758,8 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
-            let margin = self.edges(child_style.margin, width, &child_style, true);
-            let padding = self.edges(child_style.padding, width, &child_style, false);
+            let margin = self.edges(child_style.margin, basis.unwrap_or(0), &child_style, true);
+            let padding = self.edges(child_style.padding, basis.unwrap_or(0), &child_style, false);
             let border = self.border(&child_style, width);
             let control = forms::kind(self.doc, child).is_some();
             let replaced = control || image;
@@ -5741,7 +5828,7 @@ impl<'a> Engine<'a> {
                 && style.align_content == FlexPack::Stretch;
             for item in &mut group.items {
                 let explicit =
-                    self.dimension(item.style.width, Some(width), &item.style, item.edges[0]);
+                    self.dimension(item.style.width, basis, &item.style, item.edges[0]);
                 let (align, _) = item.style.align_self.unwrap_or(style.align_items).unpack();
                 let available = (width - item.edges[0] - item.margin[1] - item.margin[3]).max(0);
                 let auto_margin =
@@ -5751,7 +5838,7 @@ impl<'a> Engine<'a> {
                     desired,
                     item.style.min_width,
                     item.style.max_width,
-                    Some(width),
+                    basis,
                     &item.style,
                     item.edges[0],
                 ).min(MAX_WIDTH);
@@ -5775,9 +5862,17 @@ impl<'a> Engine<'a> {
         width: i32, height: Option<i32>, repeated: bool,
     ) {
         let (left, top) = (self.flow.left, self.flow.y);
-        let wrapped = group.style.flex_wrap && matches!(
-            group.style.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse);
+        let row = matches!(group.style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
+        let wrapped = group.style.flex_wrap && !row;
+        let definite = height.is_some() || group.height_assigned;
         for item in &mut group.items {
+            // Stretched row items, and column items of a definite main size,
+            // keep the height that the container gives them.
+            let sized = if row {
+                Self::stretches_height(&item.style, &group.style)
+            } else {
+                definite
+            };
             let assigned = (repeated && !item.replaced && !item.anonymous && item.height != item.natural_height)
                 .then(|| (item.height - item.edges[1]).max(0));
             if repeated && wrapped { item.width = item.line_width; }
@@ -5847,6 +5942,7 @@ impl<'a> Engine<'a> {
                     }
                     self.styles[child] = std::rc::Rc::new(used);
                 }
+                self.assigned_item = sized.then_some(child);
                 self.walk(child, link, depth + 1);
                 self.styles[child] = old;
             }
@@ -6017,19 +6113,20 @@ impl<'a> Engine<'a> {
             group.style.flex_direction,
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
         );
-        let row_gap = if group.style.gap[0].has_percentage() && height.is_none() {
-            0
-        } else {
-            self.length(group.style.gap[0], height.unwrap_or(0), &group.style)
-                .unwrap_or(0)
-                .clamp(0, MAX_WIDTH)
-        };
+        // `height` limits the lines, but one that results from the content is no
+        // percentage basis: gaps then count percentages as zero.
+        // https://drafts.csswg.org/css-gaps-1/#gap-percent
+        let definite_height = height.filter(|_| height != group.bounded_height);
+        let row_gap = self
+            .length(group.style.gap[0], definite_height.unwrap_or(0), &group.style)
+            .unwrap_or(0)
+            .clamp(0, MAX_WIDTH);
         let column_gap = self
             .length(group.style.gap[1], width, &group.style)
             .unwrap_or(0)
             .clamp(0, MAX_WIDTH);
         if !row {
-            let percentage_basis = height.filter(|_| !group.style.flex_wrap || height != group.bounded_height);
+            let percentage_basis = if group.style.flex_wrap { definite_height } else { height };
             for item in &mut group.items {
                 self.flex_parameters(item, false, percentage_basis);
             }
