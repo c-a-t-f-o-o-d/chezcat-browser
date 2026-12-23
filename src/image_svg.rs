@@ -12,6 +12,10 @@ use std::sync::Arc;
 mod dash;
 #[path="image_svg_presentation.rs"]
 mod presentation;
+#[path="image_svg_pattern.rs"]
+mod pattern;
+#[path="image_svg_marker.rs"]
+mod marker;
 #[path="image_svg_text.rs"]
 mod text;
 #[path="image_svg_text_style.rs"]
@@ -743,7 +747,8 @@ struct Style {
     miter: f64,
     dash: Option<Arc<[f64]>>,
     dash_offset: f64,
-    stroke_first: bool,
+    paint_order: [presentation::Layer; 3],
+    markers: [Option<Arc<str>>; 3],
     visible: bool,
     display: bool,
     overflow_visible: bool,
@@ -781,7 +786,8 @@ impl Default for Style {
             miter: 4.,
             dash: None,
             dash_offset: 0.,
-            stroke_first: false,
+            paint_order: presentation::NORMAL_ORDER,
+            markers: [None, None, None],
             visible: true,
             display: true,
             overflow_visible: false,
@@ -807,7 +813,11 @@ impl Style {
             "stroke-width" => self.width = from.width,
             "stroke-dasharray" => self.dash = from.dash.clone(),
             "stroke-dashoffset" => self.dash_offset = from.dash_offset,
-            "paint-order" => self.stroke_first = from.stroke_first,
+            "paint-order" => self.paint_order = from.paint_order,
+            "marker" => self.markers = from.markers.clone(),
+            "marker-start" => self.markers[0] = from.markers[0].clone(),
+            "marker-mid" => self.markers[1] = from.markers[1].clone(),
+            "marker-end" => self.markers[2] = from.markers[2].clone(),
             "fill-rule" => self.even_odd = from.even_odd,
             "clip-rule" => self.clip_even_odd = from.clip_even_odd,
             "clip-path" => self.clip = from.clip.clone(),
@@ -1012,7 +1022,18 @@ fn style_property(
             _ => None,
         }),
         "stroke-miterlimit" => assign!(style.miter, presentation::number(value)?.filter(|limit| *limit >= 0.)),
-        "paint-order" => assign!(style.stroke_first, presentation::stroke_first(value)),
+        "paint-order" => assign!(style.paint_order, presentation::paint_order(value)),
+        "marker" | "marker-start" | "marker-mid" | "marker-end" => {
+            let Some(target) = marker::reference(value)? else {
+                return Ok(false);
+            };
+            match key {
+                "marker-start" => style.markers[0] = target,
+                "marker-mid" => style.markers[1] = target,
+                "marker-end" => style.markers[2] = target,
+                _ => style.markers = [target.clone(), target.clone(), target],
+            }
+        }
         "display" => style.display = value != "none",
         // Nested viewports are hidden by the user agent style. Without a
         // scrolling mechanism auto shows the content and scroll clips it.
@@ -1030,7 +1051,7 @@ fn style_property(
                 style.stop_current = false;
             }
         }
-        "filter" | "marker" | "marker-start" | "marker-mid" | "marker-end" if value == "none" => {}
+        "filter" if value == "none" => {}
         "color-interpolation" if matches!(value, "sRGB" | "srgb") => {}
         "filter"
         | "mask-composite"
@@ -1039,10 +1060,6 @@ fn style_property(
         | "mask-repeat"
         | "mask-origin"
         | "mask-clip"
-        | "marker"
-        | "marker-start"
-        | "marker-mid"
-        | "marker-end"
         | "color-interpolation" => return Err(format!("SVG property {key:?} is not implemented.")),
         _ => {}
     }
@@ -1335,7 +1352,8 @@ fn arc_steps(radius: f64, angle: f64, matrix: Matrix) -> ImageResult<usize> {
     Ok(count as usize)
 }
 
-// Parameters follow the SVG endpoint-arc representation.
+// Parameters follow the SVG endpoint-arc representation. Returns the travel
+// directions at both ends.
 #[allow(clippy::too_many_arguments)]
 fn arc(
     contour: &mut Contour,
@@ -1347,13 +1365,15 @@ fn arc(
     sweep: bool,
     matrix: Matrix,
     work: &mut Work<'_>,
-) -> ImageResult<()> {
+) -> ImageResult<(Point, Point)> {
     let (mut rx, mut ry) = (radii.0.abs(), radii.1.abs());
     if from == to {
-        return Ok(());
+        return Ok(((0., 0.), (0., 0.)));
     }
     if rx == 0. || ry == 0. {
-        return add(contour, to, work);
+        add(contour, to, work)?;
+        let chord = (to.0 - from.0, to.1 - from.1);
+        return Ok((chord, chord));
     }
     let phi = rotation.to_radians();
     let (s, c) = phi.sin_cos();
@@ -1405,10 +1425,25 @@ fn arc(
         };
         add(contour, point, work)?;
     }
-    Ok(())
+    let tangent = |angle: f64| {
+        let (sa, ca) = angle.sin_cos();
+        let turn = delta.signum();
+        (turn * (-c * rx * sa - s * ry * ca), turn * (-s * rx * sa + c * ry * ca))
+    };
+    Ok((tangent(begin), tangent(begin + delta)))
 }
 
 fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Path> {
+    trace_path(text, matrix, work, None)
+}
+
+/// Flatten a path and optionally record its vertices for markers.
+fn trace_path(
+    text: &str,
+    matrix: Matrix,
+    work: &mut Work<'_>,
+    mut vertices: Option<&mut marker::Vertices>,
+) -> ImageResult<Path> {
     let mut reader = Numbers::new(text);
     let mut path = Path::new();
     let mut current = (0., 0.);
@@ -1433,6 +1468,9 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
             };
             add(&mut contour, p, work)?;
             path.push(contour);
+            if let Some(vertices) = &mut vertices {
+                vertices.start(p);
+            }
             current = p;
             previous = b'M';
             command = if relative { b'l' } else { b'L' };
@@ -1447,11 +1485,15 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
             path.push(contour);
         }
         let contour = path.last_mut().ok_or("SVG path must begin with moveto.")?;
+        let from = current;
         match upper {
             b'Z' => {
                 contour.closed = true;
                 current = contour.points[0];
                 command = b' ';
+                if let Some(vertices) = &mut vertices {
+                    vertices.close();
+                }
             }
             b'L' => {
                 current = point(reader.pair()?);
@@ -1470,6 +1512,9 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
                 let b = point(reader.pair()?);
                 let end = point(reader.pair()?);
                 cubic(contour, [current, a, b, end], matrix, work)?;
+                if let Some(vertices) = &mut vertices {
+                    vertices.cubic([current, a, b, end]);
+                }
                 cubic_control = b;
                 current = end;
             }
@@ -1485,6 +1530,9 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
                 let b = point(reader.pair()?);
                 let end = point(reader.pair()?);
                 cubic(contour, [current, a, b, end], matrix, work)?;
+                if let Some(vertices) = &mut vertices {
+                    vertices.cubic([current, a, b, end]);
+                }
                 cubic_control = b;
                 current = end;
             }
@@ -1509,6 +1557,9 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
                     end.1 + (q.1 - end.1) * 2. / 3.,
                 );
                 cubic(contour, [current, a, b, end], matrix, work)?;
+                if let Some(vertices) = &mut vertices {
+                    vertices.cubic([current, a, b, end]);
+                }
                 quadratic_control = q;
                 current = end;
             }
@@ -1518,12 +1569,18 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
                 let large = reader.flag()?;
                 let sweep = reader.flag()?;
                 let end = point(reader.pair()?);
-                arc(
+                let directions = arc(
                     contour, current, end, radii, angle, large, sweep, matrix, work,
                 )?;
+                if let Some(vertices) = &mut vertices {
+                    vertices.arc(end, directions);
+                }
                 current = end;
             }
             _ => return Err("Unsupported SVG path command or missing parameters.".into()),
+        }
+        if let Some(vertices) = vertices.as_deref_mut().filter(|_| matches!(upper, b'L' | b'H' | b'V')) {
+            vertices.line(from, current);
         }
         previous = upper;
     }
@@ -2171,6 +2228,8 @@ enum GradientKind {
         center: Point,
         focus: Point,
         radius: f64,
+        /// Radius of the focal circle at the start of the gradient.
+        inner: f64,
     },
 }
 enum Spread {
@@ -2184,18 +2243,40 @@ struct Gradient {
     spread: Spread,
     stops: Vec<(f64, u32)>,
 }
+/// The largest position whose interpolated circle passes through a point.
+/// https://www.w3.org/TR/SVG2/pservers.html#RadialGradientNotes
+fn between_circles(point: Point, center: Point, focus: Point, radius: f64, inner: f64) -> Option<f64> {
+    let q = (point.0 - focus.0, point.1 - focus.1);
+    let d = (center.0 - focus.0, center.1 - focus.1);
+    let grow = radius - inner;
+    let a = d.0 * d.0 + d.1 * d.1 - grow * grow;
+    let b = q.0 * d.0 + q.1 * d.1 + inner * grow;
+    let c = q.0 * q.0 + q.1 * q.1 - inner * inner;
+    let valid = |t: &f64| t.is_finite() && inner + t * grow >= 0.;
+    if a.abs() < 1e-12 {
+        return Some(c / (2. * b)).filter(valid);
+    }
+    let root = b * b - a * c;
+    if root < 0. {
+        return None;
+    }
+    let root = root.sqrt();
+    let (one, two) = ((b + root) / a, (b - root) / a);
+    [one.max(two), one.min(two)].into_iter().find(valid)
+}
+
 enum Brush {
     Solid(u32),
     Gradient(Gradient),
+    Pattern(pattern::Tile),
 }
 
 impl Brush {
     fn color(&self, point: Point) -> u32 {
-        let Self::Gradient(gradient) = self else {
-            let Self::Solid(value) = self else {
-                unreachable!()
-            };
-            return *value;
+        let gradient = match self {
+            Self::Solid(value) => return *value,
+            Self::Pattern(tile) => return tile.color(point),
+            Self::Gradient(gradient) => gradient,
         };
         let point = gradient.inverse.point(point);
         let mut position = match gradient.kind {
@@ -2213,8 +2294,14 @@ impl Brush {
                 center,
                 focus,
                 radius,
+                inner,
             } => {
-                if radius == 0. {
+                if inner > 0. {
+                    match between_circles(point, center, focus, radius, inner) {
+                        Some(position) => position,
+                        None => return 0,
+                    }
+                } else if radius == 0. {
                     1.
                 } else {
                     let d = (point.0 - focus.0, point.1 - focus.1);
@@ -2857,8 +2944,11 @@ impl Renderer<'_> {
         let mut index = id;
         let host = index;
         let kind = self.nodes[index].name.clone();
+        if kind == "pattern" {
+            return self.pattern(index, matrix, bounds);
+        }
         if !matches!(kind.as_str(), "linearGradient" | "radialGradient") {
-            return Err("SVG only implements linear and radial gradient paint servers.".into());
+            return Err("SVG paint servers must be gradients or patterns.".into());
         }
         let mut attrs = Attributes::new();
         let mut stops = None;
@@ -2939,9 +3029,6 @@ impl Renderer<'_> {
                 (x("x2", "100%")?, y("y2", "0%")?),
             )
         } else {
-            if attr("fr").is_some_and(|v| v != "0" && v != "0%" && v != "0px") {
-                return Err("SVG radial gradient focal radius is not implemented.".into());
-            }
             let center = (x("cx", "50%")?, y("cy", "50%")?);
             let radius = length(
                 attr("r").unwrap_or("50%"),
@@ -2950,12 +3037,17 @@ impl Renderer<'_> {
             if radius < 0. {
                 return Err("SVG gradient radius cannot be negative.".into());
             }
+            let inner = length(
+                attr("fr").unwrap_or("0"),
+                viewport.0.hypot(viewport.1) / 2f64.sqrt(),
+            )?
+            .max(0.);
             let mut focus = (
                 attr("fx").map_or(Ok(center.0), |v| length(v, viewport.0))?,
                 attr("fy").map_or(Ok(center.1), |v| length(v, viewport.1))?,
             );
             let d = (focus.0 - center.0).hypot(focus.1 - center.1);
-            if radius > 0. && d >= radius {
+            if inner == 0. && radius > 0. && d >= radius {
                 let scale = radius * (1. - 1e-9) / d;
                 focus = (
                     center.0 + (focus.0 - center.0) * scale,
@@ -2966,6 +3058,7 @@ impl Renderer<'_> {
                 center,
                 focus,
                 radius,
+                inner,
             }
         };
         let spread = match attr("spreadMethod").unwrap_or("pad") {
@@ -3046,7 +3139,7 @@ impl Renderer<'_> {
         Ok(Some((stroke(&dashes, style, matrix, &mut self.work)?, matrix)))
     }
 
-    /// Fill and stroke one path in the element's paint order.
+    /// Fill, stroke and mark one path in the element's paint order.
     #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
@@ -3058,8 +3151,10 @@ impl Renderer<'_> {
         even_odd: bool,
         pixels: &mut [u32],
     ) -> ImageResult<()> {
-        for stroking in [style.stroke_first, !style.stroke_first] {
-            if !stroking {
+        for layer in style.paint_order {
+            if layer == presentation::Layer::Markers {
+                self.markers(index, style, matrix, pixels)?;
+            } else if layer == presentation::Layer::Fill {
                 if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
                     fill(path, matrix, even_odd, &brush, style.fill_alpha,
                         self.width, self.height, pixels, &mut self.work)?;
@@ -3948,3 +4043,6 @@ mod presentation_tests;
 #[cfg(test)]
 #[path="image_svg_text_tests.rs"]
 mod text_tests;
+#[cfg(test)]
+#[path="image_svg_servers_tests.rs"]
+mod servers_tests;

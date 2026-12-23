@@ -1,0 +1,240 @@
+//! Markers on the vertices of paths, lines and polygons.
+//! https://www.w3.org/TR/SVG2/painting.html#Markers
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Vertex {
+    point: Point,
+    incoming: Option<Point>,
+    outgoing: Option<Point>,
+}
+
+/// Vertices with the exact directions of their neighboring segments.
+#[derive(Default)]
+pub(super) struct Vertices {
+    list: Vec<Vertex>,
+    first: usize,
+}
+
+fn direction(from: Point, to: Point) -> Option<Point> {
+    let (x, y) = (to.0 - from.0, to.1 - from.1);
+    let length = x.hypot(y);
+    (length > 0. && length.is_finite()).then(|| (x / length, y / length))
+}
+
+impl Vertices {
+    pub(super) fn start(&mut self, point: Point) {
+        self.first = self.list.len();
+        self.list.push(Vertex { point, incoming: None, outgoing: None });
+    }
+    fn join(&mut self, to: Point, outgoing: Option<Point>, incoming: Option<Point>) {
+        let Some(last) = self.list.last_mut() else { return };
+        // A zero-length segment continues in the direction that reached it.
+        let outgoing = outgoing.or(last.incoming);
+        last.outgoing = outgoing;
+        self.list.push(Vertex { point: to, incoming: incoming.or(outgoing), outgoing: None });
+    }
+    pub(super) fn line(&mut self, from: Point, to: Point) {
+        let direction = direction(from, to);
+        self.join(to, direction, direction);
+    }
+    pub(super) fn cubic(&mut self, [from, a, b, to]: [Point; 4]) {
+        let outgoing = [a, b, to].into_iter().find_map(|point| direction(from, point));
+        let incoming = [b, a, from].into_iter().find_map(|point| direction(point, to));
+        self.join(to, outgoing, incoming);
+    }
+    pub(super) fn arc(&mut self, to: Point, (outgoing, incoming): (Point, Point)) {
+        self.join(to, direction((0., 0.), outgoing), direction((0., 0.), incoming));
+    }
+    pub(super) fn close(&mut self) {
+        let (Some(&start), Some(&last)) = (self.list.get(self.first), self.list.last()) else { return };
+        self.line(last.point, start.point);
+        let end = self.list.len() - 1;
+        self.list[end].outgoing = start.outgoing;
+        self.list[self.first].incoming = self.list[end].incoming;
+        // A following segment without a moveto starts at the closing vertex.
+        self.first = end;
+    }
+}
+
+impl Vertex {
+    /// The bisector of the neighboring directions, in radians.
+    fn angle(self) -> f64 {
+        let (x, y) = match (self.incoming, self.outgoing) {
+            (Some(a), Some(b)) if (a.0 + b.0).hypot(a.1 + b.1) > 1e-9 => (a.0 + b.0, a.1 + b.1),
+            (a, b) => b.or(a).unwrap_or((1., 0.)),
+        };
+        y.atan2(x)
+    }
+}
+
+fn angle(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let value = presentation::number(number).ok()??;
+    Some(match text[number.len()..].to_ascii_lowercase().as_str() {
+        "" | "deg" => value.to_radians(),
+        "grad" => (value * 0.9).to_radians(),
+        "rad" => value,
+        "turn" => value * std::f64::consts::TAU,
+        _ => return None,
+    })
+}
+
+/// A marker property value: a local target or none. None is invalid.
+pub(super) fn reference(text: &str) -> ImageResult<Option<Option<Arc<str>>>> {
+    if text.eq_ignore_ascii_case("none") {
+        return Ok(Some(None));
+    }
+    if !text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
+        return Ok(None);
+    }
+    let Some(inner) = text[4..].strip_suffix(')') else { return Ok(None) };
+    let id = crate::svg_reference::fragment(inner.trim().trim_matches(['\'', '"']))
+        .ok_or("SVG markers cannot fetch external references.")?;
+    Ok(Some((!id.is_empty()).then(|| id.into())))
+}
+
+impl Renderer<'_> {
+    fn vertices(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Vec<Vertex>> {
+        let mut vertices = Vertices::default();
+        // The caller already built this path within the segment limit.
+        let segments = std::mem::take(&mut self.work.segments);
+        let node = &self.nodes[index];
+        if node.name == "path" {
+            trace_path(node.attr("d").unwrap_or(""), matrix, &mut self.work, Some(&mut vertices))?;
+        } else {
+            for contour in shape(node, style, matrix, self.viewport, &mut self.work)? {
+                let mut points = contour.points.iter().copied();
+                let Some(mut last) = points.next() else { continue };
+                vertices.start(last);
+                for point in points {
+                    vertices.line(last, point);
+                    last = point;
+                }
+                if contour.closed {
+                    vertices.close();
+                }
+            }
+        }
+        self.work.segments = segments;
+        Ok(vertices.list)
+    }
+
+    pub(super) fn markers(&mut self, index: usize, style: &Style, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
+        if !matches!(self.nodes[index].name.as_str(), "path" | "line" | "polyline" | "polygon") {
+            return Ok(());
+        }
+        let targets = style.markers.each_ref().map(|id| {
+            let at = id.as_ref().and_then(|id| self.ids.get(id.as_ref())).copied()?;
+            // A marker's own content cannot draw the same marker again.
+            (self.nodes[at].name == "marker" && !self.active.contains(&at)).then_some(at)
+        });
+        if targets.iter().all(Option::is_none) || self.active.len() >= MAX_DEPTH {
+            return Ok(());
+        }
+        let vertices = self.vertices(index, style, matrix)?;
+        let [start, middle, end] = targets;
+        let last = vertices.len().saturating_sub(1);
+        // Each instance may use the author path limit again. The shared work
+        // allowance still bounds repeated markers.
+        let segments = self.work.segments;
+        for (at, vertex) in vertices.into_iter().enumerate() {
+            self.work.tick(1)?;
+            self.work.segments = segments;
+            if let Some(marker) = start.filter(|_| at == 0) { self.marker(marker, vertex, true, style.width, matrix, pixels)?; }
+            if let Some(marker) = middle.filter(|_| at > 0 && at < last) { self.marker(marker, vertex, false, style.width, matrix, pixels)?; }
+            if let Some(marker) = end.filter(|_| at == last) { self.marker(marker, vertex, false, style.width, matrix, pixels)?; }
+        }
+        Ok(())
+    }
+
+    fn marker(&mut self, index: usize, vertex: Vertex, start: bool, stroke: f64, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
+        let node = &self.nodes[index];
+        let width = number_attr(node, "markerWidth", 3., self.viewport.0)?;
+        let height = number_attr(node, "markerHeight", 3., self.viewport.1)?;
+        let view_box = parse_view_box(node)?;
+        if width <= 0. || height <= 0. || view_box.is_some_and(|[_, _, w, h]| w == 0. || h == 0.) {
+            return Ok(());
+        }
+        let (fit, viewport) = viewbox(node, view_box, width, height)?;
+        let origin = view_box.map_or((0., 0.), |[x, y, _, _]| (x, y));
+        let anchor = |key: &str, words: [&str; 3], origin: f64, size: f64| -> ImageResult<f64> {
+            let value = node.attr(key).unwrap_or("0").trim();
+            match words.iter().position(|word| *word == value) {
+                Some(at) => Ok(origin + size * at as f64 / 2.),
+                None => length(value, size),
+            }
+        };
+        let anchor = fit.point((
+            anchor("refX", ["left", "center", "right"], origin.0, viewport.0)?,
+            anchor("refY", ["top", "center", "bottom"], origin.1, viewport.1)?,
+        ));
+        let turn = match node.attr("orient").unwrap_or("0").trim() {
+            "auto" => vertex.angle(),
+            "auto-start-reverse" => vertex.angle() + if start { std::f64::consts::PI } else { 0. },
+            value => angle(value).unwrap_or(0.),
+        };
+        let unit = if node.attr("markerUnits") == Some("userSpaceOnUse") { 1. } else { stroke };
+        if unit <= 0. {
+            return Ok(());
+        }
+        let (sin, cos) = turn.sin_cos();
+        let port = matrix
+            .multiply(Matrix([cos * unit, sin * unit, -sin * unit, cos * unit, vertex.point.0, vertex.point.1]))?
+            .multiply(Matrix([1., 0., 0., 1., -anchor.0, -anchor.1]))?;
+        // Content inherits from the marker's own ancestors.
+        let style = self.styles[index].clone();
+        let children = self.nodes[index].children.clone();
+        let outer = std::mem::replace(&mut self.viewport, viewport);
+        self.active.push(index);
+        if style.overflow_visible {
+            for child in children {
+                self.element(child, &style, port.multiply(fit)?, pixels, None)?;
+            }
+        } else {
+            self.marker_region(&style, children, port, fit, (width, height), pixels)?;
+        }
+        self.active.pop();
+        self.viewport = outer;
+        Ok(())
+    }
+
+    /// Paint clipped marker content through a copy of only the pixels that it
+    /// can reach. The backdrop stays visible, so blending is not isolated.
+    fn marker_region(&mut self, style: &Style, children: Vec<usize>, port: Matrix, fit: Matrix, size: Point, pixels: &mut [u32]) -> ImageResult<()> {
+        let corners = [(0., 0.), (size.0, 0.), (size.0, size.1), (0., size.1)];
+        let path = vec![Contour { points: corners.to_vec(), closed: true }];
+        let Some(area) = bounds(&vec![Contour { points: corners.map(|point| port.point(point)).to_vec(), closed: true }]) else {
+            return Ok(());
+        };
+        let edge = |value: f64, limit: usize| value.clamp(0., limit as f64) as usize;
+        let (left, right) = (edge(area.left.floor(), self.width), edge(area.right.ceil(), self.width));
+        let (top, bottom) = (edge(area.top.floor(), self.height), edge(area.bottom.ceil(), self.height));
+        if left >= right || top >= bottom {
+            return Ok(());
+        }
+        let canvas = (self.width, self.height);
+        let move_to = Matrix([1., 0., 0., 1., -(left as f64), -(top as f64)]);
+        (self.width, self.height) = (right - left, bottom - top);
+        let mut region = self.layer()?;
+        for (row, target) in region.chunks_mut(right - left).enumerate() {
+            let at = (top + row) * canvas.0;
+            target.copy_from_slice(&pixels[at + left..at + right]);
+        }
+        let backdrop = region.clone();
+        let port = move_to.multiply(port)?;
+        for child in children {
+            self.element(child, style, port.multiply(fit)?, &mut region, None)?;
+        }
+        let clip = Clip::geometry(&path, port, false, &mut self.work)?;
+        restore_outside(&clip, self.width, self.height, &backdrop, &mut region, &mut self.work)?;
+        for (row, source) in region.chunks(right - left).enumerate() {
+            let at = (top + row) * canvas.0;
+            pixels[at + left..at + right].copy_from_slice(source);
+        }
+        self.work.layers -= region.len();
+        (self.width, self.height) = canvas;
+        Ok(())
+    }
+}
