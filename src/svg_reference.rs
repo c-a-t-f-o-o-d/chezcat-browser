@@ -14,3 +14,25 @@ pub(crate) fn effect(text:&str)->Result<Option<&str>,&'static str>{
         .ok_or("SVG clipping and masking cannot fetch external references.")?;
     Ok(Some(id))
 }
+
+/// Bound the legacy SVG background hint without enabling background-image
+/// filters or accepting URL-bearing values. Shared by DOM admission and draw.
+pub(crate) fn passive_background_hint(value: &str) -> bool {
+    if value.len() > 256 { return false; }
+    let mut words = value.split_ascii_whitespace();
+    match words.next() {
+        Some("accumulate" | "inherit") => words.next().is_none(),
+        Some("new") => {
+            let mut count = 0;
+            for word in words {
+                let Ok(number) = word.parse::<f64>() else { return false };
+                if !number.is_finite() || count >= 4 || (count >= 2 && number < 0.0) {
+                    return false;
+                }
+                count += 1;
+            }
+            count == 0 || count == 4
+        }
+        _ => false,
+    }
+}
