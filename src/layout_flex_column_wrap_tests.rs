@@ -47,6 +47,58 @@ fn boxes(ids: &str) -> String {
     format!("<div id=box>{items}</div>")
 }
 
+/// Counts interruption checks and repeated passes on this thread so that tests
+/// can stop layout at an exact, reproducible point.
+pub(super) mod probe {
+    use crate::javascript::ExecutionInterrupt;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    pub(crate) struct Probe {
+        pub polls: usize,
+        /// Interruption checks made before and after each repeated pass.
+        pub repeats: Vec<(usize, usize)>,
+        pub denied: usize,
+        pub cancel: Option<(usize, ExecutionInterrupt)>,
+        /// Report an exhausted resource limit from this check onwards.
+        pub exhaust: Option<usize>,
+    }
+
+    thread_local!(static PROBE: RefCell<Probe> = RefCell::default());
+
+    pub(crate) fn with<T>(probe: Probe, run: impl FnOnce() -> T) -> (T, Probe) {
+        PROBE.set(probe);
+        let value = run();
+        (value, PROBE.take())
+    }
+
+    pub(crate) fn poll() -> bool {
+        PROBE.with_borrow_mut(|probe| {
+            probe.polls += 1;
+            if let Some((at, interrupt)) = &probe.cancel {
+                if probe.polls >= *at { interrupt.cancel(); }
+            }
+            probe.exhaust.is_some_and(|at| probe.polls >= at)
+        })
+    }
+
+    pub(crate) fn repeat_started() -> usize {
+        PROBE.with_borrow_mut(|probe| {
+            probe.repeats.push((probe.polls, usize::MAX));
+            probe.repeats.len() - 1
+        })
+    }
+
+    pub(crate) fn repeat_finished(index: usize) {
+        PROBE.with_borrow_mut(|probe| probe.repeats[index].1 = probe.polls);
+    }
+
+    pub(crate) fn repeat_denied() {
+        PROBE.with_borrow_mut(|probe| probe.denied += 1);
+    }
+}
+use probe::Probe;
+
 const TILE: &str = "#box{display:flex;flex-flow:column wrap;width:300px;height:100px}\
     .i{flex:none;width:40px;height:40px}";
 
@@ -187,7 +239,10 @@ fn align_content_distributes_columns() {
         assert_eq!([p.rect("a").0, p.rect("c").0], xs, "{value}");
     }
     // Overflowing lines: positional values overflow, distributed values fall back.
-    for (value, xs) in [("flex-end", [-20, 20]), ("center", [-10, 30]), ("space-between", [0, 40]), ("stretch", [0, 40])] {
+    for (value, xs) in [
+        ("flex-end", [-20, 20]), ("center", [-10, 30]), ("unsafe center", [-10, 30]), ("safe center", [0, 40]),
+        ("space-between", [0, 40]), ("space-around", [0, 40]), ("space-evenly", [0, 40]), ("stretch", [0, 40]),
+    ] {
         let p = page(&format!("{TILE}#box{{width:60px;align-content:{value}}}"), &boxes("a b c"));
         assert_eq!([p.rect("a").0, p.rect("c").0], xs, "{value}");
     }
@@ -292,6 +347,58 @@ fn maximum_and_minimum_heights_bound_the_automatic_main_size() {
     // The definite height is bounded before lines are collected.
     let p = page(&format!("{TILE}#box{{height:400px;max-height:80px}}"), &boxes("a b c"));
     assert_eq!(p.rect("c"), (150, 0, 40, 40));
+}
+
+#[test]
+fn percentage_heights_need_a_definite_container_height() {
+    // Bounds on an automatic height limit the lines but are no percentage basis.
+    let css = format!("{TILE}#box{{height:auto;min-height:100px}}#b,#c{{height:60%}}");
+    let p = page(&css, &boxes("a b c"));
+    assert_eq!(p.rects("box a b c"), [(0, 0, 300, 100), (0, 0, 40, 40), (0, 40, 40, 0), (0, 40, 40, 0)]);
+    let p = page(&format!("{css}.i{{width:auto}}"), &boxes("a b c"));
+    assert_eq!(p.rects("a b c"), [(0, 0, 300, 40), (0, 40, 300, 0), (0, 40, 300, 0)]);
+    // The same percentages count once the height is definite, or assigned.
+    let definite = [(0, 0, 300, 100), (0, 0, 40, 40), (0, 40, 40, 60), (150, 0, 40, 60)];
+    let p = page(&format!("{css}#box{{height:100px}}"), &boxes("a b c"));
+    assert_eq!(p.rects("box a b c"), definite);
+    let p = page(&format!("{css}#box{{min-height:0;width:300px}}#o{{display:flex;height:100px}}"), &format!("<div id=o>{}</div>", boxes("a b c")));
+    assert_eq!(p.rects("box a b c"), definite);
+    // Widths, margins and nested percentages use the final line geometry.
+    let p = page(&format!("{TILE}.i{{width:25%}}"), &boxes("a b c"));
+    assert_eq!(p.rects("a b c"), [(0, 0, 75, 40), (0, 40, 75, 40), (150, 0, 75, 40)]);
+    let p = page(&format!("{TILE}.i{{margin:5%;width:auto;height:30px}}"), &boxes("a b c"));
+    assert_eq!(p.rects("a b c"), [(15, 15, 70, 30), (115, 15, 70, 30), (215, 15, 70, 30)]);
+    let p = page(&format!("{TILE}#a{{width:auto}}#k{{width:50%;height:50%}}"),
+        "<div id=box><div id=a class=i><div id=k></div></div><div class=i></div><div class=i></div></div>");
+    assert_eq!(p.rects("a k"), [(0, 0, 150, 40), (0, 0, 75, 20)]);
+}
+
+#[test]
+fn grid_items_and_table_cells_never_overlap_their_columns() {
+    let tall = |body: String| format!("<div id=g>{body}<div id=t></div></div>");
+    let grid = format!("{TILE}#g{{display:grid;grid-template-columns:200px 100px}}#t{{height:160px}}#box{{width:auto}}");
+    // The row height is known only after the item was laid out in one column.
+    // Its stretched items cannot be repeated there, so the column is kept.
+    let p = page(&format!("{grid}#box{{height:50%}}.i{{width:auto}}"), &tall(boxes("a b c")));
+    assert_eq!(p.rects("box a b c"), [(0, 0, 200, 80), (0, 0, 200, 40), (0, 40, 200, 40), (0, 80, 200, 40)]);
+    let nested = format!("<div id=row>{}</div>", boxes("a b c"));
+    let p = page(&format!("{grid}#row{{display:flex;height:50%}}#box{{flex:1;height:auto}}.i{{width:auto}}"), &tall(nested));
+    assert_eq!(p.rects("box a b c"), [(0, 0, 200, 80), (0, 0, 200, 40), (0, 40, 200, 40), (0, 80, 200, 40)]);
+    // Items whose widths do not depend on the lines are free to break.
+    let p = page(&format!("{grid}#box{{height:50%}}"), &tall(boxes("a b c")));
+    assert_eq!(p.rects("box a b c"), [(0, 0, 200, 80), (0, 0, 40, 40), (0, 40, 40, 40), (100, 0, 40, 40)]);
+    // Heights known in time break and stretch as they do elsewhere.
+    for height in ["height:80px", "height:auto;max-height:80px"] {
+        let p = page(&format!("{grid}#box{{{height}}}.i{{width:auto}}"), &tall(boxes("a b c")));
+        assert_eq!(p.rects("box a b c"), [(0, 0, 200, 80), (0, 0, 100, 40), (0, 40, 100, 40), (100, 0, 100, 40)], "{height}");
+    }
+    let table = format!("{TILE}table{{border-spacing:0}}td{{padding:0}}");
+    let cell = format!("<table><tr><td id=t>{}</table>", boxes("a b c"));
+    let p = page(&format!("{table}#t{{height:160px;width:300px}}#box{{height:50%;width:auto}}.i{{width:auto}}"), &cell);
+    assert_eq!(p.rects("box a b c"), [(0, 0, 300, 80), (0, 0, 150, 40), (0, 40, 150, 40), (150, 0, 150, 40)]);
+    // An automatic table is as wide as every column of its cell.
+    let p = page(&format!("{table}#box{{width:auto}}"), &cell);
+    assert_eq!(p.rects("t c"), [(0, 0, 80, 100), (40, 0, 40, 40)]);
 }
 
 #[test]
@@ -416,17 +523,176 @@ fn repeated_and_single_passes_produce_the_same_page() {
     }
 }
 
+/// Lay out `doc` and hand every interruption check to `probe`.
+fn probed(doc: &Document, probe: Probe) -> (Result<Layout, String>, Probe) {
+    let interrupt = probe.cancel.as_ref().map_or_else(crate::javascript::ExecutionInterrupt::new, |c| c.1.clone());
+    probe::with(probe, || build_worker_viewport(doc, 600, 400, 1.0, &HashMap::new(), &HashMap::new(),
+        &|_| None, &Book::empty(), &interrupt))
+}
+
+/// Pages whose stretched or nested columns need a repeated pass, with every
+/// kind of output that a discarded pass can leave behind.
+fn repeating_pages() -> Vec<Document> {
+    let item = |id: &str| format!("<div id={id} class=i><a href={id}>{id}</a><input name={id}>\
+        <span style='background:lime'>s</span><b style='position:relative;left:1px'>r</b>\
+        <u style='position:absolute;top:0'>p</u></div>");
+    let items: String = ["a", "b", "c", "d", "e"].map(item).concat();
+    let css = "html,body{margin:0}.w{display:flex;flex-flow:column wrap;width:1500px;height:130px}\
+        .i{flex:none;height:60px;background:red}";
+    [
+        format!("<div class=w>{items}</div>"),
+        format!("<div class=w>text{items}<img src=x>more</div><p>after</p>"),
+        // A nested container keeps its own item records inside a box record.
+        format!("<div class=w><div class=i style='height:120px'><div class=w style='width:auto;height:100%'>{items}</div></div>{items}</div>"),
+        format!("<div style='display:flex;max-height:130px'><div class=w style='height:auto;flex:1'>{items}</div><ol><li>x</ol></div>"),
+        format!("<div class=w style='display:inline-flex;width:auto'>{items}<div class=i>wide enough to stretch the rest of its line</div></div>"),
+        format!("<div style='display:grid;grid-template-rows:90px'><div class=w style='height:auto'>{items}</div></div>\
+            <table><tr><td><div class=w>{items}</div><td>t</table>"),
+    ].map(|body| crate::html::parse(&format!("<style>{css}</style>{body}"))).into()
+}
+
+/// No box, run or hit region may refer to output that no longer exists, and an
+/// incomplete page may omit content but never repeat it.
+fn assert_consistent(doc: &Document, layout: &Layout, context: &str) {
+    let mut runs: Vec<_> = layout.runs.iter().map(|run| (run.node, run.text.clone())).collect();
+    let total = runs.len();
+    runs.sort_unstable();
+    runs.dedup();
+    assert_eq!(runs.len(), total, "{context}: repeated text");
+    let mut controls: Vec<_> = layout.controls.iter().map(|control| control.node).collect();
+    controls.sort_unstable();
+    controls.dedup();
+    assert_eq!(controls.len(), layout.controls.len(), "{context}: repeated control");
+    for (node, rect) in layout.border_rects.iter().enumerate() {
+        if let Some(rect) = rect {
+            assert!(rect.width >= 0 && rect.height >= 0 && node < doc.nodes.len(), "{context}: {rect:?}");
+        }
+    }
+    for y in (0..layout.height.min(400)).step_by(40) {
+        for x in (0..600).step_by(40) {
+            let _ = (layout.link_at(x, y), layout.link_node_at(x, y));
+        }
+    }
+}
+
+#[test]
+fn cancelling_any_part_of_a_repeated_pass_is_safe() {
+    for (index, doc) in repeating_pages().iter().enumerate() {
+        let (complete, trace) = probed(doc, Probe::default());
+        assert!(complete.is_ok());
+        assert!(!trace.repeats.is_empty(), "page {index} never repeats");
+        let cancel = |at: usize| {
+            let interrupt = crate::javascript::ExecutionInterrupt::new();
+            let (result, probe) = probed(doc, Probe { cancel: Some((at, interrupt)), ..Probe::default() });
+            assert!(probe.polls >= at, "page {index}: check {at} was not reached");
+            assert!(result.is_err(), "page {index}: cancelled at check {at} of {}", trace.polls);
+        };
+        for &(start, end) in &trace.repeats {
+            // The first check, every one between, the last, and just after.
+            for at in [start + 1, start + 2, usize::midpoint(start, end), end - 1, end] {
+                cancel(at);
+            }
+        }
+        (1..=trace.polls).for_each(cancel);
+    }
+}
+
+#[test]
+fn a_limit_reached_in_a_repeated_pass_leaves_consistent_output() {
+    for (index, doc) in repeating_pages().iter().enumerate() {
+        let (_, trace) = probed(doc, Probe::default());
+        for at in 1..=trace.polls {
+            let (layout, _) = probed(doc, Probe { exhaust: Some(at), ..Probe::default() });
+            assert_consistent(doc, &layout.unwrap(), &format!("page {index}, check {at}"));
+        }
+    }
+}
+
+#[test]
+fn layout_after_a_cancelled_pass_is_unaffected() {
+    for doc in repeating_pages() {
+        let (first, trace) = probed(&doc, Probe::default());
+        let interrupt = crate::javascript::ExecutionInterrupt::new();
+        let at = trace.repeats[0].0 + 2;
+        assert!(probed(&doc, Probe { cancel: Some((at, interrupt)), ..Probe::default() }).0.is_err());
+        let again = probed(&doc, Probe::default()).0.unwrap();
+        assert_eq!(format!("{:?}{:?}", first.unwrap().items, trace.repeats),
+            format!("{:?}{:?}", again.items, probed(&doc, Probe::default()).1.repeats));
+    }
+}
+
 #[test]
 fn an_exhausted_relayout_budget_keeps_a_complete_page() {
-    // Too many nodes to repeat: lines still wrap and all content appears once.
-    let filler = "<i>x</i>".repeat(MAX_FLEX_RELAYOUT / 8);
-    let nested = (0..4).fold(filler, |body, _| format!("<div class=w><div>{body}</div></div>"));
-    let p = page(
-        &format!("{TILE}.w{{display:flex;flex-flow:column wrap;max-height:200px}}i{{display:none}}.i{{width:auto}}"),
-        &format!("{}<div>{nested}<b>end</b></div>", boxes("a b c")),
-    );
-    assert_eq!(p.rect("c"), (150, 0, 150, 40));
-    assert_eq!(p.text(), ["end"]);
+    // Each level repeats its whole subtree once, until the page's budget is
+    // spent. The columns that follow can no longer be repeated.
+    let filler: String = (0..3_000).map(|n| format!("<i>{n}</i>")).collect();
+    let nested = (0..8).fold(filler, |body, _| format!("<div class=w><div>{body}</div><div class=t></div></div>"));
+    let css = format!("html,body{{margin:0}}{TILE}.w{{display:flex;flex-flow:column wrap;width:600px;max-height:200px}}\
+        .t{{height:150px}}.i{{width:auto}}s{{display:none}}");
+    // One level costs less than these columns, so once a level has been denied
+    // the remainder cannot pay for them either.
+    let columns = format!("<div id=box><div id=a class=i>A{}</div><div id=b class=i>B</div><div id=c class=i>C</div></div>",
+        "<s></s>".repeat(7_500));
+    let load = |body: String| {
+        let doc = crate::html::parse(&format!("<style>{css}</style>{body}"));
+        let (layout, trace) = probed(&doc, Probe::default());
+        (Page { doc, layout: layout.unwrap() }, trace)
+    };
+    // The same columns alone are repeated and stretch across their lines.
+    let (alone, trace) = load(columns.clone());
+    assert_eq!((trace.repeats.len(), trace.denied), (1, 0));
+    assert_eq!(alone.rects("a b c"), [(0, 0, 150, 40), (0, 40, 150, 40), (150, 0, 150, 40)]);
+
+    // Columns that wrap only at the height their parent assigns were laid out
+    // for one line. Unrepeated, they keep it instead of overlapping.
+    let row = format!("<div style='display:flex;width:300px;height:100px'>{}</div>",
+        columns.replace("id=box", "id=box style='flex:1;height:auto'"));
+    let (p, trace) = load(row.clone());
+    assert_eq!((trace.repeats.is_empty(), trace.denied), (false, 0));
+    assert_eq!(p.rects("a b c"), alone.rects("a b c"));
+    let (p, trace) = load(format!("{nested}{row}"));
+    assert!(trace.denied > 0);
+    let (_, top, width, height) = p.rect("box");
+    assert_eq!((width, height), (300, 100));
+    assert_eq!(p.rects("a b c"), [(0, top, 300, 40), (0, top + 40, 300, 40), (0, top + 80, 300, 40)]);
+
+    let (p, trace) = load(format!("{nested}{columns}<b>end</b>"));
+    assert!(!trace.repeats.is_empty() && trace.denied > 0, "{} repeats, {} denied", trace.repeats.len(), trace.denied);
+    // The fallback breaks and positions the same lines at unstretched widths.
+    let (_, top, width, height) = p.rect("box");
+    assert_eq!((width, height), (300, 100));
+    let letter = p.rect("a").2;
+    assert!(letter > 0 && letter < 40);
+    assert_eq!((p.rect("a").0, p.rect("a").1, p.rect("b").1), (0, top, top + 40));
+    assert_eq!((p.rect("c").0, p.rect("c").1), (alone.rect("c").0, top));
+    // Every piece of content is present exactly once.
+    let mut text = p.text();
+    assert_eq!(text.len(), 3_000 + 4);
+    text.sort_unstable();
+    text.dedup();
+    assert_eq!(text.len(), 3_000 + 4);
+}
+
+#[test]
+fn repeated_work_counts_text_and_hidden_nodes() {
+    // Every level doubles the passes over its content unless they are charged
+    // for the text and the skipped nodes that each pass reads again.
+    let nest = |content: &str| (0..12).fold(content.to_owned(), |body, _|
+        format!("<div class=w><div>{body}</div><div class=t></div></div>"));
+    let css = ".w{display:flex;flex-flow:column wrap;width:500px;max-height:200px}.t{height:150px}s{display:none}";
+    let repeats = |content: &str| {
+        let doc = crate::html::parse(&format!("<style>{css}</style>{}", nest(content)));
+        let (layout, trace) = probed(&doc, Probe::default());
+        layout.unwrap();
+        (trace.repeats.len(), trace.denied)
+    };
+    let (small, _) = repeats("x");
+    assert!(small > 100, "{small}");
+    let words = 60_000;
+    let (text, denied) = repeats(&"word ".repeat(words));
+    assert!(text <= 8 && denied > 0, "{text} passes over {} bytes", words * 5);
+    let (hidden, denied) = repeats(&"<s></s>".repeat(10_000));
+    assert!(hidden <= 8 && denied > 0, "{hidden} passes over 10000 hidden nodes");
 }
 
 #[test]
@@ -457,8 +723,15 @@ fn viewport_changes_and_zoom_rebreak_columns() {
         let p = page_at(&css, &boxes("a b c"), 600, height, 1.0);
         assert_eq!(p.rect("c"), last, "{height}");
     }
-    let p = page_at("@media(max-width:300px){#box{flex-wrap:nowrap!important}}", "", 600, 400, 1.0);
-    assert!(p.text().is_empty());
+    // The query applies up to and including its boundary width.
+    let css = format!("{TILE}#box{{align-content:flex-start}}@media(max-width:300px){{#box{{flex-wrap:nowrap}}}}");
+    for (width, expected) in [
+        (300, [(0, 0, 40, 40), (0, 40, 40, 40), (0, 80, 40, 40)]),
+        (301, [(0, 0, 40, 40), (0, 40, 40, 40), (40, 0, 40, 40)]),
+    ] {
+        let p = page_at(&css, &boxes("a b c"), width, 400, 1.0);
+        assert_eq!(p.rects("a b c"), expected, "{width}");
+    }
     let p = page_at(TILE, &boxes("a b c"), 600, 400, 2.0);
     assert_eq!(p.rects("box a b c"), [(0, 0, 600, 200), (0, 0, 80, 80), (0, 80, 80, 80), (300, 0, 80, 80)]);
 }
@@ -481,13 +754,97 @@ fn overflowing_columns_are_clipped_and_scrollable() {
 
 #[test]
 fn deeply_nested_wrapping_columns_stay_bounded() {
-    let mut body = "<b>leaf</b>".to_owned();
-    for _ in 0..40 {
-        body = format!("<div class=w>{body}<i>x</i></div>");
+    // The application lays pages out on an 8 MiB stack; cover the whole range
+    // up to and beyond the depth limit there.
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
+        for (css, attributes) in [
+            (".w{display:flex;flex-flow:column wrap;max-height:300px;align-content:flex-start}", ["", ""]),
+            (".w{display:flex;flex-flow:column wrap;height:300px}", ["", ""]),
+            (".w{display:inline-flex;flex-flow:column wrap;max-height:300px}", ["", ""]),
+            (".w{display:flex;flex-flow:column wrap;max-height:300px}", ["", " style='display:grid'"]),
+            (".w{display:inline-flex;flex-flow:column wrap;max-height:300px}", ["", " style='flex-flow:row wrap'"]),
+        ] {
+            for levels in [40, 60, 100, 120, 200] {
+                let body = (0..levels).fold("<b>leaf</b>".to_owned(), |body, level|
+                    format!("<div class=w{}>{body}<i>x</i></div>", attributes[level % 2]));
+                let p = page(css, &body);
+                let count = |text: &str| p.text().iter().filter(|&&run| run == text).count();
+                if levels <= 120 {
+                    assert_eq!((count("leaf"), count("x")), (1, levels), "{css} {levels}");
+                } else {
+                    // Content past the depth limit is dropped, never repeated.
+                    assert!(count("leaf") == 0 && count("x") <= levels, "{css} {levels}");
+                }
+            }
+        }
+    }).unwrap().join().unwrap();
+}
+
+/// Two fixed 40px items along the main axis, or on two lines along the cross
+/// axis, in a container with 60px of room.
+#[test]
+fn distributed_alignment_never_overflows_the_start_edge() {
+    let place = |flow: &str, property: &str, value: &str| {
+        let (row, wrapped) = (flow.starts_with("row"), property == "align-content");
+        // Lines form when the main size holds just one item.
+        let (width, height) = match (row, wrapped) {
+            (true, false) | (false, true) => (60, 40),
+            _ => (40, 60),
+        };
+        let p = page(
+            &format!("#box{{display:flex;flex-flow:{flow};width:{width}px;height:{height}px;{property}:{value}}}\
+                .i{{flex:none;width:40px;height:40px}}"),
+            &boxes("a b"),
+        );
+        let (a, b) = (p.rect("a"), p.rect("b"));
+        if width == 60 { (a.0, b.0) } else { (a.1, b.1) }
+    };
+    for direction in ["row", "row-reverse", "column", "column-reverse"] {
+        for wrap in ["nowrap", "wrap", "wrap-reverse"] {
+            let flow = format!("{direction} {wrap}");
+            for property in ["justify-content", "align-content"] {
+                let wrapped = property == "align-content";
+                // Main-axis overflow needs one line; cross-axis overflow, several.
+                if (wrap == "nowrap") == wrapped { continue; }
+                let reverse = if wrapped { wrap == "wrap-reverse" } else { direction.ends_with("reverse") };
+                let expect = |(a, b)| if reverse { (20 - a, 20 - b) } else { (a, b) };
+                for value in ["space-around", "space-evenly", "space-between", "safe center", "safe flex-end"] {
+                    if wrapped || wrap == "nowrap" {
+                        assert_eq!(place(&flow, property, value), expect((0, 40)), "{flow} {property}:{value}");
+                    }
+                }
+                // Positional values without `safe` still overflow both edges.
+                for value in ["center", "unsafe center"] {
+                    if wrapped || wrap == "nowrap" {
+                        assert_eq!(place(&flow, property, value), expect((-10, 30)), "{flow} {property}:{value}");
+                    }
+                }
+            }
+        }
     }
-    let p = page(".w{display:flex;flex-flow:column wrap;max-height:300px;align-content:flex-start}", &body);
-    assert_eq!(p.text().iter().filter(|&&text| text == "leaf").count(), 1);
-    assert_eq!(p.text().iter().filter(|&&text| text == "x").count(), 40);
+}
+
+#[test]
+fn distributed_overflow_is_clipped_and_hit_tested_from_the_start_edge() {
+    let body = "<div id=box><a id=a href=one></a><a id=b href=two></a><a id=c href=three></a></div>";
+    for value in ["space-around", "space-evenly"] {
+        for (flow, xs, hits) in [
+            ("column wrap", [0, 0, 40], [Some("one"), Some("three")]),
+            ("column wrap-reverse", [20, 20, -20], [Some("three"), Some("one")]),
+        ] {
+            let p = page(
+                &format!("#box{{display:flex;flex-flow:{flow};align-content:{value};width:60px;height:80px;overflow:hidden}}\
+                    #box>a{{flex:none;width:40px;height:40px;background:red}}"),
+                body,
+            );
+            assert_eq!(["a", "b", "c"].map(|id| p.rect(id).0), xs, "{flow} {value}");
+            assert_eq!([2, 58].map(|x| p.layout.link_at(x, 5)), hits, "{flow} {value}");
+            assert_eq!([-2, 62].map(|x| p.layout.link_at(x, 5)), [None, None], "{flow} {value}");
+            // Overflow past the end edge scrolls; past the start edge it cannot.
+            let width = if flow.ends_with("reverse") { 60 } else { 80 };
+            assert_eq!(p.layout.scroll_widths[p.node("box")], Some(width), "{flow} {value}");
+        }
+    }
 }
 
 #[test]
