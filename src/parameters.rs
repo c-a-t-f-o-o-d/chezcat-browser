@@ -234,7 +234,7 @@ impl Runtime {
             self.step()?;
             self.declare_parameter_bindings(program, parameter.pattern, parameters)?;
         }
-        self.prepare_arguments(parameters, callee, program, template, args)?;
+        self.prepare_arguments(parameters, callee, program, template, args, has_expressions)?;
         for (position, parameter) in function.params.iter().enumerate() {
             self.step()?;
             let mut value = if function.rest && position + 1 == function.params.len() {
