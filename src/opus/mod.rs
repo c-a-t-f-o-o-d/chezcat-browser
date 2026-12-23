@@ -10,6 +10,7 @@ mod decoder;
 mod error;
 mod head;
 mod packet;
+pub mod playback;
 mod range;
 pub mod silk;
 
