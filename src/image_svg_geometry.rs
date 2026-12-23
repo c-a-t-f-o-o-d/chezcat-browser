@@ -10,14 +10,14 @@ pub(super) enum Value {
     Rem(f64),
 }
 impl Value {
-    fn font(self, font: f64, root: f64) -> Self {
+    pub(super) fn font(self, font: f64, root: f64) -> Self {
         match self {
             Self::Em(n) => Self::Absolute(n * font),
             Self::Rem(n) => Self::Absolute(n * root),
             value => value,
         }
     }
-    fn resolve(self, reference: f64) -> ImageResult<Option<f64>> {
+    pub(super) fn resolve(self, reference: f64) -> ImageResult<Option<f64>> {
         let value = match self {
             Self::Auto => return Ok(None),
             Self::Absolute(n) => n,
@@ -75,7 +75,7 @@ fn applies(tag: &str, index: usize, outer: bool) -> bool {
         _ => false,
     }
 }
-fn parse(text: &str, css: bool, auto: bool) -> ImageResult<Option<Value>> {
+pub(super) fn parse(text: &str, css: bool, auto: bool) -> ImageResult<Option<Value>> {
     let text = text.trim();
     if text.eq_ignore_ascii_case("auto") {
         return Ok(auto.then_some(Value::Auto));
