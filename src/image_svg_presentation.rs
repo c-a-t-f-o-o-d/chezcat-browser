@@ -37,7 +37,7 @@ pub(super) fn name(index: usize) -> &'static str {
     PROPERTIES[index].0
 }
 pub(super) fn inherited(key: &str) -> bool {
-    matches!(key, "color" | "fill" | "stroke") || index(key).is_some_and(|index| PROPERTIES[index].1)
+    matches!(key, "color" | "fill" | "stroke" | "marker" | "marker-start" | "marker-mid" | "marker-end") || index(key).is_some_and(|index| PROPERTIES[index].1)
 }
 
 fn function(text: &str) -> bool {
@@ -128,19 +128,42 @@ pub(super) fn paint(text: &str) -> ImageResult<Option<Paint>> {
     })
 }
 
-/// Whether the stroke paints before the fill. Omitted layers follow the
-/// listed ones in their normal order.
-pub(super) fn stroke_first(text: &str) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Layer {
+    Fill,
+    Stroke,
+    Markers,
+}
+pub(super) const NORMAL_ORDER: [Layer; 3] = [Layer::Fill, Layer::Stroke, Layer::Markers];
+
+/// Paint layers from first to last. Omitted layers follow the listed ones in
+/// their normal order.
+pub(super) fn paint_order(text: &str) -> Option<[Layer; 3]> {
     if text == "normal" {
-        return Some(false);
+        return Some(NORMAL_ORDER);
     }
-    let words: Vec<&str> = text.split_ascii_whitespace().take(4).collect();
-    let at = |name: &str| words.iter().position(|word| *word == name);
-    let valid = (1..=3).contains(&words.len())
-        && words.iter().enumerate().all(|(index, word)| {
-            matches!(*word, "fill" | "stroke" | "markers") && at(word) == Some(index)
-        });
-    valid.then(|| at("stroke").is_some_and(|stroke| at("fill").is_none_or(|fill| stroke < fill)))
+    let mut order = Vec::new();
+    for word in text.split_ascii_whitespace() {
+        let layer = match word {
+            "fill" => Layer::Fill,
+            "stroke" => Layer::Stroke,
+            "markers" => Layer::Markers,
+            _ => return None,
+        };
+        if order.contains(&layer) {
+            return None;
+        }
+        order.push(layer);
+    }
+    if order.is_empty() {
+        return None;
+    }
+    for layer in NORMAL_ORDER {
+        if !order.contains(&layer) {
+            order.push(layer);
+        }
+    }
+    order.try_into().ok()
 }
 
 pub(super) fn overflow_visible(text: &str) -> Option<bool> {
