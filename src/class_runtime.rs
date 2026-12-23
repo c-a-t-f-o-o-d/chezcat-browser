@@ -42,6 +42,13 @@ impl Runtime {
                 (self.function_prototype.map(Ordinary::Function), self.object_prototype.map(Ordinary::Object))
             };
             self.collect_before_function_literal()?;
+            // Class construction keeps its metadata and prototype objects
+            // unpublished until all members are installed. Reclaim their
+            // exact slot demand while the scope and heritage roots are visible.
+            let required = syntax.members.len().checked_add(2)
+                .ok_or_else(|| Fault::new("Class object capacity overflow."))?;
+            self.push_transient_value(this)?;
+            self.collect_plain_object_candidates_for_slots(required)?;
             let inhibited = self.inhibit_transient_collection_for("class-definition");
             let result = self.make_class_unpublished(program, class, scope, this, constructor_parent, instance_parent, host);
             self.restore_transient_marker(inhibited);
@@ -189,6 +196,35 @@ mod tests {
         fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> {
             panic!("Class keys must not call a native object")
         }
+    }
+
+    #[test]
+    fn class_reclaims_required_slots_before_unpublished_definition() {
+        let mut runtime = Runtime::new();
+        runtime.execute("var ready = true;", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() + 16;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit - 1 {
+            runtime.new_object(None).unwrap();
+        }
+        runtime.next_object_identity_collection_at = usize::MAX;
+        assert!(matches!(runtime.execute(
+            "class Example {} Example.prototype.constructor === Example;",
+            &mut NoHost,
+        ).unwrap(), Value::Bool(true)));
+        assert!(runtime.transient_registration_is_empty());
+
+        let mut full = Runtime::new();
+        full.execute("var ready = true;", &mut NoHost).unwrap();
+        full.limits.heap.objects = full.objects.len() + 16;
+        while full.objects.len() < full.limits.heap.objects - 1 {
+            let id = full.new_object(None).unwrap();
+            full.exported_object_roots.insert(id);
+        }
+        full.next_object_identity_collection_at = usize::MAX;
+        let error = full.execute("class Example {}", &mut NoHost).unwrap_err();
+        assert!(error.contains("Object identity limit reached"));
+        assert!(full.transient_registration_is_empty());
     }
 
     #[test]
