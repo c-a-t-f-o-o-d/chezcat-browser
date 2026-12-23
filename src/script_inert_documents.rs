@@ -570,6 +570,24 @@ impl Bridge<'_> {
             depth += 1;
             ancestor = self.state.tree.parents[node];
         }
+        // Separate contents stay inert. They only change owner with their host.
+        let mut hosts = Vec::new();
+        let mut pending = Vec::new();
+        pending.try_reserve_exact(1).map_err(|_| "Cannot reserve promoted template traversal.")?;
+        pending.push(source);
+        while let Some(handle) = pending.pop() {
+            let children = self.inert_children(handle).ok_or("Promoted template source is unavailable.")?.len();
+            self.state.work(children.saturating_add(1))?;
+            self.state.copies(children.saturating_add(1).checked_mul(size_of::<u32>()).ok_or("Promoted template traversal overflow.")?)?;
+            if self.template_receiver(handle) {
+                hosts.try_reserve(1).map_err(|_| "Cannot reserve promoted template hosts.")?;
+                hosts.push(handle);
+            }
+            pending.try_reserve(children).map_err(|_| "Cannot reserve promoted template traversal.")?;
+            pending.extend_from_slice(self.inert_children(handle).unwrap());
+        }
+        self.doc.ordinary_templates.try_reserve(hosts.len()).map_err(|_| "Cannot reserve promoted template child ownership.")?;
+        let contents = self.prepare_template_contents_adoption(hosts.iter().copied(), DOCUMENT)?;
         let mut roots = Vec::new();
         let mut pending = Vec::new();
         roots.try_reserve_exact(count).map_err(|_| "Cannot reserve promoted fragment roots.")?;
@@ -619,7 +637,7 @@ impl Bridge<'_> {
                     }
                 }
                 self.state.work(attrs.len())?;
-                if !template_node_can_park(&raw){return Err("Inert fragment current attributes require unsupported active capabilities.".into());}
+                if !template_node_can_promote(&raw){return Err("Inert fragment current attributes require unsupported active capabilities.".into());}
                 if let Some(attr) = attrs.iter().find(|attr| attr.name.html_is("style")) {
                     validate_style(&attr.value, self.state.limits.host.string_bytes)?;
                 }
@@ -778,6 +796,8 @@ impl Bridge<'_> {
         }
         self.commit_inline_sheet_batch(inline);
         self.commit_attr_document_rebind(&attr_changes,DOCUMENT);
+        self.commit_template_contents_adoption(contents);
+        self.doc.ordinary_templates.extend(hosts.into_iter().filter_map(node_index));
         self.state.dom_committed();
         self.state.dirty = true;
         if connected { self.state.layout_changed(); }
@@ -794,15 +814,10 @@ impl Bridge<'_> {
         }
     }
 
-    fn parsed_template(&self, node: usize) -> bool {
-        self.doc.nodes.get(node).is_some_and(|entry|
-            entry.namespace == crate::html::Namespace::Html
-                && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "template"))
-    }
 
     fn template_source(&self, object: u32) -> Option<(u32, Option<usize>)> {
         if let Some(index) = node_index(object).filter(|_| !self.inert_adopted_node(object)) {
-            return (self.dom_accessible(index) && self.parsed_template(index)).then_some((DOCUMENT, (!self.state.dom.created.contains(&index)).then_some(index)));
+            return (self.dom_accessible(index) && self.doc.is_template(index)).then_some((DOCUMENT, self.doc.parked_template(index).then_some(index)));
         }
         let node = self.state.inert_documents.node(object)?;
         match &node.kind {
@@ -963,7 +978,7 @@ impl Bridge<'_> {
         let mut index = 0;
         while let Some(&(source, parent)) = pending.get(index) {
             let handle = fragment + index as u32;
-            let children = source.filter(|&child| index == 0 || !self.parsed_template(child))
+            let children = source.filter(|&child| index == 0 || !self.doc.is_template(child))
                 .map_or(&[][..], |child| self.doc.nodes[child].children.as_slice());
             self.state.work(1 + children.len())?;
             if children.len() > limit - owner_overhead - pending.len() {
@@ -982,7 +997,7 @@ impl Bridge<'_> {
                     let source = source.unwrap();
                     Kind::Parsed {
                         source: ParsedSource::Loaded(source),
-                        initial_template: self.parsed_template(source).then_some(source),
+                        initial_template: self.doc.is_template(source).then_some(source),
                     }
                 },
                 owner, parent, children: child_handles,
@@ -2021,6 +2036,20 @@ impl Bridge<'_> {
     }
 }
 
+// A host moves with its ordinary children; its contents never become active.
+fn template_node_can_promote(node: &Node) -> bool {
+    template_node_can_park(node) || node.namespace == crate::html::Namespace::Html
+        && matches!(&node.kind, NodeKind::Element { tag, attrs, .. } if tag == "template" && inert_attributes(node, tag, attrs))
+}
+
+fn inert_attributes(node: &Node, tag: &str, attrs: &[crate::html::Attribute]) -> bool {
+    !attrs.iter().any(|attr| !script_attr::materializable_value(attr, node.namespace, tag) || !attr.name.namespace.is_empty()
+        || script_element_properties::event_handler_content_attribute(tag, &attr.name)
+        // STYLE uses the same native stylesheet admission even if
+        // its parsed markup carries an ordinary `is` attribute.
+        || tag != "style" && attr.name.html_is("is"))
+}
+
 fn template_node_can_park(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction{..} => true,
@@ -2031,11 +2060,7 @@ fn template_node_can_park(node: &Node) -> bool {
             node.namespace == crate::html::Namespace::Html
                 && (matches!(tag.as_str(),"area"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)
                     || crate::html::valid_custom_element_name(tag))
-                && !attrs.iter().any(|attr| !script_attr::materializable_value(attr,node.namespace,tag)||!attr.name.namespace.is_empty()
-                    || script_element_properties::event_handler_content_attribute(tag,&attr.name)
-                    // STYLE uses the same native stylesheet admission even if
-                    // its parsed markup carries an ordinary `is` attribute.
-                    || tag != "style" && attr.name.html_is("is"))
+                && inert_attributes(node, tag, attrs)
         }
         _ => false,
     }

@@ -53,7 +53,7 @@ impl Bridge<'_>{
   let actual=old.capacity().checked_add(roots.capacity()).and_then(|n|n.checked_mul(size_of::<u32>())).ok_or("Replacement allocated list size overflow.")?;
   if actual>self.state.retained_limit.saturating_sub(self.state.retained){return Err("Replacement allocated lists exceed the native retained allowance.".into());}
   if inert{old.extend_from_slice(self.inert_children(parent).unwrap());if fragment{roots.extend_from_slice(self.inert_children(node).unwrap());}else{roots.push(node);}}
-  else{old.extend(self.doc.nodes[node_index(parent).ok_or("Main replacement node index is unavailable.")?].children.iter().copied().map(node_handle));if fragment{roots.extend(self.doc.nodes[node_index(node).ok_or("Main replacement node index is unavailable.")?].children.iter().copied().map(node_handle));}else{roots.push(node);}}
+  else{old.extend(self.doc.dom_children(node_index(parent).ok_or("Main replacement node index is unavailable.")?).iter().copied().map(node_handle));if fragment{roots.extend(self.doc.nodes[node_index(node).ok_or("Main replacement node index is unavailable.")?].children.iter().copied().map(node_handle));}else{roots.push(node);}}
   Ok((old,roots))
  }
  pub(in crate::scripting) fn parent_replace_all_changes(&mut self,parent:u32,args:&[Value])->Result<Vec<NativeChildListChange>,String>{

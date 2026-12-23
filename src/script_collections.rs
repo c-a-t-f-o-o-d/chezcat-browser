@@ -305,7 +305,6 @@ impl Bridge<'_> {
                 _=>return Err("Unsupported adopted collection filter.".into()),
             }};
             if matched{self.state.copies(size_of::<u32>())?;result.try_reserve(1).map_err(|_|"Cannot reserve adopted collection result.")?;result.push(node);}
-            if self.template_receiver(node){continue;}
             let count=self.inert_children(node).ok_or("Adopted collection child is unavailable.")?.len();self.state.work(count)?;self.state.copies(count.checked_mul(size_of::<u32>()).ok_or("Adopted collection traversal overflow.")?)?;pending.try_reserve(count).map_err(|_|"Cannot reserve adopted collection descendants.")?;pending.extend(self.inert_children(node).unwrap().iter().rev().copied());
         }
         Ok(result)

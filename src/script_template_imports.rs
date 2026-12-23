@@ -7,6 +7,11 @@ pub(in crate::scripting) struct TemplateImportCheckpoint {
     retained: usize,
     nodes: usize,
 }
+pub(in crate::scripting) struct TemplateContentsAdoption {
+    owner: u32,
+    nodes: Vec<u32>,
+    attributes: Vec<usize>,
+}
 impl Bridge<'_> {
     pub(in crate::scripting) fn template_import_backing(&self)->usize {
         self.state.inert_documents.backing_bytes()+self.doc.nodes.capacity()*size_of::<Node>()
@@ -38,6 +43,7 @@ impl Bridge<'_> {
             .template_documents
             .retain_entries(|_, &value| value < first);
         self.doc.nodes.truncate(checkpoint.nodes);
+        self.doc.ordinary_templates.retain(|&node| node < checkpoint.nodes);
         self.state.tree.parents.truncate(checkpoint.nodes);
         self.state.tree.active.truncate(checkpoint.nodes);
         self.state.dom.connected.truncate(checkpoint.nodes);
@@ -45,20 +51,27 @@ impl Bridge<'_> {
         // Payload disappears; all acquired inert/native backing remains paid.
         self.state.retained = checkpoint.retained + (self.template_import_backing() - checkpoint.backing);
     }
-    fn main_template_owner(&mut self) -> Result<u32, String> {
+    /// The appropriate template contents owner of one document. An owner made
+    /// by this algorithm serves its own templates.
+    fn appropriate_template_owner(&mut self, document: u32) -> Result<u32, String> {
+        if matches!(self.state.inert_documents.node(document).map(|node| &node.kind),
+            Some(Kind::TemplateDocument { .. })) { return Ok(document); }
+        let kind = if document == DOCUMENT { self.doc.kind } else {
+            self.inert_document_kind_for_node(document).ok_or("Template document kind is unavailable.")?
+        };
         self.state
             .work(self.state.inert_documents.template_documents.lookup_work())?;
-        if let Some(&owner) = self.state.inert_documents.template_documents.get(&DOCUMENT) {
+        if let Some(&owner) = self.state.inert_documents.template_documents.get(&document) {
             return Ok(owner);
         }
         let first = FIRST_ENTRY + self.state.inert_documents.entries.len() as u32;
         let (committed, indexes) =
-            self.prepare_template_indexes(2, 0, 0, Some((DOCUMENT, first)), &[], 0)?;
+            self.prepare_template_indexes(2, 0, 0, Some((document, first)), &[], 0)?;
         debug_assert_eq!(first, committed);
         let arena = &mut self.state.inert_documents;
         arena.entries.push(Entry::Node(InertNode {
             kind: Kind::TemplateDocument {
-                implementation: first + 1,kind:self.doc.kind,html:None,doctype:None,
+                implementation: first + 1,kind,html:None,doctype:None,
             },
             owner: first,
             parent: None,
@@ -67,8 +80,60 @@ impl Bridge<'_> {
         arena.entries.push(Entry::Implementation);
         arena.template_documents.commit(indexes.documents);
         arena.template_contents.commit(indexes.contents);
-        arena.template_documents.insert(DOCUMENT, first);
+        arena.template_documents.insert(document, first);
         Ok(first)
+    }
+    /// Adopting steps for template hosts that change document. Everything that
+    /// can fail happens here; the hosts' contents keep their identities.
+    pub(in crate::scripting) fn prepare_template_contents_adoption(
+        &mut self, roots: impl Iterator<Item = u32>, document: u32,
+    ) -> Result<Option<TemplateContentsAdoption>, String> {
+        let mut hosts = Vec::new();
+        for root in roots {
+            self.state.work(1)?;
+            if self.template_receiver(root) {
+                self.state.copies(size_of::<u32>())?;
+                hosts.try_reserve(1).map_err(|_| "Cannot reserve adopted template hosts.")?;
+                hosts.push(root);
+            }
+        }
+        if hosts.is_empty() { return Ok(None); }
+        let owner = self.appropriate_template_owner(document)?;
+        // The caller owns the host tree. Walk only the separate content trees,
+        // including the contents of every template nested inside them.
+        let mut pending = Vec::new();
+        let mut nodes = Vec::new();
+        while let Some(host) = hosts.pop() {
+            let Value::Host(content) = self.template_content(host)? else { unreachable!() };
+            pending.try_reserve(1).map_err(|_| "Cannot reserve adopted template contents.")?;
+            pending.push(content);
+            while let Some(handle) = pending.pop() {
+                self.state.work(self.state.inert_documents.adopted.lookup_work().saturating_add(1))?;
+                let count = self.inert_children(handle).ok_or("Adopted template contents are unavailable.")?.len();
+                self.state.work(count)?;
+                self.state.copies(count.saturating_add(2).checked_mul(size_of::<u32>()).ok_or("Adopted template content copy overflow.")?)?;
+                if self.template_receiver(handle) {
+                    hosts.try_reserve(1).map_err(|_| "Cannot reserve nested adopted template hosts.")?;
+                    hosts.push(handle);
+                }
+                nodes.try_reserve(1).map_err(|_| "Cannot reserve adopted template content owners.")?;
+                nodes.push(handle);
+                pending.try_reserve(count).map_err(|_| "Cannot reserve adopted template descendants.")?;
+                pending.extend_from_slice(self.inert_children(handle).unwrap());
+            }
+        }
+        self.state.work(nodes.len().saturating_mul((usize::BITS - nodes.len().leading_zeros()) as usize + 1))?;
+        nodes.sort_unstable();
+        let lookup = (usize::BITS - nodes.len().leading_zeros()) as usize + 1;
+        let attributes = self.prepare_attr_document_rebind(|handle| nodes.binary_search(&handle).is_ok(), lookup, owner)?;
+        Ok(Some(TemplateContentsAdoption { owner, nodes, attributes }))
+    }
+    pub(in crate::scripting) fn commit_template_contents_adoption(&mut self, plan: Option<TemplateContentsAdoption>) {
+        let Some(plan) = plan else { return; };
+        for handle in plan.nodes {
+            self.state.inert_documents.node_mut(handle).expect("checked template content").owner = plan.owner;
+        }
+        self.commit_attr_document_rebind(&plan.attributes, plan.owner);
     }
     pub(in crate::scripting) fn prepare_main_template_contents(
         &mut self,
@@ -78,7 +143,7 @@ impl Bridge<'_> {
         if copies.is_empty() {
             return Ok(());
         }
-        let owner = self.main_template_owner()?;
+        let owner = self.appropriate_template_owner(DOCUMENT)?;
         let mut links = Vec::new();
         links
             .try_reserve_exact(copies.len())

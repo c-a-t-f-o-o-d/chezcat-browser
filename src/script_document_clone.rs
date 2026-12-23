@@ -40,10 +40,9 @@ impl Bridge<'_>{
    visited=visited.checked_add(1).filter(|&count|count<=maximum).ok_or("Cyclic inert base topology.")?;self.state.work(1)?;
    if matches!(self.inert_import_source(handle),Some(ImportSource::Parsed{node:Node{namespace:crate::html::Namespace::UnknownForeign,..},..})){return Err("Inert base lookup requires known namespace provenance.".into());}
    let html_name=match self.inert_import_source(handle){Some(ImportSource::Element(name))=>Some(name),Some(ImportSource::Parsed{node:Node{kind:NodeKind::Element{tag,..},namespace:crate::html::Namespace::Html,..},..})=>Some(tag.as_str()),_=>None};
-   let(is_base,is_template)=(html_name==Some("base"),html_name==Some("template"));
+   let is_base=html_name==Some("base");
    if is_base{self.state.work(self.inert_element_attributes(handle).map_or(0,|attrs|attrs.len()))?;}
    if is_base&&self.inert_element_attributes(handle).is_some_and(|attrs|attrs.iter().any(|attr|attr.name.html_is("href"))){return Ok(Some(handle));}
-   if is_template{continue;}
    let children=self.inert_children(handle).ok_or("Inert base traversal node is missing.")?;let count=children.len();self.state.work(count)?;self.state.copies(count.checked_mul(size_of::<u32>()).ok_or("Inert base traversal copy overflow.")?)?;
    let children=self.inert_children(handle).unwrap();pending.try_reserve(count).map_err(|_|"Cannot reserve base traversal children.")?;pending.extend(children.iter().rev().copied());
   }

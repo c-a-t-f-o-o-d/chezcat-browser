@@ -27,6 +27,7 @@ impl Bridge<'_> {
         let Some(parent) = node_index(receiver).filter(|&node| self.dom_accessible(node)) else {
             return Ok(Vec::new());
         };
+        self.own_template_children(parent)?;
         let Some(Value::Host(handle)) = args.first() else { return Ok(Vec::new()); };
         if matches!(method,"appendChild"|"insertBefore")&&self.inert_node_type(*handle).is_some_and(|kind|kind!=11){return self.inert_direct_insertion_changes(receiver,method,args);}
         if matches!(method, "appendChild" | "insertBefore") && self.checked_inert_fragment(*handle).is_some() {

@@ -52,7 +52,7 @@ impl Bridge<'_>{
      self.label_pending_push(&mut found,node,available.checked_sub(other).ok_or("Input labels result scratch allowance exhausted.")?)?;
     }
    }
-   if self.template_receiver(node){continue;}
+   if self.template_children_parked(node){continue;}
    let count=self.label_child_count(node)?;
    for at in (0..count).rev(){
     self.state.work(lookup)?;let child=self.label_child_at(node,at)?;

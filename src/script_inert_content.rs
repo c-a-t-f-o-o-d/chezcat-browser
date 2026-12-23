@@ -6,8 +6,7 @@ impl Bridge<'_> {
         if self.inert_node_type(object) == Some(11) {
             return true;
         }
-        !self.template_receiver(object)
-            && match self.inert_import_source(object) {
+        match self.inert_import_source(object) {
                 Some(ImportSource::Element(_)) => true,
                 Some(ImportSource::Parsed { node, .. }) => {
                     match &node.kind {

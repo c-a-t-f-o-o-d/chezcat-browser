@@ -104,6 +104,7 @@ impl Capture {
             meta_referrer_policy: None,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,
             withheld_inline_styles: copy_set(&src.withheld_inline_styles, &mut storage)?,
+            ordinary_templates: copy_set(&src.ordinary_templates, &mut storage)?,
             style_policy: src.style_policy.clone(),
             cssom_style_authorized: copy_set(&src.cssom_style_authorized, &mut storage)?,
             mutated_style_attributes: copy_set(&src.mutated_style_attributes, &mut storage)?,

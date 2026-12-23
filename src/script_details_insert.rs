@@ -54,7 +54,7 @@ fn insertion_candidates<'a>(
                 continue;
             };
             state.work(1)?;
-            if dom_tree::inert_dom_tag(tag(doc, node), doc.scripting_enabled) {
+            if doc.inert_children(node) {
                 continue;
             }
             if let Some(name) = named_open_details(doc, state, node)? {
@@ -222,7 +222,7 @@ impl Bridge<'_> {
     fn details_insertion_destination(&self, parent: usize) -> bool {
         (self.state.tree.active.get(parent) == Some(&true)
             || self.state.detached_nodes.contains(&parent) && self.dom_accessible(parent))
-            && !dom_tree::inert_dom_tag(tag(self.doc, parent), self.doc.scripting_enabled)
+            && !self.doc.inert_children(parent)
     }
 
     pub(super) fn details_insertion_closures(
