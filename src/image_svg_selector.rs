@@ -1,0 +1,546 @@
+//! Selectors for style sheets inside SVG images. Names are case-sensitive.
+//! https://www.w3.org/TR/selectors-4/
+use super::*;
+
+const MAX_NESTING: usize = 8;
+
+/// Why a selector list cannot be used.
+pub(super) enum Stop {
+    /// Invalid or unknown syntax. CSS drops the complete rule.
+    Invalid,
+    /// Valid syntax that this renderer does not implement.
+    Unsupported(&'static str),
+}
+type Parsed<T> = Result<T, Stop>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Combinator {
+    Descendant,
+    Child,
+    Next,
+    Later,
+}
+
+enum Simple {
+    Type(String),
+    Id(String),
+    Class(String),
+    Attribute { name: String, test: u8, value: String, fold: bool },
+    Root,
+    Empty,
+    Link,
+    /// States that a static image never has, and generated content.
+    Never,
+    Nth { step: i64, offset: i64, last: bool, of_type: bool },
+    Any(Vec<Selector>),
+    Not(Vec<Selector>),
+}
+
+pub(super) struct Selector {
+    /// Compounds from left to right with the combinator before each.
+    compounds: Vec<(Combinator, Vec<Simple>)>,
+    pub(super) specificity: [u32; 3],
+}
+
+/// A name that the subject of a selector must have.
+pub(super) enum Key<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Type(&'a str),
+    Any,
+}
+
+/// The position of an element among its element siblings.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Place {
+    previous: Option<usize>,
+    index: [i64; 2],
+    index_of_type: [i64; 2],
+}
+
+pub(super) fn places(nodes: &[Node]) -> Vec<Place> {
+    let mut out = vec![Place { index: [1; 2], index_of_type: [1; 2], ..Place::default() }; nodes.len()];
+    for node in nodes {
+        let elements: Vec<usize> = node.children.iter().copied().filter(|&at| nodes[at].name != "#text").collect();
+        let mut previous = None;
+        for last in [0, 1] {
+            let mut types = HashMap::<&str, i64>::new();
+            let mut position = 0;
+            let mut visit = |at: usize| {
+                position += 1;
+                let of_type = types.entry(nodes[at].name.as_str()).or_default();
+                *of_type += 1;
+                out[at].index[last] = position;
+                out[at].index_of_type[last] = *of_type;
+            };
+            if last == 0 {
+                elements.iter().copied().for_each(&mut visit);
+            } else {
+                elements.iter().rev().copied().for_each(&mut visit);
+            }
+        }
+        for at in elements {
+            out[at].previous = previous.replace(at);
+        }
+    }
+    out
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+fn name_character(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()
+}
+
+impl Reader<'_> {
+    fn peek(&self) -> Option<char> {
+        self.text[self.at..].chars().next()
+    }
+    fn next(&mut self) -> Option<char> {
+        let next = self.peek()?;
+        self.at += next.len_utf8();
+        Some(next)
+    }
+    fn eat(&mut self, expected: char) -> bool {
+        let found = self.peek() == Some(expected);
+        if found {
+            self.at += expected.len_utf8();
+        }
+        found
+    }
+    fn spaces(&mut self) -> bool {
+        let start = self.at;
+        while self.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            self.at += 1;
+        }
+        self.at != start
+    }
+    fn escape(&mut self) -> Parsed<char> {
+        let start = self.at;
+        while self.at - start < 6 && self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+            self.at += 1;
+        }
+        if self.at == start {
+            return self.next().filter(|c| *c != '\n').ok_or(Stop::Invalid);
+        }
+        let value = u32::from_str_radix(&self.text[start..self.at], 16).map_err(|_| Stop::Invalid)?;
+        if self.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            self.at += 1;
+        }
+        Ok(char::from_u32(value).filter(|c| *c != '\0').unwrap_or('\u{fffd}'))
+    }
+    fn ident(&mut self) -> Parsed<String> {
+        let rest = &self.text[self.at..];
+        let body = rest.strip_prefix('-').unwrap_or(rest);
+        if !body.starts_with(|c: char| c == '\\' || name_character(c) && !c.is_ascii_digit()) {
+            return Err(Stop::Invalid);
+        }
+        let mut out = String::new();
+        while let Some(c) = self.peek() {
+            if c == '\\' {
+                self.at += 1;
+                out.push(self.escape()?);
+            } else if name_character(c) {
+                self.at += c.len_utf8();
+                out.push(c);
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+    fn string(&mut self, quote: char) -> Parsed<String> {
+        let mut out = String::new();
+        loop {
+            match self.next().ok_or(Stop::Invalid)? {
+                c if c == quote => return Ok(out),
+                '\n' => return Err(Stop::Invalid),
+                '\\' if self.eat('\n') => {}
+                '\\' => out.push(self.escape()?),
+                c => out.push(c),
+            }
+        }
+    }
+    /// The text of a functional argument whose opening parenthesis was read.
+    fn argument(&mut self) -> Parsed<String> {
+        let start = self.at;
+        let mut depth = 0;
+        loop {
+            match self.next().ok_or(Stop::Invalid)? {
+                '\\' => {
+                    self.next();
+                }
+                quote @ ('"' | '\'') => {
+                    self.string(quote)?;
+                }
+                '(' => depth += 1,
+                ')' if depth == 0 => return Ok(self.text[start..self.at - 1].to_owned()),
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn attribute(&mut self) -> Parsed<Simple> {
+        self.spaces();
+        if self.eat('*') && !self.eat('|') {
+            return Err(Stop::Invalid);
+        }
+        let name = self.ident()?;
+        self.spaces();
+        if self.eat(']') {
+            return Ok(Simple::Attribute { name, test: b' ', value: String::new(), fold: false });
+        }
+        let test = match self.next().ok_or(Stop::Invalid)? {
+            '=' => b'=',
+            '|' if self.peek() != Some('=') => return Err(Stop::Unsupported("SVG namespace selectors are not implemented.")),
+            c @ ('~' | '|' | '^' | '$' | '*') if self.eat('=') => c as u8,
+            _ => return Err(Stop::Invalid),
+        };
+        self.spaces();
+        let value = match self.peek() {
+            Some(quote @ ('"' | '\'')) => {
+                self.at += 1;
+                self.string(quote)?
+            }
+            _ => self.ident()?,
+        };
+        self.spaces();
+        let fold = match self.peek() {
+            Some('i' | 'I') => true,
+            _ => false,
+        };
+        if matches!(self.peek(), Some('i' | 'I' | 's' | 'S')) {
+            self.at += 1;
+        }
+        self.spaces();
+        if !self.eat(']') {
+            return Err(Stop::Invalid);
+        }
+        Ok(Simple::Attribute { name, test, value, fold })
+    }
+
+    fn pseudo(&mut self, depth: usize, specificity: &mut [u32; 3]) -> Parsed<Simple> {
+        let element = self.eat(':');
+        let name = self.ident()?.to_ascii_lowercase();
+        let argument = if self.eat('(') { Some(self.argument()?) } else { None };
+        if element || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
+            let known = matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter" | "selection" | "marker"
+                | "placeholder" | "backdrop" | "cue" | "file-selector-button" | "target-text" | "highlight" | "part" | "slotted")
+                || name.starts_with("-webkit-");
+            specificity[2] += 1;
+            return if known { Ok(Simple::Never) } else { Err(Stop::Invalid) };
+        }
+        let nth = |step, offset, last, of_type| Simple::Nth { step, offset, last, of_type };
+        let Some(argument) = argument else {
+            specificity[1] += 1;
+            return Ok(match name.as_str() {
+                "root" => Simple::Root,
+                "empty" => Simple::Empty,
+                "link" | "any-link" => Simple::Link,
+                "first-child" => nth(0, 1, false, false),
+                "last-child" => nth(0, 1, true, false),
+                "first-of-type" => nth(0, 1, false, true),
+                "last-of-type" => nth(0, 1, true, true),
+                "only-child" | "only-of-type" => {
+                    let of_type = name == "only-of-type";
+                    let pair = [false, true].map(|last| (Combinator::Descendant, vec![nth(0, 1, last, of_type)]));
+                    let [first, last] = pair.map(|compound| Selector { compounds: vec![compound], specificity: [0; 3] });
+                    // Both conditions hold when neither negation does.
+                    let not = |selector| Selector { compounds: vec![(Combinator::Descendant, vec![Simple::Not(vec![selector])])], specificity: [0; 3] };
+                    Simple::Not(vec![not(first), not(last)])
+                }
+                "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target" | "checked"
+                | "disabled" | "enabled" | "indeterminate" | "default" | "required" | "optional" | "valid" | "invalid"
+                | "in-range" | "out-of-range" | "read-write" | "placeholder-shown" | "autofill" | "fullscreen"
+                | "target-within" | "open" | "modal" | "playing" | "paused" => Simple::Never,
+                _ => return Err(Stop::Invalid),
+            });
+        };
+        if depth >= MAX_NESTING {
+            return Err(Stop::Unsupported("SVG selector nesting limit reached."));
+        }
+        let last = name.starts_with("nth-last-");
+        match name.as_str() {
+            "not" => {
+                let list = parse_at(&argument, depth + 1)?;
+                add_most_specific(specificity, &list);
+                Ok(Simple::Not(list))
+            }
+            "is" | "where" | "matches" | "-webkit-any" => {
+                // These lists drop their invalid members.
+                let mut list = Vec::new();
+                for part in split(&argument) {
+                    match parse_at(part, depth + 1) {
+                        Ok(selectors) => list.extend(selectors),
+                        Err(Stop::Invalid) => {}
+                        Err(stop) => return Err(stop),
+                    }
+                }
+                if name != "where" {
+                    add_most_specific(specificity, &list);
+                }
+                Ok(Simple::Any(list))
+            }
+            "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                specificity[1] += 1;
+                let of_type = name.ends_with("of-type");
+                let argument = argument.to_ascii_lowercase();
+                if argument.split_ascii_whitespace().any(|word| word == "of") {
+                    return if of_type { Err(Stop::Invalid) } else { Err(Stop::Unsupported("SVG nth-child selector lists are not implemented.")) };
+                }
+                let (step, offset) = formula(argument.trim()).ok_or(Stop::Invalid)?;
+                Ok(nth(step, offset, last, of_type))
+            }
+            "has" | "lang" | "dir" | "host" | "host-context" | "state" => Err(Stop::Unsupported("SVG relational and language selectors are not implemented.")),
+            _ => Err(Stop::Invalid),
+        }
+    }
+
+    fn compound(&mut self, depth: usize, specificity: &mut [u32; 3]) -> Parsed<Vec<Simple>> {
+        let mut out = Vec::new();
+        let start = self.at;
+        if self.eat('*') {
+            if self.eat('|') && !self.eat('*') {
+                out.push(Simple::Type(self.ident()?));
+                specificity[2] += 1;
+            }
+        } else if self.peek().is_some_and(|c| c == '\\' || name_character(c)) {
+            out.push(Simple::Type(self.ident()?));
+            specificity[2] += 1;
+        }
+        if self.peek() == Some('|') {
+            return Err(Stop::Unsupported("SVG namespace selectors are not implemented."));
+        }
+        loop {
+            match self.peek() {
+                Some('#') => {
+                    self.at += 1;
+                    out.push(Simple::Id(self.ident()?));
+                    specificity[0] += 1;
+                }
+                Some('.') => {
+                    self.at += 1;
+                    out.push(Simple::Class(self.ident()?));
+                    specificity[1] += 1;
+                }
+                Some('[') => {
+                    self.at += 1;
+                    out.push(self.attribute()?);
+                    specificity[1] += 1;
+                }
+                Some(':') => {
+                    self.at += 1;
+                    out.push(self.pseudo(depth, specificity)?);
+                }
+                _ => break,
+            }
+        }
+        if self.at == start { Err(Stop::Invalid) } else { Ok(out) }
+    }
+
+    fn selector(&mut self, depth: usize) -> Parsed<Selector> {
+        let mut specificity = [0; 3];
+        self.spaces();
+        let mut compounds = vec![(Combinator::Descendant, self.compound(depth, &mut specificity)?)];
+        loop {
+            let spaced = self.spaces();
+            let combinator = match self.peek() {
+                None | Some(',') => return Ok(Selector { compounds, specificity }),
+                Some('>') => Combinator::Child,
+                Some('+') => Combinator::Next,
+                Some('~') => Combinator::Later,
+                _ if spaced => Combinator::Descendant,
+                _ => return Err(Stop::Invalid),
+            };
+            if combinator != Combinator::Descendant {
+                self.at += 1;
+                self.spaces();
+            }
+            if compounds.len() >= 32 {
+                return Err(Stop::Unsupported("SVG selector length limit reached."));
+            }
+            compounds.push((combinator, self.compound(depth, &mut specificity)?));
+        }
+    }
+}
+
+fn add_most_specific(specificity: &mut [u32; 3], list: &[Selector]) {
+    if let Some(most) = list.iter().map(|selector| selector.specificity).max() {
+        for (total, part) in specificity.iter_mut().zip(most) {
+            *total += part;
+        }
+    }
+}
+
+/// Split a list at its top-level commas.
+fn split(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut depth, mut quote, mut escaped) = (0, 0usize, None, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            c if quote.is_some() => {
+                if quote == Some(c) {
+                    quote = None;
+                }
+            }
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&text[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// The step and offset of an+b notation in lowercase.
+fn formula(text: &str) -> Option<(i64, i64)> {
+    let number = |text: &str| {
+        let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+        (!digits.is_empty() && digits.len() < 10 && digits.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse::<i64>().ok())?
+    };
+    match text {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let Some((step, offset)) = text.split_once('n') else {
+        return Some((0, number(text)?));
+    };
+    let step = match step {
+        "" | "+" => 1,
+        "-" => -1,
+        step => number(step)?,
+    };
+    let offset = offset.trim();
+    if offset.is_empty() {
+        return Some((step, 0));
+    }
+    let sign = offset.chars().next().filter(|c| matches!(c, '+' | '-'))?;
+    let digits = offset[1..].trim_start();
+    Some((step, number(&format!("{sign}{digits}"))?))
+}
+
+pub(super) fn parse(text: &str) -> Parsed<Vec<Selector>> {
+    parse_at(text, 0)
+}
+
+fn parse_at(text: &str, depth: usize) -> Parsed<Vec<Selector>> {
+    let mut reader = Reader { text, at: 0 };
+    let mut out = Vec::new();
+    loop {
+        out.push(reader.selector(depth)?);
+        if !reader.eat(',') {
+            return Ok(out);
+        }
+    }
+}
+
+impl Selector {
+    pub(super) fn key(&self) -> Key<'_> {
+        let subject = self.compounds.last().map_or(&[][..], |(_, simple)| simple.as_slice());
+        let mut key = Key::Any;
+        for simple in subject {
+            match simple {
+                Simple::Id(name) => return Key::Id(name),
+                Simple::Class(name) => key = Key::Class(name),
+                Simple::Type(name) if matches!(key, Key::Any) => key = Key::Type(name),
+                _ => {}
+            }
+        }
+        key
+    }
+
+    pub(super) fn matches(&self, nodes: &[Node], places: &[Place], index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
+        self.matches_at(self.compounds.len() - 1, nodes, places, index, work)
+    }
+
+    fn matches_at(&self, at: usize, nodes: &[Node], places: &[Place], index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
+        let (combinator, compound) = &self.compounds[at];
+        work.tick(compound.len() + 1)?;
+        for simple in compound {
+            if !simple.matches(nodes, places, index, work)? {
+                return Ok(false);
+            }
+        }
+        if at == 0 {
+            return Ok(true);
+        }
+        let step = |from: usize| match combinator {
+            Combinator::Descendant | Combinator::Child => nodes[from].parent,
+            Combinator::Next | Combinator::Later => places[from].previous,
+        };
+        let repeat = matches!(combinator, Combinator::Descendant | Combinator::Later);
+        let mut next = step(index);
+        while let Some(candidate) = next {
+            if self.matches_at(at - 1, nodes, places, candidate, work)? {
+                return Ok(true);
+            }
+            next = if repeat { step(candidate) } else { None };
+        }
+        Ok(false)
+    }
+}
+
+impl Simple {
+    fn matches(&self, nodes: &[Node], places: &[Place], index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
+        let node = &nodes[index];
+        Ok(match self {
+            Self::Type(name) => node.name == *name,
+            Self::Id(name) => node.attr("id") == Some(name),
+            Self::Class(name) => {
+                let classes = node.attr("class").unwrap_or("");
+                work.tick(classes.len() / 16)?;
+                classes.split_ascii_whitespace().any(|class| class == name)
+            }
+            Self::Attribute { name, test, value, fold } => {
+                let Some(actual) = node.attr(name) else {
+                    return Ok(false);
+                };
+                work.tick(actual.len() / 16)?;
+                let equal = |a: &str, b: &str| if *fold { a.eq_ignore_ascii_case(b) } else { a == b };
+                let (text, wanted) = if *fold { (actual.to_ascii_lowercase(), value.to_ascii_lowercase()) } else { (actual.to_owned(), value.clone()) };
+                match test {
+                    b' ' => true,
+                    b'=' => equal(actual, value),
+                    b'~' => actual.split_ascii_whitespace().any(|word| equal(word, value)),
+                    b'|' => text.strip_prefix(&wanted).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+                    _ if wanted.is_empty() => false,
+                    b'^' => text.starts_with(&wanted),
+                    b'$' => text.ends_with(&wanted),
+                    _ => text.contains(&wanted),
+                }
+            }
+            Self::Root => index == 0,
+            Self::Empty => node.children.is_empty() && node.text.is_empty(),
+            Self::Link => node.name == "a" && (node.attr("href").is_some() || node.attr("xlink:href").is_some()),
+            Self::Never => false,
+            Self::Nth { step, offset, last, of_type } => {
+                let place = &places[index];
+                let position = if *of_type { place.index_of_type } else { place.index }[usize::from(*last)];
+                let distance = position - offset;
+                if *step == 0 { distance == 0 } else { distance % step == 0 && distance / step >= 0 }
+            }
+            Self::Any(list) | Self::Not(list) => {
+                let mut found = false;
+                for selector in list {
+                    if selector.matches(nodes, places, index, work)? {
+                        found = true;
+                        break;
+                    }
+                }
+                found != matches!(self, Self::Not(_))
+            }
+        })
+    }
+}
