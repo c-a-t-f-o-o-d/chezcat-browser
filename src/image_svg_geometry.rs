@@ -195,17 +195,32 @@ pub(super) fn font_size(
         style.font_size = 16.;
         return Ok(());
     }
-    if let Some(value) = parse(text, css, false)? {
-        if let Some(value) = value
-            .font(parent.font_size, parent.root_font_size)
-            .resolve(parent.font_size)?
-        {
-            if value >= 0. {
-                style.font_size = value;
-            }
-        }
+    if let Some(value) = computed_font_size(text, parent, css)? {
+        style.font_size = value;
     }
     Ok(())
+}
+
+/// A valid font size against its parent, including the CSS size keywords.
+pub(super) fn computed_font_size(text: &str, parent: &Style, css: bool) -> ImageResult<Option<f64>> {
+    let size = match text.to_ascii_lowercase().as_str() {
+        "xx-small" => 9.,
+        "x-small" => 10.,
+        "small" => 13.,
+        "medium" => 16.,
+        "large" => 18.,
+        "x-large" => 24.,
+        "xx-large" => 32.,
+        "xxx-large" => 48.,
+        "smaller" => parent.font_size / 1.2,
+        "larger" => parent.font_size * 1.2,
+        _ => {
+            let Some(value) = parse(text, css, false)? else { return Ok(None) };
+            let size = value.font(parent.font_size, parent.root_font_size).resolve(parent.font_size)?;
+            return Ok(size.filter(|size| *size >= 0.));
+        }
+    };
+    Ok(Some(size))
 }
 
 pub(super) fn valid(tag: &str, key: &str, text: &str, outer: bool) -> ImageResult<bool> {
