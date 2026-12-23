@@ -1391,7 +1391,7 @@ fn flex_safe_alignment_column_unsafe_center_overflow_original_witness() {
 #[test]
 fn flex_safe_alignment_overflow_positive_space_reversed_axes_and_zoom() {
  for zoom in [1.0,2.0] {for direction in ["row","row-reverse","column","column-reverse"] {for wrap in ["nowrap","wrap-reverse"] {for size in [20,40,80] {for mode in ["safe","unsafe"] {for position in ["center","flex-end","end","self-end"] {
-  let row=direction.starts_with("row");let reverse=row&&wrap=="wrap-reverse";let spare=if row&&wrap=="wrap-reverse"{size.max(40)-40}else{size-40};
+  let row=direction.starts_with("row");let reverse=wrap=="wrap-reverse";let spare=if reverse{size.max(40)-40}else{size-40};
   let offset=if mode=="safe"&&spare<0{0}else if position=="center"{spare/2}else if reverse&&(position=="end"||position=="self-end"){0}else{spare};
   let expected=if reverse{size-40-offset}else{offset};
   let (width,height)=if row{(60,size)}else{(size,60)};let (iw,ih)=if row{(20,40)}else{(40,20)};
