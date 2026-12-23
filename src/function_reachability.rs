@@ -128,6 +128,39 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn assignment_setter_reclaims_iterator_results_with_window_pressure() {
+        let mut runtime = Runtime::new();
+        let mut host = NoHost;
+        runtime.execute(r#"
+            var attempts = 0, seen = 0, target = {}, iterator = [1].values();
+            Object.defineProperty(target, "value", {set(v) {
+                for (var i = 0; i < attempts; i++) iterator.next();
+                seen = v;
+            }});
+        "#, &mut host).unwrap();
+        let limit = runtime.objects.len() * 2 + 256;
+        let unrooted = limit / 8 + 16;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            let id = runtime.new_object(None).unwrap();
+            if runtime.objects.len() <= limit - unrooted {
+                runtime.exported_object_roots.insert(id);
+            }
+        }
+        runtime.next_object_identity_collection_at = 0;
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert!(runtime.free_objects.len() >= unrooted);
+        assert!(runtime.objects.len() - runtime.free_objects.len() < limit - limit / 8);
+        assert!(runtime.free_objects.len() <= limit / 2);
+        // Leave the optional retry closed so the nested hard allocation has
+        // to collect through the published setter callback boundary.
+        runtime.next_object_identity_collection_at = usize::MAX;
+        let source = format!("attempts = {}; target.value = 7; seen;", runtime.free_objects.len() + 8);
+        assert_eq!(runtime.execute(&source, &mut host).unwrap().to_number(), 7.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn for_of_loop_reclaims_before_retaining_iterator_state_at_identity_cap() {
         let mut runtime = Runtime::new();
         runtime.execute("var input = [1, 2]; var answer;", &mut NoHost).unwrap();
@@ -166,6 +199,62 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn for_of_loop_refills_combined_window_below_old_occupied_trigger() {
+        let mut runtime = Runtime::new();
+        runtime.execute("var input = []; var answer;", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() * 2 + 256;
+        let unrooted = limit / 8 + 32;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            let id = runtime.new_object(None).unwrap();
+            if runtime.objects.len() <= limit - unrooted {
+                runtime.exported_object_roots.insert(id);
+            }
+        }
+        runtime.next_object_identity_collection_at = 0;
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        let first_free = runtime.free_objects.len();
+        assert!(first_free >= unrooted);
+        for _ in 0..first_free / 2 {
+            let id = runtime.new_object(None).unwrap();
+            runtime.exported_object_roots.insert(id);
+        }
+        let available = runtime.free_objects.len();
+        assert!(available > limit / 16 && available <= limit / 2);
+        assert!(runtime.objects.len() - available < limit - limit / 16);
+        runtime.next_object_identity_collection_at = runtime.objects.len() - available;
+        let source = format!("input.length = {}; for (var item of input) {{ answer = {{value: 1}}; }} answer.value;", available + 8);
+        assert_eq!(runtime.execute(&source, &mut NoHost).unwrap().to_number(), 1.0);
+        assert_eq!(runtime.objects.len(), limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
+    fn for_in_loop_reclaims_between_rooted_key_iterations() {
+        let mut runtime = Runtime::new();
+        runtime.execute("var input = {}, answer; for (var i = 0; i < 256; i++) input['k' + i] = i;", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() * 2 + 256;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            let id = runtime.new_object(None).unwrap();
+            if runtime.objects.len() <= limit - limit / 8 - 32 {
+                runtime.exported_object_roots.insert(id);
+            }
+        }
+        runtime.next_object_identity_collection_at = 0;
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        let free = runtime.free_objects.len();
+        assert!(free >= limit / 8);
+        for _ in 0..free / 2 {
+            let id = runtime.new_object(None).unwrap();
+            runtime.exported_object_roots.insert(id);
+        }
+        runtime.next_object_identity_collection_at = runtime.objects.len() - runtime.free_objects.len();
+        assert_eq!(runtime.execute("for (var key in input) { answer = {value: 1}; } answer.value;", &mut NoHost).unwrap().to_number(), 1.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn function_expression_reclaims_before_unpublished_metadata_at_identity_cap() {
         let mut runtime = Runtime::new();
         let limit = runtime.objects.len() + 16;
@@ -178,6 +267,19 @@ mod plain_object_retirement_tests {
         let answer = runtime.invoke(function, &[], Value::Undefined, &mut NoHost).unwrap();
         assert_eq!(answer.to_number(), 42.0);
         assert_eq!(runtime.objects.len(), limit);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
+    fn constructible_function_reclaims_with_only_one_slot_available() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 16;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit - 1 {
+            runtime.new_object(None).unwrap();
+        }
+        runtime.next_object_identity_collection_at = usize::MAX;
+        assert_eq!(runtime.execute("var capacity_fn = function () {}; capacity_fn(); 42;", &mut NoHost).unwrap().to_number(), 42.0);
         assert!(runtime.transient_registration_is_empty());
     }
 
@@ -772,16 +874,21 @@ impl Runtime {
 
     #[inline(never)]
     pub(super) fn collect_plain_object_candidates_at_entry(&mut self) -> Result<(), Fault> {
-        self.collect_plain_object_candidates_at_entry_with_window(false)
+        self.collect_plain_object_candidates_at_entry_with_window(false, 0)
     }
 
     #[inline(never)]
     pub(super) fn collect_plain_object_candidates_before_guarded_window(&mut self) -> Result<(), Fault> {
-        self.collect_plain_object_candidates_at_entry_with_window(true)
+        self.collect_plain_object_candidates_at_entry_with_window(true, 0)
     }
 
     #[inline(never)]
-    fn collect_plain_object_candidates_at_entry_with_window(&mut self, guarded_window: bool) -> Result<(), Fault> {
+    pub(super) fn collect_plain_object_candidates_for_slots(&mut self, required: usize) -> Result<(), Fault> {
+        self.collect_plain_object_candidates_at_entry_with_window(false, required)
+    }
+
+    #[inline(never)]
+    fn collect_plain_object_candidates_at_entry_with_window(&mut self, guarded_window: bool, required: usize) -> Result<(), Fault> {
         let occupied = self.objects.len() - self.free_objects.len();
         let identity_limit = self.limits.heap.objects;
         let identity_reserve = identity_limit / 8;
@@ -790,8 +897,9 @@ impl Runtime {
         // capacity together, even when occupied slots remain below 7/8.
         let window_pressure = guarded_window && self.objects.len() >= identity_limit - identity_reserve
             && available <= identity_limit / 4;
-        let identity_pressure = (occupied >= identity_limit - identity_reserve || window_pressure)
-            && (occupied >= self.next_object_identity_collection_at || occupied >= identity_limit);
+        let allocation_demand = available < required;
+        let identity_pressure = (occupied >= identity_limit - identity_reserve || window_pressure || allocation_demand)
+            && (occupied >= self.next_object_identity_collection_at || occupied >= identity_limit || allocation_demand);
         let value_pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 8
             && self.value_bytes >= self.next_object_collection_at_bytes;
         if (!identity_pressure && !value_pressure) || !self.active_roots_are_audited() {
