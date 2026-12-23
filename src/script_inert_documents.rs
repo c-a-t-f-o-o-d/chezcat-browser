@@ -110,8 +110,11 @@ struct DocumentNodes {
     xml_interface:bool,
     kind:crate::html::DocumentKind,
     mode:crate::html::DocumentMode,
-    content_type:&'static str,
+    content_type:std::borrow::Cow<'static,str>,
     encoding:crate::text_codec::Encoding,
+    /// The Window whose origin this document shares.
+    origin:u32,
+    allow_declarative_shadow_roots:bool,
     implementation: u32,
     doctype: Option<u32>,
     url: String,
@@ -120,6 +123,13 @@ struct DocumentNodes {
     head: Option<u32>,
     body: Option<u32>,
     title: String,
+}
+
+impl DocumentNodes {
+    fn owned_bytes(&self) -> usize {
+        let content_type = if let std::borrow::Cow::Owned(text) = &self.content_type { text.capacity() } else { 0 };
+        self.url.capacity() + self.title.capacity() + content_type + self.base_url_override.as_ref().map_or(0, String::capacity)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -131,6 +141,14 @@ enum ParsedSource {
 struct GeneratedNode {
     node: Rc<Node>,
     unsafe_nonce: bool,
+    control: Option<Rc<CopiedControl>>,
+}
+
+/// Control state that cloning keeps when it no longer follows the attributes.
+/// An inert document has no native control, so its immutable source holds it.
+pub(super) struct CopiedControl {
+    pub(super) value: Option<crate::editor::Editor>,
+    pub(super) checked: Option<bool>,
 }
 
 enum Kind {
@@ -432,6 +450,7 @@ impl Bridge<'_> {
             Kind::Parsed{source,initial_template}=>(Some(source),initial_template),
             Kind::Element(_)=>(None,None),_=>return Err("Attribute writes require an Element.".into()),
         };
+        let control=if let Some(ParsedSource::Generated(index))=source{self.state.inert_documents.generated.get(index).and_then(|source|source.control.clone())}else{None};
         let (namespace,minimum,unsafe_nonce)=if let Some(source)=source{
             let(node,unsafe_nonce)=self.parsed_source(source).ok_or("Inert Element source is unavailable.")?;
             let NodeKind::Element{tag,href,..}=&node.kind else{return Err("Attribute writes require an Element.".into());};
@@ -477,7 +496,7 @@ impl Bridge<'_> {
         let node=Node{kind,namespace,children:Vec::new()};let NodeKind::Element{tag,href,..}=&node.kind else{unreachable!()};
         let payload=node_bytes(&node).checked_add(tag.capacity()).and_then(|bytes|bytes.checked_add(href.as_ref().map_or(0,String::capacity)))
             .and_then(|bytes|bytes.checked_add(size_of::<Node>()+2*size_of::<usize>())).and_then(|bytes|bytes.checked_add(if attached.is_some(){removed.as_ref().unwrap().value.capacity()}else{0})).ok_or("Inert attribute copy storage overflow.")?;
-        let generated=GeneratedNode{node:Rc::new(node),unsafe_nonce};let index=self.state.inert_documents.generated.len();self.reserve_inert_entries(0,payload,1)?;
+        let generated=GeneratedNode{node:Rc::new(node),unsafe_nonce,control};let index=self.state.inert_documents.generated.len();self.reserve_inert_entries(0,payload,1)?;
         let arena=&mut self.state.inert_documents;arena.generated.push(generated);
         arena.node_mut(object).expect("checked inert Element").kind=Kind::Parsed{source:ParsedSource::Generated(index),initial_template};
         if let Some((position,id))=attached{self.state.attached_attributes.remove(position);let attr=&mut self.state.attributes[id];attr.owner=None;attr.value=removed.unwrap().value;}
@@ -802,6 +821,28 @@ impl Bridge<'_> {
         self.state.dirty = true;
         if connected { self.state.layout_changed(); }
         Ok(Value::Host(source))
+    }
+
+    /// Changed control state carried by an inert copy of a live control.
+    pub(super) fn inert_copied_control(&self, object: u32) -> Option<Rc<CopiedControl>> {
+        let Kind::Parsed { source: ParsedSource::Generated(index), .. } = self.state.inert_documents.node(object)?.kind else { return None; };
+        self.state.inert_documents.generated.get(index)?.control.clone()
+    }
+
+    // State that still follows its attributes needs no copy.
+    fn changed_control(&mut self, index: usize) -> Result<Option<(Rc<CopiedControl>, usize)>, String> {
+        let Some(control) = self.forms.controls.get(&index).filter(|control| control.dirty_value || control.dirty_checked) else { return Ok(None); };
+        let count = if control.dirty_value { control.value.chars.len() } else { 0 };
+        self.state.copies(count.checked_mul(size_of::<char>()).ok_or("Copied control value overflow.")?)?;
+        let control = &self.forms.controls[&index];
+        let value = if control.dirty_value {
+            let mut value = crate::editor::Editor::default();
+            value.chars.try_reserve_exact(count).map_err(|_| "Cannot reserve a copied control value.")?;
+            value.chars.extend_from_slice(&control.value.chars);
+            Some(value)
+        } else { None };
+        let bytes = size_of::<CopiedControl>() + 2 * size_of::<usize>() + value.as_ref().map_or(0, |value| value.chars.capacity() * size_of::<char>());
+        Ok(Some((Rc::new(CopiedControl { value, checked: control.dirty_checked.then_some(control.checked) }), bytes)))
     }
 
     fn parsed_source(&self, source: ParsedSource) -> Option<(&Node, bool)> {
@@ -1230,7 +1271,7 @@ impl Bridge<'_> {
             } else {
                 entries.push(Entry::Node(inert));
             }
-            generated.push(GeneratedNode { node: Rc::new(node), unsafe_nonce: parsed.nonce_unsafe_nodes.contains(&local) });
+            generated.push(GeneratedNode { node: Rc::new(node), unsafe_nonce: parsed.nonce_unsafe_nodes.contains(&local), control: None });
         }
         entries.extend(nested_fragments);
         let minimum = self.state.inert_documents.entries.len().checked_add(entries.len())
@@ -1373,6 +1414,7 @@ impl Bridge<'_> {
                     namespace: source.namespace, children: Vec::new(),
                 }),
                 unsafe_nonce: self.doc.nonce_unsafe_nodes.contains(&index),
+                control: None,
             });
             let extra=copied_payload_extra(&generated.as_ref().unwrap().node.kind);self.state.copies(extra)?;payload=payload.saturating_add(extra);
             (owner, Some(Kind::Parsed {
@@ -1646,7 +1688,7 @@ impl Bridge<'_> {
     }
 
     pub(in crate::scripting) fn create_generic_document(&mut self)->Result<Value,String>{
-        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:"application/xml",encoding:crate::text_codec::Encoding::UTF8,url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None,title:String::new()}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
+        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("application/xml"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None,title:String::new()}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
     }
     pub(super) fn create_inert_document(&mut self, args: &[Value]) -> Result<Value, String> {
         let title = match args.first() {
@@ -1687,7 +1729,7 @@ impl Bridge<'_> {
         entries.try_reserve_exact(count).map_err(|_| "Cannot stage inert document entries.")?;
         entries.extend([
             node(Kind::Document(DocumentNodes {
-                xml_interface:false,kind:crate::html::DocumentKind::Html,mode:crate::html::DocumentMode::NoQuirks,content_type:"text/html",encoding:crate::text_codec::Encoding::UTF8,
+                xml_interface:false,kind:crate::html::DocumentKind::Html,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("text/html"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,
                 implementation, doctype: Some(doctype), url: text_copy("about:blank")?, base_url_override:None, html:Some(html), head:Some(head), body:Some(body), title: normalized,
             }), None, links(&[doctype, html])?),
             Entry::Implementation,
@@ -2017,7 +2059,7 @@ impl Bridge<'_> {
                 string(&document.title)
             }
             "URL" | "documentURI" if html_document => string(document.map_or("about:blank", |doc| &doc.url)),
-            "contentType" if html_document => string(document.map_or("application/xml",|doc|doc.content_type)),
+            "contentType" if html_document => string(document.map_or("application/xml",|doc|&doc.content_type)),
             "compatMode" if html_document => string(document.map_or(crate::html::DocumentMode::NoQuirks,|doc|doc.mode).compat_mode()),
             "defaultView" if html_document => Value::Null,
 

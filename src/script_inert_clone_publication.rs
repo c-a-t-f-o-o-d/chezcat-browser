@@ -85,7 +85,9 @@ impl Bridge<'_> {
                 }
                 payload=payload.checked_add(bytes).ok_or("Loaded clone payload overflow.")?;
                 node.kind=Kind::Parsed {source:ParsedSource::Generated(source_base+sources.len()),initial_template};
-                sources.push(GeneratedNode {node:Rc::new(snapshot),unsafe_nonce:self.doc.nonce_unsafe_nodes.contains(&index)});
+                let control=self.changed_control(index)?;
+                if let Some((_,bytes))=&control{payload=payload.checked_add(*bytes).ok_or("Loaded clone control overflow.")?;}
+                sources.push(GeneratedNode {node:Rc::new(snapshot),unsafe_nonce:self.doc.nonce_unsafe_nodes.contains(&index),control:control.map(|(control,_)|control)});
             }
             if handles[offset] >= FIRST_ENTRY { continue; }
             if !matches!(node.kind,Kind::Parsed { .. }) {
@@ -96,7 +98,7 @@ impl Bridge<'_> {
                 };
                 let namespace = if matches!(kind,NodeKind::Element { .. }) {crate::html::Namespace::Html} else {crate::html::Namespace::None};
                 node.kind=Kind::Parsed {source:ParsedSource::Generated(source_base+sources.len()),initial_template:None};
-                sources.push(GeneratedNode {node:Rc::new(Node {kind,namespace,children:Vec::new()}),unsafe_nonce:false});
+                sources.push(GeneratedNode {node:Rc::new(Node {kind,namespace,children:Vec::new()}),unsafe_nonce:false,control:None});
                 payload=payload.checked_add(size_of::<Node>()+2*size_of::<usize>()).ok_or("Clone generated source storage overflow.")?;
             }
             let Entry::Node(node)=std::mem::replace(entry,Entry::ParkedNode) else {unreachable!()};

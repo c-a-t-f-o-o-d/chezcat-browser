@@ -71,6 +71,7 @@ impl Bridge<'_> {
             arena.generated.push(GeneratedNode {
                 node: Rc::new(node),
                 unsafe_nonce: false,
+                control: None,
             });
             arena.node_mut(object).unwrap().kind = Kind::Parsed {
                 source: ParsedSource::Generated(source),
