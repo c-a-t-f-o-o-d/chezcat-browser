@@ -401,6 +401,11 @@ mod tests;
 #[cfg(test)]
 mod noscript_fragment_context_tests {
  use super::*;
+ #[test]
+ fn checked_svg_space_fragment_transfers() {
+  let (mut doc,mut forms,mut page)=fixture();
+  run(&mut doc,&mut forms,&mut page,r#"var root=document.getElementById('root'),old=root.firstChild;root.innerHTML='<svg id=icon xml:space="preserve"><path d="M0 0H1V1Z"/></svg>';var icon=document.getElementById('icon');if(!icon||root.firstChild!==icon||icon.getAttribute('xml:space')!=='preserve'||old.parentNode!==null)throw 'svg fragment transfer';"#);
+ }
  fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse_loaded_document_with_scripting("<body><div id=root><b id=old>Old</b></div><p id=out>Real</p>",true,&||Ok(())).unwrap();let mut f=Forms::new(&d);let mut p=Page::new();let l=crate::navigation::address("https://fragment-noscript.test/",&crate::navigation::Location::home()).unwrap();p.set_location(&l);p.set_resource_base(&l);assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)}
  fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){p.runtime.execute(source,&mut Bridge{doc:d,forms:f,state:&mut p.state}).unwrap();}
  #[test]
