@@ -1550,7 +1550,7 @@ impl Runtime {
         if self.host_objects.contains_key(&handle) {return Err(Fault::new("Native expando store conflicts with an existing host binding."));}
         let ancestry=host.instance_ancestry(handle).ok_or_else(||Fault::new("Native expando prototype provenance is unavailable."))?;
         if ancestry.window!=owner {return Err(Fault::new("Native expando prototype owner mismatch."));}
-        let base_event=matches!(ancestry.constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner);
+        let base_event=Self::native_event_has_unforgeable_slots(ancestry.constructor,owner);
         let prototype=self.native_ancestry_anchor(ancestry)?;
         let id=self.new_object(None)?;
         self.objects[id].prototype=Some(prototype);
@@ -1560,6 +1560,10 @@ impl Runtime {
         self.host_objects.insert(handle,id);
         self.native_expando_owners.insert(handle,owner);
         Ok(())
+    }
+
+    fn native_event_has_unforgeable_slots(constructor:Option<(u32,&'static str)>,owner:u32)->bool {
+        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
     }
 
     pub fn bind_host_object(
@@ -1624,6 +1628,16 @@ impl Runtime {
         name: &str,
         host: &mut dyn Host,
     ) -> Result<Option<Ordinary>,Fault> {
+        self.host_ordinary_with_materialization(handle,name,true,host)
+    }
+
+    fn host_ordinary_with_materialization(
+        &mut self,
+        handle: u32,
+        name: &str,
+        materialize: bool,
+        host: &mut dyn Host,
+    ) -> Result<Option<Ordinary>,Fault> {
         // Ordinary own and inherited properties hide live native names.
         // Validate even when an existing backing object can satisfy the read.
         if host.named_units_prototype_first(handle) && super::property_index(name).is_none(){
@@ -1641,11 +1655,24 @@ impl Runtime {
             if let Some(slot)=self.document_location_slot(handle,host)? {return Ok(Some(slot));}
         }
         let native=host.owns_property_checked(handle,name).map_err(Fault::new)?;
-        self.ensure_native_expando(handle,host,!native)?;
-        Ok((!native)
-            .then(|| self.host_objects.get(&handle).copied())
-            .flatten()
-            .map(Ordinary::Object))
+        self.ensure_native_expando(handle,host,!native && materialize)?;
+        if native { return Ok(None); }
+        if let Some(&id) = self.host_objects.get(&handle) { return Ok(Some(Ordinary::Object(id))); }
+        // Reads need the inherited chain, but an untouched native wrapper has
+        // no author own properties and needs no permanent backing object.
+        if !materialize {
+            if let Some(owner)=host.expando_owner(handle) {
+                let ancestry=host.instance_ancestry(handle)
+                    .ok_or_else(||Fault::new("Native expando prototype provenance is unavailable."))?;
+                if ancestry.window!=owner {return Err(Fault::new("Native expando prototype owner mismatch."));}
+                if Self::native_event_has_unforgeable_slots(ancestry.constructor,owner) {
+                    self.ensure_native_expando(handle,host,true)?;
+                    return Ok(self.host_objects.get(&handle).copied().map(Ordinary::Object));
+                }
+                return self.native_ancestry_anchor(ancestry).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn host_read(
@@ -1657,7 +1684,7 @@ impl Runtime {
         if self.foreign_window(handle, host) {
             return self.read_foreign_window(handle, name, host);
         }
-        if let Some(object) = self.host_ordinary(handle, name, host)? {
+        if let Some(object) = self.host_ordinary_with_materialization(handle, name, false, host)? {
             if self.host_native_fallback_required(handle, object, name, host)? {
                 return self.host_read_native_fallback(handle, object, name, host);
             }
@@ -1721,7 +1748,8 @@ impl Runtime {
         name:&str, host:&dyn Host) -> Result<bool,Fault>
     {
         Ok(host.ordinary_native_fallback(handle,name)
-            && !self.owns_property(self.ordinary_id(object)?, name)?)
+            && (!self.host_objects.contains_key(&handle)
+                || !self.owns_property(self.ordinary_id(object)?, name)?))
     }
 
     #[inline(never)]
@@ -2140,6 +2168,25 @@ mod expando_tests {
         }
     }
 
+    #[test]
+    fn untouched_native_reads_use_inherited_chain_without_expando_allocation() {
+        let mut runtime=Runtime::for_test();runtime.bind_browser_global(77).unwrap();
+        runtime.define_global("element",Value::Host(42)).unwrap();
+        let mut host=Native {enabled:true,reads:0};
+        let objects=runtime.objects.len();
+        assert!(matches!(runtime.execute("element.customProbe;",&mut host).unwrap(),Value::Undefined));
+        assert_eq!(runtime.objects.len(),objects);
+        assert!(!runtime.host_objects.contains_key(&42));
+        runtime.begin_job();
+        assert!(matches!(runtime.execute("typeof element.toString;",&mut host).unwrap(),Value::String(name) if name=="function"));
+        assert!(!runtime.host_objects.contains_key(&42));
+        runtime.begin_job();
+        assert_eq!(runtime.execute("element.nativeField;",&mut host).unwrap().to_number(),7.0);
+        assert!(!runtime.host_objects.contains_key(&42));
+        runtime.begin_job();
+        assert_eq!(runtime.execute("element.customProbe=17;element.customProbe;",&mut host).unwrap().to_number(),17.0);
+        assert!(runtime.host_objects.contains_key(&42));
+    }
     #[test]
     fn native_expando_allocation_failure_is_atomic_and_recovery_preserves_native_paths() {
         let mut runtime=Runtime::for_test();runtime.bind_browser_global(77).unwrap();
