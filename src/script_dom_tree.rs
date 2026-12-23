@@ -247,7 +247,7 @@ impl State {
             tree.parents[node] = parent;
             tree.sibling_slots[node] = slot;
             let name = tag(doc, node);
-            let inert_children = inert_dom_tag(name, doc.scripting_enabled);
+            let inert_children = doc.inert_children(node);
             // The embedding element belongs to this document. Indexing it
             // leaves its fallback subtree inert and never creates a child window.
             if !inert && (!inert_children || exposes_query_host(name, doc.nodes[node].namespace)) {
@@ -411,7 +411,7 @@ impl Bridge<'_> {
             !self.contains_child_document(owner)?.nodes[root].children.is_empty()
         } else if let Some(children) = self.inert_children(object) {
             !children.is_empty()
-        } else if self.attr_receiver(object) || self.template_receiver(object) {
+        } else if self.attr_receiver(object) || self.template_children_parked(object) {
             // Attr has no children. Loaded template contents have a separate fragment.
             false
         } else {
@@ -556,7 +556,7 @@ impl Bridge<'_> {
         for _ in 0..self.doc.nodes.len() {
             if current == 0 { return true; }
             let name = tag(self.doc, current);
-            if inert_dom_tag(name, self.doc.scripting_enabled)
+            if self.doc.inert_children(current)
                 && (current != node || !exposes_query_host(name, self.doc.nodes[current].namespace)) {
                 return false;
             }
@@ -581,7 +581,27 @@ impl Bridge<'_> {
                 && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "link"))
     }
 
-    pub(super) fn movable_template_host(&self,node:usize)->bool{self.state.dom.created.contains(&node)&&self.doc.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html&&entry.children.is_empty()&&matches!(&entry.kind,NodeKind::Element{tag,..} if tag=="template"))}
+    // Inert hosts always keep their contents apart from their child list.
+    pub(super) fn template_children_parked(&self, object: u32) -> bool {
+        self.inert_node_type(object).is_none()
+            && node_index(object).is_some_and(|node| self.doc.parked_template(node))
+    }
+
+    /// Give a parsed host its own child list before its first tree change. The
+    /// content fragment takes over the parser's records first, so a refusal here
+    /// or later leaves the same contents and the same empty child list.
+    pub(super) fn own_template_children(&mut self, node: usize) -> Result<(), String> {
+        if !self.doc.parked_template(node) { return Ok(()); }
+        self.state.work(self.doc.nodes[node].children.len().saturating_add(1))?;
+        self.doc.ordinary_templates.try_reserve(1).map_err(|_| "Cannot reserve template child ownership.")?;
+        if !self.doc.nodes[node].children.is_empty() {
+            self.template_content(node_handle(node))?;
+            self.doc.nodes[node].children.clear();
+            self.state.dirty = true;
+        }
+        self.doc.ordinary_templates.insert(node);
+        self.state.rebuild(self.doc)
+    }
 
     pub(super) fn created_html_style(&self, node: usize) -> bool {
         self.state.dom.created.contains(&node) && self.doc.nodes.get(node).is_some_and(|entry|
@@ -774,14 +794,37 @@ impl Bridge<'_> {
                     "insertBefore requires a node or null reference.".into(),
                 ));
             }
-            // Removal has its own simple precondition. Pre-insertion hierarchy
-            // validation has different precedence and is not inferred here.
+            // Removal has its own simple precondition. Pre-insertion checks the
+            // parent, then an inclusive ancestor, then the reference child.
+            if let (true, Some(parent), Some(Value::Host(handle))) = (method != "removeChild", node_index(object), args.first()) {
+                self.validate_pre_insertion(parent, *handle, args.get(1).filter(|_| method == "insertBefore"))?;
+            }
             if method=="removeChild" {
                 if let (Some(parent),Some(Value::Host(handle)))=(node_index(object).and_then(|id|self.doc.nodes.get(id)),args.first()) {
                     if node_index(*handle).is_some_and(|child|child<self.doc.nodes.len() && !parent.children.contains(&child)) {
                         return Err(("NotFoundError","The node is not a child of this parent.".into()));
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_pre_insertion(&self, parent: usize, incoming: u32, reference: Option<&Value>) -> Result<(), (&'static str, String)> {
+        if !self.doc.nodes.get(parent).is_some_and(|node| matches!(node.kind, NodeKind::Element { .. } | NodeKind::DocumentFragment)) {
+            return Err(("HierarchyRequestError", "This Node cannot contain children.".into()));
+        }
+        let mut ancestor = Some(parent);
+        for _ in 0..=MAX_DOM_DEPTH {
+            let Some(node) = ancestor else { break; };
+            if node_index(incoming) == Some(node) {
+                return Err(("HierarchyRequestError", "Insertion would create a DOM cycle.".into()));
+            }
+            ancestor = self.state.tree.parents.get(node).copied().flatten();
+        }
+        if let Some(Value::Host(reference)) = reference {
+            if node_index(*reference).is_none_or(|child| !self.doc.dom_children(parent).contains(&child)) {
+                return Err(("NotFoundError", "The reference node is not a child of this parent.".into()));
             }
         }
         Ok(())
@@ -1260,6 +1303,7 @@ impl Bridge<'_> {
         retry_script: Option<usize>, caption_owner: Option<usize>) -> Result<(), String> {
         // CharacterData edits to existing button Text do not replace control
         // children. A nested NOSCRIPT fallback still retains its inert guard.
+        self.own_template_children(node)?;
         let button_text_data = passive_text && matches!(self.doc.nodes[node].kind, NodeKind::Text(_));
         let mut crossed_noscript = false;
         let mut current = Some(node);
@@ -1275,7 +1319,6 @@ impl Bridge<'_> {
                     tag(self.doc, index),
                     "title"
                         | "style"
-                        | "template"
                         | "iframe"
                         | "object"
                         | "select"
@@ -1354,6 +1397,7 @@ impl Bridge<'_> {
                     referrer_policy = self.referrer_meta_content_policy(node).or(referrer_policy);
                 }
             }
+            if !self.doc.nodes[node].children.is_empty() { self.own_template_children(node)?; }
             let name = tag(self.doc, node);
             if self.native_button(node) || self.fresh_button(node) {
                 self.state.work(self.doc.nodes.len())?;
@@ -1391,7 +1435,7 @@ impl Bridge<'_> {
                 // transaction. Foreign hosts and explicit external form-ID
                 // associations retain their separate guards below.
                 || name == "form" && self.doc.nodes[node].namespace != crate::html::Namespace::Html
-                || name=="template"&&!self.movable_template_host(node)
+                || name=="template"&&!self.doc.is_template(node)
                 || name == "meta" && !allow_referrer
                 || name == "style" && !(direct_style && self.created_html_style(node))
                 || (name=="option" || name=="optgroup" && self.doc.nodes[node].namespace!=crate::html::Namespace::Html) && !owned_select
@@ -1695,9 +1739,8 @@ impl Bridge<'_> {
             || tree.parents[child].is_some() || !self.doc.nodes[child].children.is_empty() || parent == 0 {
             return Ok(None);
         }
-        let parent_name = tag(self.doc, parent);
         let child_name = tag(self.doc, child);
-        if inert_dom_tag(parent_name, self.doc.scripting_enabled) || matches!(child_name, "body" | "head")
+        if self.doc.inert_children(parent) || matches!(child_name, "body" | "head")
             || (inert_dom_tag(child_name, self.doc.scripting_enabled)
                 && !exposes_inert_host(child_name, self.doc.nodes[child].namespace)) {
             return Ok(None);

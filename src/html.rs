@@ -203,6 +203,9 @@ pub struct Document {
     /// Connected STYLE elements without an associated sheet after their type
     /// or content security policy was checked. Their text remains in the DOM.
     pub(crate) withheld_inline_styles: HashSet<usize>,
+    /// Template hosts whose child list holds ordinary children. Without an entry
+    /// the list still holds the parser's contents, which belong to another tree.
+    pub(crate) ordinary_templates: HashSet<usize>,
     /// Host policy for rendering style attributes; script cannot alter it.
     pub(crate) style_policy: crate::csp::PolicySet,
     /// Direct CSSOM property writes are allowed by CSP, unlike attribute text.
@@ -232,6 +235,29 @@ pub(crate) fn inert_dom_tag(name: &str, scripting: bool) -> bool {
 }
 
 impl Document {
+    pub(crate) fn is_template(&self, node: usize) -> bool {
+        self.nodes.get(node).is_some_and(|entry| entry.namespace == Namespace::Html
+            && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "template"))
+    }
+
+    /// Parsed contents remain below their host until its first ordinary child
+    /// change. They are never descendants of the host in the document tree.
+    pub(crate) fn parked_template(&self, node: usize) -> bool {
+        self.is_template(node) && !self.ordinary_templates.contains(&node)
+    }
+
+    /// Children in the DOM tree. A parsed host shows none of its contents.
+    pub(crate) fn dom_children(&self, node: usize) -> &[usize] {
+        if self.parked_template(node) { return &[]; }
+        self.nodes.get(node).map_or(&[], |entry| entry.children.as_slice())
+    }
+
+    /// Whether the child list is outside the active document tree.
+    pub(crate) fn inert_children(&self, node: usize) -> bool {
+        matches!(self.nodes.get(node).map(|entry| &entry.kind), Some(NodeKind::Element { tag, .. })
+            if inert_dom_tag(tag, self.scripting_enabled)) && !self.ordinary_templates.contains(&node)
+    }
+
     /// HTML's body element is the first HTML body or frameset directly below
     /// the document's HTML root. Callers supply the known root element.
     pub(crate) fn body_element(&self, root: usize) -> Option<usize> {
@@ -291,7 +317,7 @@ impl Document {
                     && self.dom_attr(node, "name").and_then(|value| value.scalar().ok()) == Some(fragment) {
                     named_anchor = Some(node);
                 }
-                if tag == "template" { continue; }
+                if self.parked_template(node) { continue; }
             }
             if !element.children.is_empty() { children.push(element.children.iter().copied()); }
         }
@@ -417,10 +443,7 @@ impl Document {
             if node == target {
                 return Ok(Some(path));
             }
-            if entry.namespace == Namespace::Html
-                && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "template") {
-                continue;
-            }
+            if self.parked_template(node) { continue; }
             if !entry.children.is_empty() { path.push((node, entry.children.iter())); }
         }
         Ok(None)
@@ -749,6 +772,7 @@ fn parse_internal_with_svg(
         scripting_enabled: false,
         nonce_unsafe_nodes: HashSet::new(),
         withheld_inline_styles: HashSet::new(),
+        ordinary_templates: HashSet::new(),
         style_policy: crate::csp::PolicySet::default(),
         cssom_style_authorized: HashSet::new(),
         mutated_style_attributes: HashSet::new(),

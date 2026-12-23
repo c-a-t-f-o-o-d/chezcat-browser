@@ -71,8 +71,7 @@ fn first_child(node: usize, context: &MatchContext<'_>, budget: &mut usize) -> O
     let record = context.doc.nodes.get(node)?;
     // The parser preserves template source nodes, but those children belong
     // to the separate inert template-content owner, not the template Element.
-    if record.namespace == crate::html::Namespace::Html
-        && matches!(&record.kind,NodeKind::Element {tag,..} if tag=="template") { return None; }
+    if context.doc.parked_template(node) { return None; }
     let child = *record.children.first()?;
     (context.parents.get(child) == Some(&Some(node))).then_some(child)
 }

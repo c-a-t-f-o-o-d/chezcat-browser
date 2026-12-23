@@ -53,7 +53,7 @@ impl Bridge<'_>{
         while let Some(node)=pending.pop(){
             visited=visited.checked_add(1).filter(|&n|n<=maximum).ok_or("Invalid or cyclic name-query tree.")?;self.state.work(lookup)?;self.native_node_access(node).map_err(|(_,e)|e)?;
             if self.rooted_name_matches(index,node)?{let other=pending.capacity().checked_mul(size_of::<u32>()).ok_or("Name scratch overflow.")?;self.name_push(&mut found,node,other,available)?;}
-            if self.template_receiver(node){continue;}
+            if self.template_children_parked(node){continue;}
             let count=self.name_child_count(node)?;
             for at in (0..count).rev(){self.state.work(lookup)?;let child=self.name_child_at(node,at)?;let other=found.capacity().checked_mul(size_of::<u32>()).ok_or("Name scratch overflow.")?;self.name_push(&mut pending,child,other,available)?;}
         }

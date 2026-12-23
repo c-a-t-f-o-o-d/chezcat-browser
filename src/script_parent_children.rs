@@ -29,8 +29,8 @@ impl Bridge<'_> {
                     if first.is_none(){first=Some(handle);}last=Some(handle);count+=1;
                 }
             }
-        }else if self.template_receiver(object){
-            // A template element's descendants belong to its content fragment.
+        }else if self.template_children_parked(object){
+            // Parsed contents belong to the content fragment.
             self.state.work(1)?;
         }else if let Some(children)=self.inert_children(object){
             let length=children.len();self.state.work(length.saturating_add(1))?;
@@ -60,7 +60,7 @@ impl Bridge<'_> {
     pub(super) fn parent_element_nodes(&mut self,object:u32)->Result<Vec<u32>,String> {
         if !self.parent_node_receiver(object){return Err("Children collection owner is unavailable.".into());}
         let length=if let Some((owner,node))=self.frame_contains_node(object){self.contains_child_document(owner)?.nodes[node].children.len()}
-            else if self.template_receiver(object){0}
+            else if self.template_children_parked(object){0}
             else if let Some(children)=self.inert_children(object){children.len()}
             else {self.state.rebuild(self.doc)?;let root=if object==DOCUMENT{0}else{self.dom_node(object)?};self.check_iframe_child_topology(root)?;self.doc.nodes[root].children.len()};
         self.state.work(length.saturating_add(1))?;
@@ -75,7 +75,7 @@ impl Bridge<'_> {
                     nodes.push(self.frame_child_node_handle(owner,child)?);
                 }
             }
-        }else if self.template_receiver(object){}
+        }else if self.template_children_parked(object){}
         else if let Some(children)=self.inert_children(object){
             for &child in children {if self.inert_node_type(child)==Some(1){nodes.push(child);}}
         }else{

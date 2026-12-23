@@ -99,7 +99,7 @@ impl Document {
             }
             let entry = &self.nodes[node];
             let NodeKind::Element { tag, .. } = &entry.kind else { continue };
-            if inert_dom_tag(tag, scripting) {
+            if inert_dom_tag(tag, scripting) && !self.ordinary_templates.contains(&node) {
                 continue;
             }
             if self.is_details(node) && matches(node)? {

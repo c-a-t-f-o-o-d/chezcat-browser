@@ -286,7 +286,7 @@ pub fn authored_node(doc: &Document) -> Option<usize> {
         }
         seen[node] = true;
         if let NodeKind::Element { tag, .. } = &doc.nodes[node].kind {
-            if matches!(tag.as_str(), "template" | "iframe" | "object")
+            if matches!(tag.as_str(), "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&node)
                 || tag == "noscript" && doc.scripting_enabled
             {
                 continue;

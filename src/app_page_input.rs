@@ -265,9 +265,7 @@ impl FocusOrder {
                 if reached { return Some((previous, Some(stop))); }
                 previous = Some(stop);
             }
-            let template = entry.namespace == crate::html::Namespace::Html
-                && matches!(&entry.kind, crate::html::NodeKind::Element { tag, .. } if tag == "template");
-            if !entry.children.is_empty() && !template {
+            if !entry.children.is_empty() && !document.parked_template(node) {
                 path.try_reserve(1).ok()?;
                 path.push(entry.children.iter());
             }

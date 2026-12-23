@@ -68,11 +68,11 @@ impl Bridge<'_> {
                     pending.extend(self.inert_children(handle).unwrap().iter().rev().copied());
                 }else{
                     let index=self.range_node(handle).map_err(Fatal)?;
-                    let count=self.doc.nodes[index].children.len();self.state.work(count).map_err(Fatal)?;
+                    let count=self.doc.dom_children(index).len();self.state.work(count).map_err(Fatal)?;
                     let bytes=count.checked_mul(size_of::<u32>()).ok_or_else(||Fatal("Range deletion traversal overflow.".into()))?;
                     self.deletion_scratch(&plan,&pending,bytes).map_err(Fatal)?;
                     pending.try_reserve_exact(count).map_err(|_|Fatal("Cannot reserve Range deletion children.".into()))?;
-                    pending.extend(self.doc.nodes[index].children.iter().rev().map(|&child|node_handle(child)));
+                    pending.extend(self.doc.dom_children(index).iter().rev().map(|&child|node_handle(child)));
                 }
             }
             if end_data{
