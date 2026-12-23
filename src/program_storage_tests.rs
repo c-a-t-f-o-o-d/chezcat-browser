@@ -105,3 +105,21 @@ fn completed_compilation_charges_live_parser_backing_and_deadline_without_double
     parser.compilation_deadline=Some(Instant::now()-Duration::from_millis(1));
     assert_eq!(parser.check_finished_compilation_storage().unwrap_err().message,"Script compilation deadline reached.");
 }
+
+#[test]
+fn large_finished_program_reclaims_arena_slack_before_retained_value_cap() {
+    let source = "0;".repeat(20_000);
+    let mut program = Parser::parse(&source, &mut MAX_REGEXP_WORK.clone()).unwrap();
+    let before = program.retained_payload_bytes(|| Ok(())).unwrap();
+    program.exprs.shrink_to_fit();
+    program.stmts.shrink_to_fit();
+    program.body.shrink_to_fit();
+    let after = program.retained_payload_bytes(|| Ok(())).unwrap();
+    eprintln!("finished program payload before={before} after={after} saved={}", before - after);
+    assert!(before - after > 1_048_576);
+    let mut runtime = Runtime::new();
+    runtime.limits.heap.retained_values = runtime.value_bytes + after + (before - after) / 2;
+    let retained = runtime.register_program(&source, false).unwrap();
+    assert_eq!(retained.retained_bytes.get(), after);
+    assert!(runtime.value_bytes <= runtime.limits.heap.retained_values);
+}
