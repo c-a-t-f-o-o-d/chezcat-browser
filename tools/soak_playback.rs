@@ -1,5 +1,6 @@
 //! Simulates hours of playback without waiting, from the packets of the
-//! official Opus test vectors (RFC 8251), repeated as often as necessary.
+//! official Opus test vectors (RFC 8251), repeated as often as necessary, and
+//! compares the clock with what simulated devices really play.
 //! Build with rustc --edition 2021 -O tools/soak_playback.rs
 //! Run with the vector directory and, if not two, the number of hours.
 #![forbid(unsafe_code)]
@@ -316,6 +317,117 @@ impl Soak {
     }
 }
 
+/// Hours on a device with a latency and a clock of its own, which runs empty now
+/// and then because nobody fills it, and is suspended. What is really heard is
+/// known here, and the clock has to agree with it at every moment.
+fn run_device(dir: &str, latency: usize, ppm: i64, hours: f64) -> String {
+    let mut soak = Soak::new(dir, 5, Kind::Steady);
+    let info = TrackInfo {
+        codec_private: b"OpusHead\x01\x02\x38\x01\0\0\0\0\0\0\0",
+        codec_delay_ns: Some(6_500_000),
+        seek_pre_roll_ns: Some(80 * MS as u64),
+        channels: Some(2),
+        sampling_frequency: None,
+        timestamp_scale_ns: MS as u64,
+    };
+    let track = OpusTrack::new(&info).unwrap();
+    let mut player = Player::new(AudioPipeline::new(track, Config::default()).unwrap(), 4800);
+    player.set_latency((latency * BLOCK) as u64);
+    let mut random = Random(9);
+    let mut block = [0.0; 2 * BLOCK];
+    // Positions at the end of each of the last blocks of time, the latest of
+    // which is heard after the latency.
+    let mut ends = vec![0i64; latency + 1];
+    // One block of the device lasts this long.
+    let step = 10 * MS + 10 * ppm;
+    let (mut now, mut consumed, mut heard) = (3 * MS, 0u64, 0i64);
+    let (mut empty, mut gaps, mut suspensions) = (0, 0, 0);
+    let mut reported = false;
+    // What the rate of the device makes of the latency, and rounding.
+    let limit = 2 + (latency as i64 * BLOCK as i64 * ppm.abs() + 999_999) / 1_000_000;
+    // Blocks since the last gap, and the largest errors in samples while the
+    // gaps are on their way through the latency, and otherwise.
+    let (mut since, mut worst) = (0, [0i64; 2]);
+    let blocks = (hours * HOUR as f64) as i64 / BLOCK as i64;
+    for i in 0..blocks {
+        if empty == 0 && random.below(2000) == 0 {
+            empty = 1 + random.below(60);
+            gaps += 1;
+        }
+        if random.below(5000) == 0 {
+            player.suspend_device(now);
+            let before = player.clock(now).position;
+            now += i64::from(random.below(5000)) * MS;
+            assert_eq!(player.clock(now).position, before);
+            player.resume_device(now);
+            suspensions += 1;
+        }
+        // The first half of the block before the latency, still to be heard.
+        let from = ends[0];
+        if empty > 0 {
+            empty -= 1;
+            since = 0;
+            ends.push(heard);
+        } else {
+            since += 1;
+            loop {
+                let epoch = player.pipeline().epoch();
+                let packet = EncodedPacket {
+                    data: soak.data(),
+                    timestamp_ns: Some(soak.timestamp()),
+                    discard_ns: 0,
+                };
+                match player.push(epoch, &packet) {
+                    Ok(arrival) => assert!(!arrival.is_dropped()),
+                    Err(e) => {
+                        assert_eq!(e, PipelineError::Full);
+                        break;
+                    }
+                }
+                soak.step();
+            }
+            assert_eq!(player.render(&mut block).frames, BLOCK);
+            heard += BLOCK as i64;
+            consumed += BLOCK as u64;
+            // The block starts now, so this is when the clock should know.
+            player.clock(now);
+            ends.push(heard);
+        }
+        ends.remove(0);
+        let to = ends[0];
+        let mut check = |reading: ClockReading, right: i64| {
+            let error = reading.position - right;
+            let settled = since > latency + 5;
+            let worst = &mut worst[usize::from(settled)];
+            *worst = (*worst).max(error.abs());
+            assert!(error <= limit, "{error} early at block {i}");
+        };
+        let reading = player.clock(now + step / 2);
+        check(reading, (from + to) / 2);
+        // A stop during the latency is no progress. Before the first report
+        // nobody knows that the device has started.
+        assert_eq!(reading.running, to > from && reported, "block {i}");
+        now += step;
+        // Reports come with most blocks.
+        if empty == 0 && since > 0 && random.below(3) > 0 {
+            player.report(consumed, now);
+            reported = true;
+        }
+        check(player.clock(now), to);
+    }
+    assert!(gaps as i64 > blocks / 8000 && suspensions as i64 > blocks / 20_000);
+    assert!(worst[1] <= limit, "{worst:?}");
+    // Late after a gap only until the next report, some blocks later.
+    assert!(worst[0] <= 20 * BLOCK as i64, "{worst:?}");
+    // Nothing accumulates: at the end everything has been heard.
+    let end = now + (latency as i64 + 1) * step;
+    assert_eq!(player.clock(end).position, heard);
+    format!(
+        "{gaps} gaps, {suspensions} suspensions, clock at most {} samples off, and {} just after a gap",
+        worst[1], worst[0]
+    )
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     let dir = arguments.next().expect("vector directory");
@@ -329,13 +441,24 @@ fn main() {
         ("timestamps 200 ppm fast", 3, Kind::Skew(200)),
         ("timestamps 200 ppm slow", 3, Kind::Skew(-200)),
     ];
-    let threads: Vec<_> = runs
+    let devices = [
+        ("device without latency", 0, 0),
+        ("device with 100 ms of latency", 10, 0),
+        ("device with 250 ms of latency, 200 ppm slow", 25, 200),
+        ("device with 100 ms of latency, 200 ppm fast", 10, -200),
+    ];
+    let mut threads: Vec<_> = runs
         .map(|(name, vector, kind)| {
             let dir = dir.clone();
             let run = move || Soak::new(&dir, vector, kind).run(hours);
             (name, std::thread::spawn(run))
         })
         .into();
+    for (name, latency, ppm) in devices {
+        let dir = dir.clone();
+        let run = move || run_device(&dir, latency, ppm, hours);
+        threads.push((name, std::thread::spawn(run)));
+    }
     let mut failed = false;
     for (name, thread) in threads {
         match thread.join() {

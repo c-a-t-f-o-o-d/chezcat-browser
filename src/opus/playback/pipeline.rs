@@ -5,9 +5,10 @@ use super::super::{Packet, StreamDecoder};
 use super::pcm::{fade_out, sanitize, Layout, Mixer, Volume};
 use super::queue::Queue;
 use super::time::{ns_from_samples, samples_from_ns};
-use super::timeline::{Arrival, Timeline, MAX_AHEAD};
+use super::timeline::{Arrival, Discarded, Timeline, MAX_AHEAD};
 use super::track::{OpusTrack, TrackError};
 use std::fmt;
+use std::hash::{DefaultHasher, Hasher};
 
 /// Longest packet: 120 ms.
 const MAX_PACKET: usize = 5760;
@@ -22,7 +23,10 @@ pub struct Config {
     /// Frames of decoded audio to hold at most, from `min_capacity` up. The
     /// memory, 4 bytes per frame and output channel, is taken once.
     pub capacity: usize,
-    /// How much of a gap is concealed, in frames. The rest is silent.
+    /// How much of a gap is concealed, in frames, besides its last frame, which
+    /// leads to the next packet. The rest is silent. Below 120 nothing is made
+    /// up. Only redundant copies in the next packet then fill a gap, and only in
+    /// the channels of the streams that have them.
     pub conceal: usize,
 }
 
@@ -51,7 +55,9 @@ pub struct EncodedPacket<'a> {
     pub data: &'a [u8],
     /// Timestamp of the block without any correction for `CodecDelay`.
     pub timestamp_ns: Option<i64>,
-    /// `DiscardPadding`: at the end, or if negative at the beginning.
+    /// `DiscardPadding`: at the end, or if negative at the beginning. For laced
+    /// frames it belongs to the last or the first of the block, and what exceeds
+    /// that frame to its neighbor.
     pub discard_ns: i64,
 }
 
@@ -122,9 +128,11 @@ pub struct Stats {
     pub misplaced: u64,
     /// Packets that could not be read.
     pub malformed: u64,
-    /// Samples per channel missing between packets.
+    /// Samples per channel missing between packets, without those that would
+    /// have been discarded.
     pub lost: u64,
-    /// Those of them that were concealed or recovered instead of silent.
+    /// Those of them that were concealed or recovered instead of silent, in any
+    /// channel.
     pub concealed: u64,
     /// Samples that were no finite numbers and became silent.
     pub not_finite: u64,
@@ -253,15 +261,13 @@ impl AudioPipeline {
         self.accepts(epoch)?;
         let streams = usize::from(self.track.head().streams);
         if packet.data.len() > MAX_STREAM_BYTES * streams {
-            self.stats.malformed += 1;
-            self.timeline.skip_unreadable(None);
+            self.skip_unreadable(packet, None);
             return Ok(Arrival::TooLarge);
         }
         let packets = match self.decoder.split(packet.data) {
             Ok(packets) => packets,
             Err(e) => {
-                self.stats.malformed += 1;
-                self.timeline.skip_unreadable(first_duration(packet.data));
+                self.skip_unreadable(packet, first_duration(packet.data));
                 return Ok(Arrival::Malformed(e));
             }
         };
@@ -269,7 +275,8 @@ impl AudioPipeline {
         let discard = samples_from_ns(packet.discard_ns).clamp(-duration, duration);
 
         let mut timeline = self.timeline;
-        let step = timeline.place(packet.timestamp_ns, duration, discard.max(0));
+        timeline.identify(content(packet));
+        let step = timeline.place(packet.timestamp_ns, duration, discard);
         if !step.decodes() {
             self.timeline = timeline;
             let stats = &mut self.stats;
@@ -297,7 +304,14 @@ impl AudioPipeline {
         if step.arrival == Arrival::Jumped {
             self.cursor = None;
         }
-        self.fill(step.start - step.lost, lost, &packets);
+        let conceal = self.config.conceal;
+        self.fill(
+            step.start - step.lost,
+            lost,
+            step.discarded,
+            conceal,
+            &packets,
+        );
         self.pcm.clear();
         if self.decoder.decode_into(&packets, &mut self.pcm).is_err() {
             // Not possible for packets from `split`. Whatever is missing
@@ -318,41 +332,107 @@ impl AudioPipeline {
         }
     }
 
-    /// Fills `lost` samples from `start`: concealment, silence if the gap is
-    /// long, and what the packet behind the gap knows about its end.
-    fn fill(&mut self, start: i64, lost: usize, next: &[Packet<'_>]) {
+    fn skip_unreadable(&mut self, packet: &EncodedPacket<'_>, duration: Option<i64>) {
+        self.stats.malformed += 1;
+        let discard = samples_from_ns(packet.discard_ns);
+        self.timeline.identify(content(packet));
+        self.timeline
+            .skip_unreadable(packet.timestamp_ns, duration, discard);
+    }
+
+    /// Fills `lost` samples from `start`: up to `conceal` of concealment, silence
+    /// if the gap is longer, and what the packet behind the gap knows about its
+    /// end. What is `discarded` is silent.
+    fn fill(
+        &mut self,
+        start: i64,
+        lost: usize,
+        discarded: Discarded,
+        conceal: usize,
+        next: &[Packet<'_>],
+    ) {
         if lost == 0 {
             return;
         }
+        let conceal = conceal / 120 * 120;
         let frame = next.iter().map(|p| p.toc.frame_samples() as usize).max();
-        let end = frame.unwrap_or(0).min(lost);
-        let concealed = (lost - end).min(self.config.conceal / 120 * 120);
-        let mut at = start;
-        let mut left = concealed;
-        while left > 0 {
-            let n = left.min(MAX_PACKET);
-            left -= n;
+        let mut end = frame.unwrap_or(0).min(lost) / 120 * 120;
+        if conceal == 0 && end > 0 {
+            // Only what the copies of some streams cover is not silent.
             self.pcm.clear();
-            if self.decoder.conceal_into(n, &mut self.pcm).is_err() {
+            let copies = self.decoder.recover_copies_into(next, end, &mut self.pcm);
+            let covered = copies.unwrap_or(0);
+            let silent = (end - covered) * self.decoder.channels();
+            self.pcm.drain(..silent.min(self.pcm.len()));
+            end = covered;
+        }
+        let concealed = (lost - end).min(conceal);
+        let mut at = 0;
+        while at < concealed {
+            let n = (concealed - at).min(MAX_PACKET);
+            self.pcm.clear();
+            let whole = n.next_multiple_of(120);
+            if self.decoder.conceal_into(whole, &mut self.pcm).is_err() {
                 self.pcm.clear();
             }
-            if left == 0 && concealed + end < lost {
+            if at + n == concealed && concealed + end < lost {
                 fade_out(&mut self.pcm, self.decoder.channels());
             }
-            self.queue_pcm(at, 0, at + n as i64);
-            at += n as i64;
+            self.queue_part(start, at, at + n, discarded);
+            at += n;
+        }
+        // Whatever comes next closes a hole, so the end stays open if nothing
+        // is to be heard there.
+        let mut silent = (lost - end) as i64;
+        if !next.is_empty() {
+            silent = discarded.audible(0, silent).last().map_or(0, |part| part.1);
+        }
+        if silent > 0 {
+            self.queue_silence(start, start + silent);
         }
         if end > 0 {
-            let at = start + (lost - end) as i64;
-            self.pcm.clear();
-            let done = self.decoder.recover_into(next, end, &mut self.pcm);
-            if done.is_err() {
+            if conceal > 0 {
                 self.pcm.clear();
+                let done = self.decoder.recover_into(next, end, &mut self.pcm);
+                if done.is_err() {
+                    self.pcm.clear();
+                }
             }
-            self.queue_pcm(at, 0, at + end as i64);
+            self.queue_part(start, lost - end, lost, discarded);
         }
-        self.stats.lost += lost as u64;
-        self.stats.concealed += (concealed + end) as u64;
+        let audible = |from: usize, to: usize| {
+            let parts = discarded.audible(from as i64, to as i64);
+            parts.map(|(from, to)| (to - from) as u64).sum::<u64>()
+        };
+        self.stats.lost += audible(0, lost);
+        self.stats.concealed += audible(0, concealed) + audible(lost - end, lost);
+    }
+
+    /// Queues decoded samples for a part of a loss that began at `start`, without
+    /// what is `discarded`.
+    fn queue_part(&mut self, start: i64, from: usize, to: usize, discarded: Discarded) {
+        let from = from as i64;
+        for (a, b) in discarded.audible(from, to as i64) {
+            self.queue_pcm(start + from, (a - from) as usize, start + b);
+        }
+    }
+
+    /// Queues silence up to `end` for a loss that began at `start`, as far as
+    /// nothing else has been queued.
+    fn queue_silence(&mut self, start: i64, end: i64) {
+        let start = start.max(self.timeline.floor());
+        let from = self.cursor.map_or(start, |cursor| {
+            // Not all the time before a track that begins late.
+            if start - cursor <= MAX_AHEAD {
+                cursor
+            } else {
+                start
+            }
+        });
+        if from.max(self.timeline.floor()) < end {
+            self.queue.push_silence(from, (end - from) as u64);
+            self.cursor = Some(end);
+        }
     }
 
     /// Queues decoded samples, the first of which is at `start`, except for
@@ -386,12 +466,22 @@ impl AudioPipeline {
     /// track opens the pipeline again.
     pub fn finish(&mut self, epoch: Epoch) -> Result<(), PipelineError> {
         self.accepts(epoch)?;
-        let (start, lost) = self.timeline.unread();
-        let lost = (lost as usize).min(self.config.conceal) / 120 * 120;
-        if !self.queue.has_room(lost) {
+        let (next, lost) = self.timeline.unread();
+        let end = next.saturating_add(lost);
+        let mut start = next;
+        let mut conceal = self.config.conceal;
+        if !self.timeline.is_placed() {
+            // There is no audio that concealment could continue.
+            start = start.max(self.timeline.floor());
+            conceal = 0;
+        }
+        let lost = usize::try_from(end - start).unwrap_or(0);
+        // Silence takes no room.
+        if !self.queue.has_room(lost.min(conceal)) {
             return Err(PipelineError::Full);
         }
-        self.fill(start, lost, &[]);
+        let discarded = self.timeline.discarded().after(start - next);
+        self.fill(start, lost, discarded, conceal, &[]);
         self.state = State::Finished;
         Ok(())
     }
@@ -412,7 +502,8 @@ impl AudioPipeline {
     }
 
     /// Declares that the next packet does not continue the last one, wherever
-    /// its timestamp is. Queued samples stay.
+    /// its timestamp is. Queued samples stay. The time of unreadable packets at
+    /// the end is lost without a call of `finish` before.
     pub fn discontinuity(&mut self) -> Result<Epoch, PipelineError> {
         self.reopen()?;
         self.timeline.disconnect();
@@ -426,7 +517,8 @@ impl AudioPipeline {
     }
 
     /// Lets another track follow what is queued. The number of output channels
-    /// must stay the same.
+    /// must stay the same. Call `finish` before, or the time of unreadable
+    /// packets at the end of the old track is lost.
     pub fn append_track(&mut self, track: OpusTrack) -> Result<Epoch, PipelineTrackError> {
         self.set_track(track, true)
     }
@@ -497,6 +589,16 @@ fn decoder(track: &OpusTrack, layout: Layout) -> Result<StreamDecoder, TrackErro
     let mut decoder = StreamDecoder::untrimmed(track.head().clone())?;
     decoder.set_phase_inversion(layout != Layout::Mono);
     Ok(decoder)
+}
+
+/// Stands for the bytes of a packet, which matter only if samples are discarded.
+fn content(packet: &EncodedPacket<'_>) -> u64 {
+    if packet.discard_ns == 0 {
+        return 0;
+    }
+    let mut hasher = DefaultHasher::new();
+    hasher.write(packet.data);
+    hasher.finish()
 }
 
 /// Duration of the first stream of an unreadable packet, if that can be read.

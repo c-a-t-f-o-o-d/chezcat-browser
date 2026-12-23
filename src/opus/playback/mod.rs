@@ -8,7 +8,8 @@
 //! Positions count samples at 48 kHz from presentation time zero. Pre-skip,
 //! `CodecDelay`, `DiscardPadding` and the output gain are applied here and must
 //! not be applied again. A push that returns `Full` has to be repeated after
-//! reading. After a seek or a track change packets need the new epoch.
+//! reading. After a seek or a track change packets need the new epoch. Packets
+//! that cannot be read should be pushed as well, since they keep their time.
 mod clock;
 mod pcm;
 mod pipeline;
