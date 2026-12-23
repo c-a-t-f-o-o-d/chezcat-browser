@@ -43,6 +43,41 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn native_split_reclaims_result_slot_before_dispatch_guard() {
+        let mut runtime = Runtime::new();
+        let split = runtime.execute("String.prototype.split", &mut NoHost).unwrap();
+        let limit = runtime.objects.len() + 8;
+        runtime.limits.heap.objects = limit;
+        while runtime.objects.len() < limit {
+            runtime.new_object(None).unwrap();
+        }
+        assert!(runtime.free_objects.is_empty());
+        let result = runtime.call_value(
+            split.clone(), &[Value::String(",".into())],
+            Value::String("a,b".into()), &mut NoHost,
+        ).unwrap();
+        let Value::Object(array) = result else { panic!("split result is not an array") };
+        assert_eq!(runtime.objects[array].length, Some(2));
+        assert!(runtime.transient_registration_is_empty());
+
+        // With every slot rooted, the same native call must still refuse.
+        let mut rooted = Runtime::new();
+        let split = rooted.execute("String.prototype.split", &mut NoHost).unwrap();
+        let limit = rooted.objects.len() + 8;
+        rooted.limits.heap.objects = limit;
+        while rooted.objects.len() < limit {
+            let id = rooted.new_object(None).unwrap();
+            rooted.exported_object_roots.insert(id);
+        }
+        let error = rooted.call_value(
+            split, &[Value::String(",".into())],
+            Value::String("a,b".into()), &mut NoHost,
+        ).unwrap_err();
+        assert!(error.message.contains("Object identity limit reached"));
+        assert!(rooted.transient_registration_is_empty());
+    }
+
+    #[test]
     fn ordinary_edges_keep_their_object_values_under_the_reduced_step_allowance() {
         let mut runtime = Runtime::new();
         let parent = runtime.new_object(None).unwrap();

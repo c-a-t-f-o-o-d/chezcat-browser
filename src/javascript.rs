@@ -12830,6 +12830,13 @@ impl Runtime {
             marker
         } else {self.publish_call_inputs(&function, &this, args)?};
         if suspend_collection {
+            // The callee, receiver and arguments are published above. Reclaim
+            // an object slot before native dispatch inhibits collection: a
+            // split result or array method output may need it immediately.
+            if let Err(error) = self.collect_plain_object_candidates_for_slots(1) {
+                self.restore_transient_marker(marker);
+                return Err(error);
+            }
             if self.transient_roots.inhibited == 0 {
                 self.transient_roots.outer_native = match function { Value::Function(id) => Some(id), _ => None };
             }
