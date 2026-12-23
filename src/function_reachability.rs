@@ -96,6 +96,38 @@ mod plain_object_retirement_tests {
     }
 
     #[test]
+    fn guarded_evaluator_window_recovers_below_occupied_pressure_threshold() {
+        let mut runtime = Runtime::new();
+        let limit = runtime.objects.len() + 256;
+        runtime.limits.heap.objects = limit;
+        let window_start = limit - limit / 8;
+        while runtime.objects.len() < window_start {
+            let id = runtime.new_object(None).unwrap();
+            if runtime.objects.len() <= window_start - 8 {
+                runtime.exported_object_roots.insert(id);
+            }
+        }
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert_eq!(runtime.free_objects.len(), 8);
+        for _ in 0..5 {
+            runtime.new_object(None).unwrap();
+        }
+        assert_eq!(runtime.free_objects.len(), 3);
+        assert!(runtime.objects.len() - runtime.free_objects.len() < window_start);
+        // The live entry had already passed its retry threshold; isolate the
+        // occupied-slot threshold from low-yield backoff in this small arena.
+        runtime.next_object_identity_collection_at = runtime.objects.len() - runtime.free_objects.len();
+
+        // Ordinary optional pressure is below its occupied-slot threshold.
+        runtime.collect_plain_object_candidates_at_entry().unwrap();
+        assert_eq!(runtime.free_objects.len(), 3);
+        runtime.collect_plain_object_candidates_before_guarded_window().unwrap();
+        assert_eq!(runtime.free_objects.len(), 8);
+        assert_eq!(runtime.execute("1 + 2;", &mut NoHost).unwrap().to_number(), 3.0);
+        assert!(runtime.transient_registration_is_empty());
+    }
+
+    #[test]
     fn for_of_loop_reclaims_before_retaining_iterator_state_at_identity_cap() {
         let mut runtime = Runtime::new();
         runtime.execute("var input = [1, 2]; var answer;", &mut NoHost).unwrap();
@@ -740,10 +772,25 @@ impl Runtime {
 
     #[inline(never)]
     pub(super) fn collect_plain_object_candidates_at_entry(&mut self) -> Result<(), Fault> {
+        self.collect_plain_object_candidates_at_entry_with_window(false)
+    }
+
+    #[inline(never)]
+    pub(super) fn collect_plain_object_candidates_before_guarded_window(&mut self) -> Result<(), Fault> {
+        self.collect_plain_object_candidates_at_entry_with_window(true)
+    }
+
+    #[inline(never)]
+    fn collect_plain_object_candidates_at_entry_with_window(&mut self, guarded_window: bool) -> Result<(), Fault> {
         let occupied = self.objects.len() - self.free_objects.len();
         let identity_limit = self.limits.heap.objects;
         let identity_reserve = identity_limit / 8;
-        let identity_pressure = occupied >= identity_limit - identity_reserve
+        let available = identity_limit.saturating_sub(self.objects.len()).saturating_add(self.free_objects.len());
+        // A long inhibited activation can consume free slots and fresh arena
+        // capacity together, even when occupied slots remain below 7/8.
+        let window_pressure = guarded_window && self.objects.len() >= identity_limit - identity_reserve
+            && available <= identity_limit / 4;
+        let identity_pressure = (occupied >= identity_limit - identity_reserve || window_pressure)
             && (occupied >= self.next_object_identity_collection_at || occupied >= identity_limit);
         let value_pressure = self.value_bytes >= self.limits.heap.retained_values - self.limits.heap.retained_values / 8
             && self.value_bytes >= self.next_object_collection_at_bytes;
