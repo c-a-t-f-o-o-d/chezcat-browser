@@ -776,3 +776,124 @@ fn concealment_starts_smoothly_and_fades() {
         }
     }
 }
+
+#[test]
+fn a_copy_without_concealment_holds_only_what_was_sent() {
+    let mut random = Random::new(77);
+    let first = pick(&mut random, &[11], 1, None);
+    // Which of three SILK frames of 20 ms have a copy.
+    for copied in 1..8 {
+        let copies = [0, 1, 2].map(|i| [copied >> i & 1 == 1, false]);
+        let next = silk_packet(&Layout {
+            rate: Rate::Wb,
+            milliseconds: 60,
+            channels: 1,
+            regular: &[[true, false]; 3],
+            redundant: &copies,
+            seeds: [5, 6],
+            mid_only: false,
+        });
+        let next = Packet::parse(&next).unwrap();
+        let mut d = Decoder::new(1).unwrap();
+        decode(&mut d, &first);
+        let mut out = [Vec::new()];
+        // The same for all streams, with a longer loss.
+        let mut all = plain(1);
+        all.streams[0] = d.clone();
+        let mut long = Vec::new();
+        assert_eq!(all.recover_copies_into(&[next], 3360, &mut long), Ok(2880));
+        assert_eq!(d.recover_copy(&next, false, &mut out), Ok(true));
+        assert_eq!(out[0].len(), 2880);
+        assert!(long[..480].iter().all(|x| *x == 0.0));
+        assert!(long[480..] == out[0]);
+        for (i, part) in out[0].chunks(960).enumerate() {
+            // The resampler ends the sound before it.
+            let sound = part[240..].iter().any(|x| x.abs() > 1e-6);
+            assert_eq!(sound, copies[i][0], "{copied} {i}");
+        }
+    }
+}
+
+/// A decoder for one stream without gain or trimming.
+fn plain(channels: u8) -> StreamDecoder {
+    let mut data = b"OpusHead\x01".to_vec();
+    data.extend([channels, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
+    StreamDecoder::untrimmed(OpusHead::parse(&data).unwrap()).unwrap()
+}
+
+#[test]
+fn a_side_channel_without_a_copy_is_silent_without_concealment() {
+    // The same as if the copy said that there is no side channel.
+    let layout = |mid_only| Layout {
+        rate: Rate::Wb,
+        milliseconds: 20,
+        channels: 2,
+        regular: &[[true, true]],
+        redundant: &[[true, false]],
+        seeds: [5, 6],
+        mid_only,
+    };
+    let mut d = Decoder::new(2).unwrap();
+    decode(&mut d, &silk_packet(&layout(true)));
+    let [absent, lost] = [true, false].map(|mid_only| silk_packet(&layout(mid_only)));
+    let run = |data: &[u8], conceal| {
+        let mut out = vec![Vec::new(); 2];
+        let packet = Packet::parse(data).unwrap();
+        let copied = d.clone().recover_copy(&packet, conceal, &mut out);
+        assert_eq!(copied, Ok(true));
+        out
+    };
+    assert!(run(&lost, false) == run(&absent, false));
+    assert!(run(&lost, true) != run(&absent, true));
+}
+
+#[test]
+fn a_copy_without_concealment_has_no_high_band() {
+    let mut random = Random::new(78);
+    for channels in [1, 2] {
+        let hybrid = pick(&mut random, &[15], channels, Some(false));
+        let coded = 1 + usize::from(Toc(hybrid[0]).is_stereo());
+        let full = [[true, coded == 2]];
+        let next = silk_packet(&Layout {
+            rate: Rate::Wb,
+            milliseconds: 20,
+            channels: coded,
+            regular: &full,
+            redundant: &full,
+            seeds: [5, 6],
+            mid_only: true,
+        });
+        let next = Packet::parse(&next).unwrap();
+        let mut d = Decoder::new(channels).unwrap();
+        decode(&mut d, &hybrid);
+        // The same copy after a frame that never had a high band.
+        let mut low = d.clone();
+        low.mode = Some(Mode::Silk);
+        let run = |d: &mut Decoder, conceal| {
+            let mut out = vec![Vec::new(); channels];
+            assert_eq!(d.recover_copy(&next, conceal, &mut out), Ok(true));
+            out
+        };
+        let want = run(&mut low, true);
+        assert!(run(&mut d.clone(), true) != want);
+        assert!(run(&mut d, false) == want);
+    }
+}
+
+#[test]
+fn a_stream_without_a_copy_keeps_its_state() {
+    let mut random = Random::new(79);
+    let mut d = Decoder::new(2).unwrap();
+    for config in [11, 15, 31] {
+        let data = pick(&mut random, &[config], 2, None);
+        decode(&mut d, &data);
+        let next = pick(&mut random, &[31], 2, None);
+        let mut other = d.clone();
+        let mut out = vec![Vec::new(); 2];
+        let next = Packet::parse(&next).unwrap();
+        assert_eq!(other.recover_copy(&next, false, &mut out), Ok(false));
+        assert!(out.iter().all(Vec::is_empty));
+        assert_eq!(other.final_range(), d.final_range());
+        assert!(decode(&mut other, &data) == decode(&mut d, &data));
+    }
+}

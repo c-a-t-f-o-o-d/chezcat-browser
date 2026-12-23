@@ -171,7 +171,8 @@ impl Player {
         self.clock.report(consumed, now_ns);
     }
 
-    /// What is heard at `now_ns`.
+    /// What is heard at `now_ns`. If the device may have run empty, a call right
+    /// after `render` tells the clock when it goes on (see `AudioClock`).
     pub fn clock(&mut self, now_ns: i64) -> ClockReading {
         self.clock.read(now_ns)
     }
