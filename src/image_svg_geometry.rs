@@ -67,11 +67,11 @@ pub(super) fn property(key: &str) -> Option<usize> {
 }
 fn applies(tag: &str, index: usize, outer: bool) -> bool {
     match index {
-        0 | 1 => matches!(tag, "svg" | "rect" | "image" | "foreignObject"),
+        0 | 1 => matches!(tag, "svg" | "symbol" | "use" | "rect" | "image" | "foreignObject"),
         2 | 3 => matches!(tag, "circle" | "ellipse"),
         4 => tag == "circle",
         5 | 6 => matches!(tag, "rect" | "ellipse"),
-        7 | 8 => tag == "svg" && outer || matches!(tag, "rect" | "image" | "foreignObject"),
+        7 | 8 => matches!(tag, "svg" | "symbol" | "use" | "rect" | "image" | "foreignObject"),
         _ => false,
     }
 }

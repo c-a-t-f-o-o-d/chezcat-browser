@@ -118,99 +118,241 @@ fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
     }
 }
 
-fn source(doc: &Document, root: usize, computed:&css::ComputedProperties, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<(String,Vec<crate::image::SvgStyle>), String> {
-    let mut out = String::new();
-    let mut geometry=Vec::new();
-    let mut geometry_bytes=0usize;
-    let mut backing_seen=std::collections::HashSet::new();
-    let mut stack = Vec::new();
-    stack
-        .try_reserve(1)
-        .map_err(|_| "Inline SVG traversal reservation failed.")?;
-    stack.push((root, false));
-    let mut visited = 0usize;
-    while let Some((id, end)) = stack.pop() {
-        if interrupt.is_some_and(|signal| signal.is_cancelled()) { return Err("Inline SVG rendering cancelled.".into()); }
-        let node = doc
-            .nodes
-            .get(id)
-            .ok_or("Inline SVG child is unavailable.")?;
-        if end {
-            let NodeKind::Element { tag, .. } = &node.kind else {
-                unreachable!()
-            };
-            append(&mut out, "</")?;
-            append(&mut out, tag)?;
-            append(&mut out, ">")?;
-            continue;
-        }
-        visited = visited
-            .checked_add(1)
-            .filter(|&n| n <= doc.nodes.len())
-            .ok_or("Inline SVG topology is cyclic or duplicated.")?;
-        match &node.kind {
-            NodeKind::Element { tag, attrs, .. } => {
-                if node.namespace != Namespace::Svg || (tag != "title" && !crate::html::svg_dom_name(tag)) {
-                    return Err(format!(
-                        "Node {id} has an unsupported element or namespace. Inline SVG requires supported passive names and local references."
-                    ));
+/// Elements a local reference in any connected island may target. The first
+/// element in tree order owns an identifier, whatever its namespace.
+#[derive(Default)]
+struct Targets<'a>(Option<HashMap<&'a str, Target>>);
+
+#[derive(Clone, Copy)]
+struct Target { node: usize, parent: Option<usize> }
+
+impl<'a> Targets<'a> {
+    fn find(&mut self, doc: &'a Document, id: &str) -> Result<Option<Target>, String> {
+        if self.0.is_none() {
+            let failed = |_| "Inline SVG reference index reservation failed.".to_string();
+            let mut found = HashMap::new();
+            let mut stack = Vec::new();
+            stack.try_reserve(1).map_err(failed)?;
+            stack.push((0usize, None));
+            let mut visited = 0usize;
+            while let Some((at, parent)) = stack.pop() {
+                visited += 1;
+                if visited > doc.nodes.len() {
+                    return Err("Inline SVG document topology is cyclic or duplicated.".into());
                 }
-                if let Some(attr) = attrs.iter().find(|attr| !render_attribute(tag, attr)) {
-                    // Identify the failing input without copying its value, URLs
-                    // or unbounded author text into the browser status bar.
-                    let key = attr.name.qualified.as_str();
-                    let name = if key.len() <= 48 && key.bytes().all(|b|
-                        b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.')
-                    ) { key } else { "(other)" };
-                    return Err(format!(
-                        "<{tag}> attribute {name} refused at node {id}. Inline SVG requires supported passive names and local references."
-                    ));
-                }
-                geometry.try_reserve(1).map_err(|_|"Inline SVG computed geometry reservation failed.")?;
-                let value=computed.read_svg_geometry(id).map_err(|_|"Inline SVG computed geometry is unavailable.")?.ok_or("Inline SVG computed geometry is absent.")?;
-                for (identity,bytes) in value.backing_records().into_iter().flatten(){if !backing_seen.contains(&identity){backing_seen.try_reserve(1).map_err(|_|"Inline SVG backing identity reservation failed.")?;backing_seen.insert(identity);geometry_bytes=geometry_bytes.checked_add(bytes).ok_or("Inline SVG computed style backing overflow.")?;}}
-                geometry.push(value.clone());
-                if geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>()).and_then(|n|n.checked_add(geometry_bytes)).and_then(|n|n.checked_add(out.capacity())).is_none_or(|bytes|bytes>crate::image::MAX_INPUT_BYTES) {return Err("Inline SVG computed geometry exceeds source cache allowance.".into());}
-                append(&mut out, "<")?;
-                append(&mut out, tag)?;
-                for attr in attrs {
-                    append(&mut out, " ")?;
-                    append(&mut out, &attr.name.qualified)?;
-                    append(&mut out, "=\"")?;
-                    escaped(&mut out, &attr.value)?;
-                    append(&mut out, "\"")?;
-                }
-                append(&mut out, ">")?;
-                if tag == "title" {
-                    // Preserve IDs and matching geometry indices in the image tree.
-                    // Text stays in the DOM and never becomes drawing instructions.
-                    if attrs.len() > 1 || !node.children.iter().all(|&child| {
-                        doc.nodes.get(child).is_some_and(|text| text.namespace == Namespace::None
-                            && text.children.is_empty() && matches!(text.kind, NodeKind::Text(_)))
-                    }) {
-                        return Err("Inline SVG title requires plain text.".into());
+                let Some(node) = doc.nodes.get(at) else { continue };
+                if let NodeKind::Element { tag, .. } = &node.kind {
+                    if let Some(name) = doc.attr(at, "id") {
+                        found.try_reserve(1).map_err(failed)?;
+                        found.entry(name).or_insert(Target { node: at, parent });
                     }
-                    append(&mut out, "</title>")?;
-                    continue;
+                    // Template contents belong to a separate inert document.
+                    if tag == "template" && node.namespace == Namespace::Html { continue; }
                 }
-                stack
-                    .try_reserve(node.children.len().saturating_add(1))
-                    .map_err(|_| "Inline SVG traversal reservation failed.")?;
-                stack.push((id, true));
-                stack.extend(node.children.iter().rev().map(|&child| (child, false)));
+                stack.try_reserve(node.children.len()).map_err(failed)?;
+                stack.extend(node.children.iter().rev().map(|&child| (child, Some(at))));
             }
-            NodeKind::Text(text) | NodeKind::Cdata(text)
-                if text
-                    .chars()
-                    .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')) =>
-            {
-                escaped(&mut out, text)?
-            }
-            NodeKind::Comment(_) => {}
-            _ => return Err("Inline SVG contains unsupported content.".into()),
+            self.0 = Some(found);
+        }
+        Ok(self.0.as_ref().and_then(|found| found.get(id)).copied()
+            .filter(|target| doc.nodes[target.node].namespace == Namespace::Svg))
+    }
+}
+
+/// Collect local fragment targets from attributes, inline declarations and the
+/// computed paint. Every value has already passed passive admission.
+fn references(attrs: &[crate::html::Attribute], style: &crate::image::SvgStyle, out: &mut Vec<String>) -> Result<(), String> {
+    let mut push = |id: &str| -> Result<(), String> {
+        if !id.is_empty() {
+            out.try_reserve(1).map_err(|_| "Inline SVG reference reservation failed.")?;
+            out.push(id.to_owned());
+        }
+        Ok(())
+    };
+    let href = |plain: bool| attrs.iter().find(|a| a.name.namespace.is_empty() == plain
+        && (a.name.qualified == "href" || !plain && a.name.namespace.iter().any(|n| n.local == "href")));
+    if let Some(id) = href(true).or_else(|| href(false)).and_then(|a| crate::svg_reference::fragment(&a.value)) {
+        push(id)?;
+    }
+    for attr in attrs.iter().filter(|a| a.name.namespace.is_empty()
+        && matches!(a.name.qualified.as_str(), "fill" | "stroke" | "mask" | "clip-path" | "style")) {
+        let mut rest = attr.value.as_str();
+        while let Some(at) = rest.find("url(") {
+            rest = &rest[at + 4..];
+            let end = rest.find(')').unwrap_or(rest.len());
+            let inner = rest[..end].trim().trim_matches(['\'', '"']);
+            if let Some(id) = crate::svg_reference::fragment(inner) { push(id)?; }
+            rest = &rest[end..];
         }
     }
-    Ok((out,geometry))
+    for id in style.paint_servers().into_iter().flatten() { push(id)?; }
+    Ok(())
+}
+
+type Snapshot = (String, Vec<crate::image::SvgStyle>);
+
+fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties, targets: &mut Targets<'a>, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<Snapshot, String> {
+    let mut writer = Writer { doc, computed, interrupt, out: String::new(), geometry: Vec::new(), geometry_bytes: 0,
+        backing_seen: Default::default(), defined: Default::default(), wanted: Vec::new() };
+    writer.subtree(root)?;
+    // Copy only the definitions this island needs, after its own content, so
+    // its own identifiers stay first. A definitions element keeps them unpainted
+    // and carries the original parent's values for definition inheritance.
+    let mut next = 0usize;
+    let mut reopened = false;
+    while next < writer.wanted.len() {
+        let id = std::mem::take(&mut writer.wanted[next]);
+        next += 1;
+        if writer.defined.contains(&id) { continue; }
+        let Some(target) = targets.find(doc, &id)? else {
+            // Remember the miss. The renderer applies unresolved behavior.
+            writer.define(&id)?;
+            continue;
+        };
+        if !reopened {
+            // Reopen the root element to append inside it.
+            let content = writer.out.strip_suffix("</svg>").ok_or("Inline SVG root is unavailable.")?.len();
+            writer.out.truncate(content);
+            reopened = true;
+        }
+        let parent = parent_style(doc, computed, target.parent)?;
+        writer.record(&parent)?;
+        append(&mut writer.out, "<defs>")?;
+        writer.subtree(target.node)?;
+        append(&mut writer.out, "</defs>")?;
+    }
+    if reopened { append(&mut writer.out, "</svg>")?; }
+    Ok((writer.out, writer.geometry))
+}
+
+fn parent_style(doc: &Document, computed: &css::ComputedProperties, parent: Option<usize>) -> Result<crate::image::SvgStyle, String> {
+    let parent = parent.filter(|&at| doc.nodes[at].namespace == Namespace::Svg);
+    let mut style = match parent {
+        Some(at) => computed.read_svg_geometry(at).map_err(|_| "Inline SVG computed geometry is unavailable.")?.cloned(),
+        None => None,
+    }.unwrap_or_else(|| crate::image::SvgStyle::new(16., 16.));
+    style.detach();
+    Ok(style)
+}
+
+struct Writer<'a> {
+    doc: &'a Document,
+    computed: &'a css::ComputedProperties,
+    interrupt: Option<&'a crate::javascript::ExecutionInterrupt>,
+    out: String,
+    geometry: Vec<crate::image::SvgStyle>,
+    geometry_bytes: usize,
+    backing_seen: std::collections::HashSet<usize>,
+    defined: std::collections::HashSet<String>,
+    wanted: Vec<String>,
+}
+
+impl Writer<'_> {
+    fn define(&mut self, id: &str) -> Result<(), String> {
+        self.defined.try_reserve(1).map_err(|_| "Inline SVG identifier reservation failed.")?;
+        self.defined.insert(id.to_owned());
+        Ok(())
+    }
+
+    fn record(&mut self, value: &crate::image::SvgStyle) -> Result<(), String> {
+        let Self { geometry, geometry_bytes, backing_seen, out, .. } = self;
+        geometry.try_reserve(1).map_err(|_|"Inline SVG computed geometry reservation failed.")?;
+        for (identity,bytes) in value.backing_records().into_iter().flatten(){if !backing_seen.contains(&identity){backing_seen.try_reserve(1).map_err(|_|"Inline SVG backing identity reservation failed.")?;backing_seen.insert(identity);*geometry_bytes=geometry_bytes.checked_add(bytes).ok_or("Inline SVG computed style backing overflow.")?;}}
+        geometry.push(value.clone());
+        if geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>()).and_then(|n|n.checked_add(*geometry_bytes)).and_then(|n|n.checked_add(out.capacity())).is_none_or(|bytes|bytes>crate::image::MAX_INPUT_BYTES) {return Err("Inline SVG computed geometry exceeds source cache allowance.".into());}
+        Ok(())
+    }
+
+    fn subtree(&mut self, root: usize) -> Result<(), String> {
+        let (doc, computed, interrupt) = (self.doc, self.computed, self.interrupt);
+        let mut stack = Vec::new();
+        stack
+            .try_reserve(1)
+            .map_err(|_| "Inline SVG traversal reservation failed.")?;
+        stack.push((root, false));
+        let mut visited = 0usize;
+        while let Some((id, end)) = stack.pop() {
+            if interrupt.is_some_and(|signal| signal.is_cancelled()) { return Err("Inline SVG rendering cancelled.".into()); }
+            let node = doc
+                .nodes
+                .get(id)
+                .ok_or("Inline SVG child is unavailable.")?;
+            if end {
+                let NodeKind::Element { tag, .. } = &node.kind else {
+                    unreachable!()
+                };
+                append(&mut self.out, "</")?;
+                append(&mut self.out, tag)?;
+                append(&mut self.out, ">")?;
+                continue;
+            }
+            visited = visited
+                .checked_add(1)
+                .filter(|&n| n <= doc.nodes.len())
+                .ok_or("Inline SVG topology is cyclic or duplicated.")?;
+            match &node.kind {
+                NodeKind::Element { tag, attrs, .. } => {
+                    if node.namespace != Namespace::Svg || (tag != "title" && !crate::html::svg_dom_name(tag)) {
+                        return Err(format!(
+                            "Node {id} has an unsupported element or namespace. Inline SVG requires supported passive names and local references."
+                        ));
+                    }
+                    if let Some(attr) = attrs.iter().find(|attr| !render_attribute(tag, attr)) {
+                        // Identify the failing input without copying its value, URLs
+                        // or unbounded author text into the browser status bar.
+                        let key = attr.name.qualified.as_str();
+                        let name = if key.len() <= 48 && key.bytes().all(|b|
+                            b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.')
+                        ) { key } else { "(other)" };
+                        return Err(format!(
+                            "<{tag}> attribute {name} refused at node {id}. Inline SVG requires supported passive names and local references."
+                        ));
+                    }
+                    let value=computed.read_svg_geometry(id).map_err(|_|"Inline SVG computed geometry is unavailable.")?.ok_or("Inline SVG computed geometry is absent.")?;
+                    self.record(value)?;
+                    references(attrs, value, &mut self.wanted)?;
+                    if let Some(id) = doc.attr(id, "id") { self.define(id)?; }
+                    append(&mut self.out, "<")?;
+                    append(&mut self.out, tag)?;
+                    for attr in attrs {
+                        append(&mut self.out, " ")?;
+                        append(&mut self.out, &attr.name.qualified)?;
+                        append(&mut self.out, "=\"")?;
+                        escaped(&mut self.out, &attr.value)?;
+                        append(&mut self.out, "\"")?;
+                    }
+                    append(&mut self.out, ">")?;
+                    if tag == "title" {
+                        // Preserve IDs and matching geometry indices in the image tree.
+                        // Text stays in the DOM and never becomes drawing instructions.
+                        if attrs.len() > 1 || !node.children.iter().all(|&child| {
+                            doc.nodes.get(child).is_some_and(|text| text.namespace == Namespace::None
+                                && text.children.is_empty() && matches!(text.kind, NodeKind::Text(_)))
+                        }) {
+                            return Err("Inline SVG title requires plain text.".into());
+                        }
+                        append(&mut self.out, "</title>")?;
+                        continue;
+                    }
+                    stack
+                        .try_reserve(node.children.len().saturating_add(1))
+                        .map_err(|_| "Inline SVG traversal reservation failed.")?;
+                    stack.push((id, true));
+                    stack.extend(node.children.iter().rev().map(|&child| (child, false)));
+                }
+                NodeKind::Text(text) | NodeKind::Cdata(text)
+                    if text
+                        .chars()
+                        .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')) =>
+                {
+                    escaped(&mut self.out, text)?
+                }
+                NodeKind::Comment(_) => {}
+                _ => return Err("Inline SVG contains unsupported content.".into()),
+            }
+        }
+        Ok(())
+    }
 }
 
 type Images = HashMap<usize, std::sync::Arc<Bitmap>>;
@@ -378,6 +520,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
         let mut success=true;
         let mut previous = std::mem::take(sources);
         let mut source_budget = SourceBudget::default();
+        let mut targets = Targets::default();
         let mut computed = layout.as_deref().and_then(Option::as_ref)
             .map(|cascade| Ok(cascade.computed_properties.clone()));
         let mut stack = Vec::new();
@@ -422,7 +565,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                         }
                     }));
                 }
-                let candidate = if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed()>std::time::Duration::from_secs(45) {Err("Inline SVG image work budget exhausted.".into())} else {match computed.as_ref().unwrap() {Ok(values)=>source(document,id,values,interrupt),Err(error)=>Err(error.clone())}};
+                let candidate = if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed()>std::time::Duration::from_secs(45) {Err("Inline SVG image work budget exhausted.".into())} else {match computed.as_ref().unwrap() {Ok(values)=>source(document,id,values,&mut targets,interrupt),Err(error)=>Err(error.clone())}};
                 let old = previous.remove(&id);
                 match candidate {
                     Ok((source,geometry)) => {
@@ -802,3 +945,7 @@ mod tests {
         assert_eq!(first-second,std::mem::size_of::<crate::image::SvgPaint>()+2*std::mem::size_of::<usize>());
     }
 }
+
+#[cfg(test)]
+#[path = "app_svg_symbol_tests.rs"]
+mod symbol_tests;

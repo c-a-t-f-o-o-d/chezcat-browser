@@ -33,6 +33,7 @@ struct Node {
     name: String,
     attrs: Attributes,
     children: Vec<usize>,
+    parent: Option<usize>,
     text: String,
 }
 
@@ -306,6 +307,7 @@ fn parse_xml(text: &str, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
                 name: name.into(),
                 attrs,
                 children: Vec::new(),
+                parent: stack.last().copied(),
                 text: String::new(),
             });
             if let Some(&parent) = stack.last() {
@@ -579,7 +581,19 @@ pub(crate) struct ComputedValues {
     vector_effect: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq)]
-struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32 }
+struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32,detached:bool }
+impl PaintContext {
+    /// Which of color, fill and stroke this element's own declarations set.
+    /// Elements without paint declarations share their DOM parent's record.
+    fn specified(&self,origin:Option<&Self>)->[bool;3] {
+        let Some(origin)=origin.filter(|_|!self.detached) else {return [true;3];};
+        match (&self.values,&origin.values) {
+            (Some(own),Some(parent)) if !Arc::ptr_eq(own,parent)=>own.specified,
+            (Some(own),None)=>own.specified,
+            _=>[false;3],
+        }
+    }
+}
 impl ComputedValues {
     pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,unknown:0,paint:None,vector_effect:Some(false) } }
     pub(crate) fn property(name: &str) -> bool {
@@ -606,7 +620,10 @@ impl ComputedValues {
         if result.is_err() || text.trim().eq_ignore_ascii_case("inherit") && inherited_unknown&bit!=0 {self.unknown|=bit;} else {self.unknown&=!bit;}
         Ok(())
     }
-    pub(crate) fn set_paint(&mut self,values:Option<Arc<PaintValues>>,known:bool,color:u32){self.paint=Some(PaintContext{values,known,color});}
+    pub(crate) fn set_paint(&mut self,values:Option<Arc<PaintValues>>,known:bool,color:u32){self.paint=Some(PaintContext{values,known,color,detached:false});}
+    /// Stand in for the missing ancestors of a copied definition. All of its
+    /// computed paint applies, including values it only inherited.
+    pub(crate) fn detach(&mut self){if let Some(paint)=&mut self.paint {paint.detached=true;}}
     pub(crate) fn backing_records(&self)->[Option<(usize,usize)>;4] {
         let mut records=[None;4];
         if let Some(g)=&self.geometry {records[0]=Some((Arc::as_ptr(g) as usize,std::mem::size_of::<geometry::Geometry>()+2*std::mem::size_of::<usize>()));}
@@ -615,6 +632,11 @@ impl ComputedValues {
             for (at,value) in [&p.fill,&p.stroke].into_iter().enumerate() {if let Paint::Server(id)=value {records[at+2]=Some((Arc::as_ptr(id) as *const u8 as usize,(id.len()+3*std::mem::size_of::<usize>()-1)&!(std::mem::size_of::<usize>()-1)));}}
         }
         records
+    }
+    pub(crate) fn paint_servers(&self)->[Option<&str>;2] {
+        self.paint.as_ref().and_then(|p|p.values.as_ref()).map_or([None;2],|p|[&p.fill,&p.stroke].map(|paint|match paint {
+            Paint::Server(id)=>Some(id.as_ref()),_=>None,
+        }))
     }
     pub(crate) fn mark_unknown(&mut self, key: &str) {
         if key == "vector-effect" { self.vector_effect = None; }
@@ -673,6 +695,7 @@ struct Style {
     miter: f64,
     visible: bool,
     display: bool,
+    overflow_visible: bool,
     stop_color: u32,
     stop_current: bool,
     stop_alpha: f64,
@@ -706,10 +729,19 @@ impl Default for Style {
             miter: 4.,
             visible: true,
             display: true,
+            overflow_visible: false,
             stop_color: 0xff000000,
             stop_current: false,
             stop_alpha: 1.,
         }
+    }
+}
+
+impl Style {
+    // currentColor stays symbolic for inheritance, so an unavailable color only
+    // refuses the paint that finally depends on it.
+    fn available<'a>(&self, paint: &'a Paint) -> &'a Paint {
+        if !self.color_known && matches!(paint, Paint::Current) { &Paint::Unavailable } else { paint }
     }
 }
 
@@ -839,6 +871,7 @@ fn style_property(
             "stroke-linejoin" => style.join = parent.join,
             "stroke-miterlimit" => style.miter = parent.miter,
             "display" => style.display = parent.display,
+            "overflow" => style.overflow_visible = parent.overflow_visible,
             "visibility" => style.visible = parent.visible,
             "stop-color" => {
                 style.stop_color = parent.stop_color;
@@ -928,6 +961,20 @@ fn style_property(
             }
         }
         "display" => style.display = value != "none",
+        // Nested viewports are hidden by the user agent style. Without a
+        // scrolling mechanism auto shows the content and scroll clips it.
+        "overflow" => {
+            let mut words = value.split_ascii_whitespace();
+            let known = |word: &str| matches!(word, "visible" | "auto" | "hidden" | "scroll" | "clip");
+            style.overflow_visible = match (words.next(), words.next(), words.next()) {
+                (Some(one), None, None) if known(one) => matches!(one, "visible" | "auto"),
+                (Some(one), Some(two), None) if known(one) && known(two) => {
+                    matches!(one, "visible" | "auto") && matches!(two, "visible" | "auto")
+                }
+                (Some("initial" | "unset"), None, None) => true,
+                _ => style.overflow_visible,
+            };
+        }
         "visibility" => {
             style.visible = match value {
                 "visible" => true,
@@ -1060,11 +1107,12 @@ fn rules(nodes: &[Node]) -> ImageResult<Vec<Rule>> {
     Ok(out)
 }
 
-fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,context:Option<&ComputedValues>)->ImageResult<Style> {
+fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,context:Option<&ComputedValues>,origin:Option<&ComputedValues>)->ImageResult<Style> {
     let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.mask=None;style.mask_alpha=false;style.mask_mode=None;style.stop_color=0xff000000;style.stop_current=false;style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
     style.non_scaling_stroke = false;
     style.blend_mode = BlendMode::Normal;
     style.isolate = false;
+    style.overflow_visible = false;
     let inline=node.attr("style").map(declarations).transpose()?.unwrap_or_default();
     fn paint(style:&mut Style,parent:&Style,key:&str,value:&str,viewport:Point,css:bool)->ImageResult<()> {
         if geometry::property(key).is_some(){return Ok(());}
@@ -1103,9 +1151,13 @@ fn computed(node:&Node,parent:&Style,rules:&[Rule],viewport:Point,outer:bool,con
             if !paint.known {return Err("SVG computed paint is unavailable.".into());}
             let initial=PaintValues::new(paint.color);
             let values=paint.values.as_deref().unwrap_or(&initial);
-            style.color=values.color.unwrap_or(0);style.color_known=values.color.is_some();
-            style.fill=if values.color.is_none()&&matches!(values.fill,Paint::Current){Paint::Unavailable}else{values.fill.clone()};
-            style.stroke=if values.color.is_none()&&matches!(values.stroke,Paint::Current){Paint::Unavailable}else{values.stroke.clone()};
+            // A use instance inherits from its host, not from the ancestors of
+            // the definition. Keep the rendering parent's values unless this
+            // element's own cascade supplied them.
+            let own=paint.specified(origin.and_then(|value|value.paint.as_ref()));
+            if own[0]{style.color=values.color.unwrap_or(0);style.color_known=values.color.is_some();}
+            if own[1]{style.fill=values.fill.clone();}
+            if own[2]{style.stroke=values.stroke.clone();}
         }
         return Ok(style);
     }
@@ -1862,6 +1914,54 @@ fn clip_pixels(
     pixels: &mut [u32],
     work: &mut Work<'_>,
 ) -> ImageResult<()> {
+    clip_rows(clip, width, height, work, |y, coverage| {
+        for (color, amount) in pixels[y * width..(y + 1) * width].iter_mut().zip(coverage) {
+            multiply_alpha(color, amount.clamp(0., 1.));
+        }
+    })
+}
+
+/// Keep painted pixels inside the clip and the original backdrop outside it.
+fn restore_outside(
+    clip: &Clip,
+    width: usize,
+    height: usize,
+    backdrop: &[u32],
+    pixels: &mut [u32],
+    work: &mut Work<'_>,
+) -> ImageResult<()> {
+    clip_rows(clip, width, height, work, |y, coverage| {
+        let row = y * width..(y + 1) * width;
+        for ((painted, original), amount) in pixels[row.clone()].iter_mut().zip(&backdrop[row]).zip(coverage) {
+            if painted != original && *amount < 1. {
+                *painted = mix(*original, *painted, amount.clamp(0., 1.));
+            }
+        }
+    })
+}
+
+// Interpolate in premultiplied space so transparent colors carry no weight.
+fn mix(from: u32, to: u32, amount: f64) -> u32 {
+    let weight = |color: u32, amount: f64| (color >> 24) as f64 * amount;
+    let (a, b) = (weight(from, 1. - amount), weight(to, amount));
+    let alpha = a + b;
+    if alpha.round() == 0. {
+        return 0;
+    }
+    let channel = |shift: u32| {
+        let value = (((from >> shift) & 255) as f64 * a + ((to >> shift) & 255) as f64 * b) / alpha;
+        (value.round().clamp(0., 255.) as u32) << shift
+    };
+    ((alpha.round().clamp(0., 255.) as u32) << 24) | channel(16) | channel(8) | channel(0)
+}
+
+fn clip_rows(
+    clip: &Clip,
+    width: usize,
+    height: usize,
+    work: &mut Work<'_>,
+    mut row: impl FnMut(usize, &[f64]),
+) -> ImageResult<()> {
     let mut coverage = vec![0f64; width];
     for y in 0..height {
         coverage.fill(0.);
@@ -1883,9 +1983,7 @@ fn clip_pixels(
             }
         }
         work.tick(width)?;
-        for (color, amount) in pixels[y * width..(y + 1) * width].iter_mut().zip(&coverage) {
-            multiply_alpha(color, amount.clamp(0., 1.));
-        }
+        row(y, &coverage);
     }
     Ok(())
 }
@@ -2099,6 +2197,25 @@ fn interpolate(a: u32, b: u32, t: f64) -> u32 {
     channel(24) | channel(16) | channel(8) | channel(0)
 }
 
+/// Used size supplied by a use element. An absent axis keeps the target's own.
+#[derive(Clone, Copy, Default)]
+struct UseSize {
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+struct Instance {
+    target: usize,
+    translation: Matrix,
+    size: UseSize,
+}
+
+struct Viewport {
+    matrix: Matrix,
+    size: Point,
+    clip: Option<Clip>,
+}
+
 struct Renderer<'a> {
     nodes: Vec<Node>,
     geometry:Option<&'a [ComputedValues]>,
@@ -2128,27 +2245,89 @@ impl Renderer<'_> {
         Ok(layer)
     }
 
-    fn local_use(&self, index: usize) -> ImageResult<(usize, Matrix)> {
+    /// SVG 2 5.6: an unresolved reference renders nothing. External resources
+    /// stay an explicit refusal because this decoder never fetches.
+    fn local_use(&self, index: usize, style: &Style) -> ImageResult<Option<Instance>> {
         let node = &self.nodes[index];
-        let href = node
-            .attr("href")
-            .or_else(|| node.attr("xlink:href"))
-            .ok_or("SVG use needs a local fragment reference.")?;
+        let Some(href) = node.attr("href").or_else(|| node.attr("xlink:href")) else {
+            return Ok(None);
+        };
         let id = crate::svg_reference::fragment(href)
             .ok_or("SVG use cannot fetch external resources.")?;
-        let target = *self.ids.get(id).ok_or("SVG use target was not found.")?;
-        if matches!(self.nodes[target].name.as_str(), "svg" | "symbol") {
-            return Err("SVG use with symbol/nested viewports is not implemented.".into());
+        let Some(&target) = self.ids.get(id) else {
+            return Ok(None);
+        };
+        let (width, height) = self.viewport;
+        Ok(Some(Instance {
+            target,
+            translation: Matrix([
+                1.,
+                0.,
+                0.,
+                1.,
+                geometry::resolve(style, "x", width)?.unwrap_or(0.),
+                geometry::resolve(style, "y", height)?.unwrap_or(0.),
+            ]),
+            size: UseSize {
+                width: geometry::resolve(style, "width", width)?,
+                height: geometry::resolve(style, "height", height)?,
+            },
+        }))
+    }
+
+    fn viewport_element(&self, index: usize, size: Option<UseSize>) -> bool {
+        index != 0 && match self.nodes[index].name.as_str() {
+            "svg" => true,
+            "symbol" => size.is_some(),
+            _ => false,
         }
-        let translation = Matrix([
-            1.,
-            0.,
-            0.,
-            1.,
-            number_attr(node, "x", 0., self.viewport.0)?,
-            number_attr(node, "y", 0., self.viewport.1)?,
-        ]);
-        Ok((target, translation))
+    }
+
+    /// Establish the viewport of a nested svg or an instantiated symbol. The
+    /// clip is absent for visible overflow and when it covers every pixel.
+    fn nested_viewport(
+        &mut self,
+        index: usize,
+        style: &Style,
+        matrix: Matrix,
+        size: UseSize,
+    ) -> ImageResult<Option<Viewport>> {
+        let outer = self.viewport;
+        let x = geometry::resolve(style, "x", outer.0)?.unwrap_or(0.);
+        let y = geometry::resolve(style, "y", outer.1)?.unwrap_or(0.);
+        let axis = |used: Option<f64>, key, reference| -> ImageResult<f64> {
+            Ok(match used {
+                Some(value) => value,
+                None => geometry::resolve(style, key, reference)?.unwrap_or(reference),
+            })
+        };
+        let width = axis(size.width, "width", outer.0)?;
+        let height = axis(size.height, "height", outer.1)?;
+        let node = &self.nodes[index];
+        let view_box = parse_view_box(node)?;
+        if width <= 0. || height <= 0. || view_box.is_some_and(|[_, _, w, h]| w == 0. || h == 0.) {
+            return Ok(None);
+        }
+        let (fit, viewport) = viewbox(node, view_box, width, height)?;
+        let origin = matrix.multiply(Matrix([1., 0., 0., 1., x, y]))?;
+        let clip = if style.overflow_visible {
+            None
+        } else {
+            let corners = [(0., 0.), (width, 0.), (width, height), (0., height)];
+            let [a, _, c, _] = corners.map(|point| origin.point(point));
+            let aligned = (origin.0[1] == 0. && origin.0[2] == 0.) || (origin.0[0] == 0. && origin.0[3] == 0.);
+            let covers = |a: f64, b: f64, size: usize| a.min(b) <= 1e-6 && a.max(b) >= size as f64 - 1e-6;
+            if aligned && covers(a.0, c.0, self.width) && covers(a.1, c.1, self.height) {
+                None
+            } else {
+                for _ in corners {
+                    self.work.segment()?;
+                }
+                let path = vec![Contour { points: corners.to_vec(), closed: true }];
+                Some(Clip::geometry(&path, origin, false, &mut self.work)?)
+            }
+        };
+        Ok(Some(Viewport { matrix: origin.multiply(fit)?, size: viewport, clip }))
     }
 
     // Object bounding boxes exclude strokes and effects, but include geometry
@@ -2159,8 +2338,9 @@ impl Renderer<'_> {
         index: usize,
         style: &Style,
         device: Matrix,
+        size: Option<UseSize>,
     ) -> ImageResult<Option<Bounds>> {
-        self.bounds_body(index, style, Matrix::ID, device, &mut vec![index])
+        self.bounds_body(index, style, Matrix::ID, device, &mut vec![index], size)
     }
 
     fn bounds_node(
@@ -2170,10 +2350,15 @@ impl Renderer<'_> {
         matrix: Matrix,
         device: Matrix,
         visited: &mut Vec<usize>,
+        size: Option<UseSize>,
     ) -> ImageResult<Option<Bounds>> {
         self.work.tick(1)?;
-        if visited.len() >= MAX_DEPTH || visited.contains(&index) {
-            return Err("SVG geometry/reference nesting limit or cycle reached.".into());
+        if visited.contains(&index) {
+            // A circular use contributes no geometry, as in rendering.
+            return Ok(None);
+        }
+        if visited.len() >= MAX_DEPTH {
+            return Err("SVG geometry/reference nesting limit reached.".into());
         }
         if matches!(
             self.nodes[index].name.as_str(),
@@ -2190,19 +2375,41 @@ impl Renderer<'_> {
                 | "filter"
                 | "pattern"
                 | "marker"
-                | "symbol"
-        ) {
+        ) || (size.is_none() && self.nodes[index].name == "symbol")
+        {
             return Ok(None);
         }
         let style = self.style(index, parent)?;
-        if !style.display {
+        if !style.display && self.nodes[index].name != "symbol" {
             return Ok(None);
         }
         let matrix = matrix.multiply(transform(self.nodes[index].attr("transform"))?)?;
         visited.push(index);
-        let result = self.bounds_body(index, &style, matrix, device, visited)?;
+        let result = self.bounds_body(index, &style, matrix, device, visited, size)?;
         visited.pop();
         Ok(result)
+    }
+
+    fn bounds_children(
+        &mut self,
+        index: usize,
+        style: &Style,
+        matrix: Matrix,
+        device: Matrix,
+        visited: &mut Vec<usize>,
+    ) -> ImageResult<Option<Bounds>> {
+        let children = self.nodes[index].children.clone();
+        let mut out: Option<Bounds> = None;
+        for child in children {
+            if let Some(next) = self.bounds_node(child, style, matrix, device, visited, None)? {
+                if let Some(previous) = &mut out {
+                    previous.include(next);
+                } else {
+                    out = Some(next);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn bounds_body(
@@ -2212,30 +2419,33 @@ impl Renderer<'_> {
         matrix: Matrix,
         device: Matrix,
         visited: &mut Vec<usize>,
+        size: Option<UseSize>,
     ) -> ImageResult<Option<Bounds>> {
+        if self.viewport_element(index, size) {
+            // Object boxes ignore the viewport's own overflow clip.
+            let Some(inner) = self.nested_viewport(index, style, matrix, size.unwrap_or_default())? else {
+                return Ok(None);
+            };
+            let outer = std::mem::replace(&mut self.viewport, inner.size);
+            let result = self.bounds_children(index, style, inner.matrix, device, visited);
+            self.viewport = outer;
+            return result;
+        }
         match self.nodes[index].name.as_str() {
             "svg" | "g" | "a" | "clipPath" | "mask" => {
-                let children = self.nodes[index].children.clone();
-                let mut out: Option<Bounds> = None;
-                for child in children {
-                    if let Some(next) = self.bounds_node(child, style, matrix, device, visited)? {
-                        if let Some(previous) = &mut out {
-                            previous.include(next);
-                        } else {
-                            out = Some(next);
-                        }
-                    }
-                }
-                Ok(out)
+                self.bounds_children(index, style, matrix, device, visited)
             }
             "use" => {
-                let (target, translation) = self.local_use(index)?;
+                let Some(instance) = self.local_use(index, style)? else {
+                    return Ok(None);
+                };
                 self.bounds_node(
-                    target,
+                    instance.target,
                     style,
-                    matrix.multiply(translation)?,
+                    matrix.multiply(instance.translation)?,
                     device,
                     visited,
+                    Some(instance.size),
                 )
             }
             "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => {
@@ -2320,7 +2530,7 @@ impl Renderer<'_> {
         }
         let mut clip = Clip::Union(silhouettes);
         if let Some(id) = &style.clip {
-            let bounds = self.object_bounds(index, &style, matrix)?;
+            let bounds = self.object_bounds(index, &style, matrix, None)?;
             if let Some(other) = self.clip_reference(id, bounds, matrix)? {
                 clip = clip.intersect(other);
             }
@@ -2344,12 +2554,13 @@ impl Renderer<'_> {
         let matrix = matrix.multiply(transform(self.nodes[index].attr("transform"))?)?;
         let mut clip = match name.as_str() {
             "use" => {
-                let (target, translation) = self.local_use(index)?;
-                if !matches!(self.nodes[target].name.as_str(), "rect" | "circle" | "ellipse"
-                    | "line" | "polygon" | "polyline" | "path") {
-                    return Err("SVG clipPath use must directly reference a supported basic shape or path.".into());
-                }
-                self.clip_child(target, &style, matrix.multiply(translation)?)?
+                if let Some(instance) = self.local_use(index, &style)? {
+                    if !matches!(self.nodes[instance.target].name.as_str(), "rect" | "circle" | "ellipse"
+                        | "line" | "polygon" | "polyline" | "path") {
+                        return Err("SVG clipPath use must directly reference a supported basic shape or path.".into());
+                    }
+                    self.clip_child(instance.target, &style, matrix.multiply(instance.translation)?)?
+                } else { Clip::Empty }
             }
             "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => {
                 if style.visible {
@@ -2362,7 +2573,7 @@ impl Renderer<'_> {
         // Fill/stroke/opacity do not affect clipping silhouettes. Only the
         // inherited clip-rule and explicit descendant clipping apply.
         if let Some(id) = &style.clip {
-            let bounds = self.object_bounds(index, &style, matrix)?;
+            let bounds = self.object_bounds(index, &style, matrix, None)?;
             if let Some(other) = self.clip_reference(id, bounds, matrix)? {
                 clip = clip.intersect(other);
             }
@@ -2377,11 +2588,12 @@ impl Renderer<'_> {
         style: &Style,
         matrix: Matrix,
         pixels: &mut [u32],
+        size: Option<UseSize>,
     ) -> ImageResult<()> {
         if style.clip.is_none() && style.mask.is_none() {
             return Ok(());
         }
-        let bounds = self.object_bounds(index, style, matrix)?;
+        let bounds = self.object_bounds(index, style, matrix, size)?;
         if let Some(id) = &style.clip {
             if let Some(clip) = self.clip_reference(id, bounds, matrix)? {
                 clip_pixels(&clip, self.width, self.height, pixels, &mut self.work)?;
@@ -2482,9 +2694,9 @@ impl Renderer<'_> {
         // A mask uses styles inherited from its original tree; the mask root's
         // display and opacity do not suppress or attenuate the mask contents.
         for child in node.children {
-            self.element(child, &style, mask_matrix, &mut layer)?;
+            self.element(child, &style, mask_matrix, &mut layer, None)?;
         }
-        self.effects(index, &style, mask_matrix, &mut layer)?;
+        self.effects(index, &style, mask_matrix, &mut layer, None)?;
         self.viewport = old_viewport;
         self.active.pop();
         if let Some(region) = region {
@@ -2520,7 +2732,9 @@ impl Renderer<'_> {
             + self.rule_cost
             + 1;
         self.work.tick(cost.checked_mul(4).ok_or("SVG style work overflow.")?)?;
-        computed(&self.nodes[index], parent, &self.rules, self.viewport,index==0,self.geometry.map(|values|&values[index]))
+        let origin=self.nodes[index].parent;
+        computed(&self.nodes[index], parent, &self.rules, self.viewport,index==0,self.geometry.map(|values|&values[index]),
+            origin.and_then(|parent|self.geometry.map(|values|&values[parent])))
     }
 
     fn brush(
@@ -2697,24 +2911,47 @@ impl Renderer<'_> {
         style: &Style,
         matrix: Matrix,
         pixels: &mut [u32],
+        size: Option<UseSize>,
     ) -> ImageResult<()> {
+        if self.viewport_element(index, size) {
+            let Some(inner) = self.nested_viewport(index, style, matrix, size.unwrap_or_default())? else {
+                return Ok(());
+            };
+            // Overflow clipping does not isolate the content. Paint over the
+            // real backdrop, then restore it outside the viewport.
+            let backdrop = if inner.clip.is_some() {
+                let mut copy = self.layer()?;
+                copy.copy_from_slice(pixels);
+                Some(copy)
+            } else {
+                None
+            };
+            let outer = std::mem::replace(&mut self.viewport, inner.size);
+            for child in self.nodes[index].children.clone() {
+                self.element(child, style, inner.matrix, pixels, None)?;
+            }
+            self.viewport = outer;
+            if let Some((clip, backdrop)) = inner.clip.zip(backdrop) {
+                restore_outside(&clip, self.width, self.height, &backdrop, pixels, &mut self.work)?;
+                self.work.layers -= backdrop.len();
+            }
+            return Ok(());
+        }
         let name = self.nodes[index].name.clone();
         match name.as_str() {
-            "svg" if index != 0 => {
-                return Err("Nested SVG viewports are not implemented in image documents.".into())
-            }
             "svg" | "g" | "a" => {
                 let children = self.nodes[index].children.clone();
                 for child in children {
-                    self.element(child, style, matrix, pixels)?;
+                    self.element(child, style, matrix, pixels, None)?;
                 }
             }
             "defs" | "style" | "title" | "desc" | "metadata" | "linearGradient"
             | "radialGradient" | "stop" | "clipPath" | "mask" | "filter" | "pattern" | "marker"
             | "symbol" => {}
             "use" => {
-                let (target, translation) = self.local_use(index)?;
-                self.element(target, style, matrix.multiply(translation)?, pixels)?;
+                if let Some(instance) = self.local_use(index, style)?.filter(|i| !self.active.contains(&i.target)) {
+                    self.element(instance.target, style, matrix.multiply(instance.translation)?, pixels, Some(instance.size))?;
+                }
             }
             "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => {
                 if !style.visible {
@@ -2724,7 +2961,7 @@ impl Renderer<'_> {
                 let Some(bounds) = bounds(&path) else {
                     return Ok(());
                 };
-                if let Some(brush) = self.brush(&style.fill, style.color, matrix, bounds)? {
+                if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
                     fill(
                         &path,
                         matrix,
@@ -2738,7 +2975,7 @@ impl Renderer<'_> {
                     )?;
                 }
                 if style.width > 0. {
-                    if let Some(brush) = self.brush(&style.stroke, style.color, matrix, bounds)? {
+                    if let Some(brush) = self.brush(style.available(&style.stroke), style.color, matrix, bounds)? {
                         // SVG 2 VectorEffects. Compute the outline (including caps
                         // and joins) in viewport coordinates. The fill and brush
                         // still use the original user space and object bounds.
@@ -2794,13 +3031,16 @@ impl Renderer<'_> {
         parent: &Style,
         matrix: Matrix,
         pixels: &mut [u32],
+        size: Option<UseSize>,
     ) -> ImageResult<()> {
         if self.active.len() >= MAX_DEPTH || self.active.contains(&index) {
             return Err("SVG rendering/reference nesting limit or cycle reached.".into());
         }
         self.work.tick(1)?;
         let style = self.style(index, parent)?;
-        if !style.display || style.opacity == 0. {
+        // A directly referenced symbol always renders, whatever its display.
+        let instance = size.is_some() && self.nodes[index].name == "symbol";
+        if !(style.display || instance) || style.opacity == 0. {
             return Ok(());
         }
         let matrix = if index == 0 {
@@ -2813,8 +3053,8 @@ impl Renderer<'_> {
             || style.isolate || style.blend_mode != BlendMode::Normal
         {
             let mut layer = self.layer()?;
-            self.body(index, &style, matrix, &mut layer)?;
-            self.effects(index, &style, matrix, &mut layer)?;
+            self.body(index, &style, matrix, &mut layer, size)?;
+            self.effects(index, &style, matrix, &mut layer, size)?;
             let count = layer.len();
             for (destinations, colors) in pixels.chunks_mut(4096).zip(layer.chunks(4096)) {
                 self.work.tick(destinations.len())?;
@@ -2824,11 +3064,23 @@ impl Renderer<'_> {
             }
             self.work.layers -= count;
         } else {
-            self.body(index, &style, matrix, pixels)?;
+            self.body(index, &style, matrix, pixels, size)?;
         }
         self.active.pop();
         Ok(())
     }
+}
+
+/// Negative dimensions invalidate the attribute. Zero disables rendering
+/// but supplies neither intrinsic dimensions nor an aspect ratio.
+fn parse_view_box(node: &Node) -> ImageResult<Option<[f64; 4]>> {
+    let Some(value) = node.attr("viewBox") else {
+        return Ok(None);
+    };
+    let values: [f64; 4] = numbers(value)?
+        .try_into()
+        .map_err(|_| "Invalid SVG viewBox dimensions.")?;
+    Ok((values[2] >= 0. && values[3] >= 0.).then_some(values))
 }
 
 fn viewbox(
@@ -2961,20 +3213,11 @@ fn rasterize(
         }
     }
     let root = &nodes[0];
-    let view_box = if let Some(value) = root.attr("viewBox") {
-        let values: [f64; 4] = numbers(value)?
-            .try_into()
-            .map_err(|_| "Invalid SVG viewBox dimensions.")?;
-        // Negative dimensions invalidate the attribute. Zero disables rendering
-        // but supplies neither intrinsic dimensions nor an aspect ratio.
-        (values[2] >= 0. && values[3] >= 0.).then_some(values)
-    } else {
-        None
-    };
+    let view_box = parse_view_box(root)?;
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
     let rules=rules(&nodes)?;
-    let root_style=computed(root,&Style::default(),&rules,fallback,true,geometry.and_then(|values|values.first()))?;
+    let root_style=computed(root,&Style::default(),&rules,fallback,true,geometry.and_then(|values|values.first()),None)?;
     let explicit_width=geometry::resolve(&root_style,"width",fallback.0)?;
     let explicit_height=geometry::resolve(&root_style,"height",fallback.1)?;
     let mut width=explicit_width.unwrap_or(fallback.0);let mut height=explicit_height.unwrap_or(fallback.1);
@@ -3042,7 +3285,7 @@ fn rasterize(
     }
     let mut pixels = reserved(count)?;
     pixels.resize(count, 0);
-    renderer.element(0, &Style::default(), matrix, &mut pixels)?;
+    renderer.element(0, &Style::default(), matrix, &mut pixels, None)?;
     check()?;
     Ok(SvgRaster::Painted(Bitmap {
         width,
@@ -3216,10 +3459,6 @@ mod tests {
         assert_eq!(at(&bitmap, 3, 3), 0xff123456);
         assert_eq!(at(&bitmap, 20, 3), 0xff008000);
         assert_eq!(at(&bitmap, 3, 23), 0xffffa500);
-        reject(
-            r##"<defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/>"##,
-            "cycle",
-        );
         reject(
             r#"<use href="https://example.invalid/logo.svg#x"/>"#,
             "external",
@@ -3566,3 +3805,6 @@ mod tests {
 #[cfg(test)]
 #[path="image_svg_geometry_tests.rs"]
 mod geometry_tests;
+#[cfg(test)]
+#[path="image_svg_viewport_tests.rs"]
+mod viewport_tests;
