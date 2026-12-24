@@ -100,6 +100,10 @@ fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
     if crate::html::svg_dom_attribute(tag, &attr.name, &attr.value) {
         return true;
     }
+    // Parsed and shape-only SVG both reject text, regardless of the whitespace hint.
+    if attr.name.qualified == "xml:space" {
+        return matches!(attr.value.as_str(), "default" | "preserve");
+    }
     if !attr.name.namespace.is_empty() {
         return false;
     }
@@ -108,9 +112,6 @@ fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
         "enable-background" if matches!(tag, "svg" | "g" | "defs" | "symbol" | "mask" | "clipPath") => {
             crate::svg_reference::passive_background_hint(&attr.value)
         }
-        // The HTML parser retains this exact qualified spelling. Shape-only
-        // islands still reject text, regardless of the whitespace hint.
-        "xml:space" => matches!(attr.value.as_str(), "default" | "preserve"),
         // The bounded CSS parser consumes the entire value and cannot
         // produce a URL, a paint server or another declaration.
         "fill" | "stroke" => css::parse_solid_color(&attr.value).is_some()
@@ -325,13 +326,7 @@ impl Writer<'_> {
                     append(&mut self.out, ">")?;
                     if tag == "title" {
                         // Preserve IDs and matching geometry indices in the image tree.
-                        // Text stays in the DOM and never becomes drawing instructions.
-                        if attrs.len() > 1 || !node.children.iter().all(|&child| {
-                            doc.nodes.get(child).is_some_and(|text| text.namespace == Namespace::None
-                                && text.children.is_empty() && matches!(text.kind, NodeKind::Text(_)))
-                        }) {
-                            return Err("Inline SVG title requires plain text.".into());
-                        }
+                        // Text and nested HTML stay in the DOM and are never drawn.
                         append(&mut self.out, "</title>")?;
                         continue;
                     }
@@ -653,7 +648,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                 continue;
             }
             // Template descendants have their own inert tree, never a viewport.
-            if matches!(&node.kind, NodeKind::Element { tag, .. } if tag=="template") {
+            if crate::html::html_name(node) == "template" {
                 continue;
             }
             if stack.try_reserve(node.children.len()).is_err() {
@@ -869,7 +864,11 @@ mod tests {
         let icon = (0..app.document.nodes.len())
             .find(|&i| app.document.attr(i, "id") == Some("icon")).unwrap();
         assert!(crate::html::svg_dom_transfer(&app.document.nodes[icon]));
-        assert_eq!(app.document.attr(icon, "xml:space"), Some("preserve"));
+        assert_eq!(app.document.attr(icon, "xml:space"), None);
+        let crate::html::NodeKind::Element { attrs, .. } = &app.document.nodes[icon].kind else { unreachable!() };
+        let space = attrs.iter().find(|attr| attr.name.qualified == "xml:space").unwrap();
+        assert_eq!(space.value.as_str(), "preserve");
+        assert_eq!(space.name.namespace_uri().unwrap().scalar(), Ok("http://www.w3.org/XML/1998/namespace"));
         let y = (app.content_top() + 20 - app.scroll) as usize;
         let canvas = app.draw();
         assert_eq!(canvas.pixels[y * canvas.width + 20] & 0xffffff, 0x1976b2);

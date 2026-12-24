@@ -230,19 +230,19 @@ fn pre_listing_keep_actual_cell_and_caption_placement_after_paragraph_closure() 
 }
 
 #[test]
-fn pre_listing_leave_foreign_and_uncertain_native_subsets_unchanged() {
+fn pre_listing_leave_foreign_content_and_drop_the_first_newline() {
     for name in ["pre", "listing"] {
         for foreign in ["svg", "math"] {
             let source = format!("<{foreign}><{name} id=subject>\nA</{name}></{foreign}>");
             for doc in documents(&source) {
-                assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::UnknownForeign);
-                assert_eq!(children(&doc, id(&doc, "subject")), ["#\nA"]);
+                assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::Html);
+                assert_eq!(children(&doc, id(&doc, "subject")), ["#A"]);
             }
         }
         let source = format!("<div><svg><span></div><{name} id=subject>\nA</{name}>");
         for doc in documents(&source) {
-            assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::UnknownForeign);
-            assert_eq!(children(&doc, id(&doc, "subject")), ["#\nA"]);
+            assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::Html);
+            assert_eq!(children(&doc, id(&doc, "subject")), ["#A"]);
         }
     }
 }

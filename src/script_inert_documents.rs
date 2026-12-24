@@ -1120,7 +1120,7 @@ impl Bridge<'_> {
                 NodeKind::DocumentFragment => return Err("Nested fragment serialization is unavailable.".into()),
                 NodeKind::DocumentType(data)=>{output.wrapped(self.state, "<!DOCTYPE ", &data.name, ">")?;},
                 NodeKind::Element { tag, attrs, expanded_name, .. } => {
-                    if !matches!(node.namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) {
+                    if !matches!(node.namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg | crate::html::Namespace::Other) {
                         return Err("Template serialization of foreign elements is unavailable.".into());
                     }
                     let local = crate::html::element_names::local(node.namespace, tag, expanded_name)?;

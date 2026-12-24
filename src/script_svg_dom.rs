@@ -49,10 +49,13 @@ impl Bridge<'_> {
         let (cns, ctag, whitespace) = self
             .svg_node_facts(child)
             .ok_or("SVG child identity is unavailable.")?;
+        // Graphics without drawing support are ordinary DOM data. An SVG that
+        // contains them stays unpainted, wherever a script moves them.
+        let unpainted = |namespace, name: &str| namespace == crate::html::Namespace::Svg && !crate::html::svg_dom_name(name);
+        if unpainted(pns, ptag) || unpainted(cns, ctag) {
+            return Ok(());
+        }
         if pns == crate::html::Namespace::Svg {
-            if !crate::html::svg_dom_name(ptag) {
-                return Err("Unsupported SVG parent provenance.".into());
-            }
             if cns == crate::html::Namespace::None && whitespace {
                 return Ok(());
             }
@@ -96,6 +99,11 @@ impl Bridge<'_> {
         };
         self.state.work(work)?;
         if !crate::html::svg_dom_transfer(&self.doc.nodes[node]) {
+            // Unsupported graphics are inert data. They stay unpainted wherever
+            // they go, so only active content prevents moving them.
+            let NodeKind::Element { tag, attrs, .. } = &self.doc.nodes[node].kind else { return Ok(()); };
+            if tag != "script" && !attrs.iter().any(|attr| attr.name.qualified.as_str().get(..2)
+                .is_some_and(|start| start.eq_ignore_ascii_case("on"))) { return Ok(()); }
             return Err("SVG transfer requires supported passive namespace/attributes and local references.".into());
         }
         if let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind {

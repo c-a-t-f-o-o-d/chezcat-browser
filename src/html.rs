@@ -76,6 +76,12 @@ mod ruby_start_tests;
 #[path = "html_foundation_adapter_tests.rs"]
 mod foundation_adapter;
 
+#[cfg(test)]
+#[path = "html_foreign_content_tests.rs"]
+mod foreign_content_tests;
+
+#[path = "html_foreign_content.rs"]
+mod foreign_content;
 #[path = "html_svg_namespace.rs"]
 mod svg_namespace;
 #[path="html_doctype.rs"]
@@ -716,6 +722,7 @@ pub(crate) fn svg_dom_name(name:&str)->bool{svg_namespace::dom_name(name)}
 pub(crate) fn svg_dom_attribute(tag:&str,name:&AttributeName,value:&str)->bool{svg_namespace::dom_attribute(tag,name,value)}
 pub(crate) fn svg_dom_transfer(node:&Node)->bool{node.namespace==Namespace::Svg&&match &node.kind{NodeKind::Element{tag,attrs,..}=>svg_dom_name(tag)&&attrs.iter().all(|attr|svg_dom_attribute(tag,&attr.name,&attr.value)),_=>false}}
 
+pub(crate) use foreign_content::{html_name, resource_name};
 pub(crate) use crate::custom_element_name::valid as valid_custom_element_name;
 
 
@@ -734,6 +741,9 @@ fn parse_internal_with_svg(
     mut inert_doctype:Option<&mut Option<usize>>,contextual_svg:bool,
 )->Result<Document,String>{
     let checked = context.is_some();
+    // Full documents use the specified foreign insertion rules. Fragments keep
+    // a checked passive SVG subset and refuse everything else.
+    let native_foreign = !checked;
     let template_svg = context == Some("template");
     let track_details_groups = !checked && inert_doctype.is_none();
     let mut has_open_named_details = false;
@@ -830,9 +840,17 @@ fn parse_internal_with_svg(
         let rest = &input[position..];
         if plaintext || !rest.starts_with('<') {
             let end = if plaintext { input.len() } else { position + rest.find('<').unwrap_or(rest.len()) };
+            if native_foreign && !plaintext && foreign_content::owns_text(&document, &stack) {
+                let text = named_references::decode(&input[position..end], false, loaded.map(|tree| tree.check_cancel))?;
+                if !foreign_content::text(&mut document, parent, text, node_limit, loaded.map(|tree| tree.check_cancel))? {
+                    if fail_on_capacity { return Err(node_limit_error()); }
+                    break;
+                }
+                position = end;
+                continue;
+            }
             if svg.root.is_some() && !input[position..end].bytes().all(|b| tag_space(b, true)) {
-                if checked_svg { return Err("Template SVG only admits whitespace between supported shapes.".into()); }
-                svg.root = None;
+                return Err("Template SVG only admits whitespace between supported shapes.".into());
             }
             if let Some(start)=&mut structure {
                 let mut text=if plaintext {html_raw_text(&input[position..end],loaded.map(|tree| tree.check_cancel))?}
@@ -887,20 +905,32 @@ fn parse_internal_with_svg(
             && rest.as_bytes().get(2).is_some_and(|byte| !byte.is_ascii_alphabetic());
         if comment.is_some() || rest.starts_with("<!") && !doctype_open || bogus_end {
             let check = loaded.map(|tree| tree.check_cancel);
-            let foreign_cdata = rest.starts_with("<![CDATA[")
-                && (uncertain_foreign_recovery || svg.root.is_some()
-                    || parent != 0 && document.nodes[parent].namespace != Namespace::Html);
+            let foreign_cdata = rest.starts_with("<![CDATA[") && if native_foreign { foreign_content::current(&document, &stack) }
+                else { uncertain_foreign_recovery || svg.root.is_some()
+                    || parent != 0 && document.nodes[parent].namespace != Namespace::Html };
             tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;
             if foreign_cdata {
-                svg.root = None;
                 if checked { return Err("HTML fragment declaration/comment tokens are not implemented.".into()); }
-                if inert_doctype.is_some() { return Err("HTML foreign CDATA recovery is outside the inert parser subset.".into()); }
-                let (_, consumed) = comments::bogus(&rest[2..], check)?;
-                position += 2 + consumed;
+                let (text, consumed) = foreign_content::cdata(rest, check)?;
+                position += consumed;
+                let appended = if foreign_content::owns_text(&document, &stack) {
+                    foreign_content::text(&mut document, parent, text, node_limit, check)?
+                } else if let (Some(start), Some(check)) = (&mut structure, check) {
+                    // An integration point uses the current HTML character rules.
+                    let html_data = start.supports_data_nulls(&document, &stack);
+                    if let Some(text) = tables.characters(&mut document, &mut stack, text, node_limit, check, html_data)? {
+                        start.text(&mut document, &mut stack, text, node_limit, &mut formatting, check, html_data)?;
+                    }
+                    true
+                } else { append_text_value(&mut document, parent, text, node_limit)? };
+                if !appended {
+                    if fail_on_capacity { return Err(node_limit_error()); }
+                    break;
+                }
                 continue;
             }
             let parent=*stack.last().unwrap();
-            let parent=structure.as_ref().map_or(parent,|s|s.comment_parent(parent));
+            let parent=if native_foreign&&foreign_content::current(&document,&stack){parent}else{structure.as_ref().map_or(parent,|s|s.comment_parent(parent))};
             // A comment neither leaves the current tree context nor terminates
             // a checked SVG island. Its data never reenters markup scanning.
             let (data, consumed) = if let Some(comment) = comment {
@@ -941,7 +971,7 @@ fn parse_internal_with_svg(
                     if fail_on_capacity {return Err(node_limit_error());}break;
                 }
                 let parent=*stack.last().unwrap();
-            let parent=structure.as_ref().map_or(parent,|s|s.comment_parent(parent));
+            let parent=if native_foreign&&foreign_content::current(&document,&stack){parent}else{structure.as_ref().map_or(parent,|s|s.comment_parent(parent))};
                 if let Some(kind)=token.into_kind(loaded.map(|tree| tree.check_cancel))? {append_markup_leaf(&mut document,parent,kind)?;}
             }
             position+=consumed;continue;
@@ -952,10 +982,17 @@ fn parse_internal_with_svg(
             TagToken::Unsupported(error) => return Err(error.into()),
             TagToken::NotATag => {
                 if fragment_table.is_some() { return Err(fragment_table_error()); }
-                if checked_svg && svg.root.is_some() {
+                if svg.root.is_some() {
                     return Err("Template SVG contains a malformed tag.".into());
                 }
-                svg.root = None;
+                if native_foreign && foreign_content::owns_text(&document, &stack) {
+                    if !append_text_value(&mut document, parent, "<".into(), node_limit)? {
+                        if fail_on_capacity { return Err(node_limit_error()); }
+                        break;
+                    }
+                    position += 1;
+                    continue;
+                }
                 if let Some(start)=&mut structure{
                     initial=false;
                     let check=loaded.unwrap().check_cancel;
@@ -979,6 +1016,17 @@ fn parse_internal_with_svg(
         }
         if initial {initial=false;}
         position = tag.end;
+        if native_foreign {
+            let made = document.nodes.len();
+            match foreign_content::tag(&mut document, &mut stack, &mut tag, node_limit, fail_on_capacity)? {
+                foreign_content::Action::Html => {}
+                foreign_content::Action::Consumed => {
+                    if document.nodes.len() > made { formatting.topology.linked(made, parent)?; }
+                    continue;
+                }
+                foreign_content::Action::Full => break,
+            }
+        }
         let mut foster=false;
         let structural_parent=if let Some(start)=&mut structure {
             tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;
@@ -1043,24 +1091,25 @@ fn parse_internal_with_svg(
         let mut close_inserted_paragraph = false;
         if tag.closing {
             let parent=*stack.last().unwrap();
-            if fail_on_capacity && (parent==0 || document.nodes[parent].namespace==Namespace::Html) && fragment_formatting(&tag.name) && formatting.end(&mut document,&mut stack,&tag.name,&mut tables,formatting_limits)? {continue;}
+            // Foreign end tags were dispatched above. Whatever remains uses the HTML rules.
+            let html_rules = native_foreign || parent == 0 || document.nodes[parent].namespace == Namespace::Html;
+            if fail_on_capacity && html_rules && fragment_formatting(&tag.name) && formatting.end(&mut document,&mut stack,&tag.name,&mut tables,formatting_limits)? {continue;}
             if let Some(root) = svg.root {
                 let exact = tag.clean_syntax && tag.attrs.is_empty() && !tag.self_closing &&
                     matches!(&document.nodes[parent].kind, NodeKind::Element { tag: open, .. } if open == &tag.name);
                 if !exact {
-                    if checked_svg { return Err("Template SVG requires matching end tags.".into()); }
-                    svg.root = None;
+                    return Err("Template SVG requires matching end tags.".into());
                 } else if parent == root {
                     svg_namespace::publish(&mut document.nodes[root..]);
                     svg.root = None;
                 }
             }
-            if (parent == 0 || document.nodes[parent].namespace == Namespace::Html)
+            if html_rules
                 && close_scoped_end(&mut stack, &document, &tag.name) {
                 continue;
             }
             if !uncertain_foreign_recovery
-                && (parent == 0 || document.nodes[parent].namespace == Namespace::Html)
+                && html_rules
                 && matches!(tag.name.as_str(), "p" | "br") {
                 if initial_templates.is_initial(&stack) { continue; }
                 if tag.name == "p" && close_paragraph_in_button_scope(&mut stack, &document) {
@@ -1089,15 +1138,19 @@ fn parse_internal_with_svg(
                 // Native generic ends stop at a special element before their
                 // target. Keep specialized and foreign fallback routes intact.
                 let index = if !uncertain_foreign_recovery
-                    && (parent == 0 || document.nodes[parent].namespace == Namespace::Html)
+                    && html_rules
                     && !fragment_formatting(&tag.name)
                     && !matches!(tag.name.as_str(), "form" | "template" | "applet" | "marquee" | "object"
                         | "html" | "head" | "body" | "frameset" | "frame" | "table" | "caption"
                         | "col" | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th") {
                     find_generic_end(&stack, &document, &tag.name, floor)
                 } else {
-                    stack.iter().enumerate().rfind(|(index,node)| *index>floor && matches!(&document.nodes[**node].kind,NodeKind::Element{tag:name,..} if name==&tag.name)).map(|(index,_)|index)
+                    stack.iter().enumerate().rfind(|(index,node)| *index>floor && matches!(&document.nodes[**node].kind,NodeKind::Element{tag:name,..} if name==&tag.name)
+                        && (!native_foreign || document.nodes[**node].namespace == Namespace::Html)).map(|(index,_)|index)
                 };
+                // Except for TEMPLATE, an integration point hides these open elements.
+                let index = index.filter(|&index| !native_foreign || tag.name == "template"
+                    || !stack[index + 1..].iter().any(|&node| foreign_content::boundary(&document, node)));
                 if let Some(index) = index {
                     if index > 0 {
                         if structure.is_some() && tables.blocks_end(&document,&stack,index) {continue;}
@@ -1120,13 +1173,13 @@ fn parse_internal_with_svg(
         }
         let native_paragraph_start = structure.is_some() && !uncertain_foreign_recovery
             && matches!(tag.name.as_str(), "pre" | "listing" | "xmp")
-            && matches!(document.nodes[*stack.last().unwrap()].namespace, Namespace::None | Namespace::Html);
+            && (native_foreign || matches!(document.nodes[*stack.last().unwrap()].namespace, Namespace::None | Namespace::Html));
         // XMP closes a paragraph before reconstructing formatting, while only
         // PRE/LISTING consume an immediately following LF token.
         let native_preformatted = native_paragraph_start && matches!(tag.name.as_str(), "pre" | "listing");
         if tag.name == "button" && !uncertain_foreign_recovery || native_paragraph_start {
             let current = *stack.last().unwrap();
-            if current == 0 || document.nodes[current].namespace == Namespace::Html {
+            if native_foreign || current == 0 || document.nodes[current].namespace == Namespace::Html {
                 let previous_depth = stack.len();
                 // These native starts close their target before insertion or
                 // any active formatting reconstruction for the incoming token.
@@ -1148,8 +1201,8 @@ fn parse_internal_with_svg(
             }
         }
         let native_plaintext = tag.name == "plaintext" && !uncertain_foreign_recovery
-            && svg.root.is_none() && matches!(document.nodes[*stack.last().unwrap()].namespace,
-                Namespace::None | Namespace::Html);
+            && svg.root.is_none() && (native_foreign || matches!(document.nodes[*stack.last().unwrap()].namespace,
+                Namespace::None | Namespace::Html));
         if !native_paragraph_start && (tag.name != "plaintext" || native_plaintext) {
             close_implied(&mut stack, &document, &tag.name);
         }
@@ -1166,26 +1219,21 @@ fn parse_internal_with_svg(
         if was_foreign && document.nodes[parent].namespace != Namespace::UnknownForeign {
             uncertain_foreign_recovery = true;
         }
-        if svg.blocked_depth.is_some_and(|depth| stack.len() < depth) {
-            svg.blocked_depth = None;
-        }
         let node = document.nodes.len();
-        let enters_svg = tag.name == "svg" && (!checked || checked_svg) && !uncertain_foreign_recovery &&
-            svg.blocked_depth.is_none() && (parent == 0 || document.nodes[parent].namespace == Namespace::Html);
-        let svg_title = !checked && inert_doctype.is_none() && svg.root.is_some()
-            && svg_namespace::title_start(&tag);
-        let svg_empty = tag.self_closing && (svg_title
+        let foreign_root = if !native_foreign { None } else {
+            match tag.name.as_str() { "svg" => Some(Namespace::Svg), "math" => Some(Namespace::Other), _ => None }
+        };
+        let enters_svg = tag.name == "svg" && checked_svg && !uncertain_foreign_recovery &&
+            (parent == 0 || document.nodes[parent].namespace == Namespace::Html);
+        let svg_empty = tag.self_closing && (foreign_root.is_some()
             || (enters_svg || svg.root.is_some()) && svg_namespace::shape_element(&tag.name));
         if enters_svg {
             svg.root = Some(node);
         }
-        if !checked_svg && svg.root.is_some() && !svg_title && !svg_namespace::supported_tag(&tag) {
-            svg.root = None;
-        }
         let html_raw = (matches!(tag.name.as_str(), "iframe" | "xmp" | "noembed" | "noframes")
             || tag.name == "noscript" && scripting)
             && !uncertain_foreign_recovery && svg.root.is_none()
-            && matches!(document.nodes[parent].namespace, Namespace::None | Namespace::Html);
+            && (native_foreign || matches!(document.nodes[parent].namespace, Namespace::None | Namespace::Html));
         let raw = html_raw || !svg_empty && matches!(tag.name.as_str(), "script" | "style" | "title" | "textarea");
         // These legacy metadata starts immediately close in checked native HTML.
         let fragment_legacy_void = checked && !uncertain_foreign_recovery
@@ -1210,7 +1258,9 @@ fn parse_internal_with_svg(
         }
         let slot=document.nodes[parent].children.len();
         if foster {tables.link_before_table(&mut document,node)?;} else {document.nodes[parent].children.push(node);}
-        document.nodes.push(Node {
+        document.nodes.push(if let Some(namespace) = foreign_root {
+            Node { kind: foreign_content::element(&mut tag, namespace)?, namespace, children: Vec::new() }
+        } else { Node {
             namespace: if uncertain_foreign_recovery
                 || matches!(tag.name.as_str(), "svg" | "math")
                 || document.nodes[parent].namespace == Namespace::UnknownForeign
@@ -1222,7 +1272,7 @@ fn parse_internal_with_svg(
                 attrs: tag.attrs.into_iter().map(|(name, value)| Attribute::unqualified(name, value)).collect(),
             },
             children: Vec::new(),
-        });
+        } });
 
         if track_details_groups && !has_open_named_details && document.is_details(node) {
             has_open_named_details = document.dom_attr(node, "open").is_some()
@@ -1240,11 +1290,6 @@ fn parse_internal_with_svg(
             } else { raw_text_end_mode(input, position, &tag.name, checked, check)? };
             if checked && !native_script && tag.name == "script" && input[position..content_end].contains("<!--") {
                 return Err("HTML fragment foreign escaped script-data tokenization is not implemented.".into());
-            }
-            if svg_title && !svg_namespace::title_content(
-                &input[position..content_end], &input[content_end..after_end_tag],
-            ) {
-                svg.root = None;
             }
             if matches!(tag.name.as_str(), "title" | "textarea") {
                 // RCDATA recognizes only its own end tag as markup. Decode
@@ -1300,10 +1345,6 @@ fn parse_internal_with_svg(
             // follow the existing table/ordinary character insertion paths.
             if native_plaintext { plaintext = true; }
             if fail_on_capacity && document.nodes[node].namespace==Namespace::Html {formatting.opened(&document,&stack,node)?;}
-            if !checked && document.nodes[node].namespace == Namespace::Html &&
-                svg.blocked_depth.is_none() && !svg_namespace::flow_context(&tag.name) {
-                svg.blocked_depth = Some(stack.len());
-            }
             if checked && tag.name == "pre"
                 || native_preformatted && document.nodes[node].namespace == Namespace::Html {
                 ignore_initial_lf = Some(node);
@@ -1455,8 +1496,8 @@ fn read_tag_mode(input: &str, start: usize, checked: bool, check: Option<&dyn Fn
 fn find_generic_end(stack: &[usize], document: &Document, incoming: &str, floor: usize) -> Option<usize> {
     for index in (floor + 1..stack.len()).rev() {
         let node = &document.nodes[stack[index]];
-        // Preserve the conservative foreign boundary of this native subset.
-        if node.namespace != Namespace::Html { return None; }
+        if foreign_content::boundary(document, stack[index]) { return None; }
+        if node.namespace != Namespace::Html { continue; }
         let NodeKind::Element { tag, .. } = &node.kind else { return None; };
         if tag == incoming { return Some(index); }
         if active_formatting::special_html(tag) { return None; }
@@ -1492,7 +1533,7 @@ fn close_scoped_end(stack: &mut Vec<usize>, document: &Document, incoming: &str)
             return true;
         }
         if active_formatting::scope_boundary(document, node)
-            || incoming == "li" && matches!(name, "ul" | "ol") {
+            || incoming == "li" && matches!(name, "ul" | "ol") && document.nodes[node].namespace == Namespace::Html {
             return true;
         }
     }
@@ -1645,8 +1686,8 @@ fn close_implied(stack: &mut Vec<usize>, document: &Document, incoming: &str) {
 fn close_prior_list_item(stack: &mut Vec<usize>, document: &Document, targets: &[&str]) {
     for position in (1..stack.len()).rev() {
         let node = &document.nodes[stack[position]];
-        // Preserve the conservative boundary of this native HTML subset.
-        if node.namespace != Namespace::Html { return; }
+        if foreign_content::boundary(document, stack[position]) { return; }
+        if node.namespace != Namespace::Html { continue; }
         let NodeKind::Element { tag, .. } = &node.kind else { return; };
         if targets.contains(&tag.as_str()) {
             stack.truncate(position);
@@ -1662,9 +1703,8 @@ fn close_prior_list_item(stack: &mut Vec<usize>, document: &Document, targets: &
 fn close_paragraph_in_button_scope(stack: &mut Vec<usize>, document: &Document) -> bool {
     for position in (1..stack.len()).rev() {
         let node = &document.nodes[stack[position]];
-        // Foreign scope and integration points are outside this HTML slice;
-        // stop conservatively before crossing a non-HTML node.
-        if node.namespace != Namespace::Html { return false; }
+        if foreign_content::boundary(document, stack[position]) { return false; }
+        if node.namespace != Namespace::Html { continue; }
         let NodeKind::Element { tag, .. } = &node.kind else { return false; };
         if tag == "p" {
             stack.truncate(position);
@@ -1680,12 +1720,14 @@ fn close_paragraph_in_button_scope(stack: &mut Vec<usize>, document: &Document) 
 
 fn close_in_scope(stack: &mut Vec<usize>, document: &Document, target: &str, barriers: &[&str]) {
     for position in (1..stack.len()).rev() {
+        if foreign_content::boundary(document, stack[position]) { return; }
+        if document.nodes[stack[position]].namespace != Namespace::Html { continue; }
         if let NodeKind::Element { tag, .. } = &document.nodes[stack[position]].kind {
             if tag == target {
                 stack.truncate(position);
                 return;
             }
-            if tag == "template" && document.nodes[stack[position]].namespace == Namespace::Html || barriers.contains(&tag.as_str()) {
+            if tag == "template" || barriers.contains(&tag.as_str()) {
                 return;
             }
         }
@@ -1822,8 +1864,11 @@ mod tests {
                 NodeKind::Text(data) if data == "literal <i> and &amp;"));
         }
         let foreign = parse("<math><iframe><b>foreign</b></iframe></math>");
-        assert!(foreign.nodes.iter().any(|n| n.namespace == Namespace::UnknownForeign
-            && matches!(&n.kind, NodeKind::Element { tag, .. } if tag == "b")));
+        // In MathML the name has no raw text state, so B leaves the subtree.
+        for (name, namespace) in [("iframe", Namespace::Other), ("b", Namespace::Html)] {
+            let node = foreign.nodes.iter().find(|n| matches!(&n.kind, NodeKind::Element { tag, .. } if tag == name)).unwrap();
+            assert_eq!(node.namespace, namespace, "{name}");
+        }
     }
 
     #[test]
@@ -1843,19 +1888,19 @@ mod tests {
     }
 
     #[test]
-    fn default_namespace_parser_provenance_is_conservative_across_foreign_recovery() {
+    fn default_namespace_parser_provenance_is_exact_across_foreign_recovery() {
         for markup in [
             "<html><svg><g id=x></html><p id=after>unknown</p>",
             "<p><svg><g id=x><div id=after>implied escape</div>",
         ] {
             let doc = parse(markup);
-            for id in ["x", "after"] {
+            for (id, namespace) in [("x", Namespace::Svg), ("after", Namespace::Html)] {
                 let node = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
-                assert_eq!(doc.nodes[node].namespace, Namespace::UnknownForeign, "{markup}");
+                assert_eq!(doc.nodes[node].namespace, namespace, "{markup}");
             }
         }
         let doc = parse("<div id=html xmlns='urn:other'></div><math><mi id=m>x</mi></math><p id=after>known</p>");
-        for (id, namespace) in [("html", Namespace::Html), ("m", Namespace::UnknownForeign), ("after", Namespace::Html)] {
+        for (id, namespace) in [("html", Namespace::Html), ("m", Namespace::Other), ("after", Namespace::Html)] {
             let node = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
             assert_eq!(doc.nodes[node].namespace, namespace);
         }

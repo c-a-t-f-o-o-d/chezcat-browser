@@ -3376,7 +3376,7 @@ impl<'a> Engine<'a> {
                 {
                     return;
                 }
-                if tag == "a" {
+                if tag == "a" && node.namespace != crate::html::Namespace::Other {
                     if let Some(href) = self.doc.attr(index, "href") {
                         link = Some(self.layout.targets.len());
                         self.layout.targets.push(href.to_owned());

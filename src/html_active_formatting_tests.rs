@@ -18,12 +18,22 @@ fn scoped_end_shared_ordinary_predicate_uses_exact_html_scope_boundaries() {
 }
 
 #[test]
-fn scoped_end_shared_ordinary_predicate_keeps_conservative_foreign_and_root_boundaries() {
+fn scoped_end_shared_ordinary_predicate_uses_only_special_foreign_boundaries() {
     let mut doc = parse("<span></span>");
     let node = first(&doc, "span");
     for namespace in [Namespace::None, Namespace::Html, Namespace::Svg, Namespace::UnknownForeign, Namespace::Other] {
         doc.nodes[node].namespace = namespace;
-        assert_eq!(scope_boundary(&doc, node), namespace != Namespace::Html);
+        assert_eq!(scope_boundary(&doc, node), matches!(namespace, Namespace::None | Namespace::UnknownForeign));
+    }
+    for (name, namespace) in [("foreignObject", Namespace::Svg), ("desc", Namespace::Svg), ("title", Namespace::Svg),
+        ("mi", Namespace::Other), ("mo", Namespace::Other), ("mn", Namespace::Other), ("ms", Namespace::Other),
+        ("mtext", Namespace::Other), ("annotation-xml", Namespace::Other)] {
+        let NodeKind::Element { tag, .. } = &mut doc.nodes[node].kind else { unreachable!() };
+        *tag = name.into();
+        doc.nodes[node].namespace = namespace;
+        assert!(scope_boundary(&doc, node), "{name}");
+        doc.nodes[node].namespace = Namespace::Html;
+        assert!(!scope_boundary(&doc, node), "{name}");
     }
     assert!(scope_boundary(&doc, 0));
 }
