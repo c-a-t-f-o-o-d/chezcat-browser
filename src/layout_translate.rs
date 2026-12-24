@@ -193,7 +193,7 @@ impl Engine<'_> {
             .iter()
             .fold(0usize, |sum, node| sum.saturating_add(node.children.len()));
         let decorations = self.decorations.iter().fold(0usize, |sum, decoration| {
-            sum.saturating_add(decoration.items.len())
+            sum.saturating_add(decoration.count)
         });
         let scene = items
             .saturating_add(atoms)
@@ -471,8 +471,10 @@ impl Engine<'_> {
             }
         }
         for decoration in &mut self.decorations {
-            for item in &mut decoration.items {
-                shift_item(item, rounded[decoration.node]);
+            let delta = rounded[decoration.node];
+            for fragment in &mut decoration.fragments {
+                fragment.x = fragment.x.saturating_add(delta[0]);
+                fragment.y = fragment.y.saturating_add(delta[1]);
             }
         }
         self.translated_owners = Some((item_owners, atom_owners));

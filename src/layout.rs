@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::css::{
-    self, Align, Display, FlexAlign, FlexDirection, FlexPack, Length, LineHeight, ListStyle,
+    self, Align, Display, FlexAlign, FlexDirection, FlexPack, Length, LineHeight,
     Position, Style, TabSize, WhiteSpace,
 };
 use crate::fonts::Book;
@@ -34,7 +34,7 @@ mod button_icon;
 mod block;
 #[path = "layout_box_tree.rs"]
 mod box_tree;
-use box_tree::{BoxId, BoxKind, BoxRecord, BoxTree};
+use box_tree::{BoxKind, BoxRecord, BoxTree};
 #[path = "layout_table.rs"]
 mod table;
 #[path = "layout_flex.rs"]
@@ -51,6 +51,9 @@ mod leaves;
 #[path = "layout_leaves_tests.rs"]
 mod leaves_tests;
 use leaves::{ImageLeaf, LeafCounts, Leaves};
+#[path = "layout_fragments.rs"]
+mod fragments;
+use fragments::Decoration;
 #[cfg(test)]
 #[path = "layout_box_tree_tests.rs"]
 mod box_tree_tests;
@@ -1497,35 +1500,6 @@ impl Flow {
     }
 }
 
-struct Decoration {
-    node: usize,
-    before: usize,
-    depth: usize,
-    start: usize,
-    end: usize,
-    background: Option<u32>,
-    border: [i32; 4],
-    padding: [i32; 4],
-    colors: [u32; 4],
-    alpha: [u8; 4],
-    // Only admitted single replaced-image decorations use a circular curve.
-    // Ordinary fragmented inline decorations retain their existing path.
-    radius: f32,
-    items: Vec<PaintItem>,
-    context: Option<usize>,
-    link: Option<usize>,
-    control: Option<usize>,
-}
-
-struct DecorationGroup {
-    depth: usize,
-    fixed: bool,
-    layer: usize,
-    clip: Option<ClipRect>,
-    opacity: usize,
-    items: Vec<PaintItem>,
-}
-
 struct TextInlineBox {
     node: usize,
     edges: [i32; 4],
@@ -2050,7 +2024,7 @@ fn format_viewport(
     }
     check()?;
     engine.finish_line(false, 0);
-    engine.cache_decorations();
+    engine.close_fragments();
     engine.apply_relative();
     engine.place_positioned();
     engine.write_display_list();
@@ -2122,10 +2096,10 @@ fn format_viewport(
                 .iter()
                 .filter(|decoration| !engine.decoration_layer(decoration.node).1)
                 .flat_map(|decoration| {
-                    decoration.items.iter().filter_map(|item| match item {
+                    decoration.items().into_iter().filter_map(|item| match item {
                         PaintItem::Rect { x, y, width, height, .. }
                         | PaintItem::RoundedRect { x, y, width, height, .. } => clipped_bottom(
-                            ClipRect::new(*x, *y, *width, *height),
+                            ClipRect::new(x, y, width, height),
                             engine.ancestor_clip(decoration.node),
                         ),
                         _ => None,
@@ -2666,7 +2640,7 @@ impl<'a> Engine<'a> {
             self.separate("\n");
             self.walk(node, link, depth);
             self.finish_line(false, 0);
-            self.cache_decorations();
+            self.close_fragments();
             let outer_height = self.flow.y.max(0);
             let (offset_x,horizontal_margin)=Self::positioned_axis(
                     [inset[3], inset[1]],
@@ -3556,12 +3530,9 @@ impl<'a> Engine<'a> {
             shift(&mut pending.y, dy);
         }
         for decoration in &mut self.decorations[span.start.decorations..span.end.decorations] {
-            for item in &mut decoration.items {
-                if let PaintItem::Rect { x, y, .. } | PaintItem::RoundedRect { x, y, .. }
-                    | PaintItem::HitBox { x, y, .. } = item {
-                    shift(x, dx);
-                    shift(y, dy);
-                }
+            for fragment in &mut decoration.fragments {
+                shift(&mut fragment.x, dx);
+                shift(&mut fragment.y, dy);
             }
         }
     }
@@ -4769,7 +4740,8 @@ impl<'a> Engine<'a> {
                 padding,
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
-                items: Vec::new(),
+                fragments: Vec::new(),
+                count: 0,
                 context: self.inline_context,
                 link,
                 control: self.active_label.filter(|_| link.is_none()),
@@ -6134,7 +6106,8 @@ impl<'a> Engine<'a> {
                 padding,
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
-                items: Vec::new(),
+                fragments: Vec::new(),
+                count: 0,
                 context: self.inline_context,
                 link: None,
                 control: None,
@@ -6256,211 +6229,6 @@ impl<'a> Engine<'a> {
         self.flow.letter_after_space = None;
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
-    }
-
-    fn cache_decorations(&mut self) {
-        // Freeze each inline owner's original-flow fragments before relative
-        // children move. Moving a subtree later translates only its own cached
-        // decorations, never an ancestor's background or border.
-        let mut remaining =
-            MAX_ITEMS.saturating_sub(self.drawn + self.decoration_items);
-        for decoration in &mut self.decorations[self.decoration_cursor..] {
-            if remaining == 0 {
-                break;
-            }
-            let mut lines: BTreeMap<usize, (i32, i32, i32, i32)> = BTreeMap::new();
-            for atom in &self.atoms[decoration.start..decoration.end] {
-                if atom.context != decoration.context {
-                    continue;
-                }
-                let bounds = lines.entry(atom.line).or_insert((
-                    atom.x,
-                    atom.y,
-                    atom.x + atom.width,
-                    atom.y + atom.height,
-                ));
-                bounds.0 = bounds.0.min(atom.x);
-                bounds.1 = bounds.1.min(atom.y);
-                bounds.2 = bounds.2.max(atom.x + atom.width);
-                bounds.3 = bounds.3.max(atom.y + atom.height);
-            }
-            let first = lines.keys().next().copied();
-            let last = lines.keys().next_back().copied();
-            let mut items = Vec::new();
-            for (line, (left, top, right, bottom)) in lines {
-                let border = [
-                    decoration.border[0],
-                    if Some(line) == last {
-                        decoration.border[1]
-                    } else {
-                        0
-                    },
-                    decoration.border[2],
-                    if Some(line) == first {
-                        decoration.border[3]
-                    } else {
-                        0
-                    },
-                ];
-                let x = left
-                    - if Some(line) == first {
-                        decoration.padding[3] + border[3]
-                    } else {
-                        0
-                    };
-                let y = top - decoration.padding[0] - border[0];
-                let width = right - x
-                    + if Some(line) == last {
-                        decoration.padding[1] + border[1]
-                    } else {
-                        0
-                    };
-                let height = bottom - y + decoration.padding[2] + border[2];
-                let rounded = decoration.radius > 0.0
-                    && (decoration.background.is_some() || border[0] > 0);
-                if rounded {
-                    items.push(PaintItem::RoundedRect {
-                        node: decoration.node, x, y, width, height,
-                        color: decoration.background.unwrap_or(0),
-                        alpha: if decoration.background.is_some() { 255 } else { 0 },
-                        radius: decoration.radius,
-                        border: (border[0] > 0).then_some(crate::paint::UniformBorder {
-                            width: border[0], color: decoration.colors[0], alpha: decoration.alpha[0],
-                        }),
-                        background_insets: [0; 4],
-                    });
-                } else if let Some(color) = decoration.background {
-                    items.push(PaintItem::Rect {
-                        node:decoration.node,
-                        x,
-                        y,
-                        width,
-                        height,
-                        color,
-                        alpha: 255,
-                    });
-                }
-                let boxes = crate::paint::border_segments(x,y,width,height,border,decoration.alpha);
-                for (side, (x, y, width, height)) in boxes.into_iter().enumerate() {
-                    if border[side] > 0 && !rounded {
-                        items.push(PaintItem::Rect {
-                        node:decoration.node,
-                            x,
-                            y,
-                            width,
-                            height,
-                            color: decoration.colors[side],
-                            alpha: decoration.alpha[side],
-                        });
-                    }
-                }
-                if items.len()<remaining {
-                    items.push(PaintItem::HitBox {
-                        node:decoration.node,
-                        x,
-                        y,
-                        width,
-                        height,
-                        link: decoration.link,
-                        control: decoration.control,
-                    });
-                }
-                if items.len() >= remaining {
-                    break;
-                }
-            }
-            items.truncate(remaining);
-            remaining -= items.len();
-            self.decoration_items += items.len();
-            decoration.items = items;
-        }
-        self.decoration_cursor = self.decorations.len();
-    }
-
-    fn decoration_layer(&self, node: usize) -> (usize, bool) {
-        if let Some(&rank) = self.translated_ranks.get(node) { return (rank, self.viewport_fixed(node)); }
-        let mut parent = Some(node);
-        let (mut layer, mut fixed) = (0, false);
-        for _ in 0..MAX_DEPTH {
-            let Some(index) = parent else {
-                break;
-            };
-            let position = self.styles[index].position;
-            if layer == 0 && position != Position::Static {
-                layer = index + 1;
-            }
-            if position == Position::Fixed {
-                fixed = true;
-                break;
-            }
-            parent = self.parents[index];
-        }
-        (layer, fixed)
-    }
-
-    fn finish_decorations(&mut self) {
-        let mut inserted: BTreeMap<usize, Vec<DecorationGroup>> = BTreeMap::new();
-        let mut remaining = MAX_ITEMS.saturating_sub(self.layout.items.len());
-        for index in 0..self.decorations.len() {
-            if remaining == 0 {
-                self.reached(LayoutLimit::PaintItems, self.decorations[index].node);
-                break;
-            }
-            let (layer, fixed) = self.decoration_layer(self.decorations[index].node);
-            let clip = self.ancestor_clip(self.decorations[index].node);
-            let opacity = self.opacity_nodes.get(self.decorations[index].node).copied().unwrap_or(0);
-            let decoration = &mut self.decorations[index];
-            let mut items = std::mem::take(&mut decoration.items);
-            items.truncate(remaining);
-            remaining -= items.len();
-            inserted
-                .entry(decoration.before)
-                .or_default()
-                .push(DecorationGroup {
-                    depth: decoration.depth,
-                    fixed,
-                    layer,
-                    clip,
-                    opacity,
-                    items,
-                });
-        }
-        for groups in inserted.values_mut() {
-            groups.sort_by_key(|group| group.depth);
-        }
-        let original = std::mem::take(&mut self.layout.items);
-        let original_fixed = std::mem::take(&mut self.layout.fixed_items);
-        let original_positioned = std::mem::take(&mut self.layout.positioned_items);
-        let original_clips = std::mem::take(&mut self.layout.item_clips);
-        let original_opacity = std::mem::take(&mut self.opacity_items);
-        let has_opacity = !original_opacity.is_empty();
-        let mut ordered =
-            Vec::with_capacity(original.len() + MAX_ITEMS.saturating_sub(remaining).min(8_192));
-        for (index, item) in original.into_iter().enumerate() {
-            if let Some(groups) = inserted.remove(&index) {
-                for group in groups {
-                    self.layout
-                        .fixed_items
-                        .extend(std::iter::repeat_n(group.fixed, group.items.len()));
-                    self.layout
-                        .positioned_items
-                        .extend(std::iter::repeat_n(group.layer, group.items.len()));
-                    self.layout
-                        .item_clips
-                        .extend(std::iter::repeat_n(group.clip, group.items.len()));
-                    if has_opacity { self.opacity_items.extend(std::iter::repeat_n(group.opacity, group.items.len())); }
-                    ordered.extend(group.items);
-                }
-            }
-            self.layout.fixed_items.push(original_fixed[index]);
-            self.layout
-                .positioned_items
-                .push(original_positioned[index]);
-            self.layout.item_clips.push(original_clips[index]);
-            if has_opacity { self.opacity_items.push(original_opacity[index]); }
-            ordered.push(item);
-        }
-        self.layout.items = ordered;
     }
 }
 

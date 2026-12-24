@@ -34,7 +34,7 @@ impl Engine<'_> {
         let decorations = self
             .decorations
             .iter()
-            .fold(0usize, |sum, entry| sum.saturating_add(entry.items.len()));
+            .fold(0usize, |sum, entry| sum.saturating_add(entry.count));
         let edges = self
             .doc
             .nodes
