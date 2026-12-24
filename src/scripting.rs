@@ -15281,6 +15281,9 @@ mod document_template_clone_tests;
 mod template_document_children_tests;
 
 #[cfg(test)]
+#[path="script_loaded_document_clone_tests.rs"]
+mod loaded_document_clone_tests;
+#[cfg(test)]
 #[path="script_template_host_children_tests.rs"]
 mod template_host_children_tests;
 

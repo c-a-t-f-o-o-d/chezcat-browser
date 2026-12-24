@@ -205,7 +205,7 @@ impl Bridge<'_> {
                     let bytes=node_bytes(&node).checked_add(size_of::<Node>()+2*size_of::<usize>()).ok_or("Inert Range clone source payload overflow.")?;
                     payload=payload.checked_add(bytes).ok_or("Inert Range clone payload overflow.")?;
                     sources.try_reserve_exact(1).map_err(|_|"Cannot reserve inert Range clone data source.")?;
-                    sources.push(GeneratedNode{node:Rc::new(node),unsafe_nonce:false});
+                    sources.push(GeneratedNode{node:Rc::new(node),unsafe_nonce:false,control:None});
                     Kind::Parsed{source:ParsedSource::Generated(index),initial_template:None}
                 }else{
                 let copy_bytes=self.state.inert_documents.node(source).map(|node|match &node.kind {
@@ -272,7 +272,7 @@ impl Bridge<'_> {
                         if let NodeKind::Element{tag,href,..}=&node.kind {size=size.checked_add(tag.capacity()).and_then(|n|n.checked_add(href.as_ref().map_or(0,String::capacity))).ok_or("Range element payload overflow.")?;}
                         payload=payload.checked_add(size).ok_or("Range clone payload overflow.")?;
                         sources.try_reserve_exact(1).map_err(|_|"Cannot reserve Range clone source snapshots.")?;
-                        sources.push(GeneratedNode{node:Rc::new(node),unsafe_nonce:self.doc.nonce_unsafe_nodes.contains(&index)});
+                        sources.push(GeneratedNode{node:Rc::new(node),unsafe_nonce:self.doc.nonce_unsafe_nodes.contains(&index),control:None});
                         Kind::Parsed{source:ParsedSource::Generated(source_index),initial_template:None}
                     }
                 }
