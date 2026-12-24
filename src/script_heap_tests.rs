@@ -1,0 +1,170 @@
+use super::script_heap::{FreeSlots, ObjectHeap};
+use super::*;
+
+struct NoHost;
+impl Host for NoHost {
+    fn get(&mut self, _: u32, _: &str) -> Result<Value, String> { panic!("unexpected get") }
+    fn set(&mut self, _: u32, _: &str, _: Value) -> Result<(), String> { panic!("unexpected set") }
+    fn call(&mut self, _: u32, _: &str, _: &[Value]) -> Result<Value, String> { panic!("unexpected call") }
+}
+
+/// A document whose slots are nearly used up by dropped objects, collected
+/// once, so that the next objects take freed slots.
+fn with_freed_slots() -> Runtime {
+    let mut runtime = Runtime::for_test();
+    runtime.begin_job();
+    runtime.execute("var kept={mark:1};JSON.parse('[1]');Promise.resolve(1);/x/.exec('x');0;", &mut NoHost).unwrap();
+    runtime.limits.heap.objects = runtime.objects.len() + 400;
+    runtime.execute("for(var i=0;i<900;i++){var dropped={a:i};}var last={mark:2};0;", &mut NoHost).unwrap();
+    assert!(runtime.free_objects.len() > 50, "{} free", runtime.free_objects.len());
+    runtime
+}
+
+/// What the accounting says against what the objects hold.
+fn property_drift(runtime: &Runtime) -> isize {
+    let held: usize = runtime.objects.iter().map(|object| object.properties.len() + object.symbol_properties.len()).sum();
+    runtime.properties as isize - held as isize
+}
+
+#[test]
+fn slots_are_reused_and_given_back() {
+    let mut heap = ObjectHeap::default();
+    let mut free = FreeSlots::default();
+    let first = heap.insert(Object::blank(), &mut free);
+    let second = heap.insert(Object::blank(), &mut free);
+    let third = heap.insert(Object::blank(), &mut free);
+    heap.discard(second, &mut free);
+    assert_eq!((heap.len(), free.len()), (3, 1));
+    assert!(heap.get(second).is_none() && heap.get(first).is_some() && heap.get(9).is_none());
+    // Both a reused and an added slot are given back.
+    let before = heap.checkpoint();
+    assert!(!heap.created_since(&before));
+    assert_eq!(heap.insert(Object { length: Some(1), ..Object::blank() }, &mut free), second);
+    assert!(heap.is_newest(second) && !heap.is_newest(third));
+    let fourth = heap.insert(Object::blank(), &mut free);
+    assert_eq!((fourth, free.len()), (3, 0));
+    let inner = heap.checkpoint();
+    assert_eq!(heap.insert(Object::blank(), &mut free), 4);
+    heap.roll_back(&inner, &mut free);
+    assert_eq!((heap.len(), free.len()), (4, 0));
+    assert!(heap.created_since(&before));
+    heap.roll_back(&before, &mut free);
+    assert_eq!((heap.len(), free.len()), (3, 1));
+    assert!(heap.get(second).is_none() && heap.get(third).is_some());
+    // The last slot is removed if it was added, and freed if it was reused.
+    heap.discard(third, &mut free);
+    assert_eq!((heap.len(), free.len()), (2, 1));
+    assert_eq!(heap.insert(Object::blank(), &mut free), second);
+    heap.discard(second, &mut free);
+    assert_eq!((heap.len(), free.len()), (2, 1));
+}
+
+#[test]
+fn a_slot_number_left_behind_is_not_used() {
+    let mut heap = ObjectHeap::default();
+    let mut free = FreeSlots::default();
+    heap.insert(Object::blank(), &mut free);
+    free.push(0);
+    free.push(7);
+    assert_eq!(heap.insert(Object::blank(), &mut free), 1);
+    assert!(free.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "was used after it was freed")]
+fn use_of_a_freed_object_fails() {
+    let mut heap = ObjectHeap::default();
+    let mut free = FreeSlots::default();
+    let id = heap.insert(Object::blank(), &mut free);
+    heap.insert(Object::blank(), &mut free);
+    heap.discard(id, &mut free);
+    let _ = heap[id].extensible;
+}
+
+#[test]
+fn a_failed_parse_gives_back_objects_in_reused_slots() {
+    let mut runtime = with_freed_slots();
+    let drift = property_drift(&runtime);
+    let occupied = runtime.objects.len() - runtime.free_objects.len();
+    for _ in 0..5 {
+        runtime.execute("try{JSON.parse('{\"a\":{\"b\":[1,2,{\"c\":3}]},\"d\":');throw 1;}catch(e){if(!(e instanceof SyntaxError))throw e;}0;", &mut NoHost).unwrap();
+    }
+    assert_eq!(property_drift(&runtime), drift);
+    // Each error object stays, with its own few properties.
+    let added = runtime.objects.len() - runtime.free_objects.len() - occupied;
+    assert!(added <= 5, "{added} objects stayed");
+    runtime.execute("if(kept.mark!==1||last.mark!==2)throw 'kept';0;", &mut NoHost).unwrap();
+}
+
+#[test]
+fn a_discarded_promise_in_a_reused_slot_leaves_other_objects_alone() {
+    let mut runtime = with_freed_slots();
+    let (slots, free, values) = (runtime.objects.len(), runtime.free_objects.len(), runtime.value_bytes);
+    let last = runtime.objects.iter().last().map(|object| (object.properties.len(), object.length));
+    let (token, _) = runtime.new_unpublished_native_promise().unwrap();
+    assert_eq!((runtime.objects.len(), runtime.free_objects.len()), (slots, free - 1), "the promise took a freed slot");
+    runtime.discard_unpublished_native_promise(&token);
+    assert_eq!((runtime.objects.len(), runtime.free_objects.len(), runtime.value_bytes), (slots, free, values));
+    assert_eq!(runtime.objects.iter().last().map(|object| (object.properties.len(), object.length)), last);
+    runtime.execute("if(kept.mark!==1||last.mark!==2)throw 'kept';0;", &mut NoHost).unwrap();
+}
+
+/// Collect before every new object while `action` runs.
+fn with_constant_collection<T>(action: impl FnOnce() -> T) -> T {
+    transient_roots::COLLECT_FOR_EVERY_OBJECT.set(true);
+    let result = action();
+    transient_roots::COLLECT_FOR_EVERY_OBJECT.set(false);
+    result
+}
+
+/// Run a page script that has to set `done` to true, by the end of its
+/// microtasks, while every new object causes a collection.
+fn run_page_with_constant_collection(source: &str) {
+    let mut doc = crate::html::parse("<!doctype html><body><p id=p>text</p></body>");
+    doc.scripting_enabled = true;
+    let mut forms = crate::forms::Forms::new(&doc);
+    let mut page = crate::scripting::Page::new();
+    let script = crate::loader::Script { node: 0, label: "script".into(), source: source.into() };
+    let ran = with_constant_collection(|| page.start(&mut doc, &mut forms, &[script]));
+    assert_eq!(ran.errors, 0, "{}", page.report());
+    let checked = page.console_eval(&mut doc, &mut forms, "if(done!==true)throw 'not done: '+done;");
+    assert_eq!(checked.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn mutation_records_survive_a_collection_while_they_are_built() {
+    run_page_with_constant_collection("var done='no callback',p=document.getElementById('p');
+        new MutationObserver(function(records){
+            if(records.length!==3||records[0].attributeName!=='title'||records[1].attributeName!=='id'||records[2].type!=='childList')throw 'records';
+            done=true;
+        }).observe(p,{attributes:true,childList:true});
+        p.setAttribute('title','1');p.setAttribute('id','q');p.appendChild(document.createElement('i'));");
+}
+
+#[test]
+fn an_interface_survives_a_collection_while_it_is_set_up() {
+    run_page_with_constant_collection("var Reader=globalThis.ReadableStreamDefaultReader;
+        var stream=new Blob(['Z']).stream(),reader=new Reader(stream);
+        var done=Reader.prototype!==ReadableStream.prototype&&!('getReader' in reader)&&reader instanceof Reader&&reader.closed instanceof Promise&&
+            Object.getPrototypeOf(stream)===ReadableStream.prototype&&typeof reader.read==='function';");
+}
+
+#[test]
+fn a_state_graph_survives_a_collection_while_it_is_rebuilt() {
+    let mut runtime = Runtime::for_test();
+    let Value::Object(root) = runtime.execute("var part={n:1};var graph={left:part,right:part,list:[{n:2},{n:3}]};graph;", &mut NoHost).unwrap()
+        else { panic!("no object") };
+    let graph = runtime.serialize_history_graph(root, usize::MAX, &mut NoHost).unwrap();
+    runtime.begin_job();
+    let rebuilt = with_constant_collection(|| runtime.history_graph_value(&graph, &mut NoHost)).unwrap();
+    runtime.define_global("rebuilt", rebuilt).unwrap();
+    runtime.execute("if(rebuilt===graph||rebuilt.left!==rebuilt.right||rebuilt.left.n!==1||rebuilt.list.length!==2||rebuilt.list[0].n!==2||rebuilt.list[1].n!==3)throw 'graph';0;", &mut NoHost).unwrap();
+}
+
+#[test]
+fn unhandled_rejections_are_reported_past_freed_slots() {
+    let mut runtime = with_freed_slots();
+    runtime.execute("Promise.reject('first');0;", &mut NoHost).unwrap();
+    assert_eq!(runtime.microtask_checkpoint(&mut NoHost).unwrap(), ["Unhandled Promise rejection: first"]);
+    assert!(runtime.free_objects.len() > 0);
+}

@@ -467,12 +467,12 @@ impl Runtime {
     ) -> Result<usize, Fault> {
         self.ensure_global_intrinsics("Headers")?;
         let (objects, properties, value_bytes) =
-            (self.objects.len(), self.properties, self.value_bytes);
+            (self.objects.checkpoint(), self.properties, self.value_bytes);
         // Web IDL conversions have completed. Only unpublished native objects
         // are added here, and signal admission is the final fallible operation.
         let result = publish(self);
         if result.is_err() {
-            self.objects.truncate(objects);
+            self.objects.roll_back(&objects, &mut self.free_objects);
             self.properties = properties;
             self.value_bytes = value_bytes;
         }

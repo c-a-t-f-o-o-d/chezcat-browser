@@ -10,6 +10,13 @@ const MAX_ROOT_REFERENCES: usize = 4 * MAX_EVALUATION_FRAME_SLOTS
     + MAX_EVALUATION_ARGUMENT_SLOTS + MAX_CALL_DEPTH * (MAX_ARGUMENTS + 4)
     + 4 * MAX_EVAL_DEPTH;
 
+#[cfg(test)]
+thread_local! {
+    /// Collect before every new object of this thread, so that an object that
+    /// native code holds without a root is found.
+    pub(super) static COLLECT_FOR_EVERY_OBJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Default)]
 pub(super) struct State {
     #[cfg(test)]
@@ -21,6 +28,8 @@ pub(super) struct State {
     #[cfg(test)]
     pub(super) disable_function_literal_collection: bool,
     pub(super) roots: Vec<Edge>,
+    /// Objects with this creation number or a later one are kept.
+    held_from: Option<u64>,
     pub(super) evaluation_frames: usize,
     pub(super) frame_slots: usize,
     pub(super) argument_slots: usize,
@@ -96,8 +105,8 @@ impl Runtime {
             let mut mask = word;
             while mask != 0 {
                 let id = index * usize::BITS as usize + mask.trailing_zeros() as usize;
-                let Some(object) = self.objects.get(id) else { return };
-                visit(object);
+                if id >= self.objects.len() { return; }
+                if let Some(object) = self.objects.get(id) { visit(object); }
                 mask &= mask - 1;
             }
         }
@@ -149,6 +158,47 @@ impl Runtime {
     pub(super) fn restore_root_marker(&mut self, marker: RootMarker) {
         self.transient_roots.roots.truncate(marker.0);
         self.release_unused_root_storage();
+    }
+
+    /// Keep every object that `action` creates until it returns. This is for
+    /// native work that builds several objects before one of them is reachable.
+    /// It must not run author code, which can create any number of objects.
+    pub(super) fn hold_new_objects<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.transient_roots.held_from;
+        self.transient_roots.held_from = outer.or(Some(self.objects.created()));
+        let result = action(self);
+        self.transient_roots.held_from = outer;
+        result
+    }
+
+    /// Collect because a new object needs a slot.
+    #[inline(never)]
+    pub(super) fn collect_for_new_object(&mut self, slots: usize) -> Result<(), Fault> {
+        let marker = self.root_marker();
+        let result = self.publish_held_objects()
+            .and_then(|()| self.collect_plain_object_candidates_for_slots(slots));
+        self.restore_root_marker(marker);
+        result
+    }
+
+    /// A collection that leaves the budget and the schedule of the job alone.
+    #[cfg(test)]
+    pub(super) fn collect_in_test(&mut self) -> Result<(), Fault> {
+        let kept = (self.steps, self.next_object_collection_at_bytes, self.next_object_identity_collection_at);
+        self.steps = usize::MAX / 4;
+        let result = self.collect_for_new_object(usize::MAX);
+        (self.steps, self.next_object_collection_at_bytes, self.next_object_identity_collection_at) = kept;
+        result
+    }
+
+    fn publish_held_objects(&mut self) -> Result<(), Fault> {
+        let Some(from) = self.transient_roots.held_from else { return Ok(()) };
+        for id in 0..self.objects.len() {
+            if self.objects.get(id).is_some_and(|object| object.serial >= from) {
+                self.push_transient_root(Edge::Object(id))?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn transient_marker(&self) -> Marker {
@@ -302,7 +352,7 @@ impl Runtime {
 
     pub(super) fn transient_registration_is_empty(&self) -> bool {
         let state = &self.transient_roots;
-        state.roots.is_empty() && state.evaluation_frames == 0 && state.frame_slots == 0
+        state.roots.is_empty() && state.held_from.is_none() && state.evaluation_frames == 0 && state.frame_slots == 0
             && state.argument_slots == 0 && state.inhibited == 0 && state.calls == 0
             && state.owned_call_depth == 0 && state.owned_eval_depth == 0 && state.active_job_registrations == 0
             && state.outer_helper.is_empty() && state.outer_native.is_none()

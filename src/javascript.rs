@@ -268,6 +268,11 @@ mod program_allocation;
 mod program_storage;
 #[path = "function_reachability.rs"]
 mod function_reachability;
+#[path = "script_heap.rs"]
+mod script_heap;
+#[cfg(test)]
+#[path = "script_heap_tests.rs"]
+mod script_heap_tests;
 #[cfg(test)]
 #[path = "function_collection_tests.rs"]
 mod function_collection_tests;
@@ -5404,8 +5409,12 @@ struct Property {
 }
 
 struct Object {
-    /// A proven unreachable plain object may leave a reusable arena slot.
+    /// The object was freed. Its slot waits for a new one.
     retired: bool,
+    /// The object took the slot of a freed one.
+    recycled: bool,
+    /// Which object of the document this is, counted from the first.
+    serial: u64,
     /// Creation provenance, independent of author-mutable prototype links.
     realm: Option<usize>,
     proxy: Option<proxy_objects::ProxyData>,
@@ -5566,8 +5575,8 @@ pub struct Runtime {
     function_realms: Vec<Option<usize>>,
     function_initial_names: Vec<Option<String>>,
     programs: Vec<Rc<Program>>,
-    objects: Vec<Object>,
-    free_objects: Vec<usize>,
+    objects: script_heap::ObjectHeap,
+    free_objects: script_heap::FreeSlots,
     // A bit marks a slot that has held an environment-bearing object. None
     // selects the full scan if there was no scratch space for this index.
     environment_root_objects: Option<Vec<usize>>,
@@ -5765,8 +5774,8 @@ impl Runtime {
             function_realms: Vec::new(),
             function_initial_names: Vec::new(),
             programs: Vec::new(),
-            objects: Vec::new(),
-            free_objects: Vec::new(),
+            objects: Default::default(),
+            free_objects: Default::default(),
             environment_root_objects: Some(Vec::new()),
             next_object_collection_at_bytes: 0,
             next_object_identity_collection_at: 0,
@@ -6865,7 +6874,7 @@ impl Runtime {
         &mut self, ports: &[u32], publish: impl FnOnce(&mut Self, usize) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         // No author operation can observe the array until publication succeeds.
-        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let checkpoint = (self.objects.checkpoint(), self.properties, self.value_bytes);
         let result = (|| {
             let id = self.new_object(Some(ports.len()))?;
             for (index, &port) in ports.iter().enumerate() {
@@ -6877,7 +6886,7 @@ impl Runtime {
             publish(self, id)
         })();
         if result.is_err() {
-            self.objects.truncate(checkpoint.0);
+            self.objects.roll_back(&checkpoint.0, &mut self.free_objects);
             self.properties = checkpoint.1;
             self.value_bytes = checkpoint.2;
         }
@@ -8243,7 +8252,7 @@ impl Runtime {
         // Only a uniquely owned newly compiled matcher loses its charge on
         // failure; shared existing/literal/program matchers remain retained.
         let matcher_credit = if Rc::strong_count(&expression) == 1 { expression.retained_bytes } else { 0 };
-        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let checkpoint = (self.objects.checkpoint(), self.properties, self.value_bytes);
         let result = (|| {
             let id = self.new_object(None)?;
             self.objects[id].regexp = Some(expression);
@@ -8262,7 +8271,7 @@ impl Runtime {
             Ok(Value::Object(id))
         })();
         if result.is_err() {
-            self.objects.truncate(checkpoint.0);
+            self.objects.roll_back(&checkpoint.0, &mut self.free_objects);
             self.properties = checkpoint.1;
             self.value_bytes = checkpoint.2;
             self.release_regexp(matcher_credit)?;
@@ -8486,10 +8495,7 @@ impl Runtime {
 
 
     fn object(&self, id: usize) -> Result<&Object, Fault> {
-        self.objects
-            .get(id)
-            .filter(|object| !object.retired)
-            .ok_or_else(|| Fault::new("Invalid object handle."))
+        self.objects.get(id).ok_or_else(|| Fault::new("Invalid object handle."))
     }
 
     fn property_limit_fault(&self, object: &Object) -> Fault {
@@ -8505,8 +8511,10 @@ impl Runtime {
 
     fn new_object(&mut self, length: Option<usize>) -> Result<usize, Fault> {
         self.step()?;
+        #[cfg(test)]
+        if transient_roots::COLLECT_FOR_EVERY_OBJECT.get() { self.collect_in_test()?; }
         if self.objects.len() >= self.limits.heap.objects && self.free_objects.is_empty() {
-            self.collect_plain_object_candidates_at_entry()?;
+            self.collect_for_new_object(0)?;
             if self.free_objects.is_empty() {
                 return Err(Fault::new(
                     format!("Object identity limit reached ({} per document).", self.limits.heap.objects),
@@ -8517,59 +8525,17 @@ impl Runtime {
             return Err(Fault::new(format!("Array length limit reached ({}).", self.limits.heap.array_length)));
         }
         let object = Object {
-            retired: false,
             realm: self.active_realm,
-            proxy: None,
-            date: None,
-            url: None,
-            headers: None,
-            response: None,
-            request: None,
-            fetch_body_stream: None,
-            writable_stream: None,
-            stream_strategy: None,
-            blob: None,
-            media_source: None,
-            source_buffer: None,
-            file_reader: None,
-            form_data: None,
-            rect: None,
-            dom_exception: None,
-            primitive: None,
-            promise: None,
-            arguments: None,
-            binary: None,
-            crypto_key: None,
-            collection: None,
-            iterator: None,
-            generator: None,
-            text: None,
-            properties: StringProperties::new(),
-            symbol_properties: BTreeMap::new(),
             length,
-            length_writable: true,
-            extensible: true,
-            immutable_prototype: false,
-            window_named_properties: false,
-            next_order: 0,
-            error_name: None,
-            error_data: false,
-            regexp: None,
             prototype: if length.is_some() {
                 self.array_prototype.or(self.object_prototype)
             } else {
                 self.object_prototype
             }
             .map(Ordinary::Object),
+            ..Object::blank()
         };
-        if let Some(id) = self.free_objects.pop() {
-            debug_assert!(self.objects[id].retired);
-            self.objects[id] = object;
-            return Ok(id);
-        }
-        let id = self.objects.len();
-        self.objects.push(object);
-        Ok(id)
+        Ok(self.objects.insert(object, &mut self.free_objects))
     }
 
     fn get_property(&mut self, id: usize, name: &str) -> Result<Value, Fault> {

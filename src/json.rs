@@ -820,7 +820,7 @@ impl Runtime {
             return Err(Fault::new(format!("JSON source limit reached ({max_source} bytes).")));
         }
         self.work(source.bytes())?;
-        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let checkpoint = (self.objects.checkpoint(), self.properties, self.value_bytes);
         let mut reader = Reader {
             source,
             at: 0,
@@ -831,7 +831,7 @@ impl Runtime {
         if result.is_err() {
             // Invalid JSON cannot publish any of these fresh identities. Undo
             // only its allocations; spent execution/copy budgets stay spent.
-            self.objects.truncate(checkpoint.0);
+            self.objects.roll_back(&checkpoint.0, &mut self.free_objects);
             self.properties = checkpoint.1;
             self.value_bytes = checkpoint.2;
         }

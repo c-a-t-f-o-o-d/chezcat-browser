@@ -1454,7 +1454,6 @@ impl Runtime {
             }, method),
             AttributeOperation::Native(builtin) => (Function::Native(builtin), display_name.as_str()),
         };
-        let first_object = self.objects.len();
         let allocation = self.insert_function_slot(function)?;
         let result = self.initialize_function_properties(allocation, initial_name, usize::from(setter), false)
             .and_then(|()| {
@@ -1468,14 +1467,12 @@ impl Runtime {
             // A nonconstructible accessor creates just its own ordinary
             // properties object. No author code runs before publication.
             if self.function_is_occupied(allocation.id) {
+                let unpublished = self.function_properties[allocation.id];
                 self.rollback_unpublished_function(allocation)?;
-            }
-            if self.objects.len() > first_object {
-                debug_assert_eq!(self.objects.len(), first_object + 1);
-                let unpublished = self.objects.pop().unwrap();
-                self.properties -= unpublished.properties.len();
-                for (key, property) in unpublished.properties {
-                    self.value_bytes -= key.byte_len() + property.value.bytes();
+                if let Some(object) = self.objects.get(unpublished) {
+                    self.properties -= object.properties.len();
+                    self.value_bytes -= object.properties.iter().map(|(key, property)| key.byte_len() + property.value.bytes()).sum::<usize>();
+                    self.objects.discard(unpublished, &mut self.free_objects);
                 }
             }
             return Err(error);

@@ -816,7 +816,7 @@ impl Runtime {
         prepare: impl FnOnce(&mut Self, &mut bool) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let (objects, properties, values, binary) = (
-            self.objects.len(),
+            self.objects.checkpoint(),
             self.properties,
             self.value_bytes,
             self.retained_binary,
@@ -824,7 +824,7 @@ impl Runtime {
         let mut retain = false;
         let result = prepare(self, &mut retain);
         if !retain {
-            self.objects.truncate(objects);
+            self.objects.roll_back(&objects, &mut self.free_objects);
             self.properties = properties;
             self.value_bytes = values;
             self.retained_binary = binary;

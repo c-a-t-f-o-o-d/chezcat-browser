@@ -29,9 +29,8 @@ impl Runtime {
             let id = runtime.new_object(None)?;
             if let Err(error) = runtime.define_host_attribute(id, owner, "location", GET, Some(SET))
             {
-                debug_assert_eq!(runtime.objects.len(), id + 1);
                 debug_assert!(runtime.objects[id].properties.is_empty());
-                runtime.objects.pop();
+                runtime.objects.discard(id, &mut runtime.free_objects);
                 return Err(error);
             }
             runtime.objects[id]
