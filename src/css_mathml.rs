@@ -1,0 +1,180 @@
+//! Default values, presentational attributes and math properties of MathML
+//! elements. Script sizes follow the change in math-depth from the parent.
+use super::*;
+
+/// Inherited values that select mathematical spacing, size and italics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MathStyle {
+    pub(crate) depth: i16,
+    /// math-style: compact. Formulas in running text save height.
+    pub(crate) compact: bool,
+    /// math-shift: compact. Superscripts below a bar rise less.
+    pub(crate) cramped: bool,
+    /// text-transform: math-auto. A single letter becomes italic.
+    pub(crate) auto: bool,
+}
+
+/// The place of a child in its parent: its element position, counted from
+/// zero, and whether an mprescripts element comes before it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Place { pub(super) index: usize, pub(super) prescript: bool }
+
+const SCRIPT_SCALE: f32 = 0.71;
+const MAX_DEPTH: i16 = 1000;
+
+fn truth(doc: &Document, node: usize, name: &str) -> Option<bool> {
+    let value = doc.attr(node, name)?;
+    if value.eq_ignore_ascii_case("true") { Some(true) } else if value.eq_ignore_ascii_case("false") { Some(false) } else { None }
+}
+
+/// User agent rules and attribute hints, in that order.
+pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: usize, tag: &str,
+    owner: Option<(usize, &str)>, place: Place) {
+    let Place { index, prescript } = place;
+    let mut inherit_size = tag == "math";
+    match tag {
+        "math" => {
+            let block = doc.attr(node, "display").is_some_and(|value| value.eq_ignore_ascii_case("block"));
+            if block { style.display = Display::Block; }
+            style.math = MathStyle { depth: 0, compact: !block, cramped: false, auto: false };
+            style.font_families = vec!["math".into()];
+            style.font_weight = 400;
+            style.bold = false;
+            style.italic = false;
+            style.line_height = LineHeight::Normal;
+            style.line_height_known = true;
+            style.text_indent = TextIndent::default();
+            style.letter_spacing = Length::Px(0.0);
+            style.word_spacing = Length::Px(0.0);
+            style.spacing_rtl = false;
+        }
+        "mi" => style.math.auto = true,
+        "merror" => {
+            style.border_width = [Length::Px(1.0); 4];
+            style.border_solid = [true; 4];
+            style.border_color = [Some(0xff0000); 4];
+            style.background = Some(0xffffe0);
+        }
+        "mphantom" => style.visible = false,
+        "mtable" => style.math.compact = true,
+        "mtd" => {
+            style.align = Align::Center;
+            // The vertical value is half of the usual x-height.
+            style.padding = [Length::Em(0.23), Length::Em(0.4), Length::Em(0.23), Length::Em(0.4)];
+        }
+        "mfrac" => { style.padding[1] = Length::Px(1.0); style.padding[3] = Length::Px(1.0); }
+        "msqrt" | "mroot" => style.math.cramped = true,
+        _ => {}
+    }
+    if let Some((parent_node, parent_tag)) = owner {
+        let accent = |name| truth(doc, parent_node, name) == Some(true);
+        match parent_tag {
+            "semantics" | "maction" if index > 0 => style.display = Display::None,
+            "mfrac" => {
+                if parent.math.compact { style.math.depth += 1; }
+                style.math.compact = true;
+                style.math.cramped |= index == 1;
+            }
+            "mroot" if index > 0 => { style.math.depth += 2; style.math.compact = true; }
+            "msub" | "msup" | "msubsup" | "mmultiscripts" | "munder" | "mover" | "munderover" if index > 0 => {
+                style.math.depth += 1;
+                style.math.compact = true;
+                inherit_size |= match (parent_tag, index) {
+                    ("munder" | "munderover", 1) => accent("accentunder"),
+                    ("mover", 1) | ("munderover", 2) => accent("accent"),
+                    _ => false,
+                };
+                style.math.cramped |= match parent_tag {
+                    "msub" | "msubsup" => index == 1,
+                    // Subscripts come first in each pair.
+                    "mmultiscripts" => index % 2 == usize::from(!prescript),
+                    _ => false,
+                };
+            }
+            "mover" | "munderover" => style.math.cramped |= accent("accent"),
+            _ => {}
+        }
+    }
+    if let Some(level) = doc.attr(node, "scriptlevel").map(str::trim) {
+        if let Ok(value) = level.parse::<i16>() {
+            style.math.depth = if level.starts_with(['+', '-']) { parent.math.depth.saturating_add(value) } else { value };
+            inherit_size = false;
+        }
+    }
+    if let Some(display) = truth(doc, node, "displaystyle") { style.math.compact = !display; }
+    style.math.depth = style.math.depth.clamp(-MAX_DEPTH, MAX_DEPTH);
+    if !inherit_size { resize(style, parent); }
+    if let Some(dir) = doc.attr(node, "dir") {
+        if dir.eq_ignore_ascii_case("rtl") { style.spacing_rtl = true; }
+        if dir.eq_ignore_ascii_case("ltr") { style.spacing_rtl = false; }
+    }
+    let hint = |name| doc.attr(node, name).filter(|value| value.len() <= 256).map(|value| value.trim().to_ascii_lowercase());
+    if let Some(value) = hint("mathcolor").and_then(|value| color(&value)) { style.color = value; }
+    if let Some(value) = hint("mathbackground").and_then(|value| color(&value)) { style.background = Some(value); }
+    if let Some(value) = hint("mathsize") {
+        // Keywords are not lengths. An unknown viewport leaves the size alone.
+        if let Some(length) = parse_length(&value, false, false) {
+            if let Some(size) = font_size_computed(length, parent.font_size, style.root_font_size, None) { style.font_size = size; }
+        }
+    }
+    if tag == "mi" && hint("mathvariant").as_deref() == Some("normal") { style.math.auto = false; }
+}
+
+/// font-size: math.
+fn resize(style: &mut Style, parent: &Style) {
+    let steps = i32::from(style.math.depth) - i32::from(parent.math.depth);
+    style.font_size = (parent.font_size * SCRIPT_SCALE.powi(steps)).clamp(1.0, 256.0);
+}
+
+pub(super) fn property(name: &str) -> bool {
+    matches!(name, "math-style" | "math-shift" | "math-depth" | "text-transform")
+}
+
+/// Author declarations in ascending priority. The font size follows a changed
+/// depth here, so a later font-size declaration still wins.
+pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl Iterator<Item = &'a Declaration>,
+    variables: &custom_properties::Variables, budget: &mut custom_properties::Budget) {
+    let depth = style.math.depth;
+    let base = style.math;
+    for declaration in declarations.filter(|declaration| property(&declaration.name)) {
+        let substituted;
+        let value = if custom_properties::has_var(&declaration.value) {
+            match variables.substitute(&declaration.value, budget) {
+                Ok(Some(value)) => { substituted = value; substituted.as_str() }
+                _ => "unset",
+            }
+        } else { declaration.value.as_str() };
+        let value = value.trim().to_ascii_lowercase();
+        let from = match value.as_str() {
+            "inherit" | "unset" => Some(parent.math),
+            "initial" => Some(MathStyle::default()),
+            "revert" | "revert-layer" => Some(base),
+            _ => None,
+        };
+        let math = &mut style.math;
+        match (declaration.name.as_str(), value.as_str()) {
+            ("math-style", _) if from.is_some() => math.compact = from.unwrap().compact,
+            ("math-shift", _) if from.is_some() => math.cramped = from.unwrap().cramped,
+            ("math-depth", _) if from.is_some() => math.depth = from.unwrap().depth,
+            ("text-transform", _) if from.is_some() => math.auto = from.unwrap().auto,
+            ("math-style", "normal" | "compact") => math.compact = value == "compact",
+            ("math-shift", "normal" | "compact") => math.cramped = value == "compact",
+            ("math-depth", "auto-add") => math.depth = parent.math.depth + i16::from(parent.math.compact),
+            ("math-depth", _) => {
+                let added = value.strip_prefix("add(").and_then(|rest| rest.strip_suffix(')'));
+                if let Ok(number) = added.unwrap_or(&value).trim().parse::<i16>() {
+                    math.depth = if added.is_some() { parent.math.depth.saturating_add(number) } else { number };
+                }
+            }
+            ("text-transform", "math-auto") => math.auto = true,
+            ("text-transform", "none" | "uppercase" | "lowercase" | "capitalize" | "full-width" | "full-size-kana") => math.auto = false,
+            _ => {}
+        }
+        math.depth = math.depth.clamp(-MAX_DEPTH, MAX_DEPTH);
+    }
+    if style.math.depth != depth { resize(style, parent); }
+}
+
+#[cfg(test)]
+#[path = "css_mathml_tests.rs"]
+mod tests;

@@ -996,3 +996,78 @@ fn contours_expose_em_unit_points_for_vector_text() {
     assert!(font.contours(font.glyph_index(' ')).unwrap().is_empty());
     assert!(font.contours(u16::MAX).is_err());
 }
+
+/// Bytes with holes that later offsets fill, for one MATH table.
+fn math_table() -> Vec<u8> {
+    let mut data = vec![0u8; 10 + 214];
+    put16(&mut data, 0, 1);
+    put16(&mut data, 4, 10);
+    for (at, value) in [(0, 70i16), (2, 50), (6, 1200), (12, 250), (16, 450), (24, 200), (28, 350), (32, 100), (36, 400), (40, 300),
+        (44, 120), (48, 380), (52, 160), (56, 350), (60, 50), (64, 110), (68, 160), (72, 120), (76, 300), (80, 420), (84, 640),
+        (88, 380), (92, 720), (96, 130), (100, 330), (104, 300), (108, 320), (112, 110), (116, 120), (120, 400), (124, 600),
+        (128, 500), (132, 700), (136, 50), (140, 100), (144, 40), (148, 50), (152, 100), (164, 150), (172, 40), (176, 160), (184, 40),
+        (188, 60), (192, 150), (196, 40), (200, 50), (204, 270), (208, -400), (212, 60)] {
+        put16(&mut data, 10 + at, value as u16);
+    }
+    let words = |values: &[i16]| values.iter().flat_map(|value| value.to_be_bytes()).collect::<Vec<u8>>();
+    // Glyph 3 is slanted and has its accent point right of its center.
+    let info = data.len() as u16;
+    put16(&mut data, 6, info);
+    data.extend(words(&[8, 22, 0, 0, /* italics */ 8, 1, 100, 0, 1, 1, 3, /* accents */ 8, 1, 400, 0, 1, 1, 3]));
+    let variants = data.len() as u16;
+    put16(&mut data, 8, variants);
+    // Glyphs 3 and 7 grow vertically, glyph 4 horizontally.
+    data.extend(words(&[50, 16, 24, 2, 1, 30, 30, 78, /* vertical */ 1, 2, 3, 7, /* horizontal */ 1, 1, 4,
+        /* construction */ 12, 2, 3, 700, 7, 1000, /* assembly */ 60, 0, 3, 3, 0, 100, 700, 0, 4, 100, 100, 600, 1, 3, 100, 0, 700, 0,
+        /* construction */ 12, 2, 4, 600, 2, 680, 60, 0, 1, 4, 100, 100, 600, 1]));
+    data
+}
+
+/// The geometric font with mathematical data and a few operator characters.
+pub(crate) fn math_fixture() -> Vec<u8> {
+    let mut data = tables();
+    let mappings = [(32u32, 1u32), (40, 3), (41, 3), (43, 4), (49, 2), (65, 2), (86, 3), (102, 3), (111, 4), (0x2192, 4), (0x2211, 7),
+        (0x221a, 7), (0x1d453, 3)];
+    let cmap = data.get_mut(b"cmap").unwrap();
+    cmap.truncate(28);
+    put32(cmap, 16, (16 + mappings.len() * 12) as u32);
+    put32(cmap, 24, mappings.len() as u32);
+    for (code, glyph) in mappings {
+        for value in [code, code, glyph] { cmap.extend(value.to_be_bytes()); }
+    }
+    data.insert(*b"MATH", math_table());
+    sfnt(data)
+}
+
+/// Two faces that share one file. Only the second one has the MATH table.
+fn collection() -> Vec<u8> {
+    let (plain, math) = (fixture_font(), math_fixture());
+    let mut out = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
+    let starts = [20usize, 20 + plain.len()];
+    for start in starts { out.extend((start as u32).to_be_bytes()); }
+    for (start, face) in starts.into_iter().zip([plain, math]) {
+        let at = out.len();
+        out.extend(&face);
+        for index in 0..usize::from(u16_at(&face, 4).unwrap()) {
+            let record = 12 + 16 * index + 8;
+            put32(&mut out, at + record, u32_at(&face, record).unwrap() + start as u32);
+        }
+    }
+    out
+}
+
+#[test]
+fn font_collection_supplies_the_face_with_mathematical_data() {
+    let font = Font::parse_math(&collection()).unwrap();
+    let single = Font::parse_math(&math_fixture()).unwrap();
+    assert_eq!(font.math_data(), single.math_data());
+    assert_eq!(font.glyph_index('√'), 7);
+    assert_eq!(font.bounds(7), Some([0.05, 0.0, 0.65, 0.7]));
+    assert_eq!(font.rasterize(7, 30.0).unwrap().coverage, single.rasterize(7, 30.0).unwrap().coverage);
+    assert!(Font::parse_math(&fixture_font()).unwrap_err().contains("MATH"));
+    assert!(Font::parse(&collection()).unwrap_err().contains("collections"), "page fonts keep one face per file");
+    let mut damaged = collection();
+    put32(&mut damaged, 16, u32::MAX);
+    assert!(Font::parse_math(&damaged).is_err());
+    for length in [0, 3, 8, 14, 19, 30, 400] { assert!(Font::parse_math(&collection()[..length]).is_err(), "{length}"); }
+}

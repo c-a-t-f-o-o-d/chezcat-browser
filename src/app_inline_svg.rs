@@ -10,6 +10,8 @@ pub(super) struct Source {
     geometry:Vec<crate::image::SvgStyle>,
     intrinsic: Option<(usize, usize)>,
     viewport: Option<(usize, usize)>,
+    /// Layout draws a MathML root. Its pixels stay valid for the same picture.
+    formula: Option<std::sync::Arc<crate::mathml::Picture>>,
 }
 
 // Count each admitted source once per traversal. Previously every SVG root
@@ -351,7 +353,8 @@ impl WorkerSvg {
         images: &Images, sizes: &HashMap<usize, (usize, usize)>, old_inline: &std::collections::HashSet<usize>,
         cascade: Option<css::CascadeOutput>, reuse_sources: bool,
         interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
-        if self.sources.is_empty() && old_inline.is_empty() && !document.nodes.iter().any(|n| n.namespace == Namespace::Svg) {
+        if self.sources.is_empty() && old_inline.is_empty() && !(0..document.nodes.len())
+            .any(|n| document.nodes[n].namespace == Namespace::Svg || crate::mathml::is_root(document, n)) {
             return None;
         }
         let mut images = images.clone();
@@ -428,10 +431,12 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
             let Some(source) = sources.get_mut(&node) else {
                 continue;
             };
+            let formula = page.formulas.get(&node);
+            if formula.is_some() && formula == source.formula.as_ref() && images.contains_key(&node) { continue; }
             if source.viewport == Some(target) && images.contains_key(&node) {
                 continue;
             }
-            if images
+            if formula.is_none() && images
                 .get(&node)
                 .is_some_and(|image| (image.width, image.height) == target)
             {
@@ -440,7 +445,11 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
             }
             source.viewport = None;
             images.remove(&node);
-            let bitmap = crate::image::decode_svg_context(
+            source.formula = None;
+            let bitmap = if let Some(formula) = formula {
+                formula.paint(&|| !interrupt.is_some_and(|signal| signal.is_cancelled())
+                    && started.elapsed() <= std::time::Duration::from_secs(45))
+            } else { crate::image::decode_svg_context(
                 source.text.as_bytes(),
                 Some(target),
                 &source.geometry,
@@ -451,7 +460,7 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
                         Ok(())
                     }
                 },
-            );
+            ) };
             match bitmap {
                 Ok(bitmap) => {
                     let used = images.values().try_fold(0usize, |n, image| {
@@ -473,6 +482,7 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
                     {
                         images.insert(node, std::sync::Arc::new(bitmap));
                         source.viewport = Some(target);
+                        source.formula = formula.cloned();
                     } else {
                         success=false;
                         *status =
@@ -611,6 +621,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                                 geometry,
                                 intrinsic,
                                 viewport,
+                                formula: None,
                             },
                         );
                     }
@@ -620,6 +631,20 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                         *status = format!("Inline SVG was not painted: {error}");
                     }
                 }
+                continue;
+            }
+            if crate::mathml::is_root(document, id) {
+                // Layout supplies the picture. This entry only owns its pixels.
+                let source = previous.remove(&id).filter(|source| source.formula.is_some()).unwrap_or_else(|| {
+                    images.remove(&id);
+                    Source { text: String::new(), geometry: Vec::new(), intrinsic: None, viewport: None, formula: None }
+                });
+                if sources.try_reserve(1).is_err() {
+                    images.remove(&id);
+                    success=false;*status="Inline SVG source cache reservation failed.".into();
+                    continue;
+                }
+                sources.insert(id, source);
                 continue;
             }
             // Template descendants have their own inert tree, never a viewport.
@@ -929,3 +954,7 @@ mod presentation_tests;
 #[cfg(test)]
 #[path = "app_svg_content_tests.rs"]
 mod content_tests;
+
+#[cfg(test)]
+#[path = "app_mathml_tests.rs"]
+mod mathml_tests;

@@ -91,6 +91,8 @@ impl Face {
 #[derive(Clone, Debug, Default)]
 pub struct Book {
     faces: Vec<Arc<Face>>,
+    /// Whether this book may use the named system mathematical font.
+    system: bool,
     pub(crate) page_fonts: PageFonts,
 }
 
@@ -155,6 +157,7 @@ impl Book {
         let remaining = 96usize.saturating_sub(self.faces.len());
         self.faces
             .extend(other.faces.iter().take(remaining).cloned());
+        self.system |= other.system;
         self.page_fonts = other.page_fonts.clone();
     }
 
@@ -235,6 +238,31 @@ impl Book {
 
     pub fn local(&self, name: &str, weight: u16, italic: bool) -> Option<Arc<Face>> {
         self.best(name, weight, italic, None, true)
+    }
+
+    /// Mathematical text uses the "math" family before the text families. A
+    /// page font under one of these names wins over the system font.
+    pub(crate) fn select_math(
+        &self, families: &[String], weight: u16, italic: bool, character: Option<char>,
+    ) -> Option<Arc<Face>> {
+        for family in families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]) {
+            if let Some(face) = self.best(family, weight, italic, character, false) {
+                return Some(face);
+            }
+            if ["math", "Cambria Math"].iter().any(|name| name.eq_ignore_ascii_case(family)) {
+                if let Some(face) = self.math().filter(|face| character.is_none_or(|ch| face.supports(ch))) {
+                    return Some(face);
+                }
+            }
+        }
+        None
+    }
+
+    /// The system font with mathematical layout data, read on first use.
+    pub(crate) fn math(&self) -> Option<Arc<Face>> {
+        static MATH: OnceLock<Option<Arc<Face>>> = OnceLock::new();
+        if !self.system { return None; }
+        MATH.get_or_init(load_math).clone()
     }
 
     fn select_for(
@@ -337,8 +365,23 @@ fn system_face(
     }));
 }
 
+fn load_math() -> Option<Arc<Face>> {
+    #[cfg(windows)]
+    let (path, family) = (std::env::var_os("WINDIR").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"Fonts\cambria.ttc"), "Cambria Math");
+    #[cfg(not(windows))]
+    let (path, family) = (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"), "DejaVu Math TeX Gyre");
+    let bytes = crate::navigation::read_limited(&path, 16 * 1024 * 1024).ok()?;
+    let font = Font::parse_math(&bytes).ok()?;
+    Some(Arc::new(Face {
+        font: Arc::new(font), family: family.into(), weight: 400, italic: false, aliases: vec!["math".into()],
+        ranges: Vec::new(), web: false, cache: Mutex::new(GlyphCache::default()),
+    }))
+}
+
 fn load_system() -> Book {
     let mut book = Book::empty();
+    book.system = true;
     #[cfg(windows)]
     {
         let directory = std::env::var_os("WINDIR")

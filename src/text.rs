@@ -380,6 +380,12 @@ impl Shape {
         bounds
     }
 
+    /// Caret positions for text that a picture draws. There is nothing to paint.
+    pub(crate) fn placed(characters: usize, width: i32, ascent: i32, descent: i32) -> Self {
+        let step = |index: usize| (i64::from(width.max(0)) * index as i64 / characters.max(1) as i64) as i32;
+        Self { glyphs: Vec::new(), positions: (0..=characters).map(step).collect(), size: 1.0, scale: 1, ascent, descent, non_monotonic: false }
+    }
+
     pub fn width(&self) -> i32 {
         self.positions.last().copied().unwrap_or(0)
     }

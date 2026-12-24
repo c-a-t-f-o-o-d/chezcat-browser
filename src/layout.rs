@@ -592,6 +592,8 @@ pub struct ViewportLayout {
     anchor_nodes: Vec<usize>,
     pub controls: Vec<ControlBox>,
     pub(crate) button_icons: HashMap<usize, button_icon::ButtonIcon>,
+    /// Laid out formulas by their math element.
+    pub(crate) formulas: HashMap<usize, std::sync::Arc<crate::mathml::Picture>>,
     pub(crate) rendered_summaries: Vec<usize>,
     targets: Vec<String>,
     target_nodes: Vec<usize>,
@@ -1271,7 +1273,8 @@ impl ViewportLayout {
 #[derive(Clone, Copy)]
 enum AtomKind {
     Text(usize),
-    Image { item: usize, node: usize },
+    /// The text items of a formula directly precede its picture.
+    Image { item: usize, node: usize, words: usize },
     Control(usize),
     InlineBlock(Span),
 }
@@ -1535,6 +1538,7 @@ struct Engine<'a> {
     intrinsics: Vec<Option<Intrinsic>>,
     intrinsic_inline: HashMap<usize, IntrinsicInline>,
     canvas_sizes: HashMap<usize, (crate::html_canvas::NaturalDimension, crate::html_canvas::NaturalDimension)>,
+    formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
     measure_visits: usize,
     boxes: Vec<Option<BoxRecord>>,
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
@@ -1821,6 +1825,7 @@ fn format_viewport(
         anchor_nodes: Vec::new(),
         controls: Vec::new(),
         button_icons: HashMap::new(),
+        formulas: HashMap::new(),
         rendered_summaries: Vec::new(),
         targets: Vec::new(),
         target_nodes: Vec::new(),
@@ -1981,6 +1986,7 @@ fn format_viewport(
         intrinsics: vec![None; doc.nodes.len()],
         intrinsic_inline: HashMap::new(),
         canvas_sizes,
+        formulas: Default::default(),
         measure_visits: 0,
         boxes: (0..doc.nodes.len()).map(|_| None).collect(),
         inline_boxes: vec![false; doc.nodes.len()],
@@ -2319,8 +2325,15 @@ impl<'a> Engine<'a> {
         matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
             || self.video(node)
             || self.canvas(node)
-            || self.inline_svg(node)
+            || self.vector(node)
             || self.loaded_image_control(node)
+    }
+    /// Inline SVG and MathML roots draw as one picture.
+    fn vector(&self, node: usize) -> bool { self.inline_svg(node) || self.math(node) }
+    fn math(&self, node: usize) -> bool { crate::mathml::is_root(self.doc, node) }
+    fn formula(&self, node: usize) -> std::sync::Arc<crate::mathml::Picture> {
+        self.formulas.borrow_mut().entry(node).or_insert_with(|| std::sync::Arc::new(
+            crate::mathml::layout(self.doc, &self.styles, self.fonts, self.zoom, node))).clone()
     }
     fn inline_svg(&self,node:usize)->bool {self.doc.nodes[node].namespace==crate::html::Namespace::Svg&&matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="svg")}
     fn video(&self,node:usize)->bool {self.doc.nodes[node].namespace==crate::html::Namespace::Html&&matches!(&self.doc.nodes[node].kind,NodeKind::Element {tag,..} if tag=="video")}
@@ -3405,7 +3418,7 @@ impl<'a> Engine<'a> {
                     self.separate("\n");
                     return;
                 }
-                if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.inline_svg(index)) {
+                if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.vector(index)) {
                     if style.display.block_level() {
                         self.finish_line(false, 0);
                         // This item is a block, not an occupied inline line.
@@ -4669,8 +4682,8 @@ impl<'a> Engine<'a> {
                 }
             }
             NodeKind::Element { .. } if style.skip_contents => Intrinsic::default(),
-            NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.inline_svg(node) || self.loaded_image_control(node) => {
-                let width = if self.canvas(node) {
+            NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || self.loaded_image_control(node) => {
+                let width = if self.math(node) { self.formula(node).width } else if self.canvas(node) {
                     let mut intrinsic_style = (*style).clone();
                     if intrinsic_style.width.has_percentage() {
                         intrinsic_style.width = Length::Auto;
@@ -5063,7 +5076,7 @@ impl<'a> Engine<'a> {
                                     NodeKind::Text(text) | NodeKind::Cdata(text) => !text.is_empty(),
                                     NodeKind::Element { .. } => child_style.display != Display::Inline
                                         || self.replaced_image(child) || self.canvas(child) || self.video(child)
-                                        || self.inline_svg(child) || forms::kind(self.doc, child).is_some(),
+                                        || self.vector(child) || forms::kind(self.doc, child).is_some(),
                                     _ => false,
                                 };
                                 if content || outer != 0 {
@@ -6976,7 +6989,7 @@ impl<'a> Engine<'a> {
                         if !skip {
                             if tag == "br" || next_style.display.block_level()
                                 || next_style.display.atomic_inline() || self.replaced_image(node)
-                                || self.video(node) || self.canvas(node) || self.inline_svg(node)
+                                || self.video(node) || self.canvas(node) || self.vector(node)
                                 || forms::kind(self.doc, node).is_some() { return Some(width); }
                             if !self.word_preview_inline(node) { return None; }
                             if let Some(&child) = self.layout_children(node).first() {
@@ -7355,6 +7368,28 @@ impl<'a> Engine<'a> {
         Some(index)
     }
 
+    /// Text under a formula, so that find, selection and copy reach it.
+    fn formula_words(&mut self, node: usize, x: i32, y: i32, style: &Style, link: Option<usize>) -> usize {
+        let formula = self.formula(node);
+        let mut count = 0;
+        for word in &formula.words {
+            let index = self.layout.runs.len();
+            if index == MAX_RUNS || self.layout.items.len() == MAX_ITEMS { break; }
+            let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
+            self.layout.runs.push(TextRun {
+                node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
+                bold: false, italic: false, underline: false,
+                separator_before: if index == 0 { "" } else { self.pending_separator },
+                link, pixel_width: shape.width(), shaped: Some(shape),
+            });
+            self.run_nodes.push(word.node);
+            self.pending_separator = "";
+            self.layout.items.push(PaintItem::Text(index));
+            count += 1;
+        }
+        count
+    }
+
     fn retain_inline_strut(&mut self) {
         if self.finished() { return; }
         if let Some((ascent, descent)) = self.flow.inline_strut {
@@ -7728,6 +7763,7 @@ impl<'a> Engine<'a> {
 
     fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         if self.canvas(node) { return self.canvas_dimensions(node, style, available, height_reference); }
+        if self.math(node) { let formula = self.formula(node); return (formula.width, formula.height); }
         let natural = self.image_sizes.get(&node).copied();
         let attribute = |name| {
             self.doc
@@ -7976,6 +8012,14 @@ impl<'a> Engine<'a> {
             if !decoded_box { return; }
         }
         let horizontal = padding[3] + border[3] + padding[1] + border[1];
+        // Rows of a replaced box above the text baseline. Images stand on it.
+        let ascent = if self.math(node) {
+            let formula = self.formula(node);
+            let ascent = formula.ascent;
+            if self.layout.formulas.try_reserve(1).is_err() { return; }
+            self.layout.formulas.insert(node, formula);
+            ascent
+        } else { height };
         if style.display.block_level() {
             let spare = (available - width - horizontal - margin[3] - margin[1]).max(0);
             match (
@@ -7988,6 +8032,8 @@ impl<'a> Engine<'a> {
                 }
                 (true, false) => margin[3] = spare,
                 (false, true) => margin[1] = spare,
+                // A display formula fills the line and centers its content.
+                _ if self.math(node) => margin[3] += spare / 2,
                 _ => {}
             }
         }
@@ -8007,6 +8053,7 @@ impl<'a> Engine<'a> {
         self.flow.x += margin[3] + border[3] + padding[3];
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
+        let words = if self.math(node) { self.formula_words(node, x, y, style, link) } else { 0 };
         let item = self.layout.items.len();
         let html_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img");
@@ -8048,12 +8095,12 @@ impl<'a> Engine<'a> {
         self.used_margins.insert(node,margin);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
-            kind: AtomKind::Image { item, node },
+            kind: AtomKind::Image { item, node, words },
             x,
             y,
             width,
             height,
-            ascent: height,
+            ascent,
             line: self.line_number,
             link,
             control: self.active_label.filter(|_| link.is_none()),
@@ -8061,7 +8108,7 @@ impl<'a> Engine<'a> {
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents
-            && (self.canvas(node) || self.video(node)
+            && (self.canvas(node) || self.video(node) || self.math(node)
                 || matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img"))
         {
             self.retain_inline_strut();
@@ -8071,8 +8118,8 @@ impl<'a> Engine<'a> {
         self.flow.ascent = self
             .flow
             .ascent
-            .max(height + padding[0] + border[0] + margin[0]);
-        self.flow.descent = self.flow.descent.max(padding[2] + border[2] + margin[2]);
+            .max(ascent + padding[0] + border[0] + margin[0]);
+        self.flow.descent = self.flow.descent.max(height - ascent + padding[2] + border[2] + margin[2]);
         self.flow.line_height = self
             .flow
             .line_height
@@ -8175,7 +8222,14 @@ impl<'a> Engine<'a> {
                         self.layout.runs[run].x = atom.x;
                         self.layout.runs[run].y = atom.y;
                     }
-                    AtomKind::Image { item, .. } => {
+                    AtomKind::Image { item, words, .. } => {
+                        for word in item - words..item {
+                            if let PaintItem::Text(run) = self.layout.items[word] {
+                                let run = &mut self.layout.runs[run];
+                                run.x = run.x.saturating_add(atom.x - old_x);
+                                run.y = run.y.saturating_add(atom.y - old_y);
+                            }
+                        }
                         if let PaintItem::Image { x, y, .. } = &mut self.layout.items[item] {
                             *x = atom.x;
                             *y = atom.y;

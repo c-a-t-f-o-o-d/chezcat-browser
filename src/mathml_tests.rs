@@ -1,0 +1,293 @@
+//! MathML layout with a constructed font whose constants are round numbers.
+//! At 100 pixels one font unit is a tenth of a pixel.
+use super::*;
+
+fn book() -> Book {
+    let mut book = Book::empty();
+    book.add("Test".into(), 400, false, Arc::new(Font::parse_math(&crate::font::tests::math_fixture()).unwrap())).unwrap();
+    book
+}
+
+fn picture_with(attributes: &str, content: &str, zoom: f32) -> Picture {
+    let doc = crate::html::parse(&format!("<!doctype html><style>math{{font:100px Test}}</style><math {attributes}>{content}</math>"));
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Rc::new).collect();
+    let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).expect("a math element");
+    layout(&doc, &styles, &book(), zoom, root)
+}
+fn picture(content: &str) -> Picture { picture_with("", content, 1.0) }
+fn block(content: &str) -> Picture { picture_with("display=block", content, 1.0) }
+
+/// Glyphs as number, position and height, and rules as width and height.
+fn glyphs(picture: &Picture) -> Vec<(u16, f64, f64, f64)> {
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    picture.marks.iter().filter_map(|mark| match &mark.ink {
+        Ink::Glyph { glyph, size, .. } => Some((*glyph, round(mark.x), round(mark.y), round(size[1]))), _ => None }).collect()
+}
+fn rules(picture: &Picture) -> Vec<[f64; 4]> {
+    picture.marks.iter().filter_map(|mark| match &mark.ink {
+        Ink::Rule { width, height } => Some([mark.x, mark.y, *width, *height].map(|value| (value * 100.0).round() / 100.0)), _ => None }).collect()
+}
+
+#[test]
+fn mathml_rows_place_letters_on_one_baseline_with_operator_space() {
+    // Infix plus has 4/18 em on both sides. A single mi letter is italic.
+    let row = picture("<mi>f</mi><mo>+</mo><mn>1A</mn>");
+    let start = 68.0f64 + 10.0 + 400.0 / 18.0;
+    assert_eq!(glyphs(&row), [(3, 0.0, 0.0, 100.0), (4, (start * 100.0).round() / 100.0, 0.0, 100.0), (2, 182.44, 0.0, 100.0), (2, 250.44, 0.0, 100.0)]);
+    assert_eq!((row.ascent, row.height), (90, 110));
+    // At the start of a row the same operator is a sign without space.
+    assert_eq!(glyphs(&picture("<mo>+</mo><mn>1</mn>"))[1].1, 60.0);
+    assert_eq!(glyphs(&picture("<mtext> </mtext><mo>+</mo><mn>1</mn>"))[1].1, 60.0);
+    assert_eq!(glyphs(&picture("<mo form=infix>+</mo><mn>1</mn>"))[1].1, 104.44);
+    assert_eq!(glyphs(&picture("<mo lspace=1em rspace=0>+</mo><mn>1</mn>"))[1].1, 160.0);
+    // Kerning applies within one token.
+    assert_eq!(glyphs(&picture("<mtext>A V</mtext>")).len(), 2);
+    assert_eq!(glyphs(&picture("<mtext>AV</mtext>"))[1].1, 60.0);
+    // White space around and inside of a token collapses.
+    assert_eq!(glyphs(&picture("<mtext>\n A \n\t V  </mtext>"))[1].1, 98.0);
+}
+
+#[test]
+fn mathml_fractions_use_the_axis_and_the_style_dependent_shifts() {
+    let inline = picture("<mfrac><mn>1</mn><mn>AA</mn></mfrac>");
+    // Scripts scale by 0.71 and the bar is centered on the axis.
+    assert_eq!(rules(&inline), [[1.0, -27.0, 96.56, 4.0]]);
+    assert_eq!(glyphs(&inline), [(2, 25.14, -40.0, 71.0), (2, 1.0, 50.0, 71.0), (2, 49.28, 50.0, 71.0)]);
+    let display = block("<mfrac><mn>1</mn><mn>A</mn></mfrac>");
+    assert_eq!(glyphs(&display), [(2, 1.0, -60.0, 100.0), (2, 1.0, 70.0, 100.0)]);
+    // A nested fraction leaves display style before its size shrinks.
+    let nested = block("<mfrac><mfrac><mn>1</mn><mn>A</mn></mfrac><mn>A</mn></mfrac>");
+    assert_eq!(glyphs(&nested).iter().map(|glyph| glyph.3).collect::<Vec<_>>(), [71.0, 71.0, 100.0]);
+    // Without a bar the parts keep the larger distance of a stack.
+    let stack = picture("<mfrac linethickness=0><mn>1</mn><mn>A</mn></mfrac>");
+    assert!(rules(&stack).is_empty());
+    assert_eq!(glyphs(&stack)[1].2 - glyphs(&stack)[0].2, 80.0);
+    assert_eq!(rules(&picture("<mfrac linethickness=200%><mn>1</mn><mn>A</mn></mfrac>"))[0][3], 8.0);
+    // Three children are not a fraction.
+    assert_eq!(glyphs(&picture("<mfrac><mn>1</mn><mn>1</mn><mn>1</mn></mfrac>")).iter().map(|glyph| glyph.2).collect::<Vec<_>>(), [0.0; 3]);
+}
+
+#[test]
+fn mathml_roots_cover_their_content_and_carry_an_index() {
+    let root = picture("<msqrt><mn>1</mn><mn>A</mn></msqrt>");
+    // 70 high ink, 6 gap and 4 rule ask for 80. The next form claims 100.
+    assert_eq!(glyphs(&root)[0], (7, 0.0, -15.0, 100.0));
+    // The bar lies below the extra ascender and joins the sign.
+    assert_eq!(rules(&root), [[68.0, -85.0, 138.0, 4.0]]);
+    assert_eq!(glyphs(&root)[1..], [(2, 70.0, 0.0, 100.0), (2, 138.0, 0.0, 100.0)]);
+    assert_eq!(root.ascent, 90);
+    let cube = picture("<mroot><mn>1</mn><mn>A</mn></mroot>");
+    // The index starts after the kern of 27, at half the size.
+    let index = glyphs(&cube).into_iter().find(|glyph| glyph.3 < 60.0).unwrap();
+    assert_eq!((index.1, index.3), (27.0, 50.41));
+    assert!(index.2 < -35.0 && index.2 > -60.0, "{index:?}");
+    assert_eq!(glyphs(&cube).len(), 3);
+}
+
+#[test]
+fn mathml_scripts_follow_shifts_gaps_and_slant() {
+    assert_eq!(glyphs(&picture("<msup><mn>1</mn><mn>A</mn></msup>")), [(2, 0.0, 0.0, 100.0), (2, 68.0, -40.0, 71.0)]);
+    // Below a root superscripts rise less.
+    let cramped = picture("<msqrt><msup><mn>1</mn><mn>A</mn></msup></msqrt>");
+    assert_eq!(glyphs(&cramped).last().unwrap().2, -32.0);
+    // A slanted base moves the superscript right, not the subscript.
+    let both = glyphs(&picture("<msubsup><mi>f</mi><mn>1</mn><mn>A</mn></msubsup>"));
+    assert_eq!((both[1].1, both[2].1), (68.0, 78.0));
+    assert!((both[1].2 - 49.7 - both[2].2 - 16.0).abs() < 0.01, "the scripts keep their gap");
+    let pre = glyphs(&picture("<mmultiscripts><mn>A</mn><mn>1</mn><mrow/><mprescripts/><mn>1</mn><mrow/></mmultiscripts>"));
+    assert_eq!(pre.iter().map(|glyph| glyph.3).collect::<Vec<_>>(), [71.0, 100.0, 71.0]);
+    assert!(pre[0].1 < pre[1].1 && pre[1].1 < pre[2].1 && pre[0].2 == pre[2].2, "{pre:?}");
+    // An odd number of scripts makes it a plain row.
+    let odd = glyphs(&picture("<mmultiscripts><mn>A</mn><mn>1</mn></mmultiscripts>"));
+    assert_eq!(odd[1].2, 0.0);
+}
+
+#[test]
+fn mathml_limits_move_beside_a_compact_operator() {
+    let sum = "<munderover><mo>∑</mo><mn>1</mn><mn>A</mn></munderover>";
+    let tall = glyphs(&block(sum));
+    assert_eq!(tall[0].0, 3, "display style takes the larger form");
+    assert!(tall[1].2 > 40.0 && tall[2].2 < -80.0, "{tall:?}");
+    let short = glyphs(&picture(sum));
+    assert_eq!(short[0].0, 7);
+    assert!(short[1].1 >= 70.0 && short[2].1 >= 70.0, "{short:?}");
+    let fixed = glyphs(&picture("<munderover><mo movablelimits=false>∑</mo><mn>1</mn><mn>A</mn></munderover>"));
+    assert!(fixed[1].1 < 70.0 && fixed[2].1 < 70.0, "{fixed:?}");
+    // An accent keeps the size and follows the accent point of its base.
+    let accent = glyphs(&picture("<mover accent=true><mi>f</mi><mn>1</mn></mover>"));
+    assert_eq!((accent[1].1 - accent[0].1, accent[1].3), (40.0 - 34.0, 100.0));
+    assert_eq!(accent[1].2, -70.0);
+    assert_eq!(glyphs(&picture("<mover><mi>f</mi><mn>1</mn></mover>"))[1].3, 71.0);
+}
+
+#[test]
+fn mathml_operators_stretch_over_their_row() {
+    // Glyph 3 grows by its next form, then by an assembly.
+    let plain = glyphs(&picture("<mo>(</mo><mn>1</mn><mo>)</mo>"));
+    assert_eq!(plain.iter().map(|glyph| glyph.0).collect::<Vec<_>>(), [7, 2, 7]);
+    let tall = "<mspace height=100px depth=50px />";
+    let grown = picture(&format!("<mo>(</mo>{tall}<mo>)</mo>"));
+    let parts: Vec<_> = glyphs(&grown).into_iter().filter(|glyph| glyph.1 == 0.0).collect();
+    assert_eq!(parts.iter().map(|glyph| glyph.0).collect::<Vec<_>>(), [3, 4, 3]);
+    // The row needs 75 on both sides of the axis. One repeated part gives 90.
+    let ink = |picture: &Picture| picture.marks.iter().fold((0.0f64, 0.0f64), |(top, bottom), mark| match &mark.ink {
+        Ink::Glyph { font, glyph, size, .. } => { let edges = font.bounds(*glyph).unwrap(); (top.min(mark.y - edges[3] * size[1]), bottom.max(mark.y - edges[1] * size[1])) }
+        _ => (top, bottom) });
+    let (top, bottom) = ink(&grown);
+    assert!((top + 115.0).abs() < 0.1 && (bottom - 65.0).abs() < 0.1, "{top} {bottom}");
+    // The same row without stretching, and with a limit.
+    assert_eq!(glyphs(&picture(&format!("<mo stretchy=false>(</mo>{tall}"))).len(), 1);
+    assert_eq!(glyphs(&picture(&format!("<mo maxsize=80px>(</mo>{tall}"))).len(), 1);
+    // Arrows stretch over their label instead.
+    let arrow = glyphs(&picture("<mover><mo>→</mo><mspace width=200px /></mover>"));
+    assert!(arrow.len() > 2 && arrow.iter().all(|glyph| glyph.0 == 4 && glyph.2 == arrow[0].2), "{arrow:?}");
+    // A font without larger forms gives a scaled glyph.
+    let doc = crate::html::parse("<!doctype html><style>math{font:100px Plain}</style><math><mo stretchy=true>A</mo><mspace height=200px /></math>");
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Rc::new).collect();
+    let mut plain = Book::empty();
+    plain.add("Plain".into(), 400, false, Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
+    let scaled = layout(&doc, &styles, &plain, 1.0, root);
+    let [(2, _, _, height)] = glyphs(&scaled)[..] else { panic!("{:?}", glyphs(&scaled)) };
+    assert!((height - 200.0 / 0.7).abs() < 0.1, "{height}");
+}
+
+#[test]
+fn mathml_tables_align_columns_and_center_on_the_axis() {
+    let cell = "<mtd style='padding:0'><mspace width=20px height=10px depth=0px /></mtd>";
+    let wide = "<mtd style='padding:0;background:#0f0'><mspace width=60px height=30px depth=10px /></mtd>";
+    let table = picture(&format!("<mtable><mtr>{cell}{wide}</mtr><mtr>{wide}{cell}</mtr></mtable>"));
+    assert_eq!((table.width, table.ascent, table.height), (120, 65, 80));
+    assert_eq!(rules(&table), [[60.0, -65.0, 60.0, 40.0], [0.0, -25.0, 60.0, 40.0]]);
+    let span = picture(&format!("<mtable><mtr><mtd columnspan=2 style='padding:0;background:#0f0'><mspace width=150px height=5px /></mtd></mtr><mtr>{cell}{wide}</mtr></mtable>"));
+    assert_eq!((span.width, rules(&span).iter().map(|rule| rule[2]).fold(0.0, f64::max)), (150, 150.0));
+    let tall = picture(&format!("<mtable><mtr><mtd rowspan=2 style='padding:0;background:#0f0'><mspace width=5px height=90px /></mtd>{cell}</mtr><mtr>{cell}</mtr></mtable>"));
+    // The tall cell sets the first baseline, so the second row adds its 10.
+    assert_eq!((tall.width, tall.height, rules(&tall)[0]), (25, 100, [0.0, -75.0, 5.0, 100.0]));
+}
+
+#[test]
+fn mathml_boxes_spaces_and_hidden_content() {
+    let padded = picture("<mpadded width=100px height=20px depth=10px lspace=5px voffset=3px><mn>1</mn></mpadded>");
+    assert_eq!((padded.width, glyphs(&padded)[0]), (100, (2, 5.0, -3.0, 100.0)));
+    // An error box has a border and a background behind its content.
+    assert_eq!(rules(&picture("<merror><mn>1</mn></merror>")).len(), 5);
+    let phantom = picture("<mphantom><mn>1</mn></mphantom><mn>A</mn>");
+    assert_eq!(glyphs(&phantom), [(2, 68.0, 0.0, 100.0)]);
+    let alternatives = picture("<semantics><mn>1</mn><annotation>AAAA</annotation><annotation-xml><mn>A</mn></annotation-xml></semantics>");
+    assert_eq!((alternatives.width, glyphs(&alternatives).len()), (68, 1));
+    assert_eq!(glyphs(&picture("<mn>1</mn><mn style='display:none'>1</mn><unknown><mn>A</mn></unknown>")).len(), 2);
+    // An unavailable character stays visible as a box.
+    assert_eq!(rules(&picture("<mi>ж</mi>")).len(), 4);
+    let empty = picture("");
+    assert_eq!((empty.width, empty.height), (0, 0));
+}
+
+#[test]
+fn mathml_right_to_left_mirrors_the_layout() {
+    let forward = picture("<msup><mn>1</mn><mn>A</mn></msup><mo>→</mo><mi>o</mi>");
+    let backward = picture_with("dir=rtl", "<msup><mn>1</mn><mn>A</mn></msup><mo>→</mo><mi>o</mi>", 1.0);
+    assert_eq!(forward.width, backward.width);
+    let order = |picture: &Picture| { let mut list = glyphs(picture); list.sort_by(|a, b| a.1.total_cmp(&b.1)); list.iter().map(|glyph| (glyph.0, glyph.3)).collect::<Vec<_>>() };
+    let mut reversed = order(&backward);
+    reversed.reverse();
+    assert_eq!(order(&forward), reversed);
+}
+
+#[test]
+fn mathml_pictures_scale_paint_and_compare() {
+    let formula = "<mfrac><mi>f</mi><mn>1</mn></mfrac>";
+    let (one, two) = (picture_with("", formula, 1.0), picture_with("", formula, 2.0));
+    assert!((two.width - 2 * one.width).abs() <= 3 && (two.height - 2 * one.height).abs() <= 1);
+    let again = |color: u32| Picture { marks: one.marks.iter().cloned().map(|mark| Mark { color, ..mark }).collect(), words: Vec::new(), ..one };
+    assert_eq!(one, again(one.marks[0].color));
+    assert_ne!(one, again(0x123456));
+    let image = picture_with("mathcolor=red", formula, 1.0).paint(&|| true).unwrap();
+    assert_eq!((image.width as i32, image.height as i32), (one.width, one.height));
+    assert!(image.pixels.iter().all(|pixel| pixel >> 24 == 0 || pixel & 0xffffff == 0xff0000));
+    // The bar fills whole rows only.
+    let column: Vec<u32> = (0..image.height).map(|y| image.pixels[y * image.width + 5] >> 24).collect();
+    let bar = one.ascent as usize - 27;
+    assert_eq!(column[bar - 1..bar + 5], [0, 255, 255, 255, 255, 0]);
+    assert!(one.paint(&|| false).is_err());
+}
+
+#[test]
+fn mathml_deep_and_large_trees_stay_bounded() {
+    for tag in ["mrow", "msqrt", "mfrac"] {
+        let deep = picture(&format!("{}<mn>1</mn>{}", format!("<{tag}>").repeat(400), format!("</{tag}>").repeat(400)));
+        assert!(deep.width <= MAX_SIDE as i32);
+    }
+    // Stretchy cores are laid out again for their target at every level.
+    for (open, core, close) in [
+        ("<mover>", "<mo>→</mo>", "<mspace width=200px /></mover>"),
+        ("<munderover>", "<mo>→</mo>", "<mspace width=200px /><mspace width=300px /></munderover>"),
+        ("<mrow><mspace height=99px />", "<mo>(</mo>", "</mrow>"),
+        ("<mrow>", "<mo>(</mo>", "<mspace height=99px /></mrow>"),
+        ("<msup>", "<mo>(</mo>", "<mspace height=99px /></msup>"),
+        ("<mover>", "<mo stretchy=true></mo>", "<mspace width=200px /></mover>"),
+        ("<mfrac>", "<mo>(</mo>", "<mspace height=99px /></mfrac>"),
+        ("<mtable><mtr><mtd>", "<mo>(</mo>", "<mspace height=99px /></mtd></mtr></mtable>"),
+    ] {
+        let started = std::time::Instant::now();
+        let nested = picture(&format!("{}{core}{}", open.repeat(90), close.repeat(90)));
+        assert!(nested.width <= MAX_SIDE as i32);
+        assert!(started.elapsed().as_secs() < 5, "{open} {:?}", started.elapsed());
+    }
+    let wide = picture(&"<mn>1</mn>".repeat(5_000));
+    assert_eq!(f64::from(wide.width), MAX_SIDE);
+    let huge = picture("<mspace width=90000px height=90000px />");
+    assert!(huge.width <= MAX_SIDE as i32 && huge.height <= 2 * MAX_SIDE as i32);
+    assert!(huge.paint(&|| true).is_err());
+    let fence = picture("<mo>(</mo><mspace height=90000px />");
+    assert!(fence.marks.len() < 2_000);
+}
+
+#[test]
+fn mathml_font_data_survives_damage() {
+    let intact = crate::font::tests::math_fixture();
+    let font = Font::parse_math(&intact).unwrap();
+    let start = font.math_data().unwrap().as_ptr() as usize;
+    assert!(start > 0);
+    let table = font.math_data().unwrap().to_vec();
+    let at = intact.windows(table.len()).position(|part| part == table).unwrap();
+    for index in (0..table.len()).step_by(2) {
+        for value in [0u16, 1, 0x7fff, 0xffff] {
+            let mut damaged = intact.clone();
+            damaged[at + index..at + index + 2].copy_from_slice(&value.to_be_bytes());
+            let Ok(font) = Font::parse_math(&damaged) else { continue };
+            let math = MathFont::new(&font);
+            for glyph in 0..8 {
+                for vertical in [false, true] {
+                    if let Some(shape) = math.stretch(glyph, vertical, 20.0) { assert!(shape.parts.len() <= 2_048); }
+                }
+                let _ = (math.display(glyph), math.italic(glyph), math.accent(glyph));
+            }
+            assert!(math.constant(Constant::AxisHeight).is_finite());
+        }
+    }
+}
+
+#[test]
+fn mathml_operator_dictionary_matches_its_table() {
+    use operators::{lookup, stretches_inline, Form};
+    let spaces = |text, form| { let entry = lookup(text, form, true); ((entry.lspace * 18.0).round(), (entry.rspace * 18.0).round()) };
+    assert_eq!(spaces("=", Form::Infix), (5.0, 5.0));
+    assert_eq!(spaces("+", Form::Infix), (4.0, 4.0));
+    assert_eq!(spaces("×", Form::Infix), (3.0, 3.0));
+    assert_eq!(spaces("−", Form::Prefix), (0.0, 0.0));
+    assert_eq!(spaces(",", Form::Infix), (0.0, 3.0));
+    assert_eq!(spaces("∂", Form::Prefix), (3.0, 0.0));
+    assert_eq!(spaces("|", Form::Infix), (5.0, 5.0));
+    assert_eq!(spaces("&&", Form::Infix), (4.0, 4.0));
+    assert_eq!(spaces("unknown", Form::Infix), (5.0, 5.0));
+    let sum = lookup("∑", Form::Prefix, true);
+    assert!(sum.large && sum.movable && sum.symmetric && !sum.stretchy);
+    let integral = lookup("∫", Form::Prefix, true);
+    assert!(integral.large && !integral.movable);
+    let fence = lookup("(", Form::Prefix, true);
+    assert!(fence.stretchy && fence.symmetric && lookup("⟧", Form::Postfix, true).stretchy);
+    // A lone operator takes the form that the dictionary has.
+    assert!(lookup("∑", Form::Infix, false).large && !lookup("∑", Form::Infix, true).large);
+    assert!(stretches_inline('→') && stretches_inline('⏞') && !stretches_inline('(') && !stretches_inline('↑'));
+}

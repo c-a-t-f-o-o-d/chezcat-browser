@@ -1,0 +1,631 @@
+//! Layout and painting of MathML formulas after MathML Core. One math element
+//! becomes one inline or block picture with a baseline. Lengths are device
+//! pixels; positions grow right and down from the left end of a baseline.
+#[path = "mathml_font.rs"]
+mod font;
+#[path = "mathml_operators.rs"]
+mod operators;
+#[path = "mathml_row.rs"]
+mod row;
+#[path = "mathml_scripts.rs"]
+mod scripts;
+#[path = "mathml_table.rs"]
+mod table;
+
+use crate::css::{Display, Length, Position, Style};
+use crate::font::Font;
+use crate::fonts::{Book, Face};
+use crate::html::{Document, Namespace, NodeKind};
+use crate::image::Bitmap;
+use font::{Constant, MathFont, Shape};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+const NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
+const MAX_NESTING: usize = 96;
+const MAX_MARKS: usize = 32_768;
+const MAX_TEXT: usize = 4_096;
+const MAX_SIDE: f64 = 8_192.0;
+/// Single precision font units may land just above a whole pixel.
+const ROUNDING: f64 = 1.0 / 1024.0;
+const MAX_PIXELS: usize = 16 * 1024 * 1024;
+
+/// The local name of a MathML element.
+pub(crate) fn element(doc: &Document, node: usize) -> Option<&str> {
+    let node = doc.nodes.get(node).filter(|node| node.namespace == Namespace::Other)?;
+    let NodeKind::Element { tag, expanded_name, .. } = &node.kind else { return None };
+    match crate::html::element_names::namespace(node.namespace, expanded_name).ok()? {
+        crate::html::element_names::NamespaceRef::Owned(uri) if *uri == *NAMESPACE => Some(tag),
+        _ => None,
+    }
+}
+
+/// Elements that scripts may create as live page nodes.
+pub(crate) fn dom_name(tag: &str, names: &[crate::html::element_names::ExpandedElementName]) -> bool {
+    matches!(crate::html::element_names::namespace(Namespace::Other, names),
+        Ok(crate::html::element_names::NamespaceRef::Owned(uri)) if *uri == *NAMESPACE)
+        && matches!(tag, "annotation" | "annotation-xml" | "maction" | "math" | "menclose" | "merror" | "mfenced" | "mfrac" | "mi"
+            | "mmultiscripts" | "mn" | "mo" | "mover" | "mpadded" | "mphantom" | "mprescripts" | "mroot" | "mrow" | "ms" | "mspace"
+            | "msqrt" | "mstyle" | "msub" | "msubsup" | "msup" | "mtable" | "mtd" | "mtext" | "mtr" | "munder" | "munderover" | "none" | "semantics")
+}
+
+/// Attributes that only change how a formula is laid out or described.
+pub(crate) fn dom_attribute(doc: &Document, node: usize, name: &str) -> bool {
+    element(doc, node).is_some() && matches!(name, "accent" | "accentunder" | "actiontype" | "align" | "alttext" | "bevelled" | "close"
+        | "columnalign" | "columnlines" | "columnspacing" | "columnspan" | "denomalign" | "depth" | "display" | "displaystyle"
+        | "encoding" | "fence" | "form" | "frame" | "framespacing" | "height" | "intent" | "arg" | "largeop" | "linethickness"
+        | "lquote" | "lspace" | "mathbackground" | "mathcolor" | "mathsize" | "mathvariant" | "maxsize" | "minsize" | "movablelimits"
+        | "notation" | "numalign" | "open" | "rowalign" | "rowlines" | "rowspacing" | "rowspan" | "rquote" | "rspace" | "scriptlevel"
+        | "selection" | "separator" | "separators" | "stretchy" | "subscriptshift" | "superscriptshift" | "symmetric" | "voffset" | "width")
+}
+
+pub(crate) fn is_root(doc: &Document, node: usize) -> bool { element(doc, node) == Some("math") }
+
+/// Ink of one formula at its final size.
+#[derive(Debug)]
+pub(crate) struct Picture {
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    /// Rows above the baseline.
+    pub(crate) ascent: i32,
+    marks: Vec<Mark>,
+    /// Characters of the formula in document order, for find and selection.
+    pub(crate) words: Vec<Word>,
+}
+
+/// The original text of one token and its line box inside of the picture.
+#[derive(Debug)]
+pub(crate) struct Word {
+    pub(crate) node: usize,
+    pub(crate) text: String,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: i32,
+    pub(crate) ascent: i32,
+    pub(crate) descent: i32,
+}
+
+#[derive(Clone, Debug)]
+enum Ink {
+    /// A glyph scaled on each axis. The tie is the distance down to the rule
+    /// that this glyph joins, so both move to the same pixel row.
+    Glyph { font: Arc<Font>, glyph: u16, size: [f64; 2], tie: Option<f64> },
+    Rule { width: f64, height: f64 },
+    /// The place of a token. It paints nothing.
+    Token { node: usize, width: f64, line: [f64; 2] },
+}
+
+#[derive(Clone, Debug)]
+struct Mark { ink: Ink, x: f64, y: f64, color: u32 }
+
+impl Mark {
+    /// Horizontal ink edges.
+    fn extent(&self) -> (f64, f64) {
+        match &self.ink {
+            Ink::Rule { width, .. } | Ink::Token { width, .. } => (self.x, self.x + width),
+            Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or((self.x, self.x), |edges| {
+                let (a, b) = (self.x + edges[0] * size[0], self.x + edges[2] * size[0]);
+                (a.min(b), a.max(b))
+            }),
+        }
+    }
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, other: &Self) -> bool {
+        self.x == other.x && self.y == other.y && self.color == other.color && match (&self.ink, &other.ink) {
+            (Ink::Glyph { font: a, glyph: b, size: c, tie: d }, Ink::Glyph { font: e, glyph: f, size: g, tie: h }) =>
+                Arc::ptr_eq(a, e) && (b, c, d) == (f, g, h),
+            (Ink::Rule { width: a, height: b }, Ink::Rule { width: c, height: d }) => a == c && b == d,
+            _ => false,
+        }
+    }
+}
+
+/// Equal pictures paint the same pixels.
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        (self.width, self.height, self.ascent) == (other.width, other.height, other.ascent) && self.marks == other.marks
+    }
+}
+
+/// Move a rule edge to a whole pixel. Every visible rule keeps one pixel.
+fn snapped(start: f64, size: f64) -> (f64, f64) { (start.round(), if size > 0.0 { size.round().max(1.0) } else { 0.0 }) }
+
+impl Picture {
+    pub(crate) fn paint(&self, active: &dyn Fn() -> bool) -> Result<Bitmap, String> {
+        let (width, height) = (self.width.max(0) as usize, self.height.max(0) as usize);
+        let count = width.checked_mul(height).filter(|count| *count <= MAX_PIXELS).ok_or("Formula exceeds the image allowance.")?;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(count).map_err(|_| "Formula pixel reservation failed.")?;
+        pixels.resize(count, 0u32);
+        let mut bitmap = Bitmap { width, height, pixels };
+        for mark in &self.marks {
+            if !active() { return Err("Formula painting cancelled.".into()); }
+            let y = mark.y + f64::from(self.ascent);
+            match &mark.ink {
+                Ink::Token { .. } => {}
+                Ink::Rule { width, height } => rule(&mut bitmap, mark.x, y, *width, *height, mark.color),
+                Ink::Glyph { font, glyph, size, tie } => {
+                    let y = y + tie.map_or(0.0, |tie| (y + tie).round() - (y + tie));
+                    // A damaged or oversized outline leaves out one glyph only.
+                    let Ok(image) = font.coverage(*glyph, *size, [mark.x.fract(), y.fract()]) else { continue };
+                    let (left, top) = (mark.x.trunc() as i64 + i64::from(image.left), y.trunc() as i64 + i64::from(image.top));
+                    for (index, &cover) in image.coverage.iter().enumerate().filter(|(_, cover)| **cover != 0) {
+                        blend(&mut bitmap, left + (index % image.width) as i64, top + (index / image.width) as i64,
+                            mark.color, f64::from(cover) / 255.0);
+                    }
+                }
+            }
+        }
+        Ok(bitmap)
+    }
+}
+
+fn blend(bitmap: &mut Bitmap, x: i64, y: i64, color: u32, cover: f64) {
+    if x < 0 || y < 0 || x >= bitmap.width as i64 || y >= bitmap.height as i64 { return; }
+    let pixel = &mut bitmap.pixels[y as usize * bitmap.width + x as usize];
+    let alpha = (cover * 255.0).round() as u32;
+    *pixel = crate::image::source_over(alpha << 24 | color & 0xff_ffff, *pixel);
+}
+
+/// The long edges of a rule are sharp. Its ends keep their exact position.
+fn rule(bitmap: &mut Bitmap, x: f64, y: f64, width: f64, height: f64, color: u32) {
+    let ((x, width), (y, height)) = if width >= height { ((x, width), snapped(y, height)) } else { (snapped(x, width), (y, height)) };
+    let cover = |start: f64, size: f64, at: i64| ((start + size).min(at as f64 + 1.0) - start.max(at as f64)).clamp(0.0, 1.0);
+    for row in (y.floor() as i64).max(0)..((y + height).ceil() as i64).min(bitmap.height as i64) {
+        for column in (x.floor() as i64).max(0)..((x + width).ceil() as i64).min(bitmap.width as i64) {
+            blend(bitmap, column, row, color, cover(x, width, column) * cover(y, height, row));
+        }
+    }
+}
+
+/// A laid out box around a baseline. Ink edges may lie inside or outside.
+#[derive(Clone, Debug, Default)]
+struct Frame {
+    width: f64,
+    ascent: f64,
+    descent: f64,
+    /// Ink above and below the baseline. Accents have ink only far above.
+    ink: Option<[f64; 2]>,
+    italic: f64,
+    accent: Option<f64>,
+    marks: Vec<Mark>,
+}
+
+impl Frame {
+    fn above(&self) -> f64 { self.ink.map_or(0.0, |ink| ink[0]) }
+    fn below(&self) -> f64 { self.ink.map_or(0.0, |ink| ink[1]) }
+
+    /// Place boxes at x and at y below the common baseline. In right-to-left
+    /// formulas the same positions count from the right end.
+    fn compose(items: Vec<(Frame, f64, f64)>, width: f64, rtl: bool) -> Frame {
+        let mut result = Frame { width, ascent: f64::NEG_INFINITY, descent: f64::NEG_INFINITY, ..Frame::default() };
+        for (mut frame, x, y) in items {
+            let x = if rtl { width - x - frame.width } else { x };
+            result.ascent = result.ascent.max(frame.ascent - y);
+            result.descent = result.descent.max(frame.descent + y);
+            if let Some([above, below]) = frame.ink {
+                let ink = result.ink.get_or_insert([f64::NEG_INFINITY; 2]);
+                *ink = [ink[0].max(above - y), ink[1].max(below + y)];
+            }
+            for mark in &mut frame.marks { mark.x += x; mark.y += y; }
+            if result.marks.is_empty() { result.marks = frame.marks; } else { result.marks.append(&mut frame.marks); }
+        }
+        if result.ascent == f64::NEG_INFINITY { result.ascent = 0.0; result.descent = 0.0; }
+        result
+    }
+
+    /// A box filled by one rule that starts `top` below the baseline.
+    fn rule(width: f64, height: f64, top: f64, color: Option<u32>) -> Frame {
+        Frame { width, ascent: -top, descent: top + height, ink: Some([-top, top + height]),
+            marks: color.filter(|_| width > 0.0 && height > 0.0).map(|color| Mark { ink: Ink::Rule { width, height }, x: 0.0, y: top, color }).into_iter().collect(),
+            ..Frame::default() }
+    }
+
+    fn flip(&mut self) {
+        for mark in &mut self.marks {
+            mark.x = self.width - mark.x;
+            match &mut mark.ink {
+                Ink::Glyph { size, .. } => size[0] = -size[0],
+                Ink::Rule { width, .. } | Ink::Token { width, .. } => mark.x -= *width,
+            }
+        }
+    }
+}
+
+/// The size that a stretchy operator should cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stretch { None, Block(f64, f64), Inline(f64) }
+
+/// The first available font of an element and its size.
+struct Metrics { face: Option<Arc<Face>>, size: f64 }
+
+impl Metrics {
+    fn px(&self, constant: Constant) -> f64 {
+        self.size * self.face.as_ref().map_or_else(|| font::fallback(constant, 0.45, 0.05, [0.2, 0.35]),
+            |face| MathFont::new(&face.font).constant(constant))
+    }
+    fn x_height(&self) -> f64 { self.size * self.face.as_ref().map_or(0.45, |face| MathFont::new(&face.font).x_height()) }
+    fn degree_raise(&self) -> f64 { self.face.as_ref().map_or(0.6, |face| MathFont::new(&face.font).degree_raise()) }
+    fn axis(&self) -> f64 { self.px(Constant::AxisHeight) }
+
+    /// Height and depth of a text line.
+    fn line(&self) -> [f64; 2] {
+        let Some(face) = &self.face else { return [0.8 * self.size, 0.2 * self.size] };
+        let metrics = face.font.metrics(1.0);
+        // Fonts with tall glyph variants declare them in their general line
+        // metrics. Text needs their typographic height.
+        let typographic = face.font.math_data().and_then(|_| Some([face.font.os2(68)?, -face.font.os2(70)?]))
+            .filter(|line| line[0] > 0.0 && line[1] >= 0.0);
+        typographic.unwrap_or([f64::from(metrics.ascent), f64::from(metrics.descent)]).map(|value| value * self.size)
+    }
+}
+
+/// A length attribute. Percentages have a reference that depends on their use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Measure { Px(f64), Percent(f64) }
+
+impl Measure {
+    fn px(self, reference: f64) -> f64 {
+        match self { Self::Px(value) => value, Self::Percent(value) => reference * value / 100.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Operator {
+    entry: operators::Entry,
+    /// Spaces in pixels.
+    space: [f64; 2],
+    minimum: Measure,
+    maximum: Option<Measure>,
+}
+
+struct Formula<'a> {
+    doc: &'a Document,
+    styles: &'a [Rc<Style>],
+    fonts: &'a Book,
+    zoom: f64,
+    cores: HashMap<usize, Option<usize>>,
+    blanks: HashMap<usize, bool>,
+    operators: HashMap<usize, Operator>,
+    marks: usize,
+    nesting: usize,
+}
+
+pub(crate) fn layout(doc: &Document, styles: &[Rc<Style>], fonts: &Book, zoom: f32, root: usize) -> Picture {
+    let mut formula = Formula { doc, styles, fonts, zoom: f64::from(zoom), cores: HashMap::new(), blanks: HashMap::new(),
+        operators: HashMap::new(), marks: 0, nesting: 0 };
+    let frame = formula.content(root, Stretch::None);
+    // Slanted letters and large operators can reach outside of their box.
+    let (left, right) = frame.marks.iter().map(Mark::extent).fold((0.0f64, frame.width), |(a, b), (c, d)| (a.min(c), b.max(d)));
+    let side = |value: f64| if value.is_finite() { (value.clamp(0.0, MAX_SIDE) - ROUNDING).ceil().max(0.0) } else { 0.0 };
+    let (ascent, descent) = (side(frame.ascent.max(frame.above())), side(frame.descent.max(frame.below())));
+    let shift = (-left).max(0.0).ceil();
+    let (mut tokens, mut marks): (Vec<_>, Vec<_>) = frame.marks.into_iter().partition(|mark| matches!(mark.ink, Ink::Token { .. }));
+    for mark in tokens.iter_mut().chain(&mut marks) { mark.x += shift; }
+    let words = formula.words(root, &tokens, ascent);
+    Picture { words, width: side(right + shift) as i32, height: (ascent + descent) as i32, ascent: ascent as i32, marks }
+}
+
+impl<'a> Formula<'a> {
+    fn tag(&self, node: usize) -> &'a str { element(self.doc, node).unwrap_or("") }
+    fn style(&self, node: usize) -> &'a Style { &self.styles[node] }
+
+    fn children(&self, node: usize) -> Vec<usize> {
+        self.doc.nodes[node].children.iter().copied().filter(|&child| element(self.doc, child).is_some()
+            && self.style(child).display != Display::None
+            && !matches!(self.style(child).position, Position::Absolute | Position::Fixed)).collect()
+    }
+
+    fn metrics(&self, style: &Style) -> Metrics {
+        Metrics { face: self.fonts.select_math(&style.font_families, style.font_weight, style.italic, None),
+            size: f64::from(style.font_size) * self.zoom }
+    }
+
+    fn color(&self, style: &Style) -> Option<u32> { style.visible.then_some(style.color) }
+
+    fn attribute(&self, node: usize, name: &str) -> Option<Measure> {
+        let text = self.doc.attr(node, name)?.trim().to_ascii_lowercase();
+        let end = text.char_indices().find(|&(at, c)| !(c.is_ascii_digit() || c == '.' || at == 0 && matches!(c, '+' | '-')))
+            .map_or(text.len(), |(at, _)| at);
+        let number = text[..end].parse::<f64>().ok().filter(|value| value.is_finite() && value.abs() <= 1.0e6)?;
+        let style = self.style(node);
+        let em = f64::from(style.font_size);
+        let unit = match &text[end..] {
+            "%" => return Some(Measure::Percent(number)),
+            "" if number == 0.0 => 0.0,
+            "px" => 1.0,
+            "em" => em,
+            "rem" => f64::from(style.root_font_size),
+            "ex" => return Some(Measure::Px(number * self.metrics(style).x_height())),
+            "ch" => 0.5 * em,
+            "pt" => 4.0 / 3.0,
+            "pc" => 16.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "q" => 96.0 / 101.6,
+            _ => return None,
+        };
+        Some(Measure::Px(number * unit * self.zoom))
+    }
+
+    /// A length attribute whose percentages are invalid or have no effect.
+    fn length(&self, node: usize, name: &str) -> Option<f64> {
+        match self.attribute(node, name)? { Measure::Px(value) => Some(value), Measure::Percent(_) => None }
+    }
+
+    fn truth(&self, node: usize, name: &str) -> Option<bool> {
+        let value = self.doc.attr(node, name)?;
+        ["false", "true"].iter().position(|word| value.eq_ignore_ascii_case(word)).map(|index| index == 1)
+    }
+
+    fn frame(&mut self, node: usize, stretch: Stretch) -> Frame {
+        let content = self.content(node, stretch);
+        self.boxed(node, content)
+    }
+
+    fn content(&mut self, node: usize, stretch: Stretch) -> Frame {
+        if self.nesting >= MAX_NESTING || self.marks >= MAX_MARKS { return Frame::default(); }
+        self.nesting += 1;
+        let mut frame = match self.tag(node) {
+            "mi" | "mn" | "ms" | "mtext" => self.token(node),
+            "mo" => self.operator(node, stretch),
+            "mspace" => self.space(node),
+            "mfrac" => self.fraction(node, stretch),
+            "msqrt" | "mroot" => self.radical(node),
+            "msub" | "msup" | "msubsup" | "mmultiscripts" => self.attached(node, stretch),
+            "munder" | "mover" | "munderover" => self.stacked(node, stretch),
+            "mtable" => self.table(node),
+            "mpadded" => self.padded(node, stretch),
+            _ => { let children = self.children(node); self.row(node, &children, stretch) }
+        };
+        self.nesting -= 1;
+        let style = self.style(node);
+        if matches!(self.tag(node), "mi" | "mn" | "mo" | "ms" | "mtext") && style.visible && !self.text(node).is_empty() {
+            let line = self.metrics(style).line();
+            frame.marks.push(Mark { ink: Ink::Token { node, width: frame.width, line }, x: 0.0, y: 0.0, color: 0 });
+        }
+        frame
+    }
+
+    fn edges(&self, style: &Style) -> [[f64; 4]; 3] {
+        let resolve = |value: Length| value.resolve(0.0, style.font_size, style.root_font_size).map_or(0.0, |value| f64::from(value) * self.zoom);
+        let border = std::array::from_fn(|side| if style.border_solid[side] {
+            let width = resolve(style.border_width[side]);
+            if width > 0.0 { width.round().max(1.0) } else { 0.0 }
+        } else { 0.0 });
+        [style.margin.map(resolve), border, style.padding.map(|value| resolve(value).max(0.0))]
+    }
+
+    /// Add the margin, border, padding and background of an element.
+    fn boxed(&self, node: usize, mut content: Frame) -> Frame {
+        let style = self.style(node);
+        let [margin, border, padding] = self.edges(style);
+        if style.background.is_none() && [margin, border, padding].iter().flatten().all(|edge| *edge == 0.0) { return content; }
+        let inner: [f64; 4] = std::array::from_fn(|side| border[side] + padding[side]);
+        let (italic, accent) = (content.italic, content.accent.map(|at| at + inner[3] + margin[3]));
+        let width = content.width + inner[1] + inner[3];
+        let (ascent, descent) = (content.ascent + inner[0], content.descent + inner[2]);
+        let mut decoration = self.decoration(style, border, width, ascent, descent);
+        content.ascent = ascent;
+        content.descent = descent;
+        if let Some(ink) = decoration.ink { content.ink = Some(content.ink.map_or(ink, |own| [own[0].max(ink[0]), own[1].max(ink[1])])); }
+        for mark in &mut content.marks { mark.x += inner[3]; }
+        decoration.marks.append(&mut content.marks);
+        content.marks = decoration.marks;
+        for mark in &mut content.marks { mark.x += margin[3]; }
+        content.width = (width + margin[1] + margin[3]).max(0.0);
+        content.ascent += margin[0];
+        content.descent += margin[2];
+        content.italic = italic;
+        content.accent = accent;
+        content
+    }
+
+    /// Background and borders of a border box around the baseline.
+    fn decoration(&self, style: &Style, border: [f64; 4], width: f64, ascent: f64, descent: f64) -> Frame {
+        let mut items = Vec::new();
+        if style.visible {
+            let height = ascent + descent;
+            if let Some(color) = style.background { items.push((Frame::rule(width, height, -ascent, Some(color)), 0.0, 0.0)); }
+            for (side, (x, top, w, h)) in [(0.0, -ascent, width, border[0]), (width - border[1], -ascent, border[1], height),
+                (0.0, descent - border[2], width, border[2]), (0.0, -ascent, border[3], height)].into_iter().enumerate() {
+                if border[side] > 0.0 && style.border_alpha[side] > 0 {
+                    items.push((Frame::rule(w, h, top, Some(style.border_color[side].unwrap_or(style.color))), x, 0.0));
+                }
+            }
+        }
+        Frame::compose(items, width, false)
+    }
+
+    /// Characters of a token element with collapsed white space.
+    fn text(&self, node: usize) -> String {
+        let mut text = String::new();
+        let mut stack: Vec<usize> = self.doc.nodes[node].children.iter().rev().copied().collect();
+        while let Some(at) = stack.pop() {
+            match &self.doc.nodes[at].kind {
+                NodeKind::Text(part) | NodeKind::Cdata(part) => {
+                    for c in part.chars() {
+                        if text.len() >= MAX_TEXT { return text; }
+                        if !matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') { text.push(c); }
+                        else if !text.is_empty() && !text.ends_with(' ') { text.push(' '); }
+                    }
+                }
+                NodeKind::Element { .. } if self.styles.get(at).is_some_and(|style| style.display != Display::None) => {
+                    stack.extend(self.doc.nodes[at].children.iter().rev());
+                }
+                _ => {}
+            }
+        }
+        if text.ends_with(' ') { text.pop(); }
+        text
+    }
+
+    fn face(&self, style: &Style, italic: bool, character: char) -> Option<Arc<Face>> {
+        self.fonts.select_math(&style.font_families, style.font_weight, italic, Some(character))
+    }
+
+    fn token(&mut self, node: usize) -> Frame {
+        let style = self.style(node);
+        let mut text = self.text(node);
+        let mut slanted = style.italic;
+        let mut chars = text.chars();
+        if let (Some(letter), None, true) = (chars.next(), chars.next(), style.math.auto) {
+            if let Some(italic) = italic_letter(letter) {
+                if self.face(style, style.italic, italic).is_some() { text = italic.to_string(); } else { slanted = true; }
+            }
+        }
+        self.line_of_text(&text, style, slanted)
+    }
+
+    fn line_of_text(&mut self, text: &str, style: &Style, slanted: bool) -> Frame {
+        let metrics = self.metrics(style);
+        let size = metrics.size;
+        let [ascent, descent] = metrics.line();
+        let mut frame = Frame { ascent, descent, ..Frame::default() };
+        let color = self.color(style);
+        let mut previous: Option<(Arc<Face>, u16)> = None;
+        let mut count = 0;
+        for character in text.chars() {
+            // Invisible operators, joiners and variation selectors.
+            if matches!(character as u32, 0x200b..=0x200f | 0x2060..=0x2064 | 0xfe00..=0xfe0f | 0xfeff) { continue; }
+            count += 1;
+            let Some(face) = self.face(style, slanted, character) else {
+                previous = None;
+                self.missing(&mut frame, character, size, color);
+                continue;
+            };
+            let glyph = face.font.glyph_index(character);
+            if let Some((last, left)) = &previous {
+                if Arc::ptr_eq(last, &face) { frame.width += f64::from(face.font.kerning(*left, glyph, 1.0)) * size; }
+            }
+            let shape = MathFont::new(&face.font).single(glyph);
+            let accent = MathFont::new(&face.font).accent(glyph);
+            let drawn = self.shape(&face, &shape, size, true, color);
+            frame.italic = shape.italic * size;
+            frame.accent = accent.map(|at| at * size);
+            if let Some(ink) = drawn.ink { frame.ink = Some(frame.ink.map_or(ink, |own| [own[0].max(ink[0]), own[1].max(ink[1])])); }
+            for mut mark in drawn.marks { mark.x += frame.width; frame.marks.push(mark); }
+            frame.width += drawn.width;
+            previous = Some((face, glyph));
+        }
+        if count != 1 { frame.italic = 0.0; frame.accent = None; }
+        frame
+    }
+
+    /// Remember where the text of a token is. Scripts and table cells may be
+    /// laid out in another order than the document has them.
+    fn words(&self, root: usize, tokens: &[Mark], above: f64) -> Vec<Word> {
+        let places: HashMap<usize, &Mark> = tokens.iter().filter_map(|mark| match mark.ink { Ink::Token { node, .. } => Some((node, mark)), _ => None }).collect();
+        let (mut words, mut stack) = (Vec::with_capacity(tokens.len()), vec![root]);
+        while let Some(at) = stack.pop() {
+            let Some(Mark { ink: Ink::Token { width, line: [ascent, descent], .. }, x, y, .. }) = places.get(&at) else {
+                stack.extend(self.doc.nodes[at].children.iter().rev());
+                continue;
+            };
+            let pixel = |value: f64| value.round().clamp(-MAX_SIDE, MAX_SIDE) as i32;
+            let node = self.doc.nodes[at].children.iter().copied().find(|&child| matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)));
+            words.push(Word { node: node.unwrap_or(at), text: self.text(at), x: pixel(*x), y: pixel(above + y - ascent),
+                width: pixel(x + width) - pixel(*x), ascent: pixel(*ascent), descent: pixel(*descent) });
+        }
+        words
+    }
+
+    /// A hollow box stands for a character that no font has.
+    fn missing(&mut self, frame: &mut Frame, character: char, size: f64, color: Option<u32>) {
+        let advance = if character.is_whitespace() { 0.25 } else { 0.6 } * size;
+        if !character.is_whitespace() {
+            let (left, wide, high, pen) = (frame.width + 0.05 * size, 0.5 * size, 0.65 * size, (0.05 * size).max(1.0));
+            if let Some(color) = color {
+                for (x, y, width, height) in [(left, -high, wide, pen), (left, -pen, wide, pen), (left, -high, pen, high), (left + wide - pen, -high, pen, high)] {
+                    frame.marks.push(Mark { ink: Ink::Rule { width, height }, x, y, color });
+                }
+            }
+            self.marks += 4;
+            frame.ink = Some(frame.ink.map_or([high, 0.0], |own| [own[0].max(high), own[1].max(0.0)]));
+        }
+        frame.width += advance;
+    }
+
+    fn shape(&mut self, face: &Face, shape: &Shape, size: f64, vertical: bool, color: Option<u32>) -> Frame {
+        let ink = (shape.ascent + shape.descent > 0.0).then_some([shape.ascent * size, shape.descent * size]);
+        let mut marks = Vec::new();
+        if let (Some(color), true) = (color, ink.is_some()) {
+            self.marks += shape.parts.len();
+            for &(glyph, at) in &shape.parts {
+                let (x, y) = if vertical { (0.0, -at * size) } else { (at * size, 0.0) };
+                marks.push(Mark { ink: Ink::Glyph { font: face.font.clone(), glyph, size: [size; 2], tie: None }, x, y, color });
+            }
+        }
+        Frame { width: shape.width * size, ascent: shape.ascent * size, descent: shape.descent * size, ink, italic: shape.italic * size, accent: None, marks }
+    }
+
+    /// Stretch one character. A font without larger forms, here or in the
+    /// mathematical font, gives a scaled glyph.
+    fn stretched(&mut self, character: char, style: &Style, vertical: bool, target: f64) -> Option<Frame> {
+        let size = f64::from(style.font_size) * self.zoom;
+        if size <= 0.0 { return None; }
+        let color = self.color(style);
+        let own = self.face(style, style.italic, character)?;
+        for face in std::iter::once(own.clone()).chain(self.fonts.math()) {
+            let glyph = face.font.glyph_index(character);
+            if glyph == 0 { continue; }
+            if let Some(shape) = MathFont::new(&face.font).stretch(glyph, vertical, target / size) {
+                return Some(self.shape(&face, &shape, size, vertical, color));
+            }
+        }
+        let glyph = own.font.glyph_index(character);
+        let shape = MathFont::new(&own.font).single(glyph);
+        let mut frame = self.shape(&own, &shape, size, vertical, color);
+        let natural = if vertical { frame.above() + frame.below() } else { frame.width };
+        if natural > 0.0 && target > natural {
+            let scale = target / natural;
+            for mark in &mut frame.marks {
+                if let Ink::Glyph { size, .. } = &mut mark.ink { size[usize::from(vertical)] *= scale; }
+            }
+            if vertical {
+                frame.ascent *= scale;
+                frame.descent *= scale;
+                frame.ink = frame.ink.map(|ink| ink.map(|edge| edge * scale));
+            } else { frame.width *= scale; }
+        }
+        Some(frame)
+    }
+
+    fn space(&mut self, node: usize) -> Frame {
+        let size = |name| self.length(node, name).unwrap_or(0.0).max(0.0);
+        let (width, ascent, descent) = (size("width"), size("height"), size("depth"));
+        Frame { width, ascent, descent, ink: Some([ascent, descent]), ..Frame::default() }
+    }
+}
+
+/// text-transform: math-auto.
+fn italic_letter(letter: char) -> Option<char> {
+    let code = letter as u32;
+    char::from_u32(match code {
+        0x41..=0x5a => code + 0x1d3f3,
+        0x68 => 0x210e,
+        0x61..=0x7a => code + 0x1d3ed,
+        0x131 => 0x1d6a4,
+        0x237 => 0x1d6a5,
+        0x391..=0x3a1 | 0x3a3..=0x3a9 => code - 0x391 + 0x1d6e2,
+        0x3b1..=0x3c9 => code - 0x3b1 + 0x1d6fc,
+        0x3d1 => 0x1d717,
+        0x3d5 => 0x1d719,
+        0x3d6 => 0x1d71b,
+        0x3f0 => 0x1d718,
+        0x3f1 => 0x1d71a,
+        0x3f4 => 0x1d6f3,
+        0x3f5 => 0x1d716,
+        0x2202 => 0x1d715,
+        0x2207 => 0x1d6fb,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+#[path = "mathml_tests.rs"]
+mod tests;

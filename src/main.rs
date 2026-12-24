@@ -54,6 +54,7 @@ mod loader;
 mod media;
 mod media_tasks;
 mod matroska;
+mod mathml;
 mod opus;
 mod vp9;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
