@@ -1365,3 +1365,7 @@ fn run<C>(
 #[cfg(test)]
 #[path = "app_page_worker_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "page_messages_tests.rs"]
+mod message_tests;

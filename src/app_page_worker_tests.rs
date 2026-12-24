@@ -5,7 +5,7 @@ use std::time::Duration;
 
 const WATCHDOG: Duration = Duration::from_secs(10);
 
-fn session_tabs() -> (Session, TabId, TabId) {
+pub(super) fn session_tabs() -> (Session, TabId, TabId) {
     let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
     let window = session.window_ids().next().unwrap();
     let first = session.active(window).unwrap().unwrap();
