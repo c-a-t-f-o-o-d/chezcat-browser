@@ -23,6 +23,8 @@ mod stylesheet;
 use stylesheet::declarations;
 #[path="image_svg_transform.rs"]
 mod transforms;
+#[path="image_svg_filter.rs"]
+mod filter;
 #[path="image_svg_document.rs"]
 mod document;
 #[path="image_svg_pattern.rs"]
@@ -48,6 +50,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_SEGMENTS: usize = 32_768;
 const MAX_WORK: usize = 64 * 1024 * 1024;
 const MAX_LAYERS: usize = 8 * 1024 * 1024; // Pixels shared by opacity, clipping and mask groups.
+const MAX_FILTERED: usize = 12 * 1024 * 1024; // Pixels of 8 bytes held by filter results at one time.
 const SAMPLES: usize = 4;
 
 type Point = (f64, f64);
@@ -77,6 +80,7 @@ struct Work<'a> {
     segments: usize,
     clips: usize,
     layers: usize,
+    filtered: usize,
     check: &'a dyn Fn() -> ImageResult<()>,
 }
 
@@ -531,6 +535,8 @@ struct Style {
     paint_order: [presentation::Layer; 3],
     markers: [Option<Arc<str>>; 3],
     transform: transforms::Transform,
+    filter: Option<Arc<[filter::Step]>>,
+    effects: filter::Properties,
     variables: stylesheet::Variables,
     visible: bool,
     display: bool,
@@ -572,6 +578,8 @@ impl Default for Style {
             paint_order: presentation::NORMAL_ORDER,
             markers: [None, None, None],
             transform: transforms::Transform::default(),
+            filter: None,
+            effects: filter::Properties::default(),
             variables: stylesheet::Variables::default(),
             visible: true,
             display: true,
@@ -625,6 +633,8 @@ impl Style {
             }
             "stop-opacity" => self.stop_alpha = from.stop_alpha,
             "transform" | "transform-origin" | "transform-box" => self.transform.copy(&from.transform, key),
+            "filter" => self.filter = from.filter.clone(),
+            "color-interpolation-filters" | "flood-color" | "flood-opacity" | "lighting-color" => self.effects.copy(&from.effects, key),
             _ => {}
         }
     }
@@ -702,6 +712,9 @@ fn style_property(
     let wide = ["inherit", "initial", "unset", "revert"].iter().any(|word| value.trim().eq_ignore_ascii_case(word));
     if !wide {
         if let Some(result) = style.transform.apply(key, value.trim(), (style.font_size, style.root_font_size)) {
+            return result;
+        }
+        if let Some(result) = style.effects.apply(key, value.trim()) {
             return result;
         }
     }
@@ -825,10 +838,9 @@ fn style_property(
                 style.stop_current = false;
             }
         }
-        "filter" if value == "none" => {}
+        "filter" => assign!(style.filter, filter::parse(value, fonts)?),
         "color-interpolation" if matches!(value, "sRGB" | "srgb") => {}
-        "filter"
-        | "mask-composite"
+        "mask-composite"
         | "mask-position"
         | "mask-size"
         | "mask-repeat"
@@ -874,6 +886,8 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     style.isolate = false;
     style.overflow_visible = false;
     style.transform = transforms::Transform::default();
+    style.filter = None;
+    style.effects = style.effects.child();
     style.text = text_style::TextStyle::child(&style.text);
     let inline=node.attr("style").map(declarations).transpose()?.unwrap_or_default();
     fn paint(style:&mut Style,parent:&Style,key:&str,value:&str,viewport:Point,css:bool)->ImageResult<()> {
@@ -3008,6 +3022,10 @@ impl Renderer<'_> {
             matrix.multiply(self.placement(index, &style, matrix, &mut Vec::new(), size)?)?
         };
         self.active.push(index);
+        if self.filtered(index, &style, matrix, pixels, size)? {
+            self.active.pop();
+            return Ok(());
+        }
         if style.opacity < 1. || style.clip.is_some() || style.mask.is_some()
             || style.isolate || style.blend_mode != BlendMode::Normal
         {
@@ -3137,6 +3155,7 @@ fn rasterize(
         segments: 0,
         clips: 0,
         layers: 0,
+        filtered: 0,
         check,
     };
     check()?;
@@ -3480,7 +3499,7 @@ mod tests {
         reject("<foreignObject/>", "static");
         reject("<image href='data:image/png;base64,'/>", "Nested");
         reject("<text><textPath href='#x'>word</textPath></text>", "textPath");
-        reject("<rect filter='url(#x)'/>", "not implemented");
+        reject("<rect filter='url(https://example.invalid/f.svg#x)'/>", "local");
         reject("<rect width='3'height='4'/>", "whitespace");
         reject("<rect width='3' width='4'/>", "Duplicate");
         reject("<title>&unknown;</title>", "character references");
@@ -3732,6 +3751,7 @@ mod tests {
             segments: 0,
             clips: 0,
             layers: 0,
+            filtered: 0,
             check: &|| Ok(()),
         };
         assert!(parse_xml(std::str::from_utf8(source).unwrap(), true, &mut work)
@@ -3762,3 +3782,6 @@ mod document_tests;
 #[cfg(test)]
 #[path="image_svg_stylesheet_tests.rs"]
 mod stylesheet_tests;
+#[cfg(test)]
+#[path="image_svg_filter_tests.rs"]
+mod filter_tests;
