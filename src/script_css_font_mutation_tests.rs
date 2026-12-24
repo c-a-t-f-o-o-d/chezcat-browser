@@ -192,7 +192,7 @@ fn css_font_readback_inventory_and_malformed_mutation_guards_preserve_source_and
     let before=d.attr(n,"style").unwrap().to_owned();
     p.begin_job();let commits=p.state.dom_commits;
     let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
-    assert_eq!(b.inline_names(n).unwrap_err(),"Indexed inline CSS does not support the full font shorthand expansion.");
+    let names=b.inline_names(n).unwrap();assert_eq!((names.len(),names[0].as_str(),names[19].as_str()),(20,"font-style","--Tone"));
     assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);drop(b);
     run(&mut d,&mut f,&mut p,&format!("t.setAttribute('style','font-weight:300;font:var(--broken !important');if(s.fontWeight!=='300'||s.fontSize!=='')throw 'an unclosed function is not a font';t.setAttribute('style',{before:?});if(o.takeRecords().length!==2)throw 'stored attribute text is observed';"));
     run(&mut d,&mut f,&mut p,"if(s.fontWeight!=='700'||s.fontSize!=='24px'||s.getPropertyPriority('font-weight')!==''||o.takeRecords().length)throw 'guard recovery must preserve live readback and observers';");

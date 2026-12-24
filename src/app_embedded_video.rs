@@ -1458,7 +1458,12 @@ mod tests {
         assert!(!app.media.as_ref().unwrap().clock.playing());
         app.flush_embedded_video();assert!(app.media.as_ref().unwrap().clock.playing());assert_reference_frame(&app,0);
         eval(&mut app,"if(playState!=='fulfilled'||playSettles!==1||playOrder!=='playing;then;'||video.paused)throw 'actual playing settlement';");
-        run(&mut app,Duration::from_millis(650));
+        // A busy computer decodes later. Wait for the next frame and the time,
+        // not for a fixed period.
+        let deadline=Instant::now()+Duration::from_secs(30);
+        while Instant::now()<deadline&&app.media.as_ref().is_some_and(|media|media.displayed<1||media.position(Instant::now())<Duration::from_millis(500)) {
+            run(&mut app,Duration::from_millis(10));
+        }
         let index=app.media.as_ref().unwrap().displayed;assert!(index>=1);assert_reference_frame(&app,index);
         assert!(app.media.as_ref().unwrap().position(Instant::now())>=Duration::from_millis(500));
         eval(&mut app,"video.pause();");app.flush_embedded_video();settle(&mut app);

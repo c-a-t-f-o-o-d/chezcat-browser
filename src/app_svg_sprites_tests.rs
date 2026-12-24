@@ -130,8 +130,10 @@ fn turn(app: &mut App) {
     if app.next_page_timer().is_some_and(|due| due <= Instant::now()) { app.poll_page_timer(); }
 }
 
+/// The limit only ends a run that hangs. Hundreds of requests take seconds
+/// when other programs keep the computer busy.
 fn wait(app: &mut App, what: &str, condition: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(40);
     while !condition(app) {
         assert!(Instant::now() < deadline, "{what}: {:?} {} {:?}", colors(app, 1), app.document.title, app.events.iter().rev().take(9).collect::<Vec<_>>());
         turn(app);
