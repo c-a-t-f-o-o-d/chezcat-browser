@@ -208,33 +208,28 @@ impl Renderer<'_> {
         let Some(area) = bounds(&vec![Contour { points: corners.map(|point| port.point(point)).to_vec(), closed: true }]) else {
             return Ok(());
         };
-        let edge = |value: f64, limit: usize| value.clamp(0., limit as f64) as usize;
-        let (left, right) = (edge(area.left.floor(), self.width), edge(area.right.ceil(), self.width));
-        let (top, bottom) = (edge(area.top.floor(), self.height), edge(area.bottom.ceil(), self.height));
-        if left >= right || top >= bottom {
+        let area = self.work.scissor.touched(area);
+        if area.is_empty() {
             return Ok(());
         }
-        let canvas = (self.width, self.height);
-        let move_to = Matrix([1., 0., 0., 1., -(left as f64), -(top as f64)]);
-        (self.width, self.height) = (right - left, bottom - top);
-        let mut region = self.layer()?;
-        for (row, target) in region.chunks_mut(right - left).enumerate() {
-            let at = (top + row) * canvas.0;
-            target.copy_from_slice(&pixels[at + left..at + right]);
-        }
-        let backdrop = region.clone();
+        let move_to = Matrix([1., 0., 0., 1., -(area.left as f64), -(area.top as f64)]);
+        let backdrop = copied(pixels, area, self.width)?;
+        self.work.tick(area.area() / 4 + 1)?;
+        let mut region = backdrop.clone();
+        let outer = self.enter(area.width(), area.height());
         let port = move_to.multiply(port)?;
         for child in children {
             self.element(child, style, port.multiply(fit)?, &mut region, None)?;
         }
-        let clip = Clip::geometry(&path, port, false, &mut self.work)?;
-        restore_outside(&clip, self.width, self.height, &backdrop, &mut region, &mut self.work)?;
-        for (row, source) in region.chunks(right - left).enumerate() {
-            let at = (top + row) * canvas.0;
-            pixels[at + left..at + right].copy_from_slice(source);
+        let mut clip = Clip::geometry(&path, port, false, &mut self.work)?;
+        let inner = Rect::sized(area.width(), area.height());
+        restore_outside(&mut clip, inner, self.width, &backdrop, &mut region, &mut self.work)?;
+        self.leave(outer);
+        self.work.damage.include(area);
+        for (row, source) in region.chunks(area.width()).enumerate() {
+            let at = (area.top + row) * self.width;
+            pixels[at + area.left..at + area.right].copy_from_slice(source);
         }
-        self.work.layers -= region.len();
-        (self.width, self.height) = canvas;
         Ok(())
     }
 }

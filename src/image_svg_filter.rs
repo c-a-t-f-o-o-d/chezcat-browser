@@ -366,7 +366,12 @@ impl Renderer<'_> {
         let upright = b.abs() < 1e-9 && c.abs() < 1e-9;
         let space = Space { matrix: if upright { matrix } else { Matrix([a.hypot(b), 0., 0., c.hypot(d), 0., 0.]) }, bounds };
         let to_canvas = if upright { Matrix::ID } else { space.matrix.multiply(inverse)? };
-        let corners = [(0., 0.), (self.width as f64, 0.), (self.width as f64, self.height as f64), (0., self.height as f64)];
+        let shown = self.work.scissor;
+        if shown.is_empty() {
+            return Ok(true);
+        }
+        let (left, top, right, bottom) = (shown.left as f64, shown.top as f64, shown.right as f64, shown.bottom as f64);
+        let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
         let visible = bounds_of(corners.map(|point| to_canvas.point(point)));
         // Build every graph first. Their reach decides how much to render.
         let mut graphs = Vec::new();
@@ -414,7 +419,7 @@ impl Renderer<'_> {
         }
         let shift = Matrix([1., 0., 0., 1., -(area[0] as f64), -(area[1] as f64)]);
         let placed = shift.multiply(space.matrix)?;
-        let outer = (std::mem::replace(&mut self.width, width), std::mem::replace(&mut self.height, height));
+        let outer = self.enter(width, height);
         let mut layer = self.layer()?;
         self.body(index, style, placed, &mut layer, size)?;
         for primitive in graphs.iter_mut().flatten() {
@@ -430,8 +435,9 @@ impl Renderer<'_> {
             image = evaluate(&mut canvas, graph, image, (area[0], area[1]), &placed)?;
         }
         canvas.to_layer(image, &mut layer)?;
+        self.work.damage = Rect::sized(width, height);
         self.effects(index, style, placed, &mut layer, size)?;
-        (self.width, self.height) = outer;
+        self.leave(outer);
         self.place(&layer, area, (!upright).then_some(to_canvas), style, pixels)?;
         self.work.layers -= layer.len();
         Ok(true)
@@ -458,14 +464,24 @@ impl Renderer<'_> {
     fn place(&mut self, layer: &[u32], area: Area, to_canvas: Option<Matrix>, style: &Style, pixels: &mut [u32]) -> ImageResult<()> {
         let width = (area[2] - area[0]) as usize;
         let height = layer.len() / width;
-        for (y, row) in pixels.chunks_mut(self.width).enumerate() {
+        let mut shown = self.work.scissor;
+        if to_canvas.is_none() {
+            let edge = |value: i64| value.max(0) as usize;
+            shown = shown.intersect(Rect { left: edge(area[0]), top: edge(area[1]), right: edge(area[2]), bottom: edge(area[3]) });
+        }
+        if shown.is_empty() {
+            return Ok(());
+        }
+        self.work.damage.include(shown);
+        for (y, row) in pixels.chunks_mut(self.width).enumerate().take(shown.bottom).skip(shown.top) {
+            let row = &mut row[..shown.right];
             let at = y as i64 - area[1];
             let direct = to_canvas.is_none();
             if direct && !(0..height as i64).contains(&at) {
                 continue;
             }
             self.work.tick(row.len())?;
-            for (x, target) in row.iter_mut().enumerate() {
+            for (x, target) in row.iter_mut().enumerate().skip(shown.left) {
                 let color = if let Some(matrix) = to_canvas {
                     let point = matrix.point((x as f64 + 0.5, y as f64 + 0.5));
                     sample(layer, (width, height), (point.0 - area[0] as f64 - 0.5, point.1 - area[1] as f64 - 0.5))
