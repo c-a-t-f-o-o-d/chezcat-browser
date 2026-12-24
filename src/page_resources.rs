@@ -1,0 +1,1343 @@
+//! The resources of an opened document. The page side finds them in the tree,
+//! asks for their bytes in document order and decodes them.
+use super::page_port::{Fetched, Port, ResourceKind, WantedImage, WantedText};
+use super::*;
+
+// Reuse belongs to one document load. It never survives reload or navigation.
+// Images share their immutable pixels; CSS is still attached in document order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ResourceAddress {
+    Web(crate::url::HttpUrl),
+    File(std::path::PathBuf),
+    Data([u8; 32]),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ResourceKey {
+    pub(super) kind: &'static str,
+    pub(super) address: ResourceAddress,
+}
+impl ResourceKey {
+    fn payload_bytes(&self) -> usize {
+        match &self.address {
+            ResourceAddress::Web(url) => url.host.capacity().saturating_add(url.path.capacity())
+                .saturating_add(url.query.as_ref().map_or(0, String::capacity)),
+            ResourceAddress::File(path) => path.capacity(),
+            ResourceAddress::Data(_) => 0,
+        }
+    }
+    fn new(kind: &'static str, location: &Location) -> Option<Self> {
+        let address = if let Some(url) = &location.url {
+            ResourceAddress::Web(url.clone())
+        } else {
+            ResourceAddress::File(location.path.clone()?)
+        };
+        Some(Self { kind, address })
+    }
+}
+#[derive(Clone)]
+pub(super) enum ResourceOutcome {
+    Css(String, Location, Vec<crate::url::HttpUrl>),
+    Image(Arc<Bitmap>, Option<Arc<Animation>>),
+    Failed(String),
+}
+
+/// What the resources of a page have used so far.
+pub(super) struct LoadStats {
+    pub(super) started: Instant,
+    pub(super) document_ready: Duration,
+    pub(super) reused: usize,
+    pub(super) reused_failures: usize,
+    resource_messages: usize,
+    pub(super) omitted_messages: usize,
+    pub(super) network_bytes: usize,
+    pub(super) shared_network_remaining: Option<Arc<NetworkAllowance>>,
+    pub(super) attempts: usize,
+    pub(super) skipped: usize,
+}
+impl LoadStats {
+    pub(super) fn new(started: Instant) -> Self {
+        Self {
+            started,
+            document_ready: started.elapsed(),
+            reused: 0,
+            reused_failures: 0,
+            resource_messages: 0,
+            omitted_messages: 0,
+            network_bytes: 0,
+            shared_network_remaining: None,
+            attempts: 0,
+            skipped: 0,
+        }
+    }
+    pub(super) fn begin_attempt(&mut self, network: bool) -> Result<(), String> {
+        if network && self.started.elapsed() > Duration::from_secs(45) {
+            return Err("Page resource time budget reached (45 seconds).".to_owned());
+        }
+        self.attempts = self.attempts.checked_add(1).ok_or("Resource attempt counter overflow.")?;
+        Ok(())
+    }
+    pub(super) fn remaining_bytes(&self) -> usize {
+        if let Some(remaining) = &self.shared_network_remaining {
+            return remaining.state.lock().unwrap().unspent;
+        }
+        (256 * 1024 * 1024usize).saturating_sub(self.network_bytes)
+    }
+    fn record(
+        &mut self,
+        kind: &str,
+        label: &str,
+        reused: bool,
+        result: Result<String, String>,
+        events: &mut Vec<String>,
+    ) {
+        if result.is_err() {
+            self.skipped += 1;
+        }
+        // Bounds are shared by critical resources and later image deliveries.
+        if self.resource_messages < 128 && (!reused || self.reused <= 24) {
+            self.resource_messages += 1;
+            events.push(match result {
+                Ok(message) => format!("{kind} {label}: {message}"),
+                Err(error) => format!("{kind} {label}: SKIPPED - {error}"),
+            });
+        } else {
+            self.omitted_messages += 1;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_critical_resources(
+    loaded: &mut Loaded,
+    stats: &mut LoadStats,
+    cancel: &AtomicBool,
+    port: &Port,
+    mode: http::FetchMode,
+    capacity: crate::javascript::limits::Capacities,
+    stylesheet_limits: css::StylesheetLimits,
+    allow_parser_async: bool,
+) -> Result<(), String> {
+    loaded.document.stylesheet_limits=stylesheet_limits;
+    loaded.document.scripting_enabled=loaded.scripting_blocked.is_none();
+    let inert = inert_nodes(&loaded.document, loaded.scripting_blocked.is_none());
+    let script_inert = inert_nodes(&loaded.document, true);
+    let mut cache = HashMap::<(ResourceKey, http::StylesheetMode, Option<String>, &'static str), ResourceOutcome>::new();
+    let mut style_bases = HashMap::<usize, Location>::new();
+    let mut css_usage=css::StylesheetUsage::default();
+    let mut script_bytes=loaded.scripts.iter().map(|script|script.source.len()).sum::<usize>();
+    let mut script_payload=loaded.scripts.iter().map(Script::payload_bytes).sum::<usize>();
+    let mut module_urls = std::collections::HashSet::new();
+    let order = css::document_order(&loaded.document);
+    let referrer_policies = parser_referrer_policies(&loaded.document, &order, &inert, cancel)?;
+    for node in order {
+        let item=&loaded.document.nodes[node];
+        check_cancel(cancel)?;
+        if inert[node] {
+            continue;
+        }
+        let tag = html::resource_name(item);
+        if tag=="style" && css::media_supported(loaded.document.attr(node,"media").unwrap_or("")) {
+            match css::inline_stylesheet(&loaded.document,node).and_then(|source|stylesheet_limits.accept(&source,css_usage)) {
+                Ok(next)=>css_usage=next,Err(error)=>loaded.events.push(format!("CSS node {node}: {error}")),
+            }
+        }
+        let kind = if tag == "link"
+            && loaded.document.attr(node, "rel").is_some_and(|value| {
+                value
+                    .split_ascii_whitespace()
+                    .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
+            }) {
+            "CSS"
+        } else if tag == "script" && !script_inert[node] && loaded.document.nodes.cut_script() != Some(node) {
+            "SCRIPT"
+        } else {
+            continue;
+        };
+        let resource = if kind == "CSS" { ResourceKind::Stylesheet } else { ResourceKind::Script };
+        let foreign_script = item.namespace == html::Namespace::Svg;
+        if foreign_script && ["href", "xlink:href"].iter().any(|name| svg_script_reference(item, name)) {
+            stats.record("SCRIPT", &format!("SVG node {node}"), false,
+                Err("External SVG scripts are not supported.".into()), &mut loaded.events);
+            continue;
+        }
+        // SRC has no meaning on an SVG script element.
+        let reference = if foreign_script { None } else { loaded
+            .document
+            .attr(node, if kind == "CSS" { "href" } else { "src" }) };
+        if reference.is_none() && (kind == "CSS" || !has_script_text(&loaded.document, node)) {
+            continue;
+        }
+        let target = reference.unwrap_or("");
+        // An inline data block belongs to the DOM. It has no fetch or
+        // execution attempt, even when scripting is disabled.
+        if kind == "SCRIPT" && reference.is_none() && item.namespace == html::Namespace::Html
+            && loaded.document.attr(node, "type").is_some_and(inline_data_type)
+        {
+            let label = format!("inline node {node}");
+            stats.record("SCRIPT", &label, false, Ok("inert data block".into()), &mut loaded.events);
+            continue;
+        }
+        let module = kind == "SCRIPT" && script_kind(&loaded.document, node) == ScriptKind::Module;
+        let parser_async = kind == "SCRIPT" && !module && reference.is_some() && loaded.document.attr(node, "async").is_some();
+        let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
+        let label: String = if kind == "SCRIPT" && reference.is_none() {
+            format!("inline node {node}")
+        } else {
+            target.chars().take(220).collect()
+        };
+        let mut attempted_key = None;
+        let mut stylesheet_hops = Vec::new();
+        let mut was_reused = false;
+        let mut parser_script_failure = None;
+        let mut policy_refused = false;
+        let trace_address = reference
+            .and_then(|target| navigation::resolve(target, &loaded.base).ok())
+            .and_then(|location| location.url)
+            .map(|url| url.display());
+        let mut trace_attempted = false;
+        let before_source = loaded.scripts.len();
+        let mut result = (|| -> Result<String, String> {
+            let script_limit = capacity.source_bytes.min(capacity.retained_source.saturating_sub(script_bytes));
+            let integrity = if reference.is_some() {
+                crate::subresource_integrity::declaration(loaded.document.attr(node, "integrity"))
+            } else {
+                None
+            };
+            if kind == "SCRIPT" {
+                if let Some(reason) = &loaded.scripting_blocked {
+                    return Err(reason.clone());
+                }
+                if module {
+                    if reference.is_none() || loaded.location.url.is_none()
+                        || item.namespace != html::Namespace::Html || loaded.document.attr(node, "async").is_some()
+                    {
+                        return Err("Only deferred external HTML modules on web pages are supported.".into());
+                    }
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                        before_source: loaded.scripts.len(),
+                    });
+                } else {
+                    check_script(&loaded.document, node)?;
+                }
+                if integrity.is_some() && loaded.location.url.is_none() {
+                    return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
+                }
+                if parser_async && !allow_async {
+                    return Err("Async external scripts require a browser network document.".to_owned());
+                }
+                #[cfg(test)]
+                if capacity.test_loader_program_count.is_some_and(|limit|loaded.scripts.len()>=limit){return Err(format!("Script count limit reached ({}).",capacity.test_loader_program_count.unwrap()));}
+                if script_bytes >= capacity.retained_source {
+                    return Err(format!("Script source budget is full ({} MiB).", capacity.retained_source / (1024 * 1024)));
+                }
+                if reference.is_none() {
+                    stats.begin_attempt(loaded.location.url.is_some())?;
+                    let source = script_text(&loaded.document, node, script_bytes, capacity, String::new())?;
+                    loaded
+                        .csp
+                        .allows_inline(node, csp::nonce(&loaded.document, node), &source)?;
+                    check_classic_script_event(&loaded.document, node)?;
+                    let bytes=source.len();
+                    let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
+                    retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label:ScriptLabel::parser_inline(label.clone())},limit)?;
+                    script_bytes+=bytes;
+                    return Ok("queued classic script after document parsing".to_owned());
+                }
+                if !module { check_classic_script_event(&loaded.document, node)?; }
+            }
+            if target.trim().is_empty() {
+                if kind == "SCRIPT" && target.is_empty() {
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::PreparationTask);
+                }
+                return Err("Empty resource reference.".to_owned());
+            }
+            if kind == "CSS" {
+                if !css::media_supported(loaded.document.attr(node, "media").unwrap_or("")) {
+                    return Err("Stylesheet media is inactive or unsupported.".to_owned());
+                }
+                if loaded.document.attr(node, "rel").is_some_and(|value| {
+                    value
+                        .split_ascii_whitespace()
+                        .any(|rel| rel.eq_ignore_ascii_case("alternate"))
+                }) {
+                    return Err("Alternate stylesheets are not enabled.".to_owned());
+                }
+                if integrity.is_some() && loaded.location.url.is_none() {
+                    return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
+                }
+                if css_usage.bytes >= stylesheet_limits.document_bytes {
+                    return Err("Stylesheet document byte allowance is full.".to_owned());
+                }
+            }
+            let resolved = match navigation::resolve(target, &loaded.base) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    // A network base uses URL parsing only. The local resolver
+                    // also checks filesystem authority and existence.
+                    if kind == "SCRIPT" && loaded.base.url.is_some() {
+                        parser_script_failure = Some(html::ParserScriptFailureDelivery::PreparationTask);
+                    }
+                    return Err(error);
+                }
+            };
+            let resolved = loaded.csp.upgrade_resource(node, &resolved)?;
+            let mut cors_mode = http::CorsSettingsMode::from_attribute(loaded.document.attr(node, "crossorigin"));
+            if module {
+                if cors_mode == http::CorsSettingsMode::NoCors {
+                    cors_mode = http::CorsSettingsMode::Anonymous;
+                }
+                if resolved.fragment.is_some() {
+                    return Err("Module URLs with fragments are not supported.".into());
+                }
+            }
+            let network_classic = kind == "SCRIPT"
+                && item.namespace == html::Namespace::Html
+                && loaded.location.url.is_some()
+                && resolved.url.is_some();
+            let mut record_policy_refusal = |_: &String| {
+                policy_refused = network_classic;
+            };
+            if kind == "SCRIPT" && cors_mode != http::CorsSettingsMode::NoCors {
+                let origin = loaded.location.url.as_ref()
+                    .ok_or("CORS-mode scripts require an HTTP(S) document origin.")?;
+                let target = resolved.url.as_ref()
+                    .ok_or("CORS-mode scripts require an HTTP(S) resource URL.")?;
+                http::check_classic_script_origin(origin, target).inspect_err(&mut record_policy_refusal)?;
+            }
+            // Per-element CSP must precede reuse too: a previous nonce does
+            // not authorize another LINK node referencing the same URL.
+            if kind == "CSS" {
+                loaded.csp.allows_external_style_redirected_with_mode(
+                    node,
+                    csp::nonce(&loaded.document, node),
+                    &resolved,
+                    false,
+                    cors_mode,
+                )?;
+            }
+            if let Some(url) = &resolved.url {
+                port.check(url).inspect_err(&mut record_policy_refusal)?;
+                if kind == "CSS" {
+                    let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
+                    http::check_stylesheet_request(origin, url)?;
+                }
+            }
+            let css_environment = stylesheet_encoding::environment(&loaded.document, node);
+            // The parser cache contains decoded CSS rather than response bytes.
+            // An integrity declaration requires verification for this element.
+            let key = (kind == "CSS" && integrity.is_none())
+                .then(|| ResourceKey::new(kind, &resolved))
+                .flatten()
+                .map(|key| (key, cors_mode, csp::nonce(&loaded.document, node).map(str::to_owned), css_environment.name()));
+            if let Some(outcome) = key.as_ref().and_then(|key| cache.get(key)).cloned() {
+                // A cached redirect chain belongs to this element's complete
+                // authorization, not just its URL or a previous owner's nonce.
+                if let ResourceOutcome::Css(_, _, hops) = &outcome {
+                    for (hop_index, target) in hops.iter().enumerate() {
+                        check_cancel(cancel)?;
+                        let origin = loaded.location.url.as_ref().ok_or("Cached network stylesheet has no document origin.")?;
+                        http::check_stylesheet_request(origin, target)?;
+                        port.check(target)?;
+                        loaded.csp.allows_external_style_redirected_with_mode(node, csp::nonce(&loaded.document, node), &Location {
+                            url: Some(target.clone()), path: None, root: None, fragment: None,
+                        }, hop_index > 0, cors_mode)?;
+                    }
+                }
+                was_reused = true;
+                if let Some(address) = &trace_address {
+                    port.reused(address, resource, matches!(outcome, ResourceOutcome::Failed(_)));
+                }
+                stats.reused += 1;
+                return match outcome {
+                    ResourceOutcome::Css(source, base, _) => {
+                        css_usage=stylesheet_limits.accept(&source,css_usage)?;
+                        loaded.styles.insert(node, source);
+                        style_bases.insert(node, base);
+                        Ok("reused stylesheet from this document load".to_owned())
+                    }
+                    ResourceOutcome::Failed(error) => {
+                        stats.reused_failures += 1;
+                        Err(format!(
+                            "earlier attempt in this document load failed: {error}"
+                        ))
+                    }
+                    ResourceOutcome::Image(..) => unreachable!("CSS cache only"),
+                };
+            }
+            stats.begin_attempt(loaded.location.url.is_some())?;
+            attempted_key = key;
+            if kind == "SCRIPT" {
+                loaded
+                    .csp
+                    .allows_script_request_redirected_with_mode(
+                        node, csp::nonce(&loaded.document, node), &resolved,
+                        csp::ScriptInsertion::Parser, false, cors_mode)
+                    .inspect_err(&mut record_policy_refusal)?;
+            }
+            let (bytes, encoding, resolved_location, muted_errors) = if let Some(url) = &resolved.url {
+                let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
+                if module {
+                    // Only direct, same-origin requests are supported. Check
+                    // each element's CSP and request rules before any reuse.
+                    if !origin.same_origin(url) {
+                        return Err("External modules must stay on the document origin.".into());
+                    }
+                    let key = url.display();
+                    if module_urls.contains(&key) {
+                        if integrity.is_some() {
+                            return Err("Cannot revalidate module integrity without the original response bytes.".into());
+                        }
+                        let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
+                        let mut label = ScriptLabel::network(url, false);
+                        label.module = true;
+                        retain_script(&mut loaded.scripts, &mut script_payload, Script {
+                            node, label, source: String::new(),
+                        }, limit)?;
+                        was_reused = true;
+                        stats.reused += 1;
+                        port.reused(&key, resource, false);
+                        return Ok("reused a deferred module from this document".into());
+                    }
+                    module_urls.try_reserve(1).map_err(|_| "Could not reserve module URL storage.")?;
+                } else if kind == "SCRIPT" {
+                    http::check_classic_script_origin(origin, url).inspect_err(&mut record_policy_refusal)?;
+                } else {
+                    http::check_stylesheet_request(origin, url)?;
+                }
+                let remaining = stats.remaining_bytes();
+                if remaining == 0 {
+                    return Err("Page resource download budget is full (256 MiB).".to_owned());
+                }
+                if parser_async {
+                    return Ok("scheduled parser async classic script".to_owned());
+                }
+                port.progress(format!("Loading {kind} {label}"));
+                let limit = if kind == "CSS" {
+                    stylesheet_limits.sheet_bytes
+                } else {
+                    capacity.source_bytes
+                };
+                trace_attempted = true;
+                let wanted = WantedText {
+                    url: url.clone(),
+                    node,
+                    nonce: csp::nonce(&loaded.document, node).map(str::to_owned),
+                    cors: cors_mode,
+                    limit: limit.min(remaining),
+                    direct: module,
+                };
+                let fetched = if kind == "SCRIPT" {
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                        before_source: loaded.scripts.len(),
+                    });
+                    port.script(wanted)
+                } else {
+                    port.stylesheet(wanted)
+                };
+                // A refused response still used the page allowance.
+                stats.network_bytes = stats.network_bytes.saturating_add(match &fetched {
+                    Ok(fetched) => fetched.received_bytes,
+                    Err(refused) => refused.received_bytes,
+                });
+                let response = fetched.map_err(|refused| refused.message)?;
+                let muted_errors = (kind == "SCRIPT").then_some(response.muted_errors);
+                let integrity_eligible = response.integrity_eligible;
+                stylesheet_hops = response.hops;
+                let final_location = Location {
+                    url: Some(response.url),
+                    path: None,
+                    root: None,
+                    fragment: None,
+                };
+                let encoding = http::response_content_type(&response.headers).unwrap_or("").to_owned();
+                loaded.events.extend(response.events);
+                if response.status < 200 || response.status >= 300 {
+                    return Err(format!("HTTP {}", response.status));
+                }
+                if kind == "CSS"
+                    && !media_type(&encoding).is_empty()
+                    && media_type(&encoding) != "text/css"
+                {
+                    return Err(format!(
+                        "Stylesheet has unsupported media type {}",
+                        media_type(&encoding)
+                    ));
+                }
+                if kind == "SCRIPT" && !javascript_mime(&media_type(&encoding)) {
+                    let has_content_type = response.headers.iter().any(|(name, _)|
+                        name.eq_ignore_ascii_case("content-type"));
+                    let nosniff = response.headers.iter()
+                        .filter(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"))
+                        .flat_map(|(_, value)| http::comma_separated_field_members(value))
+                        .next()
+                        .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
+                    // Retain the legacy missing-type path only when the server
+                    // has not opted into strict MIME checking. Declared wrong or
+                    // malformed Content-Type remains refused.
+                    if has_content_type || nosniff
+                        || cors_mode == http::CorsSettingsMode::NoCors
+                            && loaded.csp.uses_credentialless_resources() && muted_errors == Some(true) {
+                        return Err(format!(
+                            "External scripts require a JavaScript Content-Type, received {}.",
+                            if encoding.is_empty() {
+                                "no Content-Type"
+                            } else {
+                                &encoding
+                            }
+                        ));
+                    }
+                }
+                if let Some(metadata) = integrity {
+                    crate::subresource_integrity::verify(
+                        metadata, integrity_eligible, &response.body, &|| check_cancel(cancel),
+                    )?;
+                }
+                (response.body, encoding, final_location, muted_errors)
+            } else {
+                if loaded.location.url.is_some() {
+                    return Err("A web document cannot load local files.".to_owned());
+                }
+                let limit = if kind == "CSS" {
+                    stylesheet_limits.sheet_bytes
+                } else {
+                    capacity.source_bytes
+                };
+                if kind == "SCRIPT" {
+                    parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                        before_source: loaded.scripts.len(),
+                    });
+                }
+                (
+                    port.file(&resolved, limit)?,
+                    String::new(),
+                    resolved.clone(),
+                    None,
+                )
+            };
+            check_cancel(cancel)?;
+            let resolved_name = resolved_location.display();
+            if kind == "CSS" {
+                let output_limit = stylesheet_limits.sheet_bytes.min(stylesheet_limits.document_bytes.saturating_sub(css_usage.bytes));
+                let source = stylesheet_encoding::decode(&bytes, &encoding, Some(css_environment), output_limit, &|| check_cancel(cancel))?;
+                css_usage=stylesheet_limits.accept(&source,css_usage)?;
+                loaded.styles.insert(node, source);
+                style_bases.insert(node, resolved_location);
+                Ok(format!("loaded {resolved_name}"))
+            } else {
+                let source = if module {
+                    // A legacy document encoding or Content-Type charset must
+                    // never change module source interpretation.
+                    decode_module(&bytes, script_limit, &|| check_cancel(cancel))?
+                } else {
+                    decode_script(&bytes, &encoding, script_fallback(&loaded.document, node), script_limit, &|| check_cancel(cancel))?
+                };
+                let bytes=source.len();
+                let limit = script_storage_after_parser_records(&loaded.document, capacity.script_storage_bytes);
+                let mut label = match (muted_errors, resolved_location.url.as_ref()) {
+                    (Some(muted), Some(url)) => ScriptLabel::network(url, muted),
+                    _ => resolved_name.clone().into(),
+                };
+                label.module = module;
+                retain_script(&mut loaded.scripts,&mut script_payload,Script{node,source,label},limit)?;
+                script_bytes+=bytes;
+                if module { module_urls.insert(resolved_name.clone()); }
+                let kind = if module { "deferred module" } else { "classic script" };
+                Ok(format!("queued {kind} after document parsing: {resolved_name}"))
+            }
+        })();
+        let meta_referrer_policy = referrer_policies.get(node).copied().flatten();
+        if let Some(source) = loaded.scripts.get_mut(before_source) {
+            source.label.meta_referrer_policy = meta_referrer_policy;
+        }
+        if parser_async && (result.is_ok() || policy_refused) {
+            check_cancel(cancel)?;
+            let entry = ParserAsyncScript { node, policy_refused };
+            if let Err(error) = retain_parser_async_script(loaded, entry, script_payload, capacity.script_storage_bytes, mode, stats.started) {
+                match &mut result {
+                    Ok(_) => result = Err(error),
+                    Err(reason) => {
+                        reason.push(' ');
+                        reason.push_str(&error);
+                    }
+                }
+            }
+        } else if policy_refused {
+            parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition {
+                before_source: loaded.scripts.len(),
+            });
+        }
+        if loaded.document.nodes[node].namespace == html::Namespace::Html {
+            if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {
+                check_cancel(cancel)?;
+                let failure = html::ParserScriptFailure { node, delivery, meta_referrer_policy };
+                if let Err(error) = retain_parser_script_failure(loaded, failure, script_payload, capacity.script_storage_bytes) {
+                    reason.push(' ');
+                    reason.push_str(&error);
+                }
+            }
+        }
+        if !trace_attempted && !was_reused {
+            if let (Some(address), Err(error)) = (&trace_address, &result) {
+                port.blocked(address, resource, error);
+            }
+        }
+        if let Some(key) = attempted_key {
+            let outcome = match &result {
+                Err(error) => ResourceOutcome::Failed(error.clone()),
+                Ok(_) => {
+                    ResourceOutcome::Css(loaded.styles[&node].clone(), style_bases[&node].clone(), stylesheet_hops)
+                }
+            };
+            cache.insert(key, outcome);
+        }
+        stats.record(kind, &label, was_reused, result, &mut loaded.events);
+    }
+    loaded.document.meta_referrer_policy = referrer_policies.last().copied().flatten();
+    load_fonts(loaded, &style_bases, stats, cancel, port)?;
+    loaded.style_bases = style_bases;
+    Ok(())
+}
+
+fn parser_referrer_policies(
+    doc: &Document, order: &[usize], inert: &[bool], cancel: &AtomicBool,
+) -> Result<Vec<Option<html::MetaReferrerPolicy>>, String> {
+    use http::script_referrer::Policy;
+
+    let mut policies = Vec::new();
+    for (index, &node) in order.iter().enumerate() {
+        if index % 256 == 0 {
+            check_cancel(cancel)?;
+        }
+        if inert[node] || doc.nodes[node].namespace != html::Namespace::Html
+            || !matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "meta")
+            || !doc.attr(node, "name").is_some_and(|name| name.eq_ignore_ascii_case("referrer"))
+        {
+            continue;
+        }
+        let Some(policy) = doc.attr(node, "content").and_then(Policy::from_meta_content) else {
+            continue;
+        };
+        if policies.is_empty() {
+            // The checked parser bounds the arena. Use one fixed-width slot per
+            // existing node only when the document has a recognized declaration.
+            policies.try_reserve_exact(doc.nodes.len())
+                .map_err(|_| "Could not reserve parser referrer policy metadata.")?;
+            policies.resize(doc.nodes.len(), None);
+        }
+        policies[node] = Some(html::MetaReferrerPolicy::Parsed { node, policy });
+    }
+    // Original node IDs represent creation order, even when foster parenting
+    // moves a later declaration ahead of an earlier script in the final DOM.
+    let mut active = None;
+    for (index, slot) in policies.iter_mut().enumerate() {
+        if index % 256 == 0 {
+            check_cancel(cancel)?;
+        }
+        active = (*slot).or(active);
+        *slot = active;
+    }
+    Ok(policies)
+}
+
+fn used_font_characters(loaded: &mut Loaded) -> HashMap<String, BTreeSet<u32>> {
+    // CSS's noscript handling follows the actual load option, even before the
+    // document is committed to the UI. Restore the flag expected at commit.
+    let old_scripting = loaded.document.scripting_enabled;
+    loaded.document.scripting_enabled = loaded.scripting_blocked.is_none();
+    let styles = css::compute(&loaded.document, &loaded.styles);
+    loaded.document.scripting_enabled = old_scripting;
+    let mut hidden = vec![false; loaded.document.nodes.len()];
+    let mut used = HashMap::<String, BTreeSet<u32>>::new();
+    for (node, item) in loaded.document.nodes.iter().enumerate() {
+        hidden[node] |= styles[node].display == css::Display::None;
+        if hidden[node] {
+            for &child in &item.children {
+                hidden[child] = true;
+            }
+            continue;
+        }
+        let text = match &item.kind {
+            NodeKind::Text(text) | NodeKind::Cdata(text) => text.render_projection(),
+            NodeKind::Element { tag, .. }
+                if matches!(tag.as_str(), "input" | "textarea" | "select") =>
+            {
+                // Empty editable controls need their Latin font before typing.
+                for family in &styles[node].font_families {
+                    used.entry(family.to_ascii_lowercase())
+                        .or_default()
+                        .extend(32..=126);
+                }
+                loaded
+                    .document
+                    .attr(node, "value")
+                    .or_else(|| loaded.document.attr(node, "placeholder"))
+                    .unwrap_or("")
+            }
+            _ => continue,
+        };
+        if text.is_empty() {
+            continue;
+        }
+        for family in &styles[node].font_families {
+            used.entry(family.to_ascii_lowercase())
+                .or_default()
+                .extend(text.chars().map(u32::from));
+        }
+    }
+    used
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_fonts(
+    loaded: &mut Loaded,
+    style_bases: &HashMap<usize, Location>,
+    stats: &mut LoadStats,
+    cancel: &AtomicBool,
+    port: &Port,
+) -> Result<(), String> {
+    let mut plan = Vec::new();
+    for (node,source) in css::accepted_stylesheets(&loaded.document,&loaded.styles).0 {
+        let base=style_bases.get(&node).unwrap_or(&loaded.base);
+        for face in css::font_faces_with_limits(&source,loaded.document.stylesheet_limits) {
+            if plan.len()==128 {break;}
+            plan.push((base.clone(),face));
+        }
+        if plan.len()==128 {break;}
+    }
+    if plan.is_empty() {
+        return Ok(());
+    }
+    let used = used_font_characters(loaded);
+    let mut cache = HashMap::<ResourceKey, Result<Arc<font::Font>, String>>::new();
+    let mut font_bytes = 0usize;
+    let mut unused = 0usize;
+    for (base, face) in plan {
+        check_cancel(cancel)?;
+        let characters = used.get(&face.family.to_ascii_lowercase());
+        if !face.family.is_empty()
+            && (characters.is_none()
+                || !face.ranges.is_empty()
+                    && !characters.unwrap().iter().any(|code| {
+                        face.ranges
+                            .iter()
+                            .any(|&(start, end)| (start..=end).contains(code))
+                    }))
+        {
+            loaded.fonts.record_page_face(face, false);
+            unused += 1;
+            continue;
+        }
+        let label = format!(
+            "{} {}{}",
+            face.family,
+            face.weight,
+            if face.italic { " italic" } else { "" }
+        );
+        let mut reused = false;
+        let result = (|| -> Result<String, String> {
+            if let Some(error) = &face.error {
+                return Err(error.clone());
+            }
+            if loaded.fonts.len() >= 24 {
+                return Err("Page font-face limit reached (24).".into());
+            }
+            let mut failures = Vec::new();
+            for source in &face.sources {
+                check_cancel(cancel)?;
+                let (font, description) = match source {
+                    css::FontSource::Local(name) => {
+                        let Some(local) =
+                            fonts::Book::system().local(name, face.weight, face.italic)
+                        else {
+                            failures.push(format!(
+                                "local({name}) is not in the available named font set"
+                            ));
+                            continue;
+                        };
+                        (local.font.clone(), format!("local({name})"))
+                    }
+                    css::FontSource::Url {
+                        url,
+                        format,
+                        unsupported_technology,
+                    } => {
+                        if *unsupported_technology {
+                            failures.push("src tech() requirements are not implemented".into());
+                            continue;
+                        }
+                        if let Some(format) = format {
+                            if !matches!(format.as_str(), "woff" | "truetype" | "opentype") {
+                                failures.push(format!("src format({format}) is not implemented"));
+                                continue;
+                            }
+                        }
+                        let trace_address = navigation::resolve(url, &base)
+                            .and_then(|location| loaded.csp.upgrade_resource(usize::MAX, &location))
+                            .ok()
+                            .and_then(|location| location.url)
+                            .map(|url| url.display());
+                        let mut trace_attempted = false;
+                        let mut trace_reused = false;
+                        let fetched = (|| -> Result<Arc<font::Font>, String> {
+                            // Fonts are requested after parsing; all installed
+                            // policies apply, including later meta policies.
+                            let resolved = loaded.csp.upgrade_resource(usize::MAX,
+                                &navigation::resolve(url, &base)?)?;
+                            if let Some(url) = &resolved.url {
+                                port.check(url)?;
+                            }
+                            loaded.csp.allows_font(usize::MAX, &resolved)?;
+                            let key = ResourceKey::new("FONT", &resolved)
+                                .ok_or("Font source has no fetchable address.")?;
+                            if let Some(previous) = cache.get(&key) {
+                                trace_reused = true;
+                                if let Some(address) = &trace_address {
+                                    port.reused(address, ResourceKind::Font, previous.is_err());
+                                }
+                                reused = true;
+                                stats.reused += 1;
+                                if previous.is_err() {
+                                    stats.reused_failures += 1;
+                                }
+                                return previous.clone();
+                            }
+                            stats.begin_attempt(loaded.location.url.is_some())?;
+                            let attempt = (|| -> Result<Arc<font::Font>, String> {
+                                let remaining = (16 * 1024 * 1024usize).saturating_sub(font_bytes);
+                                if remaining == 0 {
+                                    return Err("Page font source budget is full (16 MiB).".into());
+                                }
+                                let limit = remaining.min(8 * 1024 * 1024);
+                                let bytes = if let Some(url) = &resolved.url {
+                                    let origin = loaded.location.url.as_ref().ok_or(
+                                        "Local pages do not automatically fetch network fonts.",
+                                    )?;
+                                    if !origin.same_origin(url) {
+                                        return Err("Automatic fonts must have the document's scheme, host and port in this build; cross-origin font loading/CORS is not implemented.".into());
+                                    }
+                                    let remaining = stats.remaining_bytes();
+                                    if remaining == 0 {
+                                        return Err(
+                                            "Page resource download budget is full (256 MiB)."
+                                                .into(),
+                                        );
+                                    }
+                                    port.progress(format!("Loading font {label}"));
+                                    trace_attempted = true;
+                                    let response = port.font(url, limit.min(remaining)).map_err(|refused| {
+                                        stats.network_bytes += refused.received_bytes;
+                                        refused.message
+                                    })?;
+                                    stats.network_bytes += response.received_bytes;
+                                    if !(200..300).contains(&response.status) {
+                                        return Err(format!("HTTP {}", response.status));
+                                    }
+                                    let has_content_type = response.headers.iter().any(|(name, _)|
+                                        name.eq_ignore_ascii_case("content-type"));
+                                    let mime = media_type(
+                                        http::response_content_type(&response.headers).unwrap_or("")
+                                    );
+                                    let supported_mime = mime.starts_with("font/") || matches!(
+                                        mime.as_str(),
+                                        "application/octet-stream"
+                                            | "application/font-woff"
+                                            | "application/x-font-woff"
+                                            | "application/x-font-ttf"
+                                            | "application/x-font-opentype"
+                                            | "application/vnd.ms-opentype"
+                                    );
+                                    if has_content_type && !supported_mime {
+                                        return Err(format!(
+                                            "Font source has unsupported media type {mime}."
+                                        ));
+                                    }
+                                    loaded.events.extend(response.events);
+                                    response.body
+                                } else {
+                                    if loaded.location.url.is_some() {
+                                        return Err(
+                                            "A web document cannot load local font files.".into()
+                                        );
+                                    }
+                                    port.file(&resolved, limit)?
+                                };
+                                font_bytes += bytes.len();
+                                check_cancel(cancel)?;
+                                let parsed = font::Font::parse(&bytes).map(Arc::new);
+                                check_cancel(cancel)?;
+                                parsed
+                            })();
+                            cache.insert(key, attempt.clone());
+                            attempt
+                        })();
+                        if !trace_attempted && !trace_reused {
+                            if let (Some(address), Err(error)) = (&trace_address, &fetched) {
+                                port.blocked(address, ResourceKind::Font, error);
+                            }
+                        }
+                        match fetched {
+                            Ok(font) => (font, url.chars().take(220).collect::<String>()),
+                            Err(error) => {
+                                failures.push(format!(
+                                    "{}: {error}",
+                                    url.chars().take(100).collect::<String>()
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                };
+                loaded.fonts.add_with_ranges(
+                    face.family.clone(),
+                    face.weight,
+                    face.italic,
+                    font,
+                    face.ranges.clone(),
+                )?;
+                return Ok(format!(
+                    "loaded {description}{}",
+                    if failures.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; earlier alternatives: {}", failures.join("; "))
+                    }
+                ));
+            }
+            Err(if failures.is_empty() {
+                "No supported font source.".into()
+            } else {
+                failures.join("; ")
+            })
+        })();
+        loaded.fonts.record_page_face(face, result.is_ok());
+        stats.record("FONT", &label, reused, result, &mut loaded.events);
+    }
+    if unused > 0 {
+        loaded.events.push(format!("FONTS: {unused} face(s) not requested: family or Unicode range is unused by initial visible text."));
+    }
+    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/WOFF1; font-family, weight/style and Unicode-range selection. WOFF2, CFF, variable fonts, shaping and cross-origin font fetches are not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
+    Ok(())
+}
+
+/// An image element of the page and the source that its attributes select.
+pub(super) struct ImageReference {
+    pub(super) node: usize,
+    unmarked: bool,
+    pub(super) target: String,
+    group: usize,
+    pub(super) density: f64,
+}
+pub(super) fn image_plan(
+    doc: &Document,
+    scripting: bool,
+    environment: crate::image_selection::Environment,
+    events: &mut Vec<String>,
+) -> (Vec<ImageReference>, Vec<usize>) {
+    let inert = inert_nodes(doc, scripting);
+    let selector = crate::image_selection::Selector::new(doc, environment);
+    let mut plan = Vec::new();
+    let mut responsive = Vec::new();
+    let mut group = 0;
+    for (node, item) in doc.nodes.iter().enumerate() {
+        if inert[node] {
+            continue;
+        }
+        let tag = html::html_name(item);
+        if tag == "script"
+            || tag == "link"
+                && doc.attr(node, "rel").is_some_and(|value| {
+                    value
+                        .split_ascii_whitespace()
+                        .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
+                })
+        {
+            group += 1;
+        }
+        if tag == "img"
+            || tag == "input"
+                && doc
+                    .attr(node, "type")
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+        {
+            if selector.environment_sensitive(node) {
+                if responsive.len() < crate::scripting::MAX_IMAGE_REQUESTS {
+                    responsive.push(node);
+                } else if responsive.len() == crate::scripting::MAX_IMAGE_REQUESTS {
+                    events.push("Responsive image tracking limit reached; further references retain their initial selection.".into());
+                    // One diagnostic, without retaining an unbounded node list.
+                    responsive.push(usize::MAX);
+                }
+            }
+            let selection = selector.select(node);
+            for diagnostic in selection.diagnostics {
+                events.push(format!("IMAGE node {node}: {diagnostic}"));
+            }
+            if let Some(selected) = selection.image {
+                if selected.responsive {
+                    events.push(format!("IMAGE node {node}: responsive source node {}, density {:.3}x; selected for {:.0} x {:.0} CSS-pixel viewport at {:.3}x.", selected.source_node, selected.density, environment.viewport_width, environment.viewport_height, environment.density));
+                }
+                plan.push(ImageReference {
+                    node,
+                    unmarked: doc.attr(node, "crossorigin").is_none(),
+                    target: selected.url,
+                    group,
+                    density: selected.density,
+                });
+            }
+        }
+    }
+    responsive.retain(|&node| node != usize::MAX);
+    (plan, responsive)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_images(
+    plan: &[ImageReference],
+    base: &Location,
+    origin: Option<&crate::url::HttpUrl>,
+    policy: &crate::csp::PolicySet,
+    stats: &mut LoadStats,
+    cancel: &AtomicBool,
+    port: &Port,
+    deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut cache = HashMap::<ResourceKey, ResourceOutcome>::new();
+    let mut prefetched = HashMap::<ResourceKey, Result<Fetched, String>>::new();
+    let mut cache_payload = 0usize;
+    let mut image_bytes = 0usize;
+    let mut update = ImageUpdate {
+        images: HashMap::new(),
+        animations: HashMap::new(),
+        outcomes: Vec::new(),
+        events: Vec::new(),
+        skipped: 0,
+    };
+    for (index, image) in plan.iter().enumerate() {
+        check_cancel(cancel)?;
+        let mut attempted_key = None;
+        let mut was_reused = false;
+        let mut attempted = false;
+        let trace_address = navigation::resolve(&image.target, base)
+            .ok()
+            .and_then(|location| location.url)
+            .map(|url| url.display());
+        let mut trace_attempted = false;
+        let embedded = if crate::image_data::is_data(&image.target) {
+            Some(crate::image_data::prepare(&image.target))
+        } else {
+            None
+        };
+        let label: String = match &embedded {
+            Some(Ok(image)) => image.label(),
+            Some(Err(_)) => "data: (embedded image; payload omitted)".into(),
+            None => image.target.chars().take(220).collect(),
+        };
+        let before_skipped = stats.skipped;
+        let result = (|| -> Result<String, String> {
+            if image.target.trim().is_empty() {
+                return Err("Empty resource reference.".to_owned());
+            }
+            let embedded = embedded
+                .as_ref()
+                .map(|r| r.as_ref().map_err(Clone::clone))
+                .transpose()?;
+            let resolved = if embedded.is_some() {
+                policy.allows_embedded_image(image.node)?;
+                None
+            } else {
+                let resolved = policy.upgrade_resource(image.node, &navigation::resolve(&image.target, base)?)?;
+                // Check the element before any cache or prefetch hit.
+                if let (Some(origin), Some(url)) = (origin, &resolved.url) {
+                    policy.check_network_image(image.node, origin, url, image.unmarked)?;
+                } else {
+                    policy.allows_image(image.node, &resolved)?;
+                }
+                Some(resolved)
+            };
+            if let Some(url) = resolved.as_ref().and_then(|r| r.url.as_ref()) {
+                port.check(url)?;
+            }
+            let key = if let Some(embedded) = embedded {
+                Some(ResourceKey {
+                    kind: "IMAGE",
+                    address: ResourceAddress::Data(embedded.key()),
+                })
+            } else {
+                resolved.as_ref().and_then(|r| ResourceKey::new("IMAGE", r))
+            };
+            if let Some(outcome) = key.as_ref().and_then(|key| cache.get(key)).cloned() {
+                was_reused = true;
+                if let Some(address) = &trace_address {
+                    port.reused(address, ResourceKind::Image, matches!(outcome, ResourceOutcome::Failed(_)));
+                }
+                stats.reused += 1;
+                return match outcome {
+                    ResourceOutcome::Image(bitmap, animation) => {
+                        update.images.insert(image.node, bitmap);
+                        if let Some(animation) = animation {
+                            update.animations.insert(image.node, animation);
+                        }
+                        Ok("reused decoded image from this document load".to_owned())
+                    }
+                    ResourceOutcome::Failed(error) => {
+                        stats.reused_failures += 1;
+                        Err(format!(
+                            "earlier attempt in this document load failed: {error}"
+                        ))
+                    }
+                    ResourceOutcome::Css(..) => unreachable!("image cache only"),
+                };
+            }
+            if image_bytes >= MAX_DECODED_IMAGE_BYTES {
+                return Err("Decoded image budget is full (64 MiB).".to_owned());
+            }
+            let has_prefetched = key.as_ref().is_some_and(|key| prefetched.contains_key(key));
+            if !has_prefetched {
+                stats.begin_attempt(origin.is_some())?;
+            }
+            attempted_key = key.clone();
+            attempted = true;
+            let (bytes, resolved_name) = if let Some(embedded) = embedded {
+                (embedded.bytes(&|| check_cancel(cancel))?, embedded.label())
+            } else if let Some(url) = resolved.as_ref().and_then(|r| r.url.as_ref()) {
+                let origin = origin.ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
+                let remaining = stats.remaining_bytes();
+                if remaining == 0 && !has_prefetched {
+                    return Err("Page resource download budget is full (256 MiB).".to_owned());
+                }
+                port.progress(format!("Loading IMAGE {label}"));
+                trace_attempted = true;
+                let response = if let Some(response) =
+                    key.as_ref().and_then(|key| prefetched.remove(key))
+                {
+                    response?
+                } else {
+                    let slots = BACKGROUND_FETCH_PARALLELISM
+                        .saturating_sub(prefetched.len())
+                        .max(1)
+                        .min((remaining / (8 * 1024 * 1024)).max(1));
+                    let mut wanted = image_batch(
+                        plan,
+                        index,
+                        base,
+                        origin,
+                        url,
+                        slots,
+                        &cache,
+                        &prefetched,
+                        port,
+                        policy,
+                    );
+                    let per_image = (8 * 1024 * 1024).min(remaining);
+                    let requested = wanted.len() * per_image;
+                    let mut reservation = match &stats.shared_network_remaining {
+                        Some(allowance) => allowance.reserve(requested, stats.started, cancel)?,
+                        None => NetworkReservation { allowance: None, limit: requested, charged: 0 },
+                    };
+                    let admitted = (reservation.limit() / per_image).max(1);
+                    wanted.truncate(admitted);
+                    let per_image = per_image.min(reservation.limit());
+                    stats.attempts = stats.attempts.checked_add(wanted.len() - 1)
+                        .ok_or("Resource attempt counter overflow.")?;
+                    let responses = port.images(wanted.clone(), per_image);
+                    let mut current = None;
+                    for (index, (image, response)) in wanted.into_iter().zip(responses).enumerate()
+                    {
+                        if let Ok(response) = &response {
+                            stats.network_bytes += response.body.len();
+                            reservation.charge(response.body.len());
+                        }
+                        if index == 0 {
+                            current = Some(response);
+                        } else {
+                            prefetched.insert(
+                                ResourceKey {
+                                    kind: "IMAGE",
+                                    address: ResourceAddress::Web(image.url),
+                                },
+                                response,
+                            );
+                        }
+                    }
+                    current.expect("image batch includes its current URL")?
+                };
+                update.events.extend(response.events);
+                if response.status < 200 || response.status >= 300 {
+                    return Err(format!("HTTP {}", response.status));
+                }
+                (response.body, response.url.display())
+            } else {
+                if origin.is_some() {
+                    return Err("A web document cannot load local files.".to_owned());
+                }
+                let path = resolved
+                    .as_ref()
+                    .ok_or("Missing image resource location.")?
+                    .path
+                    .as_ref()
+                    .ok_or("This resource has no local file path.")?;
+                (
+                    port.file(resolved.as_ref().ok_or("Missing image resource location.")?, 32 * 1024 * 1024)?,
+                    path.display().to_string(),
+                )
+            };
+            check_cancel(cancel)?;
+            let check_image = || {
+                check_cancel(cancel)?;
+                if origin.is_some() && stats.started.elapsed() > Duration::from_secs(45) {
+                    return Err("Page resource time budget reached (45 seconds).".to_owned());
+                }
+                Ok(())
+            };
+            let mut asset = image::decode_asset_checked(&bytes, &check_image)?;
+            let decoded = fit_image_budget(&mut asset, image_bytes)?;
+            image_bytes += decoded;
+            let mut message = format!(
+                "loaded {} x {} pixels, {}",
+                asset.bitmap.width, asset.bitmap.height, resolved_name
+            );
+            if let Some(animation) = asset.animation {
+                message.push_str(&format!("; {}", animation_description(&animation)));
+                update.animations.insert(image.node, animation);
+            }
+            if let Some(notice) = asset.notice {
+                message.push_str(&format!("; {notice}"));
+            }
+            update.images.insert(image.node, asset.bitmap);
+            Ok(message)
+        })();
+        if let Some(key) = attempted_key {
+            let outcome = match &result {
+                Err(error) => ResourceOutcome::Failed(error.clone()),
+                Ok(_) => ResourceOutcome::Image(
+                    update.images[&image.node].clone(),
+                    update.animations.get(&image.node).cloned(),
+                ),
+            };
+            retain_image_outcome(&mut cache, &mut cache_payload, key, outcome, MAX_DECODED_IMAGE_BYTES);
+        }
+        if !trace_attempted && !was_reused {
+            if let (Some(address), Err(error)) = (&trace_address, &result) {
+                port.blocked(address, ResourceKind::Image, error);
+            }
+        }
+        update.outcomes.push((image.node, result.is_ok()));
+        stats.record("IMAGE", &label, was_reused, result, &mut update.events);
+        update.skipped += stats.skipped - before_skipped;
+        // At most one delivery per physical batch, plus the final repeated refs.
+        // Worker::poll coalesces outstanding deltas while the UI is busy.
+        if attempted && prefetched.is_empty() {
+            publish_images(&mut update, deliver)?;
+        }
+    }
+    publish_images(&mut update, deliver)
+}
+
+/// Optional reuse metadata is an eviction budget, never a content count cap.
+/// Decoded backing has separate admission; clearing this cache does not discard
+/// already delivered images. Account entry capacity and owned address/error data.
+pub(super) fn retain_image_outcome(
+    cache: &mut HashMap<ResourceKey, ResourceOutcome>, payload: &mut usize,
+    key: ResourceKey, outcome: ResourceOutcome, limit: usize,
+) {
+    let bytes = key.payload_bytes().saturating_add(match &outcome {
+        ResourceOutcome::Failed(error) => error.capacity(), _ => 0,
+    });
+    let slot = std::mem::size_of::<(ResourceKey, ResourceOutcome)>();
+    let total = |capacity: usize, payload: usize| capacity.saturating_mul(slot).saturating_add(payload);
+    if total(cache.len().saturating_add(1), payload.saturating_add(bytes)) > limit {
+        *cache = HashMap::new();
+        *payload = 0;
+    }
+    if cache.try_reserve(1).is_err()
+        || total(cache.capacity(), payload.saturating_add(bytes)) > limit
+    {
+        *cache = HashMap::new();
+        *payload = 0;
+        return;
+    }
+    *payload += bytes;
+    cache.insert(key, outcome);
+}
+
+fn publish_images(
+    update: &mut ImageUpdate,
+    deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
+) -> Result<(), String> {
+    if !update.images.is_empty() || !update.events.is_empty() || !update.outcomes.is_empty() || update.skipped != 0 {
+        let ready = std::mem::replace(
+            update,
+            ImageUpdate {
+                images: HashMap::new(),
+                animations: HashMap::new(),
+                outcomes: Vec::new(),
+                events: Vec::new(),
+                skipped: 0,
+            },
+        );
+        deliver(Delivery::Images(ready))?;
+    }
+    Ok(())
+}
+
+pub(super) fn animation_description(animation: &Animation) -> String {
+    let plays = animation
+        .plays
+        .map_or_else(|| "repeating".to_owned(), |n| format!("{n} total play(s)"));
+    format!(
+        "ANIMATION: {} frame(s), {plays}; file delays with a 20 ms minimum",
+        animation.frames.len()
+    )
+}
+
+/// Look ahead through the original image run only, keeping CSS/script barriers.
+#[allow(clippy::too_many_arguments)]
+fn image_batch(
+    plan: &[ImageReference],
+    current_index: usize,
+    base: &Location,
+    origin: &crate::url::HttpUrl,
+    current: &crate::url::HttpUrl,
+    slots: usize,
+    cache: &HashMap<ResourceKey, ResourceOutcome>,
+    pending: &HashMap<ResourceKey, Result<Fetched, String>>,
+    port: &Port,
+    policy: &crate::csp::PolicySet,
+) -> Vec<WantedImage> {
+    let wanted = |url: crate::url::HttpUrl, image: &ImageReference| WantedImage { url, node: image.node, unmarked: image.unmarked };
+    let mut batch = vec![wanted(current.clone(), &plan[current_index])];
+    if slots < 2 {
+        return batch;
+    }
+    for image in &plan[current_index + 1..] {
+        if image.group != plan[current_index].group {
+            break;
+        }
+        if image.target.trim().is_empty() {
+            continue;
+        }
+        let Ok(location) = navigation::resolve(&image.target, base)
+            .and_then(|target| policy.upgrade_resource(image.node, &target)) else {
+            continue;
+        };
+        let Some(url) = location.url else {
+            continue;
+        };
+        if policy.check_network_image(image.node, origin, &url, image.unmarked).is_err()
+            || batch.iter().any(|other| other.url == url) || port.check(&url).is_err() {
+            continue;
+        }
+        let key = ResourceKey {
+            kind: "IMAGE",
+            address: ResourceAddress::Web(url.clone()),
+        };
+        if cache.contains_key(&key) || pending.contains_key(&key) {
+            continue;
+        }
+        batch.push(wanted(url, image));
+        if batch.len() == slots {
+            break;
+        }
+    }
+    batch
+}
