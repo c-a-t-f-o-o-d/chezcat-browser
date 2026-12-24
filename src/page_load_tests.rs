@@ -28,7 +28,7 @@ fn receive_local(location: Location) -> Result<ReceivedDocument, String> {
 }
 
 fn open_with(received: ReceivedDocument, options: &LoadOptions) -> Result<Loaded, String> {
-    open(received, options, crate::network_trace::Trace::default(), &AtomicBool::new(false))
+    open(received, &PageOptions::new(options, http::FetchMode::Normal), crate::network_trace::Trace::default(), &AtomicBool::new(false))
 }
 
 fn document(body: &[u8]) -> ReceivedDocument {
@@ -105,6 +105,6 @@ fn a_cancelled_load_opens_nothing() {
     let stop = AtomicBool::new(true);
     for kind in [DocumentKind::Html, DocumentKind::Text, DocumentKind::Image, DocumentKind::Video, DocumentKind::Audio, DocumentKind::AudioAndVideo] {
         let received = ReceivedDocument { kind, ..document(b"<p>x") };
-        assert!(open(received, &LoadOptions::default(), crate::network_trace::Trace::default(), &stop).is_err(), "{kind:?}");
+        assert!(open(received, &PageOptions::new(&LoadOptions::default(), http::FetchMode::Normal), crate::network_trace::Trace::default(), &stop).is_err(), "{kind:?}");
     }
 }
