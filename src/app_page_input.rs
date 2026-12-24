@@ -2290,6 +2290,32 @@ mod tests {
     }
 
     #[test]
+    fn native_page_svg_link_release_dispatches_a_click_and_follows_the_live_address() {
+        for (attribute, prevent, expected) in [
+            ("href='/before'", false, Some("/before")),
+            ("xlink:href='/before'", false, Some("/before")),
+            ("xlink:href='/before'", true, None),
+        ] {
+            let html = format!("<!doctype html><svg><a {attribute} id='link'><rect id='shape' width='9' height='9'/></a></svg>");
+            let document = crate::html::parse_loaded_document_with_scripting(&html, true, &|| Ok(())).unwrap();
+            let mut doc = PageDocument::new(document);
+            let node = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n, "id") == Some("link")).unwrap();
+            let source = format!("document.getElementById('link').addEventListener('click',function(e){{if(!e.isTrusted)throw 'untrusted';document.title='clicked';if({prevent})e.preventDefault();}});");
+            let script = crate::loader::Script { node: 0, label: "Click listener".into(), source: source.into() };
+            assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors, 0);
+            let origin = owner();
+            let press = InputId { origin, sequence: 1 };
+            let mut state = InputState::default();
+            let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+            state.execute(&mut doc, press, PageInput::Press { generation, target: Target::Link(node), rect: None, x: 2, y: 2, shift: false, button: 0 });
+            let result = state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Anchor { generation, press, node, input: AnchorMouseInput::default() });
+            assert_eq!((result.outcome.errors, doc.document.title.as_str()), (0, "clicked"), "{attribute}");
+            let followed = match &result.effect { Some(Effect::Anchor { href, .. }) => Some(href.as_str()), _ => None };
+            assert_eq!(followed, expected, "{attribute}");
+        }
+    }
+
+    #[test]
     fn native_page_form_uses_real_validation_cancelable_submit_and_confirmed_post_request() {
         let html="<!doctype html><form method='post' action='/send'><input required id='field' name='q'><button id='go' name='go' value='yes'>Go</button></form>";
         let document =
