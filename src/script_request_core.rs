@@ -60,6 +60,9 @@ pub(crate) struct FetchStart {
     pub credentials: http::ScriptCredentials,
     pub redirect: http::ScriptRedirect,
     pub origin_header: http::ScriptOriginHeader,
+    /// The request has no referrer policy of its own. That of the document
+    /// then also decides what Origin says.
+    pub document_policy: bool,
     pub target_scope: TargetScope,
     pub cache_mode: http::FetchMode,
     pub integrity: String,
@@ -954,6 +957,8 @@ mod tests {
                     Err(error) => panic!("initial same-origin request: {error}"),
                 }
             };
+            // Windows gives an accepted socket the mode of its listener.
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {
@@ -1287,7 +1292,9 @@ mod tests {
     #[test]
     fn script_request_worker_backing_refusal_is_unpublished_and_next_submit_recovers() {
         let used = Arc::new(AtomicUsize::new(0));
-        let url = crate::url::parse("http://127.0.0.1:9/refuse").unwrap().0;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = crate::url::parse(&format!("http://{}/refuse", listener.local_addr().unwrap())).unwrap().0;
         let worker = worker(used.clone());
         let request = spec(used.clone(), &url, 1, 0);
         let baseline = used.load(Ordering::Acquire);
@@ -1343,6 +1350,7 @@ mod tests {
         assert!(
             matches!(&done.delivery, Delivery::Finished(Err(Failure::Network(error)), _) if error.contains("connect-src"))
         );
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         drop(done);
         drop(request);
         drop(denied);

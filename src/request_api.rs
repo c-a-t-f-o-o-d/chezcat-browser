@@ -843,11 +843,12 @@ impl Runtime {
         };
         let origin_header = if !data_url && fields.mode != "cors" && !matches!(method, ScriptMethod::Get | ScriptMethod::Head) {
             // Referrer suppression by an empty URL does not determine the
-            // policy that Fetch uses to serialize Origin.
-            if fields.mode == "same-origin" {
-                ScriptOriginHeader::Owner
-            } else if fields.referrer_policy == "no-referrer" {
+            // policy that Fetch uses to serialize Origin. Without a policy
+            // here, that of the document decides once the request starts.
+            if fields.referrer_policy == "no-referrer" {
                 ScriptOriginHeader::Null
+            } else if fields.mode == "same-origin" || fields.referrer_policy.is_empty() {
+                ScriptOriginHeader::Owner
             } else {
                 return Err(type_error("This Fetch mode requires an explicit no-referrer policy for Origin."));
             }
@@ -973,6 +974,7 @@ impl Runtime {
             credentials,
             redirect,
             origin_header,
+            document_policy: fields.referrer_policy.is_empty(),
             target_scope,
             cache_mode,
             integrity,

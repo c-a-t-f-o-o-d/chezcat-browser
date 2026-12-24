@@ -103,7 +103,9 @@ impl Site {
                 if !wait(headers_gate) {
                     continue;
                 }
-                let head=format!("HTTP/1.1 {status} Native\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len());
+                // A 204 response has no content and declares no length.
+                let length=if status==204{String::new()}else{format!("Content-Length: {}\r\n",body.len())};
+                let head=format!("HTTP/1.1 {status} Native\r\n{headers}{length}Connection: close\r\n\r\n");
                 let _ = stream.write_all(head.as_bytes());
                 let split = body_gate.map_or(0, |(_, split)| split);
                 let _ = stream.write_all(&body[..split]);

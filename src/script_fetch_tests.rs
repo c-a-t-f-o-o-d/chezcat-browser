@@ -261,7 +261,7 @@ fn window_fetch_preserves_redirect_mode_with_native_admission_guards() {
 #[test]
 fn window_fetch_refuses_inherited_post_with_unknown_origin_policy_without_disturbing_its_body() {
     let (mut page, mut doc, mut forms) = fixture(r#"
-        var original = new Request('/preserved', {method:'POST',body:'kept',mode:'same-origin',referrer:''});
+        var original = new Request('/preserved', {method:'POST',body:'kept',mode:'no-cors',referrer:''});
         var before = original.body;
         var refused = false, consumed = false;
         fetch(original).catch(function(error){refused = error instanceof TypeError;});
@@ -270,6 +270,38 @@ fn window_fetch_refuses_inherited_post_with_unknown_origin_policy_without_distur
     "#);
     assert_eq!(page.native_request_pending_count(), 0);
     inspect(&mut page, &mut doc, &mut forms, "if(!refused || !consumed) throw 'source unavailable';");
+}
+
+#[test]
+fn window_fetch_post_origin_follows_the_document_referrer_policy() {
+    use crate::http::{ScriptOriginHeader::{Null, Owner}, script_referrer::Policy};
+    let (mut page, mut doc, mut forms) = fixture("var denied=0;function reject(error){if(error instanceof TypeError) denied++;}");
+    for (policy, own, limited) in [
+        (None, Owner, None),
+        (Some(Policy::Origin), Owner, None),
+        (Some(Policy::SameOrigin), Owner, None),
+        (Some(Policy::NoReferrer), Null, Some(Null)),
+    ] {
+        doc.response_referrer_policy = policy;
+        inspect(&mut page, &mut doc, &mut forms, r#"
+            denied=0;
+            var body={method:'POST',body:'bytes',referrer:''};
+            var request=new Request('/own',{ ...body, mode:'same-origin' });
+            fetch(request);
+            if(!request.bodyUsed) throw 'body not taken';
+            fetch('/own-put',{ ...body, mode:'same-origin', method:'PUT' });
+            fetch('/explicit',{ ...body, mode:'same-origin', referrerPolicy:'no-referrer' });
+            fetch('/cors',{ ...body, mode:'cors' });
+            fetch('/limited',{ ...body, mode:'no-cors' }).catch(reject);
+        "#);
+        let sent: Vec<_> = std::iter::from_fn(|| page.take_native_request())
+            .map(|request| (request.target.path.clone(), request.origin_header)).collect();
+        let mut expected = vec![("/own".to_owned(), own), ("/own-put".to_owned(), own),
+            ("/explicit".to_owned(), Null), ("/cors".to_owned(), Owner)];
+        expected.extend(limited.map(|origin| ("/limited".to_owned(), origin)));
+        assert_eq!(sent, expected, "{policy:?}");
+        inspect(&mut page, &mut doc, &mut forms, &format!("if(denied!=={}) throw denied;", usize::from(limited.is_none())));
+    }
 }
 
 #[test]
@@ -1306,7 +1338,7 @@ fn window_fetch_referrer_inherits_committed_suppression_for_read_modes() {
         fetch('http://foreign.test/cors');
         fetch('http://foreign.test/opaque', {mode:'no-cors', method:'HEAD'});
         fetch('http://foreign.test/forbidden', {mode:'same-origin'}).catch(reject);
-        fetch('/unsupported-write', {method:'POST'}).catch(reject);
+        fetch('/write', {method:'POST'}).catch(reject);
     "#);
     let read = page.take_native_request().expect("admitted default-mode local read");
     assert_eq!(read.target.path, "/default-read");
@@ -1320,8 +1352,11 @@ fn window_fetch_referrer_inherits_committed_suppression_for_read_modes() {
     assert_eq!(opaque.target.path, "/opaque");
     assert_eq!(opaque.target_scope, network::TargetScope::NoCors);
     assert_eq!(opaque.outgoing.method, crate::http::ScriptMethod::Head);
+    let write = page.take_native_request().expect("admitted same-origin POST without a referrer");
+    assert_eq!(write.target.path, "/write");
+    assert_eq!(write.origin_header, crate::http::ScriptOriginHeader::Owner);
     assert!(page.take_native_request().is_none());
-    inspect(&mut page, &mut doc, &mut forms, "if(denied!==2) throw 'incorrect admission: '+denied;");
+    inspect(&mut page, &mut doc, &mut forms, "if(denied!==1) throw 'incorrect admission: '+denied;");
     for policy in [None, Some(Policy::Origin), Some(Policy::UnsafeUrl)] {
         doc.response_referrer_policy = policy;
         inspect(&mut page, &mut doc, &mut forms, r#"
@@ -1358,9 +1393,10 @@ fn window_fetch_referrer_limits_inherited_disclosure_from_http_to_same_origin_mo
         .map(|request| (request.target.path.clone(), request.outgoing.method.clone())).collect();
     assert_eq!(requests, [
         ("/origin".to_owned(), crate::http::ScriptMethod::Head),
+        ("/write".to_owned(), crate::http::ScriptMethod::Post),
         ("/explicit-omission".to_owned(), crate::http::ScriptMethod::Get),
     ]);
-    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 5) throw 'wrong request refusals';");
+    inspect(&mut page, &mut doc, &mut forms, "if (denied !== 4) throw 'wrong request refusals';");
 }
 
 #[test]
