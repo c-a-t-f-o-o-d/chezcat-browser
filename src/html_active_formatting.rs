@@ -106,8 +106,8 @@ pub(super) fn reconstructs_on_start(tag: &str) -> bool {
 }
 
 pub(super) fn scope_boundary(doc: &Document, node: usize) -> bool {
-    doc.nodes[node].namespace != Namespace::Html
-        || matches!(
+    foreign_content::boundary(doc, node)
+        || doc.nodes[node].namespace == Namespace::Html && matches!(
             element(doc, node).0,
             "applet"
                 | "caption"
@@ -374,11 +374,17 @@ impl Formatting {
                 .rposition(|e| element(doc, e.node).0 == tag)
             else {
                 for &n in stack.iter().rev() {
+                    if foreign_content::boundary(doc, n) {
+                        break;
+                    }
+                    if doc.nodes[n].namespace != Namespace::Html {
+                        continue;
+                    }
                     let name = element(doc, n).0;
                     if name == tag {
                         return Ok(false);
                     }
-                    if doc.nodes[n].namespace != Namespace::Html || special_html(name) {
+                    if special_html(name) {
                         break;
                     }
                 }
@@ -399,7 +405,7 @@ impl Formatting {
             let depth = entry.depth;
             if let Some(relative) = stack[depth + 1..]
                 .iter()
-                .position(|&n| special_html(element(doc, n).0))
+                .position(|&n| doc.nodes[n].namespace == Namespace::Html && special_html(element(doc, n).0))
             {
                 self.adopt_block(doc, stack, index, depth + 1 + relative, tables, limits)?;
                 continue;
@@ -426,7 +432,7 @@ impl Formatting {
             if scope_boundary(doc, node) {
                 break;
             }
-            if name == "nobr" {
+            if name == "nobr" && doc.nodes[node].namespace == Namespace::Html {
                 if !self.end(doc, stack, "nobr", tables, limits)? {
                     stack.truncate(depth);
                 }
@@ -457,7 +463,7 @@ impl Formatting {
         }
         if first == self.entries.len()
             || *stack.last().unwrap() != 0
-                && doc.nodes[*stack.last().unwrap()].namespace != Namespace::Html
+                && doc.nodes[*stack.last().unwrap()].namespace == Namespace::UnknownForeign
         {
             return Ok(false);
         }

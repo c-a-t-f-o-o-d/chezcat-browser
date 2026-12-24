@@ -197,12 +197,13 @@ fn paragraph_button_scope_uses_all_html_boundaries_and_checks_the_target_first()
 }
 
 #[test]
-fn paragraph_button_scope_keeps_uncertain_foreign_nodes_outside_this_html_slice() {
-    for namespace in [Namespace::Svg, Namespace::UnknownForeign, Namespace::Other] {
-        let (mut doc, target, barrier, current) = scope_document("g", namespace);
+fn paragraph_button_scope_passes_plain_foreign_nodes_and_stops_at_boundaries() {
+    for (name, namespace, closes) in [("g", Namespace::Svg, true), ("title", Namespace::Svg, false),
+        ("mrow", Namespace::Other, true), ("mi", Namespace::Other, false), ("g", Namespace::UnknownForeign, false)] {
+        let (mut doc, target, barrier, current) = scope_document(name, namespace);
         let mut stack = vec![0, target, barrier, current];
         close_implied(&mut stack, &doc, "address");
-        assert_eq!(stack, [0, target, barrier, current]);
+        assert_eq!(stack, if closes { vec![0] } else { vec![0, target, barrier, current] }, "{name}");
         doc.nodes[target].namespace = namespace;
         let mut stack = vec![0, target];
         close_implied(&mut stack, &doc, "address");

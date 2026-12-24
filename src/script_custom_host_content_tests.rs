@@ -175,7 +175,7 @@ fn custom_host_content_node_admission_and_foreign_namespace_keep_real_tree() {
     let node = (0..doc.nodes.len())
         .find(|&n| doc.attr(n, "id") == Some("host"))
         .unwrap();
-    doc.nodes[node].namespace = crate::html::Namespace::Svg;
+    doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign;
     let children = doc.nodes[node].children.clone();
     let mut bridge = Bridge {
         doc: &mut doc,

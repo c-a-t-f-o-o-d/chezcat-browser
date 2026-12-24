@@ -36,8 +36,9 @@ pub(super) struct Tables {
 }
 
 fn name(doc: &Document, node: usize) -> &str {
+    // A foreign element never acts as the HTML element with the same name.
     match &doc.nodes[node].kind {
-        NodeKind::Element { tag, .. } => tag,
+        NodeKind::Element { tag, .. } if doc.nodes[node].namespace == Namespace::Html => tag,
         _ => "",
     }
 }
@@ -105,7 +106,7 @@ impl Tables {
         }
         target < table.depth
             || stack[target + 1..].iter().any(|&n| {
-                doc.nodes[n].namespace != Namespace::Html
+                foreign_content::boundary(doc, n)
                     || matches!(
                         name(doc, n),
                         "template" | "td" | "th" | "caption" | "object" | "noscript" | "iframe"
@@ -115,9 +116,6 @@ impl Tables {
     fn mode(doc: &Document, stack: &[usize], table: OpenTable) -> Option<(Mode, usize)> {
         for i in (table.depth + 1..stack.len()).rev() {
             let n = stack[i];
-            if doc.nodes[n].namespace != Namespace::Html {
-                return None;
-            }
             match name(doc, n) {
                 "template" | "noscript" | "object" | "iframe" => return None,
                 "td" | "th" => return Some((Mode::Cell, i)),
@@ -185,7 +183,7 @@ impl Tables {
             let Some(table) = self.active(stack) else {
                 if part(n)
                     && !stack.iter().skip(1).any(|&i| {
-                        doc.nodes[i].namespace != Namespace::Html || name(doc, i) == "template"
+                        name(doc, i) == "template"
                     })
                 {
                     return Ok(Action::Consumed);

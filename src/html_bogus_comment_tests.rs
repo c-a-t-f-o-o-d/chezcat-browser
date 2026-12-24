@@ -267,16 +267,16 @@ fn bogus_comment_balanced_svg_islands_preserve_element_and_leaf_namespaces() {
 }
 
 #[test]
-fn bogus_comment_foreign_cdata_retains_existing_unimplemented_boundaries() {
-    for tag in ["svg", "math"] {
+fn bogus_comment_foreign_cdata_is_text_and_fragments_keep_their_boundaries() {
+    for (tag, namespace) in [("svg", Namespace::Svg), ("math", Namespace::Other)] {
         let source = format!("<{tag}><![CDATA[x]]></{tag}><p>tail</p>");
-        for document in [parse(&source), parse_loaded_document(&source, &|| Ok(())).unwrap()] {
-            assert_eq!(document.nodes[element(&document, tag)].namespace, Namespace::UnknownForeign);
+        for document in [parse(&source), parse_loaded_document(&source, &|| Ok(())).unwrap(), parse_inert_html(&source, 100, &|| Ok(())).unwrap().0] {
+            assert_eq!(document.nodes[element(&document, tag)].namespace, namespace);
+            assert_eq!(children(&document, element(&document, tag)), ["text x"]);
             assert!(comments(&document).is_empty());
             assert!(!document.nodes.iter().any(|node| matches!(node.kind, NodeKind::Cdata(_))));
             assert_eq!(children(&document, element(&document, "p")), ["text tail"]);
         }
-        assert!(parse_inert_html(&source, 100, &|| Ok(())).is_err());
     }
     assert!(parse_fragment("<svg><![CDATA[x]]></svg>", "template", true).is_err());
     assert_eq!(comments(&parse_fragment("<![CDATA[recovered]]>", "div", true).unwrap()), ["[CDATA[recovered]]"]);

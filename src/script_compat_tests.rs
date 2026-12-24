@@ -260,8 +260,8 @@ fn parsed_script_source_read_does_not_enable_loaded_script_mutation_or_foreign_a
     for operation in ["parsed.src='/must-not-fetch.js';","parsed.setAttribute('src','/must-not-fetch.js');","parsed.removeAttribute('src');","parsed.text='throw 17;';"] {
         let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{operation}: {}",page.report());assert_eq!(doc.attr(node,"src"),Some("/original.js"));assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);assert!(page.take_dynamic_scripts().is_empty());assert!(!page.has_host_tasks());
     }
-    let foreign=doc.nodes.iter().enumerate().find_map(|(n,_)|(doc.attr(n,"id")==Some("foreign")).then_some(n)).unwrap();assert_eq!(doc.nodes[foreign].namespace,crate::html::Namespace::UnknownForeign);
-    let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};assert!(bridge.get(node_handle(foreign),"src").is_err());assert!(!matches!(bridge.has(node_handle(foreign),"src"),Ok(true)));
+    let foreign=doc.nodes.iter().enumerate().find_map(|(n,_)|(doc.attr(n,"id")==Some("foreign")).then_some(n)).unwrap();assert_eq!(doc.nodes[foreign].namespace,crate::html::Namespace::Svg);
+    let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};assert!(!matches!(bridge.get(node_handle(foreign),"src"),Ok(Value::String(_))));assert!(!matches!(bridge.has(node_handle(foreign),"src"),Ok(true)));
 }
 
 #[test]
@@ -2627,6 +2627,13 @@ var foreign=document.getElementById('fd'),s=document.createElement('summary');s.
 var d=document.createElement('details'),bad=document.getElementById('fs'),x=document.createElement('summary');x.id='known-sibling';d.appendChild(bad);d.appendChild(x);
 "#]);
     assert_eq!(outcome.errors, 0, "{}", page.report());
+    let known = page.console_eval(&mut doc, &mut forms, "if(s.tabIndex!==-1||x.tabIndex!==0)throw 'an SVG element is no details or summary context';");
+    assert_eq!(known.errors, 0, "{}", page.report());
+    // The HTML parser proves every document namespace, so mark this one by hand.
+    for id in ["fd", "fs"] {
+        let node = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
+        doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign;
+    }
     let nodes: Vec<_> = ["known-parent", "known-sibling"].iter().map(|id| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(*id)).unwrap()).collect();
     {
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
@@ -2906,13 +2913,17 @@ document.title='namespace-coercion-ok';
 
 #[test]
 fn default_namespace_foreign_provenance_survives_moves_and_rejects_unknown_context() {
-    let (mut doc, mut forms, mut page, outcome) = page("<html><body><div id=out></div><svg><g id=foreign><i id=inside>f</i></g></svg><p id=html>h</p></body></html>", &[r#"
+    let (mut doc, mut forms, mut page, outcome) = page("<html><body><div id=out></div><svg><g id=foreign><a id=inside>f</a></g></svg><p id=html>h</p></body></html>", &[r#"
 var g=document.getElementById('foreign'),i=document.getElementById('inside'),out=document.getElementById('out'),uri='http://www.w3.org/1999/xhtml';
 "#]);
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let foreign = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("foreign")).unwrap();
     let inside = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("inside")).unwrap();
     let text = doc.nodes[inside].children[0];
+    let outcome = page.console_eval(&mut doc, &mut forms, "if(!g.isDefaultNamespace('http://www.w3.org/2000/svg')||!i.isDefaultNamespace('http://www.w3.org/2000/svg')||i.isDefaultNamespace(uri))throw 'parsed SVG namespace';");
+    assert_eq!(outcome.errors, 0, "{}", page.report());
+    // The HTML parser proves every document namespace, so mark this one by hand.
+    for node in [foreign, inside] { doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign; }
     for action in ["", "out.appendChild(g);", "out.removeChild(g);"] {
         if !action.is_empty() {
             let outcome = page.console_eval(&mut doc, &mut forms, action);
@@ -2924,7 +2935,8 @@ var g=document.getElementById('foreign'),i=document.getElementById('inside'),out
             assert!(error.contains("unsupported foreign parser context"), "{error}");
         }
     }
-    let outcome = page.console_eval(&mut doc, &mut forms, "if(!document.getElementById('html').isDefaultNamespace(uri))throw 'ordinary HTML after foreign';var created=document.createElement('svg');g.appendChild(created);if(!created.isDefaultNamespace(uri))throw 'creation provenance';document.title='namespace-provenance-ok';");
+    for node in [foreign, inside] { doc.nodes[node].namespace = crate::html::Namespace::Svg; }
+    let outcome = page.console_eval(&mut doc, &mut forms, "if(!document.getElementById('html').isDefaultNamespace(uri))throw 'ordinary HTML after foreign';var created=document.createElement('svg');i.appendChild(created);if(!created.isDefaultNamespace(uri))throw 'creation provenance';document.title='namespace-provenance-ok';");
     assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "namespace-provenance-ok");
 }
@@ -4377,6 +4389,11 @@ document.title='loaded SVG naming verified';
     assert_eq!(result.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "loaded SVG naming verified");
     assert!(page.state.listeners.is_empty());
+    let known = page.console_eval(&mut doc, &mut forms, "var math=document.getElementById('uncertain');if(math.localName!=='math'||math.tagName!=='math'||math.namespaceURI!=='http://www.w3.org/1998/Math/MathML')throw 'MathML naming';");
+    assert_eq!(known.errors, 0, "{}", page.report());
+    // The HTML parser proves every document namespace, so mark this one by hand.
+    let math = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("uncertain")).unwrap();
+    doc.nodes[math].namespace = crate::html::Namespace::UnknownForeign;
     let failure = page.console_eval(&mut doc, &mut forms, "document.getElementById('uncertain').localName;");
     assert_eq!(failure.errors, 1);
     assert!(page.report().contains("Receiver tag=math, namespace=unknown parser context, owner=main document, parent=fixture-icon, grandparent=fixture-shell."));

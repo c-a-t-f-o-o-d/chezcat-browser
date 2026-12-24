@@ -32,11 +32,10 @@ fn domparser_template_publication_namespace_payload_and_resource_inertness(){
 var parsed=new DOMParser().parseFromString('<body><template id=t><span data-note="😀">Ω😀</span><script>window.templateEscaped=true;</script><img src="https://inactive-parsed-template.test/a.png"></template></body>','text/html'),t=parsed.getElementById('t'),c=t.content,txt=c.firstChild;
 if(txt.namespaceURI!=='http://www.w3.org/1999/xhtml'||txt.textContent!=='Ω😀'||txt.getAttribute('data-note')!=='😀'||txt.ownerDocument!==c.ownerDocument||typeof window.templateEscaped!=='undefined'||parsed.defaultView!==null)throw 'native namespace scalar payload and inactive sources';
 "#);inactive(&mut p);
-    // Full-document foreign-template parsing retains its existing F05 guard.
-    // Publication must not invent a namespace URI from an unsupported record.
+    // Template contents keep the namespaces that the document parser assigned.
     p.begin_job();
-    let refused=p.runtime.execute("var foreign=new DOMParser().parseFromString('<body><template id=t><svg><text>guarded</text></svg></template></body>','text/html');foreign.getElementById('t').content.firstChild.namespaceURI;",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();
-    assert!(refused.contains("unsupported foreign parser context"),"{refused}");
+    let uri=p.runtime.execute("var foreign=new DOMParser().parseFromString('<body><template id=t><svg><text>guarded</text></svg></template></body>','text/html');foreign.getElementById('t').content.firstChild.firstChild.namespaceURI;",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap();
+    assert!(matches!(uri,Value::String(uri) if uri=="http://www.w3.org/2000/svg"));
     inactive(&mut p);
 }
 #[test]

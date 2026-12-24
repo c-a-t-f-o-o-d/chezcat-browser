@@ -285,8 +285,9 @@ pub fn authored_node(doc: &Document) -> Option<usize> {
             continue;
         }
         seen[node] = true;
-        if let NodeKind::Element { tag, .. } = &doc.nodes[node].kind {
-            if matches!(tag.as_str(), "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&node)
+        {
+            let tag = crate::html::html_name(&doc.nodes[node]);
+            if matches!(tag, "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&node)
                 || tag == "noscript" && doc.scripting_enabled
             {
                 continue;

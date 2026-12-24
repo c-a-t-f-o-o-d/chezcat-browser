@@ -196,17 +196,17 @@ fn xmp_start_preserves_checked_refusals_and_text_only_contexts() {
 }
 
 #[test]
-fn xmp_start_preserves_flat_foreign_and_uncertain_native_subsets() {
+fn xmp_start_keeps_foreign_names_and_resumes_in_html() {
     let flat = parse("<div id=host><p>A<xmp>B</xmp>C");
     assert_eq!(contents(&flat, id(&flat, "host")), "<p>A<xmp>B</xmp>C</p>");
-    for foreign in ["svg", "math"] {
+    for (foreign, namespace) in [("svg", Namespace::Svg), ("math", Namespace::Other)] {
         for doc in documents(&format!("<{foreign}><xmp id=subject>\nA</xmp></{foreign}>")) {
-            assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::UnknownForeign);
+            assert_eq!(doc.nodes[id(&doc, "subject")].namespace, namespace);
             assert_eq!(contents(&doc, id(&doc, "subject")), "\nA");
         }
     }
     for doc in documents("<div><svg><span></div><xmp id=subject>\nA</xmp>") {
-        assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::UnknownForeign);
+        assert_eq!(doc.nodes[id(&doc, "subject")].namespace, Namespace::Html);
         assert_eq!(contents(&doc, id(&doc, "subject")), "\nA");
     }
 }
