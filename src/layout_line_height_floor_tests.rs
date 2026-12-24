@@ -307,9 +307,13 @@ fn preserved_zero_inline_strut_zero_height_cr_lf_crlf_retain_ancestor(){
 }
 #[test]
 fn preserved_zero_inline_strut_wrapped_hidden_and_zero_tab_controls(){
- for mode in ["pre-wrap","break-spaces"] {for text in ["q q","éé"] {
+ for mode in ["pre-wrap","break-spaces"] {for text in ["q q","é é"] {
   let text=format!("<div id=box><span id=leaf><i style='white-space:{mode};line-height:10px'>{text}</i></span></div>");let rules="body{line-height:0}#box{width:12px}";let(d,p)=empty_leaf_page(&text,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),160,"{mode}/{text}");assert_eq!(empty_leaf_height(&rd,&rp,"box"),20);assert_eq!(p.runs.iter().map(|r|(r.x,r.width(),r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.width(),r.text.as_str())).collect::<Vec<_>>());assert!(p.runs.iter().all(|r|r.y==31||r.y==111));assert!(p.runs.iter().any(|r|r.y==111));
  }}
+ // Two letters have no break opportunity between them, so they overflow one line.
+ for mode in ["pre-wrap","break-spaces"] {
+  let text=format!("<div id=box><span id=leaf><i style='white-space:{mode};line-height:10px'>éé</i></span></div>");let rules="body{line-height:0}#box{width:12px}";let(d,p)=empty_leaf_page(&text,rules,1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&text,&format!("{rules}#leaf{{line-height:10px}}"),1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(empty_leaf_height(&rd,&rp,"box"),10);assert_eq!(p.runs.iter().map(|r|r.text.as_str()).collect::<String>(),"éé");assert!(p.runs.iter().all(|r|r.y==31));
+ }
  for child in ["<em hidden=until-found style='line-height:10px'>q</em>","<em style='display:none;line-height:10px'>q</em>"] {let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><i style='white-space:pre;line-height:10px'>q</i>{child}</span></div>"),"body{line-height:0}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);}
  for mode in ["pre","pre-wrap","break-spaces","break-spaces nowrap"] {let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><i style='white-space:{mode};line-height:10px'>\t</i></span></div>"),"body{line-height:0;tab-size:0}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),80);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"\t");assert_eq!(p.runs[0].width(),0);}
 }

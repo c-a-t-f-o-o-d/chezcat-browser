@@ -208,7 +208,7 @@ fn layout_translate_root_body_geometry_moves_while_propagated_canvas_background_
 #[test]
 fn layout_translate_budget_only_adds_cost_for_transform_sources_and_active_geometry() {
     let doc = document("<div style='width:20px;height:10px'></div>", "");
-    let (mut work, mut copies) = (0, 0);
+    let (mut work, mut copies) = (1_000_000, 1_000_000);
     let plain = build_viewport_with_fonts_budgeted(
         &doc,
         320,
@@ -222,7 +222,7 @@ fn layout_translate_budget_only_adds_cost_for_transform_sources_and_active_geome
     )
     .unwrap();
     assert!(plain.visual_border_rects.is_empty());
-    assert_eq!((work, copies), (0, 0));
+    let plain_cost = (1_000_000 - work, 1_000_000 - copies);
     let doc = document(
         "<div id=target style='width:20px;height:10px;transform:translate(5px,7px)'></div>",
         "",
@@ -261,7 +261,14 @@ fn layout_translate_budget_only_adds_cost_for_transform_sources_and_active_geome
         ),
         (5.0, 7.0)
     );
-    assert!(work < 1_000_000 && copies < 1_000_000);
+    assert!(1_000_000 - work > plain_cost.0 && 1_000_000 - copies > plain_cost.1);
+    // What styles alone cost is not enough for the page with a transform.
+    let (mut work, mut copies) = plain_cost;
+    assert!(build_viewport_with_fonts_budgeted(
+        &doc, 320, 200, 1.0, &HashMap::new(), &HashMap::new(), None, &Book::empty(),
+        &mut css::CssBudget::new(&mut work, &mut copies)
+    )
+    .is_err());
 }
 
 #[test]

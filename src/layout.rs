@@ -3682,7 +3682,7 @@ mod tests {
 
     #[test]
     fn empty_before_block_percentage_padding_reserves_clipping_ancestor_height() {
-        for (pseudo,content,expected) in [("::before","\"\"",112),(":before","\"\"",112),(":before","none",0)] {
+        for (pseudo,content,expected) in [("::before","\"\"",113),(":before","\"\"",113),(":before","none",0)] {
             let source=format!("<style>body{{margin:0}}#thumb{{display:block;position:relative;width:200px}}#thumb{pseudo}{{display:block;content:{content};padding-top:56.25%}}#link{{position:absolute;inset:0;overflow:hidden}}</style><body><div id=thumb><a id=link><span style='display:inline-block;width:200px;height:80px'></span></a></div></body>");
             let doc=parse(&source);
             let page=layout(&doc,400);
@@ -3690,6 +3690,10 @@ mod tests {
             assert_eq!(page.border_rects[node("thumb")].unwrap().height,expected,"{pseudo} {content}");
             assert_eq!(page.border_rects[node("link")].unwrap().height,expected,"{pseudo} {content}");
         }
+        // 56.25% of 200 px is 112.5 px, which an element rounds in the same way.
+        let doc=parse("<body style='margin:0'><div style='width:200px'><div id=box style='padding-top:56.25%'></div></div></body>");
+        let node=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("box")).unwrap();
+        assert_eq!(layout(&doc,400).border_rects[node].unwrap().height,113);
     }
 
     fn rectangle(page: &Layout, wanted: u32) -> (i32, i32, i32, i32) {

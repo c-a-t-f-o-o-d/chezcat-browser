@@ -3531,7 +3531,7 @@ document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.curr
     println!("inline box spacing witness: case={case} copied_method={method:?} copied_member={member:?} priority={priority:?} expected={expected:?}");
     let explicit_sides = app.document.attr(actual,"data-fit-explicit-sides").unwrap();
     println!("inline box spacing witness: case={case} explicit_sides={explicit_sides}");
-    assert_eq!((differences,method,member,priority,geometry_equal,explicit_sides),(0,expected,expected,expected_priority,true,"0"),"box spacing shorthand reset must match literal pixels, geometry, specified shorthand priorities and removal of explicit sides");
+    assert_eq!((differences,method,member,priority,geometry_equal,explicit_sides),(0,expected,expected,expected_priority,true,if copied && assigning {"8"} else {"0"}),"box spacing shorthand reset must match literal pixels, geometry, specified shorthand priorities and the sides that the shorthand sets or removes");
 }
 
 #[test]

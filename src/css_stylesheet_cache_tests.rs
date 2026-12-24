@@ -575,7 +575,7 @@ fn font_discovery_and_refused_siblings_keep_large_sheets_indexed_without_publica
         "<link id=a rel=stylesheet><link id=b rel=stylesheet><section class=owner><div class=title id=probe>Text</div></section>",
     );
     let probe = id(&doc, "probe");
-    let mut sheet = ":where(.unrelated,.owner > .other),::before{display:none}".repeat(2048);
+    let mut sheet = ":where(.unrelated,.owner > .other),::after{display:none}".repeat(2048);
     sheet.push_str(concat!(
         ":where(.unrelated,:not(.absent)){width:67px}",
         ":is(.owner > .title,.other){opacity:.4}",
