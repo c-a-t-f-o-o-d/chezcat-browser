@@ -220,9 +220,10 @@ fn button_start_preserves_literal_text_modes_and_existing_checked_refusals() {
         let doc = parse_fragment(source, context, true).unwrap(); assert_eq!(doc.nodes.len(), 2);
         assert_eq!(contents(&doc, 0), if matches!(context, "title" | "textarea") { "<button>A&<button>B" } else { source });
     }
-    for source in ["<select><button>A<button>B</select>", "<table><button>A</table>", "<button>A<button>B\0"] {
+    for source in ["<select><button>A<button>B</select>", "<table><button>A</table>"] {
         assert!(parse_fragment(source, "div", true).is_err());
     }
+    assert_eq!(contents(&parse_fragment("<button>A<button>B\0", "div", true).unwrap(), 0), "<button>A</button><button>B</button>");
     assert!(parse_fragment("<button><svg><g><button></button></g></svg>", "template", true).is_err());
     for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
         assert!(parse_fragment(&format!("<button>A<button>B{suffix}"), "div", true).is_err());

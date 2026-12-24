@@ -1,14 +1,15 @@
 //! Original witnesses for shared HTML tag and attribute token states.
 use super::*;
+use super::tokenizer::{Token, Tokenizer};
 use std::cell::Cell;
 
 fn token(source: &str, checked: bool) -> Tag {
-    match read_tag_mode(source, 0, checked, None).unwrap() {
-        TagToken::Complete(tag) => tag,
-        TagToken::Incomplete => panic!("incomplete token: {source:?}"),
-        TagToken::NotATag => panic!("missing token: {source:?}"),
-        TagToken::Unsupported(error) => panic!("refused token {source:?}: {error}"),
-    }
+    let mut tokenizer = Tokenizer::new();
+    let Token::Tag(mut tag) = tokenizer.next(source, true, false, None).unwrap() else { panic!("missing tag token: {source:?}") };
+    tag.clean_syntax &= tokenizer::strict(&tag.name, checked);
+    // Every witness is exactly one token long.
+    assert!(matches!(tokenizer.next(source, true, false, None).unwrap(), Token::End), "{source:?}");
+    tag
 }
 
 fn attrs(tag: &Tag) -> Vec<(&str, &str)> {
@@ -40,7 +41,6 @@ fn tag_names_keep_non_delimiters_and_unicode() {
             let tag = token(&source, checked);
             assert_eq!(tag.name, name, "{source:?}");
             assert_eq!(attrs(&tag), [("id", "keep")]);
-            assert_eq!(tag.end, source.len());
         }
     }
 }
@@ -114,7 +114,6 @@ fn initial_equals_belongs_to_the_attribute_name() {
         ] {
             let tag = token(source, checked);
             assert_eq!(attrs(&tag), expected, "{source:?}");
-            assert_eq!(tag.end, source.len(), "{source:?}");
         }
     }
 }
@@ -179,22 +178,22 @@ fn end_tag_tokens_share_attribute_states_and_keep_consumed_boundary() {
         assert!(tag.duplicate_attributes);
         // The slash remains in the discarded duplicate unquoted value.
         assert!(!tag.self_closing);
-        assert_eq!(tag.end, source.len());
     }
 }
 
 #[test]
 fn eof_in_tag_attribute_and_self_closing_states_drops_the_token() {
     for source in ["<div", "<div ", "<div a", "<div a=", "<div a='x", "<div a=\"x", "<div a=x", "<div/", "<div a='x'", "<x.foo", "<div =='>"] {
-        for checked in [false, true] {
-            assert!(matches!(read_tag_mode(source, 0, checked, None).unwrap(), TagToken::Incomplete), "{source:?}");
-        }
+        let mut tokenizer = Tokenizer::new();
+        tokenizer.record_errors();
+        assert!(matches!(tokenizer.next(source, true, false, None).unwrap(), Token::End), "{source:?}");
+        assert_eq!(tokenizer.errors().last().map(|error| (error.code, error.offset)), Some(("eof-in-tag", source.len())), "{source:?}");
     }
     for source in ["<", "</", "<1x>", "<é>"] {
-        assert!(matches!(read_tag_mode(source, 0, false, None).unwrap(), TagToken::NotATag), "{source:?}");
+        assert!(matches!(Tokenizer::new().next(source, true, false, None).unwrap(), Token::Characters(text) if text == source), "{source:?}");
     }
     for source in ["<table", "<textarea a='"] {
-        assert!(matches!(read_tag_mode(source, 0, true, None).unwrap(), TagToken::Unsupported(_)));
+        assert!(parse_fragment(source, "div", false).unwrap_err().starts_with("Incomplete HTML fragment"), "{source:?}");
     }
 }
 
@@ -237,15 +236,16 @@ fn rawtext_and_rcdata_vt_end_names_stay_literal_until_real_end() {
 }
 
 #[test]
-fn checked_fragments_enable_names_but_retain_null_and_svg_refusals() {
+fn checked_fragments_enable_names_and_nulls_but_retain_svg_refusals() {
     for context in ["div", "template"] {
         for scripting in [false, true] {
             let doc = parse_fragment("<x.foo =x='a>b'>A</x.foo><p>tail</p>", context, scripting).unwrap();
             assert_eq!(doc.attr(element(&doc, "x.foo"), "=x"), Some("a>b"));
             assert_eq!(text(&doc), "Atail");
-            for source in ["<x\0a>", "<div a\0b=x>", "<div a='x\0y'>", "A\0B"] {
-                assert!(parse_fragment(source, context, scripting).unwrap_err().contains("NULL handling outside text-only contexts"));
-            }
+            let doc = parse_fragment("<x\0a>A\0B</x\0a><p a\0b='x\0y'>", context, scripting).unwrap();
+            assert_eq!(text(&doc), "AB");
+            assert_eq!(doc.nodes[0].children, [element(&doc, "x\u{fffd}a"), element(&doc, "p")]);
+            assert_eq!(doc.attr(element(&doc, "p"), "a\u{fffd}b"), Some("x\u{fffd}y"));
         }
     }
     for source in ["<svg><g id='a'id='b'></g></svg>", "<svg><g//></svg>", "<svg><g data-v=x\x0by></g></svg>", "<svg><g =x='a>b'></g></svg>"] {
@@ -297,7 +297,7 @@ fn long_tag_scans_cancel_and_fresh_parse_recovers() {
         format!("<div a='{long}"), format!("<div a={long}")]
     {
         let count = Cell::new(0usize);
-        let result = read_tag_mode(&source, 0, false, Some(&|| {
+        let result = Tokenizer::new().next(&source, true, false, Some(&|| {
             let next = count.get() + 1; count.set(next);
             if next == 8 { Err("tag token cancelled".into()) } else { Ok(()) }
         }));

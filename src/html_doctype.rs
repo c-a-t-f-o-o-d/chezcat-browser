@@ -1,66 +1,28 @@
-//! Original iterative DOCTYPE token reader over the preprocessed HTML stream.
-//! Token diagnostics remain owned by the F04 diagnostic adapter integration.
-//! https://html.spec.whatwg.org/multipage/parsing.html#doctype-state
+//! DOCTYPE tokens and the document mode they select.
+//! https://html.spec.whatwg.org/multipage/parsing.html#the-initial-insertion-mode
 use super::{DocumentTypeData,DocumentMode};
 
-#[derive(Clone,Copy,PartialEq,Eq)]
-enum State {BeforeName,Name,AfterName,AfterPublic,BeforePublic,Public(char),AfterPublicId,Between,AfterSystem,BeforeSystem,System(char),AfterSystemId,Bogus}
-pub(super) struct Token {pub(super) data:DocumentTypeData,pub(super) mode:DocumentMode,pub(super) consumed:usize}
-fn space(ch:char)->bool{matches!(ch,' '| '\t'|'\n'|'\r'|'\u{c}')}
-fn push(text:&mut String,ch:char)->Result<(),String>{text.try_reserve(ch.len_utf8()).map_err(|_|"Cannot reserve native doctype token data.")?;text.push(ch);Ok(())}
+/// Missing parts differ from empty ones, both for the mode and for strict readers.
+#[derive(Debug,Default)]
+pub(super) struct Token {
+    pub(super) name:Option<String>,
+    pub(super) public:Option<String>,
+    pub(super) system:Option<String>,
+    pub(super) force_quirks:bool,
+}
 
-// input begins immediately after the ASCII case-insensitive DOCTYPE keyword.
-pub(super) fn read(input:&str,check:Option<&dyn Fn()->Result<(),String>>)->Result<Token,String>{
-    let mut name=String::new();let mut public=None;let mut system=None;
-    let mut state=State::BeforeName;let mut force=false;let mut position=0usize;let mut checked=0usize;
-    loop {
-        if position.saturating_sub(checked)>=4096 {if let Some(check)=check{check()?;}checked=position;}
-        let Some(mut ch)=input[position..].chars().next() else {if state!=State::Bogus{force=true;}break;};
-        let start=position;position+=ch.len_utf8();
-        if ch=='\0'{ch='\u{fffd}';}
-        match state {
-            State::BeforeName=>{
-                if space(ch){continue;}if ch=='>'{force=true;break;}
-                push(&mut name,ch.to_ascii_lowercase())?;state=State::Name;
-            },
-            State::Name=>{if space(ch){state=State::AfterName;}else if ch=='>'{break;}else{push(&mut name,ch.to_ascii_lowercase())?;}},
-            State::AfterName=>{
-                if space(ch){continue;}if ch=='>'{break;}
-                let rest=&input[start..];
-                if rest.get(..6).is_some_and(|text|text.eq_ignore_ascii_case("PUBLIC")){position=start+6;state=State::AfterPublic;}
-                else if rest.get(..6).is_some_and(|text|text.eq_ignore_ascii_case("SYSTEM")){position=start+6;state=State::AfterSystem;}
-                else{force=true;state=State::Bogus;}
-            },
-            State::AfterPublic|State::BeforePublic=>{
-                if space(ch){state=State::BeforePublic;continue;}
-                if ch=='>'{force=true;break;}
-                if matches!(ch,'"'|'\''){public=Some(String::new());state=State::Public(ch);}else{force=true;state=State::Bogus;}
-            },
-            State::Public(quote)=>{
-                if ch==quote{state=State::AfterPublicId;}else if ch=='>'{force=true;break;}else{push(public.as_mut().unwrap(),ch)?;}
-            },
-            State::AfterPublicId|State::Between=>{
-                if space(ch){state=State::Between;continue;}if ch=='>'{break;}
-                if matches!(ch,'"'|'\''){system=Some(String::new());state=State::System(ch);}else{force=true;state=State::Bogus;}
-            },
-            State::AfterSystem|State::BeforeSystem=>{
-                if space(ch){state=State::BeforeSystem;continue;}if ch=='>'{force=true;break;}
-                if matches!(ch,'"'|'\''){system=Some(String::new());state=State::System(ch);}else{force=true;state=State::Bogus;}
-            },
-            State::System(quote)=>{
-                if ch==quote{state=State::AfterSystemId;}else if ch=='>'{force=true;break;}else{push(system.as_mut().unwrap(),ch)?;}
-            },
-            State::AfterSystemId=>{if space(ch){continue;}if ch=='>'{break;}state=State::Bogus;},
-            State::Bogus=>{if ch=='>'{break;}},
-        }
+impl Token {
+    pub(super) fn into_node(self)->(DocumentTypeData,DocumentMode){
+        let name=self.name.unwrap_or_default();
+        let mode=super::document_mode::for_token(&name,self.public.as_deref(),self.system.as_deref(),self.force_quirks);
+        (DocumentTypeData{name:name.into(),public_id:self.public.unwrap_or_default().into(),system_id:self.system.unwrap_or_default().into()},mode)
     }
-    let mode=super::document_mode::for_token(&name,public.as_deref(),system.as_deref(),force);
-    Ok(Token{data:DocumentTypeData{name:name.into(),public_id:public.unwrap_or_default().into(),system_id:system.unwrap_or_default().into()},mode,consumed:position})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::tokenizer::{Token as TokenKind,Tokenizer};
     #[test]
     fn native_document_records_token_boundaries_nulls_quotes_and_force_quirks_are_real(){
         for (source,name,public,system,mode) in [
@@ -76,15 +38,20 @@ mod tests {
             (" html PUBLIC '-//W3C//DTD HTML 4.01 Transitional//EN' ''>","html","-//W3C//DTD HTML 4.01 Transitional//EN","",DocumentMode::Quirks),
             (" html PUBLIC '-//W3C//DTD HTML 4.01 Transitional//EN' 'native'>","html","-//W3C//DTD HTML 4.01 Transitional//EN","native",DocumentMode::LimitedQuirks),
         ] {
-            let token=read(source,None).unwrap();assert_eq!(token.data.name,name,"{source}");assert_eq!(token.data.public_id,public,"{source}");assert_eq!(token.data.system_id,system,"{source}");assert_eq!(token.mode,mode,"{source}");
-            assert_eq!(token.consumed,source.find('>').map_or(source.len(),|i|i+1),"{source}");
+            let source=format!("<!DocType{source}");
+            let mut tokenizer=Tokenizer::new();
+            let TokenKind::Doctype(token)=tokenizer.next(&source,true,false,None).unwrap() else{panic!("{source}")};
+            let (data,actual)=token.into_node();
+            assert_eq!(data.name,name,"{source}");assert_eq!(data.public_id,public,"{source}");assert_eq!(data.system_id,system,"{source}");assert_eq!(actual,mode,"{source}");
+            let rest=match tokenizer.next(&source,true,false,None).unwrap(){TokenKind::Characters(text)=>text.into_owned(),_=>String::new()};
+            assert_eq!(rest,source.split_once('>').map_or("",|(_,tail)|tail),"{source}");
         }
     }
     #[test]
     fn native_document_records_doctype_token_scan_checks_cancellation_before_publication(){
-        let source=format!(" html SYSTEM '{}", "x".repeat(32768));let calls=std::cell::Cell::new(0);
+        let source=format!("<!doctype html SYSTEM '{}", "x".repeat(32768));let calls=std::cell::Cell::new(0);
         let check=||{calls.set(calls.get()+1);if calls.get()==2{Err("original cancellation".into())}else{Ok(())}};
-        assert!(read(&source,Some(&check)).is_err());assert_eq!(calls.get(),2);
+        assert!(Tokenizer::new().next(&source,true,false,Some(&check)).is_err());assert_eq!(calls.get(),2);
     }
     #[test]
     fn native_document_records_mode_classification_keeps_three_modes_and_case_rules(){

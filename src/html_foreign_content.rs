@@ -89,29 +89,6 @@ pub(super) fn text(doc: &mut Document, parent: usize, text: String, limit: usize
     append_text_value(doc, parent, text, limit)
 }
 
-/// Read a CDATA section up to its end or the end of input. Nothing in it is markup.
-pub(super) fn cdata(rest: &str, check: Cancel<'_>) -> Result<(String, usize), String> {
-    const OPEN: usize = "<![CDATA[".len();
-    let bytes = rest.as_bytes();
-    let (mut position, mut end, mut next) = (OPEN, None, OPEN);
-    while position < bytes.len() {
-        if position >= next {
-            if let Some(check) = check { check()?; }
-            next = position.saturating_add(RAW_TEXT_CHECK_BYTES);
-        }
-        let limit = next.min(bytes.len());
-        let Some(offset) = bytes[position..limit].iter().position(|&byte| byte == b']') else { position = limit; continue; };
-        position += offset;
-        if bytes[position..].starts_with(b"]]>") { end = Some(position); break; }
-        position += 1;
-    }
-    let content = &rest[OPEN..end.unwrap_or(rest.len())];
-    let mut data = String::new();
-    data.try_reserve_exact(content.len()).map_err(|_| "Cannot reserve CDATA section text.")?;
-    data.push_str(content);
-    Ok((data, end.map_or(rest.len(), |end| end + 3)))
-}
-
 fn breakout(tag: &Tag) -> bool {
     matches!(tag.name.as_str(), "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt"
         | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu"

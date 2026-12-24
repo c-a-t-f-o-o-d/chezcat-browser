@@ -295,13 +295,14 @@ fn stray_ends_remain_literal_in_text_only_contexts_and_native_raw_elements() {
 #[test]
 fn stray_ends_preserve_strict_table_svg_select_null_and_later_refusals() {
     for source in ["<table></p></table>", "<table></br></table>", "<table><tr></tr></table>",
-        "<select></p></select>", "<select></br></select>", "</p><svg></svg>", "</br>\0"] {
+        "<select></p></select>", "<select></br></select>", "</p><svg></svg>"] {
         assert!(parse_fragment(source, "div", true).is_err(), "{source}");
     }
     for source in ["<svg></p></svg>", "<svg></br></svg>", "<svg><g></p></g></svg>",
         "<svg><g></br></g></svg>", "</p><svg><script>x</script></svg>"] {
         assert!(parse_fragment(source, "template", true).is_err(), "{source}");
     }
+    assert_eq!(children(&parse_fragment("</br>\0", "div", true).unwrap(), 0), ["br"]);
     let document = parse_fragment("<svg></svg></br></p>", "template", true).unwrap();
     assert_eq!(children(&document, 0), ["svg", "br", "p"]);
     assert_eq!(document.nodes[document.nodes[0].children[0]].namespace, Namespace::Svg);

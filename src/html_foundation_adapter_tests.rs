@@ -78,14 +78,91 @@ fn dump(doc:&Document)->Result<String,String> {
     }
     Ok(output)
 }
+fn json_text(output:&mut String,text:&str) {
+    output.push('"');
+    for unit in text.encode_utf16() {
+        match unit {
+            0x20..=0x7e if unit!=0x22&&unit!=0x5c=>output.push(char::from(unit as u8)),
+            _=>write!(output,"\\u{unit:04x}").unwrap(),
+        }
+    }
+    output.push('"');
+}
+/// One-based line and UTF-16 column of a source offset after newline normalization.
+fn line_and_column(source:&str,offset:usize)->(usize,usize) {
+    let (mut line,mut column,mut previous)=(1,1,' ');
+    for ch in source[..offset].chars() {
+        match ch {
+            '\n' if previous=='\r'=>{}
+            '\n'|'\r'=>{line+=1;column=1;}
+            _=>column+=ch.len_utf16(),
+        }
+        previous=ch;
+    }
+    (line,column)
+}
+/// Tokens and parse errors of one initial state. Pauses at every boundary and
+/// a run without error recording must produce the same stream.
+fn tokens(source:&str,state:&str,last_start:&str)->Result<(&'static str,String),String> {
+    use super::tokenizer::{State,tests::{read,Seen}};
+    let state=match state {
+        "Data state"=>State::Data,"RCDATA state"=>State::Rcdata,"RAWTEXT state"=>State::Rawtext,
+        "Script data state"=>State::Script,"PLAINTEXT state"=>State::Plaintext,"CDATA section state"=>State::Cdata,
+        _=>return Ok(("harness_blocked",format!("No native entry for {state}."))),
+    };
+    let whole=read(source,state,last_start,false,&[],true)?;
+    let every:Vec<_>=source.char_indices().map(|(at,_)|at).skip(1).collect();
+    if read(source,state,last_start,false,&every,true)?!=whole {return Ok(("fail","paused input changed the token stream".into()));}
+    if read(source,state,last_start,false,&[],false)?.0!=whole.0 {return Ok(("fail","error recording changed the token stream".into()));}
+    if source.len()<=64 {
+        for &at in &every {if read(source,state,last_start,false,&[at],true)?!=whole {return Ok(("fail",format!("a pause at {at} changed the token stream")));}}
+    }
+    let mut output=String::from("{\"tokens\":[");
+    for (index,token) in whole.0.iter().enumerate() {
+        if index>0 {output.push(',');}
+        let mut strings=|kind:&str,values:&[Option<&str>]|{
+            write!(&mut output,"[\"{kind}\"").unwrap();
+            for value in values {output.push(',');match value {Some(text)=>json_text(&mut output,text),None=>output.push_str("null")}}
+        };
+        match token {
+            Seen::Characters(text)=>strings("Character",&[Some(text)]),
+            Seen::Comment(text)=>strings("Comment",&[Some(text)]),
+            Seen::Instruction(target,data)=>strings("ProcessingInstruction",&[Some(target),Some(data)]),
+            Seen::Doctype{name,public,system,force_quirks}=>{
+                strings("DOCTYPE",&[name.as_deref(),public.as_deref(),system.as_deref()]);
+                write!(&mut output,",{}",!force_quirks).unwrap();
+            },
+            Seen::Tag{name,closing:true,..}=>strings("EndTag",&[Some(name)]),
+            Seen::Tag{name,attrs,self_closing,..}=>{
+                strings("StartTag",&[Some(name)]);
+                output.push_str(",{");
+                for (index,(name,value)) in attrs.iter().enumerate() {
+                    if index>0 {output.push(',');}
+                    json_text(&mut output,name);output.push(':');json_text(&mut output,value);
+                }
+                output.push('}');
+                if *self_closing {output.push_str(",true");}
+            },
+        }
+        output.push(']');
+    }
+    output.push_str("],\"errors\":[");
+    for (index,error) in whole.1.iter().enumerate() {
+        let (line,column)=line_and_column(source,error.offset);
+        if index>0 {output.push(',');}
+        write!(&mut output,"{{\"code\":\"{}\",\"line\":{line},\"col\":{column}}}",error.code).unwrap();
+    }
+    output.push_str("]}");
+    Ok(("tokens",output))
+}
 fn evaluate(lines:&[&str])->Result<(&'static str,String),String> {
     if lines.len()!=7||lines[0]!="CHEZCAT-NATIVE-PARSER-1" {return Err("Malformed native parser request.".into());}
     let kind=lines[1];let entry=lines[2];let scripting=match lines[3] {"on"=>true,"off"=>false,_=>return Err("Invalid scripting mode.".into())};
     let namespace=decode(lines[4])?;let context=decode(lines[5])?;let source=decode(lines[6])?;
     if kind=="capabilities" {
-        return Ok(("capabilities",format!("{{\"tree\":true,\"page\":true,\"tokenizer\":false,\"diagnostics\":false,\"script_integration\":false,\"foreign_fragment\":false,\"document_node_guard\":{MAX_LOADED_DOCUMENT_NODES},\"fragment_node_guard\":{MAX_NODES},\"open_element_guard\":{MAX_DEPTH}}}")));
+        return Ok(("capabilities",format!("{{\"tree\":true,\"page\":true,\"tokenizer\":true,\"diagnostics\":false,\"script_integration\":false,\"foreign_fragment\":false,\"document_node_guard\":{MAX_LOADED_DOCUMENT_NODES},\"fragment_node_guard\":{MAX_NODES},\"open_element_guard\":{MAX_DEPTH}}}")));
     }
-    if kind=="tokenizer" {return Ok(("harness_blocked","F04: standalone token-stream/state/diagnostic adapter entry is unavailable.".into()));}
+    if kind=="tokenizer" {return tokens(&source,&namespace,&context);}
     if kind=="page" {
         let mut doc=match parse_loaded_document("<!doctype html><html><head></head><body></body></html>",&||Ok(())) {
             Ok(doc)=>doc,Err(error)=>return Ok(("fail",format!("native DOM setup parser refusal: {error}"))),
@@ -118,7 +195,8 @@ fn reply(raw: &str) -> String {
     let lines: Vec<_> = raw.strip_suffix('\n').unwrap_or(raw).split('\n').collect();
     let (status, value) = evaluate(&lines)
         .unwrap_or_else(|error| ("harness_blocked", format!("adapter_request: {error}")));
-    format!("CHEZCAT-NATIVE-PARSER-1\n{status}\ndiagnostics-unavailable\n{}\n", encode(&value))
+    let diagnostics=if status=="tokens" {"diagnostics-supported"} else {"diagnostics-unavailable"};
+    format!("CHEZCAT-NATIVE-PARSER-1\n{status}\n{diagnostics}\n{}\n", encode(&value))
 }
 
 fn exchange(request_path: std::ffi::OsString) -> Result<(), String> {
@@ -149,6 +227,14 @@ fn native_parser_data_adapter() -> Result<(), String> {
     assert_eq!(lines.len(), 4);
     assert_eq!(&lines[..3], &["CHEZCAT-NATIVE-PARSER-1", "tree", "diagnostics-unavailable"]);
     assert_eq!(decode(lines[3])?, expected);
+    let request = format!("CHEZCAT-NATIVE-PARSER-1\ntokenizer\ndocument\noff\n{}\n{}\n{}\n",
+        encode("RCDATA state"), encode("title"), encode("A\r\n&amp\0</TITLE x>"));
+    let result = reply(&request);
+    let lines: Vec<_> = result.lines().collect();
+    assert_eq!(&lines[1..3], &["tokens", "diagnostics-supported"]);
+    assert_eq!(decode(lines[3])?, concat!(r#"{"tokens":[["Character","A\u000a&\ufffd"],["EndTag","title"]],"#,
+        r#""errors":[{"code":"missing-semicolon-after-character-reference","line":2,"col":5},"#,
+        r#"{"code":"unexpected-null-character","line":2,"col":5},{"code":"end-tag-with-attributes","line":2,"col":15}]}"#));
     assert_eq!(reply("malformed\n"), format!("CHEZCAT-NATIVE-PARSER-1\nharness_blocked\ndiagnostics-unavailable\n{}\n",
         encode("adapter_request: Malformed native parser request.")));
     Ok(())

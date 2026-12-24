@@ -304,11 +304,13 @@ fn generic_end_checked_select_table_svg_null_and_later_refusal_gates_stay_atomic
         assert!(parse_fragment(&format!("<svg><g></{end}></g></svg>"), "template", true).is_err(), "{end}");
     }
     assert!(parse_fragment("<svg><g></g data-note='>'></svg>", "template", true).is_err());
-    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>", "\0"] {
+    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
         assert!(parse_fragment(&format!("<span>A<section>B</span>C</section>D</span>E{suffix}"), "div", true).is_err());
         let fresh = parse_fragment("<span>A<section>B</span>C</section>D</span>E", "div", true).unwrap();
         assert_eq!(contents(&fresh, 0), "<span>A<section>BC</section>D</span>E");
     }
+    let nulls = parse_fragment("<span>A<section>B</span>\0C</section>D</span>E\0", "div", true).unwrap();
+    assert_eq!(contents(&nulls, 0), "<span>A<section>BC</section>D</span>E");
 }
 
 #[test]

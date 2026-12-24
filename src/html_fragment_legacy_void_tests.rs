@@ -170,9 +170,10 @@ fn fragment_legacy_void_preserves_frame_foreign_select_table_and_context_refusal
     }
     for name in ["basefont", "bgsound"] {
         for source in [format!("<frame><{name}>"), format!("<{name}><frame>"), format!("<{name}><frameset></frameset>"),
-            format!("<select><{name}></select>"), format!("<table><{name}></table>"), format!("<{name}>\0")] {
+            format!("<select><{name}></select>"), format!("<table><{name}></table>")] {
             assert!(parse_fragment(&source, "div", true).is_err(), "{source}");
         }
+        assert_eq!(contents(&parse_fragment(&format!("<{name}>\0"), "div", true).unwrap(), 0), format!("<{name}></{name}>"));
         assert!(parse_fragment(&format!("<svg><g><{name}></g></svg>"), "template", true).is_err());
         assert!(parse_fragment(&format!("<{name}><svg></svg>"), "div", true).is_err());
         let fresh = parse_fragment(&format!("<{name}>A"), "div", true).unwrap();

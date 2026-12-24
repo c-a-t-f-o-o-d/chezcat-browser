@@ -320,15 +320,29 @@ fn data_null_raw_text_and_comments_keep_their_replacement_rules() {
 }
 
 #[test]
-fn data_null_checked_fragments_keep_explicit_admission_guards() {
+fn data_null_checked_fragments_follow_the_same_character_rules() {
     for context in ["div", "select", "option", "template"] {
-        assert!(parse_fragment("\0", context, true).unwrap_err()
-            .contains("NULL handling outside text-only contexts"), "{context}");
+        assert!(children(&parse_fragment("\0", context, true).unwrap(), 0).is_empty(), "{context}");
+        assert_eq!(children(&parse_fragment("A\0B&#0;", context, true).unwrap(), 0), ["text AB\u{fffd}"], "{context}");
     }
-    for source in ["<p title='\0'>x", "<\0script>alert(1)</script>", "<!--\0-->", "<!x\0>"] {
-        assert!(parse_fragment(source, "div", true).unwrap_err()
-            .contains("NULL handling outside text-only contexts"), "{source:?}");
+    let document = parse_fragment("<p title='\0'>x", "div", true).unwrap();
+    assert_eq!(document.attr(element(&document, "p"), "title"), Some("\u{fffd}"));
+    for (source, expected) in [
+        // The NULL makes this text, so no script element appears.
+        ("<\0script>alert(1)</script>", vec!["text <script>alert(1)"]),
+        ("<!--\0-->", vec!["comment \u{fffd}"]), ("<!x\0>", vec!["comment x\u{fffd}"]),
+        // An ignored NULL neither reopens formatting nor hides a first newline.
+        ("<p><b>x</b></p>\0", vec!["p"]), ("<p><b>x</p>\0", vec!["p"]), ("<p><b>x</p>\0y", vec!["p", "b"]),
+    ] {
+        assert_eq!(children(&parse_fragment(source, "div", true).unwrap(), 0), expected, "{source:?}");
     }
+    let document = parse_fragment("<pre>\0\nx</pre><pre>\n\0y</pre>", "div", true).unwrap();
+    let pre: Vec<_> = document.nodes[0].children.iter().map(|&node| children(&document, node)).collect();
+    assert_eq!(pre, [["text \nx"], ["text y"]]);
+    let document = parse_fragment("<table>\0 \0</table>", "div", true).unwrap();
+    assert_eq!(children(&document, element(&document, "table")), ["text  "]);
+    assert!(parse_fragment("<svg>\0<g/></svg>", "template", true).is_err());
+    assert!(parse_fragment("<svg><g id='\0'/></svg>", "template", true).is_err());
     for context in ["title", "textarea", "script", "style", "plaintext"] {
         let document = parse_fragment("A\0B", context, true).unwrap();
         assert_eq!(children(&document, 0), ["text A\u{fffd}B"], "{context}");
