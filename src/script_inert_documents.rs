@@ -180,7 +180,6 @@ struct InertNode {
 
 struct Promotion {
     index: usize,
-    parent: usize,
     node: Node,
     unsafe_nonce: bool,
     child_list: Option<u32>,
@@ -205,6 +204,10 @@ impl Arena {
         let index = handle.checked_sub(FIRST_ENTRY)? as usize;
         self.entries.get(index)
     }
+
+    /// Whether a node of the main document now belongs to another one.
+    #[cfg(test)]
+    pub(super) fn owns(&self, node: usize) -> bool { self.node(node_handle(node)).is_some() }
 
     fn node(&self, handle: u32) -> Option<&InertNode> {
         if handle < FIRST_ENTRY { return self.adopted.get(&handle); }
@@ -587,7 +590,7 @@ impl Bridge<'_> {
         while let Some(node) = ancestor {
             self.state.work(1)?;
             depth += 1;
-            ancestor = self.state.tree.parents[node];
+            ancestor = self.doc.nodes.parent(node);
         }
         // Separate contents stay inert. They only change owner with their host.
         let mut hosts = Vec::new();
@@ -686,7 +689,7 @@ impl Bridge<'_> {
             let extra=copied_payload_extra(&node.kind);self.state.copies(extra)?;retained=retained.saturating_add(extra);
             plan.try_reserve(1).map_err(|_| "Cannot reserve inert promotion plan.")?;
             indices.try_reserve(1).map_err(|_| "Cannot reserve inert promotion identities.")?;
-            plan.push(Promotion { index, parent, node, unsafe_nonce, child_list: None });
+            plan.push(Promotion { index, node, unsafe_nonce, child_list: None });
             indices.push(index);
         }
         self.state.work(self.doc.nodes[parent].children.len())?;
@@ -747,12 +750,12 @@ impl Bridge<'_> {
             .ok_or("Promotion index scan work overflow.")?;
         self.state.work(scan_work)?;
         self.state.copies(sort_work.checked_mul(3 * size_of::<usize>()).ok_or("Promotion index sort copy work overflow.")?)?;
-        let connected = self.state.dom.connected[parent];
+        let connected = self.doc.nodes.connected(parent);
         // Populate checked slots for native CSS and caption preflight while the
         // inert routing still owns them. No renderer or script observes these
         // slots until the destination's children are committed.
         for item in &mut plan {
-            std::mem::swap(&mut self.doc.nodes[item.index], &mut item.node);
+            self.doc.nodes.swap_record(item.index, &mut item.node);
             if item.unsafe_nonce { self.doc.nonce_unsafe_nodes.insert(item.index); }
         }
         let checked = (|| {
@@ -779,7 +782,7 @@ impl Bridge<'_> {
             Ok(result) => result,
             Err(error) => {
                 for item in &mut plan {
-                    std::mem::swap(&mut self.doc.nodes[item.index], &mut item.node);
+                    self.doc.nodes.swap_record(item.index, &mut item.node);
                     if item.unsafe_nonce { self.doc.nonce_unsafe_nodes.remove(&item.index); }
                 }
                 return Err(error);
@@ -789,10 +792,7 @@ impl Bridge<'_> {
         if let Some(old)=old_parent{self.state.ranges_remove_inert(old,old_slot.unwrap(),1);}
         self.state.ranges_insert(parent,position,roots.len());
         self.state.dom.child_lists.commit(child_map);
-        if let Some(mut children) = destination_children {
-            children.append(&mut self.doc.nodes[parent].children);
-            self.doc.nodes[parent].children=children;
-        }
+        self.doc.nodes.grow_children(parent, destination_children);
         self.state.dom.child_lists.append_and_sort(child_lists,
             plan.iter().filter_map(|item|item.child_list.map(|list|(item.index,list))));
         if child_lists!=0 {
@@ -801,7 +801,7 @@ impl Bridge<'_> {
         }
         if !single{self.state.inert_documents.node_mut(source).unwrap().children.clear();}
         if let Some(old)=old_parent{self.state.inert_documents.node_mut(old).unwrap().children.remove(old_slot.unwrap());self.sync_document_children(old);}
-        self.doc.nodes[parent].children.splice(position..position, roots);
+        self.doc.nodes.place_all_before(&roots, parent, reference);
         self.state.inert_documents.adopted.retain(|handle|
             !node_index(*handle).is_some_and(|node| indices.binary_search(&node).is_ok()));
         for item in plan {
@@ -809,8 +809,6 @@ impl Bridge<'_> {
                 self.state.node_lists[queries::node_list_index(list).unwrap()] = queries::NodeList::Children(item.index);
             }
             self.state.dom.created.insert(item.index);
-            self.state.tree.parents[item.index] = Some(item.parent);
-            self.state.dom.connected[item.index] = connected;
             if !connected { self.state.detached_nodes.insert(item.index); }
         }
         self.commit_inline_sheet_batch(inline);
@@ -899,8 +897,8 @@ impl Bridge<'_> {
             return Err(("NotSupportedError", "Template append supports detached main-document elements.".into()));
         };
         if !self.dom_accessible(index) || !self.state.dom.created.contains(&index)
-            || self.state.dom.connected.get(index) == Some(&true)
-            || self.state.tree.parents.get(index).copied().flatten().is_some()
+            || self.doc.nodes.connected(index)
+            || self.doc.nodes.parent(index).is_some()
         {
             return Err(("NotSupportedError", "Template append requires a detached author-created node.".into()));
         }
@@ -1192,7 +1190,7 @@ impl Bridge<'_> {
         result
     }
 
-    fn replace_template_children(&mut self, fragment: u32, mut parsed: Document) -> Result<(), String> {
+    fn replace_template_children(&mut self, fragment: u32, parsed: Document) -> Result<(), String> {
         let arena = &self.state.inert_documents;
         let owner = arena.node(fragment).ok_or("Template fragment is unavailable.")?.owner;
         let fragment_index = (fragment - FIRST_ENTRY) as usize;
@@ -1249,7 +1247,7 @@ impl Bridge<'_> {
         payload = payload.saturating_add(root_children.capacity().saturating_mul(std::mem::size_of::<u32>()));
         let mut nested_fragments=Vec::new();nested_fragments.try_reserve_exact(nested.len()).map_err(|_|"Cannot reserve nested template fragments.")?;
         for &local in &nested {let children=children_for(&parsed.nodes[local].children)?;payload=payload.saturating_add(children.capacity().saturating_mul(size_of::<u32>()));nested_fragments.push(Entry::Node(InertNode{kind:Kind::Fragment{template:Some(handles[local])},owner,parent:None,children}));}
-        for (offset, mut node) in parsed.nodes.drain(1..).enumerate() {
+        for (offset, mut node) in parsed.nodes.into_iter().skip(1).enumerate() {
             let local = offset + 1;
             let children = if nested_roots[local].is_some(){Vec::new()}else{children_for(&node.children)?};
             payload = payload.saturating_add(children.capacity().saturating_mul(std::mem::size_of::<u32>()));
@@ -1306,16 +1304,7 @@ impl Bridge<'_> {
         for (key,value) in template_links {arena.template_contents.insert(key,value);}
         arena.adopted.commit(index_growth);
         for (key, value) in parked_nodes { arena.adopted.insert(key, value); }
-        for _ in 0..parked {
-            self.doc.nodes.push(Node {
-                namespace: crate::html::Namespace::None,
-                kind: NodeKind::DocumentFragment,
-                children: Vec::new(),
-            });
-            self.state.tree.parents.push(None);
-            self.state.tree.active.push(false);
-            self.state.dom.connected.push(false);
-        }
+        self.add_empty_main_nodes(parked);
         self.state.dom_committed();
         Ok(())
     }

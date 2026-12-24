@@ -452,8 +452,8 @@ fn inner_html_rejects_old_stylesheet_context_without_losing_its_generation() {
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
     assert!(bridge.set_inner_html(root, "<p>replacement</p>").unwrap_err().contains("stylesheet/frame"));
     assert_eq!(bridge.doc.nodes[root].children, [old]);
-    assert_eq!(bridge.state.tree.parents[old], Some(root));
-    assert!(bridge.state.dom.connected[old]);
+    assert_eq!(bridge.doc.nodes.parent(old), Some(root));
+    assert!(bridge.doc.nodes.connected(old));
     assert!(bridge.state.stylesheets.removed.contains(&old)); // Original insertion notification only.
     assert!(bridge.state.dom.fragment_scripts.is_empty());
     drop(bridge);
@@ -555,7 +555,7 @@ fn fragment_formatting_adopted_depth_refuses_before_publication_and_allows_recov
     let error=bridge.set_inner_html(root,"<a>prefix<p><span><b>deep</b></span></a></p>").unwrap_err();
     assert!(error.contains("depth limit"),"{error}");
     assert_eq!(bridge.doc.nodes.len(),count);assert_eq!(bridge.doc.nodes[root].children,original);
-    assert_eq!(bridge.state.tree.parents[original[0]],Some(root));
+    assert_eq!(bridge.doc.nodes.parent(original[0]),Some(root));
     bridge.set_inner_html(root,"<i>ok</i>").unwrap();
     assert_ne!(bridge.doc.nodes[root].children,original);
 }

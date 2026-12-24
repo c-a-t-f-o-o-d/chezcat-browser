@@ -14,7 +14,7 @@ fn browser_query_topology_keeps_siblings_text_root_detached_scope_and_fatal_work
     execute(&mut page,&mut doc,&mut forms,"var root=document.getElementById('root'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');if(document.querySelector(':root')!==document.documentElement||root.querySelector('#a + p')!==b||root.querySelector('#a ~ span')!==c||!b.matches('#a + p')||c.closest('div')!==root||root.querySelector('#outside')!==null)throw 'native query topology';document.body.removeChild(root);if(root.querySelector('#a + p')!==b||root.querySelectorAll('p').length!==2||document.querySelector('#a')!==null||b.closest('div')!==root)throw 'detached scope';var image=new Image(),fragment=document.createDocumentFragment(),comment=document.createComment('parked');if(!image.matches('img')||image.closest('body')!==null||root.querySelector('#b')!==b)throw 'new detached metadata';");
     let node=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{id:Some(id),..} if id=="c")).unwrap();
     let before=page.state.retained;let mut work=1;let mut copies=100;
-    assert!(crate::css::query_with_topology(&doc,"#a ~ span",vec![node],None,&mut work,&page.state.tree.parents,&page.state.tree.sibling_slots,true,&mut copies).unwrap_err().contains("work limit"));
+    assert!(crate::css::query_with_topology(&doc,"#a ~ span",vec![node],None,&mut work,doc.nodes.parents(),doc.nodes.positions(),true,&mut copies).unwrap_err().contains("work limit"));
     assert_eq!(work,0);assert_eq!(page.state.retained,before);
     execute(&mut page,&mut doc,&mut forms,"if(root.querySelector('#a ~ span')!==c)throw 'query recovery';");
 }

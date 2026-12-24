@@ -30,7 +30,7 @@ impl Bridge<'_> {
     pub(super) fn fresh_text_input(&self, node: usize) -> bool {
         forms::fragment_text_input(self.doc, node) && !self.forms.controls.contains_key(&node)
             && self.state.dom.created.contains(&node)
-            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
+            && !self.doc.nodes.connected(node)
     }
 
     // Created file inputs carry metadata only. On connection they acquire
@@ -43,7 +43,7 @@ impl Bridge<'_> {
             && self.state.dom.created.contains(&node)
             && self.inert_node_document(node_handle(node)).is_none()
             && self.forms.controls.get(&node).map_or_else(
-                || self.state.dom.connected.get(node) == Some(&false),
+                || !self.doc.nodes.connected(node),
                 |control| control.kind == Kind::Unsupported)
     }
 
@@ -55,7 +55,7 @@ impl Bridge<'_> {
         let file = raw.eq_ignore_ascii_case("file");
         (file && self.fresh_text_input(node)
             || (file || forms::input_kind(raw) == Kind::Text) && self.detached_file_input(node))
-            && self.state.tree.parents.get(node) == Some(&None)
+            && self.doc.nodes.parent(node).is_none()
             && self.doc.nodes[node].children.is_empty()
             && self.doc.attr(node, "form").is_none()
             && self.inert_node_document(node_handle(node)).is_none()
@@ -64,7 +64,7 @@ impl Bridge<'_> {
     pub(super) fn unadmitted_parentless_input_form(&self, object: u32) -> bool {
         self.input_receiver(object) && node_index(object).is_some_and(|node|
             (self.fresh_text_input(node) || self.detached_file_input(node))
-                && self.state.tree.parents.get(node) == Some(&None)
+                && self.doc.nodes.parent(node).is_none()
                 && self.doc.attr(node,"form").is_none())
     }
 
@@ -86,7 +86,7 @@ impl Bridge<'_> {
                     || tag(self.doc,index) == "noscript" && self.doc.scripting_enabled) {
                 return Err("Native INPUT admission requires detached known HTML ancestry outside inert/native interiors.".into());
             }
-            ancestor = self.state.tree.parents.get(index).copied().flatten();
+            ancestor = self.doc.nodes.parent(index);
         }
         Err("Native INPUT admission ancestry limit reached.".into())
     }
@@ -129,14 +129,14 @@ impl Bridge<'_> {
             && (self.owned_native_checkbox(node) || self.owned_native_radio(node))
             && self.inert_node_document(node_handle(node)).is_none()
             && self.doc.nodes[node].children.is_empty()
-            && self.state.dom.connected.get(node).is_some()
+            && node < self.doc.nodes.len()
     }
 
     pub(super) fn hidden_checkable_transition(&self, node: usize, raw: Option<&str>) -> bool {
         raw.is_some_and(|v|v.eq_ignore_ascii_case("checkbox") || v.eq_ignore_ascii_case("radio"))
             && self.hidden_input(node) && self.inert_node_document(node_handle(node)).is_none()
             && self.doc.nodes[node].children.is_empty()
-            && self.state.dom.connected.get(node).is_some()
+            && node < self.doc.nodes.len()
     }
 
     pub(super) fn checkable_kind_transition(&self, node: usize, raw: Option<&str>) -> bool {
@@ -145,7 +145,7 @@ impl Bridge<'_> {
                 || value.eq_ignore_ascii_case("checkbox") && self.owned_native_radio(node));
         changing && self.inert_node_document(node_handle(node)).is_none()
             && self.doc.nodes[node].children.is_empty()
-            && self.state.dom.connected.get(node).is_some()
+            && node < self.doc.nodes.len()
     }
 
     pub(super) fn default_mode_text_transition(&self, node: usize, raw: Option<&str>) -> bool {
@@ -153,14 +153,14 @@ impl Bridge<'_> {
             && (self.hidden_input(node) || self.owned_native_checkbox(node) || self.owned_native_radio(node))
             && self.inert_node_document(node_handle(node)).is_none()
             && self.doc.nodes[node].children.is_empty()
-            && self.state.dom.connected.get(node).is_some()
+            && node < self.doc.nodes.len()
     }
 
     pub(super) fn text_checkable_transition(&self, node: usize, raw: Option<&str>) -> bool {
         raw.is_some_and(|s| s.eq_ignore_ascii_case("checkbox") || s.eq_ignore_ascii_case("radio"))
             && self.native_text_input(node) && self.inert_node_document(node_handle(node)).is_none()
             && self.doc.nodes[node].children.is_empty()
-            && self.state.dom.connected.get(node).is_some()
+            && node < self.doc.nodes.len()
     }
 
     pub(super) fn prepare_input_type_value(&mut self, node: usize, name: &crate::html::AttributeName, raw: Option<&str>) -> Result<Option<PreparedTypeValue>, String> {
@@ -338,7 +338,7 @@ impl Bridge<'_> {
             // command activation and type mutation retain their own boundaries.
             let text=explicit.unwrap_or_else(|| if self.doc.attr(node,"command").is_none()
                 && self.doc.attr(node,"commandfor").is_none()
-                && !self.state.tree.parents.get(node).copied().flatten().is_some_and(|parent|
+                && !self.doc.nodes.parent(node).is_some_and(|parent|
                     self.doc.nodes[parent].namespace == crate::html::Namespace::Html && tag(self.doc,parent)=="select")
                 {"submit"} else {"button"});
             return self.string(text).map(Some);

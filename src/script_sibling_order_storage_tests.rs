@@ -16,8 +16,8 @@ fn sibling_order_detached_deep_clone_queries_use_complete_real_topology_without_
     let Value::Host(list)=bridge.selector_query(clone,"querySelectorAll","b").unwrap()else{panic!("real NodeList")};
     assert!(matches!(bridge.get(list,"length").unwrap(),Value::Number(count) if count==2.0));
     for (slot,child) in children.iter().enumerate(){
-        assert_eq!(bridge.state.tree.sibling_slots[*child],slot);
-        assert_eq!(bridge.state.tree.parents[*child],node_index(clone));
+        assert_eq!(bridge.doc.nodes.position(*child),Some(slot));
+        assert_eq!(bridge.doc.nodes.parent(*child),node_index(clone));
     }
 }
 
@@ -25,11 +25,11 @@ fn sibling_order_detached_deep_clone_queries_use_complete_real_topology_without_
 fn sibling_order_empty_text_replacement_preserves_existing_paid_slot_rows() {
     let(mut doc,mut forms,mut page)=page();
     let source=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{tag,..}if tag=="div")).unwrap();
-    let count=doc.nodes.len();let capacity=page.state.tree.sibling_slots.capacity();let bytes=page.state.node_state_bytes();
+    let count=doc.nodes.len();let capacity=doc.nodes.positions().capacity();let bytes=doc.nodes.fact_bytes()+page.state.node_state_bytes();
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
     bridge.set_text_content(source,String::new().into()).unwrap();
-    assert_eq!(bridge.doc.nodes.len(),count);assert_eq!(bridge.state.tree.sibling_slots.len(),count);
-    assert_eq!(bridge.state.tree.sibling_slots.capacity(),capacity);assert_eq!(bridge.state.node_state_bytes(),bytes);
+    assert_eq!(bridge.doc.nodes.len(),count);assert_eq!(bridge.doc.nodes.positions().len(),count);
+    assert_eq!(bridge.doc.nodes.positions().capacity(),capacity);assert_eq!(bridge.doc.nodes.fact_bytes()+bridge.state.node_state_bytes(),bytes);
     assert!(bridge.state.dirty);bridge.state.rebuild(bridge.doc).unwrap();
-    assert_eq!(bridge.state.tree.sibling_slots.len(),count);
+    assert_eq!(bridge.doc.nodes.positions().len(),count);
 }

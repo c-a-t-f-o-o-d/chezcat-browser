@@ -15,7 +15,7 @@ fn eval(d: &mut Document, f: &mut Forms, p: &mut Page, source: &str) {
     assert_eq!(p.console_eval(d, f, source).errors, 0, "{source}\n{}", p.report());
 }
 fn snapshot(d: &Document, f: &Forms, p: &Page) -> (usize, usize, usize, usize, usize) {
-    (d.nodes.len(), f.controls.len(), p.state.dom.created.len(), p.state.retained, p.state.tree.parents.len())
+    (d.nodes.len(), f.controls.len(), p.state.dom.created.len(), p.state.retained, d.nodes.parents().len())
 }
 
 #[test]

@@ -87,7 +87,7 @@ impl Bridge<'_> {
                 self.state.rebuild(self.doc).map_err(storage)?;
                 let node = self.dom_node(target).map_err(storage)?;
                 let parent = if outer {
-                    let Some(p) = self.state.tree.parents[node] else {
+                    let Some(p) = self.doc.nodes.parent(node) else {
                         return Ok(None);
                     };
                     p
@@ -149,7 +149,7 @@ impl Bridge<'_> {
                             "Adjacent insertion exceeds the native DOM depth limit.",
                         ));
                     }
-                    current = self.state.tree.parents[node];
+                    current = self.doc.nodes.parent(node);
                 }
             }
             if self.can_reserve_inert_leaf() {
@@ -269,15 +269,10 @@ impl Bridge<'_> {
                 return Err(storage(message));
             }
             debug_assert_eq!(Some(node_handle(node)), dest.future_text);
-            let children = &mut self.doc.nodes[parent].children;
-            if let Some(mut v) = growth {
-                v.append(children);
-                *children = v;
-            }
-            children.insert(dest.gap, node);
-            self.state.tree.parents[node] = Some(parent);
-            self.state.dom.connected[node] = self.state.dom.connected[parent];
-            if self.state.dom.connected[parent] {
+            self.doc.nodes.grow_children(parent, growth);
+            let before = self.doc.nodes[parent].children.get(dest.gap).copied();
+            self.doc.nodes.place_before(node, parent, before);
+            if self.doc.nodes.connected(parent) {
                 self.state.detached_nodes.remove(&node);
                 self.state.layout_changed();
             }

@@ -52,8 +52,8 @@ impl Page {
         self.state.rebuild(doc)
     }
 
-    pub(crate) fn prepare_environment_image(&mut self, node: usize, source: &str, network_attempt: bool) -> Result<Option<u64>, String> {
-        if self.state.dom.connected.get(node) != Some(&true) || self.state.tree.active.get(node) != Some(&true) { return Ok(None); }
+    pub(crate) fn prepare_environment_image(&mut self, doc: &Document, node: usize, source: &str, network_attempt: bool) -> Result<Option<u64>, String> {
+        if !doc.nodes.connected(node) || self.state.tree.active.get(node) != Some(&true) { return Ok(None); }
         if network_attempt && self.state.images.attempts >= MAX_IMAGE_REQUESTS { return Err("Dynamic image attempt limit reached.".into()); }
         let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1))
             .ok_or("Image request generation exhausted.")?;
@@ -67,18 +67,18 @@ impl Page {
         Ok(Some(generation))
     }
 
-    pub(crate) fn environment_image_current(&self, node: usize, generation: u64) -> bool {
+    pub(crate) fn environment_image_current(&self, doc: &Document, node: usize, generation: u64) -> bool {
         self.state.images.entries.get(&node).is_some_and(|entry| entry.pending && entry.generation == generation)
-            && self.environment_image_node_active(node)
+            && self.environment_image_node_active(doc, node)
     }
 
-    pub(crate) fn environment_image_node_active(&self, node: usize) -> bool {
-        self.state.dom.connected.get(node) == Some(&true) && self.state.tree.active.get(node) == Some(&true)
+    pub(crate) fn environment_image_node_active(&self, doc: &Document, node: usize) -> bool {
+        doc.nodes.connected(node) && self.state.tree.active.get(node) == Some(&true)
     }
 
-    pub(crate) fn environment_image_loaded(&self, node: usize, generation: u64) -> bool {
+    pub(crate) fn environment_image_loaded(&self, doc: &Document, node: usize, generation: u64) -> bool {
         self.state.images.entries.get(&node).is_some_and(|entry| !entry.pending && entry.generation == generation)
-            && self.environment_image_node_active(node)
+            && self.environment_image_node_active(doc, node)
     }
 
     pub(crate) fn cancel_environment_image(&mut self, node: usize, generation: u64) {
@@ -173,7 +173,7 @@ impl Bridge<'_> {
         // Without any SOURCE children, a picture uses the IMG fallback.
         // Keep responsive selection and foreign or inactive trees separate.
         let mut needs_selection = false;
-        if let Some(parent) = self.state.tree.parents[node].filter(|&p| tag(self.doc, p) == "picture") {
+        if let Some(parent) = self.doc.nodes.parent(node).filter(|&p| tag(self.doc, p) == "picture") {
             let picture = &self.doc.nodes[parent];
             self.state.work(picture.children.len())?;
             needs_selection = picture.namespace != crate::html::Namespace::Html
@@ -184,7 +184,7 @@ impl Bridge<'_> {
             needs_selection |= crate::image_selection::has_srcset_tokens(list);
         }
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html
-            || self.state.dom.connected[node] && !self.state.tree.active[node]
+            || self.doc.nodes.connected(node) && !self.state.tree.active[node]
             || needs_selection {
             return Err("Dynamic image source updates for foreign, srcset or picture selection are not implemented.".into());
         }
@@ -193,7 +193,7 @@ impl Bridge<'_> {
 
     pub(super) fn image_source_change(&mut self, node: usize, value: Option<String>) -> Result<(), String> {
         self.state.rebuild(self.doc)?;
-        let eligible = self.state.dom.connected[node] || self.state.images.entries.contains_key(&node);
+        let eligible = self.doc.nodes.connected(node) || self.state.images.entries.contains_key(&node);
         if !eligible {
             self.attribute(node, "src", value)?;
             self.state.declined_images = self.state.declined_images.saturating_add(1);
@@ -332,8 +332,8 @@ mod tests {
         let error = bridge.dom_call(node_handle(body), "appendChild", &[Value::Host(handle)]).unwrap_err();
         assert!(error.contains("image attempt"), "{error}");
         assert_eq!(bridge.doc.nodes[body].children, children);
-        assert_eq!(bridge.state.tree.parents[node], None);
-        assert!(!bridge.state.dom.connected[node]);
+        assert_eq!(bridge.doc.nodes.parent(node), None);
+        assert!(!bridge.doc.nodes.connected(node));
         assert!(!bridge.state.images.has_changes());
         assert!(bridge.state.images.entries.is_empty());
     }
@@ -343,9 +343,9 @@ mod tests {
         let (mut doc, mut forms, mut page, node) = fixture();
         let picture = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("p")).unwrap();
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-        let old_parent = bridge.state.tree.parents[node];
+        let old_parent = bridge.doc.nodes.parent(node);
         assert!(bridge.dom_call(node_handle(picture), "appendChild", &[Value::Host(node_handle(node))]).unwrap_err().contains("picture"));
-        assert_eq!(bridge.state.tree.parents[node], old_parent);
+        assert_eq!(bridge.doc.nodes.parent(node), old_parent);
         bridge.doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign;
         assert!(bridge.image_source_change(node, Some("/forbidden.ppm".into())).is_err());
         bridge.doc.nodes[node].namespace = crate::html::Namespace::Html;
@@ -371,9 +371,9 @@ fn replace_child_image_preparation_failure_preserves_both_parents_and_recovers()
     let error=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.call(node_handle(parent),"replaceChild",&[Value::Host(node_handle(incoming)),Value::Host(node_handle(old))]).unwrap_err();
     assert!(error.contains("image attempt"),"{error}");
     assert_eq!((doc.nodes[parent].children.clone(),doc.nodes[source].children.clone(),page.state.dom_commits),before);
-    assert_eq!(page.state.tree.parents[old],Some(parent));
-    assert_eq!(page.state.tree.parents[incoming],Some(source));
-    assert!(page.state.dom.connected[old]&&page.state.dom.connected[incoming]);
+    assert_eq!(doc.nodes.parent(old),Some(parent));
+    assert_eq!(doc.nodes.parent(incoming),Some(source));
+    assert!(doc.nodes.connected(old)&&doc.nodes.connected(incoming));
     assert!(!page.state.images.has_changes()&&page.state.images.entries.is_empty());
     assert_eq!(page.state.images.attempts,usize::MAX);
     page.state.images.attempts=attempts;

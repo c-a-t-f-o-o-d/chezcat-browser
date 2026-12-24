@@ -62,7 +62,9 @@ impl Key {
 
 struct Capture {
     key: Key,
+    /// Everything but the nodes, which the worker adds.
     document: html::Document,
+    nodes: Vec<html::Node>,
     storage: Storage,
     _slot: FormatSlot,
 }
@@ -89,7 +91,7 @@ impl Capture {
         let src = &app.document;
         let mut storage = Storage::default();
         let mut nodes = Vec::new();
-        storage.charge(src.nodes.len().saturating_mul(std::mem::size_of::<html::Node>()))?;
+        storage.charge(src.nodes.len().saturating_mul(std::mem::size_of::<html::Node>() + html::NodeStore::FACT_BYTES))?;
         nodes.try_reserve_exact(src.nodes.len()).map_err(|_| ())?;
         storage.charge((nodes.capacity() - src.nodes.len()).saturating_mul(std::mem::size_of::<html::Node>()))?;
         storage.charge(src.style_policy.clone_work_bytes())?;
@@ -99,7 +101,7 @@ impl Capture {
             fragment_target: Default::default(),
             fragment_focus_start: Default::default(),
             title: copy_string(&src.title, &mut storage)?, content_type: copy_string(&src.content_type, &mut storage)?,
-            encoding: src.encoding, nodes: nodes.into(), scripting_enabled: src.scripting_enabled,
+            encoding: src.encoding, nodes: html::NodeStore::default(), scripting_enabled: src.scripting_enabled,
             response_referrer_policy: None,
             meta_referrer_policy: None,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,
@@ -116,21 +118,21 @@ impl Capture {
         document.native_focus.set(key.focus);
         document.native_hover.set(key.hover);
         document.fragment_target.set(key.fragment_target);
-        Ok(Self { key, document, storage, _slot: slot })
+        Ok(Self { key, document, nodes, storage, _slot: slot })
     }
 
     fn copy_turn(&mut self, app: &App) -> Result<bool, ()> {
         let started = Instant::now();
-        for node in app.document.nodes.iter().skip(self.document.nodes.len()).take(512) {
+        for node in app.document.nodes.iter().skip(self.nodes.len()).take(512) {
             if node.namespace == html::Namespace::Svg { return Err(()); }
             let bytes = scripting::layout_node_bytes(node);
             self.storage.charge(bytes)?;
             let copied = scripting::copy_layout_node(node).map_err(|_| ())?;
             self.storage.charge(scripting::layout_node_bytes(&copied).saturating_sub(bytes))?;
-            self.document.nodes.push(copied);
+            self.nodes.push(copied);
             if started.elapsed() >= Duration::from_millis(2) { break; }
         }
-        Ok(self.document.nodes.len() == app.document.nodes.len())
+        Ok(self.nodes.len() == app.document.nodes.len())
     }
 }
 
@@ -232,6 +234,7 @@ impl App {
         let wake = self.wake.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("page-viewport".into()).spawn(move || {
+            capture.document.nodes = std::mem::take(&mut capture.nodes).into();
             let result = layout::build_worker_viewport(&capture.document, key.width, key.height, key.zoom,
                 &styles, &sizes, &|n| checked.get(&n).copied(), &fonts, &signal);
             let result = result.ok().map(|page| {

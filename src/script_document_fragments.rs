@@ -19,7 +19,7 @@ impl Bridge<'_> {
         if !matches!(self.doc.nodes[parent].kind,NodeKind::Element {..}|NodeKind::DocumentFragment) {
             return Err("HierarchyRequestError: This Node cannot contain children.".into());
         }
-        if donor==parent || fragment&&(self.state.tree.parents[donor].is_some() || self.state.dom.connected[donor]) {
+        if donor==parent || fragment&&(self.doc.nodes.parent(donor).is_some() || self.doc.nodes.connected(donor)) {
             return Err("HierarchyRequestError: A fragment container must remain a detached root.".into());
         }
         let old=if method=="replaceChild" {
@@ -32,7 +32,7 @@ impl Bridge<'_> {
         } else {old};
         if let Some(reference)=reference {
             self.state.work(self.doc.nodes[parent].children.len())?;
-            if self.state.tree.parents[reference]!=Some(parent)
+            if self.doc.nodes.parent(reference)!=Some(parent)
                 || self.doc.nodes[parent].children.iter().filter(|&&node|node==reference).count()!=1 {
                 return Err("NotFoundError: Reference is not a child of the destination.".into());
             }
@@ -69,7 +69,7 @@ impl Bridge<'_> {
         if matches!(tag(self.doc,parent),"script"|"style"|"link"|"iframe"|"select"|"option"|"optgroup") {
             return Err("Fragment insertion into resource or native-control interiors is not implemented; no tree was changed.".into());
         }
-        let source_parent=if fragment{Some(donor)}else{self.state.tree.parents[donor]};
+        let source_parent=if fragment{Some(donor)}else{self.doc.nodes.parent(donor)};
         // A single-node replace-all also removes that Node from its source.
         // Validate that ancestry before staging or publishing either tree.
         if all && !fragment {
@@ -90,7 +90,7 @@ impl Bridge<'_> {
         let mut referrer_policy = None;
         let mut links = Vec::new();
         for &root in &roots {
-            if root>=self.doc.nodes.len() || fragment&&self.state.tree.parents[root]!=Some(donor) {return Err("Fragment donor child identity mismatch.".into());}
+            if root>=self.doc.nodes.len() || fragment&&self.doc.nodes.parent(root)!=Some(donor) {return Err("Fragment donor child identity mismatch.".into());}
             let (nodes, depth, policy) = self.mutation_subtree_with_styles(root)?;
             referrer_policy = policy.or(referrer_policy);
             maximum_depth=maximum_depth.max(depth);
@@ -103,8 +103,8 @@ impl Bridge<'_> {
                     // Parsed links and previously connected resources retain
                     // their separate ownership and retirement rules.
                     if !fragment || all || node != root || !self.dom_stylesheet(node)
-                        || !self.state.dom.created.contains(&node) || self.state.dom.connected[node]
-                        || !self.state.dom.connected[parent] || !self.state.tree.active[parent]
+                        || !self.state.dom.created.contains(&node) || self.doc.nodes.connected(node)
+                        || !self.doc.nodes.connected(parent) || !self.state.tree.active[parent]
                         || self.doc.nodes[parent].namespace != crate::html::Namespace::Html
                         || !self.doc.attr(node,"rel").is_some_and(|rel| rel.split_ascii_whitespace()
                             .any(|word| word.eq_ignore_ascii_case("stylesheet"))) {
@@ -129,7 +129,7 @@ impl Bridge<'_> {
         while let Some(node)=ancestor {
             self.state.work(1)?;parent_depth+=1;
             if node==donor || parent_depth>128 {return Err("HierarchyRequestError: Fragment ancestry is cyclic or too deep.".into());}
-            ancestor=self.state.tree.parents[node];
+            ancestor=self.doc.nodes.parent(node);
         }
         if parent_depth.saturating_add(maximum_depth)>128 {return Err("Fragment insertion depth limit reached; no tree was changed.".into());}
         let old_count=if all{self.doc.nodes[parent].children.len()}else{usize::from(old.is_some())};
@@ -167,7 +167,7 @@ impl Bridge<'_> {
         for &root in &old_roots {overrides.push((root,None));}
         for &root in &roots {overrides.push((root,Some(parent)));}
         for &root in &roots{self.validate_svg_edge(node_handle(parent),node_handle(root))?;}
-        let connected=self.state.dom.connected[parent];
+        let connected=self.doc.nodes.connected(parent);
         if incoming.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         let link_plans = self.prepare_fragment_links(&links)?;
         let sheets=self.prepare_style_transfers(&incoming,&outgoing,connected)?;
@@ -191,13 +191,10 @@ impl Bridge<'_> {
         self.state.ranges_insert(parent,position,roots.len());
         // All validation, quota checks, allocations and native plans precede
         // the first write. No author callback or fallible work in publication.
-        if fragment{self.doc.nodes[donor].children.clear();}
-        else if let Some(source)=source_parent.filter(|source|*source!=parent){self.doc.nodes[source].children.remove(source_at.unwrap());}
-        self.doc.nodes[parent].children=children;
-        for &(root,new_parent) in &overrides {self.state.tree.parents[root]=new_parent;}
-        for node in outgoing {self.state.dom.connected[node]=false;self.state.detached_nodes.insert(node);}
+        if fragment{self.doc.nodes.clear_children(donor);}
+        self.doc.nodes.replace_children(parent,children);
+        for node in outgoing {self.state.detached_nodes.insert(node);}
         for &node in &incoming {
-            self.state.dom.connected[node]=connected;
             if connected {self.state.detached_nodes.remove(&node);} else {self.state.detached_nodes.insert(node);}
         }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);

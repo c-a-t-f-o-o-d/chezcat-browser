@@ -14,7 +14,7 @@ impl Bridge<'_>{
   self.native_node_access(node_handle(owner)).map_err(|(_,message)|message)?;
   let mut pending=Vec::new();let mut outputs=Vec::new();
   let mut root=owner;let mut steps=0usize;
-  while let Some(parent)=self.state.tree.parents.get(root).copied().flatten(){
+  while let Some(parent)=self.doc.nodes.parent(root){
    self.state.work(1)?;script_text_content::deadline(self.state)?;
    steps=steps.checked_add(1).filter(|&n|n<=self.doc.nodes.len()).ok_or("Invalid reset root ancestry.")?;root=parent;
   }

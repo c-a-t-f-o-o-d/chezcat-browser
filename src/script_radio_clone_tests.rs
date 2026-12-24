@@ -178,9 +178,9 @@ struct Snapshot {
 fn snapshot(doc: &Document, forms: &Forms, page: &Page) -> Snapshot {
     Snapshot {
         nodes: format!("{:?}", doc.nodes),
-        parents: page.state.tree.parents.clone(),
+        parents: doc.nodes.parents().clone(),
         active: page.state.tree.active.clone(),
-        connected: page.state.dom.connected.clone(),
+        connected: doc.nodes.connections(),
         detached: page.state.detached_nodes.iter().collect(),
         created: page.state.dom.created.iter().collect(),
         attrs: page
@@ -281,7 +281,7 @@ fn radio_clone_exact_node_native_storage_and_work_boundaries_publish_once_or_res
     let native_count = forms.controls.len();
     let old_bytes = page.state.retained;
     let old_capacity = doc.nodes.capacity();
-    let old_states=page.state.node_state_bytes();
+    let old_states=doc.nodes.fact_bytes()+page.state.node_state_bytes();
     let minimum=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.main_node_minimum(4).unwrap();
     let old_work = page.state.host_work;
     let old_copies = page.state.copy_work;
@@ -295,7 +295,7 @@ fn radio_clone_exact_node_native_storage_and_work_boundaries_publish_once_or_res
     // Existing-record movement/init work is independent of that spare capacity.
     let retained = page.state.retained - old_bytes
         -(doc.nodes.capacity()-old_capacity)*size_of::<Node>()
-        -(page.state.node_state_bytes()-old_states)+minimum;
+        -(doc.nodes.fact_bytes()+page.state.node_state_bytes()-old_states)+minimum;
     let dom_bytes: usize = doc.nodes[base..]
         .iter()
         .map(|n| {

@@ -20,7 +20,7 @@ fn inert_leaf_identity_joint_storage_copy_refusal_and_paid_native_slot() {
     let Value::Host(owner) = bridge.create_inert_document(&[]).unwrap() else { panic!("owner") };
     let snapshot = |bridge: &Bridge<'_>| (
         bridge.state.retained, bridge.doc.nodes.len(), bridge.doc.nodes.capacity(),
-        bridge.state.inert_documents.backing_bytes(), bridge.state.node_state_bytes(),
+        bridge.state.inert_documents.backing_bytes(), bridge.doc.nodes.fact_bytes() + bridge.state.node_state_bytes(),
         bridge.state.node_sets_storage_bytes(), bridge.state.inert_documents.entries.len(),
         bridge.state.inert_documents.generated.len(), bridge.state.inert_documents.adopted.len(),
     );
@@ -44,7 +44,7 @@ fn inert_leaf_identity_joint_storage_copy_refusal_and_paid_native_slot() {
         + after.3-before.3 + after.4-before.4 + after.5-before.5);
     assert_eq!(bridge.state.inert_documents.node(handle).unwrap().owner, owner);
     assert_eq!(bridge.inert_text_value(handle).map(|text|text.scalar().unwrap()), Some("payload"));
-    assert!(!bridge.state.dom.connected[before.1]);
+    assert!(!bridge.doc.nodes.connected(before.1));
 }
 
 #[test]

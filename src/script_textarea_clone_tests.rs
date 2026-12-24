@@ -259,9 +259,9 @@ struct Snapshot {
 fn snapshot(doc: &Document, forms: &Forms, page: &Page) -> Snapshot {
     Snapshot {
         nodes: format!("{:?}", doc.nodes),
-        parents: page.state.tree.parents.clone(),
+        parents: doc.nodes.parents().clone(),
         active: page.state.tree.active.clone(),
-        connected: page.state.dom.connected.clone(),
+        connected: doc.nodes.connections(),
         created: page.state.dom.created.iter().collect(),
         detached: page.state.detached_nodes.iter().collect(),
         attributes: page

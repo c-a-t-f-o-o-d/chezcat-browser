@@ -584,7 +584,7 @@ impl Bridge<'_> {
             return Ok(());
         }
         self.state.rebuild(self.doc)?;
-        let active = self.state.dom.connected.get(node).copied().unwrap_or(false)
+        let active = self.doc.nodes.connected(node)
             && self.state.tree.active.get(node).copied().unwrap_or(false);
         let key = self.stylesheet_key(node, active)?;
         let retained_source = self.state.stylesheets.sources.contains_key(&node);

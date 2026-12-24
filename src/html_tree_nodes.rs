@@ -24,8 +24,7 @@ impl std::ops::Deref for Tree {
 impl Tree {
     /// A tree that holds only its root record.
     pub(super) fn new(root: &str, mode: DocumentMode) -> Result<Self, String> {
-        let mut document = empty_document(root, mode)?;
-        document.nodes.refresh()?;
+        let document = empty_document(root, mode)?;
         Ok(Self { document, root_names: None, body_names: None, work: 0 })
     }
 
@@ -90,10 +89,10 @@ impl Tree {
     /// Add characters to the Text node just before a place. Without one the
     /// result is false and nothing changed.
     pub(super) fn extend_text(&mut self, (parent, before): Place, text: &str) -> Result<bool, String> {
-        let (nodes, mut charge) = self.store();
+        let nodes = &mut self.document.nodes;
         let at = match before {
             None => nodes[parent].children.len(),
-            Some(before) => nodes.position(before, &mut charge)?.ok_or("Missing native table parent edge.")?,
+            Some(before) => nodes.position(before).ok_or("Missing native table parent edge.")?,
         };
         let Some(previous) = at.checked_sub(1).map(|at| nodes[parent].children[at]) else { return Ok(false) };
         nodes.append_text(previous, text)
@@ -202,15 +201,13 @@ fn empty_document(root: &str, mode: DocumentMode) -> Result<Document, String> {
 impl Tree {
     /// Continue construction of a finished tree.
     pub(super) fn reopen(document: Document) -> Self {
-        let mut tree = Self { document, root_names: None, body_names: None, work: 0 };
-        tree.document.nodes.refresh().unwrap();
-        tree
+        Self { document, root_names: None, body_names: None, work: 0 }
     }
 
     /// Finish without the nodes that were added since there were `count`.
     pub(super) fn rewind(mut self, count: usize) -> Document {
+        for (node, record) in self.document.nodes.iter_mut().enumerate() { record.children.retain(|&child| child < count && node < count); }
         self.document.nodes.truncate(count);
-        for node in &mut self.document.nodes { node.children.retain(|&child| child < count); }
         self.document
     }
 }

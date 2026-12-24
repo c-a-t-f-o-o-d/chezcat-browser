@@ -162,8 +162,8 @@ struct Snapshot {
 fn snapshot(doc: &Document, forms: &Forms, page: &Page) -> Snapshot {
     Snapshot {
         nodes: format!("{:?}", doc.nodes),
-        parents: page.state.tree.parents.clone(),
-        connected: page.state.dom.connected.clone(),
+        parents: doc.nodes.parents().clone(),
+        connected: doc.nodes.connections(),
         controls: forms.controls.iter().map(|(node, c)| format!("{:?}", (
             node, c.kind, c.owner, c.group_root, &c.name, c.checked, c.dirty_checked,
             c.value.text(), c.dirty_value, (c.value.cursor, c.value.anchor, c.value.offset),

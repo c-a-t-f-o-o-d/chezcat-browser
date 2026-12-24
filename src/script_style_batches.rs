@@ -80,7 +80,7 @@ impl Bridge<'_> {
                     return Err("Inline stylesheet connection requires an ordinary HTML or fragment parent.".into());
                 }
             }
-            current = self.state.tree.parents[node];
+            current = self.doc.nodes.parent(node);
         }
         Ok(())
     }

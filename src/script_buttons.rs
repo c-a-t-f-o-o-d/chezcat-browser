@@ -13,7 +13,7 @@ impl Bridge<'_> {
     }
     pub(super) fn fresh_button(&self, node: usize) -> bool {
         self.button_node(node) && !self.forms.controls.contains_key(&node)
-            && self.state.dom.created.contains(&node) && self.state.dom.connected.get(node)==Some(&false)
+            && self.state.dom.created.contains(&node) && !self.doc.nodes.connected(node)
     }
     pub(super) fn button_property(&self, object: u32, property: &str) -> bool {
         matches!(property,"name"|"value"|"form") && self.attr_element_receiver(object)
@@ -48,7 +48,7 @@ impl Bridge<'_> {
         if name.html_is("type") {
             self.state.rebuild(self.doc)?;
             self.state.work(1)?;
-            if self.state.tree.parents.get(node).copied().flatten().is_some_and(|parent|
+            if self.doc.nodes.parent(node).is_some_and(|parent|
                 self.doc.nodes[parent].namespace == crate::html::Namespace::Html && tag(self.doc,parent)=="select") {
                 return Err("BUTTON type changes immediately inside SELECT are not implemented; no attribute or native control was changed.".into());
             }
@@ -72,7 +72,7 @@ impl Bridge<'_> {
                 }
                 return Ok(());
             }
-            ancestor = self.state.tree.parents.get(node).copied().flatten();
+            ancestor = self.doc.nodes.parent(node);
         }
         // The final permitted step may exhaust the chain. The tree operation
         // still checks the prospective parent-plus-child depth independently.

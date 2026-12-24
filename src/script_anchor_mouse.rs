@@ -56,7 +56,7 @@ impl Page {
             return Outcome { prevented:true,errors:self.state.errors.saturating_sub(before),..Outcome::default() };
         }
         if !self.state.tree.active.get(target).copied().unwrap_or(false)
-            || !self.state.dom.connected.get(target).copied().unwrap_or(false) {
+            || !doc.nodes.connected(target) {
             self.state.error("Anchor mouse input","The anchor is no longer connected.");
             return Outcome { prevented:true,errors:self.state.errors.saturating_sub(before),..Outcome::default() };
         }

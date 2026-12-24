@@ -20,7 +20,7 @@ mod storage_tests{
   bridge.state.copy_work=size_of::<usize>()+size_of::<(u32,InertNode)>();
   assert!(bridge.create_xml_document(MAIN_IMPLEMENTATION,&[Value::Null,Value::String(String::new()),Value::Host(handle)]).is_err());
   assert_eq!((bridge.state.retained,bridge.state.inert_documents.backing_bytes(),bridge.state.inert_documents.entries.len(),bridge.state.inert_documents.adopted.len(),bridge.state.dom_commits,bridge.doc.nodes[0].children.clone()),before);
-  assert_eq!(bridge.state.tree.parents[index],Some(0));assert!(bridge.dom_accessible(index));
+  assert_eq!(bridge.doc.nodes.parent(index),Some(0));assert!(bridge.dom_accessible(index));
   bridge.state.copy_work=bridge.state.limits.copy_bytes;
   let Value::Host(owner)=bridge.create_xml_document(MAIN_IMPLEMENTATION,&[Value::Null,Value::String(String::new()),Value::Host(handle)]).unwrap()else{panic!("recovered XML")};assert_eq!(bridge.state.inert_documents.node(handle).unwrap().owner,owner);
  }
@@ -49,7 +49,7 @@ impl Bridge<'_>{
   }else{
    let index=node_index(handle).filter(|&index|self.dom_accessible(index)&&matches!(self.doc.nodes[index].kind,NodeKind::DocumentType(_))).ok_or("XML adoption requires an accessible DocumentType.")?;
    if !self.doc.nodes[index].children.is_empty(){return Err("DocumentType unexpectedly has children.".into());}
-   let parent=self.state.tree.parents[index];
+   let parent=self.doc.nodes.parent(index);
    if parent.is_some_and(|parent|parent!=0){return Err("DocumentType has an invalid native parent.".into());}
    (Some(index),parent.map(|_|DOCUMENT))
   };
@@ -76,7 +76,7 @@ impl Bridge<'_>{
   if let Some(parent)=plan.parent{
    let slot=plan.slot.unwrap();
    if parent==DOCUMENT{
-    let index=plan.native.unwrap();self.state.ranges_remove(0,slot,1,&[index]);self.doc.nodes[0].children.remove(slot);self.state.dirty=true;
+    let index=plan.native.unwrap();self.state.ranges_remove(0,slot,1,&[index]);self.doc.nodes.take_out(index);self.state.dirty=true;
    }else{
     let parent=self.state.inert_documents.node_mut(parent).unwrap();parent.children.remove(slot);
     let Kind::Document(record)=&mut parent.kind else{unreachable!()};record.doctype=None;
@@ -85,7 +85,7 @@ impl Bridge<'_>{
   let arena=&mut self.state.inert_documents;
   if let Some(index)=plan.native{
    arena.adopted.commit(growth);arena.adopted.insert(plan.handle,InertNode{kind:Kind::Parsed{source:ParsedSource::Loaded(index),initial_template:None},owner,parent:Some(owner),children:Vec::new()});
-   self.state.tree.parents[index]=None;self.state.tree.active[index]=false;self.state.dom.connected[index]=false;
+   self.state.tree.active[index]=false;
   }else{
    let node=arena.node_mut(plan.handle).unwrap();node.owner=owner;node.parent=Some(owner);
   }

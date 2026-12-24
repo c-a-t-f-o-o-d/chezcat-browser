@@ -256,7 +256,7 @@ fn inert_replace_loaded_promotion_failure_restores_main_slot_and_inert_owner_the
     bridge
         .splice_checked_inert_fragment(body, fragment, None)
         .unwrap();
-    assert_eq!(bridge.state.tree.parents[index], Some(body));
+    assert_eq!(bridge.doc.nodes.parent(index), Some(body));
     assert!(bridge.inert_children(fragment).unwrap().is_empty());
     assert_eq!(bridge.doc.attr(index, "data-preserved"), Some("loaded"));
     assert_eq!(bridge.doc.attr(index, "tabindex"), Some("0"));

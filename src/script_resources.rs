@@ -464,7 +464,7 @@ impl Bridge<'_> {
         self.state.rebuild(self.doc)?;
         if tag(self.doc, node) != "script"
             || !self.supports_script_preparation(node)
-            || !self.state.dom.connected.get(node).copied().unwrap_or(false)
+            || !self.doc.nodes.connected(node)
             || self.dynamic_script_started(node)
             || self.state.dom.fragment_scripts.contains(&node)
         {

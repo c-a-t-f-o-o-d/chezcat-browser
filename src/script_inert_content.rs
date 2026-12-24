@@ -172,10 +172,7 @@ impl Bridge<'_> {
             kind: Kind::Parsed { source: ParsedSource::Generated(source), initial_template: None },
             owner, parent, children: Vec::new(),
         });
-        self.doc.nodes.push(Node { kind: NodeKind::DocumentFragment, namespace: crate::html::Namespace::None, children: Vec::new() });
-        self.state.tree.parents.push(None);
-        self.state.tree.active.push(false);
-        self.state.dom.connected.push(false);
+        self.add_empty_main_nodes(1);
         Ok(handle)
     }
     pub(in crate::scripting) fn replace_inert_text_content(

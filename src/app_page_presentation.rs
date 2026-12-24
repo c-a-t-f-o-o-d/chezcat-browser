@@ -76,7 +76,7 @@ impl AlternatePage {
                     }
                 }
             }
-            document.nodes[slot].kind = html::NodeKind::Text(literal.into());
+            document.nodes.set_text(slot, literal.into()).ok_or("Missing document text slot.")?;
         }
         check()?;
         Ok(document)

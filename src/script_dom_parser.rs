@@ -188,7 +188,7 @@ impl Bridge<'_> {
                 parent:None, children,
             }));
         }
-        for (offset, mut source) in parsed.nodes.drain(1..).enumerate() {
+        for (offset, mut source) in parsed.nodes.into_iter().skip(1).enumerate() {
             let local = offset + 1;
             let children = if topology[local].2.is_some() { Vec::new() } else { children_for(&source.children)? };
             let metadata = match &source.kind {

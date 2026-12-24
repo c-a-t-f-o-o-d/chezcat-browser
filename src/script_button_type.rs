@@ -22,7 +22,7 @@ impl Bridge<'_>{
    if attr.name.html_is("command")||attr.name.html_is("commandfor"){command=true;}
   }
   let select_parent=if self.inert_node_type(object)==Some(1){self.inert_observation_parent(object).is_some_and(|parent|self.inert_interface(parent)==Some("HTMLSelectElement"))}else{
-   self.state.rebuild(self.doc)?;let node=self.node(object)?;self.state.tree.parents.get(node).copied().flatten().is_some_and(|parent|self.doc.nodes[parent].namespace==crate::html::Namespace::Html&&tag(self.doc,parent)=="select")
+   self.state.rebuild(self.doc)?;let node=self.node(object)?;self.doc.nodes.parent(node).is_some_and(|parent|self.doc.nodes[parent].namespace==crate::html::Namespace::Html&&tag(self.doc,parent)=="select")
   };
   script_text_content::deadline(self.state)?;self.string(explicit.unwrap_or(if command||select_parent{"button"}else{"submit"}))
  }

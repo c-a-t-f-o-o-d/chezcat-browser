@@ -29,7 +29,7 @@ mod storage_tests{
    let Value::Host(handle)=bridge.create_cdata_section(owner,&[Value::String(text)]).unwrap()else{panic!("real CDATA")};
    assert_eq!(bridge.state.retained-before.0,payload+backing(&bridge)-before.1);assert_eq!(bridge.inert_node_type(handle),Some(4));assert_eq!(bridge.state.inert_documents.node(handle).unwrap().owner,owner);assert_eq!(bridge.inert_text_value(handle).unwrap().scalar().unwrap(),"payload");
    assert_eq!(bridge.doc.nodes.len(),before.2+usize::from(parked));assert_eq!(node_index(handle)==Some(before.2),parked);
-   if parked{assert!(!bridge.state.dom.connected[before.2]);}
+   if parked{assert!(!bridge.doc.nodes.connected(before.2));}
   }
  }
 }

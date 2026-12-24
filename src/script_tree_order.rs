@@ -1,6 +1,6 @@
 //! Paid document-order and reusable traversal storage; no recursive tree walk.
 use super::*;
-pub(super) type Visit=(usize,Option<usize>,bool,usize);
+pub(super) type Visit=(usize,Option<usize>,bool);
 impl State {
     pub(super) fn order_bytes(&self)->usize {self.tree.order.capacity()*size_of::<usize>()}
     #[cfg(test)]

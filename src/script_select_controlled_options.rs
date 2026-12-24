@@ -58,8 +58,8 @@ impl Bridge<'_>{
  // The admitted native model contains direct options and one optgroup level.
  // This bounded provenance check classifies unsupported reads before execution.
  fn native_option_owner(&self,object:u32)->Option<usize>{
-  let node=node_index(object)?;let parent=self.state.tree.parents.get(node).copied().flatten()?;
-  let owner=if self.doc.nodes.get(parent)?.namespace==crate::html::Namespace::Html&&tag(self.doc,parent)=="optgroup"{self.state.tree.parents.get(parent).copied().flatten()?}else{parent};
+  let node=node_index(object)?;let parent=self.doc.nodes.parent(node)?;
+  let owner=if self.doc.nodes.get(parent)?.namespace==crate::html::Namespace::Html&&tag(self.doc,parent)=="optgroup"{self.doc.nodes.parent(parent)?}else{parent};
   self.forms.controls.get(&owner)?.select.as_ref()?;Some(owner)
  }
  fn native_option_selected_target(&mut self,object:u32)->Result<(usize,usize),String>{

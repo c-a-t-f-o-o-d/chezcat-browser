@@ -633,7 +633,7 @@ impl Bridge<'_> {
         if !self.attr_element_receiver(node_handle(node)) {
             return Err("Computed declaration Element is inert or unavailable.".into());
         }
-        Ok(self.state.dom.connected.get(node).copied().unwrap_or(false))
+        Ok(self.doc.nodes.connected(node))
     }
 
     pub(super) fn canvas_current_color(&mut self, node: usize) -> Result<Option<u32>, String> {

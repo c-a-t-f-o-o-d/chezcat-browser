@@ -8,7 +8,7 @@ impl Bridge<'_> {
         if object == DOCUMENT {
             self.state.rebuild(self.doc)?;
             let focused = self.doc.native_focus.get().filter(|&node| {
-                self.state.dom.connected.get(node) == Some(&true)
+                self.doc.nodes.connected(node)
                     && self
                         .doc
                         .nodes

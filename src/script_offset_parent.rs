@@ -76,14 +76,14 @@ impl Bridge<'_> {
             return Ok(offset.empty());
         }
         let node = self.dom_node(object)?;
-        if !self.state.dom.connected[node] {
+        if !self.doc.nodes.connected(node) {
             return Ok(offset.empty());
         }
         if let Some(root) = self.state.tree.document_element {
             if node == root && matches!(offset, Offset::Parent) {
                 return Ok(Value::Null);
             }
-            if self.state.tree.parents[node] == Some(root)
+            if self.doc.nodes.parent(node) == Some(root)
                 && matches!(tag(self.doc, node), "body" | "frameset")
             {
                 self.state.work(self.doc.nodes[root].children.len())?;

@@ -212,7 +212,7 @@ fn created_button_context_and_native_interior_refusals_preserve_both_models() {
     run(&mut doc,&mut forms,&mut page,"var resource=document.createElement('button');resource.id='resource';var image=document.createElement('img');image.id='resource-image';image.src='/unrequested.png';");
     let resource=id(&doc,"resource");let image=id(&doc,"resource-image");
     // Internal caption topology tests admission's independent resource guard.
-    doc.nodes[resource].children.push(image);page.state.tree.parents[image]=Some(resource);
+    doc.nodes[resource].children.push(image);
     let before=controls(&forms);let children=doc.nodes[host].children.clone();
     let outcome=page.console_eval(&mut doc,&mut forms,"document.getElementById('host').appendChild(resource);");
     assert_eq!(outcome.errors,1,"{}",page.report());assert_eq!(controls(&forms),before);assert_eq!(doc.nodes[host].children,children);assert!(!forms.controls.contains_key(&resource));
@@ -289,20 +289,20 @@ var typeAlias=button.getAttributeNode('type'),incoming=document.createAttribute(
 if(button.name!=='via-alias'||button.value!=='raw\r\nvalue'||button.form!==document.getElementById('f'))throw 'preserved native reflection';
 "#);
     let node=id(&doc,"button");let select=id(&doc,"select");
-    assert_eq!(page.state.tree.parents[node],Some(select));
+    assert_eq!(doc.nodes.parent(node),Some(select));
     assert_eq!(forms.controls[&node].kind,Kind::Button);
     assert_eq!(forms.controls[&node].name,"via-alias");
     assert_eq!(forms.controls[&node].value.text(),"raw\r\nvalue");
     for source in ["button.type='invalid';","button.type='button';","button.setAttribute('type','invalid');",
         "button.removeAttribute('type');","button.setAttributeNS(null,'type','');","button.removeAttributeNS(null,'type');",
         "typeAlias.value='invalid';","button.removeAttributeNode(typeAlias);","button.setAttributeNode(incoming);","button.setAttributeNodeNS(incoming);"] {
-        let model=controls(&forms);let parents=page.state.tree.parents.clone();let connected=page.state.dom.connected.clone();
+        let model=controls(&forms);let parents=doc.nodes.parents().clone();let connected=doc.nodes.connections();
         let children=doc.nodes.iter().map(|entry|entry.children.clone()).collect::<Vec<_>>();
         let identities=page.state.attributes.iter().map(|attr|(attr.owner,attr.name.qualified.code_units().collect::<Vec<u16>>(),attr.value.scalar().unwrap().to_owned())).collect::<Vec<_>>();
         let retained=page.state.retained;let commits=page.state.dom_commits;
         let result=page.console_eval(&mut doc,&mut forms,source);
         assert_eq!(result.errors,1,"{source}\n{}",page.report());
-        assert_eq!(controls(&forms),model,"{source}");assert_eq!(page.state.tree.parents,parents);assert_eq!(page.state.dom.connected,connected);
+        assert_eq!(controls(&forms),model,"{source}");assert_eq!(*doc.nodes.parents(),parents);assert_eq!(doc.nodes.connections(),connected);
         assert_eq!(doc.nodes.iter().map(|entry|entry.children.clone()).collect::<Vec<_>>(),children);
         assert_eq!(page.state.attributes.iter().map(|attr|(attr.owner,attr.name.qualified.code_units().collect::<Vec<u16>>(),attr.value.scalar().unwrap().to_owned())).collect::<Vec<_>>(),identities);
         assert_eq!(doc.attr(node,"type"),Some("button"));assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom_commits,commits);
@@ -326,28 +326,28 @@ if(boundaryTail.getRootNode()!==boundaryRoot||boundaryRoot.isConnected||boundary
 "#);
     let root=doc.nodes.iter().enumerate().find_map(|(node,entry)|
         (page.state.dom.created.contains(&node) && tag(&doc,node)=="div"
-            && page.state.tree.parents[node].is_none() && !entry.children.is_empty()).then_some(node)).unwrap();
+            && doc.nodes.parent(node).is_none() && !entry.children.is_empty()).then_some(node)).unwrap();
     let mut tail=root;let mut depth=1;
     while let Some(&child)=doc.nodes[tail].children.first() {tail=child;depth+=1;}
     assert_eq!(depth,128,"The original maximum tree must remain admissible");
     let beyond=doc.nodes.iter().enumerate().find_map(|(node,_)|
-        (page.state.dom.created.contains(&node) && tag(&doc,node)=="span" && page.state.tree.parents[node].is_none()).then_some(node)).unwrap();
+        (page.state.dom.created.contains(&node) && tag(&doc,node)=="span" && doc.nodes.parent(node).is_none()).then_some(node)).unwrap();
     {
         let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
         assert!(bridge.validate_button_children(tail,&[beyond]).is_ok(),"An exactly exhausted128-step ancestry is complete");
         // Internal cycle control: completing128steps is not sufficient when
         // ancestry is still present. Restore the synthetic link immediately.
-        bridge.state.tree.parents[root]=Some(root);
+        bridge.doc.nodes.set_wrong_parent(root,Some(root));
         assert!(bridge.validate_button_children(tail,&[beyond]).unwrap_err().contains("BUTTON caption ancestry limit"));
-        bridge.state.tree.parents[root]=None;
+        bridge.doc.nodes.set_wrong_parent(root,None);
     }
-    let model=controls(&forms);let parents=page.state.tree.parents.clone();let connected=page.state.dom.connected.clone();
+    let model=controls(&forms);let parents=doc.nodes.parents().clone();let connected=doc.nodes.connections();
     let children=doc.nodes.iter().map(|entry|entry.children.clone()).collect::<Vec<_>>();
     let retained=page.state.retained;let commits=page.state.dom_commits;
     let result=page.console_eval(&mut doc,&mut forms,"boundaryTail.appendChild(beyond);");
     assert_eq!(result.errors,1,"{}",page.report());
     assert!(page.report().contains("DOM tree depth limit reached"),"{}",page.report());
-    assert_eq!(controls(&forms),model);assert_eq!(page.state.tree.parents,parents);assert_eq!(page.state.dom.connected,connected);
+    assert_eq!(controls(&forms),model);assert_eq!(*doc.nodes.parents(),parents);assert_eq!(doc.nodes.connections(),connected);
     assert_eq!(doc.nodes.iter().map(|entry|entry.children.clone()).collect::<Vec<_>>(),children);
     assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom_commits,commits);
     run(&mut doc,&mut forms,&mut page,"if(boundaryTail.getRootNode()!==boundaryRoot||beyond.parentNode!==null||boundaryRoot.isConnected)throw 'partial depth mutation';document.title='Exact depth recovered';");

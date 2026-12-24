@@ -27,7 +27,7 @@ impl Bridge<'_>{
         let submitter=self.validate_form_request(object,args).map_err(|(_,e)|e)?;
         self.state.work(self.state.form_requests.len().saturating_add(1))?;script_text_content::deadline(self.state)?;
         self.state.rebuild(self.doc)?;let owner=self.node(object)?;
-        if !self.state.dom.connected.get(owner).copied().unwrap_or(false)
+        if !self.doc.nodes.connected(owner)
             ||self.state.native_submission==Some(owner)||self.state.form_requests.iter().any(|p|p.form==object)
             ||self.form_entry_list_active(object)?{return Ok(None);}
         let before=self.state.form_requests.capacity();let slot=std::mem::size_of::<Pending>();

@@ -24,8 +24,8 @@ pub(super) fn populate_build_version(document: &mut Document) {
     let Some(label) = unique_id(document, "chezcat-home-build-version") else { return; };
     let [text] = document.nodes[label].children.as_slice() else { return; };
     let text = *text;
-    if let NodeKind::Text(value) = &mut document.nodes[text].kind {
-        *value = crate::build_identity::current().display_version().into();
+    if matches!(document.nodes[text].kind, NodeKind::Text(_)) {
+        document.nodes.set_text(text, crate::build_identity::current().display_version().into());
     }
 }
 

@@ -444,10 +444,7 @@ impl Bridge<'_> {
         let (growth,backing)=self.prepare_main_nodes(count,available)?;
         self.state.replace_storage(0,bytes.checked_add(backing).ok_or("Template import outer bundle overflow.")?,bytes)?;
         self.commit_main_nodes(growth);
-        for _ in 0..count {
-            self.doc.nodes.push(Node {namespace:crate::html::Namespace::None,kind:NodeKind::DocumentFragment,children:Vec::new()});
-            self.state.tree.parents.push(None);self.state.tree.active.push(false);self.state.dom.connected.push(false);
-        }
+        self.add_empty_main_nodes(count);
         Ok(())
     }
 
@@ -471,8 +468,8 @@ impl Bridge<'_> {
                 if !matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment)
                     || self.doc.nodes[node].namespace!=crate::html::Namespace::None
                     || self.inert_adopted_node(node_handle(node))
-                    || self.state.dom.created.contains(&node) || self.state.tree.parents[node].is_some()
-                    || self.state.dom.connected[node] {
+                    || self.state.dom.created.contains(&node) || self.doc.nodes.parent(node).is_some()
+                    || self.doc.nodes.connected(node) {
                     return Err("Template import reserved destination changed before publication.".into());
                 }
             }
@@ -496,20 +493,14 @@ impl Bridge<'_> {
         } else {
             self.state.replace_storage(0, bytes.checked_add(node_bytes).ok_or("DOM clone node/payload storage overflow.")?, bytes)?;
         }
-        if let Some(growth)=node_growth {self.commit_main_nodes(growth);}
+        if let Some(growth)=node_growth {self.commit_main_nodes(growth);self.add_empty_main_nodes(count);}
         if let Some(start) = script_start { self.commit_dynamic_script_start(start); }
-        for (offset,copy) in staged.into_iter().enumerate() {
+        for (offset,mut copy) in staged.into_iter().enumerate() {
             let node = base+offset;
-            for (slot,&child) in copy.node.children.iter().enumerate() {self.state.tree.sibling_slots[child]=slot;}
             if owned(&copy) { self.doc.ordinary_templates.insert(node); }
-            if reserved {self.doc.nodes[node]=copy.node;}else{self.doc.nodes.push(copy.node);}
+            self.doc.nodes.swap_record(node,&mut copy.node);
             self.state.dom.created.insert(node);
             self.state.detached_nodes.insert(node);
-            if reserved {self.state.tree.parents[node]=copy.parent;}else{
-                self.state.tree.parents.push(copy.parent);
-                self.state.tree.active.push(false);
-                self.state.dom.connected.push(false);
-            }
             if copy.unsafe_nonce { self.doc.nonce_unsafe_nodes.insert(node); }
             if let Some(script) = copy.script {
                 if script.force_async { self.state.dom.force_async.insert(node); }
@@ -536,9 +527,9 @@ mod noscript_inert_import_tests;
 impl Bridge<'_> {
     // The parser's synthetic root becomes the returned fragment. All links and
     // payloads are admitted before the shared detached-copy commit publishes it.
-    pub(super) fn publish_contextual_html_fragment(&mut self,mut parsed:Document)->Result<Value,String>{
+    pub(super) fn publish_contextual_html_fragment(&mut self,parsed:Document)->Result<Value,String>{
         let count=parsed.nodes.len();let base=self.doc.nodes.len();
-        if base.checked_add(count).is_none_or(|n|n>(STYLE_BASE-NODE_BASE) as usize||n.checked_add(self.state.blank_frame_nodes).is_none_or(|n|n>self.state.node_limit)){return Err("DOM appended-node limit reached during contextual fragment parsing.".into());}
+        if base.checked_add(count).is_none_or(|n|n>(STYLE_BASE-NODE_BASE) as usize){return Err("DOM node identity space exhausted.".into());}self.check_node_limit(count)?;
         self.state.work(count)?;
         let mut parents=Vec::new();parents.try_reserve_exact(count).map_err(|_|"Cannot reserve contextual fragment parents.")?;parents.resize(count,None);
         let mut copies=Vec::new();copies.try_reserve_exact(count).map_err(|_|"Cannot reserve contextual fragment plan.")?;
@@ -560,9 +551,10 @@ impl Bridge<'_> {
                     ||!matches!(child.kind,NodeKind::Text(_))||!child.children.is_empty()
             }){return Err("Contextual NOSCRIPT transfer requires passive leaf Text children.".into());}
         }
-        parsed.nodes[0].kind=NodeKind::DocumentFragment;parsed.nodes[0].namespace=crate::html::Namespace::None;
+        let mut nodes=parsed.nodes.into_iter().collect::<Vec<_>>();
+        nodes[0].kind=NodeKind::DocumentFragment;nodes[0].namespace=crate::html::Namespace::None;
         let mut bytes=0usize;
-        for (local,mut node) in parsed.nodes.into_iter().enumerate(){
+        for (local,mut node) in nodes.into_iter().enumerate(){
             self.state.work(1+node.children.len())?;
             if let NodeKind::Element{tag:name,attrs,href,..}=&node.kind{
                 self.state.work(attrs.len())?;

@@ -50,7 +50,7 @@ fn browser_adopted_storage_parked_source_and_owned_record_fit_as_one_bundle() {
     assert!(bridge.state.inert_documents.entries.capacity() > bridge.state.inert_documents.entries.len());
     // Existing entry backing has one spare slot. New storage owns one source
     // Rc<Node>, its tag and root link, a future main Node, and both new slots.
-    let bundle = 2 * size_of::<Node>() + 2 * size_of::<usize>() + 1 + size_of::<u32>()+2+size_of::<Option<usize>>()+size_of::<usize>()
+    let bundle = 2 * size_of::<Node>() + 2 * size_of::<usize>() + 1 + size_of::<u32>()+1+size_of::<Option<usize>>()+size_of::<usize>()
         + size_of::<GeneratedNode>() + size_of::<(u32, InertNode)>();
     bridge.state.retained_limit = before + bundle - 1;
     assert!(bridge.set_template_html(templates[0], "<i></i>").is_err());
@@ -99,8 +99,8 @@ fn browser_adopted_storage_large_promotion_refunds_dropped_links_and_keeps_paid_
     for saved in [roots[0], roots[5999]] {
         let index = node_index(saved).unwrap();
         assert!(matches!(&bridge.doc.nodes[index].kind, NodeKind::Element { tag, .. } if tag == "div"));
-        assert_eq!(bridge.state.tree.parents[index], Some(body));
-        assert!(bridge.state.dom.connected[index]);
+        assert_eq!(bridge.doc.nodes.parent(index), Some(body));
+        assert!(bridge.doc.nodes.connected(index));
     }
 }
 

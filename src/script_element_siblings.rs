@@ -52,7 +52,7 @@ impl Bridge<'_> {
             if current!=node && item.kind.character_data().is_some() {
                 return Err("CharacterData cannot own an element-sibling subtree.".into());
             }
-            let parent=self.state.tree.parents.get(current).ok_or("Invalid element-sibling parent index.")?;
+            let parent=self.doc.nodes.parents().get(current).ok_or("Invalid element-sibling parent index.")?;
             let Some(parent)=*parent else {return Ok(());};
             current=parent;
         }
@@ -66,13 +66,13 @@ impl Bridge<'_> {
             return Err("Element sibling access requires an Element or CharacterData node.".into());
         }
         self.element_sibling_ancestry(node)?;
-        let parent=*self.state.tree.parents.get(node).ok_or("Invalid element-sibling receiver index.")?;
+        let parent=*self.doc.nodes.parents().get(node).ok_or("Invalid element-sibling receiver index.")?;
         let Some(parent)=parent else {return Ok(Value::Null);};
         let siblings=&self.doc.nodes.get(parent).ok_or("Invalid element-sibling parent.")?.children;
         self.state.work(siblings.len().saturating_mul(2))?;
         let mut position=None;
         for (at,&child) in siblings.iter().enumerate() {
-            if child>=self.doc.nodes.len() || self.state.tree.parents.get(child)!=Some(&Some(parent)) {
+            if child>=self.doc.nodes.len() || self.doc.nodes.parent(child)!=Some(parent) {
                 return Err("Element sibling parent/child identity mismatch.".into());
             }
             if child==node {

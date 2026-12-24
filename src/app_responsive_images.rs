@@ -217,7 +217,7 @@ impl App {
                 && self
                     .scripting
                     .as_ref()
-                    .is_none_or(|page| page.environment_image_node_active(node))
+                    .is_none_or(|page| page.environment_image_node_active(&self.document, node))
                 && self
                     .document
                     .nodes
@@ -298,7 +298,7 @@ impl App {
                             );
                             continue;
                         }
-                        match page.prepare_environment_image(node, &source, false) {
+                        match page.prepare_environment_image(&self.document, node, &source, false) {
                             Ok(Some(generation)) => {
                                 page.settle_environment_image(node, generation, true);
                                 Some(generation)
@@ -357,7 +357,7 @@ impl App {
                 continue;
             }
             let generation = if let Some(page) = &mut self.scripting {
-                match page.prepare_environment_image(node, &source, true) {
+                match page.prepare_environment_image(&self.document, node, &source, true) {
                     Ok(Some(generation)) => generation,
                     Ok(None) => continue,
                     Err(error) => {
@@ -420,7 +420,7 @@ impl App {
         if self
             .scripting
             .as_ref()
-            .is_some_and(|page| !page.environment_image_current(request.node, request.generation))
+            .is_some_and(|page| !page.environment_image_current(&self.document, request.node, request.generation))
         {
             if let Some(page) = &mut self.scripting {
                 page.cancel_environment_image(request.node, request.generation);
@@ -495,7 +495,7 @@ impl App {
         if self
             .scripting
             .as_ref()
-            .is_some_and(|page| page.environment_image_loaded(node, generation))
+            .is_some_and(|page| page.environment_image_loaded(&self.document, node, generation))
         {
             let outcome = self.scripting.as_mut().unwrap().finish_image_event(
                 &mut self.document,
