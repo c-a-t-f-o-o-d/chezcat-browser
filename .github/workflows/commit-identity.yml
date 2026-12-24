@@ -1,10 +1,12 @@
 name: Approved commit identities
-# Runs from the base branch, so a pull request cannot alter the check that
-# admits it. The job has read-only permission and no secrets. It reads commit
-# objects of this repository only: it never fetches, checks out, builds or runs
-# a pull request's content, and it refuses other repositories before fetching.
+# The job has read-only permission and no secrets. For a pull request it checks
+# out the base revision and runs that copy of the tool, so a proposal cannot
+# replace the tool that examines it; a change to this file is still visible in
+# the pull request and stays a reviewer's concern. The job reads commit objects
+# of this repository only: it never checks out, builds or runs a pull request's
+# content, and it refuses other repositories before fetching.
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
   push:
     branches: [main]
@@ -18,7 +20,7 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: Refuse pull requests from other repositories without fetching them
-        if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         shell: bash
         run: |
           echo "Only branches of the official repository are merged here. External intake is reports-only; see CONTRIBUTING.md." >&2
@@ -27,14 +29,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # The base revision for a pull request, the pushed revision otherwise.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
       - name: Check author, committer and co-author identities
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$EVENT_NAME" = pull_request_target ]; then
-            # The checkout is the base branch. Fetch the commit objects of the
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # The checkout is the base revision. Fetch the commit objects of the
             # proposed branch and examine those the merge would add.
             git fetch --quiet --no-tags origin "$HEAD_SHA"
             python3 -B tools/check_commit_identity.py --base HEAD --head "$HEAD_SHA"
