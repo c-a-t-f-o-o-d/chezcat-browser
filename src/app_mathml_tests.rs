@@ -116,3 +116,28 @@ fn mathml_page_formula_text_can_be_found_and_copied() {
         assert!(run.x >= x && run.x + run.width() <= x + width && run.y + run.height() > y && run.y < y + height, "{run:?}");
     }
 }
+
+#[test]
+fn mathml_page_matrix_has_the_height_of_its_letters() {
+    // Three rows of 35 high letters with 5 above and below each.
+    let cell = "<mtd style='padding:5px 0'><mn>1</mn></mtd>";
+    let row = format!("<mtr style='background:#ff0000'>{cell}{cell}</mtr>");
+    let app = open("math{color:#0000ff}", &format!("<div style='background:#00ff00'><math id=m display=block><mtable>{}</mtable></math></div>", row.repeat(3)));
+    assert_eq!(size(&app, "m").1, 135);
+    let (table, letters) = (area(&app, 0xff0000).unwrap(), area(&app, 0x0000ff).unwrap());
+    assert_eq!(table[3] - table[1] + 1, 135);
+    assert_eq!((letters[1] - table[1], table[3] - letters[3]), (5, 5));
+}
+
+#[test]
+fn mathml_page_formula_boxes_follow_style_rules_and_the_window() {
+    let app = open("mfrac{width:200px}mspace{height:30px;background:#ff0000}", "<math id=m><mfrac><mn>1</mn><mn>1</mn></mfrac><mspace width=10vw /></math>");
+    let space = area(&app, 0xff0000).unwrap();
+    assert_eq!((space[2] - space[0] + 1, space[3] - space[1] + 1), (60, 30));
+    assert!((201..=203).contains(&space[0]), "{space:?}");
+    let mut app = app;
+    app.resize(300, 500);
+    app.reflow();
+    let space = area(&app, 0xff0000).unwrap();
+    assert_eq!(space[2] - space[0] + 1, 30, "the space follows the new window");
+}

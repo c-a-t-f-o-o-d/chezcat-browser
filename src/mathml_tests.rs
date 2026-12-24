@@ -2,28 +2,28 @@
 //! At 100 pixels one font unit is a tenth of a pixel.
 use super::*;
 
-fn book() -> Book {
+pub(super) fn book() -> Book {
     let mut book = Book::empty();
     book.add("Test".into(), 400, false, Arc::new(Font::parse_math(&crate::font::tests::math_fixture()).unwrap())).unwrap();
     book
 }
 
-fn picture_with(attributes: &str, content: &str, zoom: f32) -> Picture {
+pub(super) fn picture_with(attributes: &str, content: &str, zoom: f32) -> Picture {
     let doc = crate::html::parse(&format!("<!doctype html><style>math{{font:100px Test}}</style><math {attributes}>{content}</math>"));
     let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(std::sync::Arc::new).collect();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).expect("a math element");
     layout(&doc, &styles, &book(), zoom, root)
 }
-fn picture(content: &str) -> Picture { picture_with("", content, 1.0) }
-fn block(content: &str) -> Picture { picture_with("display=block", content, 1.0) }
+pub(super) fn picture(content: &str) -> Picture { picture_with("", content, 1.0) }
+pub(super) fn block(content: &str) -> Picture { picture_with("display=block", content, 1.0) }
 
 /// Glyphs as number, position and height, and rules as width and height.
-fn glyphs(picture: &Picture) -> Vec<(u16, f64, f64, f64)> {
+pub(super) fn glyphs(picture: &Picture) -> Vec<(u16, f64, f64, f64)> {
     let round = |value: f64| (value * 100.0).round() / 100.0;
     picture.marks.iter().filter_map(|mark| match &mark.ink {
         Ink::Glyph { glyph, size, .. } => Some((*glyph, round(mark.x), round(mark.y), round(size[1]))), _ => None }).collect()
 }
-fn rules(picture: &Picture) -> Vec<[f64; 4]> {
+pub(super) fn rules(picture: &Picture) -> Vec<[f64; 4]> {
     picture.marks.iter().filter_map(|mark| match &mark.ink {
         Ink::Rule { width, height } => Some([mark.x, mark.y, *width, *height].map(|value| (value * 100.0).round() / 100.0)), _ => None }).collect()
 }
@@ -34,7 +34,7 @@ fn mathml_rows_place_letters_on_one_baseline_with_operator_space() {
     let row = picture("<mi>f</mi><mo>+</mo><mn>1A</mn>");
     let start = 68.0f64 + 10.0 + 400.0 / 18.0;
     assert_eq!(glyphs(&row), [(3, 0.0, 0.0, 100.0), (4, (start * 100.0).round() / 100.0, 0.0, 100.0), (2, 182.44, 0.0, 100.0), (2, 250.44, 0.0, 100.0)]);
-    assert_eq!((row.ascent, row.height), (90, 110));
+    assert_eq!((row.ascent, row.height), (70, 70));
     // At the start of a row the same operator is a sign without space.
     assert_eq!(glyphs(&picture("<mo>+</mo><mn>1</mn>"))[1].1, 60.0);
     assert_eq!(glyphs(&picture("<mtext> </mtext><mo>+</mo><mn>1</mn>"))[1].1, 60.0);
@@ -71,11 +71,11 @@ fn mathml_fractions_use_the_axis_and_the_style_dependent_shifts() {
 fn mathml_roots_cover_their_content_and_carry_an_index() {
     let root = picture("<msqrt><mn>1</mn><mn>A</mn></msqrt>");
     // 70 high ink, 6 gap and 4 rule ask for 80. The next form claims 100.
-    assert_eq!(glyphs(&root)[0], (7, 0.0, -15.0, 100.0));
+    assert_eq!(glyphs(&root)[0], (7, 0.0, -10.0, 100.0));
     // The bar lies below the extra ascender and joins the sign.
-    assert_eq!(rules(&root), [[68.0, -85.0, 138.0, 4.0]]);
+    assert_eq!(rules(&root), [[68.0, -80.0, 138.0, 4.0]]);
     assert_eq!(glyphs(&root)[1..], [(2, 70.0, 0.0, 100.0), (2, 138.0, 0.0, 100.0)]);
-    assert_eq!(root.ascent, 90);
+    assert_eq!(root.ascent, 85);
     let cube = picture("<mroot><mn>1</mn><mn>A</mn></mroot>");
     // The index starts after the kern of 27, at half the size.
     let index = glyphs(&cube).into_iter().find(|glyph| glyph.3 < 60.0).unwrap();

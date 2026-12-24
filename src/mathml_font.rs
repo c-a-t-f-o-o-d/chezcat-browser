@@ -100,6 +100,14 @@ impl<'a> MathFont<'a> {
             [self.font.os2(16).unwrap_or(0.0), self.font.os2(24).unwrap_or(0.0)])
     }
 
+    /// Text size at script levels one and two or more, relative to level zero.
+    pub(crate) fn script_scales(&self) -> Option<[f32; 2]> {
+        let data = self.data?;
+        let table = offset(data, 0, 4)?;
+        let percent = |at: usize, missing: f32| signed(data, table + at).filter(|value| *value > 0).map_or(missing, |value| f32::from(value) / 100.0);
+        Some([percent(0, 0.71), percent(2, 0.5041)])
+    }
+
     pub(crate) fn degree_raise(&self) -> f64 {
         self.data.and_then(|data| signed(data, offset(data, 0, 4)? + 212)).map_or(0.6, |value| f64::from(value) / 100.0)
     }
@@ -192,7 +200,8 @@ impl<'a> MathFont<'a> {
         let joins = |(index, part): (usize, &Part)| (index == 0 && !part.extender || part.start >= overlap)
             && (index == last && !part.extender || part.end >= overlap);
         if extenders == 0.0 || growth <= 0.0 || !parts.iter().enumerate().all(joins) { return None; }
-        let repeats = ((target - sum(false) + overlap * (fixed - 1.0)) / growth).ceil().max(0.0)
+        // An exact fit must not take one more part because of rounding.
+        let repeats = ((target - sum(false) + overlap * (fixed - 1.0)) / growth - 1e-9).ceil().max(0.0)
             .min((MAX_PARTS as f64 / extenders).floor());
         let joints = fixed + repeats * extenders - 1.0;
         let full = sum(false) + repeats * sum(true);
