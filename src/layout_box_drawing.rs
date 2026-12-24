@@ -1,9 +1,8 @@
 //! What a box draws, and the pass that writes it into the display list once
 //! every box has its final place and size.
 //!
-//! While boxes are being arranged, the list holds only text, controls and
-//! images. A box counts the items it will draw when it opens, which fixes
-//! their places in the final list. Moving or stretching the box afterwards
+//! Layout writes nothing into the list. A box counts the items it will draw
+//! when it opens, which fixes their places in the list. Moving or stretching the box afterwards
 //! changes nothing but the box.
 use super::*;
 
@@ -108,15 +107,9 @@ impl RowDrawing {
 }
 
 impl Engine<'_> {
-    /// The length of the final display list so far: the items in the list and
-    /// those that boxes will draw.
-    pub(super) fn item_count(&self) -> usize {
-        self.layout.items.len() + self.drawn
-    }
-
     /// Take the next places in the display list, as many as the limit allows.
     fn reserve(&mut self, wanted: usize, content: Content) -> Drawing {
-        let first = self.item_count();
+        let first = self.drawn;
         let count = wanted.min(MAX_ITEMS.saturating_sub(first));
         self.drawn += count;
         Drawing { first, count, content }
@@ -196,34 +189,42 @@ impl Engine<'_> {
         self.reserve(drawing.count(), Content::Block(Box::new(drawing)))
     }
 
-    /// Write the drawing of every box into the display list. The places that
-    /// spans and decorations recorded during layout are those of this list.
-    pub(super) fn draw_boxes(&mut self) {
+    /// Write the display list: the leaves and the drawing of every box, each at
+    /// the place that it took during layout.
+    pub(super) fn write_display_list(&mut self) {
+        let (runs, controls, mut images) = self.finish_leaves();
+        let mut runs = runs.into_iter().enumerate().peekable();
+        let mut controls = controls.into_iter().enumerate().peekable();
         let mut order: Vec<_> = self.boxes.all().iter()
             .filter(|item| item.drawing.count > 0)
             .map(|item| (&item.drawing, &item.record))
             .collect();
         order.sort_unstable_by_key(|(drawing, _)| drawing.first);
-        let total = self.item_count();
-        // The canvas background is there before layout starts.
-        debug_assert!(self.layout.items.iter().skip(usize::from(self.canvas_background.is_some())).all(|item|
-            matches!(item, PaintItem::Text(_) | PaintItem::Control(_) | PaintItem::Image { .. })));
-        let mut content = std::mem::take(&mut self.layout.items).into_iter();
-        let mut items = Vec::with_capacity(total);
-        for (drawing, record) in order {
-            items.extend(content.by_ref().take(drawing.first - items.len()));
-            let end = drawing.first + drawing.count;
-            debug_assert_eq!(items.len(), drawing.first);
-            let mut push = |item| if items.len() < end { items.push(item); };
-            match &drawing.content {
-                Content::Block(block) => block.items(record, &mut push),
-                Content::Row(row) => row.items(record, &mut push),
+        let mut boxes = order.into_iter().peekable();
+        let items = &mut self.layout.items;
+        items.reserve_exact(self.drawn - items.len());
+        while items.len() < self.drawn {
+            let place = items.len();
+            if let Some((run, _)) = runs.next_if(|&(_, at)| at == place) {
+                items.push(PaintItem::Text(run));
+            } else if let Some((drawing, record)) = boxes.next_if(|(drawing, _)| drawing.first == place) {
+                let end = place + drawing.count;
+                let mut push = |item| if items.len() < end { items.push(item); };
+                match &drawing.content {
+                    Content::Block(block) => block.items(record, &mut push),
+                    Content::Row(row) => row.items(record, &mut push),
+                }
+                debug_assert_eq!(items.len(), end);
+            } else if let Some((control, _)) = controls.next_if(|&(_, at)| at == place) {
+                items.push(PaintItem::Control(control));
+            } else {
+                let Some((at, item)) = images.next() else {
+                    debug_assert!(false, "nothing is drawn at {place}");
+                    break;
+                };
+                debug_assert_eq!(at, place);
+                items.push(item);
             }
-            debug_assert_eq!(items.len(), end);
         }
-        items.extend(content);
-        debug_assert_eq!(items.len(), total);
-        self.layout.items = items;
-        self.drawn = 0;
     }
 }

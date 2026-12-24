@@ -286,7 +286,7 @@ impl Engine<'_> {
         self.finish_line(false, 0);
         if let Some(run) = marker {
             if let Some(first) = self.atoms.get(atom_start) {
-                self.layout.runs[run].y = first.y;
+                self.leaves.runs[run].y = first.y;
             }
         }
         if list {

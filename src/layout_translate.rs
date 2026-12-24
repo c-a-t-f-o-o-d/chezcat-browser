@@ -416,22 +416,22 @@ impl Engine<'_> {
         }
         for (index, item) in self.layout.items.iter().enumerate() {
             item_owners[index] = match item {
-                PaintItem::Text(run) => self.run_nodes[*run],
+                PaintItem::Text(run) => self.layout.runs[*run].node,
                 PaintItem::Control(control) => self.layout.controls[*control].node,
                 PaintItem::Image {node,..}|PaintItem::Background{node,..}|PaintItem::Rect{node,..}|PaintItem::RoundedRect{node,..}|PaintItem::HitBox{node,..}=>*node,
             };
         }
         for (index, atom) in self.atoms.iter().enumerate() {
             atom_owners[index] = match atom.kind {
-                AtomKind::Text(run) => self.run_nodes[run],
+                AtomKind::Text(run) => self.layout.runs[run].node,
                 AtomKind::Control(control) => self.layout.controls[control].node,
                 AtomKind::Image { node, .. } => node,
                 AtomKind::InlineBlock(_) => atom_owners[index],
             };
         }
         let rounded: Vec<_> = deltas.iter().copied().map(round_delta).collect();
-        for (index, run) in self.layout.runs.iter_mut().enumerate() {
-            let delta = rounded[self.run_nodes[index]];
+        for run in &mut self.layout.runs {
+            let delta = rounded[run.node];
             run.x = run.x.saturating_add(delta[0]);
             run.y = run.y.saturating_add(delta[1]);
         }

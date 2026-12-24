@@ -45,6 +45,12 @@ mod box_drawing;
 #[path = "layout_box_drawing_tests.rs"]
 mod box_drawing_tests;
 use box_drawing::Drawing;
+#[path = "layout_leaves.rs"]
+mod leaves;
+#[cfg(test)]
+#[path = "layout_leaves_tests.rs"]
+mod leaves_tests;
+use leaves::{ImageLeaf, LeafCounts, Leaves};
 #[cfg(test)]
 #[path = "layout_box_tree_tests.rs"]
 mod box_tree_tests;
@@ -211,14 +217,10 @@ struct IntrinsicInline {
 
 #[derive(Clone, Copy)]
 struct Mark {
-    runs: usize,
-    /// Place in the final display list, which includes what boxes draw.
+    leaves: LeafCounts,
+    /// Place in the final display list.
     items: usize,
-    /// Place among the items that are in the list during layout.
-    content: usize,
     atoms: usize,
-    controls: usize,
-    anchors: usize,
     boxes: usize,
     pending: usize,
     decorations: usize,
@@ -227,7 +229,7 @@ struct Mark {
 /// Everything a discarded layout pass must restore besides per-node records.
 struct Checkpoint {
     mark: Mark,
-    targets: usize,
+    links: usize,
     relatives: usize,
     inline_texts: usize,
     line_number: usize,
@@ -1288,8 +1290,8 @@ impl ViewportLayout {
 #[derive(Clone, Copy)]
 enum AtomKind {
     Text(usize),
-    /// The text items of a formula directly precede its picture.
-    Image { item: usize, node: usize, words: usize },
+    /// A picture and, for a formula, the first and the number of its text runs.
+    Image { image: usize, node: usize, words: (usize, usize) },
     Control(usize),
     InlineBlock(Span),
 }
@@ -1556,7 +1558,8 @@ struct Engine<'a> {
     formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
     measure_visits: usize,
     boxes: BoxTree,
-    /// Items that boxes will draw.
+    leaves: Leaves,
+    /// Length of the final display list so far.
     drawn: usize,
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
@@ -1584,7 +1587,6 @@ struct Engine<'a> {
     relatives: Vec<usize>,
     relative_cursor: usize,
     current_node: usize,
-    run_nodes: Vec<usize>,
     decoration_cursor: usize,
     decoration_items: usize,
     inline_context: Option<usize>,
@@ -2006,7 +2008,9 @@ fn format_viewport(
         formulas: Default::default(),
         measure_visits: 0,
         boxes: BoxTree::new(doc.nodes.len()),
-        drawn: 0,
+        leaves: Leaves::default(),
+        // The canvas background is there before layout starts.
+        drawn: usize::from(root_background.is_some()),
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
         last_inline_unforced: None,
@@ -2032,7 +2036,6 @@ fn format_viewport(
         relatives: Vec::new(),
         relative_cursor: 0,
         current_node: 0,
-        run_nodes: Vec::new(),
         decoration_cursor: 0,
         decoration_items: 0,
         inline_context: None,
@@ -2050,7 +2053,7 @@ fn format_viewport(
     engine.cache_decorations();
     engine.apply_relative();
     engine.place_positioned();
-    engine.draw_boxes();
+    engine.write_display_list();
     if let Some(meter) = budget.as_deref_mut() {
         engine.grid_budget.settle(meter)?;
     }
@@ -2741,10 +2744,10 @@ impl<'a> Engine<'a> {
             let Some(span) = self.spans[pending.node] else {
                 continue;
             };
-            self.layout.fixed_runs[span.start.runs..span.end.runs].fill(true);
+            self.layout.fixed_runs[span.start.leaves.runs..span.end.leaves.runs].fill(true);
             self.layout.fixed_items[span.start.items..span.end.items].fill(true);
-            self.layout.fixed_controls[span.start.controls..span.end.controls].fill(true);
-            self.layout.fixed_anchors[span.start.anchors..span.end.anchors].fill(true);
+            self.layout.fixed_controls[span.start.leaves.controls..span.end.leaves.controls].fill(true);
+            self.layout.fixed_anchors[span.start.leaves.anchors..span.end.leaves.anchors].fill(true);
             self.layout.fixed_hits[span.start.atoms..span.end.atoms].fill(true);
             for item in &self.boxes.all()[span.start.boxes..span.end.boxes] {
                 if let Some(node) = item.node.filter(|_| item.kind != BoxKind::TableRow) {
@@ -2845,7 +2848,7 @@ impl<'a> Engine<'a> {
             .into_iter()
             .enumerate()
             .collect();
-        runs.sort_by_key(|(index, _)| (self.item_order.source_rank(self.run_nodes[*index]), *index));
+        runs.sort_by_key(|(index, run)| (self.item_order.source_rank(run.node), *index));
         let mut run_map = vec![0; runs.len()];
         let old_fixed = std::mem::take(&mut self.layout.fixed_runs);
         let old_clips = std::mem::take(&mut self.layout.run_clips);
@@ -3120,11 +3123,11 @@ impl<'a> Engine<'a> {
     }
     fn previous_letter_spacing(&self) -> Option<i32> {
         let mut previous = self.flow.atoms.last().copied()?;
-        if matches!(self.atoms[previous].kind, AtomKind::Text(run) if self.layout.runs[run].text.is_empty()) {
+        if matches!(self.atoms[previous].kind, AtomKind::Text(run) if self.leaves.runs[run].text.is_empty()) {
             previous = self.flow.empty_inline_predecessor?;
         }
         let AtomKind::Text(run) = self.atoms[previous].kind else { return None; };
-        let run = &self.layout.runs[run];
+        let run = &self.leaves.runs[run];
         self.letter_edge(run.text.chars().next_back(), &self.styles[run.node])
     }
     fn letter_boundary(&self, text: &str, style: &Style) -> i32 {
@@ -3386,11 +3389,6 @@ impl<'a> Engine<'a> {
         })
     }
 
-    fn anchor(&mut self, node: usize, id: &str, y: i32) {
-        self.layout.anchors.push((id.to_owned(), y));
-        self.layout.anchor_nodes.push(node);
-    }
-
     fn walk_node(&mut self, index: usize, mut link: Option<usize>, depth: usize) {
         if depth > MAX_DEPTH || self.finished() {
             return;
@@ -3428,9 +3426,7 @@ impl<'a> Engine<'a> {
                 }
                 if tag == "a" && node.namespace != crate::html::Namespace::Other {
                     if let Some(href) = self.doc.attr(index, "href") {
-                        link = Some(self.layout.targets.len());
-                        self.layout.targets.push(href.to_owned());
-                        self.layout.target_nodes.push(index);
+                        link = Some(self.link(index, href));
                     }
                 }
                 if tag == "label" {
@@ -3515,12 +3511,9 @@ impl<'a> Engine<'a> {
 
     fn mark(&self) -> Mark {
         Mark {
-            runs: self.layout.runs.len(),
-            items: self.item_count(),
-            content: self.layout.items.len(),
+            leaves: self.leaves.counts(),
+            items: self.drawn,
             atoms: self.atoms.len(),
-            controls: self.layout.controls.len(),
-            anchors: self.layout.anchors.len(),
             boxes: self.boxes.len(),
             pending: self.pending.len(),
             decorations: self.decorations.len(),
@@ -3530,7 +3523,7 @@ impl<'a> Engine<'a> {
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             mark: self.mark(),
-            targets: self.layout.targets.len(),
+            links: self.leaves.links(),
             relatives: self.relatives.len(),
             inline_texts: self.text_inline_boxes.len(),
             line_number: self.line_number,
@@ -3546,30 +3539,13 @@ impl<'a> Engine<'a> {
         let shift = |n: &mut i32, delta: i32| {
             *n = n.saturating_add(delta).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         };
-        for run in &mut self.layout.runs[span.start.runs..span.end.runs] {
-            shift(&mut run.x, dx);
-            shift(&mut run.y, dy);
-        }
-        for item in &mut self.layout.items[span.start.content..span.end.content] {
-            match item {
-                PaintItem::Image { x, y, .. } => {
-                    shift(x, dx);
-                    shift(y, dy);
-                }
-                // Text and controls move with their runs and controls.
-                _ => {}
-            }
-        }
+        self.leaves.shift(span.start.leaves, span.end.leaves, |x, y| {
+            shift(x, dx);
+            shift(y, dy);
+        });
         for atom in &mut self.atoms[span.start.atoms..span.end.atoms] {
             shift(&mut atom.x, dx);
             shift(&mut atom.y, dy);
-        }
-        for control in &mut self.layout.controls[span.start.controls..span.end.controls] {
-            shift(&mut control.x, dx);
-            shift(&mut control.y, dy);
-        }
-        for (_, y) in &mut self.layout.anchors[span.start.anchors..span.end.anchors] {
-            shift(y, dy);
         }
         for record in self.boxes.range_mut(span.start.boxes..span.end.boxes) {
             shift(&mut record.x, dx);
@@ -4641,8 +4617,8 @@ impl<'a> Engine<'a> {
             .filter(|atom| atom.context == Some(index))
             .max_by_key(|atom| atom.line)
             .map_or(height.saturating_add(margin[2]), |atom| atom.y + atom.ascent)};
-        if let Some(first) = self.layout.runs.get_mut(start.runs) {
-            first.separator_before = if start.runs == 0 { "" } else { separator };
+        if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
+            first.separator_before = if start.leaves.runs == 0 { "" } else { separator };
             self.pending_separator = "";
         } else {
             self.pending_separator = separator;
@@ -4693,7 +4669,7 @@ impl<'a> Engine<'a> {
         let padding = self.edges(style.padding, available, style, false);
         let margin = self.edges(style.margin, available, style, true);
         let border = self.border(style, available);
-        let before = self.item_count();
+        let before = self.drawn;
         let start = self.atoms.len();
         let start_line = self.flow.completed_lines;
         let start_y = self.flow.y;
@@ -4751,7 +4727,7 @@ impl<'a> Engine<'a> {
             {
                 self.flow.empty_inline_predecessor = self.flow.atoms.last().copied()
                     .and_then(|index| match self.atoms[index].kind {
-                        AtomKind::Text(run) if self.layout.runs[run].text.is_empty() =>
+                        AtomKind::Text(run) if self.leaves.runs[run].text.is_empty() =>
                             self.flow.empty_inline_predecessor,
                         _ => Some(index),
                     });
@@ -5059,7 +5035,7 @@ impl<'a> Engine<'a> {
         // Cache their predecessor at emission rather than scanning backward.
         let previous = self.flow.atoms.last().copied().and_then(|index| {
             match self.atoms[index].kind {
-                AtomKind::Text(run) if self.layout.runs[run].text.is_empty() =>
+                AtomKind::Text(run) if self.leaves.runs[run].text.is_empty() =>
                     self.flow.empty_inline_predecessor,
                 _ => Some(index),
             }
@@ -5069,7 +5045,7 @@ impl<'a> Engine<'a> {
         let continues_ascii_word = ascii_word && !self.flow.space_pending
             && !self.flow.preserved_break_after
             && previous.is_some_and(|index| match self.atoms[index].kind {
-                AtomKind::Text(run) => self.layout.runs[run].text.chars().next_back()
+                AtomKind::Text(run) => self.leaves.runs[run].text.chars().next_back()
                     .is_some_and(collapsed_word_character),
                 _ => false,
             });
@@ -5304,16 +5280,16 @@ impl<'a> Engine<'a> {
                 // A tab is a single positioning operation, including fractional
                 // and zero intervals; never expand a large interval into spaces.
                 // A blank atom preserves tab-only line height without painting ink.
-                let run_index = self.layout.runs.len();
+                let run_index = self.leaves.runs.len();
                 let atom_index = self.atoms.len();
                 self.place_text(String::new(), style, link);
                 // The preceding chunk may exhaust a real admission limit.
                 // Never modify a prior atom when this blank run was refused.
-                if self.layout.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 {
+                if self.leaves.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 {
                     unforced = false;
                     break;
                 }
-                let run = &mut self.layout.runs[run_index];
+                let run = &mut self.leaves.runs[run_index];
                 run.pixel_width = gap;
                 // The empty shape (when a font exists) paints no glyph; the
                 // logical character remains selectable and survives separator
@@ -5362,10 +5338,9 @@ impl<'a> Engine<'a> {
         style: &Style,
         link: Option<usize>,
     ) -> Option<usize> {
-        if self.layout.runs.len() == MAX_RUNS || self.item_count() >= MAX_ITEMS {
+        if self.leaves.runs.len() == MAX_RUNS || self.drawn >= MAX_ITEMS {
             return None;
         }
-        let index = self.layout.runs.len();
         let scale = self.scale(style);
         let spacing = self.preserved_word_spacing(&text, style);
         let shaped = self.spaced_shape(&text, style, spacing);
@@ -5376,7 +5351,7 @@ impl<'a> Engine<'a> {
             },
             Shape::width,
         );
-        self.layout.runs.push(TextRun {
+        Some(self.text_leaf(TextRun {
             node:self.current_node,
             x,
             y,
@@ -5386,19 +5361,11 @@ impl<'a> Engine<'a> {
             bold: style.bold,
             italic: style.italic,
             underline: style.underline,
-            separator_before: if index == 0 {
-                ""
-            } else {
-                self.pending_separator
-            },
+            separator_before: "",
             link,
             pixel_width,
             shaped,
-        });
-        self.run_nodes.push(self.current_node);
-        self.pending_separator = "";
-        self.layout.items.push(PaintItem::Text(index));
-        Some(index)
+        }))
     }
 
     /// Text under a formula, so that find, selection and copy reach it.
@@ -5406,18 +5373,14 @@ impl<'a> Engine<'a> {
         let formula = self.formula(node);
         let mut count = 0;
         for word in &formula.words {
-            let index = self.layout.runs.len();
-            if index == MAX_RUNS || self.item_count() >= MAX_ITEMS { break; }
+            if self.leaves.runs.len() == MAX_RUNS || self.drawn >= MAX_ITEMS { break; }
             let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
-            self.layout.runs.push(TextRun {
+            self.text_leaf(TextRun {
                 node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
                 bold: false, italic: false, underline: false,
-                separator_before: if index == 0 { "" } else { self.pending_separator },
+                separator_before: "",
                 link, pixel_width: shape.width(), shaped: Some(shape),
             });
-            self.run_nodes.push(word.node);
-            self.pending_separator = "";
-            self.layout.items.push(PaintItem::Text(index));
             count += 1;
         }
         count
@@ -5439,9 +5402,9 @@ impl<'a> Engine<'a> {
         };
         self.flow.x = x;
         self.flow.letter_after_space = None;
-        let width = self.layout.runs[run].width();
-        let ascent = self.layout.runs[run].ascent();
-        let text_height = self.layout.runs[run].height();
+        let width = self.leaves.runs[run].width();
+        let ascent = self.leaves.runs[run].ascent();
+        let text_height = self.leaves.runs[run].height();
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Text(run),
@@ -5478,7 +5441,7 @@ impl<'a> Engine<'a> {
     }
 
     fn control(&mut self, node: usize, style: &Style, kind: Kind) {
-        if self.layout.controls.len() >= forms::MAX_CONTROLS {
+        if self.leaves.controls.len() >= forms::MAX_CONTROLS {
             self.reached(LayoutLimit::Controls, self.current_node);
             return;
         }
@@ -5549,8 +5512,7 @@ impl<'a> Engine<'a> {
         }
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
-        let index = self.layout.controls.len();
-        self.layout.controls.push(ControlBox {
+        let index = self.control_leaf(ControlBox {
             node,
             x,
             y,
@@ -5572,7 +5534,6 @@ impl<'a> Engine<'a> {
             image: None,
         });
         self.used_margins.insert(node,margin);
-        self.layout.items.push(PaintItem::Control(index));
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Control(index),
@@ -5650,9 +5611,9 @@ impl<'a> Engine<'a> {
     }
 
     fn image_control(&mut self, node: usize, style: &Style) {
-        if self.layout.controls.len() >= forms::MAX_CONTROLS || self.item_count() >= MAX_ITEMS
+        if self.leaves.controls.len() >= forms::MAX_CONTROLS || self.drawn >= MAX_ITEMS
         {
-            self.reached(if self.item_count() >= MAX_ITEMS { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
+            self.reached(if self.drawn >= MAX_ITEMS { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -5699,8 +5660,7 @@ impl<'a> Engine<'a> {
         }
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
-        let index = self.layout.controls.len();
-        self.layout.controls.push(ControlBox {
+        let index = self.control_leaf(ControlBox {
             node,
             x,
             y,
@@ -5724,7 +5684,6 @@ impl<'a> Engine<'a> {
             }),
         });
         self.used_margins.insert(node,margin);
-        self.layout.items.push(PaintItem::Control(index));
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Control(index),
@@ -6028,7 +5987,7 @@ impl<'a> Engine<'a> {
     }
 
     fn image(&mut self, node: usize, style: &Style, link: Option<usize>, depth: usize) {
-        if self.item_count() >= MAX_ITEMS {
+        if self.drawn >= MAX_ITEMS {
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -6089,7 +6048,7 @@ impl<'a> Engine<'a> {
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
         let words = if self.math(node) { self.formula_words(node, x, y, style, link) } else { 0 };
-        let (item, before) = (self.layout.items.len(), self.item_count());
+        let before = self.drawn;
         let html_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img");
         let colors = style.border_color.map(|color| color.unwrap_or(style.color));
@@ -6107,7 +6066,7 @@ impl<'a> Engine<'a> {
                 // unnormalized so the existing painter uses final dimensions.
                 (outer_radius - border[0].saturating_add(padding[0]) as f32).max(0.0)
             } else { 0.0 };
-        self.layout.items.push(PaintItem::Image {
+        let image = self.image_leaf(ImageLeaf {
             node,
             x,
             y,
@@ -6130,7 +6089,7 @@ impl<'a> Engine<'a> {
         self.used_margins.insert(node,margin);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
-            kind: AtomKind::Image { item, node, words },
+            kind: AtomKind::Image { image, node, words: (self.leaves.runs.len() - words, words) },
             x,
             y,
             width,
@@ -6205,7 +6164,7 @@ impl<'a> Engine<'a> {
             // the whitespace from reaching the line edge.
             if atom.x.saturating_add(atom.width) != edge { break; }
             let AtomKind::Text(index) = atom.kind else { break; };
-            let run = &self.layout.runs[index];
+            let run = &self.leaves.runs[index];
             if self.styles.get(run.node).is_none_or(|style| style.white_space != WhiteSpace::PreWrap) { break; }
             let prefix = run.text.trim_end_matches([' ', '\t']);
             if prefix.len() == run.text.len() { break; }
@@ -6254,25 +6213,19 @@ impl<'a> Engine<'a> {
                 atom.line = self.line_number;
                 match atom.kind {
                     AtomKind::Text(run) => {
-                        self.layout.runs[run].x = atom.x;
-                        self.layout.runs[run].y = atom.y;
+                        self.leaves.runs[run].x = atom.x;
+                        self.leaves.runs[run].y = atom.y;
                     }
-                    AtomKind::Image { item, words, .. } => {
-                        for word in item - words..item {
-                            if let PaintItem::Text(run) = self.layout.items[word] {
-                                let run = &mut self.layout.runs[run];
-                                run.x = run.x.saturating_add(atom.x - old_x);
-                                run.y = run.y.saturating_add(atom.y - old_y);
-                            }
+                    AtomKind::Image { image, words: (first, count), .. } => {
+                        for run in &mut self.leaves.runs[first..first + count] {
+                            run.x = run.x.saturating_add(atom.x - old_x);
+                            run.y = run.y.saturating_add(atom.y - old_y);
                         }
-                        if let PaintItem::Image { x, y, .. } = &mut self.layout.items[item] {
-                            *x = atom.x;
-                            *y = atom.y;
-                        }
+                        (self.leaves.images[image].x, self.leaves.images[image].y) = (atom.x, atom.y);
                     }
                     AtomKind::Control(index) => {
-                        self.layout.controls[index].x = atom.x;
-                        self.layout.controls[index].y = atom.y;
+                        self.leaves.controls[index].x = atom.x;
+                        self.leaves.controls[index].y = atom.y;
                     }
                     AtomKind::InlineBlock(span) => {
                         let dx = atom.x - old_x;
@@ -6310,7 +6263,7 @@ impl<'a> Engine<'a> {
         // children move. Moving a subtree later translates only its own cached
         // decorations, never an ancestor's background or border.
         let mut remaining =
-            MAX_ITEMS.saturating_sub(self.item_count() + self.decoration_items);
+            MAX_ITEMS.saturating_sub(self.drawn + self.decoration_items);
         for decoration in &mut self.decorations[self.decoration_cursor..] {
             if remaining == 0 {
                 break;
