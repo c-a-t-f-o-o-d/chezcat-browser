@@ -151,6 +151,16 @@ impl App {
             dom: self.observed_dom(), x, y, page_y, scroll: self.scroll, node, matched });
     }
 
+    /// Says that the displayed page is not complete, and which limit cut it.
+    pub(super) fn page_limit_notice(&self) -> Option<String> {
+        let page = if self.native_page_active() { &self.native_page_frame()?.viewport } else { &self.page };
+        page.reached_limit.get()
+            .map(|reached| {
+                let effect = if reached.limit.leaves_content_out() { "is not shown" } else { "may be misplaced" };
+                format!("Part of this page {effect}. Layout limit: {}.", reached.limit.description())
+            })
+    }
+
     pub(super) fn stage_report(&self) -> String {
         let mut text = format!("\nStage document={} dom_commit={} navigation_queued={} navigation_committed={} pending_request={} pending_committed={}\nStage {} viewport_link_regions={}\n",
             self.script_epoch, number(self.observed_dom()), number((self.next_request != 0).then_some(self.next_request)),
@@ -167,5 +177,43 @@ impl App {
         } else { text.push_str("Stage last_link_hit=unknown\n"); }
         text.push_str("Stage scope: DOM commits include detached writes; native form values are separate. Link regions are viewport candidates, may be occluded. Canvas means generated pixels; native presentation is unknown.\n");
         text
+    }
+}
+
+#[cfg(test)]
+mod page_limit_tests {
+    use super::*;
+
+    fn open(name: &str, body: &str) -> App {
+        let path = std::env::temp_dir().join(format!("chezcat-page-limit-{}-{name}.html", std::process::id()));
+        std::fs::write(&path, format!("<!doctype html><style>body{{margin:0}}</style><body>{body}")).unwrap();
+        let mut app = App::new();
+        app.resize(640, 360);
+        app.open(&path);
+        app.wait_for_load();
+        let _ = std::fs::remove_file(&path);
+        assert!(!app.failed, "{}", app.status);
+        app
+    }
+
+    #[test]
+    fn a_page_over_a_layout_limit_says_so_in_the_status_and_the_report() {
+        let whole = open("whole", &"<br>".repeat(100));
+        assert_eq!(whole.page_limit_notice(), None);
+        assert!(!whole.activity_report().contains("LAYOUT:"));
+
+        let mut cut = open("cut", &"<br>".repeat(41_000));
+        let notice = "Part of this page is not shown. Layout limit: 40,000 boxes.";
+        assert_eq!(cut.page_limit_notice().as_deref(), Some(notice));
+        assert!(cut.activity_report().contains(&format!("LAYOUT: {notice}\n")));
+        assert!(cut.activity_report_export().contains(notice));
+        // The status line shows the notice until there is something newer to say.
+        let row = |canvas: &crate::paint::Canvas| canvas.pixels[canvas.width * (canvas.height - 26)..].to_vec();
+        let shown = row(&cut.draw());
+        cut.page.reached_limit.set(None);
+        assert_ne!(row(&cut.draw()), shown);
+
+        cut.page.reached_limit.set(Some(crate::layout::ReachedLimit { limit: crate::layout::LayoutLimit::Measurements, node: 0 }));
+        assert!(cut.page_limit_notice().unwrap().starts_with("Part of this page may be misplaced. Layout limit: "));
     }
 }

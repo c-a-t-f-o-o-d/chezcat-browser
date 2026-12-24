@@ -104,11 +104,15 @@ impl Engine<'_> {
             match self.styles[node].display {
                 Display::TableRow => {
                     flush(&mut rows, &mut pending[index]);
-                    if rows.len() == MAX_TABLE_ROWS { break; }
-                    let row: Vec<_> = self.layout_children(node).iter().copied()
-                        .filter(|&cell| self.styles[cell].display == Display::TableCell)
-                        .take(MAX_TABLE_COLUMNS.min(MAX_TABLE_CELLS - cells))
-                        .collect();
+                    if rows.len() == MAX_TABLE_ROWS {
+                        self.reached(LayoutLimit::TableSize, node);
+                        break;
+                    }
+                    let admitted = MAX_TABLE_COLUMNS.min(MAX_TABLE_CELLS - cells);
+                    let mut all = self.layout_children(node).iter().copied()
+                        .filter(|&cell| self.styles[cell].display == Display::TableCell);
+                    let row: Vec<_> = all.by_ref().take(admitted).collect();
+                    if let Some(left_out) = all.next() { self.reached(LayoutLimit::TableSize, left_out); }
                     cells += row.len();
                     rows.push(TableRow { node: Some(node), parent, cells: row });
                 }
@@ -126,9 +130,19 @@ impl Engine<'_> {
                     if pending[index].cells.len() < MAX_TABLE_COLUMNS {
                         pending[index].cells.push(node);
                         cells += 1;
+                    } else {
+                        self.reached(LayoutLimit::TableSize, node);
                     }
                 }
                 _ => {}
+            }
+        }
+        // Content that no frame has reached is left out of the table.
+        for frame in &pending {
+            let rest = self.layout_children(frame.parent).get(frame.next..).unwrap_or(&[]);
+            if let Some(&node) = rest.iter().find(|&&node| !self.table_ignores_child(node)) {
+                self.reached(LayoutLimit::TableSize, node);
+                break;
             }
         }
         // An admitted prefix may end at the cell/visit limit, with its final

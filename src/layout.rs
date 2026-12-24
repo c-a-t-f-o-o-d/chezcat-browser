@@ -18,6 +18,7 @@ use crate::text::{FontSpec, Shape};
 const MAX_RUNS: usize = 100_000;
 const MAX_ITEMS: usize = 250_000;
 const MAX_HEIGHT: i32 = 1_000_000;
+const MAX_VISITS: usize = 40_000;
 const MAX_WIDTH: i32 = 32_768;
 const MAX_DEPTH: usize = 128;
 const MAX_FLEX_ITEMS: usize = 2_048;
@@ -31,6 +32,21 @@ const MAX_POSITIONED: usize = 2_048;
 mod button_icon;
 #[path = "layout_block.rs"]
 mod block;
+#[path = "layout_limits.rs"]
+mod limits;
+pub(crate) use limits::{LayoutLimit, ReachedLimit};
+#[cfg(test)]
+#[path = "layout_dump.rs"]
+mod dump;
+#[cfg(test)]
+#[path = "layout_dump_tests.rs"]
+mod dump_tests;
+#[cfg(test)]
+#[path = "layout_limit_tests.rs"]
+mod limit_tests;
+#[cfg(all(test, chezcat_probes))]
+#[path = "layout_baseline_probes.rs"]
+mod baseline_probes;
 #[path="layout_scroll.rs"]
 mod scrolling;
 #[path = "layout_offset_parent.rs"]
@@ -612,6 +628,8 @@ pub struct ViewportLayout {
     pub viewport_scroll_width:i32,
     pub viewport_scroll_unavailable:bool,
     pub(crate) incomplete_grid_nodes: Vec<bool>,
+    /// Set when a limit kept part of the page out of this layout.
+    pub(crate) reached_limit: std::cell::Cell<Option<ReachedLimit>>,
     pub border_rects: Vec<Option<BorderRect>>,
     /// Empty vectors mean the raw rectangles are also the visual geometry.
     pub(crate) visual_border_rects: Vec<Option<VisualBorderRect>>,
@@ -1844,6 +1862,7 @@ fn format_viewport(
         viewport_scroll_width:0,
         viewport_scroll_unavailable:false,
         incomplete_grid_nodes: Vec::new(),
+        reached_limit: std::cell::Cell::new(None),
         border_rects: vec![None; doc.nodes.len()],
         visual_border_rects: Vec::new(),
         visual_unavailable: Vec::new(),
@@ -1996,7 +2015,7 @@ fn format_viewport(
         last_inline_unforced: None,
         used_margins:HashMap::new(),
         placed_boxes: Vec::new(),
-        flex_work: MAX_FLEX_WORK,
+        flex_work: limits::flex_work(),
         flex_relayout: MAX_FLEX_RELAYOUT,
         columns_final: false,
         assigned_item: None,
@@ -2046,6 +2065,7 @@ fn format_viewport(
     check()?;
     if engine.grid_budget.incomplete {
         engine.withhold_incomplete_grid_geometry(budget.as_deref_mut())?;
+        engine.finish_reached_limit();
     }
     let inline_rects = engine.measure_text_inline_rects(budget.as_deref_mut())?;
     engine.apply_translations(budget.as_deref_mut(), &fixed_boxes, &inline_rects)?;
@@ -3279,17 +3299,22 @@ impl<'a> Engine<'a> {
     fn finished(&self) -> bool {
         #[cfg(test)]
         if flex_column_wrap_tests::probe::poll() { return true; }
-        self.interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled)
-            || self.layout.runs.len() >= MAX_RUNS
-            || self.layout.items.len() >= MAX_ITEMS
-            || self.flow.y >= MAX_HEIGHT
-            || self.visits >= 40_000
+        if self.interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled) {
+            return true;
+        }
+        let Some(limit) = self.exhausted() else { return false };
+        self.reached(limit, self.current_node);
+        true
     }
 
     fn walk(&mut self, index: usize, link: Option<usize>, depth: usize) {
         #[cfg(test)]
         block::stack_tests::note();
-        if depth > MAX_DEPTH || self.finished() || index >= self.styles.len() {
+        if self.finished() || index >= self.styles.len() {
+            return;
+        }
+        if depth > MAX_DEPTH {
+            if self.has_box(index) { self.reached(LayoutLimit::Depth, index); }
             return;
         }
         if self.doc.scripting_enabled
@@ -3318,6 +3343,8 @@ impl<'a> Engine<'a> {
                         fixed,
                         placed_bounds: None,
                     });
+                } else {
+                    self.reached(LayoutLimit::PositionedBoxes, index);
                 }
                 self.visits += 1;
                 return;
@@ -3804,7 +3831,9 @@ impl<'a> Engine<'a> {
             // Hidden subtrees are skipped by layout and never hold output.
             let children: &[usize] = if self.styles[node].display == Display::None { &[] } else { &node_data.children };
             cost += children.len();
-            if cost > limit { return None; }
+            if cost > limit {
+                return None;
+            }
             nodes.extend(children.iter().copied().filter(|&child| child < self.boxes.len()));
         }
         (cost <= limit).then_some((nodes, cost))
@@ -4444,7 +4473,8 @@ impl<'a> Engine<'a> {
     fn intrinsic(&mut self, node: usize, depth: usize) -> Intrinsic {
         #[cfg(test)]
         block::stack_tests::note();
-        if depth > MAX_DEPTH || self.measure_visits >= 40_000 {
+        if depth > MAX_DEPTH || self.measure_visits >= MAX_VISITS {
+            if depth <= MAX_DEPTH && self.has_box(node) { self.reached(LayoutLimit::Measurements, node); }
             if self.grid_budget.measuring { self.grid_budget.measurement_complete = false; }
             return Intrinsic::default();
         }
@@ -5127,7 +5157,11 @@ impl<'a> Engine<'a> {
                 .map(|(item, frozen)| if *frozen { item.main } else { item.base })
                 .sum::<f64>();
         for _ in 0..=items.len() {
-            if frozen.iter().all(|value| *value) || self.flex_work < items.len() {
+            if frozen.iter().all(|value| *value) {
+                break;
+            }
+            if self.flex_work < items.len() {
+                self.reached(LayoutLimit::FlexWork, self.current_node);
                 break;
             }
             self.flex_work -= items.len();
@@ -5318,7 +5352,10 @@ impl<'a> Engine<'a> {
         if height.is_none() && limits[1] == MAX_HEIGHT {
             return None;
         }
-        let (nodes, cost) = self.relayout_nodes(self.layout_children(node).to_vec())?;
+        let Some((nodes, cost)) = self.relayout_nodes(self.layout_children(node).to_vec()) else {
+            self.reached(LayoutLimit::FlexRepeat, node);
+            return None;
+        };
         self.flex_relayout -= cost;
         let gap = self.length(style.gap[1], 0, style).unwrap_or(0).clamp(0, MAX_WIDTH);
         let width = preferred.clamp(0, MAX_WIDTH);
@@ -5355,6 +5392,9 @@ impl<'a> Engine<'a> {
         let outer = std::mem::replace(&mut self.columns_final, repeat.is_none());
         let (used_height, settled) = self.settle_flex(&mut group, width, height, limits, depth);
         let (left, top) = (self.flow.left, self.flow.y);
+        if group.wraps_columns && self.flex_stale && repeat.is_none() && !self.finished() {
+            self.reached(LayoutLimit::FlexRepeat, node);
+        }
         #[cfg(test)]
         if group.wraps_columns && self.flex_stale && repeat.is_none() {
             flex_column_wrap_tests::probe::repeat_denied();
@@ -5433,6 +5473,8 @@ impl<'a> Engine<'a> {
         for &child in self.layout_children(node) {
             if self.doc.nodes[child].kind.is_nonrendered_node() { continue; }
             if group.items.len() == MAX_FLEX_ITEMS {
+                if !self.has_box(child) { continue; }
+                self.reached(LayoutLimit::FlexItems, child);
                 break;
             }
             if self.styles[child].display == Display::None
@@ -6620,7 +6662,7 @@ impl<'a> Engine<'a> {
         let mut enter = false;
         // Reuse the traversal and shaping ceilings. A refused/cancelled preview
         // never fabricates a completed suffix or changes the normal fallback.
-        for _ in self.visits..40_000 {
+        for _ in self.visits..MAX_VISITS {
             if self.finished() || depth > MAX_DEPTH { return None; }
             if enter {
                 let next_style = &self.styles[node];
@@ -7106,6 +7148,7 @@ impl<'a> Engine<'a> {
 
     fn control(&mut self, node: usize, style: &Style, kind: Kind) {
         if self.layout.controls.len() >= forms::MAX_CONTROLS {
+            self.reached(LayoutLimit::Controls, self.current_node);
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -7278,6 +7321,7 @@ impl<'a> Engine<'a> {
     fn image_control(&mut self, node: usize, style: &Style) {
         if self.layout.controls.len() >= forms::MAX_CONTROLS || self.layout.items.len() >= MAX_ITEMS
         {
+            self.reached(if self.layout.items.len() >= MAX_ITEMS { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -8149,6 +8193,7 @@ impl<'a> Engine<'a> {
         let mut remaining = MAX_ITEMS.saturating_sub(self.layout.items.len());
         for index in 0..self.decorations.len() {
             if remaining == 0 {
+                self.reached(LayoutLimit::PaintItems, self.decorations[index].node);
                 break;
             }
             let (layer, fixed) = self.decoration_layer(self.decorations[index].node);
