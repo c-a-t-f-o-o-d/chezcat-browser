@@ -54,9 +54,26 @@ fn overflow_priority_shared_scanner_budgets_and_unrelated_guards(){
  assert!(crate::css::inline_declaration_priority(source,PROPERTIES,"overflow",None).unwrap());
  for copies in [false,true]{let(mut work,mut copy)=if copies{(usize::MAX,0)}else{(0,usize::MAX)};let mut meter=crate::css::CssBudget::new(&mut work,&mut copy);assert!(crate::css::inline_declaration_priority(source,PROPERTIES,"overflow",Some(&mut meter)).is_err());}
  assert_eq!(crate::css::inline_declaration_names("overflow:hidden auto",PROPERTIES,None).unwrap(),["overflow-x","overflow-y"]);
- assert!(crate::css::inline_declaration_priority("background:red",PROPERTIES,"background",None).is_err());
+ assert!(!crate::css::inline_declaration_priority("background:red",PROPERTIES,"background",None).unwrap());assert!(crate::css::inline_declaration_priority("white-space:pre",PROPERTIES,"white-space",None).is_err());
  assert!(crate::css::inline_declaration_priority("white-space:pre;overflow:hidden!important",PROPERTIES,"overflow",None).unwrap());
  let(mut d,mut f,mut p)=fixture(source);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
  for copies in [false,true]{p.begin_job();let commits=p.state.dom_commits;if copies{p.state.copy_work=0}else{p.state.host_work=0};let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.inline_priority(n,"overflow").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);}
  p.begin_job();run(&mut d,&mut f,&mut p,"if(document.getElementById('target').style.getPropertyPriority('overflow')!=='important')throw 'funded recovery';");
+}
+
+#[test]
+fn style_lists_the_longhands_of_background_font_and_text_decoration() {
+    let (mut d, mut f, mut p) = fixture("background:linear-gradient(red,blue);font:italic 12px/2 serif!important;text-decoration:underline");
+    run(&mut d, &mut f, &mut p, r#"
+var style=document.getElementById('target').style,seen=[];
+for(var i=0;i<style.length;i++)seen.push(style[i]);
+if(style.length!==31||seen.length!==31)throw 'length '+style.length;
+if(seen[0]!=='background-image'||seen[7]!=='background-color'||seen[8]!=='font-style'||seen[19]!=='line-height'||seen[27]!=='text-decoration-line'||seen[30]!=='text-decoration-color')throw 'order '+seen;
+if(style.item(20)!=='font-family'||style.item(31)!=='')throw 'item '+style.item(20);
+for(var name of seen){if(typeof style.getPropertyValue(name)!=='string'||typeof style.getPropertyPriority(name)!=='string')throw 'read '+name;}
+if(style.getPropertyPriority('font')!=='important'||style.getPropertyPriority('background')!==''||style.getPropertyPriority('text-decoration')!=='')throw 'priority';
+if(Object.keys(style).filter(function(key){return key>=0;}).length!==31)throw 'keys';
+style.background='';style.removeProperty('font');
+if(style.length!==4||style[0]!=='text-decoration-line')throw 'removal '+style.length;
+"#);
 }

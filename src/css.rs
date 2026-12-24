@@ -40,6 +40,8 @@ mod mathml;
 pub(crate) use mathml::MathStyle;
 #[path="css_text_values.rs"]
 mod text_values;
+#[path="css_shorthand_names.rs"]
+mod shorthand_names;
 #[path="css_text_indent.rs"]
 mod text_indent;
 #[path="css_word_spacing.rs"]
@@ -3906,7 +3908,7 @@ const BORDER_COMPONENTS: &[&str] = &[
 ];
 pub(crate) fn inline_border_reset_property(name: &str) -> bool { BORDER_COMPONENTS[12..].contains(&name) }
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
-    if let Some(parts) = border_side_components(name) { return Some(parts); }
+    if let Some(parts) = border_side_components(name).or_else(|| shorthand_names::components(name)) { return Some(parts); }
     Some(match name {
         "border" => BORDER_COMPONENTS,
         "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
@@ -3933,23 +3935,28 @@ fn priority_related(name: &str, query: &str) -> bool {
         || priority_components(query).is_some_and(|parts| parts.contains(&name))
         || priority_components(name).is_some_and(|parts| parts.contains(&query))
         || priority_components(name).zip(priority_components(query)).is_some_and(|(left, right)| left.iter().any(|part| right.contains(part)))
-        || name == "background" && query.starts_with("background-")
         || border_reset_components(name, query).is_some()
-        || name == "font" && (query.starts_with("font-") || query == "line-height")
         || name == "overflow" && matches!(query, "overflow-x" | "overflow-y")
-        || name == "text-decoration" && query.starts_with("text-decoration-")
         || name == "white-space" && matches!(query, "white-space-collapse" | "text-wrap-mode")
 }
 /// Specified priority flags, independent of whether shorthand values serialize.
-/// The native bridge's incomplete full shorthand inventories remain unavailable.
+/// The parts of `white-space` that nothing here reads remain unavailable.
 pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
-    if matches!(query, "background" | "font" | "text-decoration" | "white-space") {
+    if query == "white-space" {
         return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
     }
     let entries = inline_declaration_priorities(source, supported, Some(query), meter, true)?;
     let important = |name: &str| entries.iter().any(|(key, priority)| key == name && *priority);
     Ok(priority_components(query).map_or_else(|| important(query), |parts| parts.iter().all(|part| important(part))))
 }
+/// Fund a complete expansion before allocating any winner. The allowance covers
+/// tree nodes, name copies and both result vectors, with sparse node capacity.
+fn fund_expansion(parts: &[&str], meter: &mut CssBudget<'_>) -> Result<(), String> {
+    let names = parts.iter().map(|name| name.len()).sum::<usize>();
+    meter.work(parts.len().saturating_mul(8).saturating_add(names))?;
+    meter.copies(parts.len().saturating_mul(16).saturating_mul(std::mem::size_of::<(String, (usize, bool))>()).saturating_add(names.saturating_mul(3)))
+}
+
 fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option<&str>, mut meter: Option<&mut CssBudget<'_>>, readback: bool) -> Result<Vec<(String, bool)>, String> {
     use std::collections::BTreeMap;
     let declarations = parse_declarations_inner(source, MAX_DECLARATIONS + 1, true, meter.as_deref_mut())?;
@@ -4021,12 +4028,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "border" => {
                 if !variable && !wide && parse_border(&value).is_none() { continue; }
                 if let Some(meter) = meter.as_deref_mut() {
-                    // Fund the complete expansion before allocating any winner.
-                    // Conservative backing covers tree nodes, name copies and
-                    // both result vectors, including sparse node capacity.
-                    let names = BORDER_COMPONENTS.iter().map(|name| name.len()).sum::<usize>();
-                    meter.work(BORDER_COMPONENTS.len().saturating_mul(8).saturating_add(names))?;
-                    meter.copies(BORDER_COMPONENTS.len().saturating_mul(16).saturating_mul(std::mem::size_of::<(String, (usize, bool))>()).saturating_add(names.saturating_mul(3)))?;
+                    fund_expansion(BORDER_COMPONENTS, meter)?;
                 }
                 BORDER_COMPONENTS
             }
@@ -4103,11 +4105,11 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
                 std::slice::from_ref(&name)
             }
-            // These shorthands reset additional longhands outside the inline
-            // bridge. A partial expansion would expose incorrect indices.
-            "background" |
-            "font" | "text-decoration" => {
-                return Err(format!("Indexed inline CSS does not support the full {name} shorthand expansion."));
+            "background" | "font" | "text-decoration" => {
+                if !shorthand_names::valid(name, &decl.value) { continue; }
+                let parts = shorthand_names::components(name).unwrap();
+                if let Some(meter) = meter.as_deref_mut() { fund_expansion(parts, meter)?; }
+                parts
             }
             "z-index" if !z_index::valid(&decl.value)=>continue,
             "order" if !order::valid(&decl.value)=>continue,
@@ -4168,6 +4170,7 @@ pub(crate) fn text_reset_keyword(name: &str) -> Option<&'static str> {
 fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     if let Some(initial) = text_reset_keyword(name) { return lower == initial; }
     match name{
+                "background"|"font"|"text-decoration"|"text-decoration-line"=>shorthand_names::valid(name,raw),
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
                 "background-origin"=>background_origin::valid(lower),
@@ -4978,15 +4981,14 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             "inherit" | "unset" => style.italic = parent.italic,
             _ => {}
         },
-        "text-decoration" | "text-decoration-line" => {
-            if value == "none" {
-                style.underline = false;
-            } else if value
-                .split_ascii_whitespace()
-                .any(|part| part == "underline")
-            {
-                style.underline = true;
-            }
+        // A line that is not named is reset, which leaves only the one that the
+        // parent draws through its content.
+        "text-decoration" | "text-decoration-line" => match value.as_str() {
+            "none" => style.underline = false,
+            "inherit" | "initial" | "unset" => custom_properties::reset_box(style, parent, "text-decoration", false),
+            _ => if let Some(underline) = shorthand_names::line(&declaration.name, &value) {
+                style.underline = underline || parent.underline;
+            },
         }
         "text-align" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);

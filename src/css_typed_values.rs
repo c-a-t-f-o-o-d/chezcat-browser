@@ -65,7 +65,7 @@ fn read(name: &str) -> bool {
         || matches!(name, "transform" | "translate" | "position" | "direction" | "place-items" | "place-self" | "touch-action" | "opacity"
             | "order" | "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end" | "line-height" | "text-indent"
             | "overflow-wrap" | "word-spacing" | "letter-spacing" | "z-index" | "background-origin" | "background-clip"
-            | "background-image" | "text-decoration" | "text-decoration-line" | "border-spacing" | "list-style")
+            | "background-image" | "border-spacing" | "list-style")
 }
 
 fn side(name: &str) -> Option<usize> {
@@ -145,7 +145,8 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         "align-self" if value == "auto" => Some(Typed::AlignSelf(None)),
         "align-self" => flex_self_align(value).map(|value| Typed::AlignSelf(Some(value))),
         "text-decoration" | "text-decoration-line" if value == "none" => Some(Typed::Underline(false)),
-        "text-decoration" | "text-decoration-line" => value.split_ascii_whitespace().any(|part| part == "underline").then_some(Typed::Underline(true)),
+        // Without an underline of its own the parent's value counts.
+        "text-decoration" | "text-decoration-line" => shorthand_names::line(name, value).filter(|underline| *underline).map(Typed::Underline),
         "list-style-type" => list_style_type_value(value).map(Typed::ListStyle),
         "list-style" => value.split_ascii_whitespace().filter_map(list_style_type_value).last().map(Typed::ListStyle),
         "caption-side" => match value { "top" => Some(Typed::CaptionBottom(false)), "bottom" => Some(Typed::CaptionBottom(true)), _ => None },

@@ -705,11 +705,14 @@ fn font_native_inline_text_shares_longhand_admission_and_preserves_raw_family_va
 }
 
 #[test]
-fn font_native_inline_shorthand_enumeration_keeps_the_full_expansion_refusal() {
+fn font_native_inline_shorthand_enumeration_names_the_full_expansion() {
     for source in ["font:italic 600 20px/2 Face", "font:var(--chosen)", "font:inherit"] {
-        assert!(inline_declaration_names(source, &PROPERTIES, None).unwrap_err().contains("font"));
+        let names = inline_declaration_names(source, &PROPERTIES, None).unwrap();
+        assert_eq!(names.len(), 19);
+        assert!(LONGHANDS.iter().all(|name| names.iter().any(|other| other == name)));
         let (mut work, mut copies) = (usize::MAX, usize::MAX);
-        assert!(inline_text_declarations(source, &PROPERTIES, &mut CssBudget::new(&mut work, &mut copies)).unwrap_err().contains("font"));
+        assert_eq!(inline_text_declarations(source, &PROPERTIES, &mut CssBudget::new(&mut work, &mut copies)).unwrap(),
+            vec![("font".into(), source["font:".len()..].into(), false)]);
     }
 }
 
