@@ -915,7 +915,40 @@ impl Graph {
     }
 }
 
+/// How large the heap has to be before objects are freed between two jobs:
+/// twice what the last collection left, or that plus a fixed amount if the
+/// heap is small. The work of the collections then stays in proportion to the allocations.
+pub(super) struct Growth { objects: usize, bytes: usize }
+
+impl Growth {
+    const OBJECTS: usize = 16_384;
+    const BYTES: usize = 16 * 1024 * 1024;
+
+    fn after(objects: usize, bytes: usize) -> Self {
+        Self { objects: objects.saturating_add(objects.max(Self::OBJECTS)), bytes: bytes.saturating_add(bytes.max(Self::BYTES)) }
+    }
+}
+
+impl Default for Growth { fn default() -> Self { Self::after(0, 0) } }
+
 impl Runtime {
+    /// Free the objects that the page dropped, if the heap has grown enough. A
+    /// host calls this between two jobs of a document: no script and no native
+    /// helper runs, so nothing but the registered roots can hold an object.
+    /// The page does not pay for it with the steps of its next job.
+    pub(crate) fn collect_dropped_objects_between_jobs(&mut self) {
+        let occupied = self.objects.len() - self.free_objects.len();
+        if occupied < self.collect_between_jobs.objects && self.value_bytes < self.collect_between_jobs.bytes { return; }
+        if self.call_depth != 0 || self.eval_depth != 0 || !self.active_array_joins.is_empty()
+            || !self.promises.reachability_is_inactive() || !self.transient_registration_is_empty() { return; }
+        let steps = std::mem::replace(&mut self.steps, usize::MAX / 4);
+        // A collection that does not finish leaves the heap as it is. The next
+        // one waits for more growth.
+        let _ = self.collect_plain_object_candidates_for_slots(usize::MAX);
+        self.steps = steps;
+        self.collect_between_jobs = Growth::after(self.objects.len() - self.free_objects.len(), self.value_bytes);
+    }
+
     fn prepare_weak_collection_sweep(&self, graph: &Graph, meter: &mut Meter) -> Result<(usize, usize), Fault> {
         let mut entries = 0usize;
         let mut bytes = 0usize;
