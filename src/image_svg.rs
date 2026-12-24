@@ -25,6 +25,9 @@ use stylesheet::declarations;
 mod transforms;
 #[path="image_svg_filter.rs"]
 mod filter;
+#[path="image_svg_coverage.rs"]
+mod coverage;
+use coverage::{clip_pixels, copied, fill, mask_pixels, restore_outside, Clip, Rect};
 #[path="image_svg_picture.rs"]
 mod picture;
 #[path="image_svg_document.rs"]
@@ -49,9 +52,9 @@ pub(crate) use computed_paint::PaintValues;
 const MAX_SOURCE: usize = 8 * 1024 * 1024; // Embedded pictures take most of a large document.
 const MAX_INLINE: usize = 1024 * 1024;
 const MAX_EXPANDED: usize = 1024 * 1024;
-const MAX_NODES: usize = 4096;
+const MAX_NODES: usize = 32_768;
 const MAX_DEPTH: usize = 64;
-const MAX_SEGMENTS: usize = 32_768;
+const MAX_SEGMENTS: usize = 1024 * 1024;
 const MAX_WORK: usize = 64 * 1024 * 1024;
 const MAX_LAYERS: usize = 8 * 1024 * 1024; // Pixels shared by opacity, clipping and mask groups.
 const MAX_FILTERED: usize = 12 * 1024 * 1024; // Pixels of 8 bytes held by filter results at one time.
@@ -85,6 +88,10 @@ struct Work<'a> {
     clips: usize,
     layers: usize,
     filtered: usize,
+    /// The part of the current canvas that painting can change, and the part
+    /// that it did change.
+    scissor: Rect,
+    damage: Rect,
     /// The remaining work of the document that embeds this one.
     parent: Option<&'a std::cell::Cell<usize>>,
     check: &'a dyn Fn() -> ImageResult<()>,
@@ -114,7 +121,7 @@ impl Work<'_> {
     fn segment(&mut self) -> ImageResult<()> {
         self.segments += 1;
         if self.segments > MAX_SEGMENTS {
-            return Err("SVG path segment limit reached (32768).".into());
+            return Err("SVG path segment limit reached (1048576).".into());
         }
         self.tick(1)
     }
@@ -1640,331 +1647,6 @@ impl Bounds {
     }
 }
 
-// A clip is a union of child silhouettes, intersected with any referenced clip.
-// Combining scanline intervals BEFORE antialiasing is important: painting white
-// shapes into an alpha image would give incorrect coverage along shared edges.
-enum Clip {
-    Empty,
-    Shape {
-        edges: Vec<(Point, Point)>,
-        top: f64,
-        bottom: f64,
-        even_odd: bool,
-    },
-    Union(Vec<Clip>),
-    Intersection(Box<Clip>, Box<Clip>),
-}
-
-impl Clip {
-    fn geometry(
-        path: &Path,
-        matrix: Matrix,
-        even_odd: bool,
-        work: &mut Work<'_>,
-    ) -> ImageResult<Self> {
-        let mut edges = Vec::new();
-        let mut top = f64::INFINITY;
-        let mut bottom = f64::NEG_INFINITY;
-        for contour in path {
-            if contour.points.len() < 3 {
-                continue;
-            }
-            work.tick(contour.points.len())?;
-            for i in 0..contour.points.len() {
-                let a = matrix.point(contour.points[i]);
-                let b = matrix.point(contour.points[(i + 1) % contour.points.len()]);
-                if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
-                    return Err("Nonfinite transformed SVG clip path.".into());
-                }
-                if a.1 != b.1 {
-                    top = top.min(a.1.min(b.1));
-                    bottom = bottom.max(a.1.max(b.1));
-                    edges.push((a, b));
-                }
-            }
-        }
-        Ok(Self::Shape {
-            edges,
-            top,
-            bottom,
-            even_odd,
-        })
-    }
-
-    fn intersect(self, other: Self) -> Self {
-        Self::Intersection(Box::new(self), Box::new(other))
-    }
-
-    fn intervals(&self, y: f64, work: &mut Work<'_>) -> ImageResult<Vec<(f64, f64)>> {
-        work.tick(1)?;
-        match self {
-            Self::Empty => Ok(Vec::new()),
-            Self::Shape {
-                edges,
-                top,
-                bottom,
-                even_odd,
-            } => {
-                if y < *top || y >= *bottom {
-                    return Ok(Vec::new());
-                }
-                work.tick(edges.len())?;
-                let mut crosses = Vec::new();
-                for &(a, b) in edges {
-                    if y >= a.1.min(b.1) && y < a.1.max(b.1) {
-                        crosses.push((
-                            a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1),
-                            if b.1 > a.1 { 1 } else { -1 },
-                        ));
-                    }
-                }
-                work.tick(crosses.len() * (crosses.len().max(1).ilog2() as usize + 1))?;
-                crosses.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut out = Vec::new();
-                let (mut winding, mut previous) = (0i32, 0.);
-                for (x, delta) in crosses {
-                    if (if *even_odd {
-                        winding & 1 != 0
-                    } else {
-                        winding != 0
-                    }) && x > previous
-                    {
-                        out.push((previous, x));
-                    }
-                    winding += if *even_odd { 1 } else { delta };
-                    previous = x;
-                }
-                Ok(out)
-            }
-            Self::Union(children) => {
-                let mut intervals = Vec::new();
-                for child in children {
-                    intervals.extend(child.intervals(y, work)?);
-                }
-                work.tick(intervals.len() * (intervals.len().max(1).ilog2() as usize + 1))?;
-                intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut out = Vec::<(f64, f64)>::new();
-                for (left, right) in intervals {
-                    if let Some(last) = out.last_mut().filter(|last| last.1 >= left) {
-                        last.1 = last.1.max(right);
-                    } else {
-                        out.push((left, right));
-                    }
-                }
-                Ok(out)
-            }
-            Self::Intersection(left, right) => {
-                let a = left.intervals(y, work)?;
-                let b = right.intervals(y, work)?;
-                work.tick(a.len() + b.len())?;
-                let (mut i, mut j) = (0, 0);
-                let mut out = Vec::new();
-                while i < a.len() && j < b.len() {
-                    let start = a[i].0.max(b[j].0);
-                    let end = a[i].1.min(b[j].1);
-                    if end > start {
-                        out.push((start, end));
-                    }
-                    if a[i].1 < b[j].1 {
-                        i += 1;
-                    } else {
-                        j += 1;
-                    }
-                }
-                Ok(out)
-            }
-        }
-    }
-}
-
-fn multiply_alpha(color: &mut u32, factor: f64) {
-    let alpha = ((*color >> 24) as f64 * factor).round().clamp(0., 255.) as u32;
-    *color = if alpha == 0 {
-        0
-    } else {
-        (*color & 0x00ff_ffff) | (alpha << 24)
-    };
-}
-
-fn clip_pixels(
-    clip: &Clip,
-    width: usize,
-    height: usize,
-    pixels: &mut [u32],
-    work: &mut Work<'_>,
-) -> ImageResult<()> {
-    clip_rows(clip, width, height, work, |y, coverage| {
-        for (color, amount) in pixels[y * width..(y + 1) * width].iter_mut().zip(coverage) {
-            multiply_alpha(color, amount.clamp(0., 1.));
-        }
-    })
-}
-
-/// Keep painted pixels inside the clip and the original backdrop outside it.
-fn restore_outside(
-    clip: &Clip,
-    width: usize,
-    height: usize,
-    backdrop: &[u32],
-    pixels: &mut [u32],
-    work: &mut Work<'_>,
-) -> ImageResult<()> {
-    clip_rows(clip, width, height, work, |y, coverage| {
-        let row = y * width..(y + 1) * width;
-        for ((painted, original), amount) in pixels[row.clone()].iter_mut().zip(&backdrop[row]).zip(coverage) {
-            if painted != original && *amount < 1. {
-                *painted = mix(*original, *painted, amount.clamp(0., 1.));
-            }
-        }
-    })
-}
-
-// Interpolate in premultiplied space so transparent colors carry no weight.
-fn mix(from: u32, to: u32, amount: f64) -> u32 {
-    let weight = |color: u32, amount: f64| (color >> 24) as f64 * amount;
-    let (a, b) = (weight(from, 1. - amount), weight(to, amount));
-    let alpha = a + b;
-    if alpha.round() == 0. {
-        return 0;
-    }
-    let channel = |shift: u32| {
-        let value = (((from >> shift) & 255) as f64 * a + ((to >> shift) & 255) as f64 * b) / alpha;
-        (value.round().clamp(0., 255.) as u32) << shift
-    };
-    ((alpha.round().clamp(0., 255.) as u32) << 24) | channel(16) | channel(8) | channel(0)
-}
-
-fn clip_rows(
-    clip: &Clip,
-    width: usize,
-    height: usize,
-    work: &mut Work<'_>,
-    mut row: impl FnMut(usize, &[f64]),
-) -> ImageResult<()> {
-    let mut coverage = vec![0f64; width];
-    for y in 0..height {
-        coverage.fill(0.);
-        work.tick(width)?;
-        for sample in 0..SAMPLES {
-            let line = y as f64 + (sample as f64 + 0.5) / SAMPLES as f64;
-            for (left, right) in clip.intervals(line, work)? {
-                let start = left.max(0.);
-                let end = right.min(width as f64);
-                if start < end {
-                    let first = start.floor() as usize;
-                    let last = end.ceil() as usize;
-                    work.tick(last - first)?;
-                    for (x, amount) in coverage.iter_mut().enumerate().take(last).skip(first) {
-                        *amount +=
-                            (end.min(x as f64 + 1.) - start.max(x as f64)).max(0.) / SAMPLES as f64;
-                    }
-                }
-            }
-        }
-        work.tick(width)?;
-        row(y, &coverage);
-    }
-    Ok(())
-}
-
-// Keep the raster inputs explicit; no hidden global canvas or paint state.
-#[allow(clippy::too_many_arguments)]
-fn fill(
-    path: &Path,
-    matrix: Matrix,
-    even_odd: bool,
-    paint: &Brush,
-    alpha: f64,
-    width: usize,
-    height: usize,
-    pixels: &mut [u32],
-    work: &mut Work<'_>,
-) -> ImageResult<()> {
-    let mut edges = Vec::new();
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for contour in path {
-        if contour.points.len() < 3 {
-            continue;
-        }
-        for i in 0..contour.points.len() {
-            let a = matrix.point(contour.points[i]);
-            let b = matrix.point(contour.points[(i + 1) % contour.points.len()]);
-            if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
-                return Err("Nonfinite transformed SVG path.".into());
-            }
-            if a.1 == b.1 {
-                continue;
-            }
-            min_y = min_y.min(a.1.min(b.1));
-            max_y = max_y.max(a.1.max(b.1));
-            edges.push((a, b));
-        }
-    }
-    if edges.is_empty() || alpha == 0. {
-        return Ok(());
-    }
-    let first = min_y.floor().clamp(0., height as f64) as usize;
-    let last = max_y.ceil().clamp(0., height as f64) as usize;
-    let mut intersections = Vec::<(f64, i32)>::with_capacity(edges.len());
-    let mut coverage = vec![0f64; width];
-    for y in first..last {
-        coverage.fill(0.);
-        work.tick(width)?;
-        for sample in 0..SAMPLES {
-            let line = y as f64 + (sample as f64 + 0.5) / SAMPLES as f64;
-            intersections.clear();
-            work.tick(edges.len())?;
-            for &(a, b) in &edges {
-                if line >= a.1.min(b.1) && line < a.1.max(b.1) {
-                    intersections.push((
-                        a.0 + (line - a.1) * (b.0 - a.0) / (b.1 - a.1),
-                        if b.1 > a.1 { 1 } else { -1 },
-                    ));
-                }
-            }
-            work.tick(intersections.len() * (intersections.len().max(1).ilog2() as usize + 1))?;
-            intersections.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut winding = 0i32;
-            let mut prior = 0.;
-            for &(x, delta) in &intersections {
-                if if even_odd {
-                    winding & 1 != 0
-                } else {
-                    winding != 0
-                } {
-                    let start: f64 = f64::max(prior, 0.);
-                    let end: f64 = f64::min(x, width as f64);
-                    if start < end {
-                        let left = start.floor() as usize;
-                        let right = end.ceil() as usize;
-                        work.tick(right - left)?;
-                        for (column, value) in
-                            coverage.iter_mut().enumerate().take(right).skip(left)
-                        {
-                            *value += (end.min(column as f64 + 1.) - start.max(column as f64))
-                                .max(0.)
-                                / SAMPLES as f64;
-                        }
-                    }
-                }
-                winding += if even_odd { 1 } else { delta };
-                prior = x;
-            }
-        }
-        for (x, &amount) in coverage.iter().enumerate() {
-            if amount > 0. {
-                blend(
-                    &mut pixels[y * width + x],
-                    paint.color((x as f64 + 0.5, y as f64 + 0.5)),
-                    amount.min(1.) * alpha,
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 enum GradientKind {
     Linear(Point, Point),
     Radial {
@@ -2143,24 +1825,12 @@ struct Renderer<'a> {
     cached: usize,
     /// How many documents embed this one.
     depth: usize,
+    /// Transparent layers that can be used again.
+    spare: Vec<Vec<u32>>,
     work: Work<'a>,
 }
 
 impl Renderer<'_> {
-    fn layer(&mut self) -> ImageResult<Vec<u32>> {
-        let count = self.width * self.height;
-        self.work.layers = self
-            .work
-            .layers
-            .checked_add(count)
-            .filter(|&n| n <= MAX_LAYERS)
-            .ok_or("SVG temporary-layer pixel budget reached (opacity, clips and masks).")?;
-        self.work.tick(count)?;
-        let mut layer = reserved(count)?;
-        layer.resize(count, 0);
-        Ok(layer)
-    }
-
     /// SVG 2 5.6: an unresolved reference renders nothing. External resources
     /// stay an explicit refusal because this decoder never fetches.
     fn local_use(&self, index: usize, style: &Style) -> ImageResult<Option<Instance>> {
@@ -2415,7 +2085,7 @@ impl Renderer<'_> {
         self.work.tick(1)?;
         self.work.clips += 1;
         if self.work.clips > MAX_NODES {
-            return Err("SVG expanded clip-node limit reached (4096).".into());
+            return Err("SVG expanded clip-node limit reached (32768).".into());
         }
         if self.active.len() >= MAX_DEPTH || self.active.contains(&index) {
             return Err("SVG clipping/reference nesting limit or cycle reached.".into());
@@ -2542,8 +2212,8 @@ impl Renderer<'_> {
         }
         let bounds = self.object_bounds(index, style, matrix, size)?;
         if let Some(id) = &style.clip {
-            if let Some(clip) = self.clip_reference(id, bounds, matrix)? {
-                clip_pixels(&clip, self.width, self.height, pixels, &mut self.work)?;
+            if let Some(mut clip) = self.clip_reference(id, bounds, matrix)? {
+                clip_pixels(&mut clip, self.work.damage, self.width, pixels, &mut self.work)?;
             }
         }
         if let Some(id) = &style.mask {
@@ -2566,7 +2236,7 @@ impl Renderer<'_> {
             .copied()
             .filter(|&i| self.nodes[i].name == "mask")
         else {
-            self.work.tick(pixels.len())?;
+            self.work.tick(pixels.len() / 8)?;
             pixels.fill(0); // Invalid mask images are transparent black.
             return Ok(());
         };
@@ -2589,7 +2259,7 @@ impl Renderer<'_> {
             .any(|name| node.attr(name).is_some());
         let units = target_bounds.and_then(Bounds::units);
         if units.is_none() && (object_content || (has_region && object_region)) {
-            self.work.tick(pixels.len())?;
+            self.work.tick(pixels.len() / 8)?;
             pixels.fill(0);
             return Ok(());
         }
@@ -2604,7 +2274,7 @@ impl Renderer<'_> {
             let w = length(node.attr("width").unwrap_or("120%"), reference.0)?;
             let h = length(node.attr("height").unwrap_or("120%"), reference.1)?;
             if w <= 0. || h <= 0. {
-                self.work.tick(pixels.len())?;
+                self.work.tick(pixels.len() / 8)?;
                 pixels.fill(0);
                 return Ok(());
             }
@@ -2637,6 +2307,10 @@ impl Renderer<'_> {
             self.viewport = (1., 1.);
         }
         let style = self.styles[index].clone();
+        // Only pixels that the target painted need the mask.
+        let target = self.work.damage;
+        let outer = self.enter(self.width, self.height);
+        self.work.scissor = target;
         let mut layer = self.layer()?;
         // A mask uses styles inherited from its original tree; the mask root's
         // display and opacity do not suppress or attenuate the mask contents.
@@ -2646,36 +2320,21 @@ impl Renderer<'_> {
         self.effects(index, &style, mask_matrix, &mut layer, None)?;
         self.viewport = old_viewport;
         self.active.pop();
-        if let Some(region) = region {
-            clip_pixels(&region, self.width, self.height, &mut layer, &mut self.work)?;
+        if let Some(mut region) = region {
+            clip_pixels(&mut region, self.work.damage, self.width, &mut layer, &mut self.work)?;
         }
+        let painted = self.leave(outer);
         let alpha = mode.unwrap_or(style.mask_alpha);
-        for (destinations, masks) in pixels.chunks_mut(4096).zip(layer.chunks(4096)) {
-            self.work.tick(destinations.len())?;
-            for (destination, mask) in destinations.iter_mut().zip(masks) {
-                let luminance = if alpha {
-                    1.
-                } else {
-                    // CSS Masking 1 / Filter Effects luminanceToAlpha, sRGB. Linear
-                    // RGB remains an explicit unsupported color-interpolation mode.
-                    (0.2126 * ((mask >> 16) & 255) as f64
-                        + 0.7152 * ((mask >> 8) & 255) as f64
-                        + 0.0722 * (mask & 255) as f64)
-                        / 255.
-                };
-                multiply_alpha(destination, (mask >> 24) as f64 / 255. * luminance);
-            }
-        }
-        self.work.layers -= layer.len();
-        Ok(())
+        mask_pixels(&layer, alpha, target, self.width, pixels, &mut self.work)?;
+        self.retire(layer, self.width, painted)
     }
 
     fn style(&mut self, index: usize, parent: &Style) -> ImageResult<Style> {
         let cost = self.nodes[index]
             .attrs
             .iter()
-            // Styles never read an embedded resource.
-            .map(|(a,b)|a.len()+if a.ends_with("href") {0} else {b.len()})
+            // Styles never read path data or an embedded resource.
+            .map(|(a,b)|a.len()+if a.ends_with("href") || matches!(a.as_str(), "d" | "points") {0} else {b.len()})
             .sum::<usize>()
             + self.rules[index].iter().flat_map(|block| block.iter()).map(|d| d.key.len() + d.value.len()).sum::<usize>()
             + 1;
@@ -2925,7 +2584,7 @@ impl Renderer<'_> {
             } else if layer == presentation::Layer::Fill {
                 if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
                     fill(path, matrix, even_odd, &brush, style.fill_alpha,
-                        self.width, self.height, pixels, &mut self.work)?;
+                        self.width, pixels, &mut self.work)?;
                 }
             } else if style.width > 0. {
                 let Some(brush) = self.brush(style.available(&style.stroke), style.color, matrix, bounds)? else {
@@ -2933,7 +2592,7 @@ impl Renderer<'_> {
                 };
                 if let Some((outline, matrix)) = self.outline(index, path, style, matrix)? {
                     fill(&outline, matrix, false, &brush, style.stroke_alpha,
-                        self.width, self.height, pixels, &mut self.work)?;
+                        self.width, pixels, &mut self.work)?;
                 }
             }
         }
@@ -2953,22 +2612,27 @@ impl Renderer<'_> {
                 return Ok(());
             };
             // Overflow clipping does not isolate the content. Paint over the
-            // real backdrop, then restore it outside the viewport.
-            let backdrop = if inner.clip.is_some() {
-                let mut copy = self.layer()?;
-                copy.copy_from_slice(pixels);
-                Some(copy)
-            } else {
-                None
-            };
-            let outer = std::mem::replace(&mut self.viewport, inner.size);
+            // real backdrop, then restore partly covered pixels at the edges.
+            let outer = (self.viewport, self.work.scissor);
+            let mut clip = inner.clip;
+            if let Some(clip) = &clip {
+                self.work.scissor = clip.bounds().map_or(Rect::default(), |bounds| outer.1.touched(bounds));
+            }
+            let area = self.work.scissor;
+            if area.is_empty() {
+                self.work.scissor = outer.1;
+                return Ok(());
+            }
+            clip = clip.filter(|clip| !clip.aligned());
+            let backdrop = if clip.is_some() { copied(pixels, area, self.width)? } else { Vec::new() };
+            self.work.tick(backdrop.len() / 8)?;
+            self.viewport = inner.size;
             for child in self.nodes[index].children.clone() {
                 self.element(child, style, inner.matrix, pixels, None)?;
             }
-            self.viewport = outer;
-            if let Some((clip, backdrop)) = inner.clip.zip(backdrop) {
-                restore_outside(&clip, self.width, self.height, &backdrop, pixels, &mut self.work)?;
-                self.work.layers -= backdrop.len();
+            (self.viewport, self.work.scissor) = outer;
+            if let Some(clip) = &mut clip {
+                restore_outside(clip, area, self.width, &backdrop, pixels, &mut self.work)?;
             }
             return Ok(());
         }
@@ -3064,17 +2728,7 @@ impl Renderer<'_> {
         if style.opacity < 1. || style.clip.is_some() || style.mask.is_some()
             || style.isolate || style.blend_mode != BlendMode::Normal
         {
-            let mut layer = self.layer()?;
-            self.body(index, &style, matrix, &mut layer, size)?;
-            self.effects(index, &style, matrix, &mut layer, size)?;
-            let count = layer.len();
-            for (destinations, colors) in pixels.chunks_mut(4096).zip(layer.chunks(4096)) {
-                self.work.tick(destinations.len())?;
-                for (destination, color) in destinations.iter_mut().zip(colors) {
-                    style.blend_mode.composite(destination, *color, style.opacity);
-                }
-            }
-            self.work.layers -= count;
+            self.grouped(index, &style, matrix, pixels, size)?;
         } else {
             self.body(index, &style, matrix, pixels, size)?;
         }
@@ -3206,6 +2860,8 @@ fn rasterize(
         clips: 0,
         layers: 0,
         filtered: 0,
+        scissor: Rect::default(),
+        damage: Rect::default(),
         parent: target.work,
         check,
     };
@@ -3304,6 +2960,7 @@ fn rasterize(
         pictures: HashMap::new(),
         cached: 0,
         depth: target.depth,
+        spare: Vec::new(),
         work,
     };
     let mut stack = vec![(0usize, Style::default())];
@@ -3320,6 +2977,7 @@ fn rasterize(
     }
     let mut pixels = reserved(count)?;
     pixels.resize(count, 0);
+    renderer.work.scissor = Rect::sized(width, height);
     renderer.element(0, &Style::default(), matrix, &mut pixels, None)?;
     check()?;
     Ok(SvgRaster::Painted(Bitmap {
@@ -3734,15 +3392,15 @@ mod tests {
     fn svg_effect_expansion_and_compositing_remain_cancelable() {
         // A tiny source can otherwise expand exponentially through child clips.
         let mut definitions = String::from(r#"<clipPath id="c0"/>"#);
-        for i in 1..14 {
+        for i in 1..16 {
             definitions.push_str(&format!(r##"<clipPath id="c{i}"><rect width="32" height="32" clip-path="url(#c{})"/><rect width="32" height="32" clip-path="url(#c{})"/></clipPath>"##,i-1,i-1));
         }
         let source = format!(
-            r##"<svg width="32" height="32">{definitions}<rect width="32" height="32" clip-path="url(#c13)"/></svg>"##
+            r##"<svg width="32" height="32">{definitions}<rect width="32" height="32" clip-path="url(#c15)"/></svg>"##
         );
         let error = decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains("expanded clip-node limit"), "{error}");
-        let source = br##"<svg width="256" height="256"><mask id="m"><rect width="256" height="256" fill="white"/></mask><rect width="256" height="256" fill="red" mask="url(#m)"/></svg>"##;
+        let source = br##"<svg width="640" height="640"><mask id="m"><rect width="640" height="640" fill="white"/></mask><rect width="640" height="640" fill="red" mask="url(#m)"/></svg>"##;
         let calls = Cell::new(0);
         let expected = decode(source, &|| {
             calls.set(calls.get() + 1);
@@ -3812,6 +3470,8 @@ mod tests {
             clips: 0,
             layers: 0,
             filtered: 0,
+            scissor: Rect::default(),
+            damage: Rect::default(),
             parent: None,
             check: &|| Ok(()),
         };
@@ -3849,3 +3509,6 @@ mod filter_tests;
 #[cfg(test)]
 #[path="image_svg_picture_tests.rs"]
 mod picture_tests;
+#[cfg(test)]
+#[path="image_svg_coverage_tests.rs"]
+mod coverage_tests;
