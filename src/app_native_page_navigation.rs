@@ -925,7 +925,7 @@ mod tests {
         session.with_active(window, |app| {
             app.scripts_enabled = true;
             let mut outgoing = loaded("outgoing");
-            outgoing.raw.push_str("<svg width='16' height='16'><rect width='9' height='9' fill='lab(50% 0 0)'></rect></svg>");
+            outgoing.raw.push_str("<svg width='16' height='16'><rect width='9' height='9' fill='color-mix(in srgb,red,blue)'></rect></svg>");
             outgoing.document = crate::html::parse_loaded_document_with_scripting(
                 &outgoing.raw, true, &|| Ok(()),
             ).unwrap();
