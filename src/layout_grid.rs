@@ -95,8 +95,8 @@ impl Engine<'_> {
         let mut affected = vec![false; count];
         let mut scroll_affected = vec![false; count];
         let mut pending = Vec::with_capacity(count);
-        for (node, record) in self.boxes.iter().enumerate() {
-            if record.as_ref().is_some_and(|r| !r.grid_complete()) {
+        for (node, record) in self.boxes.by_node() {
+            if !record.grid_complete() {
                 affected[node] = true;
                 pending.push(node);
                 let mut parent = self.parents[node];
@@ -412,7 +412,7 @@ impl Engine<'_> {
         ) {
             return false;
         }
-        let bounds = if let Some(record) = &self.boxes[child] {
+        let bounds = if let Some(record) = self.boxes.get(child) {
             Some((
                 record.x,
                 record.width
@@ -573,7 +573,7 @@ impl Engine<'_> {
                     else { group.complete = false; }
                 }
             }
-            if entry.element && self.boxes[child].as_ref().is_some_and(|record| !record.grid_complete()) { group.complete = false; }
+            if entry.element && self.boxes.get(child).is_some_and(|record| !record.grid_complete()) { group.complete = false; }
             self.flow = prior;
             group.rows.push(GridRow { node: entry.element.then_some(child), span, natural_height, offset, row });
             group.row_heights[row] = group.row_heights[row].max(natural_height);
@@ -657,7 +657,7 @@ impl Engine<'_> {
             prior_height = track_height;
             let mut alignment_offset = 0;
             if let Some(child) = row.node {
-                if let Some(record) = &self.boxes[child] {
+                if let Some(record) = self.boxes.get(child) {
                     let child_style = self.styles[child].clone();
                     let vertical =
                         record.padding[0] + record.padding[2] + record.border[0] + record.border[2];

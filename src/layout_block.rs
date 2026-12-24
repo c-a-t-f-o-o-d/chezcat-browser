@@ -28,6 +28,7 @@ struct OpenBlock {
     marker: Option<usize>,
     list: bool,
     atom_start: usize,
+    first_box: usize,
     first_line_completion: usize,
     previous: Flow,
 }
@@ -339,7 +340,7 @@ impl Engine<'_> {
                 reference, style, vertical));
         self.flow.definite_height = specified_height;
         OpenBlock { top, vertical, reference, specified_height, background, background_image, borders, hit_box,
-            marker, list, atom_start, first_line_completion, previous }
+            marker, list, atom_start, first_box: self.boxes.len(), first_line_completion, previous }
     }
 
     fn block_content(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, width: i32, open: &OpenBlock) -> Option<FormattingContext> {
@@ -380,7 +381,7 @@ impl Engine<'_> {
     fn close_block(&mut self, index: usize, style: &Style, depth: usize, geometry: BlockGeometry, open: OpenBlock, formatting: Option<FormattingContext>) -> i32 {
         let BlockGeometry { margin, padding, border, width, outer_width, x, y } = geometry;
         let OpenBlock { top, vertical, reference, specified_height, background, background_image, borders, hit_box,
-            marker, list, atom_start, first_line_completion, previous } = open;
+            marker, list, atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
         if let Some(run) = marker {
             if let Some(first) = self.atoms.get(atom_start) {
@@ -419,7 +420,7 @@ impl Engine<'_> {
                 self.set_rect(item, x, y, w, h);
             }
         }
-        self.boxes[index] = Some(BoxRecord {
+        self.boxes.push(BoxKind::of(style.display), Some(index), first_box, BoxRecord {
             x,
             y,
             width,
@@ -437,7 +438,6 @@ impl Engine<'_> {
             formatting,
         });
         self.used_margins.insert(index,margin);
-        self.placed_boxes.push(index);
         // A min/max-height constraint can establish a different final flex size.
         if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid) && content_height != natural_height {
             self.resize_box(index, content_height, depth);

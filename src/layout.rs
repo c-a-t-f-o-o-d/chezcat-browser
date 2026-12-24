@@ -32,6 +32,12 @@ const MAX_POSITIONED: usize = 2_048;
 mod button_icon;
 #[path = "layout_block.rs"]
 mod block;
+#[path = "layout_box_tree.rs"]
+mod box_tree;
+use box_tree::{BoxId, BoxKind, BoxRecord, BoxTree};
+#[cfg(test)]
+#[path = "layout_box_tree_tests.rs"]
+mod box_tree_tests;
 #[path = "layout_limits.rs"]
 mod limits;
 pub(crate) use limits::{LayoutLimit, ReachedLimit};
@@ -287,30 +293,6 @@ struct TableRow {
     node: Option<usize>,
     parent: usize,
     cells: Vec<usize>,
-}
-
-struct BoxRecord {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    natural_height: i32,
-    definite_height: bool,
-    first_empty_baseline: Option<i32>, // Relative to this box's border top.
-    last_empty_baseline: Option<i32>,
-    padding: [i32; 4],
-    border: [i32; 4],
-    background: Option<usize>,
-    background_image: Option<usize>,
-    borders: [Option<usize>; 4],
-    hit_box: Option<usize>,
-    formatting: Option<FormattingContext>,
-}
-
-impl BoxRecord {
-    fn grid_complete(&self) -> bool {
-        !matches!(&self.formatting, Some(FormattingContext::Grid(group)) if !group.complete)
-    }
 }
 
 struct Pending {
@@ -1560,7 +1542,7 @@ struct Engine<'a> {
     canvas_sizes: HashMap<usize, (crate::html_canvas::NaturalDimension, crate::html_canvas::NaturalDimension)>,
     formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
     measure_visits: usize,
-    boxes: Vec<Option<BoxRecord>>,
+    boxes: BoxTree,
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
     text_inline_boxes: Vec<TextInlineBox>,
@@ -1568,7 +1550,6 @@ struct Engine<'a> {
     // The boolean distinguishes strut-only output from ordinary glyphs.
     last_inline_unforced: Option<(usize, bool)>,
     used_margins:HashMap<usize,[i32;4]>,
-    placed_boxes: Vec<usize>,
     flex_work: usize,
     flex_relayout: usize,
     // Set while positioning when an item was laid out at a superseded width.
@@ -2009,12 +1990,11 @@ fn format_viewport(
         canvas_sizes,
         formulas: Default::default(),
         measure_visits: 0,
-        boxes: (0..doc.nodes.len()).map(|_| None).collect(),
+        boxes: BoxTree::new(doc.nodes.len()),
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
         last_inline_unforced: None,
         used_margins:HashMap::new(),
-        placed_boxes: Vec::new(),
         flex_work: limits::flex_work(),
         flex_relayout: MAX_FLEX_RELAYOUT,
         columns_final: false,
@@ -2095,10 +2075,8 @@ fn format_viewport(
         .chain(
             engine
                 .boxes
-                .iter()
-                .enumerate()
+                .by_node()
                 .filter(|(node, _)| !fixed_boxes[*node])
-                .filter_map(|(node, b)| b.as_ref().map(|b| (node, b)))
                 .filter_map(|(node, b)| {
                     let bounds = ClipRect::new(
                         b.x,
@@ -2148,6 +2126,8 @@ fn format_viewport(
     }
     engine.filter_visibility_paint(budget.as_deref_mut())?;
     engine.finish_opacity();
+    #[cfg(test)]
+    engine.boxes.publish();
     if engine.retain_nested_hits() {
         if let Some(meter) = budget.as_deref_mut() {
             meter.copies(engine.layout.items.len().saturating_mul(
@@ -2205,16 +2185,14 @@ impl<'a> Engine<'a> {
     }
 
     fn finish_border_rects(&mut self, fixed_boxes: &[bool]) {
-        for (node, record) in self.boxes.iter().enumerate() {
-            if let Some(record) = record {
-                if !record.grid_complete() { continue; }
-                self.layout.border_rects[node] = Some(BorderRect {
-                    x: record.x, y: record.y,
-                    width: record.width + record.padding[1] + record.padding[3] + record.border[1] + record.border[3],
-                    height: record.height + record.padding[0] + record.padding[2] + record.border[0] + record.border[2],
-                    fixed: fixed_boxes.get(node).copied().unwrap_or(false),
-                });
-            }
+        for (node, record) in self.boxes.by_node() {
+            if !record.grid_complete() { continue; }
+            self.layout.border_rects[node] = Some(BorderRect {
+                x: record.x, y: record.y,
+                width: record.width + record.padding[1] + record.padding[3] + record.border[1] + record.border[3],
+                height: record.height + record.padding[0] + record.padding[2] + record.border[0] + record.border[2],
+                fixed: fixed_boxes.get(node).copied().unwrap_or(false),
+            });
         }
         for (index, item) in self.layout.items.iter().enumerate() {
             if let PaintItem::Image { node, x, y, .. } = item {
@@ -2275,19 +2253,18 @@ impl<'a> Engine<'a> {
 
     fn finish_client_boxes(&mut self) {
         // Read the final sizes, after flex stretching and positioned layout.
-        for (node, record) in self.boxes.iter().enumerate() {
-            if let Some(record) = record {
-                if !record.grid_complete() { continue; }
-                self.layout.client_boxes[node] = Some(ClientBox {
-                    width: record.width + record.padding[3] + record.padding[1],
-                    height: record.height + record.padding[0] + record.padding[2],
-                    left: record.border[3],
-                    top: record.border[0],
-                    right: record.border[1],
-                    bottom: record.border[2],
-                    padding: record.padding,
-                });
-            }
+        for item in self.boxes.all() {
+            let (Some(node), record) = (item.node, &item.record) else { continue };
+            if !record.grid_complete() { continue; }
+            self.layout.client_boxes[node] = Some(ClientBox {
+                width: record.width + record.padding[3] + record.padding[1],
+                height: record.height + record.padding[0] + record.padding[2],
+                left: record.border[3],
+                top: record.border[0],
+                right: record.border[1],
+                bottom: record.border[2],
+                padding: record.padding,
+            });
         }
         for item in &self.layout.items {
             if let PaintItem::Image {
@@ -2373,7 +2350,7 @@ impl<'a> Engine<'a> {
             };
             let style = &self.styles[index];
             if !positioned || self.transform_establishes_cb(index) || !fixed && style.position != Position::Static {
-                if let Some(record) = &self.boxes[index] {
+                if let Some(record) = self.boxes.get(index) {
                     return if positioned {
                         ContainingBlock {
                             x: record.x + record.border[3],
@@ -2660,6 +2637,7 @@ impl<'a> Engine<'a> {
                     minimum_line_height,
                 ),
             );
+            let first_box = self.boxes.len();
             let previous_positioning = self.positioning.replace(node);
             let previous_label = self.active_label;
             let separator = self.pending_separator;
@@ -2699,6 +2677,15 @@ impl<'a> Engine<'a> {
             if let Some(span) = self.spans[node] {
                 self.move_span(span, x, y);
             }
+            // Ancestors that are positioned themselves were placed earlier.
+            let mut ancestor = self.parents[node];
+            while let Some(parent) = ancestor {
+                if let Some(id) = self.boxes.principal(parent) {
+                    self.boxes.adopt(id, first_box);
+                    break;
+                }
+                ancestor = self.parents[parent];
+            }
             self.pending[cursor - 1].placed_bounds =
                 Some(ClipRect::new(x, y, width.saturating_add(edges[0]), outer_height));
             self.styles[node] = original;
@@ -2729,7 +2716,7 @@ impl<'a> Engine<'a> {
                 self.layout.positioned_items[span.start.items..span.end.items].fill(node + 1);
             }
         }
-        let mut boxes = vec![false; self.boxes.len()];
+        let mut boxes = vec![false; self.doc.nodes.len()];
         for pending in &self.pending {
             if !pending.fixed {
                 continue;
@@ -2742,8 +2729,10 @@ impl<'a> Engine<'a> {
             self.layout.fixed_controls[span.start.controls..span.end.controls].fill(true);
             self.layout.fixed_anchors[span.start.anchors..span.end.anchors].fill(true);
             self.layout.fixed_hits[span.start.atoms..span.end.atoms].fill(true);
-            for &node in &self.placed_boxes[span.start.boxes..span.end.boxes] {
-                boxes[node] = true;
+            for item in &self.boxes.all()[span.start.boxes..span.end.boxes] {
+                if let Some(node) = item.node.filter(|_| item.kind != BoxKind::TableRow) {
+                    boxes[node] = true;
+                }
             }
         }
         (boxes, positioned_groups)
@@ -2777,7 +2766,7 @@ impl<'a> Engine<'a> {
             let Some(parent) = self.clip_parent(node) else {
                 break;
             };
-            if let Some(b) = &self.boxes[parent] {
+            if let Some(b) = self.boxes.get(parent) {
                 let padding = ClipRect::new(
                     b.x.saturating_add(b.border[3]),
                     b.y.saturating_add(b.border[0]),
@@ -3684,7 +3673,7 @@ impl<'a> Engine<'a> {
                 // Cell height is a content minimum, not a clipping block height.
                 // Include nested table wrappers (and their bottom captions) in
                 // the shared row before stretching cell decorations.
-                let natural = self.boxes[node].as_ref()
+                let natural = self.boxes.get(node)
                     .map_or(0, |b| b.natural_height.saturating_add(vertical));
                 let cell_height = (self.flow.y - top).max(natural).max(0);
                 self.styles[node] = original;
@@ -3712,7 +3701,7 @@ impl<'a> Engine<'a> {
                 // Stretch only the cell's border/background; its contents keep
                 // their measured height and move together for vertical alignment.
                 if let Some(mut content) = self.spans[node] {
-                    if let Some(record) = &self.boxes[node] {
+                    if let Some(record) = self.boxes.get(node) {
                         content.start.items += usize::from(record.background.is_some())
                             + usize::from(record.background_image.is_some())
                             + record.borders.iter().filter(|n| n.is_some()).count()
@@ -3730,6 +3719,9 @@ impl<'a> Engine<'a> {
             for (item, x, cell_width) in backgrounds {
                 self.set_rect(item, x, top, cell_width, height);
             }
+            self.boxes.push(BoxKind::TableRow, row.node, start.boxes, BoxRecord {
+                x: left + gaps[0], y: top, width: row_width, height, natural_height: height, ..Default::default()
+            });
             if let Some(node) = row.node {
                 self.spans[node] = Some(Span {
                     start,
@@ -3738,15 +3730,6 @@ impl<'a> Engine<'a> {
                 if row_style.as_ref().is_some_and(|style| style.position == Position::Relative) {
                     self.relatives.push(node);
                 }
-                self.layout.client_boxes[node] = Some(ClientBox {
-                    width: row_width,
-                    height,
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                    padding: [0; 4],
-                });
             }
             // Group geometry spans its rows, independently of the cell-area
             // background fragments. Include spacing between those rows but not
@@ -3791,7 +3774,7 @@ impl<'a> Engine<'a> {
             atoms: self.atoms.len(),
             controls: self.layout.controls.len(),
             anchors: self.layout.anchors.len(),
-            boxes: self.placed_boxes.len(),
+            boxes: self.boxes.len(),
             pending: self.pending.len(),
             decorations: self.decorations.len(),
         }
@@ -3834,7 +3817,7 @@ impl<'a> Engine<'a> {
             if cost > limit {
                 return None;
             }
-            nodes.extend(children.iter().copied().filter(|&child| child < self.boxes.len()));
+            nodes.extend(children.iter().copied().filter(|&child| child < self.doc.nodes.len()));
         }
         (cost <= limit).then_some((nodes, cost))
     }
@@ -3853,7 +3836,7 @@ impl<'a> Engine<'a> {
         self.layout.controls.truncate(mark.controls);
         self.layout.anchors.truncate(mark.anchors);
         self.layout.anchor_nodes.truncate(mark.anchors);
-        self.placed_boxes.truncate(mark.boxes);
+        self.boxes.truncate(mark.boxes);
         self.pending.truncate(mark.pending);
         self.decorations.truncate(mark.decorations);
         self.layout.targets.truncate(checkpoint.targets);
@@ -3870,7 +3853,7 @@ impl<'a> Engine<'a> {
             (item.x, item.y, item.span) = (0, 0, None);
         }
         for &node in nodes {
-            self.boxes[node] = None;
+            debug_assert!(self.boxes.get(node).is_none());
             self.spans[node] = None;
             self.inline_boxes[node] = false;
             self.layout.client_boxes[node] = None;
@@ -3910,11 +3893,9 @@ impl<'a> Engine<'a> {
         for (_, y) in &mut self.layout.anchors[span.start.anchors..span.end.anchors] {
             shift(y, dy);
         }
-        for &node in &self.placed_boxes[span.start.boxes..span.end.boxes] {
-            if let Some(record) = &mut self.boxes[node] {
-                shift(&mut record.x, dx);
-                shift(&mut record.y, dy);
-            }
+        for record in self.boxes.range_mut(span.start.boxes..span.end.boxes) {
+            shift(&mut record.x, dx);
+            shift(&mut record.y, dy);
         }
         for pending in &mut self.pending[span.start.pending..span.end.pending] {
             shift(&mut pending.x, dx);
@@ -5345,7 +5326,7 @@ impl<'a> Engine<'a> {
     /// minimum is the largest minimum contribution, as for a single line.
     /// https://drafts.csswg.org/css-flexbox-1/#intrinsic-cross-sizes
     fn column_wrap_intrinsic(&mut self, node: usize, style: &Style, preferred: i32, depth: usize) -> Option<i32> {
-        if self.boxes[node].is_some() || self.grid_budget.measuring || self.finished() {
+        if self.boxes.get(node).is_some() || self.grid_budget.measuring || self.finished() {
             return None;
         }
         let (height, limits) = self.known_height(node, 0);
@@ -5685,7 +5666,7 @@ impl<'a> Engine<'a> {
             }
             self.finish_line(false, 0);
             item.height = (self.flow.y - top).max(0);
-            let record = self.boxes[item.nodes[0]].as_ref();
+            let record = self.boxes.get(item.nodes[0]);
             if !repeated {
                 item.natural_height = item.height;
                 item.minimum_height = record
@@ -5702,9 +5683,13 @@ impl<'a> Engine<'a> {
     }
 
     fn resize_box(&mut self, node: usize, height: i32, depth: usize) {
-        let Some(mut record) = self.boxes[node].take() else {
+        let Some(id) = self.boxes.detach(node) else {
             return;
         };
+        // The context lays out the box's content, so it is out of the tree
+        // meanwhile.
+        let record = self.boxes.record_mut(id);
+        let mut formatting = record.formatting.take();
         record.height = height.clamp(0, MAX_HEIGHT);
         let outer_width = record.width
             + record.padding[1]
@@ -5716,35 +5701,34 @@ impl<'a> Engine<'a> {
             + record.padding[2]
             + record.border[0]
             + record.border[2];
-        if let Some(item) = record.background {
-            self.set_rect(item, record.x, record.y, outer_width, outer_height);
+        let BoxRecord { x: left, y: top, width: content_width, height: content_height, padding, border,
+            background, background_image, borders, hit_box, .. } = *record;
+        if let Some(item) = background {
+            self.set_rect(item, left, top, outer_width, outer_height);
         }
-        if let Some(item) = record.background_image {
-            self.set_background_rect(item, record.x, record.y, outer_width, outer_height);
+        if let Some(item) = background_image {
+            self.set_background_rect(item, left, top, outer_width, outer_height);
         }
-        if let Some(item) = record.hit_box {
+        if let Some(item) = hit_box {
             if let PaintItem::HitBox { width, height, .. } = &mut self.layout.items[item] {
                 *width = outer_width;
                 *height = outer_height;
             }
         }
-        let alpha=record.borders.map(|item|item.and_then(|item|match self.layout.items.get(item) {
+        let alpha=borders.map(|item|item.and_then(|item|match self.layout.items.get(item) {
             Some(PaintItem::Rect {alpha,..})=>Some(*alpha),_=>None,
         }).unwrap_or(255));
-        let sides=crate::paint::border_segments(record.x,record.y,outer_width,outer_height,record.border,alpha);
+        let sides=crate::paint::border_segments(left,top,outer_width,outer_height,border,alpha);
         for (side, (x, y, w, h)) in sides.into_iter().enumerate() {
-            if let Some(item) = record.borders[side] {
+            if let Some(item) = borders[side] {
                 self.set_rect(item, x, y, w, h);
             }
         }
         if depth < MAX_DEPTH {
-            if let Some(formatting) = &mut record.formatting {
+            if let Some(formatting) = &mut formatting {
                 match formatting {
                     FormattingContext::Flex(group) => {
-                        let (left, top) = (
-                            record.x + record.border[3] + record.padding[3],
-                            record.y + record.border[0] + record.padding[0],
-                        );
+                        let (left, top) = (left + border[3] + padding[3], top + border[0] + padding[0]);
                         // Grid rows are sized after their items were laid out, and
                         // nothing repeats those items.
                         let outer = self.columns_final;
@@ -5754,26 +5738,27 @@ impl<'a> Engine<'a> {
                         // the items cannot be repeated; keep the measured lines.
                         let measured = (self.columns_final && group.wraps_columns && !group.lines_kept)
                             .then(|| (group.lines.clone(), std::mem::take(&mut self.flex_stale)));
-                        self.position_flex(group, left, top, record.width, Some(record.height), depth + 1);
+                        self.position_flex(group, left, top, content_width, Some(content_height), depth + 1);
                         if let Some((lines, stale)) = measured {
                             if self.flex_stale && group.lines != lines && group.lines.len() >= lines.len() {
                                 #[cfg(test)]
                                 flex_column_wrap_tests::probe::repeat_denied();
                                 (group.lines, group.lines_kept) = (lines, true);
-                                self.position_flex(group, left, top, record.width, Some(record.height), depth + 1);
+                                self.position_flex(group, left, top, content_width, Some(content_height), depth + 1);
                             }
                             self.flex_stale = stale;
                         }
                         self.columns_final = outer;
                     }
                     FormattingContext::Grid(group) => {
-                        self.position_grid(group, node, Some(record.height), depth + 1);
+                        self.position_grid(group, node, Some(content_height), depth + 1);
                         self.grid_budget.incomplete |= !group.complete;
                     }
                 }
             }
         }
-        self.boxes[node] = Some(record);
+        self.boxes.record_mut(id).formatting = formatting;
+        self.boxes.attach(node, id);
     }
 
     fn resize_flex_item(&mut self, item: &mut FlexItem, outer_height: i32, depth: usize) {
@@ -5782,7 +5767,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let content_height = outer_height - item.edges[1];
-        if !item.anonymous && self.boxes[item.nodes[0]].is_some() {
+        if !item.anonymous && self.boxes.get(item.nodes[0]).is_some() {
             self.resize_box(item.nodes[0], content_height, depth + 1);
         } else if item.replaced {
             if let Some(span) = item.span {
@@ -6193,7 +6178,7 @@ impl<'a> Engine<'a> {
     fn flex_item_first_baseline_at_depth(&self, item: &FlexItem, context: Option<usize>, origin: i32, depth: usize) -> i32 {
         let export = |baseline: i32| {
             if item.style.overflow.y.scrollable() && !item.anonymous {
-                if let Some(b) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref()) {
+                if let Some(b) = item.nodes.first().and_then(|&node| self.boxes.get(node)) {
                     let height = b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2];
                     return baseline.clamp(b.y, b.y.saturating_add(height));
                 }
@@ -6202,11 +6187,11 @@ impl<'a> Engine<'a> {
         };
         if !item.replaced && !item.anonymous {
             if let Some(&node) = item.nodes.first() {
-                if self.boxes[node].as_ref().is_some_and(|b| matches!(b.formatting, Some(FormattingContext::Flex(_)))) {
+                if self.boxes.get(node).is_some_and(|b| matches!(b.formatting, Some(FormattingContext::Flex(_)))) {
                     return export(self.flex_container_first_baseline(node, origin.saturating_add(item.height), depth + 1));
                 }
             }
-            if let Some(baseline) = item.nodes.first().and_then(|&node| self.boxes[node].as_ref())
+            if let Some(baseline) = item.nodes.first().and_then(|&node| self.boxes.get(node))
                 .and_then(|b| b.first_empty_baseline.map(|offset| b.y + offset)) { return export(baseline); }
         }
         if let Some(span) = item.span {
@@ -6230,7 +6215,7 @@ impl<'a> Engine<'a> {
 
     fn flex_container_first_baseline(&self, index: usize, fallback: i32, depth: usize) -> i32 {
         if depth >= MAX_DEPTH { return fallback; }
-        let Some(record)=self.boxes[index].as_ref()else{return fallback;};
+        let Some(record)=self.boxes.get(index)else{return fallback;};
         let Some(FormattingContext::Flex(group))=record.formatting.as_ref()else{return fallback;};
         let Some(line)=group.lines.first()else{return fallback;};
         let items=&group.items[line.clone()];
@@ -6304,7 +6289,7 @@ impl<'a> Engine<'a> {
             if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
         }
             else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
-            else if let Some(baseline)=self.boxes[index].as_ref().and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
+            else if let Some(baseline)=self.boxes.get(index).and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
             else {self.atoms[start.atoms..span.end.atoms]
             .iter()
             .filter(|atom| atom.context == Some(index))

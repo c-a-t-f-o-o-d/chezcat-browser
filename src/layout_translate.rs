@@ -54,7 +54,7 @@ impl Engine<'_> {
                     self.styles[node].position,
                     Position::Absolute | Position::Fixed
                 )
-                || self.boxes[node].is_some()
+                || self.boxes.get(node).is_some()
                 || forms::kind(self.doc, node).is_some()
                 || self.replaced_image(node))
     }
@@ -452,8 +452,9 @@ impl Engine<'_> {
         for (index, (_, y)) in self.layout.anchors.iter_mut().enumerate() {
             *y = y.saturating_add(rounded[self.layout.anchor_nodes[index]][1]);
         }
-        for (node, record) in self.boxes.iter_mut().enumerate() {
-            if let Some(record) = record {
+        for index in 0..self.boxes.len() {
+            let Some(node) = self.boxes.owner(index) else { continue };
+            for record in self.boxes.range_mut(index..index + 1) {
                 record.x = record.x.saturating_add(rounded[node][0]);
                 record.y = record.y.saturating_add(rounded[node][1]);
             }

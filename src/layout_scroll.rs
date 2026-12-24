@@ -14,10 +14,7 @@ impl Engine<'_> {
             .map(|b| b.map(|b| b.width)).collect();
         let mut viewport = 0;
         let mut viewport_width = 0;
-        for (node, record) in self.boxes.iter().enumerate() {
-            let Some(b) = record else {
-                continue;
-            };
+        for (node, b) in self.boxes.by_node() {
             let origin_y = b.y.saturating_add(b.border[0]);
             let flow = match &b.formatting {
                 Some(FormattingContext::Flex(group)) => group
