@@ -163,6 +163,8 @@ mod platform_continuation;
 pub use platform_continuation::{PlatformCompletion, PlatformRequest};
 #[path = "app_anchor.rs"]
 pub(crate) mod anchor;
+#[path = "app_svg_sprites.rs"]
+mod svg_sprites;
 #[path = "app_inline_svg.rs"]
 mod inline_svg;
 #[path = "app_images.rs"]
@@ -384,6 +386,7 @@ pub struct App {
     fonts: crate::fonts::Book,
     images: HashMap<usize, std::sync::Arc<Bitmap>>,
     inline_svg_sources: HashMap<usize, inline_svg::Source>,
+    svg_sprites: svg_sprites::Sprites,
     image_densities: HashMap<usize, f64>,
     responsive_images: responsive_images::State,
     animations: HashMap<usize, animation::Playback>,
@@ -545,6 +548,7 @@ impl App {
             fonts: crate::fonts::Book::empty(),
             images: HashMap::new(),
             inline_svg_sources: HashMap::new(),
+            svg_sprites: Default::default(),
             image_densities: HashMap::new(),
             responsive_images: responsive_images::State::default(),
             animations: HashMap::new(),
@@ -894,7 +898,7 @@ impl App {
             || self.pending_stylesheets != 0
             || !self.pending_images.is_empty()
             || self.responsive_images.pending()
-            || !self.pending_backgrounds.is_empty()
+            || self.page_images_pending()
             || self
                 .scripting
                 .as_ref()
@@ -1168,7 +1172,7 @@ impl App {
         }
     }
     pub fn network_needs_tick(&self) -> bool {
-        (self.pending.is_some() || self.dynamic_pending != 0 || self.pending_stylesheets != 0 || !self.pending_images.is_empty() || self.responsive_images.pending() || !self.pending_backgrounds.is_empty())
+        (self.pending.is_some() || self.dynamic_pending != 0 || self.pending_stylesheets != 0 || !self.pending_images.is_empty() || self.responsive_images.pending() || self.page_images_pending())
             && self.inspector.network_visible()
     }
     pub fn poll_load(&mut self) -> bool {
@@ -2181,6 +2185,7 @@ impl App {
         self.backgrounds.clear();
         self.background_requests.clear();
         self.pending_backgrounds.clear();
+        self.svg_sprites = Default::default();
         self.background_generation = 0;
         self.fonts = self.base_fonts.clone();
         self.fonts.extend(&loaded.fonts);
@@ -6965,7 +6970,7 @@ mod tests {
         assert_eq!(app.images.len(), 1);
         assert!(app.scroll > 0);
         assert_eq!(site.requests.lock().unwrap().len(), 4);
-        assert!(app.events.iter().any(|e| e.contains("document's scheme")));
+        assert!(app.events.iter().any(|e| e.contains("Cross-origin image requires an exact host in img-src.")), "{:?}", app.events);
         app.open_address(&format!("{}/doc#top", site.url));
         let request_count = site.requests.lock().unwrap().len();
         app.history_move(-1);

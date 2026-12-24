@@ -11,7 +11,22 @@ use std::sync::{Arc, Condvar, Mutex};
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Slot { Background, ScriptImage, ResponsiveImage }
+pub(super) enum Slot { Background, ScriptImage, ResponsiveImage, SvgFile }
+
+enum Loaded { Image(crate::image::DecodedImage), SvgFile(Arc<crate::image::SvgSprite>) }
+
+impl Loaded {
+    fn image(self) -> Result<crate::image::DecodedImage, String> {
+        if let Self::Image(asset) = self { Ok(asset) } else { Err("The response is not an image.".into()) }
+    }
+    #[cfg(test)]
+    fn as_image(&self) -> Option<&crate::image::DecodedImage> {
+        if let Self::Image(asset) = self { Some(asset) } else { None }
+    }
+    fn bytes(&self) -> Option<usize> {
+        match self { Self::Image(asset) => asset.retained_bytes().ok(), Self::SvgFile(_) => Some(0) }
+    }
+}
 
 struct Job {
     epoch: u64,
@@ -27,7 +42,7 @@ struct Completion {
     epoch: u64,
     slot: Slot,
     request: DynamicImage,
-    result: Result<crate::image::DecodedImage, String>,
+    result: Result<Loaded, String>,
     events: Vec<String>,
 }
 
@@ -63,8 +78,11 @@ impl Worker {
                 if !job.cancel.load(Ordering::Relaxed) {
                     // Completed assets are separately bounded while the App is
                     // busy. Each individual decode has the decoder's own bound.
-                    let used = guard.completed.iter().filter_map(|completion| completion.result.as_ref().ok()).try_fold(0usize, |used, asset| asset.retained_bytes().ok().and_then(|bytes| used.checked_add(bytes))).unwrap_or(usize::MAX);
-                    result = result.and_then(|mut asset| { loader::fit_image_budget(&mut asset, used)?; Ok(asset) });
+                    let used = guard.completed.iter().filter_map(|completion| completion.result.as_ref().ok()).try_fold(0usize, |used, asset| asset.bytes().and_then(|bytes| used.checked_add(bytes))).unwrap_or(usize::MAX);
+                    result = result.and_then(|mut asset| {
+                        if let Loaded::Image(asset) = &mut asset { loader::fit_image_budget(asset, used)?; }
+                        Ok(asset)
+                    });
                     guard.completed.push_back(Completion { epoch: job.epoch, slot: job.slot, request: job.request, result, events });
                 }
                 guard.wake.clone()
@@ -108,7 +126,7 @@ impl Worker {
         result
     }
 
-    fn cancel_node(&self, node: usize, slot: Slot) {
+    pub(super) fn cancel_node(&self, node: usize, slot: Slot) {
         let mut state = self.state.0.lock().unwrap();
         if let Some((active, active_slot, cancel)) = &state.active { if *active == node && *active_slot == slot { cancel.store(true, Ordering::Relaxed); } }
         state.queue.retain(|job| job.request.node != node || job.slot != slot);
@@ -152,7 +170,7 @@ impl Drop for Worker {
     }
 }
 
-fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Session>, events: &mut Vec<String>) -> Result<crate::image::DecodedImage, String> {
+fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Session>, events: &mut Vec<String>) -> Result<Loaded, String> {
     let started = std::time::Instant::now();
     let check = || {
         if job.cancel.load(Ordering::Relaxed) { Err("Image request canceled.".into()) }
@@ -162,7 +180,9 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     check()?;
     if !job.enabled { return Err("Images disabled by user.".into()); }
     if job.request.source.trim().is_empty() { return Err("Empty image source.".into()); }
+    let file = job.slot == Slot::SvgFile;
     let bytes = if crate::image_data::is_data(&job.request.source) {
+        if file { return Err("A use element cannot draw a data address.".into()); }
         job.request.policy.allows_embedded_image(usize::MAX)?;
         crate::image_data::prepare(&job.request.source)?.bytes(&check)?
     } else {
@@ -176,32 +196,55 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
                 job.blocking.check(url)
             };
             let pool = crate::http::Pool::new(&job.cancel, trust).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
-            let kind = if job.slot == Slot::Background { "BACKGROUND IMAGE" } else { "IMAGE" };
+            let kind = match job.slot { Slot::Background => "BACKGROUND IMAGE", Slot::SvgFile => "SVG FILE", _ => "IMAGE" };
             let response = pool.fetch_image(url, 8 * 1024 * 1024, origin, crate::http::FetchMode::Normal,
                 kind, &job.request.policy, usize::MAX, job.request.unmarked)?;
             events.extend(response.events);
-            if !(200..300).contains(&response.status) { return Err(format!("HTTP {} while fetching a {} image.", response.status, if job.slot == Slot::Background { "background" } else { "dynamic" })); }
+            if !(200..300).contains(&response.status) { return Err(format!("HTTP {} while fetching a {} image.", response.status, match job.slot { Slot::Background => "background", Slot::SvgFile => "use", _ => "dynamic" })); }
+            // Text of another type is not a document whose elements a page may draw.
+            if file && !crate::http::response_content_type(&response.headers).is_some_and(svg_type) {
+                return Err("The file of a use element is not served as SVG or XML.".into());
+            }
             response.body
         } else {
+            if file { return Err("Only pages of a web site load SVG files for a use element.".into()); }
             if job.request.origin.url.is_some() { return Err("A web document cannot load local files.".into()); }
             navigation::read_limited_location(&target, 32 * 1024 * 1024)?
         }
     };
     check()?;
+    if file {
+        let sprite = crate::image::SvgSprite::parse(&bytes, &check)?;
+        events.push(format!("SVG FILE {}: {} bytes", job.request.source, sprite.bytes()));
+        return Ok(Loaded::SvgFile(Arc::new(sprite)));
+    }
     let mut asset = crate::image::decode_asset_checked(&bytes, &check)?;
     loader::fit_image_budget(&mut asset, 0)?;
-    let label = match job.slot { Slot::Background => "BACKGROUND", Slot::ScriptImage => "DYNAMIC", Slot::ResponsiveImage => "RESPONSIVE" };
+    let label = match job.slot { Slot::Background => "BACKGROUND", Slot::ScriptImage => "DYNAMIC", _ => "RESPONSIVE" };
     events.push(format!("{label} IMAGE node {}: decoded {} x {} pixels", job.request.node, asset.bitmap.width, asset.bitmap.height));
-    Ok(asset)
+    Ok(Loaded::Image(asset))
+}
+
+fn svg_type(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(essence.as_str(), "text/xml" | "application/xml") || essence.ends_with("+xml")
 }
 
 impl App {
-    pub(super) fn submit_background_image(&mut self, request: DynamicImage) -> Result<(), String> {
+    pub(super) fn submit_svg_sprite(&mut self, request: DynamicImage) -> Result<(), String> {
+        self.submit_image(Slot::SvgFile, request)
+    }
+
+    fn submit_image(&mut self, slot: Slot, request: DynamicImage) -> Result<(), String> {
+        let job = Job { epoch: self.script_epoch, slot, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
         if self.dynamic_images.is_none() {
             self.dynamic_images = Some(Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone())?);
         }
-        let job = Job { epoch: self.script_epoch, slot: Slot::Background, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
         self.dynamic_images.as_ref().unwrap().submit(job)
+    }
+
+    pub(super) fn submit_background_image(&mut self, request: DynamicImage) -> Result<(), String> {
+        self.submit_image(Slot::Background, request)
     }
 
     pub(super) fn cancel_background_image(&self, node: usize) {
@@ -278,31 +321,37 @@ impl App {
         let backgrounds_only = self.script_jobs_paused() || self.native_page_stopped();
         let Some(completion) = self.dynamic_images.as_ref().and_then(|worker| worker.poll(backgrounds_only)) else { return false; };
         if completion.epoch != self.script_epoch { return false; }
+        if completion.slot == Slot::SvgFile {
+            self.events.extend(completion.events);
+            let result = completion.result.and_then(|loaded| match loaded {
+                Loaded::SvgFile(sprite) => Ok(sprite),
+                Loaded::Image(_) => Err("The file of a use element is not an SVG document.".into()),
+            });
+            self.finish_svg_sprite(&completion.request, result);
+            return true;
+        }
+        let result = completion.result.and_then(Loaded::image);
         if completion.slot == Slot::Background {
             self.events.extend(completion.events);
-            self.finish_background_image(&completion.request, completion.result);
+            self.finish_background_image(&completion.request, result);
             return true;
         }
         if completion.slot == Slot::ResponsiveImage {
             if !self.responsive_image_current(&completion.request) { return false; }
             self.events.extend(completion.events);
-            return self.finish_responsive_image(&completion.request, completion.result);
+            return self.finish_responsive_image(&completion.request, result);
         }
         if self.pending_images.get(&completion.request.node) != Some(&completion.request.generation) { return false; }
         self.pending_images.remove(&completion.request.node);
         if !self.native_page_active()
             && self.scripting.as_ref().is_none_or(|page| !page.current_image_request(&completion.request)) { return false; }
         self.events.extend(completion.events);
-        self.finish_dynamic_image(&completion.request, completion.result);
+        self.finish_dynamic_image(&completion.request, result);
         true
     }
 
     pub(super) fn submit_responsive_image(&mut self, request: DynamicImage) -> Result<(), String> {
-        if self.dynamic_images.is_none() {
-            self.dynamic_images = Some(Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone())?);
-        }
-            let job = Job { epoch: self.script_epoch, slot: Slot::ResponsiveImage, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
-        self.dynamic_images.as_ref().unwrap().submit(job)
+        self.submit_image(Slot::ResponsiveImage, request)
     }
 
     pub(super) fn cancel_responsive_worker(&self, node: usize) {

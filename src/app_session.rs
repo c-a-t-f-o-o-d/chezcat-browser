@@ -391,7 +391,7 @@ impl App {
         self.worker=None;self.dynamic_scripts=None;self.dynamic_stylesheets=None;self.dynamic_images=None;
         self.embedded_video_worker=None;self.media_worker=None;self.audio_worker=None;
         self.media=None;self.audio=None;self.embedded_video=None;self.animations.clear();
-        self.pending_images.clear();self.pending_backgrounds.clear();self.background_requests.clear();self.backgrounds.clear();
+        self.pending_images.clear();self.pending_backgrounds.clear();self.background_requests.clear();self.backgrounds.clear();self.svg_sprites=Default::default();
         drop(self);
     }
 }
@@ -429,7 +429,9 @@ mod local_network_route_tests {
         let cancel = AtomicBool::new(false);
         let trust = crate::trust::Store::unconfigured();
         let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
-        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        // Reserved ports are refused before a prompt. Nothing listens on this one.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let target = crate::url::parse(&format!("http://{free}/device")).unwrap().0;
         std::thread::scope(|scope| {
             let request = scope.spawn(|| pool.fetch_kind(&target, 64, None,
                 crate::http::FetchMode::Normal, "image"));

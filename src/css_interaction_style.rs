@@ -39,7 +39,7 @@ impl PointerEvents {
     pub(crate) fn text(self) -> &'static str {
         Self::VALUES.iter().find(|(value, _)| *value == self).map_or("auto", |(_, text)| text)
     }
-    fn parse(value: &str, parent: Self) -> Option<Self> {
+    pub(crate) fn parse(value: &str, parent: Self) -> Option<Self> {
         match value {
             _ if ["inherit", "unset", "revert", "revert-layer"].iter().any(|word| value.eq_ignore_ascii_case(word)) => Some(parent),
             _ if value.eq_ignore_ascii_case("initial") => Some(Self::Auto),
