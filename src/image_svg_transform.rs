@@ -10,29 +10,37 @@ pub(super) struct Transform {
     fill_box: bool,
 }
 
-type Fonts = (f64, f64);
+use length::Units;
 
 pub(super) fn angle(text: &str) -> Option<f64> {
+    let factor = |unit: &str| Some(match unit {
+        "deg" => 1f64.to_radians(),
+        "grad" => 0.9f64.to_radians(),
+        "rad" => 1.,
+        "turn" => std::f64::consts::TAU,
+        _ => return None,
+    });
+    if text.contains('(') {
+        return match length::expression(text, &|unit| Ok(factor(unit).map(|factor| (0, factor)))).ok()?? {
+            crate::css::Calculated::Length { pixels, .. } => Some(pixels),
+            crate::css::Calculated::Number(_) => None,
+        };
+    }
     let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let value = presentation::number(number).ok()??;
-    Some(match text[number.len()..].to_ascii_lowercase().as_str() {
-        "deg" => value.to_radians(),
-        "grad" => (value * 0.9).to_radians(),
-        "rad" => value,
-        "turn" => value * std::f64::consts::TAU,
-        "" if value == 0. => 0.,
-        _ => return None,
-    })
+    match text[number.len()..].to_ascii_lowercase().as_str() {
+        "" => (value == 0.).then_some(0.),
+        "deg" => Some(value.to_radians()),
+        unit => factor(unit).map(|factor| value * factor),
+    }
 }
 
 /// A CSS length. Only zero may omit its unit.
-pub(super) fn distance(text: &str, reference: f64, fonts: Fonts) -> ImageResult<Option<f64>> {
-    let value = presentation::length(text, reference, fonts)?;
-    let bare = text.ends_with(|c: char| c.is_ascii_digit() || c == '.');
-    Ok(value.filter(|value| !bare || *value == 0.))
+pub(super) fn distance(text: &str, reference: f64, units: Units) -> ImageResult<Option<f64>> {
+    length::parse(text, true, units)?.map(|value| value.resolve(reference)).transpose()
 }
 
-fn css_list(text: &str, (width, height): Point, fonts: Fonts) -> ImageResult<Option<Matrix>> {
+fn css_list(text: &str, (width, height): Point, units: Units) -> ImageResult<Option<Matrix>> {
     if text.eq_ignore_ascii_case("none") {
         return Ok(Some(Matrix::ID));
     }
@@ -47,36 +55,30 @@ fn css_list(text: &str, (width, height): Point, fonts: Fonts) -> ImageResult<Opt
         let Some((name, tail)) = rest.split_once('(') else {
             return Ok(None);
         };
-        let Some((body, tail)) = tail.split_once(')') else {
-            return Ok(None);
-        };
-        if body.contains('(') {
-            return Err("SVG transform expressions are not implemented.".into());
-        }
-        rest = tail.trim_start();
+        // The end of the value closes its last function.
+        let end = length::closing(tail).unwrap_or(tail.len());
+        let body = &tail[..end];
+        rest = tail[end..].strip_prefix(')').unwrap_or("").trim_start();
         let name = name.to_ascii_lowercase();
-        let parts: Vec<&str> = body.split(',').map(str::trim).collect();
+        let parts: Vec<&str> = length::pieces(body, |c| c == ',').map(str::trim).collect();
         let numbers = || -> Option<Vec<f64>> { parts.iter().map(|part| presentation::number(part).ok()?).collect() };
         let ratios = || -> Option<Vec<f64>> {
-            parts.iter().map(|part| match part.strip_suffix('%') {
-                Some(part) => presentation::number(part).ok()?.map(|value| value / 100.),
-                None => presentation::number(part).ok()?,
-            }).collect()
+            parts.iter().map(|part| presentation::ratio(part).ok()?).collect()
         };
         let angles = || -> Option<Vec<f64>> { parts.iter().map(|part| angle(part)).collect() };
         let scale = |x: f64, y: f64| Some(Matrix([x, 0., 0., y, 0., 0.]));
         let shift = |x: Option<f64>, y: Option<f64>| Some(Matrix([1., 0., 0., 1., x?, y?]));
         let skew = |x: f64, y: f64| Some(Matrix([1., y.tan(), x.tan(), 1., 0., 0.]));
-        let x = |part: &str| distance(part, width, fonts);
-        let y = |part: &str| distance(part, height, fonts);
+        let x = |part: &str| distance(part, width, units);
+        let y = |part: &str| distance(part, height, units);
         // Depth has no effect without perspective, so flat 3D forms apply.
         let next = match (name.as_str(), parts.as_slice()) {
             ("matrix", _) => numbers().and_then(|v| <[f64; 6]>::try_from(v).ok()).map(Matrix),
             ("translate" | "translatex", [a]) => shift(x(a)?, Some(0.)),
             ("translatey", [a]) => shift(Some(0.), y(a)?),
             ("translate", [a, b]) => shift(x(a)?, y(b)?),
-            ("translate3d", [a, b, c]) => distance(c, 0., fonts)?.and_then(|_| shift(x(a).ok()?, y(b).ok()?)),
-            ("translatez", [a]) => distance(a, 0., fonts)?.map(|_| Matrix::ID),
+            ("translate3d", [a, b, c]) => distance(c, 0., units)?.and_then(|_| shift(x(a).ok()?, y(b).ok()?)),
+            ("translatez", [a]) => distance(a, 0., units)?.map(|_| Matrix::ID),
             ("scale" | "scalex" | "scaley" | "scalez" | "scale3d", _) => match (name.as_str(), ratios().as_deref()) {
                 ("scale", Some([a])) => scale(*a, *a),
                 ("scale", Some([a, b])) | ("scale3d", Some([a, b, _])) => scale(*a, *b),
@@ -109,13 +111,13 @@ fn css_list(text: &str, (width, height): Point, fonts: Fonts) -> ImageResult<Opt
 }
 
 /// The origin relative to a reference box of the given size.
-fn origin(text: &str, (width, height): Point, fonts: Fonts) -> ImageResult<Option<Point>> {
-    let parts: Vec<&str> = text.split_ascii_whitespace().collect();
+fn origin(text: &str, (width, height): Point, units: Units) -> ImageResult<Option<Point>> {
+    let parts: Vec<&str> = length::pieces(text, |c| c.is_ascii_whitespace()).filter(|part| !part.is_empty()).collect();
     let (mut x, mut y) = match parts.as_slice() {
         [a] if matches!(a.to_ascii_lowercase().as_str(), "top" | "bottom") => ("center", *a),
         [a] => (*a, "center"),
         [a, b] => (*a, *b),
-        [a, b, z] if presentation::length(z, 0., fonts)?.is_some() => (*a, *b),
+        [a, b, z] if presentation::length(z, 0., units)?.is_some() => (*a, *b),
         _ => return Ok(None),
     };
     let vertical = |text: &str| matches!(text.to_ascii_lowercase().as_str(), "top" | "bottom");
@@ -130,7 +132,7 @@ fn origin(text: &str, (width, height): Point, fonts: Fonts) -> ImageResult<Optio
         "left" | "top" => Ok(Some(0.)),
         "center" => Ok(Some(size / 2.)),
         "right" | "bottom" => Ok(Some(size)),
-        _ => presentation::length(text, size, fonts),
+        _ => presentation::length(text, size, units),
     };
     Ok(axis(x, width)?.zip(axis(y, height)?))
 }
@@ -145,7 +147,7 @@ impl Transform {
     }
 
     /// Apply one CSS declaration. None is another property.
-    pub(super) fn apply(&mut self, key: &str, value: &str, fonts: Fonts) -> Option<ImageResult<bool>> {
+    pub(super) fn apply(&mut self, key: &str, value: &str, units: Units) -> Option<ImageResult<bool>> {
         let keep = |target: &mut Option<Arc<str>>, valid: ImageResult<bool>| {
             if matches!(valid, Ok(true)) {
                 *target = Some(value.into());
@@ -154,8 +156,8 @@ impl Transform {
         };
         // Percentages are resolved with the element's reference box.
         Some(match key {
-            "transform" => keep(&mut self.list, css_list(value, (0., 0.), fonts).map(|list| list.is_some())),
-            "transform-origin" => keep(&mut self.origin, origin(value, (0., 0.), fonts).map(|point| point.is_some())),
+            "transform" => keep(&mut self.list, css_list(value, (0., 0.), units).map(|list| list.is_some())),
+            "transform-origin" => keep(&mut self.origin, origin(value, (0., 0.), units).map(|point| point.is_some())),
             "transform-box" => match value.to_ascii_lowercase().as_str() {
                 "view-box" => {
                     self.fill_box = false;
@@ -173,12 +175,12 @@ impl Transform {
     }
 
     /// The matrix for a reference box. `default` is the initial origin.
-    pub(super) fn matrix(&self, attribute: Option<&str>, corner: Point, size: Point, default: &str, fonts: Fonts) -> ImageResult<Matrix> {
+    pub(super) fn matrix(&self, attribute: Option<&str>, corner: Point, size: Point, default: &str, units: Units) -> ImageResult<Matrix> {
         let list = match &self.list {
-            Some(list) => css_list(list, size, fonts)?.unwrap_or(Matrix::ID),
+            Some(list) => css_list(list, size, units)?.unwrap_or(Matrix::ID),
             None => transform(attribute)?,
         };
-        let (x, y) = origin(self.origin.as_deref().unwrap_or(default), size, fonts)?.unwrap_or((0., 0.));
+        let (x, y) = origin(self.origin.as_deref().unwrap_or(default), size, units)?.unwrap_or((0., 0.));
         let (x, y) = (corner.0 + x, corner.1 + y);
         if x == 0. && y == 0. {
             return Ok(list);
@@ -207,6 +209,6 @@ impl Renderer<'_> {
                 reference = (bounds.right - bounds.left, bounds.bottom - bounds.top);
             }
         }
-        style.transform.matrix(self.nodes[index].attr("transform"), corner, reference, "0 0", (style.font_size, style.root_font_size))
+        style.transform.matrix(self.nodes[index].attr("transform"), corner, reference, "0 0", style.units())
     }
 }

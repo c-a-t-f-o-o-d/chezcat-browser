@@ -156,5 +156,5 @@ fn svg_document_invalid_attributes_use_their_defaults() {
     assert_eq!(row(&line, 5), span(0, 10));
     let style = image("<rect width='10' height='10' style='broken; fill:red; opacity:.5 !later;'/>");
     assert_eq!(row(&style, 5), span(0, 10));
-    assert!(error(&wrap("<line x1='2em' x2='4' stroke='red'/>")).contains("unit"));
+    assert!(error(&wrap("<line x1='2lh' x2='4' stroke='red'/>")).contains("unit"));
 }

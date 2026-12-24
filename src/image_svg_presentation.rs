@@ -2,6 +2,7 @@
 //! Each parser returns `Ok(None)` for an invalid value, which the cascade
 //! ignores, and an error for valid syntax that is not implemented.
 use super::*;
+use crate::css::Calculated;
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
@@ -76,45 +77,43 @@ pub(super) fn inherited(key: &str) -> bool {
     matches!(key, "color" | "fill" | "stroke") || index(key).is_some_and(|index| PROPERTIES[index].1)
 }
 
-fn function(text: &str) -> bool {
-    text.contains('(')
+pub(super) fn length(text: &str, reference: f64, units: length::Units) -> ImageResult<Option<f64>> {
+    length::parse(text, false, units)?.map(|value| value.resolve(reference)).transpose()
 }
 
-pub(super) fn length(text: &str, reference: f64, (font, root): (f64, f64)) -> ImageResult<Option<f64>> {
-    let text = text.trim();
-    let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = text[number.len()..].to_ascii_lowercase();
-    if function(text)
-        || number.parse::<f64>().is_ok()
-            && matches!(unit.as_str(), "ex" | "ch" | "cap" | "ic" | "lh" | "rlh" | "vw" | "vh" | "vi" | "vb" | "vmin" | "vmax")
-    {
-        return Err("SVG length unit or expression is not implemented.".into());
-    }
-    // The shared number reader skips separators that are invalid here.
-    if text.starts_with(',') {
-        return Ok(None);
-    }
-    match geometry::parse(text, false, false)? {
-        Some(value) => value.font(font, root).resolve(reference),
-        None => Ok(None),
-    }
+/// A length that cannot be negative.
+pub(super) fn size(text: &str, reference: f64, units: length::Units) -> ImageResult<Option<f64>> {
+    length::parse(text, false, units)?.and_then(length::Length::nonnegative).map(|value| value.resolve(reference)).transpose()
 }
 
 pub(super) fn number(text: &str) -> ImageResult<Option<f64>> {
-    if function(text) {
-        return Err("SVG numeric expressions are not implemented.".into());
+    if text.contains('(') {
+        return Ok(match length::expression(text, &|_| Ok(None))? {
+            Some(Calculated::Number(value)) => Some(value),
+            _ => None,
+        });
     }
     let mut reader = Numbers::new(text);
     let value = reader.raw_number().ok().filter(|value| value.is_finite());
     Ok(value.filter(|_| !text.starts_with(',') && reader.at == text.len()))
 }
 
+/// A number, where 100% is one.
+pub(super) fn ratio(text: &str) -> ImageResult<Option<f64>> {
+    if text.contains('(') {
+        return Ok(length::expression(text, &|unit| Ok((unit == "%").then_some((1, 0.01))))?.map(|value| match value {
+            Calculated::Number(value) => value,
+            Calculated::Length { percent, .. } => percent,
+        }));
+    }
+    match text.strip_suffix('%') {
+        Some(percent) => Ok(number(percent)?.map(|value| value / 100.)),
+        None => number(text),
+    }
+}
+
 pub(super) fn alpha(text: &str) -> ImageResult<Option<f64>> {
-    let value = match text.strip_suffix('%') {
-        Some(percent) => number(percent)?.map(|value| value / 100.),
-        None => number(text)?,
-    };
-    Ok(value.map(|value| value.clamp(0., 1.)))
+    Ok(ratio(text)?.map(|value| value.clamp(0., 1.)))
 }
 
 pub(super) fn color(text: &str) -> ImageResult<Option<u32>> {

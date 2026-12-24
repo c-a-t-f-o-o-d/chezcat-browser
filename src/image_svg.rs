@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 #[path="image_svg_dash.rs"]
 mod dash;
+#[path="image_svg_length.rs"]
+mod length;
 #[path="image_svg_presentation.rs"]
 mod presentation;
 #[path="image_svg_xml.rs"]
@@ -358,45 +360,16 @@ fn transform_list(text: &str) -> ImageResult<Option<Matrix>> {
     Ok(Some(matrix))
 }
 
-fn length(text: &str, reference: f64) -> ImageResult<f64> {
-    let mut reader = Numbers::new(text);
-    let value = reader.number()?;
-    let unit = text[reader.at..].trim();
-    let factor = match unit.to_ascii_lowercase().as_str() {
-        "" | "px" => 1.,
-        "%" => reference / 100.,
-        "pt" => 96. / 72.,
-        "pc" => 16.,
-        "in" => 96.,
-        "cm" => 96. / 2.54,
-        "mm" => 96. / 25.4,
-        "q" => 96. / 101.6,
-        _ => return Err("Unsupported SVG length unit.".into()),
-    };
-    let result = value * factor;
-    if !result.is_finite() || result.abs() > 1e7 {
-        return Err("SVG length exceeds its coordinate limit.".into());
-    }
-    Ok(result)
+/// Read a length attribute. Invalid values use the default.
+fn number_attr(node: &Node, key: &str, default: f64, reference: f64, units: length::Units) -> ImageResult<f64> {
+    let value = node.attr(key).map_or(Ok(None), |text| length::parse(text, false, units))?;
+    value.map_or(Ok(default), |value| value.resolve(reference))
 }
 
-fn number_attr(node: &Node, key: &str, default: f64, reference: f64) -> ImageResult<f64> {
-    let Some(text) = node.attr(key) else {
-        return Ok(default);
-    };
-    // Invalid values use the default. Valid units that need a font or the
-    // window stay an explicit error in length().
-    const OPEN: [&str; 12] = ["em", "rem", "ex", "rex", "ch", "ic", "cap", "lh", "vw", "vh", "vmin", "vmax"];
-    const KNOWN: [&str; 9] = ["", "%", "px", "pt", "pc", "in", "cm", "mm", "q"];
-    let mut reader = Numbers::new(text);
-    let valid = reader.finite()?.is_some();
-    let unit = text[reader.at..].trim();
-    if (!valid && !text.contains('('))
-        || valid && !KNOWN.iter().chain(&OPEN).any(|known| known.eq_ignore_ascii_case(unit))
-    {
-        return Ok(default);
-    }
-    length(text, reference)
+/// Read a size attribute. A negative size is an error and uses the default.
+fn size_attr(node: &Node, key: &str, default: f64, reference: f64, units: length::Units) -> ImageResult<f64> {
+    let value = node.attr(key).map_or(Ok(None), |text| length::parse(text, false, units))?;
+    value.and_then(length::Length::nonnegative).map_or(Ok(default), |value| value.resolve(reference))
 }
 
 /// Paint used when a server reference cannot be resolved.
@@ -440,6 +413,7 @@ pub(crate) struct ComputedValues {
     geometry: Option<Arc<geometry::Geometry>>,
     font: f64,
     root_font: f64,
+    window: Option<Point>,
     unknown: u16,
     paint:Option<PaintContext>,
     vector_effect: Option<bool>,
@@ -465,7 +439,17 @@ impl PaintContext {
     }
 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,unknown:0,paint:None,vector_effect:Some(false),text:None } }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None } }
+    pub(crate) fn set_window(&mut self, window: Option<Point>) { self.window = window; }
+    /// Forget the window unless a value needs it, so that drawings without
+    /// its units stay the same when the window changes.
+    pub(crate) fn keep_window<'a>(&mut self, mut attributes: impl Iterator<Item = &'a str>) {
+        let used = self.paint.as_ref().and_then(|paint| paint.values.as_deref())
+            .is_some_and(|values| values.declared().chain(values.inherited()).filter_map(|(_, value)| value).any(length::uses_window));
+        if !used && !attributes.any(length::uses_window) {
+            self.window = None;
+        }
+    }
     pub(crate) fn property(name: &str) -> bool {
         name == "vector-effect" || geometry::property(name).is_some()
     }
@@ -484,7 +468,7 @@ impl ComputedValues {
             }
             return Ok(());
         }
-        let mut style=Style { geometry:self.geometry.take(),font_size:self.font,root_font_size:self.root_font,..Style::default() };
+        let mut style=Style { geometry:self.geometry.take(),font_size:self.font,root_font_size:self.root_font,window:self.window,..Style::default() };
         let inherited_unknown=parent.map_or(0,|p|p.unknown);
         let parent=Style { geometry:parent.and_then(|p|p.geometry.clone()),..Style::default() };
         let result=geometry::apply(&mut style,&parent,if css {Self::computed_tag(key)}else{tag},key,text,css,outer);
@@ -563,6 +547,8 @@ struct Style {
     geometry_unknown:u16,
     font_size:f64,
     root_font_size:f64,
+    /// The size of the window. None is unavailable.
+    window: Option<Point>,
     text: Arc<text_style::TextStyle>,
     even_odd: bool,
     clip_even_odd: bool,
@@ -593,6 +579,11 @@ struct Style {
     stop_current: bool,
     stop_alpha: f64,
 }
+impl Style {
+    fn units(&self) -> length::Units {
+        length::Units { font: self.font_size, root: self.root_font_size, window: self.window }
+    }
+}
 impl Default for Style {
     fn default() -> Self {
         Self {
@@ -611,6 +602,7 @@ impl Default for Style {
             geometry_unknown:0,
             font_size:16.,
             root_font_size:16.,
+            window: Some((0., 0.)),
             text: Arc::default(),
             even_odd: false,
             clip_even_odd: false,
@@ -723,12 +715,15 @@ fn color(text: &str) -> ImageResult<u32> {
         if !(3..=4).contains(&parts.len()) {
             return Err("Invalid SVG RGB component count.".into());
         }
+        let component = |text: &str, reference: f64| -> ImageResult<f64> {
+            length::parse(text, false, Style::default().units())?.ok_or("Invalid SVG RGB component.")?.resolve(reference)
+        };
         let mut rgba = [0, 0, 0, 255];
         for (i, part) in parts.iter().enumerate() {
             let n = if i == 3 {
-                length(part, 1.)? * 255.
+                component(part, 1.)? * 255.
             } else {
-                length(part, 255.)?
+                component(part, 255.)?
             };
             rgba[i] = n.clamp(0., 255.).round() as u8;
         }
@@ -766,7 +761,7 @@ fn style_property(
     }
     let wide = ["inherit", "initial", "unset", "revert"].iter().any(|word| value.trim().eq_ignore_ascii_case(word));
     if !wide {
-        if let Some(result) = style.transform.apply(key, value.trim(), (style.font_size, style.root_font_size)) {
+        if let Some(result) = style.transform.apply(key, value.trim(), style.units()) {
             return result;
         }
         if let Some(result) = style.effects.apply(key, value.trim()) {
@@ -795,8 +790,9 @@ fn style_property(
     }
     let value = value.trim();
     let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
-    let fonts = (style.font_size, style.root_font_size);
-    let measure = |text: &str| presentation::length(text, diagonal, fonts);
+    let units = style.units();
+    let measure = |text: &str| presentation::length(text, diagonal, units);
+    let size = |text: &str| presentation::size(text, diagonal, units);
     // Each property leaves the previous value in place when its own is invalid.
     macro_rules! assign {
         ($target:expr, $value:expr) => {
@@ -822,8 +818,8 @@ fn style_property(
         "fill-opacity" => assign!(style.fill_alpha, presentation::alpha(value)?),
         "stroke-opacity" => assign!(style.stroke_alpha, presentation::alpha(value)?),
         "stop-opacity" => assign!(style.stop_alpha, presentation::alpha(value)?),
-        "stroke-width" => assign!(style.width, measure(value)?.filter(|width| *width >= 0.)),
-        "stroke-dasharray" => assign!(style.dash, dash::parse(value, &measure)?),
+        "stroke-width" => assign!(style.width, size(value)?),
+        "stroke-dasharray" => assign!(style.dash, dash::parse(value, &size)?),
         "stroke-dashoffset" => assign!(style.dash_offset, measure(value)?),
         "fill-rule" | "clip-rule" => {
             let rule = match value {
@@ -898,7 +894,7 @@ fn style_property(
             "pixelated" | "crisp-edges" | "optimizespeed" => Some(false),
             _ => None,
         }),
-        "filter" => assign!(style.filter, filter::parse(value, fonts)?),
+        "filter" => assign!(style.filter, filter::parse(value, units)?),
         "color-interpolation" => assign!(style.linear_light, match value.to_ascii_lowercase().as_str() {
             "auto" | "srgb" => Some(false),
             "linearrgb" => Some(true),
@@ -939,7 +935,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     let parent=match outside.filter(|c|c.text.is_some()||typed.is_some_and(PaintValues::inherits)) {
         Some(c)=>{
             let mut base=parent.clone();
-            base.font_size=c.font;base.root_font_size=c.root_font;
+            base.font_size=c.font;base.root_font_size=c.root_font;base.window=c.window;
             if let Some(text)=&c.text{base.text=text.clone();}
             if let Some(values)=typed {
                 for (key,value) in values.inherited(){declared(&mut base,parent,key,value,viewport)?;base.font_size=c.font;}
@@ -972,7 +968,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     let used = |value: &'_ str| -> String {
         if context.is_none() { stylesheet::substituted(value, &variables).into_owned() } else { value.to_owned() }
     };
-    if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;}
+    if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;style.window=context.window;}
     // Font-relative lengths need this element's final font size.
     for fonts in [true, false] {
         for (key, value) in node.attrs.iter().filter(|(key, _)| matches!(key.as_str(), "font-size" | "font") == fonts) {
@@ -1393,7 +1389,7 @@ fn ellipse(
 }
 
 fn shape(node: &Node, style:&Style, matrix: Matrix, viewport: Point, work: &mut Work<'_>) -> ImageResult<Path> {
-    let value=|key,default,reference|if geometry::property(key).is_some(){geometry::resolve(style,key,reference).map(|v|v.unwrap_or(default))}else{number_attr(node,key,default,reference)};
+    let value=|key,default,reference|if geometry::property(key).is_some(){geometry::resolve(style,key,reference).map(|v|v.unwrap_or(default))}else{number_attr(node,key,default,reference,style.units())};
     let x=|key,default|value(key,default,viewport.0);
     let y=|key,default|value(key,default,viewport.1);
     let mut contour = Contour {
@@ -2330,6 +2326,7 @@ impl Renderer<'_> {
         let has_region = ["x", "y", "width", "height"]
             .iter()
             .any(|name| node.attr(name).is_some());
+        let lengths = self.styles[index].units();
         let units = target_bounds.and_then(Bounds::units);
         if units.is_none() && (object_content || (has_region && object_region)) {
             self.work.tick(pixels.len() / 8)?;
@@ -2342,10 +2339,10 @@ impl Renderer<'_> {
             } else {
                 self.viewport
             };
-            let x = number_attr(&node, "x", -0.1 * reference.0, reference.0)?;
-            let y = number_attr(&node, "y", -0.1 * reference.1, reference.1)?;
-            let w = number_attr(&node, "width", 1.2 * reference.0, reference.0)?;
-            let h = number_attr(&node, "height", 1.2 * reference.1, reference.1)?;
+            let x = number_attr(&node, "x", -0.1 * reference.0, reference.0, lengths)?;
+            let y = number_attr(&node, "y", -0.1 * reference.1, reference.1, lengths)?;
+            let w = number_attr(&node, "width", 1.2 * reference.0, reference.0, lengths)?;
+            let h = number_attr(&node, "height", 1.2 * reference.1, reference.1, lengths)?;
             if w <= 0. || h <= 0. {
                 self.work.tick(pixels.len() / 8)?;
                 pixels.fill(0);
@@ -2512,13 +2509,14 @@ impl Renderer<'_> {
         };
         let viewport = if object_units { (1., 1.) } else { self.viewport };
         let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
-        let x = |key, share: f64| number_attr(&merged, key, viewport.0 * share, viewport.0);
-        let y = |key, share: f64| number_attr(&merged, key, viewport.1 * share, viewport.1);
+        let units = self.styles[host].units();
+        let x = |key, share: f64| number_attr(&merged, key, viewport.0 * share, viewport.0, units);
+        let y = |key, share: f64| number_attr(&merged, key, viewport.1 * share, viewport.1, units);
         // A negative radius is an error and leaves the initial one.
-        let radius = |key, initial: f64| number_attr(&merged, key, initial, diagonal).map(|radius| if radius < 0. { initial } else { radius });
+        let radius = |key, initial: f64| size_attr(&merged, key, initial, diagonal, units);
         let kind = if radial {
             let center = (x("cx", 0.5)?, y("cy", 0.5)?);
-            let focus = (number_attr(&merged, "fx", center.0, viewport.0)?, number_attr(&merged, "fy", center.1, viewport.1)?);
+            let focus = (number_attr(&merged, "fx", center.0, viewport.0, units)?, number_attr(&merged, "fy", center.1, viewport.1, units)?);
             GradientKind::Radial { center, focus, radius: radius("r", diagonal / 2.)?, inner: radius("fr", 0.)? }
         } else {
             GradientKind::Linear((x("x1", 0.)?, y("y1", 0.)?), (x("x2", 1.)?, y("y2", 0.)?))
@@ -2598,7 +2596,7 @@ impl Renderer<'_> {
         };
         let author = self.nodes[index].attr("pathLength").and_then(|text| presentation::number(text.trim()).ok().flatten());
         let scale = match author.filter(|length| *length >= 0.) {
-            Some(length) => dash::length(path, &mut self.work)? / length,
+            Some(length) => dash::path_length(path, &mut self.work)? / length,
             None => 1.,
         };
         // A zero path length makes every dash longer than the path.
@@ -2911,7 +2909,8 @@ fn rasterize(
     let mut pixels = reserved(count)?;
     pixels.resize(count, 0);
     renderer.work.scissor = Rect::sized(width, height);
-    renderer.element(0, &Style::default(), matrix, &mut pixels, None)?;
+    let initial = Style { window: Some(renderer.root.1), ..Style::default() };
+    renderer.element(0, &initial, matrix, &mut pixels, None)?;
     check()?;
     Ok(SvgRaster::Painted(Bitmap {
         width,
@@ -2984,10 +2983,10 @@ fn prepare<'a>(
         })
     };
     // Media queries see the size that the image has without its style sheets.
-    let plain = measured(&computed(root, &Style::default(), &[], fallback, true, context, None)?)?;
+    let plain = measured(&computed(root, &Style { window: Some(fallback), ..Style::default() }, &[], fallback, true, context, None)?)?;
     let environment = crate::css::MediaEnvironment { width: plain.0, height: plain.1, hover: crate::css::Hover::None };
     let rules = stylesheet::matched(&nodes, environment, &mut work)?;
-    let root_style = computed(root, &Style::default(), &rules[0], fallback, true, context, None)?;
+    let root_style = computed(root, &Style { window: Some(fallback), ..Style::default() }, &rules[0], fallback, true, context, None)?;
     let (width, height) = measured(&root_style)?;
     if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
         return Err("SVG image dimensions must be positive.".into());
@@ -3015,8 +3014,7 @@ fn prepare<'a>(
     }
     let (view, viewport) = viewbox(root, scalable_view_box, size.0, size.1)?;
     // The outermost element is a CSS box, which transforms about its center.
-    let fonts = (root_style.font_size, root_style.root_font_size);
-    let outer = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", fonts)?;
+    let outer = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", root_style.units())?;
     let outer = Matrix([width as f64 / size.0, 0., 0., height as f64 / size.1, 0., 0.]).multiply(outer)?;
     let matrix = outer.multiply(view)?;
     let mut ids = HashMap::new();
@@ -3045,7 +3043,7 @@ fn prepare<'a>(
         spare: Vec::new(),
         work,
     };
-    let mut stack = vec![(0usize, Style::default())];
+    let mut stack = vec![(0usize, Style { window: Some(size), ..Style::default() })];
     while let Some((index, parent)) = stack.pop() {
         let style = if index != 0 && (document::inert(&renderer.nodes[index].name) || renderer.nodes[index].name == "#text") {
             parent.clone()
@@ -3547,6 +3545,9 @@ mod text_tests;
 #[cfg(test)]
 #[path="image_svg_servers_tests.rs"]
 mod servers_tests;
+#[cfg(test)]
+#[path="image_svg_length_tests.rs"]
+mod length_tests;
 #[cfg(test)]
 #[path="image_svg_paint_recovery_tests.rs"]
 mod paint_recovery_tests;

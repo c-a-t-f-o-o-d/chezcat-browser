@@ -119,7 +119,7 @@ impl Renderer<'_> {
             return Ok(None);
         }
         let start = node.attr("startOffset").unwrap_or("0").trim();
-        let offset = presentation::length(start, length, (style.font_size, style.root_font_size))?.unwrap_or(0.);
+        let offset = presentation::length(start, length, style.units())?.unwrap_or(0.);
         // The author's own length only scales offsets that are lengths.
         let offset = offset * scale.filter(|_| !start.ends_with('%')).map_or(1., |scale| length / scale);
         Ok(Some(Track { range: 0..0, points, length, offset, closed }))

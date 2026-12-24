@@ -74,11 +74,11 @@ fn right_to_left(character: char) -> bool {
 
 fn list(node: &Node, key: &str, reference: f64, style: &Style) -> ImageResult<Vec<f64>> {
     let mut out = Vec::new();
-    for word in node.attr(key).unwrap_or("").split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|word| !word.is_empty()) {
+    for word in length::pieces(node.attr(key).unwrap_or(""), |c| c == ',' || c.is_ascii_whitespace()).filter(|word| !word.is_empty()) {
         if out.len() >= MAX_CHARACTERS {
             break;
         }
-        match presentation::length(word, reference, (style.font_size, style.root_font_size))? {
+        match presentation::length(word, reference, style.units())? {
             Some(value) => out.push(value),
             // An invalid list is treated as if it were not specified.
             None => return Ok(Vec::new()),
@@ -171,7 +171,7 @@ impl Renderer<'_> {
                 .filter(|word| !word.is_empty()).take(MAX_CHARACTERS)
                 .map(presentation::number).collect::<ImageResult<Option<Vec<f64>>>>()?.unwrap_or_default();
             let length = match node.attr("textLength") {
-                Some(value) => presentation::length(value, width, (size, style.root_font_size))?.filter(|length| *length >= 0.),
+                Some(value) => presentation::size(value, width, style.units())?,
                 None => None,
             };
             let start = build.characters.len();

@@ -4,16 +4,16 @@ use super::*;
 
 /// Parse a dash list into user units. The outer result reports unsupported
 /// units and the inner one an invalid list. An all-zero list is solid.
-pub(super) fn parse(text: &str, length: &dyn Fn(&str) -> ImageResult<Option<f64>>) -> ImageResult<Option<Option<Arc<[f64]>>>> {
+pub(super) fn parse(text: &str, measure: &dyn Fn(&str) -> ImageResult<Option<f64>>) -> ImageResult<Option<Option<Arc<[f64]>>>> {
     let text = text.trim();
     if text == "none" {
         return Ok(Some(None));
     }
     let mut out = Vec::new();
-    for part in text.split(',') {
+    for part in length::pieces(text, |c| c == ',') {
         let mut any = false;
-        for word in part.split_ascii_whitespace() {
-            let Some(value) = length(word)?.filter(|value| *value >= 0.) else {
+        for word in length::pieces(part, |c| c.is_ascii_whitespace()).filter(|word| !word.is_empty()) {
+            let Some(value) = measure(word)? else {
                 return Ok(None);
             };
             if out.len() >= 1024 {
@@ -33,7 +33,7 @@ pub(super) fn parse(text: &str, length: &dyn Fn(&str) -> ImageResult<Option<f64>
     Ok(Some((total > 0.).then(|| out.into())))
 }
 
-pub(super) fn length(path: &Path, work: &mut Work<'_>) -> ImageResult<f64> {
+pub(super) fn path_length(path: &Path, work: &mut Work<'_>) -> ImageResult<f64> {
     let mut total = 0.;
     for contour in path {
         work.tick(contour.points.len())?;

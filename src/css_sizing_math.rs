@@ -178,7 +178,39 @@ pub(super) fn physical_factor(unit: &str) -> Option<f64> {
     None
 }
 
-fn expression(source: &str, physical_units: bool) -> Option<Value> {
+/// The slot and the factor of each unit that style sheets of a page support.
+fn page_unit(unit: &str, physical_units: bool) -> Option<(usize, f64)> {
+    Some(match unit {
+        "px" => (0, 1.0),
+        "pt" => (0, 4.0 / 3.0),
+        "pc" => (0, 16.0),
+        "in" | "cm" | "mm" | "q" if physical_units => (0, physical_factor(unit)?),
+        "%" => (1, 1.0),
+        "em" => (2, 1.0),
+        "rem" => (3, 1.0),
+        "vw" => (4, 1.0),
+        "vh" => (5, 1.0),
+        _ => return None,
+    })
+}
+
+/// The result of an expression with units from the caller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Calculated {
+    Number(f64),
+    Length { pixels: f64, percent: f64 },
+}
+
+/// Evaluate calc() where `unit` gives the size of each unit. Its slot is 0 for
+/// pixels and 1 for percentages.
+pub(crate) fn calculate(source: &str, unit: &dyn Fn(&str) -> Option<(usize, f64)>) -> Option<Calculated> {
+    Some(match calculation_with(source, unit)? {
+        Value::Number(value) => Calculated::Number(value),
+        Value::Length(c, _) => Calculated::Length { pixels: c[0], percent: c[1] },
+    })
+}
+
+fn expression(source: &str, page: &dyn Fn(&str) -> Option<(usize, f64)>) -> Option<Value> {
     let bytes = source.as_bytes();
     let mut index = 0;
     let mut operand = true;
@@ -219,18 +251,7 @@ fn expression(source: &str, physical_units: bool) -> Option<Value> {
             let value = if unit.is_empty() {
                 Value::Number(number)
             } else {
-                let (slot, factor) = match unit {
-                    "px" => (0, 1.0),
-                    "pt" => (0, 4.0 / 3.0),
-                    "pc" => (0, 16.0),
-                    "in" | "cm" | "mm" | "q" if physical_units => (0, physical_factor(unit)?),
-                    "%" => (1, 1.0),
-                    "em" => (2, 1.0),
-                    "rem" => (3, 1.0),
-                    "vw" => (4, 1.0),
-                    "vh" => (5, 1.0),
-                    _ => return None,
-                };
+                let (slot, factor) = page(unit)?;
                 let mut c = [0.0; 6];
                 c[slot] = number * factor;
                 Value::Length(c, 1 << slot)
@@ -330,11 +351,15 @@ pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironme
 }
 
 fn calculation(source: &str, physical_units: bool) -> Option<Value> {
+    calculation_with(source, &|unit| page_unit(unit, physical_units))
+}
+
+fn calculation_with(source: &str, unit: &dyn Fn(&str) -> Option<(usize, f64)>) -> Option<Value> {
     let source = source.trim_ascii();
     if source.len() > MAX_GROUPED_BOX_BYTES || !source.is_ascii() { return None; }
     let source = source.to_ascii_lowercase();
     let body = source.strip_prefix("calc(")?.strip_suffix(')')?;
-    expression(body, physical_units)
+    expression(body, unit)
 }
 
 // Opacity accepts either a number or a percentage, never a length-percentage.
