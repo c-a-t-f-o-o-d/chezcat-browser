@@ -52,7 +52,7 @@ fn svg_shared_geometry_variables_font_context_noninheritance_and_explicit_inheri
 }
 #[test]
 fn svg_shared_geometry_unsupported_winners_and_coordinate_guard_stay_unavailable() {
-    let doc=crate::html::parse("<style>#a{width:calc(2px + 3%)}#b{width:revert}#c{r:100000000px}#d{r:-3px}</style><svg><rect id=a></rect><rect id=b></rect><circle id=c></circle><circle id=d></circle></svg><div id=html></div>");
+    let doc=crate::html::parse("<style>#a{width:min(2px,3%)}#b{width:revert}#c{r:100000000px}#d{r:-3px}</style><svg><rect id=a></rect><rect id=b></rect><circle id=c></circle><circle id=d></circle></svg><div id=html></div>");
     let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     for (name, key) in [("a", "width"), ("b", "width"), ("c", "r")] {
         assert!(
@@ -74,7 +74,7 @@ fn svg_shared_geometry_unsupported_winners_and_coordinate_guard_stay_unavailable
 }
 #[test]
 fn svg_shared_geometry_unknown_values_are_per_property_and_explicit_inheritance_recovers() {
-    let doc=crate::html::parse("<style>#parent{width:calc(2px + 3%);height:12px}#a{width:inherit;height:inherit;width:garbage}#b{width:inherit;width:7px}path{width:calc(3px + 2%);x:4px}</style><svg><g id=parent><rect id=a></rect><rect id=b></rect><path id=p d='M0 0L10 0L0 10Z'></path></g></svg>");
+    let doc=crate::html::parse("<style>#parent{width:min(2px,3%);height:12px}#a{width:inherit;height:inherit;width:garbage}#b{width:inherit;width:7px}path{width:min(3px,2%);x:4px}</style><svg><g id=parent><rect id=a></rect><rect id=b></rect><path id=p d='M0 0L10 0L0 10Z'></path></g></svg>");
     let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     assert!(out
         .computed_properties
@@ -139,6 +139,7 @@ fn svg_shared_geometry_font_presentation_hint_and_sparse_lookup_preserve_uncerta
         false,
         16.,
         16.,
+        None,
         true,
         std::iter::empty(),
         &vars,
@@ -155,6 +156,7 @@ fn svg_shared_geometry_font_presentation_hint_and_sparse_lookup_preserve_uncerta
         false,
         16.,
         16.,
+        None,
         true,
         std::iter::empty(),
         &vars,

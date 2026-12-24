@@ -12,6 +12,7 @@ pub(super) fn compute<'a>(
     parent_known: bool,
     font: f32,
     root: f32,
+    window: Option<(f64, f64)>,
     font_known: bool,
     declarations: impl Iterator<Item = &'a Declaration>,
     variables: &custom_properties::Variables,
@@ -21,6 +22,7 @@ pub(super) fn compute<'a>(
         return None;
     }
     let mut value = crate::image::SvgStyle::new(font as f64, root as f64);
+    value.set_window(window);
     value.share_text(parent);
     if let NodeKind::Element { attrs, .. } = &doc.nodes[node].kind {
         for attr in attrs {

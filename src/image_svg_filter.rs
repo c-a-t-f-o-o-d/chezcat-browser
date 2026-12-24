@@ -136,7 +136,7 @@ fn words(text: &str) -> Option<Vec<&str>> {
 }
 
 /// Read the filter property. The inner None is the keyword none.
-pub(super) fn parse(text: &str, fonts: (f64, f64)) -> ImageResult<Option<Option<Arc<[Step]>>>> {
+pub(super) fn parse(text: &str, units: length::Units) -> ImageResult<Option<Option<Arc<[Step]>>>> {
     if text.eq_ignore_ascii_case("none") {
         return Ok(Some(None));
     }
@@ -158,19 +158,18 @@ pub(super) fn parse(text: &str, fonts: (f64, f64)) -> ImageResult<Option<Option<
             continue;
         }
         let amount = |limit: bool| -> ImageResult<Option<f32>> {
-            let value = match body.strip_suffix('%') {
-                _ if body.is_empty() => Some(1.),
-                Some(percent) => presentation::number(percent)?.map(|value| value / 100.),
-                None => presentation::number(body)?,
-            };
+            let value = if body.is_empty() { Some(1.) } else { presentation::ratio(body)? };
+            // An expression is moved into the valid range.
+            let value = value.map(|value| if body.contains('(') { value.max(0.) } else { value });
             Ok(value.filter(|value| *value >= 0.).map(|value| if limit { value.min(1.) } else { value } as f32))
         };
-        let length = |text: &str| -> ImageResult<Option<f64>> {
-            Ok(if text.ends_with('%') { None } else { transforms::distance(text, 0., fonts)? })
+        let read = |text: &str| -> ImageResult<Option<length::Length>> {
+            Ok(if text.contains('%') { None } else { length::parse(text, true, units)? })
         };
+        let deviation = |value: length::Length| value.nonnegative().map(|value| value.resolve(0.)).transpose();
         let step = match name.as_str() {
             "blur" if body.is_empty() => Some(Step::Blur(0.)),
-            "blur" => length(body)?.filter(|deviation| *deviation >= 0.).map(Step::Blur),
+            "blur" => read(body)?.map_or(Ok(None), deviation)?.map(Step::Blur),
             "brightness" => amount(false)?.map(|value| Step::Color(Transfer::Linear(value, 0.))),
             "contrast" => amount(false)?.map(|value| Step::Color(Transfer::Linear(value, 0.5 - 0.5 * value))),
             "invert" => amount(true)?.map(|value| Step::Color(Transfer::Table(vec![value, 1. - value]))),
@@ -184,7 +183,7 @@ pub(super) fn parse(text: &str, fonts: (f64, f64)) -> ImageResult<Option<Option<
                 let Some(parts) = words(body) else { return Ok(None) };
                 let (mut lengths, mut color) = (Vec::new(), None);
                 for part in parts {
-                    if let Some(value) = length(part).ok().flatten() {
+                    if let Some(value) = read(part).ok().flatten() {
                         lengths.push(value);
                     } else if color.is_some() {
                         return Ok(None);
@@ -195,12 +194,10 @@ pub(super) fn parse(text: &str, fonts: (f64, f64)) -> ImageResult<Option<Option<
                         color = Some(Some(value));
                     }
                 }
-                let deviation = lengths.get(2).copied().unwrap_or(0.);
-                (matches!(lengths.len(), 2 | 3) && deviation >= 0.).then(|| Step::Shadow {
-                    offset: (lengths[0], lengths[1]),
-                    deviation,
-                    color: color.flatten(),
-                })
+                let (&[x, y] | &[x, y, _]) = lengths.as_slice() else { return Ok(None) };
+                deviation(lengths.get(2).copied().unwrap_or_default())?.map(|deviation| -> ImageResult<Step> {
+                    Ok(Step::Shadow { offset: (x.resolve(0.)?, y.resolve(0.)?), deviation, color: color.flatten() })
+                }).transpose()?
             }
             _ => None,
         };
@@ -280,7 +277,7 @@ impl Space {
         [edge(a.0.min(b.0)), edge(a.1.min(b.1)), edge(a.0.max(b.0)), edge(a.1.max(b.1))]
     }
     /// Read a rectangle whose units may be fractions of the object box.
-    fn region(&self, node: &Node, object: bool, viewport: Point, default: Region) -> ImageResult<Option<Region>> {
+    fn region(&self, node: &Node, object: bool, viewport: Point, default: Region, units: length::Units) -> ImageResult<Option<Region>> {
         let (origin, size, reference) = if object {
             let Some(Matrix([w, _, _, h, x, y])) = self.bounds.and_then(Bounds::units) else {
                 return Ok(None);
@@ -291,7 +288,7 @@ impl Space {
         };
         let read = |key: &str, reference: f64, map: &dyn Fn(f64) -> f64, default: f64| -> ImageResult<f64> {
             Ok(match node.attr(key) {
-                Some(_) => number_attr(node, key, f64::NAN, reference).map(|value| if value.is_nan() { default } else { map(value) })?,
+                Some(_) => number_attr(node, key, f64::NAN, reference, units).map(|value| if value.is_nan() { default } else { map(value) })?,
                 None => default,
             })
         };
@@ -524,7 +521,7 @@ impl Renderer<'_> {
             let (w, h) = self.viewport;
             [-0.1 * w, -0.1 * h, 1.2 * w, 1.2 * h]
         };
-        let Some(region) = space.region(node, region_units, self.viewport, default)? else { return Ok(None) };
+        let Some(region) = space.region(node, region_units, self.viewport, default, self.styles[filter].units())? else { return Ok(None) };
         if region[2] <= 0. || region[3] <= 0. {
             return Ok(None);
         }
@@ -703,7 +700,7 @@ impl Renderer<'_> {
                 }
             }
             let default = joined.filter(|_| !standard).map_or(region, |b| [b.left, b.top, b.right - b.left, b.bottom - b.top]);
-            let mut own = space.region(node, units, self.viewport, default)?.unwrap_or(default);
+            let mut own = space.region(node, units, self.viewport, default, self.styles[child].units())?.unwrap_or(default);
             (own[2], own[3]) = (own[2].max(0.), own[3].max(0.));
             let mut kind = kind;
             if let Kind::Turbulence(Turbulence { stitch: Some(tile), .. }) = &mut kind {

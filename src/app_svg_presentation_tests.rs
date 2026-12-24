@@ -115,3 +115,58 @@ fn svg_presentation_page_drawings_recover_like_image_files() {
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
+
+#[path = "image_svg_length_cases.rs"]
+mod length_cases;
+
+#[test]
+fn svg_presentation_page_drawings_read_lengths_like_image_files() {
+    let mut wrong = Vec::new();
+    for (body, points) in length_cases::LENGTHS {
+        let app = open("", &format!("<svg id=icon width=40 height=20 style='font-size:10px'>{body}</svg>"));
+        let Some(image) = app.images.get(&node(&app, "icon")) else {
+            wrong.push(format!("refused: {body}\n      {}", app.status));
+            continue;
+        };
+        for &(x, y, color) in points.iter() {
+            let found = image.pixels[y * image.width + x];
+            if found != color { wrong.push(format!("{found:08x}, not {color:08x}, at {x},{y}: {body}")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn svg_presentation_window_units_follow_the_window_of_the_page() {
+    let edge = |app: &App| (0..40).take_while(|&x| at(app, x, 10) == RED).count();
+    let check = |css: &str, body: &str, share: f64| {
+        let mut app = open(css, &format!("<svg id=icon width=40 height=20>{body}</svg>"));
+        for width in [400, 300] {
+            app.resize(width, 300);
+            app.reflow();
+            assert_eq!(edge(&app), (f64::from(width) * share).round() as usize, "{width}: {css} {body}");
+        }
+    };
+    check("", "<rect width='5vw' height='20' fill='red'/>", 0.05);
+    let app = open("", "<svg id=icon width=40 height=20><rect id=bar width='5vw' height='20'/></svg>");
+    let hit = |x| app.page.element_node_at(x, 10).and_then(|node| app.document.attr(node, "id"));
+    assert_eq!([hit(19), hit(21)], [Some("bar"), Some("icon")]);
+    check("rect{width:calc(5vw + 0px)}", "<rect height='20' fill='red'/>", 0.05);
+    check("path{stroke-dasharray:5vw 99}", "<path d='M0 10H40' stroke='red' stroke-width='20'/>", 0.05);
+    check("", "<path d='M0 10H40' stroke='red' stroke-width='20' stroke-dasharray='5vw 99'/>", 0.05);
+    check("body{stroke-dasharray:5vw 99}", "<path d='M0 10H40' stroke='red' stroke-width='20'/>", 0.05);
+}
+
+#[test]
+fn svg_presentation_only_window_units_depend_on_the_window() {
+    let values = |body: &str, width: i32| {
+        let mut app = open("path{stroke-width:3px}", &format!("<svg id=icon width=40 height=20>{body}</svg>"));
+        app.resize(width, 300);
+        app.reflow();
+        super::inline_svg::drawn_values(&app.document, &app.page.computed_properties, node(&app, "icon"))
+    };
+    let plain = "<path d='M0 10v5' stroke='red'/><rect width='2em' height='calc(50% - 1px)'/>";
+    assert_eq!(values(plain, 400), values(plain, 300));
+    let sized = "<path d='M0 10v5' stroke='red' stroke-dashoffset='1vw'/>";
+    assert_ne!(values(sized, 400), values(sized, 300));
+}

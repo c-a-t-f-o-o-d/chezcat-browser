@@ -215,6 +215,11 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
     Ok(DrawnSource { text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links })
 }
 
+#[cfg(test)]
+pub(super) fn drawn_values(doc: &Document, computed: &css::ComputedProperties, root: usize) -> Vec<crate::image::SvgStyle> {
+    source(doc, root, computed, &mut Targets(None), None).unwrap().geometry
+}
+
 fn parent_style(doc: &Document, computed: &css::ComputedProperties, parent: Option<usize>) -> Result<crate::image::SvgStyle, String> {
     let parent = parent.filter(|&at| doc.nodes[at].namespace == Namespace::Svg);
     let mut style = match parent {
@@ -253,7 +258,11 @@ impl Writer<'_> {
         let Self { geometry, geometry_bytes, backing_seen, out, .. } = self;
         geometry.try_reserve(1).map_err(|_|"Inline SVG computed geometry reservation failed.")?;
         for (identity,bytes) in value.backing_records().into_iter().flatten(){if !backing_seen.contains(&identity){backing_seen.try_reserve(1).map_err(|_|"Inline SVG backing identity reservation failed.")?;backing_seen.insert(identity);*geometry_bytes=geometry_bytes.checked_add(bytes).ok_or("Inline SVG computed style backing overflow.")?;}}
-        geometry.push(value.clone());
+        let mut value = value.clone();
+        if let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind {
+            value.keep_window(attrs.iter().map(|attr| attr.value.as_str()));
+        }
+        geometry.push(value);
         if geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>()).and_then(|n|n.checked_add(*geometry_bytes)).and_then(|n|n.checked_add(out.capacity())).is_none_or(|bytes|bytes>crate::image::MAX_INPUT_BYTES) {return Err("Inline SVG computed geometry exceeds source cache allowance.".into());}
         Ok(())
     }

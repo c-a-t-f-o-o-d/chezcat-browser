@@ -280,10 +280,10 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
     if key == "font" {
         return shorthand(style, parent, value);
     }
-    let fonts = (style.font_size, style.root_font_size);
+    let units = style.units();
     let spacing = |text: &str| match text {
         "normal" => Ok(Some(0.)),
-        _ => presentation::length(text, fonts.0, fonts),
+        _ => presentation::length(text, units.font, units),
     };
     let baseline = |text: &str| {
         Some(match text {
@@ -327,7 +327,7 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
             "baseline" => Some(Shift::None),
             "sub" => Some(Shift::Sub),
             "super" => Some(Shift::Super),
-            value => presentation::length(value, fonts.0, fonts)?.map(Shift::Length),
+            value => presentation::length(value, units.font, units)?.map(Shift::Length),
         }),
         "white-space" => assign!(preserve, match lower.as_str() {
             "normal" | "nowrap" | "pre-line" => Some(false),

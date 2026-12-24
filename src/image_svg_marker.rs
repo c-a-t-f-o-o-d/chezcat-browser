@@ -164,7 +164,8 @@ impl Renderer<'_> {
     fn marker(&mut self, index: usize, vertex: Vertex, start: bool, stroke: f64, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
         let node = &self.nodes[index];
         // A negative size is an error and leaves the initial one.
-        let size = |key, reference| number_attr(node, key, 3., reference).map(|size| if size < 0. { 3. } else { size });
+        let units = self.styles[index].units();
+        let size = |key, reference| size_attr(node, key, 3., reference, units);
         let width = size("markerWidth", self.viewport.0)?;
         let height = size("markerHeight", self.viewport.1)?;
         let view_box = parse_view_box(node)?;
@@ -177,7 +178,7 @@ impl Renderer<'_> {
             let value = node.attr(key).unwrap_or("0").trim();
             match words.iter().position(|word| *word == value) {
                 Some(at) => Ok(origin + size * at as f64 / 2.),
-                None => number_attr(node, key, 0., size),
+                None => number_attr(node, key, 0., size, units),
             }
         };
         let anchor = fit.point((

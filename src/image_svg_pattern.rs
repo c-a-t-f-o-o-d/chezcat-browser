@@ -99,13 +99,14 @@ impl Renderer<'_> {
         let object_tile = object("patternUnits", "objectBoundingBox");
         let object_content = object("patternContentUnits", "userSpaceOnUse");
         let view_box = parse_view_box(&pattern)?;
+        let lengths = self.styles[index].units();
         let units = bounds.units();
         if units.is_none() && (object_tile || object_content && view_box.is_none()) {
             // Without a box in both directions the paint has no effect.
             return Ok(None);
         }
         let reference = if object_tile { (1., 1.) } else { self.viewport };
-        let read = |key, reference| number_attr(&pattern, key, 0., reference);
+        let read = |key, reference| number_attr(&pattern, key, 0., reference, lengths);
         let (mut x, mut y) = (read("x", reference.0)?, read("y", reference.1)?);
         let (mut width, mut height) = (read("width", reference.0)?, read("height", reference.1)?);
         if let Some(Matrix([w, _, _, h, left, top])) = units.filter(|_| object_tile) {

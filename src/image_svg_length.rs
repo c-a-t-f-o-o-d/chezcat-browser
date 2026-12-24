@@ -1,0 +1,191 @@
+//! Lengths of SVG attributes and properties.
+//! https://www.w3.org/TR/css-values-4/#lengths
+use super::*;
+use crate::css::{calculate, Calculated};
+
+/// What relative units refer to. The window of an image file is its own
+/// viewport. None means that the page did not supply one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Units {
+    pub(super) font: f64,
+    pub(super) root: f64,
+    pub(super) window: Option<Point>,
+}
+
+impl Units {
+    /// The size of a unit in pixels. None is not a unit.
+    fn factor(self, unit: &str) -> ImageResult<Option<f64>> {
+        let window = |side: fn(Point) -> f64| match self.window {
+            Some(window) => Ok(Some(side(window) / 100.)),
+            None => Err("The window size for an SVG length is unavailable.".into()),
+        };
+        // The small, large and dynamic window are the same without moving bars.
+        let axis = unit.strip_prefix(['s', 'l', 'd']).filter(|axis| axis.starts_with('v')).unwrap_or(unit);
+        match axis {
+            "vw" | "vi" => return window(|(width, _)| width),
+            "vh" | "vb" => return window(|(_, height)| height),
+            "vmin" => return window(|(width, height)| width.min(height)),
+            "vmax" => return window(|(width, height)| width.max(height)),
+            _ => {}
+        }
+        Ok(Some(match unit {
+            "px" => 1.,
+            "pt" => 96. / 72.,
+            "pc" => 16.,
+            "in" => 96.,
+            "cm" => 96. / 2.54,
+            "mm" => 96. / 25.4,
+            "q" => 96. / 101.6,
+            "em" | "ic" => self.font,
+            "rem" | "ric" => self.root,
+            // The size that the specification assumes without font metrics.
+            "ex" | "ch" => self.font / 2.,
+            "rex" | "rch" => self.root / 2.,
+            "cap" | "rcap" | "lh" | "rlh" => return Err("SVG length unit is not implemented.".into()),
+            _ => return Ok(None),
+        }))
+    }
+}
+
+/// A length whose percentage still waits for its reference size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Length {
+    pub(super) pixels: f64,
+    pub(super) percent: f64,
+    /// The result of an expression, which is moved into the valid range
+    /// where a plain value outside of it would be invalid.
+    pub(super) calculated: bool,
+    /// Negative results become zero.
+    pub(super) floor: bool,
+}
+
+impl Length {
+    pub(super) fn resolve(self, reference: f64) -> ImageResult<f64> {
+        let value = self.pixels + self.percent * reference / 100.;
+        if !value.is_finite() || value.abs() > 1e7 {
+            return Err("SVG length exceeds its coordinate limit.".into());
+        }
+        Ok(if self.floor { value.max(0.) } else { value })
+    }
+
+    /// The value for a property without negative lengths.
+    pub(super) fn nonnegative(self) -> Option<Self> {
+        (self.calculated || self.pixels >= 0. && self.percent >= 0.).then_some(Self { floor: self.calculated, ..self })
+    }
+}
+
+/// Math functions that are valid but have no implementation here.
+fn open(text: &str) -> bool {
+    const FUNCTIONS: [&str; 24] = [
+        "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
+        "hypot", "log", "exp", "abs", "sign", "env", "attr", "var", "calc-size",
+    ];
+    text.split('(').any(|part| {
+        let start = part.rfind(|c: char| !c.is_ascii_alphanumeric() && c != '-').map_or(0, |at| at + 1);
+        FUNCTIONS.iter().any(|name| name.eq_ignore_ascii_case(&part[start..]))
+    })
+}
+
+/// Evaluate a calc() value. Units that `unit` does not know are invalid.
+pub(super) fn expression(text: &str, unit: &dyn Fn(&str) -> ImageResult<Option<(usize, f64)>>) -> ImageResult<Option<Calculated>> {
+    if open(text) {
+        return Err("SVG math function is not implemented.".into());
+    }
+    let failure = std::cell::RefCell::new(None);
+    // The end of a value closes its open functions.
+    let missing = text.matches('(').count().saturating_sub(text.matches(')').count());
+    let closed = format!("{text}{}", ")".repeat(missing));
+    let value = calculate(&closed, &|name| match unit(name) {
+        Ok(unit) => unit,
+        Err(error) => {
+            *failure.borrow_mut() = Some(error);
+            None
+        }
+    });
+    match failure.into_inner() {
+        Some(error) => Err(error),
+        None => Ok(value),
+    }
+}
+
+/// Read a length. Only attributes and some properties accept a plain number.
+/// `Ok(None)` is an invalid value.
+pub(super) fn parse(text: &str, css: bool, units: Units) -> ImageResult<Option<Length>> {
+    let text = text.trim();
+    if text.contains('(') {
+        let unit = |name: &str| Ok(match name {
+            "%" => Some((1, 1.)),
+            _ => units.factor(name)?.map(|factor| (0, factor)),
+        });
+        return Ok(match expression(text, &unit)? {
+            Some(Calculated::Number(_)) if css => None,
+            Some(Calculated::Number(pixels)) => Some(Length { pixels, calculated: true, ..Length::default() }),
+            Some(Calculated::Length { pixels, percent }) => Some(Length { pixels, percent, calculated: true, floor: false }),
+            None => None,
+        });
+    }
+    let numeric = text.strip_suffix('%').unwrap_or_else(|| text.trim_end_matches(|c: char| c.is_ascii_alphabetic()));
+    let unit = text[numeric.len()..].to_ascii_lowercase();
+    // The shared number reader skips separators that are invalid here.
+    if numeric.starts_with(',') || css && numeric.ends_with(char::is_whitespace) {
+        return Ok(None);
+    }
+    let mut reader = Numbers::new(numeric);
+    let Ok(number) = reader.raw_number() else {
+        return Ok(None);
+    };
+    if !numeric[reader.at..].trim().is_empty() {
+        return Ok(None);
+    }
+    let factor = match unit.as_str() {
+        "" if css && number != 0. => return Ok(None),
+        "" | "%" => 1.,
+        name => match units.factor(name)? {
+            Some(factor) => factor,
+            None => return Ok(None),
+        },
+    };
+    if !number.is_finite() || number.abs() > 1e7 {
+        return Err("SVG coordinate exceeds its finite 10-million-unit limit.".into());
+    }
+    let value = number * factor;
+    Ok(Some(if unit == "%" { Length { percent: value, ..Length::default() } } else { Length { pixels: value, ..Length::default() } }))
+}
+
+/// Split a value at separators outside of functions.
+pub(super) fn pieces(text: &str, separator: fn(char) -> bool) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    text.split(move |c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => return depth == 0 && separator(c),
+        }
+        false
+    })
+}
+
+/// The end of the arguments of a function whose opening bracket was read.
+pub(super) fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    text.bytes().position(|byte| {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return true,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        false
+    })
+}
+
+/// Whether a value may contain a unit of the window.
+pub(super) fn uses_window(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let number = |at: usize| at.checked_sub(1).is_some_and(|at| bytes[at].is_ascii_digit() || bytes[at] == b'.');
+    bytes.windows(2).enumerate().any(|(at, pair)| {
+        pair[0].eq_ignore_ascii_case(&b'v')
+            && matches!(pair[1].to_ascii_lowercase(), b'w' | b'h' | b'i' | b'b' | b'm')
+            && (number(at) || at > 0 && matches!(bytes[at - 1].to_ascii_lowercase(), b's' | b'l' | b'd') && number(at - 1))
+    })
+}

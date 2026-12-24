@@ -30,6 +30,7 @@ pub(crate) fn media_query_list_matches(query: &str, environment: Option<MediaEnv
 #[path="css_sizing_math.rs"]
 mod sizing_math;
 pub use sizing_math::CalculatedLength;
+pub(crate) use sizing_math::{calculate, Calculated};
 #[path="css_custom_properties.rs"]
 mod custom_properties;
 #[path="css_font_values.rs"]
@@ -2026,7 +2027,7 @@ fn compute_cascade(
             };
             if let Some(meter)=meter.as_deref_mut() {charge(meter)?;}
             else if let Some(meter)=transform_meter.as_deref_mut() {charge(meter)?;}
-            let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,font_known&&root_font_known,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
+            let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,environment.map(|environment|(environment.width,environment.height)),font_known&&root_font_known,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
             let geometry=if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else if let Some(meter)=transform_meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else {resolve(&mut variable_budget)};
             svg_geometry.try_reserve(1).map_err(|_|"SVG computed geometry snapshot reservation failed.")?;
             svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);if outer {svg_geometry::page_text(&mut geometry,&parent);}geometry}));
