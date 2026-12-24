@@ -44,5 +44,5 @@ function record(e){
  }render();
 }
 for(var name of ['loadstart','durationchange','loadedmetadata','loadeddata','canplay','canplaythrough','play','playing','pause','seeking','timeupdate','seeked','ended','abort','emptied','error'])video.addEventListener(name,record);
-if(typeof video.play!=='function'||typeof video.pause!=='function'||video.canPlayType!==undefined)throw Error('Existing real method scope');render();
+if(typeof video.play!=='function'||typeof video.pause!=='function'||typeof video.canPlayType!=='function'||video.canPlayType.length!==1||video.canPlayType('video/x-ivf')!=='maybe')throw Error('Existing real method scope');render();
 </script></body></html>

@@ -3,8 +3,8 @@
   "scope": "Original local authored A/V regression. Routine journey selects paused PCM positions and decoded frames without opening an audio device.",
   "files": {
     "authored-av.html": {
-      "bytes": 4556,
-      "sha256": "775e474cfe3811ce177dc519a58260fe5ff6098a6211354712468cacf451b5fb"
+      "bytes": 4638,
+      "sha256": "00884ba3e70c848cfa4e3396cb85cbb516c1faa5f96b537a88fdc8a82896d4d3"
     },
     "authored-av-next.html": {
       "bytes": 235,

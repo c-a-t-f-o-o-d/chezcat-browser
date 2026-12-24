@@ -39,7 +39,7 @@ var childFrame=document.createElement('iframe');childFrame.hidden=true;document.
 if(ChildMedia===Media||ChildVideo===Video||Object.getPrototypeOf(ChildMedia)!==child.HTMLElement||Object.getPrototypeOf(ChildVideo)!==ChildMedia||Object.getPrototypeOf(ChildVideo.prototype)!==ChildMedia.prototype||Object.getPrototypeOf(ChildMedia.prototype)!==child.HTMLElement.prototype)throw Error('real blank child owner roots');
 ifaceChildRoots=1;renderInterfaces();
 if(video.nodeName!=='VIDEO'||video.readyState!==0||video.videoWidth!==0||!isNaN(video.duration)||!video.paused||video.ended||!video.controls)throw Error('pending video state');
-if(typeof video.play!=='function'||video.play.length!==0||video.play!==video.play||video.canPlayType!==undefined)throw Error('real media method identity/capability');
+if(typeof video.play!=='function'||video.play.length!==0||video.play!==video.play||typeof video.canPlayType!=='function'||video.canPlayType.length!==1||video.canPlayType('video/x-ivf')!=='maybe')throw Error('real media method identity/capability');
 var jsPauseActive=false,jsPauseTime=0,jsPauseSync=0,jsPauseMicrotask=0,jsPauseEvents=0;
 function renderJsPause(){
  document.getElementById('js-pause-state').textContent='JavaScript pause observed js_pause_sync='+jsPauseSync+' js_pause_microtask='+jsPauseMicrotask+' js_pause_ms='+Math.floor(jsPauseTime*1000)+' js_pause_events='+jsPauseEvents;

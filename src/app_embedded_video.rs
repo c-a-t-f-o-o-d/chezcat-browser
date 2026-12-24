@@ -796,7 +796,9 @@ mod tests {
         let player=app.media.as_ref().expect("complete finite IVF starts before endOfStream");
         assert_eq!(player.clip.frame_count(),6);
         assert_reference_frame(&app,0);
-        eval(&mut app,"if(mse.readyState!=='open'||video.readyState!==4)throw 'early real decode';var refused=false;try{sb.appendBuffer(new Uint8Array([1]))}catch(e){refused=e.name==='InvalidStateError'}if(!refused)throw 'completed append accepted';mse.endOfStream();if(mse.readyState!=='ended')throw 'end after early decode';");
+        // Scripts see a new state after the next turn of the event loop.
+        app.poll_load();
+        eval(&mut app,"if(mediaEvents.indexOf('loadedmetadata')<0||mediaEvents.indexOf('canplaythrough')<0)throw 'early events '+mediaEvents;if(mse.readyState!=='open'||video.readyState!==4)throw 'early real decode';var refused=false;try{sb.appendBuffer(new Uint8Array([1]))}catch(e){refused=e.name==='InvalidStateError'}if(!refused)throw 'completed append accepted';mse.endOfStream();if(mse.readyState!=='ended')throw 'end after early decode';");
         assert!(!app.process_media_selection());
         assert!(app.media.is_some());
     }
@@ -1189,13 +1191,15 @@ mod tests {
         eval(&mut app, "if(!video.paused||video.currentTime!==pausedIssue||video.seeking)throw 'settled pause';");
     }
 
+    // A string above the memory limit ends a script job. The page cannot catch
+    // it, and queued callbacks of the job are dropped.
     #[test]
     fn script_pause_survives_producer_fatal_error_before_snapshot_boundary() {
         let mut app = open("authored-video.html");
         app.wait_for_load();
         app.input_media_action("Play").unwrap();
         let result = app.scripting.as_mut().unwrap().console_eval(&mut app.document,
-            &mut app.forms, "var stalePauseJob=0;video.pause();queueMicrotask(function(){stalePauseJob++;});document.body.scrollWidth;");
+            &mut app.forms, "var stalePauseJob=0;video.pause();queueMicrotask(function(){stalePauseJob++;});'x'.repeat(1e9);");
         assert_eq!(result.errors, 1);
         let request = app.scripting.as_ref().unwrap().media_pause().unwrap().clone();
         app.show_script_errors();
@@ -1368,8 +1372,9 @@ mod tests {
         assert!(!app.accept_media_frame(old));assert_eq!(app.media.as_ref().unwrap().pending,Some(4));
         let current=take_decoded_frame(&app);assert!(app.accept_media_frame(current));assert_reference_frame(&app,4);
         let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,
-            "video.currentTime=1.25;queueMicrotask(function(){throw 'stale seek job';});document.body.scrollWidth;");
+            "var staleSeekJob=0;video.currentTime=1.25;queueMicrotask(function(){staleSeekJob++;});'x'.repeat(1e9);");
         assert_eq!(result.errors,1);app.show_script_errors();
+        eval(&mut app,"if(staleSeekJob!==0)throw 'stale seek job';");
         let current=take_decoded_frame(&app);assert!(app.accept_media_frame(current));assert_reference_frame(&app,2);
         app.flush_embedded_video();
         assert_eq!(app.media.as_ref().unwrap().clock.position(Instant::now()),Duration::from_millis(1250));
@@ -1507,7 +1512,7 @@ mod tests {
     #[test]
     fn script_play_fatal_started_listener_defers_native_settlement_without_stale_callbacks() {
         let mut app=open("authored-video.html");app.wait_for_load();activate_media_document(&mut app);
-        eval(&mut app,"var fatalPlaySettles=0,fatalStale=0,freshPlaySettles=0;video.addEventListener('playing',function(){queueMicrotask(function(){fatalStale++;});document.body.scrollWidth;});var fatalPromise=video.play();fatalPromise.then(function(){fatalPlaySettles++;},function(e){throw e;});");
+        eval(&mut app,"var fatalPlaySettles=0,fatalStale=0,freshPlaySettles=0;video.addEventListener('playing',function(){queueMicrotask(function(){fatalStale++;});'x'.repeat(1e9);});var fatalPromise=video.play();fatalPromise.then(function(){fatalPlaySettles++;},function(e){throw e;});");
         app.flush_embedded_video();assert!(app.media.as_ref().unwrap().clock.playing());
         assert!(app.scripting.as_ref().unwrap().has_media_promise_effects());
         assert_eq!(app.scripting.as_ref().unwrap().error_count(),1);
