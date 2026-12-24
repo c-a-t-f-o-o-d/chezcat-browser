@@ -800,7 +800,7 @@ mod button_icon_tests {
             format!("<div style='visibility:hidden'>{ICON}</div>"),
             format!("<span style='opacity:0'>{ICON}</span>"),
             format!("<template>{ICON}</template>"),
-            "<svg><rect width='9' height='9' fill='lab(50% 0 0)'/></svg>".into(),
+            "<svg><rect width='9' height='9' fill='color-mix(in srgb,red,blue)'/></svg>".into(),
         ] {
             let mut app = button(&inner, "");
             assert!(app.page.button_icons.is_empty(), "{inner}");

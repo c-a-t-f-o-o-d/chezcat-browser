@@ -95,3 +95,23 @@ fn svg_presentation_local_paint_fallbacks_pass_inline_admission() {
     // Two references are no paint value, so the initial fill remains.
     assert_eq!(at(&app, 20, 10), 0xff000000);
 }
+
+#[path = "image_svg_paint_recovery_cases.rs"]
+mod cases;
+
+#[test]
+fn svg_presentation_page_drawings_recover_like_image_files() {
+    let mut wrong = Vec::new();
+    for (body, points) in [cases::PAINT_VALUES, cases::PAINTING_PROPERTIES, cases::SHAPES_AND_LENGTHS, cases::GRADIENTS, cases::PATTERNS_MARKERS_AND_CLIPS, cases::STYLE_SHEETS].concat() {
+        let app = open("", &format!("<svg id=icon width=40 height=20>{body}<rect x='30' width='10' height='20' fill='#0f0'/></svg>"));
+        let Some(image) = app.images.get(&node(&app, "icon")) else {
+            wrong.push(format!("refused: {body}\n      {}", app.status));
+            continue;
+        };
+        for &(x, y, color) in points.iter().chain(&[(35, 10, 0xff00ff00)]) {
+            let found = image.pixels[y * image.width + x];
+            if found != color { wrong.push(format!("{found:08x}, not {color:08x}, at {x},{y}: {body}")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}

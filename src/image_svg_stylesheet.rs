@@ -56,7 +56,7 @@ struct Sheet {
 }
 
 /// The offset of the first wanted character outside strings and brackets.
-fn find(text: &str, wanted: &[char]) -> Option<usize> {
+pub(super) fn find(text: &str, wanted: &[char]) -> Option<usize> {
     let (mut depth, mut quote, mut escaped) = (0usize, None, false);
     for (at, c) in text.char_indices() {
         if escaped {
@@ -111,15 +111,22 @@ impl Sheet {
             if at_rule {
                 let name_end = prelude[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).map_or(prelude.len(), |end| end + 1);
                 match prelude[1..name_end].to_ascii_lowercase().as_str() {
-                    "media" => {
+                    name @ ("media" | "supports") => {
                         if depth >= MAX_BLOCKS {
                             return Err("SVG style sheet nesting limit reached.".into());
                         }
-                        if crate::css::media_query_list_matches(prelude[name_end..].trim(), Some(environment)) {
+                        let query = prelude[name_end..].trim();
+                        let applies = if name == "media" {
+                            crate::css::media_query_list_matches(query, Some(environment))
+                        } else {
+                            work.tick(query.len() * 4)?;
+                            supports::holds(query)
+                        };
+                        if applies {
                             self.read(body, environment, depth + 1, work)?;
                         }
                     }
-                    name @ ("supports" | "layer" | "container" | "scope" | "starting-style") => {
+                    name @ ("layer" | "container" | "scope" | "starting-style") => {
                         return Err(format!("SVG style sheet rule @{name} is not implemented."));
                     }
                     // Fonts, animations and unknown rules do not style elements.

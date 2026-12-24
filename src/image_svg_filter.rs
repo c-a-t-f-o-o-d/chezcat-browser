@@ -150,9 +150,10 @@ pub(super) fn parse(text: &str, fonts: (f64, f64)) -> ImageResult<Option<Option<
         };
         let (name, body) = (name.to_ascii_lowercase(), body.trim());
         if name == "url" {
+            // A filter of another document is never requested. Like a missing
+            // one it disables the list.
             let reference = format!("url({body})");
-            let id = crate::svg_reference::effect(&reference).map_err(|_| "SVG filters support local url(#id) references only.")?;
-            let Some(id) = id else { return Ok(None) };
+            let Some((id, "")) = crate::svg_reference::leading_url(&reference) else { return Ok(None) };
             steps.push(Step::Reference(id.into()));
             continue;
         }

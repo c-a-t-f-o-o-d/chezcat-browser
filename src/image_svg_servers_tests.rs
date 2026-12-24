@@ -90,8 +90,8 @@ fn svg_servers_empty_and_circular_patterns_paint_nothing() {
     }
     let looped = image(&format!("<pattern id='a' href='#p' {USER}/><pattern id='p' href='#a'/><rect width='40' height='20' fill='url(#p)'/>"));
     assert!(looped.pixels.iter().all(|&p| p == 0));
-    let error = decode("<pattern id='p' href='https://unrequested.invalid/a#b'/><rect width='4' height='4' fill='url(#p)'/>").unwrap_err();
-    assert!(error.contains("external"), "{error}");
+    let external = image(&format!("<pattern id='p' href='https://unrequested.invalid/a#b' {USER}/><rect width='4' height='4' fill='url(#p) red'/>"));
+    assert!(external.pixels.iter().all(|&p| p == 0));
 }
 
 const BOX: &str = "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='8' markerHeight='8' refX='4' refY='4' orient='auto'><rect width='8' height='8' fill='red'/></marker>";
@@ -159,8 +159,8 @@ fn svg_servers_marker_overflow_order_and_missing_references() {
     assert_eq!(row(&missing, 10), [(10, 30)]);
     let looped = image("<marker id='m' markerUnits='userSpaceOnUse' markerWidth='8' markerHeight='8'><path d='M0 4H8' stroke='red' stroke-width='4' marker-end='url(#m)'/></marker><path d='M10 6H30' marker-start='url(#m)'/>");
     assert_eq!(row(&looped, 10), [(10, 18)]);
-    let error = decode("<path d='M0 0H4' marker-end='url(https://unrequested.invalid/a#b)'/>").unwrap_err();
-    assert!(error.contains("external"), "{error}");
+    let external = image("<path d='M10 10H30' stroke='red' stroke-width='2' marker-end='url(https://unrequested.invalid/a#b)'/>");
+    assert_eq!(row(&external, 10), [(10, 30)]);
 }
 
 #[test]
@@ -218,4 +218,98 @@ fn svg_servers_context_gradients_keep_the_box_of_the_host() {
             <defs><g id='s'><rect x='10' width='20' height='20' {group} fill='context-fill'/></g></defs><use href='#s' fill='url(#g)'/>"));
         assert_eq!((pixel(&wide, 12, 10), pixel(&wide, 28, 10)), (RED, BLUE), "{group}");
     }
+}
+
+#[test]
+fn svg_servers_gradient_colors_mix_in_the_selected_space() {
+    // The center of pixel 10 is the middle of the gradient.
+    let middle = |attrs: &str, template: &str| {
+        let img = image(&format!("<linearGradient id='t' {template}><stop stop-color='#000'/><stop offset='1' stop-color='#fff'/></linearGradient>\
+            <linearGradient id='g' gradientUnits='userSpaceOnUse' x2='21' href='#t' {attrs}/><rect width='40' height='20' fill='url(#g)'/>"));
+        pixel(&img, 10, 5)
+    };
+    const PLAIN: u32 = 0xff808080;
+    const LIGHT: u32 = 0xffbcbcbc;
+    for (attrs, template, expected) in [
+        ("", "", PLAIN),
+        ("color-interpolation='sRGB'", "", PLAIN),
+        ("color-interpolation='auto'", "", PLAIN),
+        ("color-interpolation='linearRGB'", "", LIGHT),
+        ("style='color-interpolation:linearrgb'", "color-interpolation='sRGB'", LIGHT),
+        // The gradient that is referenced directly decides.
+        ("", "color-interpolation='linearRGB'", PLAIN),
+        ("color-interpolation='linearRGB' style='color-interpolation:nonsense'", "", LIGHT),
+        ("color-interpolation-filters='linearRGB'", "", PLAIN),
+    ] {
+        assert_eq!(middle(attrs, template), expected, "{attrs} {template}");
+    }
+    // The same property selects the space of mask luminance.
+    let masked = |attrs: &str| pixel(&image(&format!("<mask id='m' {attrs}><rect width='40' height='20' fill='#808080'/></mask><rect width='40' height='20' mask='url(#m)'/>")), 5, 5) >> 24;
+    assert_eq!((masked(""), masked("color-interpolation='linearRGB'")), (128, 55));
+}
+
+#[test]
+fn svg_servers_gradient_templates_have_no_length_limit() {
+    let chain: String = (0..3000).map(|n| format!("<linearGradient id='g{n}' href='#g{}'/>", n + 1)).collect();
+    let img = image(&format!("<defs>{chain}<radialGradient id='g3000'><stop stop-color='red'/></radialGradient></defs><rect width='40' height='20' fill='url(#g0)'/>"));
+    assert!(img.pixels.iter().all(|&p| p == RED));
+    // Descriptions are no content, so the template supplies it.
+    let img = image(&format!("<pattern id='a' {USER}><rect width='20' height='20' fill='currentColor'/></pattern>\
+        <pattern id='p' href='#a' color='red'> <title>t</title> </pattern><rect width='40' height='20' fill='url(#p)'/>"));
+    assert_eq!(pixel(&img, 5, 5), RED);
+}
+
+#[test]
+fn svg_servers_gradients_handle_degenerate_and_dense_periods() {
+    let fill = |kind: &str, attrs: &str| {
+        let img = image(&format!("<{kind} id='g' gradientUnits='userSpaceOnUse' {attrs}><stop stop-color='red'/><stop offset='1' stop-color='blue'/></{kind}><rect width='40' height='20' fill='url(#g)'/>"));
+        [pixel(&img, 2, 10), pixel(&img, 20, 10), pixel(&img, 38, 10)]
+    };
+    // Coincident ends use the last stop for every spread method.
+    for spread in ["pad", "repeat", "reflect"] {
+        assert_eq!(fill("linearGradient", &format!("x1='9' x2='9' spreadMethod='{spread}'")), [BLUE; 3], "{spread}");
+        assert_eq!(fill("radialGradient", &format!("cx='9' cy='9' r='0' spreadMethod='{spread}'")), [BLUE; 3], "{spread}");
+    }
+    // Two equal circles have nothing between them.
+    assert_eq!(fill("radialGradient", "cx='20' cy='10' r='5' fr='5'"), [0; 3]);
+    // Periods below a pixel paint their mean color.
+    assert_eq!(fill("linearGradient", "x1='0' x2='.5' spreadMethod='repeat'"), [0xff800080; 3]);
+    assert_eq!(fill("linearGradient", "x1='0' x2='.5' spreadMethod='reflect'"), [0xff800080; 3]);
+    // A focus on the end circle paints one side of the tangent.
+    let img = fill("radialGradient", "cx='30' cy='10' r='10' fx='20' fy='10'");
+    assert_eq!((img[0], img[2] >> 24), (0, 255));
+}
+
+#[test]
+fn svg_servers_visible_pattern_overflow_reaches_other_tiles_in_order() {
+    let tiles = |attrs: &str, content: &str| image(&format!("<pattern id='p' patternUnits='userSpaceOnUse' width='10' height='10' {attrs}>{content}</pattern><rect width='40' height='20' fill='url(#p)'/>"));
+    let left = "<rect x='-5' width='5' height='10' fill='red'/><rect x='5' width='5' height='10' fill='blue'/>";
+    let right = "<rect width='5' height='10' fill='blue'/><rect x='5' width='10' height='10' fill='red'/>";
+    let up = "<rect y='-5' width='10' height='5' fill='red'/><rect y='5' width='10' height='5' fill='blue'/>";
+    for (attrs, content, x, y, expected) in [
+        ("", left, 7, 5, BLUE),
+        // The tile to the right is painted later and covers this one.
+        ("overflow='visible'", left, 7, 5, RED),
+        ("overflow='visible'", left, 2, 5, 0),
+        ("overflow='visible'", right, 12, 5, BLUE),
+        ("overflow='visible'", right, 17, 5, RED),
+        ("", up, 5, 7, BLUE),
+        ("overflow='visible'", up, 5, 7, RED),
+        ("style='overflow:visible'", "<rect x='3' y='3' width='95' height='4' fill='red'/>", 1, 5, RED),
+        ("overflow='visible'", "<rect x='3' y='3' width='95' height='4' fill='red'/>", 1, 1, 0),
+    ] {
+        assert_eq!(pixel(&tiles(attrs, content), x, y), expected, "{attrs} {content} at {x},{y}");
+    }
+}
+
+#[test]
+fn svg_servers_markers_follow_a_stroke_that_does_not_scale() {
+    let tip = |effect: &str, units: &str| {
+        let img = image(&format!("<marker id='m' {units} markerWidth='4' markerHeight='4' refY='2'><rect width='4' height='4' fill='red'/></marker>\
+            <g transform='scale(4)'><path d='M1 2.5H6' stroke='blue' stroke-width='.5' marker-end='url(#m)' {effect}/></g>"));
+        (0..20).filter(|&y| pixel(&img, 24, y) == RED).count()
+    };
+    assert_eq!(tip("", ""), 8);
+    assert_eq!(tip("vector-effect='non-scaling-stroke'", ""), 2);
+    assert_eq!(tip("vector-effect='non-scaling-stroke'", "markerUnits='userSpaceOnUse'"), 16);
 }

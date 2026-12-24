@@ -20,6 +20,8 @@ pub(super) use xml::looks_like;
 mod selector;
 #[path="image_svg_stylesheet.rs"]
 mod stylesheet;
+#[path="image_svg_supports.rs"]
+mod supports;
 use stylesheet::declarations;
 #[path="image_svg_transform.rs"]
 mod transforms;
@@ -27,7 +29,7 @@ mod transforms;
 mod filter;
 #[path="image_svg_coverage.rs"]
 mod coverage;
-use coverage::{clip_pixels, copied, fill, mask_pixels, restore_outside, Clip, Rect};
+use coverage::{clip_pixels, copied, fill, linear_light, mask_pixels, restore_outside, Clip, Rect};
 #[path="image_svg_picture.rs"]
 mod picture;
 #[path="image_svg_document.rs"]
@@ -360,7 +362,7 @@ fn length(text: &str, reference: f64) -> ImageResult<f64> {
     let mut reader = Numbers::new(text);
     let value = reader.number()?;
     let unit = text[reader.at..].trim();
-    let factor = match unit {
+    let factor = match unit.to_ascii_lowercase().as_str() {
         "" | "px" => 1.,
         "%" => reference / 100.,
         "pt" => 96. / 72.,
@@ -368,7 +370,7 @@ fn length(text: &str, reference: f64) -> ImageResult<f64> {
         "in" => 96.,
         "cm" => 96. / 2.54,
         "mm" => 96. / 25.4,
-        "Q" | "q" => 96. / 101.6,
+        "q" => 96. / 101.6,
         _ => return Err("Unsupported SVG length unit.".into()),
     };
     let result = value * factor;
@@ -384,11 +386,13 @@ fn number_attr(node: &Node, key: &str, default: f64, reference: f64) -> ImageRes
     };
     // Invalid values use the default. Valid units that need a font or the
     // window stay an explicit error in length().
+    const OPEN: [&str; 12] = ["em", "rem", "ex", "rex", "ch", "ic", "cap", "lh", "vw", "vh", "vmin", "vmax"];
+    const KNOWN: [&str; 9] = ["", "%", "px", "pt", "pc", "in", "cm", "mm", "q"];
     let mut reader = Numbers::new(text);
     let valid = reader.finite()?.is_some();
     let unit = text[reader.at..].trim();
     if (!valid && !text.contains('('))
-        || valid && !matches!(unit, "" | "%") && !unit.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || valid && !KNOWN.iter().chain(&OPEN).any(|known| known.eq_ignore_ascii_case(unit))
     {
         return Ok(default);
     }
@@ -413,6 +417,10 @@ enum Paint {
     /// The fill, or the stroke, of the element that instantiates this one.
     Context(bool),
 }
+fn gradient(node: &Node) -> bool {
+    matches!(node.name.as_str(), "linearGradient" | "radialGradient")
+}
+
 #[derive(Clone, Copy)]
 enum Cap {
     Butt,
@@ -464,13 +472,16 @@ impl ComputedValues {
     fn computed_tag(key:&str)->&'static str { if matches!(key,"cx"|"cy"|"r") {"circle"} else {"rect"} }
     pub(crate) fn valid(_tag:&str,key:&str,text:&str,_outer:bool)->ImageResult<bool> {
         if key == "vector-effect" {
-            return vector_effect(text, Some(false)).map(|_| true).ok_or_else(unsupported_effect);
+            return Ok(vector_effect(text, Some(false)).is_some());
         }
         geometry::valid(Self::computed_tag(key),key,text,false)
     }
     pub(crate) fn apply(&mut self,parent:Option<&Self>,tag:&str,key:&str,text:&str,css:bool,outer:bool)->ImageResult<()> {
         if key == "vector-effect" {
-            self.vector_effect = vector_effect(text, parent.map_or(Some(false), |p| p.vector_effect));
+            let value = vector_effect(text, parent.map_or(Some(false), |p| p.vector_effect));
+            if value.is_some() || text.trim().eq_ignore_ascii_case("inherit") {
+                self.vector_effect = value;
+            }
             return Ok(());
         }
         let mut style=Style { geometry:self.geometry.take(),font_size:self.font,root_font_size:self.root_font,..Style::default() };
@@ -516,14 +527,15 @@ impl ComputedValues {
 }
 
 // Unlike stroke-width, vector-effect does not inherit by default.
-// Preserve an unavailable winner until the cascade can replace it.
+// Preserve an unavailable winner until the cascade can replace it. None is
+// invalid unless the parent's own value is unavailable.
 fn vector_effect(value: &str, parent: Option<bool>) -> Option<bool> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("non-scaling-stroke") {
         Some(true)
     } else if value.eq_ignore_ascii_case("inherit") {
         parent
-    } else if ["none", "initial", "unset"].iter().any(|word| value.eq_ignore_ascii_case(word)) {
+    } else if ["none", "initial", "unset", "revert"].iter().any(|word| value.eq_ignore_ascii_case(word)) {
         Some(false)
     } else {
         None
@@ -568,6 +580,9 @@ struct Style {
     transform: transforms::Transform,
     filter: Option<Arc<[filter::Step]>>,
     effects: filter::Properties,
+    /// color-interpolation. True mixes gradient colors and mask luminance in
+    /// linear light.
+    linear_light: bool,
     /// image-rendering. False keeps the samples of a picture visible.
     smooth: bool,
     variables: stylesheet::Variables,
@@ -613,6 +628,7 @@ impl Default for Style {
             transform: transforms::Transform::default(),
             filter: None,
             effects: filter::Properties::default(),
+            linear_light: false,
             smooth: true,
             variables: stylesheet::Variables::default(),
             visible: true,
@@ -668,6 +684,7 @@ impl Style {
             "stop-opacity" => self.stop_alpha = from.stop_alpha,
             "transform" | "transform-origin" | "transform-box" => self.transform.copy(&from.transform, key),
             "filter" => self.filter = from.filter.clone(),
+            "color-interpolation" => self.linear_light = from.linear_light,
             "image-rendering" => self.smooth = from.smooth,
             "color-interpolation-filters" | "flood-color" | "flood-opacity" | "lighting-color" => self.effects.copy(&from.effects, key),
             _ => {}
@@ -684,6 +701,12 @@ impl Style {
 fn color(text: &str) -> ImageResult<u32> {
     if let Some(crate::css::ParsedColor::Solid(argb)) = crate::css::parse_solid_color(text.trim()) {
         return Ok(argb);
+    }
+    let unsupported = || Err(format!("Unsupported SVG color {text:?}. It is not implemented."));
+    match crate::css::color_function(text) {
+        Some(crate::css::ColorFunction::Solid(argb)) => return Ok(argb),
+        Some(crate::css::ColorFunction::Unsupported) => return unsupported(),
+        None => {}
     }
     // Keep the image decoder's older RGB forms as a fallback. Standard
     // colors must use the same clamping and rounding as the document.
@@ -711,11 +734,7 @@ fn color(text: &str) -> ImageResult<u32> {
         }
         return Ok(pixel(rgba[0], rgba[1], rgba[2], rgba[3]));
     }
-    Err(format!("Unsupported SVG color {text:?}. Use hexadecimal or RGB colors."))
-}
-
-fn local_effect(text: &str) -> ImageResult<Option<Arc<str>>> {
-    crate::svg_reference::effect(text).map(|id|id.map(Into::into)).map_err(Into::into)
+    unsupported()
 }
 
 /// Apply one declaration. False reports an invalid value, which changes nothing.
@@ -727,21 +746,22 @@ fn style_property(
     viewport: Point,
 ) -> ImageResult<bool> {
     if key == "vector-effect" {
-        style.non_scaling_stroke = vector_effect(value, Some(parent.non_scaling_stroke))
-            .ok_or_else(unsupported_effect)?;
+        let Some(value) = vector_effect(value, Some(parent.non_scaling_stroke)) else { return Ok(false) };
+        style.non_scaling_stroke = value;
         return Ok(true);
     }
     if key == "isolation" {
         style.isolate = match value.trim().to_ascii_lowercase().as_str() {
             "isolate" => true,
-            "auto" | "initial" | "unset" => false,
+            "auto" | "initial" | "unset" | "revert" => false,
             "inherit" => parent.isolate,
-            _ => return Err("Unsupported SVG isolation.".into()),
+            _ => return Ok(false),
         };
         return Ok(true);
     }
     if key == "mix-blend-mode" {
-        style.blend_mode = BlendMode::parse(value, parent.blend_mode)?;
+        let Some(mode) = BlendMode::parse(value, parent.blend_mode) else { return Ok(false) };
+        style.blend_mode = mode;
         return Ok(true);
     }
     let wide = ["inherit", "initial", "unset", "revert"].iter().any(|word| value.trim().eq_ignore_ascii_case(word));
@@ -813,9 +833,9 @@ fn style_property(
             };
             if key == "fill-rule" { assign!(style.even_odd, rule) } else { assign!(style.clip_even_odd, rule) }
         }
-        "clip-path" => style.clip = local_effect(value)?,
+        "clip-path" => assign!(style.clip, presentation::effect(key, value)?),
         "mask" | "mask-image" => {
-            style.mask = local_effect(value)?;
+            assign!(style.mask, presentation::effect(key, value)?);
             if key == "mask" {
                 style.mask_mode = None;
             }
@@ -846,7 +866,7 @@ fn style_property(
         "stroke-miterlimit" => assign!(style.miter, presentation::number(value)?.filter(|limit| *limit >= 0.)),
         "paint-order" => assign!(style.paint_order, presentation::paint_order(value)),
         "marker" | "marker-start" | "marker-mid" | "marker-end" => {
-            let Some(target) = marker::reference(value)? else {
+            let Some(target) = marker::reference(value) else {
                 return Ok(false);
             };
             match key {
@@ -879,14 +899,18 @@ fn style_property(
             _ => None,
         }),
         "filter" => assign!(style.filter, filter::parse(value, fonts)?),
-        "color-interpolation" if matches!(value, "sRGB" | "srgb") => {}
-        "mask-composite"
-        | "mask-position"
+        "color-interpolation" => assign!(style.linear_light, match value.to_ascii_lowercase().as_str() {
+            "auto" | "srgb" => Some(false),
+            "linearrgb" => Some(true),
+            _ => None,
+        }),
+        // One mask layer has nothing below it to combine with.
+        "mask-composite" => return Ok(matches!(value.to_ascii_lowercase().as_str(), "add" | "subtract" | "intersect" | "exclude")),
+        "mask-position"
         | "mask-size"
         | "mask-repeat"
         | "mask-origin"
-        | "mask-clip"
-        | "color-interpolation" => return Err(format!("SVG property {key:?} is not implemented.")),
+        | "mask-clip" => return Err(format!("SVG property {key:?} is not implemented.")),
         _ => {}
     }
     Ok(true)
@@ -1680,7 +1704,64 @@ struct Gradient {
     kind: GradientKind,
     spread: Spread,
     stops: Vec<(f64, u32)>,
+    /// Mix colors in linear light.
+    linear: bool,
+    /// The mean color of one period of a repeating gradient.
+    average: Option<u32>,
 }
+
+/// The mean color between offsets zero and one.
+fn average(stops: &[(f64, u32)], linear: bool) -> u32 {
+    let mut sums = [0.; 4];
+    let mut add = |color: u32, share: f64| {
+        for (sum, value) in sums.iter_mut().zip(channels(color, linear)) {
+            *sum += value * share;
+        }
+    };
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return 0 };
+    add(first.1, first.0);
+    add(last.1, 1. - last.0);
+    for pair in stops.windows(2) {
+        let share = (pair[1].0 - pair[0].0) / 2.;
+        add(pair[0].1, share);
+        add(pair[1].1, share);
+    }
+    joined(sums, linear)
+}
+
+/// Alpha, red, green and blue in the color space of a gradient.
+fn channels(color: u32, linear: bool) -> [f64; 4] {
+    let mut out = [24, 16, 8, 0].map(|shift| f64::from(color >> shift & 255) / 255.);
+    if linear {
+        for value in &mut out[1..] {
+            *value = linear_light(*value);
+        }
+    }
+    out
+}
+
+fn joined(mut channels: [f64; 4], linear: bool) -> u32 {
+    if linear {
+        for value in &mut channels[1..] {
+            *value = if *value <= 0.0031308 { *value * 12.92 } else { 1.055 * value.powf(1. / 2.4) - 0.055 };
+        }
+    }
+    channels.into_iter().fold(0, |color, value| color << 8 | (value * 255.).round().clamp(0., 255.) as u32)
+}
+
+impl Gradient {
+    /// The unlimited position of a point. None is beside the gradient.
+    fn position(&self, point: Point) -> Option<f64> {
+        match self.kind {
+            GradientKind::Linear(a, b) => {
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                Some(((point.0 - a.0) * dx + (point.1 - a.1) * dy) / (dx * dx + dy * dy))
+            }
+            GradientKind::Radial { center, focus, radius, inner } => between_circles(point, center, focus, radius, inner),
+        }
+    }
+}
+
 /// The largest position whose interpolated circle passes through a point.
 /// https://www.w3.org/TR/SVG2/pservers.html#RadialGradientNotes
 fn between_circles(point: Point, center: Point, focus: Point, radius: f64, inner: f64) -> Option<f64> {
@@ -1691,7 +1772,7 @@ fn between_circles(point: Point, center: Point, focus: Point, radius: f64, inner
     let b = q.0 * d.0 + q.1 * d.1 + inner * grow;
     let c = q.0 * q.0 + q.1 * q.1 - inner * inner;
     let valid = |t: &f64| t.is_finite() && inner + t * grow >= 0.;
-    if a.abs() < 1e-12 {
+    if a.abs() <= 1e-9 * (d.0 * d.0 + d.1 * d.1 + grow * grow) {
         return Some(c / (2. * b)).filter(valid);
     }
     let root = b * b - a * c;
@@ -1719,50 +1800,20 @@ impl Brush {
             Self::Gradient(gradient) => gradient,
         };
         let point = gradient.inverse.point(point);
-        let mut position = match gradient.kind {
-            GradientKind::Linear(a, b) => {
-                let dx = b.0 - a.0;
-                let dy = b.1 - a.1;
-                let length = dx * dx + dy * dy;
-                if length == 0. {
-                    1.
-                } else {
-                    ((point.0 - a.0) * dx + (point.1 - a.1) * dy) / length
-                }
-            }
-            GradientKind::Radial {
-                center,
-                focus,
-                radius,
-                inner,
-            } => {
-                if inner > 0. {
-                    match between_circles(point, center, focus, radius, inner) {
-                        Some(position) => position,
-                        None => return 0,
-                    }
-                } else if radius == 0. {
-                    1.
-                } else {
-                    let d = (point.0 - focus.0, point.1 - focus.1);
-                    let c = (focus.0 - center.0, focus.1 - center.1);
-                    let a = d.0 * d.0 + d.1 * d.1;
-                    if a < 1e-20 {
-                        0.
-                    } else {
-                        let b = 2. * (d.0 * c.0 + d.1 * c.1);
-                        let c = c.0 * c.0 + c.1 * c.1 - radius * radius;
-                        let lambda = (-b + (b * b - 4. * a * c).max(0.).sqrt()) / (2. * a);
-                        if lambda > 0. {
-                            1. / lambda
-                        } else {
-                            1.
-                        }
-                    }
-                }
-            }
+        let Some(position) = gradient.position(point) else {
+            return 0;
         };
-        position = match gradient.spread {
+        if let Some(average) = gradient.average {
+            // Where a pixel covers a complete period, as at the edge of a cone,
+            // single samples would only show noise.
+            let [a, b, c, d, _, _] = gradient.inverse.0;
+            let dense = |step: Point| gradient.position((point.0 + step.0, point.1 + step.1))
+                .is_some_and(|next| (next - position).abs() >= 1.);
+            if dense((a, b)) || dense((c, d)) {
+                return average;
+            }
+        }
+        let position = match gradient.spread {
             Spread::Pad => position.clamp(0., 1.),
             Spread::Repeat => position.rem_euclid(1.),
             Spread::Reflect => {
@@ -1788,19 +1839,23 @@ impl Brush {
         }
         let (left, a) = gradient.stops[index - 1];
         let (right, b) = gradient.stops[index];
-        interpolate(a, b, (position - left) / (right - left))
+        interpolate(a, b, (position - left) / (right - left), gradient.linear)
     }
 }
 
-fn interpolate(a: u32, b: u32, t: f64) -> u32 {
+fn interpolate(a: u32, b: u32, t: f64, linear: bool) -> u32 {
     // SVG gradients interpolate straight RGB and alpha independently (unlike
     // CSS gradients). A transparent-black stop therefore darkens a fade.
-    let channel = |shift: u32| {
-        let left = ((a >> shift) & 255) as f64;
-        let right = ((b >> shift) & 255) as f64;
-        ((left + (right - left) * t).round().clamp(0., 255.) as u32) << shift
-    };
-    channel(24) | channel(16) | channel(8) | channel(0)
+    if !linear {
+        let channel = |shift: u32| {
+            let left = ((a >> shift) & 255) as f64;
+            let right = ((b >> shift) & 255) as f64;
+            ((left + (right - left) * t).round().clamp(0., 255.) as u32) << shift
+        };
+        return channel(24) | channel(16) | channel(8) | channel(0);
+    }
+    let (from, to) = (channels(a, linear), channels(b, linear));
+    joined(std::array::from_fn(|at| from[at] + (to[at] - from[at]) * t), linear)
 }
 
 /// Used size supplied by a use element. An absent axis keeps the target's own.
@@ -2119,7 +2174,7 @@ impl Renderer<'_> {
             return Err("SVG expanded clip-node limit reached (32768).".into());
         }
         if self.active.len() >= MAX_DEPTH || self.active.contains(&index) {
-            return Err("SVG clipping/reference nesting limit or cycle reached.".into());
+            return Err("SVG clipping/reference nesting limit reached.".into());
         }
         self.active.push(index);
         Ok(())
@@ -2131,23 +2186,17 @@ impl Renderer<'_> {
         target_bounds: Option<Bounds>,
         matrix: Matrix,
     ) -> ImageResult<Option<Clip>> {
-        // CSS Masking 1: an unresolved/wrong-kind clip reference means no clip.
+        // CSS Masking 1: an unresolved, circular or wrong-kind clip reference
+        // means no clip.
         let Some(index) = self
             .ids
             .get(id)
             .copied()
-            .filter(|&i| self.nodes[i].name == "clipPath")
+            .filter(|&i| self.nodes[i].name == "clipPath" && !self.active.contains(&i))
         else {
             return Ok(None);
         };
-        let object = match self.nodes[index]
-            .attr("clipPathUnits")
-            .unwrap_or("userSpaceOnUse")
-        {
-            "userSpaceOnUse" => false,
-            "objectBoundingBox" => true,
-            _ => return Err("Unsupported SVG clipPathUnits.".into()),
-        };
+        let object = self.nodes[index].attr("clipPathUnits") == Some("objectBoundingBox");
         let units = if object {
             let Some(units) = target_bounds.and_then(Bounds::units) else {
                 return Ok(Some(Clip::Empty));
@@ -2199,11 +2248,11 @@ impl Renderer<'_> {
         let mut clip = match name.as_str() {
             "use" => {
                 if let Some(instance) = self.local_use(index, &style)? {
-                    if !matches!(self.nodes[instance.target].name.as_str(), "rect" | "circle" | "ellipse"
+                    // Only a direct reference to a shape, path or text clips.
+                    if matches!(self.nodes[instance.target].name.as_str(), "rect" | "circle" | "ellipse"
                         | "line" | "polygon" | "polyline" | "path" | "text") {
-                        return Err("SVG clipPath use must directly reference a supported basic shape, path or text.".into());
-                    }
-                    self.clip_child(instance.target, &style, matrix.multiply(instance.translation)?)?
+                        self.clip_child(instance.target, &style, matrix.multiply(instance.translation)?)?
+                    } else { Clip::Empty }
                 } else { Clip::Empty }
             }
             "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => {
@@ -2216,7 +2265,8 @@ impl Renderer<'_> {
                 let pieces = self.text(index, &style, matrix)?.pieces;
                 Clip::Union(pieces.iter().map(|(_, path)| Clip::geometry(path, matrix, false, &mut self.work)).collect::<ImageResult<_>>()?)
             }
-            _ => return Err(format!("SVG clipPath child {name:?} is not implemented; use shapes, paths or direct shape references.")),
+            // Groups and other content are not allowed here and add nothing.
+            _ => Clip::Empty,
         };
         // Fill/stroke/opacity do not affect clipping silhouettes. Only the
         // inherited clip-rule and explicit descendant clipping apply.
@@ -2265,26 +2315,18 @@ impl Renderer<'_> {
             .ids
             .get(id)
             .copied()
-            .filter(|&i| self.nodes[i].name == "mask")
+            .filter(|&i| self.nodes[i].name == "mask" && !self.active.contains(&i))
         else {
             self.work.tick(pixels.len() / 8)?;
             pixels.fill(0); // Invalid mask images are transparent black.
             return Ok(());
         };
-        if self.active.len() >= MAX_DEPTH || self.active.contains(&index) {
-            return Err("SVG masking/reference nesting limit or cycle reached.".into());
+        if self.active.len() >= MAX_DEPTH {
+            return Err("SVG masking/reference nesting limit reached.".into());
         }
         let node = self.nodes[index].clone();
-        let object_region = match node.attr("maskUnits").unwrap_or("objectBoundingBox") {
-            "userSpaceOnUse" => false,
-            "objectBoundingBox" => true,
-            _ => return Err("Unsupported SVG maskUnits.".into()),
-        };
-        let object_content = match node.attr("maskContentUnits").unwrap_or("userSpaceOnUse") {
-            "userSpaceOnUse" => false,
-            "objectBoundingBox" => true,
-            _ => return Err("Unsupported SVG maskContentUnits.".into()),
-        };
+        let object_region = node.attr("maskUnits") != Some("userSpaceOnUse");
+        let object_content = node.attr("maskContentUnits") == Some("objectBoundingBox");
         let has_region = ["x", "y", "width", "height"]
             .iter()
             .any(|name| node.attr(name).is_some());
@@ -2300,10 +2342,10 @@ impl Renderer<'_> {
             } else {
                 self.viewport
             };
-            let x = length(node.attr("x").unwrap_or("-10%"), reference.0)?;
-            let y = length(node.attr("y").unwrap_or("-10%"), reference.1)?;
-            let w = length(node.attr("width").unwrap_or("120%"), reference.0)?;
-            let h = length(node.attr("height").unwrap_or("120%"), reference.1)?;
+            let x = number_attr(&node, "x", -0.1 * reference.0, reference.0)?;
+            let y = number_attr(&node, "y", -0.1 * reference.1, reference.1)?;
+            let w = number_attr(&node, "width", 1.2 * reference.0, reference.0)?;
+            let h = number_attr(&node, "height", 1.2 * reference.1, reference.1)?;
             if w <= 0. || h <= 0. {
                 self.work.tick(pixels.len() / 8)?;
                 pixels.fill(0);
@@ -2356,7 +2398,7 @@ impl Renderer<'_> {
         }
         let painted = self.leave(outer);
         let alpha = mode.unwrap_or(style.mask_alpha);
-        mask_pixels(&layer, alpha, target, self.width, pixels, &mut self.work)?;
+        mask_pixels(&layer, alpha, style.linear_light, target, self.width, pixels, &mut self.work)?;
         self.retire(layer, self.width, painted)
     }
 
@@ -2397,7 +2439,7 @@ impl Renderer<'_> {
         matrix: Matrix,
         bounds: Bounds,
     ) -> ImageResult<Option<Brush>> {
-        let id = match paint {
+        let (target, fallback) = match paint {
             Paint::None => return Ok(None),
             Paint::Unavailable => return Err("SVG computed paint is unavailable.".into()),
             Paint::Solid(color) => return Ok(Some(Brush::Solid(*color))),
@@ -2409,156 +2451,93 @@ impl Renderer<'_> {
                 let matrix = self.origin.multiply(context.matrix)?;
                 return self.brush(&context.paint, context.color, matrix, context.bounds);
             }
-            Paint::Server(id, fallback) => {
-                let target = self.ids.get(id.as_ref()).copied().filter(|&at| {
-                    matches!(self.nodes[at].name.as_str(), "linearGradient" | "radialGradient" | "pattern")
-                });
-                match (target, fallback) {
-                    (Some(target), _) => target,
-                    (None, Fallback::None) => return Ok(None),
-                    (None, Fallback::Current) => return Ok(Some(Brush::Solid(current))),
-                    (None, Fallback::Solid(color)) => return Ok(Some(Brush::Solid(*color))),
-                }
-            }
+            Paint::Server(id, fallback) => (self.ids.get(id.as_ref()).copied(), *fallback),
         };
-        let mut index = id;
-        let host = index;
-        let kind = self.nodes[index].name.clone();
-        if kind == "pattern" {
-            return self.pattern(index, matrix, bounds);
-        }
-        if !matches!(kind.as_str(), "linearGradient" | "radialGradient") {
-            return Err("SVG paint servers must be gradients or patterns.".into());
-        }
+        let server = match target {
+            Some(at) if self.nodes[at].name == "pattern" => self.pattern(at, matrix, bounds)?,
+            Some(at) if gradient(&self.nodes[at]) => self.gradient(at, matrix, bounds)?,
+            _ => None,
+        };
+        Ok(match (server, fallback) {
+            (Some(brush), _) => brush,
+            (None, Fallback::None) => None,
+            (None, Fallback::Current) => Some(Brush::Solid(current)),
+            (None, Fallback::Solid(color)) => Some(Brush::Solid(color)),
+        })
+    }
+
+    /// A gradient for a shape. The outer None leaves the fallback of the paint
+    /// and the inner one paints nothing.
+    fn gradient(&mut self, host: usize, matrix: Matrix, bounds: Bounds) -> ImageResult<Option<Option<Brush>>> {
         let mut attrs = Attributes::new();
         let mut stops = None;
-        let mut visited = Vec::new();
-        loop {
-            if visited.len() >= 16 || visited.contains(&index) {
-                return Err("SVG gradient reference cycle or depth limit reached.".into());
-            }
-            visited.push(index);
+        let mut visited = std::collections::HashSet::new();
+        // Attributes and stops come from the first template that has them. A
+        // reference that is missing, circular or of another kind ends the chain.
+        let mut next = Some(host);
+        while let Some(index) = next.filter(|&at| gradient(&self.nodes[at]) && !visited.contains(&at)) {
+            visited.insert(index);
             let node = &self.nodes[index];
-            if !matches!(node.name.as_str(), "linearGradient" | "radialGradient") {
-                return Err("SVG gradient references must target gradients.".into());
-            }
+            self.work.tick(node.attrs.len() + node.children.len() + 1)?;
             for (key, value) in &node.attrs {
                 if !attrs.iter().any(|(old, _)| old == key) {
                     attrs.push((key.clone(), value.clone()));
                 }
             }
             if stops.is_none() {
-                let children: Vec<usize> = node
-                    .children
-                    .iter()
-                    .copied()
-                    .filter(|&i| self.nodes[i].name == "stop")
-                    .collect();
+                let children: Vec<usize> = node.children.iter().copied().filter(|&i| self.nodes[i].name == "stop").collect();
                 if !children.is_empty() {
                     stops = Some(children);
                 }
             }
-            if let Some(href) = node.attr("href").or_else(|| node.attr("xlink:href")) {
-                let id = crate::svg_reference::fragment(href)
-                    .ok_or("SVG gradients cannot fetch external references.")?;
-                index = *self
-                    .ids
-                    .get(id)
-                    .ok_or("SVG gradient reference was not found.")?;
-            } else {
-                break;
-            }
+            next = self.template(index);
         }
-        let attr = |name: &str| {
-            attrs
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.as_str())
-        };
-        let object_units = match attr("gradientUnits").unwrap_or("objectBoundingBox") {
-            "objectBoundingBox" => true,
-            "userSpaceOnUse" => false,
-            _ => return Err("Unsupported SVG gradient units.".into()),
-        };
+        let radial = self.nodes[host].name == "radialGradient";
+        let merged = Node { name: String::new(), attrs, children: Vec::new(), parent: None, text: String::new() };
+        let object_units = merged.attr("gradientUnits") != Some("userSpaceOnUse");
         let unit_matrix = if object_units {
-            let w = bounds.right - bounds.left;
-            let h = bounds.bottom - bounds.top;
-            if w <= 0. || h <= 0. {
+            // Without a box in both directions the paint has no effect.
+            let Some(units) = bounds.units() else {
                 return Ok(None);
-            }
-            Matrix([w, 0., 0., h, bounds.left, bounds.top])
+            };
+            units
         } else {
             Matrix::ID
         };
         let gradient_matrix = matrix
             .multiply(unit_matrix)?
-            .multiply(transform(attr("gradientTransform"))?)?;
+            .multiply(transform(merged.attr("gradientTransform"))?)?;
         let Some(inverse) = gradient_matrix.inverse() else {
-            return Ok(None);
+            return Ok(Some(None));
         };
-        let viewport = if object_units {
-            (1., 1.)
+        let viewport = if object_units { (1., 1.) } else { self.viewport };
+        let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
+        let x = |key, share: f64| number_attr(&merged, key, viewport.0 * share, viewport.0);
+        let y = |key, share: f64| number_attr(&merged, key, viewport.1 * share, viewport.1);
+        // A negative radius is an error and leaves the initial one.
+        let radius = |key, initial: f64| number_attr(&merged, key, initial, diagonal).map(|radius| if radius < 0. { initial } else { radius });
+        let kind = if radial {
+            let center = (x("cx", 0.5)?, y("cy", 0.5)?);
+            let focus = (number_attr(&merged, "fx", center.0, viewport.0)?, number_attr(&merged, "fy", center.1, viewport.1)?);
+            GradientKind::Radial { center, focus, radius: radius("r", diagonal / 2.)?, inner: radius("fr", 0.)? }
         } else {
-            self.viewport
+            GradientKind::Linear((x("x1", 0.)?, y("y1", 0.)?), (x("x2", 1.)?, y("y2", 0.)?))
         };
-        let x = |key, default| length(attr(key).unwrap_or(default), viewport.0);
-        let y = |key, default| length(attr(key).unwrap_or(default), viewport.1);
-        let kind = if kind == "linearGradient" {
-            GradientKind::Linear(
-                (x("x1", "0%")?, y("y1", "0%")?),
-                (x("x2", "100%")?, y("y2", "0%")?),
-            )
-        } else {
-            let center = (x("cx", "50%")?, y("cy", "50%")?);
-            let radius = length(
-                attr("r").unwrap_or("50%"),
-                viewport.0.hypot(viewport.1) / 2f64.sqrt(),
-            )?;
-            if radius < 0. {
-                return Err("SVG gradient radius cannot be negative.".into());
-            }
-            let inner = length(
-                attr("fr").unwrap_or("0"),
-                viewport.0.hypot(viewport.1) / 2f64.sqrt(),
-            )?
-            .max(0.);
-            let mut focus = (
-                attr("fx").map_or(Ok(center.0), |v| length(v, viewport.0))?,
-                attr("fy").map_or(Ok(center.1), |v| length(v, viewport.1))?,
-            );
-            let d = (focus.0 - center.0).hypot(focus.1 - center.1);
-            if inner == 0. && radius > 0. && d >= radius {
-                let scale = radius * (1. - 1e-9) / d;
-                focus = (
-                    center.0 + (focus.0 - center.0) * scale,
-                    center.1 + (focus.1 - center.1) * scale,
-                );
-            }
-            GradientKind::Radial {
-                center,
-                focus,
-                radius,
-                inner,
-            }
+        let spread = match merged.attr("spreadMethod") {
+            Some("repeat") => Spread::Repeat,
+            Some("reflect") => Spread::Reflect,
+            _ => Spread::Pad,
         };
-        let spread = match attr("spreadMethod").unwrap_or("pad") {
-            "pad" => Spread::Pad,
-            "repeat" => Spread::Repeat,
-            "reflect" => Spread::Reflect,
-            _ => return Err("Unsupported SVG gradient spread method.".into()),
-        };
-        let mut colors = Vec::new();
+        let mut colors: Vec<(f64, u32)> = Vec::new();
         let mut last = 0f64;
         for stop in stops.unwrap_or_default() {
             if colors.len() >= 256 {
                 return Err("SVG gradient stop limit reached (256).".into());
             }
             self.work.tick(1)?;
-            let node = &self.nodes[stop];
-            let offset = length(node.attr("offset").unwrap_or("0"), 1.)?
-                .clamp(0., 1.)
-                .max(last);
+            let offset = self.nodes[stop].attr("offset").map_or(Ok(None), |text| presentation::alpha(text.trim()))?.unwrap_or(0.).max(last);
             last = offset;
+            // Stops of a template inherit as if they were in the gradient itself.
             let parent_style = self.styles[host].clone();
             let style = self.style(stop, &parent_style)?;
             if style.stop_current&&!style.color_known {return Err("SVG computed color is unavailable.".into());}
@@ -2570,12 +2549,28 @@ impl Renderer<'_> {
             let alpha = ((color >> 24) as f64 * style.stop_alpha).round() as u32;
             colors.push((offset, (color & 0x00ff_ffff) | (alpha << 24)));
         }
-        Ok(Some(Brush::Gradient(Gradient {
-            inverse,
-            kind,
-            spread,
-            stops: colors,
-        })))
+        let Some(&(_, end)) = colors.last() else {
+            return Ok(Some(None));
+        };
+        let degenerate = match kind {
+            GradientKind::Linear(a, b) => a == b,
+            GradientKind::Radial { radius, .. } => radius == 0.,
+        };
+        if degenerate || colors.len() == 1 {
+            return Ok(Some(Some(Brush::Solid(end))));
+        }
+        // The direct reference selects the color space, not its templates.
+        let linear = self.styles[host].linear_light;
+        let average = if matches!(spread, Spread::Pad) { None } else { Some(average(&colors, linear)) };
+        Ok(Some(Some(Brush::Gradient(Gradient { inverse, kind, spread, stops: colors, linear, average }))))
+    }
+
+    /// The element whose attributes and content complete a paint server.
+    fn template(&self, index: usize) -> Option<usize> {
+        let node = &self.nodes[index];
+        // Resources of other documents are never requested.
+        let href = node.attr("href").or_else(|| node.attr("xlink:href"))?;
+        self.ids.get(crate::svg_reference::fragment(href.trim())?).copied()
     }
 
     /// The stroke outline of a shape and the matrix that places it.
@@ -2756,8 +2751,12 @@ impl Renderer<'_> {
         pixels: &mut [u32],
         size: Option<UseSize>,
     ) -> ImageResult<()> {
-        if self.active.len() >= MAX_DEPTH || self.active.contains(&index) {
-            return Err("SVG rendering/reference nesting limit or cycle reached.".into());
+        if self.active.contains(&index) {
+            // A circular reference has no effect.
+            return Ok(());
+        }
+        if self.active.len() >= MAX_DEPTH {
+            return Err("SVG rendering/reference nesting limit reached.".into());
         }
         self.work.tick(1)?;
         if index != 0 && (document::inert(&self.nodes[index].name) || !document::admitted(&self.nodes[index])) {
@@ -3169,7 +3168,8 @@ mod tests {
         assert_eq!(at(&image, 18, 8), 0xff000000);
         assert_eq!(at(&image, 22, 8), 0xff40c080);
         assert_eq!(at(&image, 28, 8), 0xffff0000);
-        reject(r#"<g style="mix-blend-mode:unknown"/>"#, "mix-blend-mode");
+        let unknown = svg(r#"<rect width="32" height="32" fill="red" style="mix-blend-mode:unknown"/>"#);
+        assert_eq!(at(&unknown, 5, 5), 0xffff0000);
     }
 
     #[test]
@@ -3189,7 +3189,8 @@ mod tests {
         let collapsed = svg(r#"<path d="M1 2 H11" transform="translate(0 6) scale(1 0)"
             stroke="red" stroke-width="4" vector-effect="non-scaling-stroke"/>"#);
         assert!(collapsed.pixels.iter().all(|&p| p == 0));
-        reject(r#"<path d="M0 0 H1" vector-effect="fixed-position"/>"#, "vector-effect");
+        let unknown = svg(r#"<path d="M0 16H32" stroke="red" stroke-width="8" vector-effect="fixed-position"/>"#);
+        assert_eq!(at(&unknown, 5, 16), 0xffff0000);
     }
 
     #[test]
@@ -3232,10 +3233,8 @@ mod tests {
         assert_eq!(at(&bitmap, 3, 23), 0xffffa500);
         let external = svg(r#"<use href="https://example.invalid/logo.svg#x"/><rect width="4" height="4" fill="red"/>"#);
         assert_eq!((at(&external, 1, 1), at(&external, 9, 9)), (0xffff0000, 0));
-        reject(
-            r#"<style>g:has(rect) {fill:red}</style><rect width="30" height="30"/>"#,
-            "selectors",
-        );
+        let dropped = svg(r#"<style>g:has(rect) {fill:red}</style><rect width="30" height="30"/>"#);
+        assert_eq!(at(&dropped, 3, 3), 0xff000000);
         reject(
             r#"<rect width="30" height="30" style="d:path('M0 0')"/>"#,
             "geometry",
@@ -3276,10 +3275,8 @@ mod tests {
             r##"<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="8" spreadMethod="repeat"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="32" height="32" fill="url(#g)"/>"##,
         );
         assert_eq!(at(&spread, 2, 10), at(&spread, 10, 10));
-        reject(
-            r##"<defs><linearGradient id="a" href="#a"/></defs><rect width="10" height="10" fill="url(#a)"/>"##,
-            "cycle",
-        );
+        let looped = svg(r##"<defs><linearGradient id="a" href="#a"/></defs><rect width="10" height="10" fill="url(#a)"/>"##);
+        assert!(looped.pixels.iter().all(|&p| p == 0));
     }
 
     #[test]
@@ -3291,7 +3288,6 @@ mod tests {
             vec![0xff000000; 4]
         );
         reject("<foreignObject/>", "static");
-        reject("<rect filter='url(https://example.invalid/f.svg#x)'/>", "local");
         reject("<rect width='3'height='4'/>", "whitespace");
         reject("<rect width='3' width='4'/>", "Duplicate");
         reject("<title>&unknown;</title>", "character references");
@@ -3411,46 +3407,26 @@ mod tests {
 
     #[test]
     fn svg_effect_cycles_unsupported_inputs_and_shared_layer_limit() {
-        reject(
-            r##"<clipPath id="c" clip-path="url(#c)"><rect width="32" height="32"/></clipPath><rect width="32" height="32" clip-path="url(#c)"/>"##,
-            "cycle",
-        );
-        reject(
-            r##"<mask id="m"><rect width="32" height="32" fill="white" mask="url(#m)"/></mask><rect width="32" height="32" mask="url(#m)"/>"##,
-            "cycle",
-        );
-        reject(
-            r##"<clipPath id="c"><g><rect width="32" height="32"/></g></clipPath><rect width="32" height="32" clip-path="url(#c)"/>"##,
-            "clipPath child",
-        );
-        reject(
-            r##"<path id="p" d="M0 0H20V20H0Z"/><use id="u" href="#p"/><clipPath id="c"><use href="#u"/></clipPath><rect width="32" height="32" clip-path="url(#c)"/>"##,
-            "directly reference",
-        );
-        reject(
-            r#"<rect width="32" height="32" clip-path="url(https://example.invalid/clip.svg#c)"/>"#,
-            "external",
-        );
-        reject(
-            r#"<rect width="32" height="32" mask="url(data:image/svg+xml,x)"/>"#,
-            "external",
-        );
-        reject(
-            r##"<rect width="32" height="32" clip-path="url('#c)"/>"##,
-            "quoted",
-        );
-        reject(
-            r##"<rect width="32" height="32" mask="url(#a),url(#b)"/>"##,
-            "external",
-        );
-        reject(
-            r#"<mask color-interpolation="linearRGB"/>"#,
-            "not implemented",
-        );
-        reject(
-            r##"<clipPath id="c" clipPathUnits="bad"/><rect width="32" height="32" clip-path="url(#c)"/>"##,
-            "clipPathUnits",
-        );
+        // Broken and circular clip references clip nothing. For a mask they are
+        // a transparent layer.
+        const PAINTED: u32 = 0xff0000ff;
+        for (definitions, attribute, expected) in [
+            (r##"<clipPath id="c" clip-path="url(#c)"><rect width="32" height="32"/></clipPath>"##, r##"clip-path="url(#c)""##, PAINTED),
+            (r##"<mask id="m"><rect width="32" height="32" fill="white" mask="url(#m)"/></mask>"##, r##"mask="url(#m)""##, 0),
+            // Only shapes, text and direct references to them clip.
+            (r##"<clipPath id="c"><g><rect width="32" height="32"/></g></clipPath>"##, r##"clip-path="url(#c)""##, 0),
+            (r##"<path id="p" d="M0 0H20V20H0Z"/><use id="u" href="#p"/><clipPath id="c"><use href="#u"/></clipPath>"##, r##"clip-path="url(#c)""##, 0),
+            ("", r#"clip-path="url(https://example.invalid/clip.svg#c)""#, PAINTED),
+            ("", r#"mask="url(data:image/svg+xml,x)""#, 0),
+            ("", r##"clip-path="url('#c)""##, PAINTED),
+            (r##"<clipPath id="c" clipPathUnits="bad"/>"##, r##"clip-path="url(#c)""##, 0),
+        ] {
+            let bitmap = svg(&format!(r##"<defs>{definitions}</defs><rect width="32" height="32" fill="blue" {attribute}/>"##));
+            assert_eq!(at(&bitmap, 5, 5), expected, "{definitions} {attribute}");
+        }
+        // Valid syntax that is not implemented stays explicit.
+        reject(r##"<rect width="32" height="32" mask="url(#a),url(#b)"/>"##, "not implemented");
+        reject(r#"<rect width="32" height="32" clip-path="circle(4px)"/>"#, "not implemented");
         let definitions = (0..10)
             .map(|i| format!(r##"<mask id="m{i}" mask="url(#m{})"/>"##, i + 1))
             .collect::<String>();
@@ -3571,6 +3547,9 @@ mod text_tests;
 #[cfg(test)]
 #[path="image_svg_servers_tests.rs"]
 mod servers_tests;
+#[cfg(test)]
+#[path="image_svg_paint_recovery_tests.rs"]
+mod paint_recovery_tests;
 #[cfg(test)]
 #[path="image_svg_document_tests.rs"]
 mod document_tests;

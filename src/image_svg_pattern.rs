@@ -55,15 +55,17 @@ impl Tile {
 }
 
 impl Renderer<'_> {
-    /// Render a pattern for a shape. None paints nothing.
-    pub(super) fn pattern(&mut self, index: usize, matrix: Matrix, bounds: Bounds) -> ImageResult<Option<Brush>> {
+    /// Render a pattern for a shape. The outer None leaves the fallback of the
+    /// paint and the inner one paints nothing.
+    pub(super) fn pattern(&mut self, index: usize, matrix: Matrix, bounds: Bounds) -> ImageResult<Option<Option<Brush>>> {
         // Attributes and content come from the first template that has them.
         let mut attrs = Attributes::new();
         let mut content = None;
-        let mut visited = Vec::new();
+        // A reference that is missing, circular or of another kind ends the chain.
+        let mut visited = std::collections::HashSet::new();
         let mut next = Some(index);
-        while let Some(at) = next.filter(|at| !visited.contains(at) && visited.len() < 16) {
-            visited.push(at);
+        while let Some(at) = next.filter(|at| self.nodes[*at].name == "pattern" && !visited.contains(at)) {
+            visited.insert(at);
             let node = &self.nodes[at];
             self.work.tick(node.attrs.len() + node.children.len() + 1)?;
             for (key, value) in &node.attrs {
@@ -71,21 +73,23 @@ impl Renderer<'_> {
                     attrs.push((key.clone(), value.clone()));
                 }
             }
-            if content.is_none() && !node.children.is_empty() {
+            // Text and descriptions are no content.
+            let content_here = |&child: &usize| !matches!(self.nodes[child].name.as_str(), "#text" | "title" | "desc" | "metadata");
+            if content.is_none() && node.children.iter().any(content_here) {
                 content = Some(at);
             }
-            next = match node.attr("href").or_else(|| node.attr("xlink:href")) {
-                Some(href) => {
-                    let id = crate::svg_reference::fragment(href).ok_or("SVG patterns cannot fetch external references.")?;
-                    self.ids.get(id).copied().filter(|&at| self.nodes[at].name == "pattern")
-                }
-                None => None,
-            };
+            next = self.template(at);
         }
-        // A pattern used by its own content paints nothing there.
-        let Some(content) = content.filter(|at| !self.active.contains(at) && self.active.len() < MAX_DEPTH) else {
-            return Ok(None);
+        let Some(content) = content else {
+            return Ok(Some(None));
         };
+        if self.active.contains(&content) {
+            // The reference from a pattern's own content is circular.
+            return Ok(None);
+        }
+        if self.active.len() >= MAX_DEPTH {
+            return Err("SVG pattern nesting limit reached.".into());
+        }
         let pattern = Node { name: "pattern".into(), attrs, children: Vec::new(), parent: None, text: String::new() };
         let object = |key: &str, default: &str| match pattern.attr(key).unwrap_or(default) {
             "objectBoundingBox" => true,
@@ -97,6 +101,7 @@ impl Renderer<'_> {
         let view_box = parse_view_box(&pattern)?;
         let units = bounds.units();
         if units.is_none() && (object_tile || object_content && view_box.is_none()) {
+            // Without a box in both directions the paint has no effect.
             return Ok(None);
         }
         let reference = if object_tile { (1., 1.) } else { self.viewport };
@@ -108,11 +113,11 @@ impl Renderer<'_> {
             (width, height) = (width * w, height * h);
         }
         if width <= 0. || height <= 0. || view_box.is_some_and(|[_, _, w, h]| w == 0. || h == 0.) {
-            return Ok(None);
+            return Ok(Some(None));
         }
         let space = matrix.multiply(transform(pattern.attr("patternTransform"))?)?.multiply(Matrix([1., 0., 0., 1., x, y]))?;
         let Some(inverse) = space.inverse() else {
-            return Ok(None);
+            return Ok(Some(None));
         };
         let side = |length: f64, a: f64, b: f64| (length * a.hypot(b)).round().clamp(1., MAX_TILE_SIDE);
         let columns = side(width, space.0[0], space.0[1]);
@@ -125,19 +130,58 @@ impl Renderer<'_> {
             (Matrix::ID, self.viewport)
         };
         let raster = Matrix([columns / width, 0., 0., rows / height, 0., 0.]).multiply(inner)?;
-        // The tile is a separate canvas. Its edges clip the content.
-        let outer = (self.enter(columns as usize, rows as usize, Matrix::ID)?, std::mem::replace(&mut self.viewport, viewport));
-        let mut pixels = self.layer()?;
-        self.active.push(content);
-        let style = self.styles[content].clone();
-        for child in self.nodes[content].children.clone() {
-            self.element(child, &style, raster, &mut pixels, None)?;
+        let (columns, rows) = (columns as usize, rows as usize);
+        // The tile is a separate canvas. Its edges clip the content, unless the
+        // overflow is visible and other tiles receive it.
+        let mut reach = usize::from(self.styles[index].overflow_visible);
+        let pixels = loop {
+            let count = 2 * reach + 1;
+            let size = columns.checked_mul(count).zip(rows.checked_mul(count)).filter(|(w, h)| w.checked_mul(*h).is_some_and(|area| area <= MAX_LAYERS));
+            let (width, height) = size.ok_or("SVG pattern overflow limit reached (8 million pixels).")?;
+            let place = Matrix([1., 0., 0., 1., (columns * reach) as f64, (rows * reach) as f64]).multiply(raster)?;
+            let outer = (self.enter(width, height, Matrix::ID)?, std::mem::replace(&mut self.viewport, viewport));
+            let mut pixels = self.layer()?;
+            self.active.push(content);
+            // The content inherits as if it were in the pattern itself.
+            let style = self.styles[index].clone();
+            for child in self.nodes[content].children.clone() {
+                self.element(child, &style, place, &mut pixels, None)?;
+            }
+            self.active.pop();
+            self.work.layers -= pixels.len();
+            let painted = self.leave(outer.0);
+            self.viewport = outer.1;
+            if reach == 0 {
+                break pixels;
+            }
+            let open = !painted.is_empty() && (painted.left == 0 || painted.top == 0 || painted.right == width || painted.bottom == height);
+            if !open {
+                break self.overlapped(&pixels, (columns, rows), count)?;
+            }
+            reach = reach * 2 + 1;
+        };
+        let tile = Tile { inverse, size: (width, height), columns, rows, pixels };
+        Ok(Some(Some(Brush::Pattern(tile))))
+    }
+
+    /// One tile with the overflow of its neighbors. Tiles paint from left to
+    /// right in rows from top to bottom, so later ones cover earlier ones.
+    fn overlapped(&mut self, content: &[u32], (columns, rows): (usize, usize), count: usize) -> ImageResult<Vec<u32>> {
+        self.work.tick(content.len() / 2 + 1)?;
+        let mut tile = reserved(columns * rows)?;
+        tile.resize(columns * rows, 0);
+        for row in (0..count).rev() {
+            for column in (0..count).rev() {
+                for y in 0..rows {
+                    let from = (row * rows + y) * columns * count + column * columns;
+                    for (pixel, source) in tile[y * columns..].iter_mut().zip(&content[from..from + columns]) {
+                        if source >> 24 != 0 {
+                            blend(pixel, *source, 1.);
+                        }
+                    }
+                }
+            }
         }
-        self.active.pop();
-        self.work.layers -= pixels.len();
-        let tile = Tile { inverse, size: (width, height), columns: self.width, rows: self.height, pixels };
-        self.leave(outer.0);
-        self.viewport = outer.1;
-        Ok(Some(Brush::Pattern(tile)))
+        Ok(tile)
     }
 }

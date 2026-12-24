@@ -82,17 +82,13 @@ fn angle(text: &str) -> Option<f64> {
 }
 
 /// A marker property value: a local target or none. None is invalid.
-pub(super) fn reference(text: &str) -> ImageResult<Option<Option<Arc<str>>>> {
+/// A resource of another document is never requested and paints no marker.
+pub(super) fn reference(text: &str) -> Option<Option<Arc<str>>> {
     if text.eq_ignore_ascii_case("none") {
-        return Ok(Some(None));
+        return Some(None);
     }
-    if !text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
-        return Ok(None);
-    }
-    let Some(inner) = text[4..].strip_suffix(')') else { return Ok(None) };
-    let id = crate::svg_reference::fragment(inner.trim().trim_matches(['\'', '"']))
-        .ok_or("SVG markers cannot fetch external references.")?;
-    Ok(Some((!id.is_empty()).then(|| id.into())))
+    let (id, rest) = crate::svg_reference::leading_url(text)?;
+    rest.is_empty().then(|| (!id.is_empty()).then(|| id.into()))
 }
 
 impl Renderer<'_> {
@@ -130,8 +126,22 @@ impl Renderer<'_> {
             // A marker's own content cannot draw the same marker again.
             (self.nodes[at].name == "marker" && !self.active.contains(&at)).then_some(at)
         });
-        if targets.iter().all(Option::is_none) || self.active.len() >= MAX_DEPTH {
+        if targets.iter().all(Option::is_none) {
             return Ok(());
+        }
+        if self.active.len() >= MAX_DEPTH {
+            return Err("SVG marker nesting limit reached.".into());
+        }
+        // Markers follow the width that is painted, which a non-scaling stroke
+        // keeps while the element's own space is scaled.
+        let mut width = style.width;
+        if style.non_scaling_stroke {
+            let [a, b, c, d, _, _] = matrix.0;
+            let scale = (a * d - b * c).abs().sqrt();
+            if scale == 0. {
+                return Ok(());
+            }
+            width /= scale;
         }
         let vertices = self.vertices(index, style, matrix)?;
         let [start, middle, end] = targets;
@@ -143,9 +153,9 @@ impl Renderer<'_> {
         for (at, vertex) in vertices.into_iter().enumerate() {
             self.work.tick(1)?;
             self.work.segments = segments;
-            if let Some(marker) = start.filter(|_| at == 0) { self.marker(marker, vertex, true, style.width, matrix, pixels)?; }
-            if let Some(marker) = middle.filter(|_| at > 0 && at < last) { self.marker(marker, vertex, false, style.width, matrix, pixels)?; }
-            if let Some(marker) = end.filter(|_| at == last) { self.marker(marker, vertex, false, style.width, matrix, pixels)?; }
+            if let Some(marker) = start.filter(|_| at == 0) { self.marker(marker, vertex, true, width, matrix, pixels)?; }
+            if let Some(marker) = middle.filter(|_| at > 0 && at < last) { self.marker(marker, vertex, false, width, matrix, pixels)?; }
+            if let Some(marker) = end.filter(|_| at == last) { self.marker(marker, vertex, false, width, matrix, pixels)?; }
         }
         self.contexts.pop();
         Ok(())
@@ -153,8 +163,10 @@ impl Renderer<'_> {
 
     fn marker(&mut self, index: usize, vertex: Vertex, start: bool, stroke: f64, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
         let node = &self.nodes[index];
-        let width = number_attr(node, "markerWidth", 3., self.viewport.0)?;
-        let height = number_attr(node, "markerHeight", 3., self.viewport.1)?;
+        // A negative size is an error and leaves the initial one.
+        let size = |key, reference| number_attr(node, key, 3., reference).map(|size| if size < 0. { 3. } else { size });
+        let width = size("markerWidth", self.viewport.0)?;
+        let height = size("markerHeight", self.viewport.1)?;
         let view_box = parse_view_box(node)?;
         if width <= 0. || height <= 0. || view_box.is_some_and(|[_, _, w, h]| w == 0. || h == 0.) {
             return Ok(());
@@ -165,7 +177,7 @@ impl Renderer<'_> {
             let value = node.attr(key).unwrap_or("0").trim();
             match words.iter().position(|word| *word == value) {
                 Some(at) => Ok(origin + size * at as f64 / 2.),
-                None => length(value, size),
+                None => number_attr(node, key, 0., size),
             }
         };
         let anchor = fit.point((

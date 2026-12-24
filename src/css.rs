@@ -82,6 +82,9 @@ pub(crate) use touch_action::{TouchAction, specified as specified_touch_action};
 #[path="css_opacity.rs"]
 mod opacity;
 pub(crate) use opacity::{serialize as serialize_opacity, specified as specified_opacity, Specified as SpecifiedOpacity};
+#[path = "css_color_functions.rs"]
+mod color_functions;
+pub(crate) use color_functions::{color_function, ColorFunction};
 #[path="css_box_spacing.rs"]
 mod box_spacing;
 #[path="css_scroll_margin.rs"]

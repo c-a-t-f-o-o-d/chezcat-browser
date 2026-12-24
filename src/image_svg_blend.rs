@@ -1,6 +1,5 @@
 //! Blend modes for static SVG layers and filters in straight alpha.
 //! https://www.w3.org/TR/compositing-1/#blending
-use super::ImageResult;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum BlendMode {
@@ -116,12 +115,13 @@ impl BlendMode {
         })
     }
 
-    pub(super) fn parse(value: &str, parent: Self) -> ImageResult<Self> {
+    /// None is invalid.
+    pub(super) fn parse(value: &str, parent: Self) -> Option<Self> {
         let value = value.trim().to_ascii_lowercase();
         match value.as_str() {
-            "initial" | "unset" => Ok(Self::Normal),
-            "inherit" => Ok(parent),
-            value => Self::named(value).ok_or_else(|| "Unsupported SVG mix-blend-mode.".into()),
+            "initial" | "unset" | "revert" => Some(Self::Normal),
+            "inherit" => Some(parent),
+            value => Self::named(value),
         }
     }
 
@@ -209,11 +209,11 @@ mod tests {
     }
 
     #[test]
-    fn svg_blend_keywords_and_unsupported_modes() {
+    fn svg_blend_keywords_and_invalid_modes() {
         for value in ["normal", "INITIAL", " unset "] {
             assert_eq!(BlendMode::parse(value, Overlay).unwrap(), Normal);
         }
         assert_eq!(BlendMode::parse("Inherit", Overlay).unwrap(), Overlay);
-        assert!(BlendMode::parse("unknown", Normal).unwrap_err().contains("mix-blend-mode"));
+        assert_eq!(BlendMode::parse("unknown", Normal), None);
     }
 }
