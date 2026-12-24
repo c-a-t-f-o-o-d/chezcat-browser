@@ -61,6 +61,7 @@ pub(crate) use hit::{Drawing, DrawnElement, DrawnSource};
 #[path = "image_svg_sprite.rs"]
 mod sprite;
 pub(crate) use sprite::Sprite;
+pub(crate) use picture::LoadedPicture;
 
 const MAX_SOURCE: usize = 8 * 1024 * 1024; // Embedded pictures take most of a large document.
 const MAX_INLINE: usize = 1024 * 1024;
@@ -426,6 +427,8 @@ pub(crate) struct ComputedValues {
     variables: Option<stylesheet::Variables>,
     /// An element from another file, which brings its own declarations.
     foreign: bool,
+    /// The picture file that the element names.
+    picture: Option<Arc<LoadedPicture>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32,detached:bool }
@@ -446,7 +449,7 @@ impl PaintContext {
     }
 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false } }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false,picture:None } }
     pub(crate) fn set_window(&mut self, window: Option<Point>) { self.window = window; }
     /// The record of an element from another file.
     pub(crate) fn foreign() -> Self { Self { foreign: true, ..Self::new(16., 16.) } }
@@ -456,6 +459,7 @@ impl ComputedValues {
         if let Some(value) = window { self.window = value.window; }
         if !variables.is_empty() { self.variables = Some(Arc::new(variables)); }
     }
+    pub(crate) fn set_picture(&mut self, picture: Arc<LoadedPicture>) { self.picture = Some(picture); }
     /// Forget the window unless a value needs it, so that drawings without
     /// its units stay the same when the window changes.
     pub(crate) fn keep_window<'a>(&mut self, mut attributes: impl Iterator<Item = &'a str>) {

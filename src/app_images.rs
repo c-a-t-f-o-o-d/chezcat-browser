@@ -11,9 +11,9 @@ use std::sync::{Arc, Condvar, Mutex};
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Slot { Background, ScriptImage, ResponsiveImage, SvgFile }
+pub(super) enum Slot { Background, ScriptImage, ResponsiveImage, SvgFile, SvgPicture }
 
-enum Loaded { Image(crate::image::DecodedImage), SvgFile(Arc<crate::image::SvgSprite>) }
+enum Loaded { Image(crate::image::DecodedImage), Svg(svg_sprites::Resource) }
 
 impl Loaded {
     fn image(self) -> Result<crate::image::DecodedImage, String> {
@@ -24,7 +24,7 @@ impl Loaded {
         if let Self::Image(asset) = self { Some(asset) } else { None }
     }
     fn bytes(&self) -> Option<usize> {
-        match self { Self::Image(asset) => asset.retained_bytes().ok(), Self::SvgFile(_) => Some(0) }
+        match self { Self::Image(asset) => asset.retained_bytes().ok(), Self::Svg(_) => Some(0) }
     }
 }
 
@@ -196,7 +196,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
                 job.blocking.check(url)
             };
             let pool = crate::http::Pool::new(&job.cancel, trust).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
-            let kind = match job.slot { Slot::Background => "BACKGROUND IMAGE", Slot::SvgFile => "SVG FILE", _ => "IMAGE" };
+            let kind = match job.slot { Slot::Background => "BACKGROUND IMAGE", Slot::SvgFile => "SVG FILE", Slot::SvgPicture => "SVG PICTURE", _ => "IMAGE" };
             let response = pool.fetch_image(url, 8 * 1024 * 1024, origin, crate::http::FetchMode::Normal,
                 kind, &job.request.policy, usize::MAX, job.request.unmarked)?;
             events.extend(response.events);
@@ -216,7 +216,12 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     if file {
         let sprite = crate::image::SvgSprite::parse(&bytes, &check)?;
         events.push(format!("SVG FILE {}: {} bytes", job.request.source, sprite.bytes()));
-        return Ok(Loaded::SvgFile(Arc::new(sprite)));
+        return Ok(Loaded::Svg(svg_sprites::Resource::File(Arc::new(sprite))));
+    }
+    if job.slot == Slot::SvgPicture {
+        let picture = crate::image::SvgPicture::decode(&bytes, &check)?;
+        events.push(format!("SVG PICTURE {}: {picture:?}", job.request.source.chars().take(160).collect::<String>()));
+        return Ok(Loaded::Svg(svg_sprites::Resource::Picture(Arc::new(picture))));
     }
     let mut asset = crate::image::decode_asset_checked(&bytes, &check)?;
     loader::fit_image_budget(&mut asset, 0)?;
@@ -231,8 +236,8 @@ fn svg_type(content_type: &str) -> bool {
 }
 
 impl App {
-    pub(super) fn submit_svg_sprite(&mut self, request: DynamicImage) -> Result<(), String> {
-        self.submit_image(Slot::SvgFile, request)
+    pub(super) fn submit_svg_resource(&mut self, slot: Slot, request: DynamicImage) -> Result<(), String> {
+        self.submit_image(slot, request)
     }
 
     fn submit_image(&mut self, slot: Slot, request: DynamicImage) -> Result<(), String> {
@@ -321,13 +326,13 @@ impl App {
         let backgrounds_only = self.script_jobs_paused() || self.native_page_stopped();
         let Some(completion) = self.dynamic_images.as_ref().and_then(|worker| worker.poll(backgrounds_only)) else { return false; };
         if completion.epoch != self.script_epoch { return false; }
-        if completion.slot == Slot::SvgFile {
+        if matches!(completion.slot, Slot::SvgFile | Slot::SvgPicture) {
             self.events.extend(completion.events);
             let result = completion.result.and_then(|loaded| match loaded {
-                Loaded::SvgFile(sprite) => Ok(sprite),
-                Loaded::Image(_) => Err("The file of a use element is not an SVG document.".into()),
+                Loaded::Svg(resource) => Ok(resource),
+                Loaded::Image(_) => Err("The response is not a resource of a drawing.".into()),
             });
-            self.finish_svg_sprite(&completion.request, result);
+            self.finish_svg_resource(&completion.request, result);
             return true;
         }
         let result = completion.result.and_then(Loaded::image);

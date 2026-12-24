@@ -1,4 +1,4 @@
-//! Pictures embedded in SVG images as data URLs.
+//! Pictures of SVG image elements: data URLs, and files that a page has loaded.
 //! https://www.w3.org/TR/SVG2/embedded.html#ImageElement
 use super::*;
 
@@ -24,6 +24,43 @@ impl Source {
             Self::Pixels(bitmap) => (bitmap.width as f64, bitmap.height as f64),
             Self::Document(_, size) => *size,
         }
+    }
+}
+
+/// A picture file that a page has loaded for its drawings.
+pub(crate) struct LoadedPicture {
+    source: Source,
+    bytes: usize,
+}
+
+impl LoadedPicture {
+    pub(crate) fn decode(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Self> {
+        if looks_like(data) {
+            let size = document_size(data, &std::cell::Cell::new(MAX_WORK), check)?;
+            return Ok(Self { source: Source::Document(Arc::new(data.to_vec()), size), bytes: data.len() });
+        }
+        let bitmap = super::super::decode_checked(data, check)?;
+        let bytes = bitmap.pixels.len() * std::mem::size_of::<u32>();
+        Ok(Self { source: Source::Pixels(Arc::new(bitmap)), bytes })
+    }
+
+    /// The memory that the picture keeps.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl std::fmt::Debug for LoadedPicture {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (width, height) = self.source.size();
+        write!(out, "picture of {width} by {height}")
+    }
+}
+
+/// Loaded pictures never change, so only the same one is equal.
+impl PartialEq for LoadedPicture {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
     }
 }
 
@@ -128,8 +165,13 @@ impl Renderer<'_> {
         if let Some(found) = self.pictures.get(&index) {
             return Ok(found.clone());
         }
-        // An image document never requests external images.
-        let source = self.embedded(index)?;
+        // An image document never requests external images. A page supplies
+        // those of its own drawings.
+        let loaded = self.geometry.as_ref().and_then(|values| values[index]).and_then(|value| value.picture.as_ref());
+        let source = match loaded {
+            Some(picture) => Some(picture.source.clone()),
+            None => self.embedded(index)?,
+        };
         self.pictures.insert(index, source.clone());
         Ok(source)
     }

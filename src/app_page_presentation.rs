@@ -722,8 +722,8 @@ pub(crate) struct NativePageFrame {
     pub(super) inline_images: Images,
     pub(super) inline_notice: String,
     pub(super) background_pending: Option<bool>,
-    /// The SVG files that the page draws from, as written in it.
-    pub(super) svg_files: Vec<String>,
+    /// The files that drawings of the page name, as written in it.
+    pub(super) svg_files: Vec<super::svg_sprites::Wanted>,
     pub(super) stylesheet_labels: HashMap<usize, String>,
     pub(super) inspection: Option<inspector::InspectionFrame>,
     pub(crate) script_report: Option<Arc<str>>,

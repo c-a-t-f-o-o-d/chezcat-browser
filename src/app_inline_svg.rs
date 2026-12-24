@@ -1,6 +1,7 @@
 //! Connected passive SVG uses the original, non-networking SVG decoder.
 //! Snapshots are rebuilt from current DOM data on reflow, never from a loaded
 //! resource or a detached node. Failed replacements discard the previous paint.
+use super::svg_sprites::{Resource, Wanted};
 use super::*;
 use crate::css;
 use crate::html::{Namespace, NodeKind};
@@ -279,18 +280,28 @@ impl Writer<'_> {
             return Ok(address.to_owned());
         }
         let (file, fragment) = address.split_once('#').unwrap_or((address, ""));
+        if matches!(tag, "image" | "feImage") && !address.trim().is_empty() {
+            let wanted = Wanted::Picture { address: address.to_owned(), unmarked: self.doc.attr(node, "crossorigin").is_none() };
+            if let Some(Resource::Picture(picture)) = self.files.available.get(&wanted) {
+                let record = self.geometry.last_mut().ok_or("Inline SVG computed geometry is absent.")?;
+                record.set_picture(picture.clone());
+            }
+            self.files.want(wanted)?;
+            return Ok(String::new());
+        }
         if tag != "use" || file.trim().is_empty() {
             return Ok(String::new());
         }
-        self.files.want(file)?;
-        let sprite = match self.files.available.get(file) {
-            Some(super::svg_sprites::Resource::Document) => {
+        let wanted = Wanted::Elements(file.to_owned());
+        self.files.want(wanted.clone())?;
+        let sprite = match self.files.available.get(&wanted) {
+            Some(Resource::Document) => {
                 self.wanted.try_reserve(1).map_err(|_| "Inline SVG reference reservation failed.")?;
                 self.wanted.push(fragment.to_owned());
                 return Ok(format!("#{fragment}"));
             }
-            Some(super::svg_sprites::Resource::File(sprite)) => sprite.clone(),
-            None => return Ok(String::new()),
+            Some(Resource::File(sprite)) => sprite.clone(),
+            _ => return Ok(String::new()),
         };
         let Some(element) = sprite.find(fragment) else { return Ok(String::new()) };
         let failed = |_| "Inline SVG reference reservation failed.".to_string();
@@ -459,18 +470,18 @@ impl Writer<'_> {
 
 type Images = HashMap<usize, std::sync::Arc<Bitmap>>;
 
-/// The files that `use` elements name, as written in the page.
+/// The files that drawings name, as written in the page.
 #[derive(Default)]
 pub(super) struct Files {
     pub(super) available: super::svg_sprites::Available,
-    pub(super) wanted: Vec<String>,
+    pub(super) wanted: Vec<Wanted>,
 }
 
 impl Files {
-    fn want(&mut self, file: &str) -> Result<(), String> {
-        if !self.wanted.iter().any(|known| known == file) {
+    fn want(&mut self, file: Wanted) -> Result<(), String> {
+        if !self.wanted.contains(&file) {
             self.wanted.try_reserve(1).map_err(|_| "Inline SVG reference reservation failed.")?;
-            self.wanted.push(file.to_owned());
+            self.wanted.push(file);
         }
         Ok(())
     }
@@ -503,7 +514,7 @@ impl WorkerSvg {
         }
     }
 
-    pub(super) fn wanted_files(&self) -> Vec<String> { self.files.wanted.clone() }
+    pub(super) fn wanted_files(&self) -> Vec<Wanted> { self.files.wanted.clone() }
 
     pub(super) fn prepare(&mut self, document: &Document, forms: &Forms, styles: &HashMap<usize, String>,
         cache: &mut Option<css::StylesheetCache>,
@@ -564,7 +575,7 @@ impl App {
         let mut files = Files { available: self.svg_sprites.available(), wanted: Vec::new() };
         let complete = refresh_sources(&self.document, &self.forms, &self.styles, &mut self.stylesheet_cache,
             &mut self.images, &mut self.inline_svg_sources, &mut files, &mut self.status, started, None, None);
-        if !self.sync_svg_sprites(std::mem::take(&mut files.wanted)) { return complete; }
+        if !self.sync_svg_resources(std::mem::take(&mut files.wanted)) { return complete; }
         // A file that is already here can be drawn at once.
         files.available = self.svg_sprites.available();
         refresh_sources(&self.document, &self.forms, &self.styles, &mut self.stylesheet_cache,

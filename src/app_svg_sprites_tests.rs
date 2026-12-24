@@ -21,6 +21,9 @@ const ICONS: &str = r##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/
 <symbol id="inner" viewBox="0 0 10 10"><use href="#plain" fill="#ff8000"/></symbol>
 <symbol id="clipped" viewBox="0 0 10 10"><rect clip-path="url(#none)" width="10" height="10"/></symbol>
 <symbol id="loop" viewBox="0 0 10 10"><use href="#loop"/></symbol>
+<symbol id="ping" viewBox="0 0 10 10"><use href="#pong"/></symbol><symbol id="pong" viewBox="0 0 10 10"><use href="#ping"/></symbol>
+<symbol id="ring" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#ring"/></symbol>
+<h:div xmlns:h="http://www.w3.org/1999/xhtml" id="html">text</h:div>
 <symbol id="outside" viewBox="0 0 10 10"><use href="/other.svg#shape"/><image href="/picture.png" width="10" height="10"/></symbol>
 <rect id="shape" width="20" height="20"/><rect id="wide" width="5vw" height="20" fill="#ff0000"/>
 <g id="quiet" class="quiet"><rect width="20" height="20"/></g></svg>"##;
@@ -67,6 +70,7 @@ impl Site {
                     let body = match path.as_str() {
                         "/icons.svg" | "/held.svg" | "/folder/icons.svg" => ICONS.to_owned(),
                         "/other.svg" => OTHER.to_owned(),
+                        "/moved.ppm" => { status = "302 Found"; more = "Location: /red.ppm\r\n".into(); String::new() }
                         "/moved.svg" => { status = "302 Found"; more = "Location: /icons.svg\r\n".into(); String::new() }
                         "/away.svg" => {
                             status = "302 Found";
@@ -78,7 +82,8 @@ impl Site {
                         "/broken.svg" => "<svg><g></svg>".to_owned(),
                         _ => match pages.get(path.as_str()) {
                             Some(page) => {
-                                mime = "text/html; charset=utf-8";
+                                if !path.ends_with(".svg") { mime = if path.ends_with(".ppm") { "image/x-portable-pixmap" } else { "text/html; charset=utf-8" }; }
+                                if path == "/open.ppm" { more = "Access-Control-Allow-Origin: *\r\n".into(); }
                                 if path == "/strict" { more = "Content-Security-Policy: img-src 'none'\r\n".into(); }
                                 if path == "/sandbox" { more = "Content-Security-Policy: sandbox allow-scripts\r\n".into(); }
                                 page.clone()
@@ -179,7 +184,8 @@ fn loaded(app: &App) -> bool {
 
 const WHITE: u32 = 0xffffff;
 
-const DRAWN: [(&str, u32); 20] = [
+const DRAWN: [(&str, u32); 21] = [
+    ("<use href='/icons.svg#ring'/>", 0x00aa00),
     ("<use href='/icons.svg#plain'/>", 0x000000),
     ("<use xlink:href='/icons.svg#plain' fill='red'/>", 0xff0000),
     ("<use href='icons.svg#current' style='color:#102030'/>", 0x102030),
@@ -202,7 +208,9 @@ const DRAWN: [(&str, u32); 20] = [
     ("<use href='/icons.svg#plain' x='-100'/><use href='/icons.svg#plain' width='10' height='40' x='5' y='-5' fill='lime'/>", 0x00ff00),
 ];
 
-const NOTHING: [&str; 11] = [
+const NOTHING: [&str; 13] = [
+    "<use href='/icons.svg#ping'/>",
+    "<use href='/icons.svg#html'/>",
     "<use href='/icons.svg#missing'/>",
     "<use href='/icons.svg#clipped'/>",
     "<use href='/icons.svg#loop'/>",
@@ -268,11 +276,16 @@ fn svg_files_of_other_sites_and_against_the_rules_are_never_requested() {
 
 #[test]
 fn svg_file_addresses_follow_the_base_of_the_page() {
-    let site = Site::new(|_| HashMap::from([("/page", page("<base href='/folder/deep/page'>", &["<use href='../icons.svg#class'/>"]))]));
+    let site = Site::new(|_| HashMap::from([("/page", page("<base href='/folder/deep/page'>", &[
+        "<use href='../icons.svg#class'/>",
+        "<linearGradient id='here'><stop stop-color='#ff0000'/></linearGradient><rect width='20' height='20' fill='url(#here)'/>",
+        "<rect width='20' height='20' style='fill:url(\"#here\")'/>",
+        "<symbol id='local'><rect width='20' height='20' fill='#0000ff'/></symbol><use href='#local'/>",
+    ]))]));
     let mut app = App::new();
     site.open(&mut app, "/page", false);
     wait(&mut app, "load", |app| site.count("/folder/icons.svg") > 0 && !app.is_loading());
-    assert_eq!(colors(&app, 1), [0x00ff00]);
+    assert_eq!(colors(&app, 4), [0x00ff00, 0xff0000, 0xff0000, 0x0000ff]);
 }
 
 #[test]
@@ -335,27 +348,139 @@ fn svg_files_kept_from_before_obey_newer_rules_and_stopped_ones_stay_stopped() {
     let mut app = App::new();
     site.open(&mut app, "/page", false);
     wait(&mut app, "load", |app| site.count("/icons.svg") > 0 && !app.is_loading());
-    let written = || vec!["/icons.svg".to_string()];
+    let written = || vec![Wanted::Elements("/icons.svg".into())];
     // An unused file stays, and is drawn again without a request.
     for _ in 0..300 {
-        assert!(app.sync_svg_sprites(Vec::new()) && app.svg_sprites.available().is_empty());
-        assert!(app.sync_svg_sprites(written()) && app.svg_sprites.available().len() == 1);
+        assert!(app.sync_svg_resources(Vec::new()) && app.svg_sprites.available().is_empty());
+        assert!(app.sync_svg_resources(written()) && app.svg_sprites.available().len() == 1);
     }
-    assert!(app.sync_svg_sprites(Vec::new()));
+    assert!(app.sync_svg_resources(Vec::new()));
     app.document_policy.add_meta("img-src 'none'", 1);
-    assert!(app.sync_svg_sprites(written()) && app.svg_sprites.available().is_empty());
+    assert!(app.sync_svg_resources(written()) && app.svg_sprites.available().is_empty());
     assert_eq!(site.count("/icons.svg"), 1);
 
     let mut app = App::new();
     site.open(&mut app, "/page", false);
     wait(&mut app, "load", |app| site.count("/icons.svg") == 2 && !app.is_loading());
-    app.sync_svg_sprites(vec!["/held.svg".into()]);
+    app.sync_svg_resources(vec![Wanted::Elements("/held.svg".into())]);
     wait(&mut app, "request", |_| site.count("/held.svg") == 1);
     assert!(app.is_loading());
     app.cancel_background_requests();
     assert!(!app.is_loading());
     site.release();
     poll(&mut app, 100);
-    assert!(!app.sync_svg_sprites(vec!["/held.svg".into()]) && app.svg_sprites.available().is_empty());
+    assert!(!app.sync_svg_resources(vec![Wanted::Elements("/held.svg".into())]) && app.svg_sprites.available().is_empty());
     assert_eq!(site.count("/held.svg"), 1);
+}
+
+#[test]
+fn svg_references_follow_attribute_and_source_changes() {
+    let script = "<script>onload=function(){\
+        document.getElementById('both').removeAttribute('href');\
+        document.getElementById('source').setAttribute('fill','#0000ff');\
+        document.getElementById('gone').removeAttribute('id');\
+        document.title='changed'}</script>";
+    let site = Site::new(|_| HashMap::from([("/page", page(script, &[
+        "<use id='both' href='/icons.svg#class' xlink:href='/icons.svg#current' style='color:#102030'/>",
+        "<symbol id='shared'><rect id='source' width='20' height='20' fill='#ff0000'/></symbol><use href='#shared'/>",
+        "<use href='#shared'/>",
+        "<symbol id='gone'><rect width='20' height='20'/></symbol><use href='#gone'/>",
+    ]))]));
+    in_window(|app| {
+        site.open(app, "/page", true);
+        wait(app, "changes", |app| app.document.title == "changed" && colors(app, 4) == [0x102030, 0x0000ff, 0x0000ff, WHITE]);
+    });
+    assert_eq!(site.count("/icons.svg"), 1);
+}
+
+const PICTURES: [(&str, u32); 14] = [
+    ("<image href='/red.ppm' width='20' height='20'/>", 0xff0000),
+    ("<image xlink:href='red.ppm' width='20' height='20'/>", 0xff0000),
+    ("<image href='/two.ppm' x='-5' width='20' height='20' preserveAspectRatio='none' image-rendering='pixelated'/>", 0x0000ff),
+    ("<image href='/two.ppm' width='20' height='20' image-rendering='pixelated' preserveAspectRatio='xMidYMin meet'/>", WHITE),
+    ("<image href='/large.ppm'/>", 0x00ff00),
+    ("<image href='/moved.ppm' width='20' height='20'/>", 0xff0000),
+    ("<g fill='red'><image href='/plain.svg' width='20' height='20'/></g>", 0x000000),
+    ("<image href='/plain.svg#part' width='20' height='20' style='fill:red'/>", 0x000000),
+    ("<symbol id='framed'><image href='/red.ppm' width='20' height='20'/></symbol><use href='#framed'/>", 0xff0000),
+    ("<filter id='painted' x='0' y='0' width='1' height='1'><feImage href='/red.ppm' preserveAspectRatio='none'/></filter><rect width='20' height='20' filter='url(#painted)'/>", 0xff0000),
+    ("<clipPath id='corner'><rect width='5' height='5'/></clipPath><image href='/red.ppm' width='20' height='20' clip-path='url(#corner)'/>", WHITE),
+    ("<image href='/none.ppm' width='20' height='20'/>", WHITE),
+    ("<image href='/pictures' width='20' height='20'/>", WHITE),
+    ("<rect id='shape' width='20' height='20'/><rect width='20' height='20' fill='white'/><image href='#shape' width='20' height='20'/><image href='' width='20' height='20'/>", WHITE),
+];
+
+fn pictures() -> Pages {
+    HashMap::from([
+        ("/red.ppm", "P3 1 1 255 255 0 0\n".to_owned()),
+        ("/open.ppm", "P3 1 1 255 255 0 0\n".to_owned()),
+        ("/two.ppm", "P3 2 1 255 255 0 0 0 0 255\n".to_owned()),
+        ("/large.ppm", format!("P3 20 20 255 {}\n", "0 255 0 ".repeat(400))),
+        ("/plain.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10'/><rect id='part' width='1' height='1' fill='lime'/></svg>".to_owned()),
+    ])
+}
+
+#[test]
+fn svg_pictures_are_drawn_from_files() {
+    let uses: Vec<&str> = PICTURES.iter().map(|(content, _)| *content).collect();
+    let site = Site::new(|_| { let mut pages = pictures(); pages.insert("/pictures", page("", &uses)); pages });
+    let check = |app: &mut App, scripts: bool| {
+        site.open(app, "/pictures", scripts);
+        wait(app, "load", |app| site.count("/red.ppm") > 0 && loaded(app));
+        poll(app, 100);
+        let wrong: Vec<String> = PICTURES.iter().zip(colors(app, uses.len())).filter(|((_, right), found)| found != right)
+            .map(|((content, right), found)| format!("{found:06x}, not {right:06x}: {content}")).collect();
+        assert!(wrong.is_empty(), "scripts {scripts}: {}\n{}\n{:?}", wrong.len(), wrong.join("\n"), app.events);
+    };
+    check(&mut App::new(), false);
+    // The redirected request adds one.
+    assert_eq!(["/red.ppm", "/two.ppm", "/plain.svg"].map(|path| site.count(path)), [2, 1, 1]);
+    in_window(|app| check(app, true));
+}
+
+#[test]
+fn svg_pictures_follow_the_image_rules_of_the_page() {
+    let foreign = Site::new(|_| pictures());
+    let away = format!("<image href='http://localhost:{}/open.ppm' width='20' height='20'/>", foreign.address.port());
+    // The other site does not offer this one to every page.
+    let closed = away.replace("open", "red");
+    let marked = away.replace("<image", "<image crossorigin");
+    let near = "<image href='/red.ppm' width='20' height='20'/>";
+    let named = format!("<meta http-equiv='Content-Security-Policy' content='img-src http://localhost:{}'>", foreign.address.port());
+    let site = Site::new(|_| {
+        let mut pages = pictures();
+        pages.extend([("/away", page("", &[&away])), ("/marked", page(&named, &[&marked])), ("/strict", page("", &[near])),
+            ("/other", page(&named, &[near])), ("/off", page("", &[near])), ("/named", page(&named, &[&away])), ("/closed", page(&named, &[&closed])), ("/sandbox", page("", &[near]))]);
+        pages
+    });
+    let requests = || ["/red.ppm", "/open.ppm"].iter().map(|path| site.count(path) + foreign.count(path)).sum::<usize>();
+    for (path, color, sent) in [("/away", WHITE, 0), ("/marked", WHITE, 0), ("/strict", WHITE, 0), ("/other", WHITE, 0), ("/off", WHITE, 0),
+        ("/closed", WHITE, 1), ("/named", 0xff0000, 1), ("/sandbox", 0xff0000, 1)] {
+        let before = requests();
+        in_window(|app| {
+            site.open(app, path, false);
+            app.images_enabled = path != "/off";
+            wait(app, path, |app| site.count(path) > 0 && !app.is_loading());
+            poll(app, 60);
+            assert_eq!(colors(app, 1), [color], "{path}: {:?}", app.events);
+        });
+        assert_eq!(requests() - before, sent, "{path}");
+    }
+}
+
+#[test]
+fn svg_pictures_of_local_pages_come_from_local_files() {
+    let folder = std::env::temp_dir().join(format!("chezcat-svg-pictures-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("red.ppm"), "P3 1 1 255 255 0 0\n").unwrap();
+    std::fs::write(folder.join("icons.svg"), ICONS).unwrap();
+    std::fs::write(folder.join("page.html"), page("", &["<image href='red.ppm' width='20' height='20'/>", "<use href='icons.svg#class'/>"])).unwrap();
+    let mut app = App::new();
+    app.resize(640, 480);
+    app.scripts_enabled = false;
+    app.open_address(&folder.join("page.html").display().to_string());
+    wait(&mut app, "local page", |app| !app.is_loading() && colors(app, 1) == [0xff0000]);
+    // Files of a local page have no common site.
+    assert_eq!(colors(&app, 2), [0xff0000, WHITE]);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
