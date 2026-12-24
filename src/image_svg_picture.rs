@@ -130,6 +130,8 @@ pub(super) struct Picture {
 }
 
 impl Picture {
+    pub(super) fn new(inverse: Matrix, bitmap: Arc<Bitmap>, smooth: bool) -> Self { Self { inverse, bitmap, smooth } }
+
     pub(super) fn color(&self, point: Point) -> u32 {
         let point = self.inverse.point(point);
         let (columns, rows) = (self.bitmap.width, self.bitmap.height);

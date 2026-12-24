@@ -52,7 +52,7 @@ fn preorder(doc: &Document, parents: &[Option<usize>],
 
 impl ItemOrder {
     pub(super) fn prepare(doc: &Document, styles: &[std::sync::Arc<Style>], parents: &[Option<usize>],
-        mut budget: Option<&mut css::CssBudget<'_>>) -> Result<Self, String> {
+        start: Option<&foreign::Start>, mut budget: Option<&mut css::CssBudget<'_>>) -> Result<Self, String> {
         if !styles.iter().any(|style| !style.order.is_zero()) {
             return Ok(Self::default());
         }
@@ -64,6 +64,11 @@ impl ItemOrder {
         }
         let mut children = reserve(count)?;
         children.resize_with(count, || None);
+        let mut top = Vec::new();
+        if let Some(start) = start {
+            children[0] = Some(start.nodes().to_vec());
+            top.push(children[0].clone());
+        }
         let zero = css::order::Value::default();
         let mut changed = false;
         for (node, parent) in doc.nodes.iter().enumerate() {
@@ -99,7 +104,7 @@ impl ItemOrder {
         if !changed {
             return Ok(Self::default());
         }
-        let source = preorder(doc, parents, &[])?;
+        let source = preorder(doc, parents, &top)?;
         let visual = preorder(doc, parents, &children)?;
         Ok(Self { children, source, visual })
     }
@@ -127,7 +132,7 @@ impl ItemOrder {
 
 impl Engine<'_> {
     pub(super) fn visual_children(&self, node: usize) -> &[usize] {
-        if self.styles[node].skip_contents || self.closed_details.contains_key(&node) {
+        if self.start.is_some() && node == 0 || self.styles[node].skip_contents || self.closed_details.contains_key(&node) {
             self.layout_children(node)
         } else {
             self.item_order.children(self.doc, node)

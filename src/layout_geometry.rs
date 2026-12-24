@@ -214,7 +214,8 @@ impl Engine<'_> {
         }
         // Confirm only genuine no-box cases. Unmeasured inline fragments or
         // truncated/unsupported layout retain an explicit unavailable result.
-        for node in 0..self.doc.nodes.len() {
+        let own = self.start.map_or(0..self.doc.nodes.len(), |start| 0..start.inside().len());
+        for node in own.map(|at| self.start.map_or(at, |start| start.inside()[at])) {
             if self.geometry.client_boxes[node].is_some() { continue; }
             let mut current=Some(node);
             let mut child=None;

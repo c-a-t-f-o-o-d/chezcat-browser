@@ -3,7 +3,7 @@
 //! stored boxes and translate their geometry, including nested flex children.
 //! Wrapping columns only learn their line widths after measuring item heights,
 //! so their items may be laid out a second time within a shared work budget.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::css::{
     self, Align, Display, FlexAlign, FlexDirection, FlexPack, Length, LineHeight,
@@ -103,6 +103,9 @@ mod grid_tracks;
 #[cfg(test)]
 #[path = "layout_grid_track_tests.rs"]
 mod grid_track_tests;
+#[path = "layout_foreign.rs"]
+mod foreign;
+pub(crate) use foreign::ForeignContent;
 #[path = "layout_order.rs"]
 mod item_order;
 use grid::GridGroup;
@@ -642,6 +645,8 @@ pub struct ViewportLayout {
     raw_hits: Vec<HitRegion>,
     /// Pointer targets inside each painted inline SVG.
     pub(crate) drawings: HashMap<usize, std::sync::Arc<crate::image::Drawing>>,
+    /// The HTML inside each inline SVG.
+    pub(crate) foreign: HashMap<usize, Vec<ForeignContent>>,
     hit_clips: Vec<Option<ClipRect>>,
     hit_chunks: Vec<HitChunk>,
     paint_chunks: Vec<PaintChunk>,
@@ -750,8 +755,8 @@ impl ViewportLayout {
             && hit.width > 0 && hit.height > 0 && hit.x < width && hit.x.saturating_add(hit.width) > 0
             && hit.y < scroll.saturating_add(height) && hit.y.saturating_add(hit.height) > scroll).count()
     }
-    pub(crate) fn background_sources(&self) -> impl Iterator<Item = (usize, &css::BackgroundImage)> {
-        self.items.iter().filter_map(|item| match item {
+    pub(crate) fn background_sources(&self) -> Box<dyn Iterator<Item = (usize, &css::BackgroundImage)> + '_> {
+        Box::new(self.items.iter().filter_map(|item| match item {
             PaintItem::Background { node, image, .. } => Some((*node, image)),
             PaintItem::Control(index) => {
                 let control = &self.controls[*index];
@@ -759,6 +764,7 @@ impl ViewportLayout {
             }
             _ => None,
         }).chain(self.unpainted_backgrounds.iter().map(|(node, image)| (*node, image)))
+            .chain(self.foreign.values().flatten().flat_map(|content| content.page.background_sources())))
     }
     /// Walk paint-order chunks backward. A chunk with fixed content is always
     /// scanned because scrolling translates those hits after these bounds form.
@@ -773,11 +779,16 @@ impl ViewportLayout {
                 x >= hit.x && x < hit.x.saturating_add(hit.width)
                 && y >= hit.y && y < hit.y.saturating_add(hit.height))
             {
+                let foreign = |node: usize| hit.drawing.and_then(|(left, top)|
+                    self.foreign_hit(hit.node, node, x.saturating_sub(left), y.saturating_sub(top)));
                 let inside = hit.drawing.zip(self.drawings.get(&hit.node))
-                    .and_then(|((left, top), drawing)| drawing.at(x.saturating_sub(left), y.saturating_sub(top)));
+                    .and_then(|((left, top), drawing)| drawing.hit(x.saturating_sub(left), y.saturating_sub(top), &|node| foreign(node).is_some()));
                 let link = || hit.link.and_then(|index|
                     Some((*self.target_nodes.get(index)?, self.targets.get(index)?.as_str())));
                 if let Some((node, inner)) = inside {
+                    if let Some(content) = foreign(node) {
+                        return Some(PointHit { link: content.link.or(inner).or_else(link), ..content });
+                    }
                     return Some(PointHit { region: hit, node, link: inner.or_else(link) });
                 }
                 if hit.own {
@@ -1544,6 +1555,8 @@ struct Engine<'a> {
     // The flex item being laid out whose height its container assigns.
     assigned_item: Option<usize>,
     grid_budget: grid::GridBudget,
+    /// The only element inside the document, for a part of it.
+    start: Option<&'a foreign::Start>,
     viewport: ContainingBlock,
     parents: Vec<Option<usize>>,
     next_siblings: Vec<usize>,
@@ -1773,6 +1786,13 @@ fn format_viewport(
     prepared: CascadedViewport<'_, '_>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>,
 ) -> Result<Layout, String> {
+    format_from(prepared, None, image_sizes, fonts, interrupt)
+}
+
+fn format_from(
+    prepared: CascadedViewport<'_, '_>, start: Option<&foreign::Start>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
+    interrupt: Option<&crate::javascript::ExecutionInterrupt>,
+) -> Result<Layout, String> {
     let check = || {
         if interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled) {
             Err(String::from("Navigation canceled."))
@@ -1818,6 +1838,7 @@ fn format_viewport(
         hits: Vec::new(),
         raw_hits: Vec::new(),
         drawings: HashMap::new(),
+        foreign: HashMap::new(),
         hit_clips: Vec::new(),
         hit_chunks: Vec::new(),
         paint_chunks: Vec::new(),
@@ -1847,7 +1868,7 @@ fn format_viewport(
         check()?;
     }
     // The root background extends over the page viewport, including short pages.
-    let root_background = ["html", "body"].iter().find_map(|wanted| {
+    let root_background = ["html", "body"].iter().filter(|_| start.is_none()).find_map(|wanted| {
         doc.nodes.iter().enumerate().find_map(|(index, node)| {
             if matches!(&node.kind, NodeKind::Element { tag, .. } if tag == wanted) {
                 styles
@@ -1932,9 +1953,14 @@ fn format_viewport(
             }
         }
     }
+    if let Some(start) = start {
+        parents[start.node()] = Some(0);
+        if let Some(next) = next_siblings.get_mut(start.node()) { *next = usize::MAX; }
+    }
+    let corner = start.map_or((0, 0), foreign::Start::corner);
     // Recursive walks retain small shared handles rather than copying an entire
     // Style into every native stack frame. Used-style overrides remain distinct.
-    let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, budget.as_deref_mut())?;
+    let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, start, budget.as_deref_mut())?;
     let mut engine = Engine {
         interrupt,
         fonts,
@@ -1946,7 +1972,7 @@ fn format_viewport(
         image_sizes,
         zoom,
         layout: page,
-        flow: Flow::new(0, width, 0, Align::Left, WhiteSpace::Normal, (0, 0)),
+        flow: Flow::new(corner.0, corner.0.saturating_add(width), corner.1, Align::Left, WhiteSpace::Normal, (0, 0)),
         atoms: Vec::new(),
         decorations: Vec::new(),
         lists: Vec::new(),
@@ -1954,7 +1980,7 @@ fn format_viewport(
         line_completions: 0,
         visits: 0,
         pending_separator: "",
-        labels: forms::label_targets(doc),
+        labels: start.map_or_else(|| forms::label_targets(doc), |start| start.labels().clone()),
         active_label: None,
         intrinsics: vec![None; doc.nodes.len()],
         intrinsic_inline: HashMap::new(),
@@ -1976,9 +2002,10 @@ fn format_viewport(
         assigned_item: None,
         flex_stale: false,
         grid_budget: grid::GridBudget::new(budget.as_deref()),
+        start,
         viewport: ContainingBlock {
-            x: 0,
-            y: 0,
+            x: corner.0,
+            y: corner.1,
             width,
             height: height.clamp(1, 16_384),
             definite_height: true,
@@ -2118,6 +2145,7 @@ fn format_viewport(
     engine.place_button_icons(budget.as_deref_mut())?;
     engine.layout.build_paint_chunks();
     check()?;
+    engine.lay_out_foreign(budget.as_deref_mut())?;
     let indices = |flags: &[bool]| {
         flags
             .iter()
@@ -2150,6 +2178,7 @@ fn format_viewport(
 
 impl<'a> Engine<'a> {
     fn layout_children(&self, node: usize) -> &'a [usize] {
+        if let Some(start) = self.start.filter(|_| node == 0) { return start.nodes(); }
         let children = &self.doc.nodes[node].children;
         if self.styles[node].skip_contents {
             &[]

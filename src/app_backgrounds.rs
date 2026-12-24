@@ -270,6 +270,9 @@ impl App {
         if self.native_page_active() {
             self.acknowledge_native_backgrounds();
             self.request_native_presentation();
+        } else if self.page.foreign.values().flatten().any(|content| content.page.background_sources().any(|(node, _)| node == request.node)) {
+            // A drawing keeps the pixels of the HTML inside it.
+            self.sync_inline_svg_viewports(std::time::Instant::now());
         }
     }
 

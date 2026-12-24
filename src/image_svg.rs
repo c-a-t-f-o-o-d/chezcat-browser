@@ -34,6 +34,9 @@ mod coverage;
 use coverage::{clip_pixels, copied, fill, linear_light, mask_pixels, restore_outside, Clip, Rect};
 #[path="image_svg_picture.rs"]
 mod picture;
+#[path="image_svg_foreign.rs"]
+mod foreign;
+pub(crate) use foreign::{decode as decode_with_insets, slots, Inset, Insets, Placed, Slot};
 #[path="image_svg_document.rs"]
 mod document;
 pub(crate) use document::content;
@@ -149,7 +152,7 @@ impl Work<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Matrix([f64; 6]);
 impl Matrix {
     const ID: Self = Self([1., 0., 0., 1., 0., 0.]);
@@ -1949,6 +1952,8 @@ struct Renderer<'a> {
     motions: HashMap<usize, Matrix>,
     /// What the animation elements change.
     frame: animation::Frame,
+    /// The content of foreign elements, and the element of each node.
+    insets: Option<(&'a Insets, Vec<usize>)>,
 }
 
 impl Renderer<'_> {
@@ -2195,6 +2200,11 @@ impl Renderer<'_> {
             }
             "image" => {
                 let Some([x, y, w, h]) = self.picture_area(index, style)? else { return Ok(None) };
+                let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|point| matrix.point(point));
+                Ok(bounds(&vec![Contour { points: corners.to_vec(), closed: true }]))
+            }
+            "foreignObject" => {
+                let [x, y, w, h] = self.foreign_area(style)?;
                 let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|point| matrix.point(point));
                 Ok(bounds(&vec![Contour { points: corners.to_vec(), closed: true }]))
             }
@@ -2776,6 +2786,7 @@ impl Renderer<'_> {
             "image" => {
                 self.picture(index, style, matrix, pixels)?;
             }
+            "foreignObject" if self.geometry.is_some() => self.foreign(index, style, matrix, pixels)?,
             "foreignObject" => {
                 return Err("SVG element \"foreignObject\" is not implemented in static image documents.".into())
             }
@@ -2949,6 +2960,8 @@ struct Target<'a> {
     work: Option<&'a std::cell::Cell<usize>>,
     /// The time to show. Without one, animation elements have no effect.
     playhead: Option<animation::Playhead<'a>>,
+    /// The content of foreign elements.
+    insets: Option<&'a Insets>,
 }
 
 fn rasterize(
@@ -3110,6 +3123,7 @@ fn prepare<'a>(
         }
     }
     let mut renderer = Renderer {
+        insets: target.insets.filter(|insets| !insets.is_empty()).map(|insets| (insets, foreign::numbered(&nodes))),
         styles: vec![Style::default(); nodes.len()],
         nodes,
         geometry,

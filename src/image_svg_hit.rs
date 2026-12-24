@@ -39,6 +39,8 @@ pub(crate) struct DrawnSource {
 pub(crate) struct Drawing {
     source: Arc<DrawnSource>,
     size: (usize, usize),
+    /// The content of its foreign elements.
+    insets: Arc<Insets>,
     /// When its document time began.
     started: Instant,
     /// The time of the frame that the page shows, if it moves.
@@ -57,15 +59,16 @@ struct Aim {
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(PoisonError::into_inner) }
 
 impl Drawing {
-    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), started: Instant) -> Self {
-        Self { source, size, started, shown: Mutex::new(None), aim: Mutex::new(None) }
+    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), started: Instant, insets: Arc<Insets>) -> Self {
+        Self { source, size, insets, started, shown: Mutex::new(None), aim: Mutex::new(None) }
     }
 
     pub(crate) fn moves(&self) -> bool { self.source.moves }
 
     /// Whether two drawings have the same frames.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        self.size == other.size && self.started == other.started && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
+        self.size == other.size && self.started == other.started
+            && (Arc::ptr_eq(&self.insets, &other.insets) || self.insets == other.insets) && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
     }
 
     pub(crate) fn started(&self) -> Instant { self.started }
@@ -77,20 +80,24 @@ impl Drawing {
     /// drawing and keeps its place between calls.
     pub(crate) fn frame(&self, time: f64, timeline: &RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
         let playhead = Some(animation::Playhead { timeline, time });
-        match rasterize(self.source.text.as_bytes(), Target { used: Some(self.size), playhead, ..Target::default() }, Some(&self.source.geometry), check)? {
+        match rasterize(self.source.text.as_bytes(), Target { used: Some(self.size), playhead, insets: Some(&self.insets), ..Target::default() }, Some(&self.source.geometry), check)? {
             SvgRaster::Painted(bitmap) => Ok(bitmap),
             SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
         }
     }
 
     /// Whether this drawing answers for a source at a size.
-    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, size: (usize, usize)) -> bool {
-        Arc::ptr_eq(&self.source, source) && self.size == size
+    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, size: (usize, usize), insets: &Arc<Insets>) -> bool {
+        Arc::ptr_eq(&self.source, source) && self.size == size && Arc::ptr_eq(&self.insets, insets)
     }
 
+    #[cfg(test)]
+    pub(crate) fn at(&self, x: i32, y: i32) -> Option<(usize, Option<(usize, &str)>)> { self.hit(x, y, &|_| false) }
+
     /// The page element that is hit at a pixel of the drawing, and the link
-    /// element around it with its address.
-    pub(crate) fn at(&self, x: i32, y: i32) -> Option<(usize, Option<(usize, &str)>)> {
+    /// element around it with its address. `inside` tells whether the content of
+    /// a foreign element is hit there.
+    pub(crate) fn hit(&self, x: i32, y: i32, inside: &dyn Fn(usize) -> bool) -> Option<(usize, Option<(usize, &str)>)> {
         let time = *lock(&self.shown);
         let mut aim = lock(&self.aim);
         if aim.as_ref().is_none_or(|aim| aim.time != time) {
@@ -98,7 +105,7 @@ impl Drawing {
             let collected = |playhead: Option<animation::Playhead<'_>>, patience: Duration| {
                 let started = Instant::now();
                 let check = || if started.elapsed() > patience { Err("SVG pointer target time limit reached.".into()) } else { Ok(()) };
-                collect(&self.source, self.size, playhead, &check).ok()
+                collect(&self.source, self.size, &self.insets, playhead, &check).ok()
             };
             // Shapes that take too long to follow are found where they began.
             let targets = time.and_then(|time| collected(Some(animation::Playhead { timeline: &timeline, time }), MOVING_PATIENCE))
@@ -106,7 +113,7 @@ impl Drawing {
             *aim = Some(Aim { time, targets, timeline });
         }
         let targets = aim.as_ref()?.targets.as_ref()?;
-        let element = &self.source.elements[targets.at((f64::from(x) + 0.5, f64::from(y) + 0.5))?];
+        let element = &self.source.elements[targets.at((f64::from(x) + 0.5, f64::from(y) + 0.5), &|element| inside(self.source.elements[element].node))?];
         let link = element.link.map(|link| &self.source.links[link]);
         Some((element.node, link.map(|(node, address)| (*node, address.as_str()))))
     }
@@ -118,6 +125,8 @@ struct Shape {
     silhouette: Clip,
     /// The innermost clip around it.
     clip: Option<usize>,
+    /// The content of a foreign element, which decides about its own hits.
+    foreign: bool,
 }
 
 /// Shapes in paint order. Each clip names the clip around it.
@@ -129,10 +138,11 @@ struct Targets {
 }
 
 impl Targets {
-    fn at(&self, point: Point) -> Option<usize> {
+    fn at(&self, point: Point, inside: &dyn Fn(usize) -> bool) -> Option<usize> {
         self.shapes.iter().rev().find(|shape| {
             shape.silhouette.contains(point)
                 && std::iter::successors(shape.clip, |&at| self.clips[at].1).all(|at| self.clips[at].0.contains(point))
+                && (!shape.foreign || inside(shape.element))
         }).map(|shape| shape.element)
     }
 
@@ -147,27 +157,23 @@ impl Targets {
         Ok(Some(self.clips.len() - 1))
     }
 
-    fn shape(&mut self, element: usize, silhouette: Clip, clip: Option<usize>) -> ImageResult<()> {
+    fn shape(&mut self, element: usize, silhouette: Clip, clip: Option<usize>, foreign: bool) -> ImageResult<()> {
         self.keep(&silhouette)?;
-        self.shapes.push(Shape { element, silhouette, clip });
+        self.shapes.push(Shape { element, silhouette, clip, foreign });
         Ok(())
     }
 }
 
-fn collect<'a>(source: &'a DrawnSource, size: (usize, usize), playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
-    let target = Target { used: Some(size), playhead, ..Target::default() };
+fn collect<'a>(source: &'a DrawnSource, size: (usize, usize), insets: &'a Insets, playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
+    let target = Target { used: Some(size), playhead, insets: Some(insets), ..Target::default() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         // A document without a scale draws nothing.
         Prepared::Done(_) => return Ok(Targets::default()),
     };
     // Characters have no record of their own.
-    let mut next = 0;
-    let elements: Vec<usize> = renderer.nodes.iter().map(|node| {
-        next += usize::from(node.name != "#text");
-        next - 1
-    }).collect();
-    if next != source.elements.len() {
+    let elements = foreign::numbered(&renderer.nodes);
+    if elements.last().map_or(0, |last| last + 1) != source.elements.len() {
         return Err("SVG elements do not match the source tree.".into());
     }
     let mut collector = Collector { renderer: &mut renderer, source, elements, targets: Targets::default() };
@@ -256,7 +262,7 @@ impl Collector<'_, '_> {
         if silhouette.bounds().is_none_or(|b| b.right <= 0. || b.bottom <= 0. || b.left >= width || b.top >= height) {
             return Ok(());
         }
-        self.targets.shape(context.instance.unwrap_or(self.elements[index]), silhouette, context.clip)
+        self.targets.shape(context.instance.unwrap_or(self.elements[index]), silhouette, context.clip, false)
     }
 
     fn area(&mut self, index: usize, [x, y, w, h]: [f64; 4], matrix: Matrix, context: Context) -> ImageResult<()> {
@@ -326,6 +332,16 @@ impl Collector<'_, '_> {
                     Some(area) => self.area(index, area, matrix, context),
                     None => Ok(()),
                 }
+            }
+            "foreignObject" => {
+                if style.visible && !matches!(context.events, PointerEvents::None | PointerEvents::BoundingBox) {
+                    let area = self.renderer.foreign_area(style)?;
+                    self.area(index, area, matrix, context)?;
+                }
+                // The content of a reused element is not in the page tree.
+                let Some((inset, samples)) = self.renderer.inset(index, style, matrix)?.filter(|_| context.instance.is_none()) else { return Ok(()) };
+                let silhouette = Clip::geometry(&foreign::outline(&inset.bitmap), samples, false, &mut self.renderer.work)?;
+                self.targets.shape(self.elements[index], silhouette, context.clip, true)
             }
             "text" => self.text(index, style, matrix, context),
             _ => Ok(()),

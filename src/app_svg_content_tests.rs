@@ -46,7 +46,6 @@ fn svg_content_that_never_renders_leaves_the_rest_painted() {
         "<use href='https://unrequested.invalid/a.svg#b'/>",
         "<rect width=40 height=20 fill='url(https://unrequested.invalid/a.svg#b) none'/>",
         "<g transform='translate(100)' @click='go' :class='a' x-on:click='b'><rect width=9 height=9 /></g>",
-        "<foreignObject width=40 height=20><div>HTML <svg><rect width=9 height=9 /></svg></div></foreignObject>",
     ] {
         let app = open("", &icon(&format!("{extra}<rect x=20 width=20 height=20 fill='#ff0000'/>")));
         assert_eq!(at(&app, 30, 10), RED, "{extra}");

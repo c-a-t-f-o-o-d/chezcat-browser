@@ -23,7 +23,7 @@ pub(crate) fn content(name: &str) -> Option<bool> {
         name,
         "svg" | "g" | "a" | "defs" | "switch" | "symbol" | "use" | "image" | "clipPath" | "mask" | "pattern" | "marker"
             | "linearGradient" | "radialGradient" | "stop" | "circle" | "ellipse" | "line" | "path" | "polygon"
-            | "polyline" | "rect" | "text" | "tspan" | "textPath" | "filter" | "feBlend" | "feColorMatrix"
+            | "polyline" | "rect" | "text" | "tspan" | "textPath" | "foreignObject" | "filter" | "feBlend" | "feColorMatrix"
             | "feComponentTransfer" | "feComposite" | "feConvolveMatrix" | "feDiffuseLighting" | "feDisplacementMap"
             | "feDistantLight" | "feDropShadow" | "feFlood" | "feFuncA" | "feFuncB" | "feFuncG" | "feFuncR"
             | "feGaussianBlur" | "feImage" | "feMerge" | "feMergeNode" | "feMorphology" | "feOffset" | "fePointLight"
@@ -42,16 +42,17 @@ pub(super) fn admitted(node: &Node) -> bool {
 }
 
 impl Renderer<'_> {
-    /// The child that a switch renders. Unsupported foreign content gives way
-    /// to the alternatives that follow it.
+    /// The child that a switch renders. In image files, foreign content gives
+    /// way to the alternatives that follow it.
     pub(super) fn selected(&self, index: usize) -> Option<usize> {
         self.nodes[index].children.iter().copied().find(|&child| {
             let node = &self.nodes[child];
-            matches!(
+            let drawn = matches!(
                 node.name.as_str(),
                 "a" | "g" | "svg" | "switch" | "use" | "image" | "text" | "rect" | "circle" | "ellipse" | "line"
                     | "polyline" | "polygon" | "path"
-            ) && admitted(node)
+            ) || node.name == "foreignObject" && self.geometry.is_some();
+            drawn && admitted(node)
         })
     }
 }

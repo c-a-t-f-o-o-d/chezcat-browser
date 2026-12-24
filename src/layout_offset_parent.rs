@@ -121,8 +121,11 @@ impl Engine<'_> {
                     ordinary = candidate;
                     static_target = candidate;
                 } else if entry.namespace != crate::html::Namespace::Html {
-                    ordinary = OffsetParent::Unavailable;
-                    static_target = OffsetParent::Unavailable;
+                    // Foreign content does not see the drawing around it.
+                    let outer = body.filter(|_| self.start.is_some_and(|start| start.node() == node))
+                        .map_or(OffsetParent::Unavailable, OffsetParent::Element);
+                    ordinary = outer;
+                    static_target = outer;
                 } else {
                     match position {
                         Ok(Some(Position::Static)) => {}
@@ -155,7 +158,8 @@ impl Engine<'_> {
             if depth >= MAX_DEPTH {
                 continue;
             }
-            for &child in entry.children.iter().rev() {
+            let children = self.start.filter(|_| node == 0).map_or(&entry.children[..], foreign::Start::nodes);
+            for &child in children.iter().rev() {
                 if child < count && !seen[child] && self.parents[child] == Some(node) {
                     seen[child] = true;
                     if has_transforms { fixed_context[child] = fixed; }
