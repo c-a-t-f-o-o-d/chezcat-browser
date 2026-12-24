@@ -65,6 +65,8 @@ pub struct Font {
     line_gap: i16,
     cmap: Cmap,
     kern: Vec<(u32, i32)>,
+    /// MATH, OS/2 and post in this order. Mathematical layout reads them.
+    extra: [Option<Table>; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -271,6 +273,26 @@ fn decode_woff(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl Font {
+    /// The first face with a MATH table, from a single font or a collection.
+    pub(crate) fn parse_math(source: &[u8]) -> Result<Self> {
+        if source.len() > MAX_FONT_BYTES {
+            return Err("Font exceeds the 16 MiB limit.".into());
+        }
+        if bytes(source, 0, 4)? != b"ttcf" {
+            return Self::parse(source).and_then(|font| if font.extra[0].is_some() { Ok(font) }
+                else { Err("Font has no MATH table.".into()) });
+        }
+        for face in 0..u32_at(source, 8)?.min(16) as usize {
+            let at = u32_at(source, 12 + 4 * face)? as usize;
+            let count = usize::from(u16_at(source, at.saturating_add(4))?);
+            let records = bytes(source, at + 12, 16 * count)?;
+            if records.as_chunks::<16>().0.iter().any(|record| record.starts_with(b"MATH")) {
+                return Self::parse_face(source, at);
+            }
+        }
+        Err("Font collection has no MATH table.".into())
+    }
+
     pub fn parse(source: &[u8]) -> Result<Self> {
         if source.len() > MAX_FONT_BYTES {
             return Err("Font exceeds the 16 MiB limit.".into());
@@ -293,24 +315,29 @@ impl Font {
         } else {
             source
         };
-        let version = u32_at(source, 0)?;
+        Self::parse_face(source, 0)
+    }
+
+    /// Table offsets count from the start of the file, also in a collection.
+    fn parse_face(source: &[u8], directory: usize) -> Result<Self> {
+        let version = u32_at(source, directory)?;
         if version != 0x00010000 && version != u32::from_be_bytes(*b"true") {
             return Err("Unrecognized TrueType font signature.".into());
         }
-        let count = u16_at(source, 4)?;
+        let count = u16_at(source, directory + 4)?;
         sfnt_search_fields(count)?;
         let count = usize::from(count);
-        let directory_end = 12 + 16 * count;
-        bytes(source, 0, directory_end)?;
+        let directory_end = directory + 12 + 16 * count;
+        bytes(source, directory, 12 + 16 * count)?;
         // BTreeMap allocation remains infallible. Search-field representation
         // bounds this temporary directory to at most 4095 unique table records.
         let mut tables = BTreeMap::new();
         let mut ranges = Vec::new();
         ranges.try_reserve_exact(count + 1)
             .map_err(|_| "Cannot allocate TrueType table ranges.")?;
-        ranges.push((0usize, directory_end));
+        ranges.push((directory, directory_end));
         for index in 0..count {
-            let at = 12 + index * 16;
+            let at = directory + 12 + index * 16;
             let tag: [u8; 4] = bytes(source, at, 4)?.try_into().unwrap();
             let table = Table {
                 start: u32_at(source, at + 8)? as usize,
@@ -412,7 +439,45 @@ impl Font {
             line_gap,
             cmap,
             kern,
+            extra: [b"MATH", b"OS/2", b"post"].map(|tag| tables.get(tag).copied()),
         })
+    }
+
+    fn extra(&self, index: usize) -> Option<&[u8]> {
+        self.extra[index].map(|table| &self.bytes[table.start..table.start + table.len])
+    }
+
+    pub(crate) fn math_data(&self) -> Option<&[u8]> { self.extra(0) }
+
+    /// A signed OS/2 field in em units. Older table versions end earlier.
+    pub(crate) fn os2(&self, at: usize) -> Option<f64> {
+        i16_at(self.extra(1)?, at).ok().map(|value| f64::from(value) / f64::from(self.units))
+    }
+
+    pub(crate) fn underline_thickness(&self) -> Option<f64> {
+        i16_at(self.extra(2)?, 10).ok().map(|value| f64::from(value) / f64::from(self.units))
+    }
+
+    pub(crate) fn units(&self) -> f64 { f64::from(self.units) }
+
+    /// Left, bottom, right and top ink edges in em units, with y upward.
+    pub(crate) fn bounds(&self, glyph: u16) -> Option<[f64; 4]> {
+        let index = usize::from(glyph);
+        let (start, end) = (*self.offsets.get(index)? as usize, *self.offsets.get(index + 1)? as usize);
+        let data = self.bytes.get(self.glyf.start + start..self.glyf.start + end)?;
+        let mut edges = [0.0; 4];
+        for (slot, edge) in edges.iter_mut().enumerate() {
+            *edge = f64::from(i16_at(data, 2 + 2 * slot).ok()?) / f64::from(self.units);
+        }
+        Some(edges).filter(|e| e[0] < e[2] && e[1] < e[3])
+    }
+
+    /// Coverage of a glyph under separate axis scales and a fractional origin.
+    pub(crate) fn coverage(&self, glyph: u16, size: [f64; 2], origin: [f64; 2]) -> Result<GlyphBitmap> {
+        let mut components = MAX_COMPONENTS;
+        let outline = self.outline(glyph, &mut Vec::new(), &mut components)?;
+        let units = f64::from(self.units);
+        raster(outline, size.map(|size| (size / units) as f32), origin.map(|at| at as f32), 0.0)
     }
 
     pub fn glyph_index(&self, character: char) -> u16 {
@@ -514,7 +579,7 @@ impl Font {
         }
         let mut component_budget = MAX_COMPONENTS;
         let outline = self.outline(glyph, &mut Vec::new(), &mut component_budget)?;
-        raster(outline, self.scale(size), self.advance(glyph, size))
+        raster(outline, [self.scale(size); 2], [0.0; 2], self.advance(glyph, size))
     }
 
     fn outline(&self, glyph: u16, ancestors: &mut Vec<u16>, budget: &mut usize) -> Result<Outline> {
@@ -971,7 +1036,7 @@ fn quadratic(edges: &mut Vec<Edge>, a: Point, b: Point, c: Point, depth: u8) -> 
     quadratic(edges, split, bc, c, depth + 1)
 }
 
-fn raster(mut outline: Outline, scale: f32, advance: f32) -> Result<GlyphBitmap> {
+fn raster(mut outline: Outline, scale: [f32; 2], origin: [f32; 2], advance: f32) -> Result<GlyphBitmap> {
     let empty = || GlyphBitmap {
         left: 0,
         top: 0,
@@ -990,8 +1055,8 @@ fn raster(mut outline: Outline, scale: f32, advance: f32) -> Result<GlyphBitmap>
         f32::NEG_INFINITY,
     );
     for point in &mut outline.points {
-        point.x *= scale;
-        point.y *= -scale;
+        point.x = point.x * scale[0] + origin[0];
+        point.y = point.y * -scale[1] + origin[1];
         min_x = min_x.min(point.x);
         min_y = min_y.min(point.y);
         max_x = max_x.max(point.x);

@@ -1,0 +1,112 @@
+//! Tables. Columns take the width of their widest cell, rows align their
+//! baselines, and the table is centered on the math axis.
+use super::{Formula, Frame, Stretch};
+use crate::css::{Align, Display};
+
+const MAX_COLUMNS: usize = 1_000;
+
+struct Cell { frame: Frame, node: Option<usize>, row: usize, column: usize, rows: usize, columns: usize, align: Align, padding: [f64; 4], border: [f64; 4] }
+
+impl Formula<'_> {
+    fn span(&self, node: usize, name: &str) -> usize {
+        self.doc.attr(node, name).and_then(|value| value.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_COLUMNS)
+    }
+
+    /// The alignment list of older documents, from the cell, row or table.
+    fn column_align(&self, nodes: [Option<usize>; 3], column: usize) -> Option<Align> {
+        nodes.into_iter().flatten().find_map(|node| {
+            let list = self.doc.attr(node, "columnalign")?;
+            let word = list.split_ascii_whitespace().take(column + 1).last()?;
+            Some(match word { "left" => Align::Left, "right" => Align::Right, _ => Align::Center })
+        })
+    }
+
+    pub(super) fn table(&mut self, node: usize) -> Frame {
+        let rows = self.children(node);
+        let mut cells: Vec<Cell> = Vec::new();
+        // Rows still covered in each column by a cell from above.
+        let mut covered: Vec<usize> = Vec::new();
+        for (row, &line) in rows.iter().enumerate() {
+            let is_row = matches!(self.tag(line), "mtr" | "mlabeledtr");
+            let mut list = if is_row { self.children(line) } else { vec![line] };
+            if self.tag(line) == "mlabeledtr" && !list.is_empty() { list.remove(0); }
+            let mut column = 0;
+            for cell in list {
+                while covered.get(column).is_some_and(|rows| *rows > 0) { column += 1; }
+                if column >= MAX_COLUMNS { break; }
+                let real = self.tag(cell) == "mtd";
+                let (rows_wide, columns) = if real {
+                    (self.span(cell, "rowspan").min(rows.len() - row), self.span(cell, "columnspan").max(self.span(cell, "colspan")).min(MAX_COLUMNS - column))
+                } else { (1, 1) };
+                let style = self.style(cell);
+                let frame = if real {
+                    let children = self.children(cell);
+                    self.row(cell, &children, Stretch::None)
+                } else { self.frame(cell, Stretch::None) };
+                let [_, border, padding] = if real { self.edges(style) } else { [[0.0; 4]; 3] };
+                let align = self.column_align([Some(cell), is_row.then_some(line), Some(node)], column).unwrap_or(style.align);
+                if covered.len() < column + columns { covered.resize(column + columns, 0); }
+                for left in &mut covered[column..column + columns] { *left = rows_wide; }
+                cells.push(Cell { frame, node: real.then_some(cell), row, column, rows: rows_wide, columns, align, padding, border });
+                column += columns;
+            }
+            for left in &mut covered { *left = left.saturating_sub(1); }
+        }
+        let inner = |cell: &Cell, side: usize| cell.padding[side] + cell.border[side];
+        let mut widths = vec![0.0f64; covered.len()];
+        let mut lines = vec![[0.0f64; 2]; rows.len()];
+        cells.sort_by_key(|cell| cell.columns);
+        for cell in &cells {
+            let need = cell.frame.width + inner(cell, 1) + inner(cell, 3);
+            let span = &mut widths[cell.column..cell.column + cell.columns];
+            let missing = (need - span.iter().sum::<f64>()).max(0.0) / cell.columns as f64;
+            for width in span { *width += missing; }
+            let line = &mut lines[cell.row];
+            line[0] = line[0].max(cell.frame.ascent + inner(cell, 0));
+            if cell.rows == 1 { line[1] = line[1].max(cell.frame.descent + inner(cell, 2)); }
+        }
+        for cell in cells.iter().filter(|cell| cell.rows > 1) {
+            let end = cell.row + cell.rows;
+            let height: f64 = lines[cell.row..end].iter().flatten().sum();
+            let need = lines[cell.row][0] + cell.frame.descent + inner(cell, 2);
+            lines[end - 1][1] += (need - height).max(0.0);
+        }
+        let starts = |sizes: &mut dyn Iterator<Item = f64>| {
+            let mut at = 0.0;
+            let mut starts = vec![0.0];
+            for size in sizes { at += size; starts.push(at); }
+            starts
+        };
+        let columns = starts(&mut widths.iter().copied());
+        let tops = starts(&mut lines.iter().map(|line| line[0] + line[1]));
+        let (width, height) = (columns[widths.len()], tops[rows.len()]);
+        let axis = self.metrics(self.style(node)).axis();
+        let top = -(height / 2.0 + axis);
+        let rtl = self.rtl(node);
+        let mut items = Vec::new();
+        for (row, &line) in rows.iter().enumerate() {
+            let style = self.style(line);
+            if self.tag(line) == "mtr" && style.background.is_some() && style.display != Display::None {
+                items.push((self.decoration(style, [0.0; 4], width, 0.0, lines[row][0] + lines[row][1]), 0.0, top + tops[row]));
+            }
+        }
+        for cell in cells {
+            let (left, right) = (columns[cell.column], columns[cell.column + cell.columns]);
+            let y = top + tops[cell.row] + lines[cell.row][0];
+            if let Some(node) = cell.node {
+                let full = tops[cell.row + cell.rows] - tops[cell.row];
+                items.push((self.decoration(self.style(node), cell.border, right - left, 0.0, full), left, top + tops[cell.row]));
+            }
+            let spare = (right - left - cell.frame.width - inner(&cell, 1) - inner(&cell, 3)).max(0.0);
+            let shift = match cell.align { Align::Left => 0.0, Align::Center => spare / 2.0, Align::Right => spare };
+            // Physical sides swap when the columns run from right to left.
+            let x = if rtl { spare - shift + inner(&cell, 1) } else { shift + inner(&cell, 3) };
+            items.push((cell.frame, left + x, y));
+        }
+        let mut frame = Frame::compose(items, width, rtl);
+        frame.ascent = -top;
+        frame.descent = height + top;
+        frame.ink = Some([frame.ascent, frame.descent]);
+        frame
+    }
+}

@@ -30,6 +30,9 @@ pub use sizing_math::CalculatedLength;
 mod custom_properties;
 #[path="css_font_values.rs"]
 mod font_values;
+#[path="css_mathml.rs"]
+mod mathml;
+pub(crate) use mathml::MathStyle;
 #[path="css_text_values.rs"]
 mod text_values;
 #[path="css_text_indent.rs"]
@@ -630,6 +633,7 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub(crate) math: MathStyle,
     pub align: Align,
     pub legacy_align: Option<Align>,
     pub line_height: LineHeight,
@@ -723,6 +727,7 @@ impl Default for Style {
             bold: false,
             italic: false,
             underline: false,
+            math: MathStyle::default(),
             align: Align::Left,
             legacy_align: None,
             line_height: LineHeight::Normal,
@@ -795,6 +800,7 @@ impl Style {
             bold: parent.bold,
             italic: parent.italic,
             underline: parent.underline,
+            math: parent.math,
             align: parent.align,
             legacy_align: parent.legacy_align,
             line_height: parent.line_height,
@@ -1257,6 +1263,7 @@ fn compute_cascade(
     // Default opacity 1 requires no retained per-node allocation. A None entry
     // records an indeterminate winner rather than fabricating that default.
     let mut opacities: HashMap<usize, Option<f64>> = HashMap::new();
+    let mut math_places: HashMap<usize, mathml::Place> = HashMap::new();
     let mut individual_translates: HashMap<usize, Option<Transform>> = HashMap::new();
     let mut transform_known = Vec::new();
     if has_transform_rules {
@@ -1328,12 +1335,26 @@ fn compute_cascade(
         // HTML defaults and presentational hints never apply to MathML.
         static FOREIGN: String = String::new();
         let tag = if node.namespace == crate::html::Namespace::Other { &FOREIGN } else { tag };
+        let math_tag = crate::mathml::element(doc, index);
         eligible[index] = true;
         let mut style = Style::inherited(&parent);
         if !has_element_parent { style.image_rendering = ImageRendering::Auto; }
         style.root_font_size = root_font_size;
         let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
         user_agent(&mut style, tag, doc.attr(index, "href").is_some());
+        if let Some(math_tag) = math_tag {
+            let owner = parents[index].and_then(|parent| Some((parent, crate::mathml::element(doc, parent)?)));
+            let place = previous_elements[index].map_or_else(Default::default, |previous| {
+                let place = math_places.get(&previous).copied().unwrap_or_default();
+                mathml::Place { index: place.index + 1, prescript: place.prescript
+                    || crate::mathml::element(doc, previous) == Some("mprescripts") }
+            });
+            if owner.is_some() {
+                math_places.try_reserve(1).map_err(|_| "MathML child position reservation failed.")?;
+                math_places.insert(index, place);
+            }
+            mathml::defaults(&mut style, &parent, doc, index, math_tag, owner, place);
+        }
         // The native face is a UA default. Applying it before the cascade
         // lets a transparent author background reveal the page underneath.
         if node.namespace == crate::html::Namespace::Html
@@ -1575,6 +1596,17 @@ fn compute_cascade(
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
                 }
             }
+        }
+        if math_tag.is_some() && applicable.iter().any(|(_, declaration)| mathml::property(&declaration.name)) {
+            let mut resolve = |budget: &mut custom_properties::Budget| mathml::cascade(&mut style, &parent,
+                applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+                meter.variables(&mut variable_budget, resolve)?;
+            } else if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+                meter.variables(&mut variable_budget, resolve)?;
+            } else { resolve(&mut variable_budget); }
         }
         let resolve_position = |budget: &mut custom_properties::Budget| {
             let candidates = applicable.iter().rev()
