@@ -88,36 +88,26 @@ fn escaped(out: &mut String, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-// SVG 1.1 background buffers can only be read by filter primitives. No such
-// primitive is admitted here. Recognize the legacy container hint without
-// creating a buffer or changing how any unsupported filter is handled.
-// Rendering a connected shape does not grant permission to transfer or
-// mutate it. Keep references on the DOM allowlist, including their namespaces.
-fn render_attribute(tag: &str, attr: &crate::html::Attribute) -> bool {
-    if tag == "title" {
-        return attr.name.html_is("id");
+/// The name under which the renderer reads an attribute. None leaves it out,
+/// as handlers, unknown namespaces and page metadata never affect the pixels.
+/// Paint values come from the page cascade and are not repeated.
+fn render_attribute<'a>(tag: &str, attr: &'a crate::html::Attribute) -> Option<&'a str> {
+    if attr.name.matches(Some("http://www.w3.org/XML/1998/namespace"), "space") {
+        return Some("xml:space");
     }
-    if crate::html::svg_dom_attribute(tag, &attr.name, &attr.value) {
-        return true;
+    let linked = attr.name.matches(Some("http://www.w3.org/1999/xlink"), "href");
+    if linked || attr.name.html_is("href") {
+        // Other resources are never requested, so their address stays out.
+        let local = crate::svg_reference::fragment(&attr.value).is_some() || crate::image_data::is_data(&attr.value);
+        return (local && tag != "a").then_some(if linked { "xlink:href" } else { "href" });
     }
-    // Parsed and shape-only SVG both reject text, regardless of the whitespace hint.
-    if attr.name.qualified == "xml:space" {
-        return matches!(attr.value.as_str(), "default" | "preserve");
-    }
-    if !attr.name.namespace.is_empty() {
-        return false;
-    }
-    match attr.name.qualified.as_str() {
-        "version" if tag == "svg" => matches!(attr.value.as_str(), "1.0" | "1.1" | "2.0"),
-        "enable-background" if matches!(tag, "svg" | "g" | "defs" | "symbol" | "mask" | "clipPath") => {
-            crate::svg_reference::passive_background_hint(&attr.value)
-        }
-        // The bounded CSS parser consumes the entire value and cannot
-        // produce a URL, a paint server or another declaration.
-        "fill" | "stroke" => css::parse_solid_color(&attr.value).is_some()
-            || crate::image::SvgPaint::local_server(&attr.value),
-        _ => false,
-    }
+    let key = attr.name.qualified.as_str();
+    let plain = attr.name.namespace.is_empty() && key.len() <= 48
+        && key.starts_with(|c: char| c.is_ascii_alphabetic()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let unused = key.starts_with("on") || key.starts_with("data-") || key.starts_with("aria-")
+        || matches!(key, "class" | "style" | "role" | "tabindex" | "xmlns" | "version" | "enable-background")
+        || crate::image::SvgPaint::property(key);
+    (plain && !unused).then_some(key)
 }
 
 /// Elements a local reference in any connected island may target. The first
@@ -143,7 +133,7 @@ impl<'a> Targets<'a> {
                     return Err("Inline SVG document topology is cyclic or duplicated.".into());
                 }
                 let Some(node) = doc.nodes.get(at) else { continue };
-                if let NodeKind::Element { tag, .. } = &node.kind {
+                if let NodeKind::Element { .. } = &node.kind {
                     if let Some(name) = doc.attr(at, "id") {
                         found.try_reserve(1).map_err(failed)?;
                         found.entry(name).or_insert(Target { node: at, parent });
@@ -162,8 +152,8 @@ impl<'a> Targets<'a> {
 }
 
 /// Collect local fragment targets from attributes, inline declarations and the
-/// computed paint. Every value has already passed passive admission.
-fn references(attrs: &[crate::html::Attribute], style: &crate::image::SvgStyle, out: &mut Vec<String>) -> Result<(), String> {
+/// computed values.
+fn references(tag: &str, attrs: &[crate::html::Attribute], style: &crate::image::SvgStyle, out: &mut Vec<String>) -> Result<(), String> {
     let mut push = |id: &str| -> Result<(), String> {
         if !id.is_empty() {
             out.try_reserve(1).map_err(|_| "Inline SVG reference reservation failed.")?;
@@ -173,19 +163,11 @@ fn references(attrs: &[crate::html::Attribute], style: &crate::image::SvgStyle, 
     };
     let href = |plain: bool| attrs.iter().find(|a| a.name.namespace.is_empty() == plain
         && (a.name.qualified == "href" || !plain && a.name.namespace.iter().any(|n| n.local == "href")));
-    if let Some(id) = href(true).or_else(|| href(false)).and_then(|a| crate::svg_reference::fragment(&a.value)) {
+    if let Some(id) = href(true).or_else(|| href(false)).filter(|_| tag != "a").and_then(|a| crate::svg_reference::fragment(&a.value)) {
         push(id)?;
     }
-    for attr in attrs.iter().filter(|a| a.name.namespace.is_empty()
-        && matches!(a.name.qualified.as_str(), "fill" | "stroke" | "mask" | "clip-path" | "style")) {
-        let mut rest = attr.value.as_str();
-        while let Some(at) = rest.find("url(") {
-            rest = &rest[at + 4..];
-            let end = rest.find(')').unwrap_or(rest.len());
-            let inner = rest[..end].trim().trim_matches(['\'', '"']);
-            if let Some(id) = crate::svg_reference::fragment(inner) { push(id)?; }
-            rest = &rest[end..];
-        }
+    for attr in attrs.iter().filter(|a| a.name.namespace.is_empty() && a.value.contains("url(")) {
+        for id in crate::svg_reference::local_urls(&attr.value) { push(id)?; }
     }
     for id in style.local_targets() { push(id)?; }
     Ok(())
@@ -272,6 +254,8 @@ impl Writer<'_> {
             .try_reserve(1)
             .map_err(|_| "Inline SVG traversal reservation failed.")?;
         stack.push((root, false));
+        // Whether each open element is, or belongs to, a text element.
+        let mut texts = Vec::new();
         let mut visited = 0usize;
         while let Some((id, end)) = stack.pop() {
             if interrupt.is_some_and(|signal| signal.is_cancelled()) { return Err("Inline SVG rendering cancelled.".into()); }
@@ -283,6 +267,7 @@ impl Writer<'_> {
                 let NodeKind::Element { tag, .. } = &node.kind else {
                     unreachable!()
                 };
+                texts.pop();
                 append(&mut self.out, "</")?;
                 append(&mut self.out, tag)?;
                 append(&mut self.out, ">")?;
@@ -294,57 +279,47 @@ impl Writer<'_> {
                 .ok_or("Inline SVG topology is cyclic or duplicated.")?;
             match &node.kind {
                 NodeKind::Element { tag, attrs, .. } => {
-                    if node.namespace != Namespace::Svg || (tag != "title" && !crate::html::svg_dom_name(tag)) {
-                        return Err(format!(
-                            "Node {id} has an unsupported element or namespace. Inline SVG requires supported passive names and local references."
-                        ));
-                    }
-                    if let Some(attr) = attrs.iter().find(|attr| !render_attribute(tag, attr)) {
-                        // Identify the failing input without copying its value, URLs
-                        // or unbounded author text into the browser status bar.
-                        let key = attr.name.qualified.as_str();
-                        let name = if key.len() <= 48 && key.bytes().all(|b|
-                            b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.')
-                        ) { key } else { "(other)" };
-                        return Err(format!(
-                            "<{tag}> attribute {name} refused at node {id}. Inline SVG requires supported passive names and local references."
-                        ));
-                    }
+                    let content = if node.namespace == Namespace::Svg { crate::image::svg_content(tag) } else { None };
+                    // Unknown elements and HTML never render, with all they contain.
+                    let Some(drawn) = content else { continue };
                     let value=computed.read_svg_geometry(id).map_err(|_|"Inline SVG computed geometry is unavailable.")?.ok_or("Inline SVG computed geometry is absent.")?;
                     self.record(value)?;
-                    references(attrs, value, &mut self.wanted)?;
+                    if drawn { references(tag, attrs, value, &mut self.wanted)?; }
                     if let Some(id) = doc.attr(id, "id") { self.define(id)?; }
                     append(&mut self.out, "<")?;
                     append(&mut self.out, tag)?;
+                    let mut kept = 0usize;
                     for attr in attrs {
+                        let Some(key) = render_attribute(tag, attr).filter(|key| drawn || *key == "id") else { continue };
+                        // The renderer reads at most this many per element.
+                        kept += 1;
+                        if kept > 64 { break; }
                         append(&mut self.out, " ")?;
-                        append(&mut self.out, &attr.name.qualified)?;
+                        append(&mut self.out, key)?;
                         append(&mut self.out, "=\"")?;
                         escaped(&mut self.out, &attr.value)?;
                         append(&mut self.out, "\"")?;
                     }
                     append(&mut self.out, ">")?;
-                    if tag == "title" {
+                    if !drawn {
                         // Preserve IDs and matching geometry indices in the image tree.
-                        // Text and nested HTML stay in the DOM and are never drawn.
-                        append(&mut self.out, "</title>")?;
+                        // Descriptions, styles and scripts stay in the DOM.
+                        append(&mut self.out, "</")?;
+                        append(&mut self.out, tag)?;
+                        append(&mut self.out, ">")?;
                         continue;
                     }
                     stack
                         .try_reserve(node.children.len().saturating_add(1))
                         .map_err(|_| "Inline SVG traversal reservation failed.")?;
+                    texts.try_reserve(1).map_err(|_| "Inline SVG traversal reservation failed.")?;
+                    texts.push(tag == "text" || texts.last() == Some(&true));
                     stack.push((id, true));
                     stack.extend(node.children.iter().rev().map(|&child| (child, false)));
                 }
-                NodeKind::Text(text) | NodeKind::Cdata(text)
-                    if text
-                        .chars()
-                        .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')) =>
-                {
-                    escaped(&mut self.out, text)?
-                }
-                NodeKind::Comment(_) => {}
-                _ => return Err("Inline SVG contains unsupported content.".into()),
+                // Only text content elements show their characters.
+                NodeKind::Text(text) | NodeKind::Cdata(text) if texts.last() == Some(&true) => escaped(&mut self.out, text)?,
+                _ => {}
             }
         }
         Ok(())
@@ -796,8 +771,8 @@ mod tests {
         app.document = crate::html::parse("<body><svg width='0' height='0' onclick='run()'></svg></body>");
         app.forms = Forms::new(&app.document);
         app.reflow();
-        assert!(app.status.contains("supported passive names"), "{}", app.status);
-        assert!(app.inline_svg_sources.is_empty());
+        assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
+        assert!(app.inline_svg_sources.values().all(|source| !source.text.contains("run()")) && app.images.is_empty());
         let external = b"<svg width='0' height='16'><rect width='20' height='16'/></svg>";
         assert!(crate::image::decode(external).unwrap_err().contains("dimensions must be positive"));
         app.status.clear();
@@ -874,25 +849,21 @@ mod tests {
         assert_eq!(canvas.pixels[y * canvas.width + 20] & 0xffffff, 0x1976b2);
         assert_eq!(canvas.pixels[y * canvas.width + 40] & 0xffffff, 0x258942);
 
-        // Replacing a formerly paintable container must retire stale pixels.
+        // The retired hint has no effect, whatever its value.
         for attr in [
             "enable-background='new 0 0 40 20 url(#outside)'",
             "enable-background='new 0 0 NaN 20'",
-            "enable-background='new 0 0 -1 20'",
-            "enable-background='new 0 0 40'",
             "other:enable-background='new'",
             "xml:space='other'",
             "xml:base='https://unrequested.invalid/'",
             "enable-background='new' filter='url(#background)'",
         ] {
-            app.status.clear();
             app.document = crate::html::parse(&format!(
                 "<body><svg width='40' height='20' {attr}><rect width='40' height='20'/></svg></body>"
             ));
             app.forms = Forms::new(&app.document);
             app.reflow();
-            assert!(app.status.contains("supported passive names"), "{attr}: {}", app.status);
-            assert!(app.inline_svg_sources.is_empty() && app.images.is_empty(), "{attr}");
+            assert!(app.images.values().any(|image| image.pixels.iter().all(|&p| p == 0xff000000)), "{attr}: {}", app.status);
         }
     }
 
@@ -900,31 +871,32 @@ mod tests {
     fn inline_svg_app_keeps_untrusted_attributes_and_references_out_of_paint() {
         let mut app = App::new();
         let oversized = format!("fill='rgb({}0 0 0)'", " ".repeat(2048));
-        for attribute in [
-            "fill='url(https://unrequested.invalid/p)'",
-            "fill='rgb(0 0 0) url(#local)'",
-            "stroke='rgb(20, 30%, 40)'",
-            "stroke='rgb(20 30 40);fill:red'",
-            "href='https://unrequested.invalid/p'",
-            "xlink:href='#unexpected'",
-            "onclick='run()'",
-            "unknown='1'",
-            "xmlns='urn:other'",
-            "other:fill='rgb(20 30 40)'",
-            "version='1.1'",
-            &oversized,
+        const BLACK: u32 = 0xff000000;
+        for (attribute, expected) in [
+            ("fill='url(https://unrequested.invalid/p)'", 0),
+            ("fill='rgb(0 0 0) url(#local)'", BLACK),
+            ("stroke='rgb(20, 30%, 40)'", BLACK),
+            ("stroke='rgb(20 30 40);fill:red'", BLACK),
+            ("href='https://unrequested.invalid/p'", BLACK),
+            ("xlink:href='#unexpected'", BLACK),
+            ("onclick='run()'", BLACK),
+            ("unknown='1'", BLACK),
+            ("xmlns='urn:other'", BLACK),
+            ("other:fill='rgb(20 30 40)'", BLACK),
+            ("version='1.1'", BLACK),
+            (&oversized, BLACK),
         ] {
-            app.status.clear();
             app.document = crate::html::parse(&format!(
                 "<body><svg version='2.0' width='20' height='20'><rect width='20' height='20' {attribute}/></svg></body>"
             ));
             app.forms = Forms::new(&app.document);
             app.reflow();
-            assert!(app.status.contains("supported passive names"), "{attribute}: {}", app.status);
-            let key = attribute.split_once('=').unwrap().0;
-            assert!(app.status.contains(&format!("<rect> attribute {key} refused at node ")), "{}", app.status);
-            assert!(!app.status.contains("unrequested.invalid") && !app.status.contains("run()"));
-            assert!(app.inline_svg_sources.is_empty() && app.images.is_empty(), "{attribute}");
+            assert_eq!(app.images.len(), 1, "{attribute}: {}", app.status);
+            assert!(app.images.values().all(|image| image.pixels[10 * 20 + 10] == expected), "{attribute}");
+            // Unused values never enter the snapshot.
+            for source in app.inline_svg_sources.values() {
+                assert!(!["invalid", "run()", "urn:other"].iter().any(|word| source.text.contains(word)), "{}", source.text);
+            }
         }
     }
 
@@ -953,3 +925,7 @@ mod symbol_tests;
 #[cfg(test)]
 #[path = "app_svg_presentation_tests.rs"]
 mod presentation_tests;
+
+#[cfg(test)]
+#[path = "app_svg_content_tests.rs"]
+mod content_tests;

@@ -203,6 +203,14 @@ fn svg_text_decorations_follow_the_text() {
 }
 
 #[test]
+fn svg_text_direction_selects_the_anchored_edge() {
+    // V advances 68 units, so the start of right-to-left text is its right edge.
+    for (attrs, x) in [("", 10.), ("text-anchor='middle'", 44.), ("text-anchor='end'", 78.)] {
+        assert!(is_v(&image(&format!("<text x='78' y='100' direction='rtl' {attrs}>V</text>")), x, 100., 100.), "{attrs}");
+    }
+}
+
+#[test]
 fn svg_text_missing_glyphs_do_not_refuse_the_image() {
     let img = image("<rect x='300' width='100' height='50' fill='red'/><text x='10' y='100'>\u{4e2d}V</text>");
     assert_eq!(pixel(&img, 350., 25.), RED);
@@ -215,7 +223,6 @@ fn svg_text_unsupported_layout_stays_explicit() {
     for (body, message) in [
         ("<text><textPath href='#p'>V</textPath></text>", "textPath"),
         ("<text writing-mode='vertical-rl'>V</text>", "writing mode"),
-        ("<text direction='rtl'>V</text>", "right-to-left"),
         ("<text>\u{5d0}</text>", "right-to-left"),
     ] {
         let error = decode(body).unwrap_err();

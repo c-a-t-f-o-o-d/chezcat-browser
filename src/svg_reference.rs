@@ -15,6 +15,14 @@ pub(crate) fn effect(text:&str)->Result<Option<&str>,&'static str>{
     Ok(Some(id))
 }
 
+/// The local targets of every url() in a value.
+pub(crate) fn local_urls(text: &str) -> impl Iterator<Item = &str> {
+    text.split("url(").skip(1).filter_map(|rest| {
+        let inner = rest[..rest.find(')')?].trim().trim_matches(['\'', '"']);
+        fragment(inner).filter(|id| !id.is_empty())
+    })
+}
+
 /// Bound the legacy SVG background hint without enabling background-image
 /// filters or accepting URL-bearing values. Shared by DOM admission and draw.
 pub(crate) fn passive_background_hint(value: &str) -> bool {

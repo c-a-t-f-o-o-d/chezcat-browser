@@ -142,8 +142,18 @@ fn svg_presentation_invalid_values_keep_the_previous_value() {
     // Later invalid declarations lose to an earlier valid one.
     let img = image("<rect width='40' height='20' style='fill:red;fill:bogus;opacity:1;opacity:none'/>");
     assert!(img.pixels.iter().all(|&p| p == RED));
+    // An external paint server is never requested and leaves its fallback.
+    let img = image("<rect width='20' height='20' fill='url(https://unrequested.invalid/a#b)'/><rect x='20' width='20' height='20' fill='url(a.svg#b) red'/>");
+    assert_eq!((pixel(&img, 10, 10), pixel(&img, 30, 10)), (0, RED));
+    // Malformed colors are invalid. Functions that may be valid stay explicit.
+    for text in ["rgb(0 0 0) url(#a)", "rgb(1 2", "hsl(1)", "url(#a) url(b.svg#c)"] {
+        assert_eq!(super::presentation::paint(text).map(|paint| paint.is_none()), Ok(true), "{text}");
+    }
+    for text in ["lab(50% 0 0)", "rgb(from red r g b)", "rgb(calc(1 + 2) 0 0)", "color-mix(in srgb, red, blue)"] {
+        assert!(!matches!(super::presentation::paint(text), Ok(None)), "{text}");
+    }
     // Valid but unavailable features stay explicit.
-    for (attrs, message) in [("filter='url(https://unrequested.invalid/a#b)'", "local"), ("fill='url(https://unrequested.invalid/a#b)'", "local")] {
+    for (attrs, message) in [("filter='url(https://unrequested.invalid/a#b)'", "local"), ("fill='context-fill'", "context paint")] {
         let source = format!("<svg width='4' height='4'><rect width='4' height='4' {attrs}/></svg>");
         let error = super::decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains(message), "{error}");
