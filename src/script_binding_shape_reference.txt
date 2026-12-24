@@ -1,0 +1,149 @@
+Element inherits Node
+Element.length --c number 0
+Element.name --c string Element
+  constructor w-c Element/0
+  getElementsByTagName wec getElementsByTagName/1
+  getElementsByTagNameNS wec getElementsByTagNameNS/2
+  getElementsByClassName wec getElementsByClassName/1
+  getAttributeNode wec getAttributeNode/1
+  getAttributeNodeNS wec getAttributeNodeNS/2
+  setAttributeNode wec setAttributeNode/1
+  setAttributeNodeNS wec setAttributeNodeNS/1
+  removeAttributeNode wec removeAttributeNode/1
+  id -ec get get id/0 set set id/1
+  className -ec get get className/0 set set className/1
+  classList -ec get get classList/0 set set classList/1
+  role -ec get get role/0 set set role/1
+  ariaAtomic -ec get get ariaAtomic/0 set set ariaAtomic/1
+  ariaAutoComplete -ec get get ariaAutoComplete/0 set set ariaAutoComplete/1
+  ariaBrailleLabel -ec get get ariaBrailleLabel/0 set set ariaBrailleLabel/1
+  ariaBrailleRoleDescription -ec get get ariaBrailleRoleDescription/0 set set ariaBrailleRoleDescription/1
+  ariaBusy -ec get get ariaBusy/0 set set ariaBusy/1
+  ariaChecked -ec get get ariaChecked/0 set set ariaChecked/1
+  ariaColCount -ec get get ariaColCount/0 set set ariaColCount/1
+  ariaColIndex -ec get get ariaColIndex/0 set set ariaColIndex/1
+  ariaColIndexText -ec get get ariaColIndexText/0 set set ariaColIndexText/1
+  ariaColSpan -ec get get ariaColSpan/0 set set ariaColSpan/1
+  ariaCurrent -ec get get ariaCurrent/0 set set ariaCurrent/1
+  ariaDescription -ec get get ariaDescription/0 set set ariaDescription/1
+  ariaDisabled -ec get get ariaDisabled/0 set set ariaDisabled/1
+  ariaExpanded -ec get get ariaExpanded/0 set set ariaExpanded/1
+  ariaHasPopup -ec get get ariaHasPopup/0 set set ariaHasPopup/1
+  ariaHidden -ec get get ariaHidden/0 set set ariaHidden/1
+  ariaInvalid -ec get get ariaInvalid/0 set set ariaInvalid/1
+  ariaKeyShortcuts -ec get get ariaKeyShortcuts/0 set set ariaKeyShortcuts/1
+  ariaLabel -ec get get ariaLabel/0 set set ariaLabel/1
+  ariaLevel -ec get get ariaLevel/0 set set ariaLevel/1
+  ariaLive -ec get get ariaLive/0 set set ariaLive/1
+  ariaModal -ec get get ariaModal/0 set set ariaModal/1
+  ariaMultiLine -ec get get ariaMultiLine/0 set set ariaMultiLine/1
+  ariaMultiSelectable -ec get get ariaMultiSelectable/0 set set ariaMultiSelectable/1
+  ariaOrientation -ec get get ariaOrientation/0 set set ariaOrientation/1
+  ariaPlaceholder -ec get get ariaPlaceholder/0 set set ariaPlaceholder/1
+  ariaPosInSet -ec get get ariaPosInSet/0 set set ariaPosInSet/1
+  ariaPressed -ec get get ariaPressed/0 set set ariaPressed/1
+  ariaReadOnly -ec get get ariaReadOnly/0 set set ariaReadOnly/1
+  ariaRelevant -ec get get ariaRelevant/0 set set ariaRelevant/1
+  ariaRequired -ec get get ariaRequired/0 set set ariaRequired/1
+  ariaRoleDescription -ec get get ariaRoleDescription/0 set set ariaRoleDescription/1
+  ariaRowCount -ec get get ariaRowCount/0 set set ariaRowCount/1
+  ariaRowIndex -ec get get ariaRowIndex/0 set set ariaRowIndex/1
+  ariaRowIndexText -ec get get ariaRowIndexText/0 set set ariaRowIndexText/1
+  ariaRowSpan -ec get get ariaRowSpan/0 set set ariaRowSpan/1
+  ariaSelected -ec get get ariaSelected/0 set set ariaSelected/1
+  ariaSetSize -ec get get ariaSetSize/0 set set ariaSetSize/1
+  ariaSort -ec get get ariaSort/0 set set ariaSort/1
+  ariaValueMax -ec get get ariaValueMax/0 set set ariaValueMax/1
+  ariaValueMin -ec get get ariaValueMin/0 set set ariaValueMin/1
+  ariaValueNow -ec get get ariaValueNow/0 set set ariaValueNow/1
+  ariaValueText -ec get get ariaValueText/0 set set ariaValueText/1
+  append wec append/0
+  prepend wec prepend/0
+  replaceChildren wec replaceChildren/0
+  moveBefore wec moveBefore/2
+  children -ec get get children/0 set undefined
+  firstElementChild -ec get get firstElementChild/0 set undefined
+  lastElementChild -ec get get lastElementChild/0 set undefined
+  childElementCount -ec get get childElementCount/0 set undefined
+  remove wec remove/0
+  before wec before/0
+  after wec after/0
+  replaceWith wec replaceWith/0
+  insertAdjacentText wec insertAdjacentText/2
+  insertAdjacentElement wec insertAdjacentElement/2
+  innerHTML -ec get get innerHTML/0 set set innerHTML/1
+  scrollLeft -ec get get scrollLeft/0 set set scrollLeft/1
+  scrollTop -ec get get scrollTop/0 set set scrollTop/1
+  nextElementSibling -ec get get nextElementSibling/0 set undefined
+  previousElementSibling -ec get get previousElementSibling/0 set undefined
+  slot -ec get get slot/0 set set slot/1
+  assignedSlot -ec get get assignedSlot/0 set undefined
+  hasAttributeNS wec hasAttributeNS/2
+  hasAttributes wec hasAttributes/0
+  querySelector wec querySelector/1
+  querySelectorAll wec querySelectorAll/1
+  matches wec matches/1
+  closest wec closest/1
+  getAttributeNS wec getAttributeNS/2
+  setAttributeNS wec setAttributeNS/3
+  removeAttributeNS wec removeAttributeNS/2
+  getAttribute wec getAttribute/1
+  setAttribute wec setAttribute/2
+  hasAttribute wec hasAttribute/1
+  removeAttribute wec removeAttribute/1
+  toggleAttribute wec toggleAttribute/1
+  getAttributeNames wec getAttributeNames/0
+  [Symbol(Symbol.toStringTag)] --c string Element
+  [Symbol(Symbol.unscopables)] --c object
+Headers inherits Object
+Headers.length --c number 0
+Headers.name --c string Headers
+  constructor w-c Headers/0
+  append wec append/2
+  delete wec delete/1
+  get wec get/1
+  getSetCookie wec getSetCookie/0
+  has wec has/1
+  set wec set/2
+  keys wec keys/0
+  values wec values/0
+  entries wec entries/0
+  forEach wec forEach/1
+  [Symbol(Symbol.iterator)] wec entries/0
+  [Symbol(Symbol.toStringTag)] --c string Headers
+Range inherits NodeRange
+Range.length --c number 0
+Range.name --c string Range
+Range.START_TO_START -e- number 0
+Range.START_TO_END -e- number 1
+Range.END_TO_END -e- number 2
+Range.END_TO_START -e- number 3
+  constructor w-c Range/0
+  commonAncestorContainer -ec get get commonAncestorContainer/0 set undefined
+  setStart wec setStart/2
+  setEnd wec setEnd/2
+  setStartBefore wec setStartBefore/1
+  setStartAfter wec setStartAfter/1
+  setEndBefore wec setEndBefore/1
+  setEndAfter wec setEndAfter/1
+  selectNode wec selectNode/1
+  selectNodeContents wec selectNodeContents/1
+  collapse wec collapse/0
+  cloneRange wec cloneRange/0
+  detach wec detach/0
+  toString wec toString/0
+  createContextualFragment wec createContextualFragment/1
+  cloneContents wec cloneContents/0
+  deleteContents wec deleteContents/0
+  extractContents wec extractContents/0
+  insertNode wec insertNode/1
+  surroundContents wec surroundContents/1
+  compareBoundaryPoints wec compareBoundaryPoints/2
+  comparePoint wec comparePoint/2
+  isPointInRange wec isPointInRange/2
+  intersectsNode wec intersectsNode/1
+  START_TO_START -e- number 0
+  START_TO_END -e- number 1
+  END_TO_END -e- number 2
+  END_TO_START -e- number 3
+  [Symbol(Symbol.toStringTag)] --c string Range
