@@ -17,6 +17,9 @@ mod named_references;
 mod data_characters;
 #[path = "html_tokenizer.rs"]
 mod tokenizer;
+#[path = "html_node_store.rs"]
+mod node_store;
+pub(crate) use node_store::NodeStore;
 
 #[cfg(test)]
 #[path = "html_script_data_tests.rs"]
@@ -197,7 +200,7 @@ pub struct Document {
     /// The loader delivers the end-of-parse value. Startup replays the preceding
     /// values at classic callback boundaries before installing that final value.
     pub(crate) meta_referrer_policy: Option<MetaReferrerPolicy>,
-    pub nodes: Vec<Node>,
+    pub nodes: NodeStore,
     /// Captured parser scripting setting. Enabled loaded HTML tokenizes native
     /// noscript as raw text; disabled and inert parses retain fallback markup.
     /// Execution still requires the separate resource and native authority gates.

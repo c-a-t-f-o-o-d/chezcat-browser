@@ -107,7 +107,7 @@ impl Bridge<'_> {
             encoding: self.doc.encoding,
             response_referrer_policy: None,
             meta_referrer_policy: None,
-            nodes,
+            nodes: nodes.into(),
             scripting_enabled: false,
             nonce_unsafe_nodes: HashSet::new(),
             withheld_inline_styles: HashSet::new(),

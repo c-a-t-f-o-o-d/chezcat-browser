@@ -40,7 +40,8 @@ fn node_handle_large_real_owner_preserves_style_dataset_and_element_wrapper_iden
     // Real storage and provenance at the old decoder boundary. This fixture
     // does not claim that the loaded parser or production node-count policy grew.
     let index = 500_001;
-    doc.nodes.try_reserve_exact(index + 1 - doc.nodes.len()).unwrap();
+    let missing = index + 1 - doc.nodes.len();
+    doc.nodes.try_reserve_exact(missing).unwrap();
     while doc.nodes.len() <= index {
         doc.nodes.push(Node {kind:NodeKind::DocumentFragment,children:Vec::new(),namespace:crate::html::Namespace::Html});
     }

@@ -11212,7 +11212,7 @@ fn copied_payload_extra(kind: &NodeKind) -> usize {
     }
 }
 fn document_bytes(doc: &Document) -> usize {
-    doc.nodes.capacity()*size_of::<Node>() + doc.title.capacity()
+    doc.nodes.capacity()*size_of::<Node>() + doc.nodes.fact_bytes() + doc.title.capacity()
         + doc.initial_details_closed.capacity() * size_of::<usize>()
         + doc.style_policy.owned_bytes()
         + crate::css::pending_scroll::store_bytes(&doc.pending_scroll_styles)

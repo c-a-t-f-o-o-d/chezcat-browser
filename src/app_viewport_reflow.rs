@@ -99,7 +99,7 @@ impl Capture {
             fragment_target: Default::default(),
             fragment_focus_start: Default::default(),
             title: copy_string(&src.title, &mut storage)?, content_type: copy_string(&src.content_type, &mut storage)?,
-            encoding: src.encoding, nodes, scripting_enabled: src.scripting_enabled,
+            encoding: src.encoding, nodes: nodes.into(), scripting_enabled: src.scripting_enabled,
             response_referrer_policy: None,
             meta_referrer_policy: None,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,

@@ -2,7 +2,7 @@
 use super::*;
 fn page()->(Document,Forms,Page) {
     let mut doc=crate::html::parse_loaded_document("<html><body><p>kept</p></body></html>",&||Ok(())).unwrap();
-    let mut nodes=Vec::new();nodes.try_reserve_exact(doc.nodes.len()+8).unwrap();nodes.append(&mut doc.nodes);doc.nodes=nodes;
+    let mut nodes=Vec::new();nodes.try_reserve_exact(doc.nodes.len()+8).unwrap();nodes.append(&mut doc.nodes);doc.nodes=nodes.into();
     doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::new();
     assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);(doc,forms,page)
 }
