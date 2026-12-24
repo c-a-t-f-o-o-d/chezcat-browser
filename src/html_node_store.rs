@@ -24,6 +24,8 @@ pub(crate) type Charge<'a> = &'a mut dyn FnMut(usize) -> Result<(), String>;
 pub struct NodeStore {
     nodes: Vec<Node>,
     facts: Facts,
+    /// What the parser did after the first script, until all of it is seen.
+    pub(super) log: Option<Box<super::construction_log::ConstructionLog>>,
     #[cfg(test)]
     written: tests::Written,
 }

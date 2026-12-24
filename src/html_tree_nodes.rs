@@ -3,6 +3,7 @@
 //! Only this file changes parsed nodes, through the operations of the node
 //! store. The tree construction rules read them through a shared reference.
 use super::*;
+use crate::html::construction_log::ConstructionLog;
 
 /// A parent and the child in front of which a node goes, or its last place.
 pub(super) type Place = (usize, Option<usize>);
@@ -64,26 +65,45 @@ impl Tree {
 
     // Changes
 
+    /// Write a change down once there was a script.
+    fn log(&mut self, change: impl FnOnce(&mut ConstructionLog) -> Result<(), String>) -> Result<(), String> {
+        self.document.nodes.log.as_mut().map_or(Ok(()), |log| change(log))
+    }
+
+    /// Write down the end tag of a script, which starts the log.
+    pub(super) fn log_script(&mut self, node: usize) -> Result<(), String> {
+        self.document.nodes.log.get_or_insert_default().script(node)
+    }
+
     /// Create a node that is not in the tree yet.
     pub(super) fn create(&mut self, kind: NodeKind, namespace: Namespace) -> Result<usize, String> { self.document.nodes.create(kind, namespace) }
 
     /// Put a node into the tree. It leaves its old place.
     pub(super) fn insert(&mut self, node: usize, (parent, before): Place) -> Result<(), String> {
-        let (nodes, mut charge) = self.store();
-        nodes.insert(node, parent, before, &mut charge).map(drop)
+        let moved = {
+            let (nodes, mut charge) = self.store();
+            nodes.insert(node, parent, before, &mut charge)?
+        };
+        self.log(|log| log.moved(moved))
     }
 
     /// Take a node with its descendants out of the tree.
     pub(super) fn remove(&mut self, node: usize) -> Result<(), String> {
-        let (nodes, mut charge) = self.store();
-        nodes.remove(node, &mut charge).map(drop)
+        let moved = {
+            let (nodes, mut charge) = self.store();
+            nodes.remove(node, &mut charge)?
+        };
+        self.log(|log| log.moved(moved))
     }
 
     /// Move all children of `from` to the empty node `to`.
     pub(super) fn move_children(&mut self, from: usize, to: usize, check: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
         check()?;
-        let (nodes, mut charge) = self.store();
-        nodes.move_children(from, to, &mut charge).map(drop)
+        {
+            let (nodes, mut charge) = self.store();
+            nodes.move_children(from, to, &mut charge)?;
+        }
+        self.log(|log| log.children(from, to))
     }
 
     /// Add characters to the Text node just before a place. Without one the
@@ -95,7 +115,11 @@ impl Tree {
             Some(before) => nodes.position(before).ok_or("Missing native table parent edge.")?,
         };
         let Some(previous) = at.checked_sub(1).map(|at| nodes[parent].children[at]) else { return Ok(false) };
-        nodes.append_text(previous, text)
+        let NodeKind::Text(known) = &nodes[previous].kind else { return Ok(false) };
+        let length = known.as_str().len();
+        nodes.append_text(previous, text)?;
+        self.log(|log| log.text(previous, length))?;
+        Ok(true)
     }
 
     /// Add the attributes of a repeated html or body tag that the element lacks.
@@ -115,6 +139,7 @@ impl Tree {
             *names = Some(known);
         }
         let Some(known) = names else { return Ok(()) };
+        let mut added = 0;
         for (index, (key, value)) in tag.attrs.drain(..).enumerate() {
             if index % 1024 == 0 { check()?; }
             if known.contains(&key) { continue; }
@@ -122,8 +147,9 @@ impl Tree {
             known.insert(tokenizer::copy(&key)?);
             let (id, href) = (if key == "id" { tag.id.take() } else { None }, if key == "href" { tag.href.take() } else { None });
             self.document.nodes.add_attribute(node, Attribute::unqualified(key, value), id, href)?;
+            added += 1;
         }
-        Ok(())
+        self.log(|log| log.attributes(node, added))
     }
 
     /// Close every details element after the first open one of its named group.
@@ -139,7 +165,9 @@ impl Tree {
     /// tree is too deep.
     pub(super) fn settle(&mut self, ordered: bool, doctype: &mut Option<usize>, check: &dyn Fn() -> Result<(), String>) -> Result<bool, String> {
         let Document { nodes, nonce_unsafe_nodes: flags, .. } = &mut self.document;
-        nodes.settle(ordered, MAX_DEPTH, check, |numbers, count| {
+        let mut renumbered = false;
+        let fits = nodes.settle(ordered, MAX_DEPTH, check, |numbers, count| {
+            renumbered = true;
             if !flags.is_empty() {
                 let mut kept = HashSet::new();
                 kept.try_reserve(flags.len()).map_err(|_| "Cannot remap HTML resource flags.")?;
@@ -148,7 +176,10 @@ impl Tree {
             }
             *doctype = doctype.map(|node| numbers[node]);
             Ok(())
-        })
+        })?;
+        // The log has the old numbers.
+        if renumbered { nodes.log = None; }
+        Ok(fits)
     }
 }
 
