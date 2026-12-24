@@ -7,10 +7,16 @@ use crate::css;
 use crate::html::{Namespace, NodeKind};
 use crate::image::{Drawing, DrawnElement, DrawnSource};
 
+#[path = "app_svg_foreign.rs"]
+mod foreign;
+pub(super) use foreign::Surroundings;
+
 pub(super) struct Source {
     content: std::sync::Arc<DrawnSource>,
     /// Pointer targets of the content at the size of the viewport.
     drawing: Option<std::sync::Arc<Drawing>>,
+    /// The pixels of HTML inside it.
+    insets: std::sync::Arc<crate::image::Insets>,
     intrinsic: Option<(usize, usize)>,
     viewport: Option<(usize, usize)>,
     /// Layout draws a MathML root. Its pixels stay valid for the same picture.
@@ -505,9 +511,9 @@ impl Writer<'_> {
                         append(&mut self.out, "\"")?;
                     }
                     append(&mut self.out, ">")?;
-                    if !drawn && tag != "animateMotion" {
+                    if !drawn && tag != "animateMotion" || foreign::holds(doc, id) {
                         // Preserve IDs and matching geometry indices in the image tree.
-                        // Descriptions, styles and scripts stay in the DOM.
+                        // Descriptions, styles, scripts and HTML stay in the DOM.
                         append(&mut self.out, "</")?;
                         append(&mut self.out, tag)?;
                         append(&mut self.out, ">")?;
@@ -623,9 +629,9 @@ impl WorkerSvg {
     #[cfg(test)]
     pub(super) fn source_scans_for_test(&self) -> usize { self.source_scans }
 
-    pub(super) fn finish(&mut self, turn: &mut SvgTurn, viewport: &mut layout::ViewportLayout,
+    pub(super) fn finish(&mut self, turn: &mut SvgTurn, viewport: &mut layout::ViewportLayout, around: Surroundings<'_>,
         interrupt: &crate::javascript::ExecutionInterrupt) -> Images {
-        refresh_viewports(viewport, &mut turn.images, &mut self.sources, &mut turn.notice, turn.started, Some(interrupt));
+        refresh_viewports(viewport, around, &mut turn.images, &mut self.sources, &mut turn.notice, turn.started, Some(interrupt));
         self.pixels = self.sources.keys().filter_map(|&id| turn.images.get(&id).cloned().map(|image| (id, image))).collect();
         self.pixels.clone()
     }
@@ -633,7 +639,8 @@ impl WorkerSvg {
 
 impl App {
     pub(super) fn sync_inline_svg_viewports(&mut self, started: std::time::Instant) -> bool {
-        refresh_viewports(&mut self.page, &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None)
+        let around = Surroundings { document: &self.document, forms: &self.forms, scripting: self.scripting.as_ref(), backgrounds: &self.backgrounds };
+        refresh_viewports(&mut self.page, around, &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None)
     }
     pub(super) fn sync_inline_svg(&mut self, started: std::time::Instant) -> bool {
         let mut files = Files { available: self.svg_sprites.available(), wanted: Vec::new() };
@@ -647,7 +654,8 @@ impl App {
     }
 }
 
-pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, images: &mut Images, sources: &mut HashMap<usize, Source>,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surroundings<'_>, images: &mut Images, sources: &mut HashMap<usize, Source>,
     status: &mut String, started: std::time::Instant, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> bool {
         let mut success=true;
         let mut drawings = HashMap::new();
@@ -668,14 +676,27 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, images: &mut 
                 continue;
             }
             let target = (width as usize, height as usize);
+            let Some(content) = sources.get(&node).map(|source| source.content.clone()) else {
+                continue;
+            };
+            let insets = page.foreign.get_mut(&node).map_or_else(Default::default, |contents| {
+                let (insets, painted) = foreign::paint(contents, &content.elements, around, images, sources, status, started, interrupt);
+                success &= painted;
+                insets
+            });
             let Some(source) = sources.get_mut(&node) else {
                 continue;
             };
+            if insets != *source.insets {
+                source.insets = std::sync::Arc::new(insets);
+                source.viewport = None;
+                images.remove(&node);
+            }
             let formula = page.formulas.get(&node);
             // The button is the target of its icon, which only moves.
             if formula.is_none() && (matches!(item, layout::PaintItem::Image { .. }) || source.content.moves) {
-                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target)) {
-                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target, source.started)));
+                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target, &source.insets)) {
+                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target, source.started, source.insets.clone())));
                 }
                 drawings.extend(source.drawing.clone().map(|drawing| (node, drawing)));
             }
@@ -696,10 +717,11 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, images: &mut 
             let bitmap = if let Some(formula) = formula {
                 formula.paint(&|| !interrupt.is_some_and(|signal| signal.is_cancelled())
                     && started.elapsed() <= std::time::Duration::from_secs(45))
-            } else { crate::image::decode_svg_context(
+            } else { crate::image::decode_with_insets(
                 source.content.text.as_bytes(),
-                Some(target),
+                target,
                 &source.content.geometry,
+                &source.insets,
                 &|| {
                     if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed() > std::time::Duration::from_secs(45) {
                         Err("Inline SVG image work budget exhausted.".into())
@@ -802,6 +824,8 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                 let old = previous.remove(&id);
                 match candidate {
                     Ok(content) => {
+                        // Drawings can have pages with drawings inside.
+                        stack.extend(foreign::contents(document, &content, id));
                         if sources.try_reserve(1).is_err()
                             || source_budget.admit(&content, crate::image::MAX_INPUT_BYTES).is_none()
                         {
@@ -875,6 +899,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                         sources.insert(
                             id,
                             Source {
+                                insets: if unchanged { old.as_ref().map(|old| old.insets.clone()).unwrap_or_default() } else { Default::default() },
                                 drawing: old.and_then(|old| old.drawing),
                                 content,
                                 intrinsic,
@@ -896,7 +921,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                 // Layout supplies the picture. This entry only owns its pixels.
                 let source = previous.remove(&id).filter(|source| source.formula.is_some()).unwrap_or_else(|| {
                     images.remove(&id);
-                    Source { content: Default::default(), drawing: None, intrinsic: None, viewport: None, formula: None, started }
+                    Source { content: Default::default(), drawing: None, insets: Default::default(), intrinsic: None, viewport: None, formula: None, started }
                 });
                 if sources.try_reserve(1).is_err() {
                     images.remove(&id);

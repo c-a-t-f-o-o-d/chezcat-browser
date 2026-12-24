@@ -233,6 +233,7 @@ impl<'a> RasterInputs<'a> {
             matches,
             match_index,
             video_retired: retired,
+            backdrop: appearance::background_color(self.dark, 0xffffff),
             background_color: &|color| appearance::background_color(self.dark, color),
             text_color: &|run| appearance::text_color(self.dark, links, run),
             area,
@@ -1103,8 +1104,11 @@ impl ViewportRequest {
                 };
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
-        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, interrupt)).unwrap_or_default();
         let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
+        let around = super::inline_svg::Surroundings {
+            document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds,
+        };
+        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, around, interrupt)).unwrap_or_default();
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
         self.resolved_scroll.set(Some(scroll));

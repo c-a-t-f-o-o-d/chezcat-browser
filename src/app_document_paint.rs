@@ -34,6 +34,8 @@ pub(super) struct DocumentPainter<'a> {
     pub(super) matches: &'a [Selection],
     pub(super) match_index: usize,
     pub(super) video_retired: bool,
+    /// The color of the empty page.
+    pub(super) backdrop: u32,
     pub(super) background_color: &'a dyn Fn(u32) -> u32,
     pub(super) text_color: &'a dyn Fn(&layout::TextRun) -> u32,
     /// The only part of the canvas that is wanted.
@@ -154,7 +156,7 @@ impl DocumentPainter<'_> {
             0,
             self.width,
             self.height,
-            (self.background_color)(0xffffff),
+            self.backdrop,
         );
         // Opacity transitions require every item; ordinary pages can skip whole offscreen chunks.
         let skip_chunks = opacity.is_none();
