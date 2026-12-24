@@ -1463,7 +1463,7 @@ fn load_request_progressively(
     let inert = inert_nodes(&loaded.document, true);
     for (node, item) in loaded.document.nodes.iter().enumerate() {
         if !inert[node]
-            && matches!(&item.kind, NodeKind::Element { tag, .. } if tag == "meta")
+            && html::html_name(item) == "meta"
             && loaded
                 .document
                 .attr(node, "http-equiv")
@@ -1486,7 +1486,7 @@ fn load_request_progressively(
         if inert[i] {
             continue;
         }
-        if matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "base") {
+        if html::html_name(node) == "base" {
             if let Some(href) = loaded.document.attr(i, "href") {
                 match navigation::resolve(href, &loaded.location) {
                     Ok(base) => match loaded.csp.allows_base(i, &base) {
@@ -1688,9 +1688,7 @@ fn load_critical_resources(
         if inert[node] {
             continue;
         }
-        let NodeKind::Element { tag, .. } = &item.kind else {
-            continue;
-        };
+        let tag = html::resource_name(item);
         if tag=="style" && css::media_supported(loaded.document.attr(node,"media").unwrap_or("")) {
             match css::inline_stylesheet(&loaded.document,node).and_then(|source|stylesheet_limits.accept(&source,css_usage)) {
                 Ok(next)=>css_usage=next,Err(error)=>loaded.events.push(format!("CSS node {node}: {error}")),
@@ -1708,9 +1706,16 @@ fn load_critical_resources(
         } else {
             continue;
         };
-        let reference = loaded
+        let foreign_script = item.namespace == html::Namespace::Svg;
+        if foreign_script && ["href", "xlink:href"].iter().any(|name| svg_script_reference(item, name)) {
+            stats.record("SCRIPT", &format!("SVG node {node}"), false,
+                Err("External SVG scripts are not supported.".into()), &mut loaded.events);
+            continue;
+        }
+        // SRC has no meaning on an SVG script element.
+        let reference = if foreign_script { None } else { loaded
             .document
-            .attr(node, if kind == "CSS" { "href" } else { "src" });
+            .attr(node, if kind == "CSS" { "href" } else { "src" }) };
         if reference.is_none() && (kind == "CSS" || !has_script_text(&loaded.document, node)) {
             continue;
         }
@@ -2567,9 +2572,7 @@ fn image_plan(
         if inert[node] {
             continue;
         }
-        let NodeKind::Element { tag, .. } = &item.kind else {
-            continue;
-        };
+        let tag = html::html_name(item);
         if tag == "script"
             || tag == "link"
                 && doc.attr(node, "rel").is_some_and(|value| {
@@ -3044,13 +3047,19 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
+fn svg_script_reference(node: &html::Node, name: &str) -> bool {
+    matches!(&node.kind, NodeKind::Element { attrs, .. } if attrs.iter().any(|attr| attr.name.qualified == name))
+}
+
 pub(crate) fn inert_nodes(doc: &Document, noscript: bool) -> Vec<bool> {
     let mut inert = vec![false; doc.nodes.len()];
     for (i, node) in doc.nodes.iter().enumerate() {
         if inert[i]
-            || matches!(&node.kind, NodeKind::Element { tag, .. }
-                if matches!(tag.as_str(), "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&i)
-                    || noscript && tag == "noscript")
+            || match html::html_name(node) {
+                "template" | "iframe" | "object" => !doc.ordinary_templates.contains(&i),
+                "noscript" => noscript,
+                _ => false,
+            }
         {
             inert[i] = true;
             for child in &node.children {
@@ -3286,7 +3295,7 @@ fn text_encoding(bytes: &[u8], content_type: &str, sniff_html: bool) -> Result<T
         let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
         let preview = html::parse(&prefix);
         for (index, node) in preview.nodes.iter().enumerate() {
-            if matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "meta") {
+            if html::html_name(node) == "meta" {
                 if let Some(value) = preview.attr(index, "charset") {
                     encoding = Some(value.trim().to_ascii_lowercase());
                     break;

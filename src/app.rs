@@ -7999,6 +7999,10 @@ mod template_host_children_tests;
 mod loaded_document_clone_tests;
 
 #[cfg(test)]
+#[path="app_foreign_content_tests.rs"]
+mod foreign_content_tests;
+
+#[cfg(test)]
 #[path="app_node_namespace_lookup_tests.rs"]
 mod node_namespace_lookup_tests;
 

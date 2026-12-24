@@ -2563,7 +2563,7 @@ impl Page {
         let mut sequence = Vec::new();
         sequence.try_reserve_exact(count).map_err(|_| "Could not reserve the classic startup sequence.")?;
         let deferred = |node| {
-            tag(doc, node) == "script"
+            html_script_element(doc, node)
                 && doc.attr(node, "src").is_some()
                 && (doc.attr(node, "defer").is_some()
                     || crate::loader::script_kind(doc, node) == crate::loader::ScriptKind::Module)
@@ -3940,6 +3940,10 @@ impl Bridge<'_> {
         text_container(tag(self.doc,node)) || self.doc.is_template(node)
             || self.doc.nodes.get(node).is_some_and(|item| item.namespace==crate::html::Namespace::Html
                 && matches!(item.kind,NodeKind::Element{..}) && (matches!(tag(self.doc,node),"output"|"optgroup"|"option") || script_clone_node::ordinary_clone_element(tag(self.doc,node))))
+            // MathML and undrawn SVG text is ordinary DOM data without native state.
+            || self.doc.nodes.get(node).is_some_and(|item| matches!(&item.kind,NodeKind::Element{tag,..}
+                if !matches!(tag.as_str(),"script"|"style") && (item.namespace==crate::html::Namespace::Other
+                    || item.namespace==crate::html::Namespace::Svg && !crate::html::svg_dom_name(tag))))
     }
 
     fn set_text_content(&mut self, node: usize, text: DomString) -> Result<(), String> {
@@ -15283,6 +15287,9 @@ mod template_document_children_tests;
 #[cfg(test)]
 #[path="script_loaded_document_clone_tests.rs"]
 mod loaded_document_clone_tests;
+#[cfg(test)]
+#[path="script_foreign_content_tests.rs"]
+mod foreign_content_tests;
 #[cfg(test)]
 #[path="script_template_host_children_tests.rs"]
 mod template_host_children_tests;

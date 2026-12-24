@@ -315,13 +315,16 @@ fn stray_ends_preserve_strict_table_svg_select_null_and_later_refusals() {
 }
 
 #[test]
-fn stray_ends_leave_existing_foreign_current_fallback_unchanged() {
-    for source in ["<body><math id=foreign></p></br><mi>kept</mi></math><p id=tail>after",
-        "<body><svg id=foreign><g></p></br></g></svg><p id=tail>after"] {
+fn stray_paragraph_and_break_ends_leave_foreign_content() {
+    for (source, namespace) in [("<body><math id=foreign></p></br><mi>kept</mi></math><p id=tail>after", Namespace::Other),
+        ("<body><svg id=foreign><g></p></br></g></svg><p id=tail>after", Namespace::Svg)] {
         for document in documents(source) {
-            assert_eq!(elements(&document, "p"), [id(&document, "tail")]);
-            assert!(elements(&document, "br").is_empty());
-            assert_eq!(document.nodes[id(&document, "foreign")].namespace, Namespace::UnknownForeign);
+            let paragraphs = elements(&document, "p");
+            assert_eq!(paragraphs.len(), 2);
+            assert!(children(&document, paragraphs[0]).is_empty());
+            assert_eq!(paragraphs[1], id(&document, "tail"));
+            assert_eq!(elements(&document, "br").len(), 1);
+            assert_eq!(document.nodes[id(&document, "foreign")].namespace, namespace);
             assert_eq!(children(&document, id(&document, "tail")), ["#after"]);
         }
     }

@@ -208,7 +208,7 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
         if let Some(meter)=meter.as_deref_mut() {meter.work(3)?;}
         if node>=doc.nodes.len() || seen[node] {continue;}seen[node]=true;
         let entry=&doc.nodes[node];
-        let tag=match &entry.kind {NodeKind::Element{tag,..}=>tag.as_str(),_=>""};
+        let tag=crate::html::resource_name(entry);
         if matches!(tag,"template"|"iframe"|"object")&&!doc.ordinary_templates.contains(&node) || tag=="noscript"&&doc.scripting_enabled {continue;}
         if let Some(meter)=meter.as_deref_mut() {meter.work(entry.children.len())?;}
         stack.extend(entry.children.iter().rev().copied().filter(|&child|child!=0));
@@ -855,6 +855,9 @@ struct Compound {
 #[derive(Debug)]
 struct AttributeSelector {
     name: String,
+    // The authored case, kept only when it differs. Elements outside the HTML
+    // namespace compare it exactly.
+    cased: Option<String>,
     value: Option<String>,
     operator: AttributeOperator,
     ascii_insensitive: bool,
@@ -1229,9 +1232,11 @@ fn compute_cascade(
     for &index in &order {
         if let Some(parent) = parents[index] {
             inert[index] = inert[parent]
-                || matches!(&doc.nodes[parent].kind, NodeKind::Element { tag, .. }
-                    if matches!(tag.as_str(), "template" | "iframe" | "object") && !doc.ordinary_templates.contains(&parent)
-                        || doc.scripting_enabled && tag == "noscript");
+                || match crate::html::html_name(&doc.nodes[parent]) {
+                    "template" | "iframe" | "object" => !doc.ordinary_templates.contains(&parent),
+                    "noscript" => doc.scripting_enabled,
+                    _ => false,
+                };
         }
     }
     let prepared = stylesheet_cache::prepare(doc,external,environment,previous_sheets,retain_sheets,
@@ -1298,7 +1303,7 @@ fn compute_cascade(
         variables[index] = inherited_variables.clone();
         if inert[index]
             || doc.scripting_enabled
-                && matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "noscript")
+                && crate::html::html_name(node) == "noscript"
         {
             let mut style = Style::inherited(&parent);
             style.display = Display::None;
@@ -1320,6 +1325,9 @@ fn compute_cascade(
             computed[index] = inherited;
             continue;
         };
+        // HTML defaults and presentational hints never apply to MathML.
+        static FOREIGN: String = String::new();
+        let tag = if node.namespace == crate::html::Namespace::Other { &FOREIGN } else { tag };
         eligible[index] = true;
         let mut style = Style::inherited(&parent);
         if !has_element_parent { style.image_rendering = ImageRendering::Auto; }
@@ -3249,13 +3257,16 @@ fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_grou
     while bytes.get(*position).is_some_and(|b| ident(*b)) {
         *position += 1;
     }
-    let name = source[start..*position].to_ascii_lowercase();
+    let authored = &source[start..*position];
+    let name = authored.to_ascii_lowercase();
+    let cased = (name != authored).then(|| authored.to_owned());
     let mut ascii_insensitive = html_attribute_insensitive(&name);
     skip_selector_space(bytes, position);
     if bytes.get(*position) == Some(&b']') {
         *position += 1;
         return Some(AttributeSelector {
             name,
+            cased,
             value: None,
             operator:AttributeOperator::Exact,
             ascii_insensitive,
@@ -3331,6 +3342,7 @@ fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_grou
     };
     Some(AttributeSelector {
         name,
+        cased,
         value: Some(value),
         operator,
         ascii_insensitive,
@@ -3505,6 +3517,10 @@ impl<'a> MatchContext<'a> {
         if !self.charge_text {
             return self.doc.dom_attr(node, name);
         }
+        self.exact_attribute(node, name, budget)
+    }
+
+    fn exact_attribute(&self, node: usize, name: &str, budget: &mut usize) -> Option<&'a crate::dom_string::DomString> {
         let NodeKind::Element { attrs, .. } = &self.doc.nodes.get(node)?.kind else {
             return None;
         };
@@ -3620,7 +3636,11 @@ fn matches_selector_target(
             }
         }
         for attribute in &compound.attributes {
-            let Some(native) = context.dom_attribute(node, &attribute.name, budget) else {
+            let found = match &attribute.cased {
+                Some(name) if context.doc.nodes[node].namespace != crate::html::Namespace::Html => context.exact_attribute(node, name, budget),
+                _ => context.dom_attribute(node, &attribute.name, budget),
+            };
+            let Some(native) = found else {
                 return false;
             };
             if let Some(expected) = &attribute.value {

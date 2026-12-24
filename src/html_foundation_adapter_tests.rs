@@ -44,12 +44,14 @@ fn dump(doc:&Document)->Result<String,String> {
         seen[index]=true;
         let indent="  ".repeat(depth);
         match &node.kind {
-            NodeKind::Element {tag,attrs,..}=>{
+            NodeKind::Element {tag,attrs,expanded_name,..}=>{
                 let namespace=match node.namespace {
                     Namespace::Html=>"",
                     Namespace::Svg=>"svg ",
                     Namespace::None=>"null-namespace ",
                     Namespace::UnknownForeign=>"unknown-foreign ",
+                    Namespace::Other if expanded_name.first().is_some_and(|name|matches!(&name.namespace,
+                        element_names::ElementNamespaceValue::Other(uri) if *uri=="http://www.w3.org/1998/Math/MathML"))=>"math ",
                     Namespace::Other=>return Err("F01: arbitrary-namespace native tree dump schema is unavailable.".into()),
                 };
                 writeln!(&mut output,"| {indent}<{namespace}{tag}>").unwrap();

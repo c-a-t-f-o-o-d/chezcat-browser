@@ -480,14 +480,19 @@ impl Bridge<'_> {
         if matches!(tag(self.doc, node), "a" | "area" | "button" | "frame" | "iframe" | "input" | "object" | "select" | "textarea") { return Ok(0); }
         if tag(self.doc, node) == "summary" {
             if let Some(parent) = self.state.tree.parents[node].filter(|&parent| tag(self.doc, parent) == "details") {
-                if self.doc.nodes[parent].namespace != crate::html::Namespace::Html {
-                    return Err("tabIndex summary default has an unknown parent namespace.".into());
+                match self.doc.nodes[parent].namespace {
+                    crate::html::Namespace::Html => {}
+                    // Only the HTML element gives SUMMARY its focusable default.
+                    crate::html::Namespace::Svg | crate::html::Namespace::Other => return Ok(-1),
+                    _ => return Err("tabIndex summary default has an unknown parent namespace.".into()),
                 }
                 for &child in &self.doc.nodes[parent].children {
                     self.state.work(1)?;
                     if tag(self.doc, child) == "summary" {
-                        if self.doc.nodes[child].namespace != crate::html::Namespace::Html {
-                            return Err("tabIndex summary default has an unknown sibling namespace.".into());
+                        match self.doc.nodes[child].namespace {
+                            crate::html::Namespace::Html => {}
+                            crate::html::Namespace::Svg | crate::html::Namespace::Other => continue,
+                            _ => return Err("tabIndex summary default has an unknown sibling namespace.".into()),
                         }
                         return Ok(if child == node { 0 } else { -1 });
                     }
@@ -2539,6 +2544,10 @@ mod namespaced_creation_tests {
         let replacement = page.console_eval(&mut doc, &mut forms,
             "var inserted=fragment.firstChild;document.body.replaceChild(fragment,drawing);if(drawing.isConnected||shape.isConnected||inserted.parentNode!==document.body||fragment.childNodes.length!==0||drawing.namespaceURI!==svgNS)throw 'real SVG retirement';var blocked=document.createDocumentFragment();blocked.appendChild(document.createElement('div'));");
         assert_eq!(replacement.errors, 0, "{}", page.report());
+        // The HTML parser proves every document namespace, so mark this one by hand.
+        for node in &mut doc.nodes {
+            if node.namespace == crate::html::Namespace::Other { node.namespace = crate::html::Namespace::UnknownForeign; }
+        }
         let nodes = format!("{:?}", doc.nodes);
         let commits = page.state.dom_commits;
         let refused = page.console_eval(&mut doc, &mut forms,

@@ -120,18 +120,19 @@ fn definition_start_retains_attributes_comments_namespace_and_case_folding() {
 }
 
 #[test]
-fn definition_start_keeps_conservative_foreign_boundaries_and_resumes_in_html() {
+fn definition_start_leaves_mathml_and_continues_the_html_list() {
     let source = "<dl><dt id=outer>A<math><dt id=foreign>B<dd id=inside>C</dd></dt></math><dd id=after>D";
     for document in [parse(source), parse_loaded_document(source, &|| Ok(())).unwrap(), parse_inert_html(source, 100, &|| Ok(())).unwrap().0] {
         let outer = id(&document, "outer");
         let foreign = id(&document, "foreign");
         let inside = id(&document, "inside");
         let after = id(&document, "after");
-        assert_eq!(parent(&document, inside), foreign);
+        assert_eq!(parent(&document, foreign), element(&document, "dl"));
+        assert_eq!(parent(&document, inside), element(&document, "dl"));
         assert_eq!(parent(&document, element(&document, "math")), outer);
         assert_eq!(parent(&document, after), element(&document, "dl"));
-        assert_eq!(document.nodes[foreign].namespace, Namespace::UnknownForeign);
-        assert_eq!(document.nodes[inside].namespace, Namespace::UnknownForeign);
+        assert_eq!(document.nodes[foreign].namespace, Namespace::Html);
+        assert_eq!(document.nodes[inside].namespace, Namespace::Html);
         assert_eq!(document.nodes[after].namespace, Namespace::Html);
     }
     assert!(parse_fragment("<dl><dt>A<svg><g><dd>B</dd></g></svg></dl>", "template", true).is_err());
@@ -222,16 +223,17 @@ fn list_item_start_keeps_formatting_and_template_scope_boundaries() {
 }
 
 #[test]
-fn list_item_start_keeps_foreign_identity_fragment_root_and_node_limits() {
+fn list_item_start_leaves_mathml_and_keeps_fragment_root_and_node_limits() {
     let source = "<ul><li id=outer>A<math><li id=foreign>B<li id=inside>C</li></li></math><li id=after>D";
     for document in [parse(source), parse_loaded_document(source, &|| Ok(())).unwrap(), parse_inert_html(source, 100, &|| Ok(())).unwrap().0] {
         let foreign = id(&document, "foreign");
         let inside = id(&document, "inside");
-        assert_eq!(parent(&document, inside), foreign);
+        assert_eq!(parent(&document, foreign), element(&document, "ul"));
+        assert_eq!(parent(&document, inside), element(&document, "ul"));
         assert_eq!(parent(&document, element(&document, "math")), id(&document, "outer"));
         assert_eq!(parent(&document, id(&document, "after")), element(&document, "ul"));
-        assert_eq!(document.nodes[foreign].namespace, Namespace::UnknownForeign);
-        assert_eq!(document.nodes[inside].namespace, Namespace::UnknownForeign);
+        assert_eq!(document.nodes[foreign].namespace, Namespace::Html);
+        assert_eq!(document.nodes[inside].namespace, Namespace::Html);
     }
     let context = parse_fragment("<li>A<li>B", "li", true).unwrap();
     assert_eq!(context.nodes[0].children.len(), 2);
