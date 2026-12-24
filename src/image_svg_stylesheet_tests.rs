@@ -123,7 +123,22 @@ fn svg_stylesheet_recovers_from_invalid_rules() {
     ] {
         red(css);
     }
-    for css in ["@supports (fill:red){.a{fill:red}}", ".a{fill:red; &amp; .b{fill:blue}}", "g:has(.a){fill:red}"] {
+    for css in [
+        "@supports (fill:red){.a{fill:red}}",
+        "@supports not (fill:nonsense){.a{fill:red}}",
+        "@supports (fill:red) and (not (unknown:1)) and (--x:y){.a{fill:red}}",
+        "@supports selector(g > .a) or (unknown:1){@media all{.a{fill:red}}}",
+        "@supports (color-interpolation:linearRGB) and ((unknown:1) or (width:3px)){.a{fill:red}}",
+        ".a{fill:red} @supports (fill:red) and (unknown:1){.a{fill:blue}}",
+        ".a{fill:red} @supports selector(:has(a)) or font-tech(x){.a{fill:blue}}",
+        ".a{fill:red} @supports (fill:red) and (fill:red) or (fill:red){.a{fill:blue}}",
+        ".a{fill:red} @supports fill:red{.a{fill:blue}} @supports (fill){.a{fill:blue}} @supports {.a{fill:blue}}",
+    ] {
+        red(css);
+    }
+    // Selectors that are not implemented drop their rule only.
+    red(".a{fill:red} g:has(.a) .a, .a:lang(en){fill:blue} svg|rect.a{fill:blue}");
+    for css in [".a{fill:red; &amp; .b{fill:blue}}", "@layer x{.a{fill:red}}"] {
         assert!(decode(&format!("<style>{css}</style>")).unwrap_err().contains("not implemented"), "{css}");
     }
 }

@@ -5,7 +5,7 @@ use super::*;
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
-const PROPERTIES: [(&str, bool); 52] = [
+const PROPERTIES: [(&str, bool); 53] = [
     ("opacity", false),
     ("fill-opacity", true),
     ("stroke-opacity", true),
@@ -39,6 +39,7 @@ const PROPERTIES: [(&str, bool); 52] = [
     ("marker-start", true),
     ("marker-mid", true),
     ("marker-end", true),
+    ("color-interpolation", true),
     ("color-interpolation-filters", true),
     ("flood-color", false),
     ("flood-opacity", false),
@@ -116,20 +117,6 @@ pub(super) fn alpha(text: &str) -> ImageResult<Option<f64>> {
     Ok(value.map(|value| value.clamp(0., 1.)))
 }
 
-/// One function that may be a valid color. The shared parser reads all plain
-/// RGB, HSL and HWB forms, so it leaves only expressions inside them open.
-fn single_function(text: &str) -> bool {
-    let Some((name, body)) = text.split_once('(') else { return false };
-    let mut depth = 1i32;
-    let end = body.find(|c: char| {
-        depth += match c { '(' => 1, ')' => -1, _ => 0 };
-        depth == 0
-    });
-    let plain = ["rgb", "rgba", "hsl", "hsla", "hwb"].iter().any(|known| name.eq_ignore_ascii_case(known))
-        && !body.contains('(') && !body.trim_start().to_ascii_lowercase().starts_with("from ");
-    end == Some(body.len() - 1) && !plain
-}
-
 pub(super) fn color(text: &str) -> ImageResult<Option<u32>> {
     let text = text.trim();
     let error = match super::color(text) {
@@ -142,7 +129,7 @@ pub(super) fn color(text: &str) -> ImageResult<Option<u32>> {
         "marktext", "selecteditem", "selecteditemtext", "visitedtext",
     ];
     // Valid colors outside the supported syntax stay unavailable, never invalid.
-    if single_function(text) || SYSTEM.iter().any(|name| text.eq_ignore_ascii_case(name)) {
+    if crate::css::color_function(text) == Some(crate::css::ColorFunction::Unsupported) || SYSTEM.iter().any(|name| text.eq_ignore_ascii_case(name)) {
         return Err(error);
     }
     Ok(None)
@@ -151,12 +138,11 @@ pub(super) fn color(text: &str) -> ImageResult<Option<u32>> {
 pub(super) fn paint(text: &str) -> ImageResult<Option<Paint>> {
     let text = text.trim();
     if text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
-        let end = text.find(')').ok_or("Invalid SVG paint URL.")?;
-        let inner = text[4..end].trim().trim_matches(['\'', '"']);
         // Other resources are never requested. Like a missing element, they
         // leave the fallback, and no element has an empty identifier.
-        let id = crate::svg_reference::fragment(inner).filter(|id| !id.contains(char::is_whitespace)).unwrap_or("");
-        let rest = text[end + 1..].trim();
+        let Some((id, rest)) = crate::svg_reference::leading_url(text) else {
+            return Ok(None);
+        };
         let fallback = if rest.is_empty() || rest.eq_ignore_ascii_case("none") {
             Fallback::None
         } else if rest.eq_ignore_ascii_case("currentcolor") {
@@ -236,8 +222,43 @@ pub(super) enum Validity {
     Unsupported,
 }
 
+/// The target of clip-path, mask or mask-image. The outer None is invalid. A
+/// resource of another document is never requested and names no element.
+pub(super) fn effect(key: &str, text: &str) -> ImageResult<Option<Option<Arc<str>>>> {
+    if text.eq_ignore_ascii_case("none") {
+        return Ok(Some(None));
+    }
+    if let Some((id, "")) = crate::svg_reference::leading_url(text) {
+        return Ok(Some(Some(id.into())));
+    }
+    let lower = text.to_ascii_lowercase();
+    let known: &[&str] = if key == "clip-path" {
+        &["inset(", "circle(", "ellipse(", "polygon(", "path(", "rect(", "xywh(", "shape("]
+    } else {
+        &["gradient(", "image(", "image-set(", "cross-fade(", "element(", "paint("]
+    };
+    let boxes = ["border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"];
+    let boxed = key == "clip-path" && lower.split_ascii_whitespace().all(|word| boxes.contains(&word)) && !lower.is_empty();
+    let layered = key != "clip-path" && crate::svg_reference::leading_url(text).is_some();
+    if known.iter().any(|name| lower.contains(name)) && lower.ends_with(|c: char| c == ')' || c.is_ascii_alphanumeric() || c == '%') || boxed || layered {
+        return Err(format!("SVG {key} shapes, boxes and further layers are not implemented."));
+    }
+    Ok(None)
+}
+
+/// Whether a value refers to a resource of another document. A page keeps the
+/// content of an element whose effect it cannot load.
+fn external(key: &str, text: &str) -> bool {
+    matches!(key, "clip-path" | "mask" | "mask-image" | "filter")
+        && text.to_ascii_lowercase().contains("url(")
+        && crate::svg_reference::leading_url(text).is_some_and(|(id, _)| id.is_empty())
+}
+
 /// Check a cascaded value without knowing the element that will use it.
 pub(super) fn validity(key: &str, text: &str) -> Validity {
+    if external(key, text) {
+        return Validity::Unsupported;
+    }
     let initial = Style::default();
     match style_property(&mut Style::default(), &initial, key, text, (1., 1.)) {
         Ok(true) => Validity::Valid,

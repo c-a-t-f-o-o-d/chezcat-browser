@@ -78,7 +78,7 @@ fn svg_filter_references_that_do_not_apply() {
     assert!(img.pixels.iter().all(|&color| color == 0));
     // One missing filter disables the complete list.
     assert_eq!(pixel(&image(&SQUARE.replace("/>", " style='filter:invert(1) url(#none)'/>")), 15, 10), RED);
-    assert!(decode("<rect width='9' height='9' filter='url(other.svg#f)'/>").is_err_and(|error| error.contains("local")));
+    assert_eq!(pixel(&image(&SQUARE.replace("/>", " filter='url(other.svg#f)'/>")), 15, 10), RED);
 }
 
 #[test]

@@ -159,8 +159,11 @@ impl Collector<'_, '_> {
 
     fn element(&mut self, index: usize, parent: &Style, matrix: Matrix, size: Option<UseSize>, mut context: Context) -> ImageResult<()> {
         let renderer = &mut *self.renderer;
-        if renderer.active.len() >= MAX_DEPTH || renderer.active.contains(&index) {
-            return Err("SVG rendering/reference nesting limit or cycle reached.".into());
+        if renderer.active.contains(&index) {
+            return Ok(());
+        }
+        if renderer.active.len() >= MAX_DEPTH {
+            return Err("SVG rendering/reference nesting limit reached.".into());
         }
         renderer.work.tick(1)?;
         if index != 0 && (document::inert(&renderer.nodes[index].name) || !document::admitted(&renderer.nodes[index])) {

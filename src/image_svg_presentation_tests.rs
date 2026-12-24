@@ -149,11 +149,11 @@ fn svg_presentation_invalid_values_keep_the_previous_value() {
     for text in ["rgb(0 0 0) url(#a)", "rgb(1 2", "hsl(1)", "url(#a) url(b.svg#c)"] {
         assert_eq!(super::presentation::paint(text).map(|paint| paint.is_none()), Ok(true), "{text}");
     }
-    for text in ["lab(50% 0 0)", "rgb(from red r g b)", "rgb(calc(1 + 2) 0 0)", "color-mix(in srgb, red, blue)"] {
+    for text in ["rgb(from red r g b)", "rgb(calc(1 + 2) 0 0)", "color-mix(in srgb, red, blue)"] {
         assert!(!matches!(super::presentation::paint(text), Ok(None)), "{text}");
     }
     // Valid but unavailable features stay explicit.
-    for (attrs, message) in [("filter='url(https://unrequested.invalid/a#b)'", "local"), ("fill='lab(50% 0 0)'", "Unsupported SVG color")] {
+    for (attrs, message) in [("clip-path='circle(4px)'", "not implemented"), ("fill='rgb(from red r g b)'", "Unsupported SVG color")] {
         let source = format!("<svg width='4' height='4'><rect width='4' height='4' {attrs}/></svg>");
         let error = super::decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains(message), "{error}");

@@ -196,7 +196,7 @@ impl Reader<'_> {
         }
         let test = match self.next().ok_or(Stop::Invalid)? {
             '=' => b'=',
-            '|' if self.peek() != Some('=') => return Err(Stop::Unsupported("SVG namespace selectors are not implemented.")),
+            '|' if self.peek() != Some('=') => return Err(Stop::Invalid),
             c @ ('~' | '|' | '^' | '$' | '*') if self.eat('=') => c as u8,
             _ => return Err(Stop::Invalid),
         };
@@ -290,12 +290,12 @@ impl Reader<'_> {
                 let of_type = name.ends_with("of-type");
                 let argument = argument.to_ascii_lowercase();
                 if argument.split_ascii_whitespace().any(|word| word == "of") {
-                    return if of_type { Err(Stop::Invalid) } else { Err(Stop::Unsupported("SVG nth-child selector lists are not implemented.")) };
+                    return Err(Stop::Invalid);
                 }
                 let (step, offset) = formula(argument.trim()).ok_or(Stop::Invalid)?;
                 Ok(nth(step, offset, last, of_type))
             }
-            "has" | "lang" | "dir" | "host" | "host-context" | "state" => Err(Stop::Unsupported("SVG relational and language selectors are not implemented.")),
+            // Selectors 4 treats a selector without support as invalid.
             _ => Err(Stop::Invalid),
         }
     }
@@ -313,7 +313,7 @@ impl Reader<'_> {
             specificity[2] += 1;
         }
         if self.peek() == Some('|') {
-            return Err(Stop::Unsupported("SVG namespace selectors are not implemented."));
+            return Err(Stop::Invalid);
         }
         loop {
             match self.peek() {

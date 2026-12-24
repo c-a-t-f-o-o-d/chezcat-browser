@@ -460,7 +460,12 @@ pub(super) fn restore_outside(clip: &mut Clip, area: Rect, width: usize, backdro
 }
 
 /// Multiply an area by the alpha or luminance of a mask on the same canvas.
-pub(super) fn mask_pixels(mask: &[u32], alpha: bool, area: Rect, width: usize, pixels: &mut [u32], work: &mut Work<'_>) -> ImageResult<()> {
+/// Decode one sRGB channel.
+pub(super) fn linear_light(value: f64) -> f64 {
+    if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+}
+
+pub(super) fn mask_pixels(mask: &[u32], alpha: bool, linear: bool, area: Rect, width: usize, pixels: &mut [u32], work: &mut Work<'_>) -> ImageResult<()> {
     for y in area.top..area.bottom {
         work.tick(area.width() / 2 + 1)?;
         let row = y * width + area.left..y * width + area.right;
@@ -468,9 +473,13 @@ pub(super) fn mask_pixels(mask: &[u32], alpha: bool, area: Rect, width: usize, p
             let luminance = if alpha {
                 1.
             } else {
-                // CSS Masking 1 / Filter Effects luminanceToAlpha, sRGB. Linear
-                // RGB remains an explicit unsupported color-interpolation mode.
-                (0.2126 * ((mask >> 16) & 255) as f64 + 0.7152 * ((mask >> 8) & 255) as f64 + 0.0722 * (mask & 255) as f64) / 255.
+                // CSS Masking 1 / Filter Effects luminanceToAlpha, in the color
+                // space that color-interpolation of the mask selects.
+                let channel = |shift: u32| {
+                    let value = f64::from(mask >> shift & 255) / 255.;
+                    if linear { linear_light(value) } else { value }
+                };
+                0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
             };
             multiply_alpha(pixel, (mask >> 24) as f64 / 255. * luminance);
         }
