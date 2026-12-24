@@ -35,7 +35,9 @@ fn mathml_sizes_follow_the_script_level() {
         ("<style>math{math-style:normal}</style><math><mfrac><mn id=t>1</mn><mn>2</mn></mfrac></math>", 100.0),
         ("<style>math{font-size:2em}</style><math><mi id=t>x</mi></math>", 200.0),
     ] {
-        assert!((of(source).font_size - size).abs() < 0.01, "{source} {}", of(source).font_size);
+        // A page font without its own script sizes takes the usual ones.
+        let source = format!("<style>math{{font-family:Test}}</style>{source}");
+        assert!((of(&source).font_size - size).abs() < 0.01, "{source} {}", of(&source).font_size);
     }
 }
 
@@ -74,4 +76,21 @@ fn mathml_letters_and_shifts_have_their_defaults() {
     };
     assert_eq!([1, 2, 4, 5].map(pairs), [true, false, true, false]);
     assert!(!of("<style>#t{math-shift:normal}</style><math><msqrt><mi id=t>x</mi></msqrt></math>").math.cramped);
+}
+
+#[test]
+fn mathml_script_sizes_come_from_the_math_font() {
+    let scale = |from, to| script_scale(from, to, || Some([0.73, 0.6]));
+    for (from, to, expected) in [(0, 0, 1.0), (0, 1, 0.73), (0, 2, 0.6), (-3, 2, 0.6 * 0.71f32.powi(3)), (0, 4, 0.6 * 0.71 * 0.71), (1, 2, 0.6 / 0.73),
+        (1, 3, 0.6 / 0.73 * 0.71), (-1, 1, 0.73 * 0.71), (2, 3, 0.71), (-2, 0, 0.71 * 0.71), (1, 0, 1.0 / 0.73), (2, 0, 1.0 / 0.6), (3, 2, 1.0 / 0.71)] {
+        assert!((scale(from, to) - expected).abs() < 1e-5, "{from} {to} {}", scale(from, to));
+    }
+    assert!((script_scale(0, 2, || None) - 0.5041).abs() < 1e-5);
+    // The default family of formulas is the system font, a page font is not.
+    let first = crate::mathml::script_scales(&["math".into()]).map_or(71.0, |scales| scales[0] * 100.0);
+    let page = "<!doctype html><style>body{font-size:100px}#b{font-family:Other}</style><body><math><msup><mi>x</mi><mn>2</mn></msup></math><math id=b><msup><mi>x</mi><mn>2</mn></msup></math>";
+    let doc = crate::html::parse(page);
+    let styles = compute(&doc, &HashMap::new());
+    let sizes: Vec<f32> = (0..doc.nodes.len()).filter(|&node| crate::mathml::element(&doc, node) == Some("mn")).map(|node| styles[node].font_size).collect();
+    assert!((sizes[0] - first).abs() < 0.01 && (sizes[1] - 71.0).abs() < 0.01, "{sizes:?} {first}");
 }

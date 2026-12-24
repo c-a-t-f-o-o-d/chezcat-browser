@@ -37,7 +37,7 @@ mod custom_properties;
 mod font_values;
 #[path="css_mathml.rs"]
 mod mathml;
-pub(crate) use mathml::MathStyle;
+pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 #[path="css_text_values.rs"]
 mod text_values;
 #[path="css_shorthand_names.rs"]

@@ -19,8 +19,12 @@ pub(crate) struct MathStyle {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Place { pub(super) index: usize, pub(super) prescript: bool }
 
-const SCRIPT_SCALE: f32 = 0.71;
 const MAX_DEPTH: i16 = 1000;
+
+/// A length attribute that needs a calculation or the window size.
+pub(crate) fn attribute_length(value: &str, environment: Option<MediaEnvironment>) -> Option<Length> {
+    Some(sizing_math::resolve_viewport(box_spacing::length(value, true)?, environment)).filter(|value| *value != Length::Auto)
+}
 
 fn truth(doc: &Document, node: usize, name: &str) -> Option<bool> {
     let value = doc.attr(node, name)?;
@@ -47,6 +51,7 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
             style.letter_spacing = Length::Px(0.0);
             style.word_spacing = Length::Px(0.0);
             style.spacing_rtl = false;
+            style.border_spacing = [Length::Px(0.0); 2];
         }
         "mi" => style.math.auto = true,
         "merror" => {
@@ -113,17 +118,33 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
     if let Some(value) = hint("mathbackground").and_then(|value| color(&value)) { style.background = Some(value); }
     if let Some(value) = hint("mathsize") {
         // Keywords are not lengths. An unknown viewport leaves the size alone.
-        if let Some(length) = parse_length(&value, false, false) {
+        if let Some(length) = box_spacing::length(&value, false) {
             if let Some(size) = font_size_computed(length, parent.font_size, style.root_font_size, None) { style.font_size = size; }
         }
     }
     if tag == "mi" && hint("mathvariant").as_deref() == Some("normal") { style.math.auto = false; }
 }
 
-/// font-size: math.
+/// font-size: math, with the scales of the font that the parent uses.
 fn resize(style: &mut Style, parent: &Style) {
-    let steps = i32::from(style.math.depth) - i32::from(parent.math.depth);
-    style.font_size = (parent.font_size * SCRIPT_SCALE.powi(steps)).clamp(1.0, 256.0);
+    let scale = script_scale(parent.math.depth, style.math.depth, || crate::mathml::script_scales(&parent.font_families));
+    style.font_size = (parent.font_size * scale).clamp(1.0, 256.0);
+}
+
+/// The change of text size between two script levels. A math font gives its
+/// own sizes for levels one and two. Each further level takes the usual step.
+fn script_scale(from: i16, to: i16, font: impl FnOnce() -> Option<[f32; 2]>) -> f32 {
+    let (low, high) = (from.min(to), from.max(to));
+    if low == high { return 1.0; }
+    let mut steps = i32::from(high) - i32::from(low);
+    let mut scale = 1.0;
+    if let Some([one, two]) = if low <= 1 && high >= 1 { font() } else { None } {
+        if low <= 0 && high >= 2 { scale = two; steps -= 2; }
+        else if low == 1 { scale = two / one; steps -= 1; }
+        else { scale = one; steps -= 1; }
+    }
+    scale *= 0.71f32.powi(steps);
+    if to < from { 1.0 / scale } else { scale }
 }
 
 pub(super) fn property(name: &str) -> bool {

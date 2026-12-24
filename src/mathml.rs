@@ -59,6 +59,15 @@ pub(crate) fn dom_attribute(doc: &Document, node: usize, name: &str) -> bool {
         | "selection" | "separator" | "separators" | "stretchy" | "subscriptshift" | "superscriptshift" | "symmetric" | "voffset" | "width")
 }
 
+/// Script sizes of the system math font, when it is the first of these
+/// families. The usual sizes apply to every other font.
+pub(crate) fn script_scales(families: &[String]) -> Option<[f32; 2]> {
+    static SCALES: std::sync::OnceLock<Option<[f32; 2]>> = std::sync::OnceLock::new();
+    let first = families.first()?;
+    if !["math", "Cambria Math"].iter().any(|name| name.eq_ignore_ascii_case(first)) { return None; }
+    *SCALES.get_or_init(|| MathFont::new(&Book::system().math()?.font).script_scales())
+}
+
 pub(crate) fn is_root(doc: &Document, node: usize) -> bool { element(doc, node) == Some("math") }
 
 /// Ink of one formula at its final size.
@@ -262,14 +271,12 @@ impl Metrics {
     }
 }
 
-/// A length attribute. Percentages have a reference that depends on their use.
+/// A length attribute. A percentage has a reference that depends on its use.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Measure { Px(f64), Percent(f64) }
+struct Measure { px: f64, percent: Option<f64> }
 
 impl Measure {
-    fn px(self, reference: f64) -> f64 {
-        match self { Self::Px(value) => value, Self::Percent(value) => reference * value / 100.0 }
-    }
+    fn px(self, reference: f64) -> f64 { self.px + self.percent.map_or(0.0, |value| reference * value / 100.0) }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -326,6 +333,18 @@ impl<'a> Formula<'a> {
     fn color(&self, style: &Style) -> Option<u32> { style.visible.then_some(style.color) }
 
     fn attribute(&self, node: usize, name: &str) -> Option<Measure> {
+        self.simple_length(node, name).or_else(|| {
+            // Calculations and lengths relative to the window.
+            let value = crate::css::math_attribute_length(self.doc.attr(node, name)?, self.doc.media_environment)?;
+            let style = self.style(node);
+            let at = |reference| value.resolve(reference, style.font_size, style.root_font_size).map(f64::from);
+            let px = at(0.0)?;
+            let percent = if value.has_percentage() { Some(at(100.0)? - px) } else { None };
+            Some(Measure { px: px * self.zoom, percent })
+        })
+    }
+
+    fn simple_length(&self, node: usize, name: &str) -> Option<Measure> {
         let text = self.doc.attr(node, name)?.trim().to_ascii_lowercase();
         let end = text.char_indices().find(|&(at, c)| !(c.is_ascii_digit() || c == '.' || at == 0 && matches!(c, '+' | '-')))
             .map_or(text.len(), |(at, _)| at);
@@ -333,12 +352,12 @@ impl<'a> Formula<'a> {
         let style = self.style(node);
         let em = f64::from(style.font_size);
         let unit = match &text[end..] {
-            "%" => return Some(Measure::Percent(number)),
+            "%" => return Some(Measure { px: 0.0, percent: Some(number) }),
             "" if number == 0.0 => 0.0,
             "px" => 1.0,
             "em" => em,
             "rem" => f64::from(style.root_font_size),
-            "ex" => return Some(Measure::Px(number * self.metrics(style).x_height())),
+            "ex" => return Some(Measure { px: number * self.metrics(style).x_height(), percent: None }),
             "ch" => 0.5 * em,
             "pt" => 4.0 / 3.0,
             "pc" => 16.0,
@@ -348,12 +367,45 @@ impl<'a> Formula<'a> {
             "q" => 96.0 / 101.6,
             _ => return None,
         };
-        Some(Measure::Px(number * unit * self.zoom))
+        Some(Measure { px: number * unit * self.zoom, percent: None })
     }
 
     /// A length attribute whose percentages are invalid or have no effect.
     fn length(&self, node: usize, name: &str) -> Option<f64> {
-        match self.attribute(node, name)? { Measure::Px(value) => Some(value), Measure::Percent(_) => None }
+        self.attribute(node, name).filter(|value| value.percent.is_none()).map(|value| value.px)
+    }
+
+    /// The width or height of a content box. Style rules win over the natural
+    /// size. Percentages have no reference in a formula and count as unset.
+    fn fixed(&self, style: &Style, vertical: bool, natural: f64) -> f64 {
+        let (size, least, most) = if vertical { (style.height, style.min_height, style.max_height) }
+            else { (style.width, style.min_width, style.max_width) };
+        if matches!((size, least, most), (Length::Auto, Length::Auto | Length::Px(0.0), None)) { return natural; }
+        let [_, border, padding] = self.edges(style);
+        let sides = if vertical { [0, 2] } else { [1, 3] };
+        let around = if style.border_box { sides.map(|side| border[side] + padding[side]).iter().sum() } else { 0.0 };
+        let resolve = |value: Length| if value.has_percentage() { None }
+            else { value.resolve(0.0, style.font_size, style.root_font_size).map(|value| (f64::from(value) * self.zoom - around).max(0.0)) };
+        let value = resolve(size).unwrap_or(natural);
+        let value = most.and_then(resolve).map_or(value, |most| value.min(most));
+        resolve(least).map_or(value, |least| value.max(least))
+    }
+
+    /// Give a content box the size of its style rules. The content keeps to the
+    /// start of the box, or to the middle where parts are centered anyway.
+    fn sized(&self, node: usize, frame: &mut Frame, centered: bool) {
+        let style = self.style(node);
+        let width = self.fixed(style, false, frame.width);
+        if width != frame.width {
+            let spare = width - frame.width;
+            let shift = if centered { spare / 2.0 } else if style.spacing_rtl { spare } else { 0.0 };
+            for mark in &mut frame.marks { mark.x += shift; }
+            frame.accent = frame.accent.map(|at| at + shift);
+            frame.width = width;
+        }
+        let natural = frame.ascent + frame.descent;
+        let height = self.fixed(style, true, natural);
+        if height != natural { frame.descent = height - frame.ascent; }
     }
 
     fn truth(&self, node: usize, name: &str) -> Option<bool> {
@@ -382,6 +434,10 @@ impl<'a> Formula<'a> {
             _ => { let children = self.children(node); self.row(node, &children, stretch) }
         };
         self.nesting -= 1;
+        // The page decides the box of the whole formula, and a table its own.
+        if !matches!(self.tag(node), "math" | "mtable") {
+            self.sized(node, &mut frame, matches!(self.tag(node), "mfrac" | "munder" | "mover" | "munderover"));
+        }
         let style = self.style(node);
         if matches!(self.tag(node), "mi" | "mn" | "mo" | "ms" | "mtext") && style.visible && !self.text(node).is_empty() {
             let line = self.metrics(style).line();
@@ -411,7 +467,11 @@ impl<'a> Formula<'a> {
         let mut decoration = self.decoration(style, border, width, ascent, descent);
         content.ascent = ascent;
         content.descent = descent;
-        if let Some(ink) = decoration.ink { content.ink = Some(content.ink.map_or(ink, |own| [own[0].max(ink[0]), own[1].max(ink[1])])); }
+        // A border is ink. Padding and a background are not.
+        if style.visible && (border[0] > 0.0 || border[2] > 0.0) {
+            let own = content.ink.unwrap_or([content.ascent - inner[0], content.descent - inner[2]]);
+            content.ink = Some([if border[0] > 0.0 { ascent } else { own[0] }, if border[2] > 0.0 { descent } else { own[1] }]);
+        }
         for mark in &mut content.marks { mark.x += inner[3]; }
         decoration.marks.append(&mut content.marks);
         content.marks = decoration.marks;
@@ -484,7 +544,7 @@ impl<'a> Formula<'a> {
         let metrics = self.metrics(style);
         let size = metrics.size;
         let [ascent, descent] = metrics.line();
-        let mut frame = Frame { ascent, descent, ..Frame::default() };
+        let mut frame = Frame::default();
         let color = self.color(style);
         let mut previous: Option<(Arc<Face>, u16)> = None;
         let mut count = 0;
@@ -512,6 +572,10 @@ impl<'a> Formula<'a> {
             previous = Some((face, glyph));
         }
         if count != 1 { frame.italic = 0.0; frame.accent = None; }
+        // Text that could wrap is a block with the height of its line. All
+        // other text is as high as its ink.
+        let wraps = text.contains(' ') || count > 1 && text.chars().any(|c| matches!(c as u32, 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0x20000..=0x3ffff));
+        [frame.ascent, frame.descent] = if wraps { [ascent, descent] } else { frame.ink.unwrap_or([0.0; 2]) };
         frame
     }
 
@@ -595,8 +659,10 @@ impl<'a> Formula<'a> {
     }
 
     fn space(&mut self, node: usize) -> Frame {
+        let style = self.style(node);
         let size = |name| self.length(node, name).unwrap_or(0.0).max(0.0);
-        let (width, ascent, descent) = (size("width"), size("height"), size("depth"));
+        let ascent = size("height");
+        let (width, descent) = (self.fixed(style, false, size("width")), self.fixed(style, true, ascent + size("depth")) - ascent);
         Frame { width, ascent, descent, ink: Some([ascent, descent]), ..Frame::default() }
     }
 }
@@ -628,3 +694,7 @@ fn italic_letter(letter: char) -> Option<char> {
 #[cfg(test)]
 #[path = "mathml_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mathml_layout_tests.rs"]
+mod layout_tests;

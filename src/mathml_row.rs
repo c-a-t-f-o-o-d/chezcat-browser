@@ -92,7 +92,7 @@ impl Formula<'_> {
         let em = f64::from(self.style(core).font_size) * self.zoom;
         let space = |name, default: f64| self.attribute(core, name).map_or(default * em, |value| value.px(default * em));
         Operator { entry, space: [space("lspace", entry.lspace), space("rspace", entry.rspace)],
-            minimum: self.attribute(core, "minsize").unwrap_or(Measure::Percent(100.0)), maximum: self.attribute(core, "maxsize") }
+            minimum: self.attribute(core, "minsize").unwrap_or(Measure { px: 0.0, percent: Some(100.0) }), maximum: self.attribute(core, "maxsize") }
     }
 
     pub(super) fn known(&mut self, core: usize) -> Operator {
@@ -243,7 +243,8 @@ impl Formula<'_> {
             let missing = (pick(StackDisplayStyleGapMin, StackGapMin) - gap).max(0.0) / 2.0;
             (up + missing, down + missing)
         };
-        let width = top.width.max(bottom.width);
+        // The bar is as wide as the box.
+        let width = self.fixed(style, false, top.width.max(bottom.width));
         let mut items = vec![];
         let color = self.color(style);
         if thickness > 0.0 { items.push((Frame::rule(width, thickness, -axis - thickness / 2.0, color), 0.0, 0.0)); self.marks += 1; }
@@ -309,7 +310,8 @@ impl Formula<'_> {
         let children = self.children(node);
         let mut inner = self.row(node, &children, stretch);
         let size = |name, default: f64| self.length(node, name).map_or(default, |value| value.max(0.0));
-        let (width, ascent, descent) = (size("width", inner.width), size("height", inner.ascent), size("depth", inner.descent));
+        let width = self.fixed(self.style(node), false, size("width", inner.width));
+        let (ascent, descent) = (size("height", inner.ascent), size("depth", inner.descent));
         let (left, shift) = (size("lspace", 0.0), self.length(node, "voffset").unwrap_or(0.0));
         let from = if self.rtl(node) { width - left - inner.width } else { left };
         for mark in &mut inner.marks { mark.x += from; mark.y -= shift; }
