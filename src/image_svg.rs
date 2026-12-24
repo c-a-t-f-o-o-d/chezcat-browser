@@ -32,6 +32,7 @@ use coverage::{clip_pixels, copied, fill, mask_pixels, restore_outside, Clip, Re
 mod picture;
 #[path="image_svg_document.rs"]
 mod document;
+pub(crate) use document::content;
 #[path="image_svg_pattern.rs"]
 mod pattern;
 #[path="image_svg_marker.rs"]
@@ -427,6 +428,8 @@ pub(crate) struct ComputedValues {
     unknown: u16,
     paint:Option<PaintContext>,
     vector_effect: Option<bool>,
+    /// Inherited page text values, shared by the complete inline image.
+    text: Option<Arc<text_style::TextStyle>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32,detached:bool }
@@ -447,7 +450,7 @@ impl PaintContext {
     }
 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,unknown:0,paint:None,vector_effect:Some(false) } }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,unknown:0,paint:None,vector_effect:Some(false),text:None } }
     pub(crate) fn property(name: &str) -> bool {
         name == "vector-effect" || geometry::property(name).is_some()
     }
@@ -476,8 +479,9 @@ impl ComputedValues {
     /// Stand in for the missing ancestors of a copied definition. All of its
     /// computed paint applies, including values it only inherited.
     pub(crate) fn detach(&mut self){if let Some(paint)=&mut self.paint {paint.detached=true;}}
-    pub(crate) fn backing_records(&self)->[Option<(usize,usize)>;4] {
-        let mut records=[None;4];
+    pub(crate) fn backing_records(&self)->[Option<(usize,usize)>;5] {
+        let mut records=[None;5];
+        records[4]=self.text_record();
         if let Some(g)=&self.geometry {records[0]=Some((Arc::as_ptr(g) as usize,std::mem::size_of::<geometry::Geometry>()+2*std::mem::size_of::<usize>()));}
         if let Some(p)=self.paint.as_ref().and_then(|p|p.values.as_ref()) {
             records[1]=Some((Arc::as_ptr(p) as usize,std::mem::size_of::<PaintValues>()+2*std::mem::size_of::<usize>()+p.declared_bytes()));
@@ -485,14 +489,13 @@ impl ComputedValues {
         }
         records
     }
-    /// Local targets named by computed paint, clipping and masking.
+    /// Local targets named by computed paint and presentation values.
     pub(crate) fn local_targets(&self)->impl Iterator<Item=&str> {
         self.paint.as_ref().and_then(|p|p.values.as_deref()).into_iter().flat_map(|p| {
             let servers=[&p.fill,&p.stroke].into_iter().filter_map(|paint|match paint {
                 Paint::Server(id,_)=>Some(id.as_ref()),_=>None,
             });
-            servers.chain(p.declared().filter(|(key,_)|matches!(*key,"clip-path"|"mask"|"mask-image"))
-                .filter_map(|(_,value)|value.and_then(|value|crate::svg_reference::effect(value).ok().flatten())))
+            servers.chain(p.targets())
         })
     }
     pub(crate) fn mark_unknown(&mut self, key: &str) {
@@ -901,11 +904,15 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     let source=origin.and_then(|value|value.paint.as_ref());
     // Values from ancestors outside this image sit below its own attributes.
     let ancestors;
-    let parent=match typed.filter(|values|cascade.is_some_and(|paint|paint.root(source))&&values.inherits()) {
-        Some(values)=>{
+    let outside=context.filter(|c|c.paint.as_ref().map_or(origin.is_none(),|paint|paint.root(source)));
+    let parent=match outside.filter(|c|c.text.is_some()||typed.is_some_and(PaintValues::inherits)) {
+        Some(c)=>{
             let mut base=parent.clone();
-            if let Some(c)=context{base.font_size=c.font;base.root_font_size=c.root_font;}
-            for (key,value) in values.inherited(){declared(&mut base,parent,key,value,viewport)?;}
+            base.font_size=c.font;base.root_font_size=c.root_font;
+            if let Some(text)=&c.text{base.text=text.clone();}
+            if let Some(values)=typed {
+                for (key,value) in values.inherited(){declared(&mut base,parent,key,value,viewport)?;base.font_size=c.font;}
+            }
             ancestors=base;&ancestors
         }
         None=>parent,
@@ -925,11 +932,6 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
         if key=="font-size"{return geometry::font_size(style,parent,value,css);}
         style_property(style,parent,key,value,viewport).map(|_|())
     }
-    if context.is_some() {
-        if let Some(d) = inline.iter().find(|d| matches!(d.key.as_str(), "transform" | "transform-origin" | "transform-box")) {
-            return Err(format!("SVG CSS geometry property {:?} is not implemented.", d.key));
-        }
-    }
     let declared_here = rules.iter().flat_map(|block| block.iter()).chain(&inline);
     // The page cascade has already substituted custom properties for inline markup.
     if context.is_none() {
@@ -939,10 +941,6 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     let used = |value: &'_ str| -> String {
         if context.is_none() { stylesheet::substituted(value, &variables).into_owned() } else { value.to_owned() }
     };
-    // Image documents ignore event handlers. Inline markup must not lose them.
-    if context.is_some() && node.attrs.iter().any(|(key, _)| key.starts_with("on")) {
-        return Err("SVG event handlers are not executed in image documents.".into());
-    }
     if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;}
     // Font-relative lengths need this element's final font size.
     for fonts in [true, false] {
@@ -950,7 +948,11 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
             if !supplied(key) {
                 // The transform attribute has its own syntax and stays a hint.
                 if key != "transform" {
-                    paint(&mut style, parent, key, &used(value), viewport, false)?;
+                    match paint(&mut style, parent, key, &used(value), viewport, false) {
+                        // A page ignores the hints that it does not support.
+                        Err(_) if context.is_some() => {}
+                        applied => applied?,
+                    }
                 }
             }
         }
@@ -990,7 +992,11 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
             if own[2]{style.stroke=values.stroke.clone();}
             if paint.own_record(source) {
                 for (key,value) in values.declared() {
+                    // The page places the box of the outermost element.
+                    if outer&&key.starts_with("transform"){continue;}
                     declared(&mut style,parent,key,value,viewport)?;
+                    // The font shorthand's size is already computed.
+                    style.font_size=context.font;
                 }
             }
         }
@@ -1811,7 +1817,7 @@ struct Viewport {
 
 struct Renderer<'a> {
     nodes: Vec<Node>,
-    geometry:Option<&'a [ComputedValues]>,
+    geometry: Option<Vec<&'a ComputedValues>>,
     /// Matching style sheet blocks for each element.
     rules: Vec<Vec<stylesheet::Block>>,
     ids: HashMap<String, usize>,
@@ -1819,6 +1825,8 @@ struct Renderer<'a> {
     width: usize,
     height: usize,
     viewport: Point,
+    /// Page pixels to the canvas, and the page size of the document.
+    root: (Matrix, Point),
     active: Vec<usize>,
     /// Decoded pictures by element, and their total pixels.
     pictures: HashMap<usize, picture::Cached>,
@@ -1832,7 +1840,7 @@ struct Renderer<'a> {
 
 impl Renderer<'_> {
     /// SVG 2 5.6: an unresolved reference renders nothing. External resources
-    /// stay an explicit refusal because this decoder never fetches.
+    /// render nothing either because this decoder never fetches.
     fn local_use(&self, index: usize, style: &Style) -> ImageResult<Option<Instance>> {
         let node = &self.nodes[index];
         let Some(href) = node.attr("href").or_else(|| node.attr("xlink:href")) else {
@@ -1840,7 +1848,7 @@ impl Renderer<'_> {
         };
         let Some(id) = crate::svg_reference::fragment(href) else {
             // An image document never requests the resource and renders nothing.
-            return if self.geometry.is_none() { Ok(None) } else { Err("SVG use cannot fetch external resources.".into()) };
+            return Ok(None);
         };
         let Some(&target) = self.ids.get(id) else {
             return Ok(None);
@@ -2340,8 +2348,8 @@ impl Renderer<'_> {
             + 1;
         self.work.tick(cost.checked_mul(4).ok_or("SVG style work overflow.")?)?;
         let origin=self.nodes[index].parent;
-        computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.map(|values|&values[index]),
-            origin.and_then(|parent|self.geometry.map(|values|&values[parent])))
+        computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().map(|values|values[index]),
+            origin.and_then(|parent|self.geometry.as_ref().map(|values|values[parent])))
     }
 
     fn brush(
@@ -2668,9 +2676,6 @@ impl Renderer<'_> {
                 }
             }
             "image" => {
-                if self.geometry.is_some() {
-                    return Err("Nested images and external resource fetches in SVG are not implemented.".into());
-                }
                 self.picture(index, style, matrix, pixels)?;
             }
             "foreignObject" => {
@@ -2687,9 +2692,8 @@ impl Renderer<'_> {
             }
             // Text content elements only render inside text.
             "tspan" | "textPath" => {}
-            // Unknown elements never render. Inline markup keeps them explicit.
-            _ if self.geometry.is_none() => {}
-            _ => return Err(format!("SVG element {name:?} is not implemented.")),
+            // Unknown elements never render.
+            _ => {}
         }
         Ok(())
     }
@@ -2867,34 +2871,27 @@ fn rasterize(
     };
     check()?;
     let nodes = parse_xml(text, geometry.is_none(), &mut work)?;
-    if let Some(values)=geometry {
-        if values.len()!=nodes.len() {return Err("SVG computed geometry context does not match the source tree.".into());}
-        work.tick(values.len().checked_mul(std::mem::size_of::<ComputedValues>()).ok_or("SVG computed geometry work overflow.")?)?;
-    }
-    // Image documents show their static state. Inline markup shares the page's
-    // scripts and clock, so it must not silently lose them.
-    for node in nodes.iter().filter(|_| geometry.is_some()) {
-        if matches!(
-            node.name.as_str(),
-            "script"
-                | "foreignObject"
-                | "animate"
-                | "animateMotion"
-                | "animateTransform"
-                | "set"
-                | "discard"
-        ) {
-            return Err(format!(
-                "SVG element {:?} is not implemented in static image documents.",
-                node.name
-            ));
+    // Inline markup supplies one record per element. Characters use the values
+    // of the element that contains them.
+    let geometry = match geometry {
+        Some(values) => {
+            work.tick(values.len().checked_mul(std::mem::size_of::<ComputedValues>()).ok_or("SVG computed geometry work overflow.")?)?;
+            let mut left = values.iter();
+            let mut records: Vec<&ComputedValues> = Vec::with_capacity(nodes.len());
+            for node in &nodes {
+                let record = if node.name == "#text" { node.parent.map(|parent| records[parent]) } else { left.next() };
+                records.push(record.ok_or("SVG computed geometry context does not match the source tree.")?);
+            }
+            if left.next().is_some() {return Err("SVG computed geometry context does not match the source tree.".into());}
+            Some(records)
         }
-    }
+        None => None,
+    };
     let root = &nodes[0];
     let view_box = parse_view_box(root)?;
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
-    let context = geometry.and_then(|values| values.first());
+    let context = geometry.as_ref().map(|values| values[0]);
     let measured = |style: &Style| -> ImageResult<(f64, f64)> {
         if let Some((width, height)) = target.used {
             return Ok((width as f64, height as f64));
@@ -2939,11 +2936,12 @@ fn rasterize(
     let (view, viewport) = viewbox(root, scalable_view_box, size.0, size.1)?;
     // The outermost element is a CSS box, which transforms about its center.
     let fonts = (root_style.font_size, root_style.root_font_size);
-    let matrix = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", fonts)?.multiply(view)?;
-    let matrix = Matrix([width as f64 / size.0, 0., 0., height as f64 / size.1, 0., 0.]).multiply(matrix)?;
+    let outer = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", fonts)?;
+    let outer = Matrix([width as f64 / size.0, 0., 0., height as f64 / size.1, 0., 0.]).multiply(outer)?;
+    let matrix = outer.multiply(view)?;
     let mut ids = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
-        if let Some(id) = node.attr("id") {
+        if let Some(id) = node.attr("id").filter(|id| !id.is_empty()) {
             ids.entry(id.to_owned()).or_insert(index);
         }
     }
@@ -2956,6 +2954,7 @@ fn rasterize(
         width,
         height,
         viewport,
+        root: (outer, size),
         active: Vec::new(),
         pictures: HashMap::new(),
         cached: 0,
@@ -2965,7 +2964,7 @@ fn rasterize(
     };
     let mut stack = vec![(0usize, Style::default())];
     while let Some((index, parent)) = stack.pop() {
-        let style = if index != 0 && document::inert(&renderer.nodes[index].name) {
+        let style = if index != 0 && (document::inert(&renderer.nodes[index].name) || renderer.nodes[index].name == "#text") {
             parent.clone()
         } else {
             renderer.style(index, &parent)?

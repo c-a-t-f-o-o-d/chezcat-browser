@@ -16,7 +16,7 @@ fn svg_shared_paint_actual_app_external_fill_color_variables_and_refusal_recover
         dir.join(format!("{stem}.html")),
         dir.join(format!("{stem}.css")),
     );
-    std::fs::write(&file.1,"body{color:#203040;fill:#506070;--icon-paint:#e02040}#icon>.shape{fill:var(--icon-paint,currentColor);stroke:currentColor}#icon.refused>.shape{fill:url(https://unrequested.invalid/paint)}#icon.recovered>.shape{fill:#b03080!important}").unwrap();
+    std::fs::write(&file.1,"body{color:#203040;fill:#506070;--icon-paint:#e02040}#icon>.shape{fill:var(--icon-paint,currentColor);stroke:currentColor}#icon.refused>.shape{fill:context-fill}#icon.recovered>.shape{fill:#b03080!important}").unwrap();
     std::fs::write(&file.0,format!(r##"<html><head><link rel=stylesheet href='{stem}.css'><style>html,body{{margin:0;background:#fff}}#icon{{position:absolute;left:10px;top:10px;width:40px;height:20px}}#neighbor{{position:absolute;left:10px;top:70px;width:160px;height:30px}}#go{{position:absolute;display:block;left:200px;top:10px;width:100px;height:30px;background:#2040e0}}</style></head><body><input id=neighbor value=seed><a id=go href=#destination></a><div id=destination></div><script>
 var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),shape=document.createElementNS(ns,'rect');icon.setAttribute('id','icon');icon.setAttribute('viewBox','0 0 40 20');shape.setAttribute('class','shape');shape.setAttribute('width','40');shape.setAttribute('height','20');shape.setAttribute('fill','#20a040');shape.setAttribute('stroke-width','2');icon.appendChild(shape);document.body.appendChild(icon);
 </script></body></html>"##)).unwrap();
@@ -91,7 +91,7 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),shap
     );
     assert!(
         !app.images.contains_key(&icon),
-        "external paintserver never reuses stale paint"
+        "an unavailable paint never reuses stale paint"
     );
     assert_ne!(pixel(&mut app), 0x506070);
     eval(&mut app, "icon.setAttribute('class','recovered');");
