@@ -249,7 +249,7 @@ impl Renderer<'_> {
             self.work.segment()?;
         }
         let brush = Brush::Picture(Picture { inverse, bitmap, smooth: style.smooth });
-        fill(&path, matrix, false, &brush, 1., self.width, self.height, pixels, &mut self.work)
+        fill(&path, matrix, false, &brush, 1., self.width, pixels, &mut self.work)
     }
 }
 
