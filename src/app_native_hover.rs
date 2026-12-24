@@ -58,7 +58,7 @@ impl App {
             return None;
         }
         let page = if self.native_page_active() {
-            &self.native_input_frame()?.viewport
+            &*self.native_input_frame()?.viewport
         } else {
             &self.page
         };

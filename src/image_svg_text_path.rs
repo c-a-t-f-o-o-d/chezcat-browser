@@ -5,21 +5,72 @@ use super::text_style::Anchor;
 use super::*;
 use std::ops::Range;
 
-/// The characters of one textPath element and the line that they follow.
-pub(super) struct Track {
-    pub(super) range: Range<usize>,
+/// A flattened path that is measured from its start.
+pub(super) struct Line {
     /// Vertices with their distance from the start. A new subpath repeats it.
     points: Vec<(Point, f64)>,
     length: f64,
+}
+
+/// The characters of one textPath element and the line that they follow.
+pub(super) struct Track {
+    pub(super) range: Range<usize>,
+    line: Line,
     offset: f64,
     /// A single closed subpath continues past its start.
     closed: bool,
 }
 
-impl Track {
-    /// Where text after the element continues.
-    pub(super) fn end(&self) -> Point {
-        self.points.last().map_or((0., 0.), |last| last.0)
+impl Line {
+    /// None if the path has no points.
+    pub(super) fn new(path: Path, work: &mut Work<'_>) -> ImageResult<Option<Self>> {
+        let lines = path.into_iter().map(|contour| {
+            let mut points = contour.points;
+            if contour.closed {
+                points.extend(points.first().copied());
+            }
+            points
+        }).collect();
+        let line = Self::measured(lines, work)?;
+        Ok((!line.points.is_empty()).then_some(line))
+    }
+
+    fn measured(lines: Vec<Vec<Point>>, work: &mut Work<'_>) -> ImageResult<Self> {
+        let mut length = 0.;
+        let mut points: Vec<(Point, f64)> = Vec::new();
+        work.tick(lines.iter().map(Vec::len).sum::<usize>())?;
+        for line in lines {
+            for (at, point) in line.into_iter().enumerate() {
+                if let Some((last, _)) = points.last().filter(|_| at > 0) {
+                    length += (point.0 - last.0).hypot(point.1 - last.1);
+                }
+                points.push((point, length));
+            }
+        }
+        Ok(Self { points, length })
+    }
+
+    pub(super) fn length(&self) -> f64 { self.length }
+
+    /// The point and direction at a distance, also for a path without length.
+    pub(super) fn at(&self, distance: f64) -> (Point, Point) {
+        if self.length > 0. {
+            if let Some(found) = self.locate(distance) { return found; }
+        }
+        (self.points[0].0, (1., 0.))
+    }
+
+    /// The distances of points in the order of the path. Without points, all
+    /// vertices count.
+    pub(super) fn distances(&self, points: impl Iterator<Item = Point>) -> Vec<f64> {
+        let mut from = 0;
+        let found: Vec<f64> = points.filter_map(|point| {
+            let at = from + self.points[from..].iter().position(|(vertex, _)| *vertex == point)?;
+            // A zero-length segment ends at the same vertex.
+            from = at;
+            Some(self.points[at].1)
+        }).collect();
+        if found.is_empty() { self.points.iter().map(|(_, distance)| *distance).collect() } else { found }
     }
 
     /// The point and direction at a distance from the start.
@@ -34,6 +85,13 @@ impl Track {
         let along = distance - start;
         Some(((from.0 + direction.0 * along, from.1 + direction.1 * along), direction))
     }
+}
+
+impl Track {
+    /// Where text after the element continues.
+    pub(super) fn end(&self) -> Point {
+        self.line.points.last().map_or((0., 0.), |last| last.0)
+    }
 
     /// Move characters from a straight line onto the path. Their horizontal
     /// position is the distance and their vertical one leads away from it.
@@ -41,19 +99,20 @@ impl Track {
         for character in &mut characters[self.range.clone()] {
             let middle = character.x + character.advance / 2.;
             let mut distance = self.offset + middle;
+            let length = self.line.length;
             let shown = if self.closed {
-                let half = self.length / 2.;
+                let half = length / 2.;
                 let allowed = match spans[character.span].style.text.anchor {
-                    Anchor::Start => 0. ..=self.length,
+                    Anchor::Start => 0. ..=length,
                     Anchor::Middle => -half..=half,
-                    Anchor::End => -self.length..=0.,
+                    Anchor::End => -length..=0.,
                 };
-                distance = distance.rem_euclid(self.length);
+                distance = distance.rem_euclid(length);
                 allowed.contains(&middle)
             } else {
-                (0. ..=self.length).contains(&distance)
+                (0. ..=length).contains(&distance)
             };
-            let Some((point, (cos, sin))) = Some(distance).filter(|_| shown).and_then(|distance| self.locate(distance)) else {
+            let Some((point, (cos, sin))) = Some(distance).filter(|_| shown).and_then(|distance| self.line.locate(distance)) else {
                 character.hidden = true;
                 continue;
             };
@@ -104,17 +163,8 @@ impl Renderer<'_> {
             lines.reverse();
             lines.iter_mut().for_each(|line| line.reverse());
         }
-        let mut length = 0.;
-        let mut points: Vec<(Point, f64)> = Vec::new();
-        self.work.tick(lines.iter().map(Vec::len).sum::<usize>())?;
-        for line in lines {
-            for (at, point) in line.into_iter().enumerate() {
-                if let Some((last, _)) = points.last().filter(|_| at > 0) {
-                    length += (point.0 - last.0).hypot(point.1 - last.1);
-                }
-                points.push((point, length));
-            }
-        }
+        let line = Line::measured(lines, &mut self.work)?;
+        let length = line.length;
         if length <= 0. {
             return Ok(None);
         }
@@ -122,6 +172,6 @@ impl Renderer<'_> {
         let offset = presentation::length(start, length, style.units())?.unwrap_or(0.);
         // The author's own length only scales offsets that are lengths.
         let offset = offset * scale.filter(|_| !start.ends_with('%')).map_or(1., |scale| length / scale);
-        Ok(Some(Track { range: 0..0, points, length, offset, closed }))
+        Ok(Some(Track { range: 0..0, line, offset, closed }))
     }
 }

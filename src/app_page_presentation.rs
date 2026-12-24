@@ -120,7 +120,8 @@ impl App {
     }
 }
 
-struct RasterInputs<'a> {
+#[derive(Clone)]
+pub(super) struct RasterInputs<'a> {
     width: i32,
     height: i32,
     top: i32,
@@ -182,7 +183,15 @@ impl<'a> RasterInputs<'a> {
         }
     }
 
-    fn paint(
+    /// The part of the page that the window shows.
+    pub(super) fn window(&self, scroll: i32) -> ClipRect {
+        ClipRect::new(0, scroll, self.width, self.bottom - self.top)
+    }
+
+    pub(super) fn on_canvas(&self, area: ClipRect, scroll: i32) -> ClipRect { area.translate_y(self.top - scroll) }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint(
         &self,
         document: &Document,
         forms: &Forms,
@@ -195,6 +204,7 @@ impl<'a> RasterInputs<'a> {
         matches: &[Selection],
         match_index: usize,
         interrupt: Option<&ExecutionInterrupt>,
+        area: Option<ClipRect>,
     ) -> Option<DocumentPaint> {
         let focus = if interrupt.is_some() && self.focus == Focus::Page {
             document
@@ -225,6 +235,7 @@ impl<'a> RasterInputs<'a> {
             video_retired: retired,
             background_color: &|color| appearance::background_color(self.dark, color),
             text_color: &|run| appearance::text_color(self.dark, links, run),
+            area,
         };
         let mut paint = painter.paint(
             |canvas, node, rect| {
@@ -696,7 +707,7 @@ pub(crate) struct ViewportRequest {
     epoch: u64,
     revision: u64,
     inspected_node: Option<usize>,
-    raster: RasterInputs<'static>,
+    raster: Arc<RasterInputs<'static>>,
     svg_files: super::svg_sprites::Available,
     styles: HashMap<usize, String>,
     natural_sizes: HashMap<usize, (usize, usize)>,
@@ -721,6 +732,8 @@ pub(crate) struct NativePageFrame {
     pub(super) media_work: bool,
     pub(super) inline_images: Images,
     pub(super) inline_notice: String,
+    /// When a moving picture has its next frame.
+    pub(super) motion_due: Option<std::time::Instant>,
     pub(super) background_pending: Option<bool>,
     /// The files that drawings of the page name, as written in it.
     pub(super) svg_files: Vec<super::svg_sprites::Wanted>,
@@ -741,7 +754,7 @@ pub(crate) struct NativePageFrame {
     pub(crate) ready: Option<&'static str>,
     pub(crate) script_errors: usize,
     pub(crate) last_console: Option<String>,
-    pub(crate) viewport: layout::ViewportLayout,
+    pub(crate) viewport: Arc<layout::ViewportLayout>,
     pub(crate) canvas: Canvas,
     pub(crate) paint_refused: bool,
     pub(crate) scroll: i32,
@@ -858,6 +871,7 @@ impl App {
                 &self.matches,
                 self.match_index,
                 None,
+                None,
             )
             .expect("uninterrupted document paint")
     }
@@ -916,7 +930,7 @@ impl App {
             epoch: self.script_epoch,
             revision,
             inspected_node,
-            raster: RasterInputs::from_app(self).into_owned(),
+            raster: Arc::new(RasterInputs::from_app(self).into_owned()),
             svg_files: self.svg_sprites.available(),
             styles: self.styles.clone(),
             natural_sizes: inline_svg::natural_sizes(
@@ -946,11 +960,12 @@ impl ViewportRequest {
             return false;
         }
         self.revision = revision;
-        self.raster.scroll = app.scroll;
-        self.raster.scroll_x = app.scroll_x;
-        self.raster.popup = app.select_popup;
-        self.raster.selection = app.selection;
-        self.raster.focus = app.focus;
+        let raster = Arc::make_mut(&mut self.raster);
+        raster.scroll = app.scroll;
+        raster.scroll_x = app.scroll_x;
+        raster.popup = app.select_popup;
+        raster.selection = app.selection;
+        raster.focus = app.focus;
         self.document_scroll.set(app.page_scroll);
         self.resolved_scroll.set(None);
         self.resolved_scroll_x.set(None);
@@ -1101,6 +1116,11 @@ impl ViewportRequest {
             realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
             if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
         }
+        let window = raster.window(scroll);
+        let (motion_due, motion_failure) = match &mut svg {
+            Some(turn) if !self.password_verification => page.motion.begin(&viewport, window, &mut turn.images),
+            _ => (None, None),
+        };
         let scripting = page.scripting.as_ref();
         let links = self
             .link_preferences
@@ -1129,10 +1149,19 @@ impl ViewportRequest {
                 &find_matches,
                 find_index,
                 Some(interrupt),
+                None,
             )
             .ok_or("document paint cancelled")?;
         if interrupt.is_cancelled() {
             return Err("document paint cancelled".into());
+        }
+        let viewport = Arc::new(viewport);
+        if !self.password_verification {
+            page.motion.stage = (!paint.refused && alternate.is_none()).then(|| super::page_motion::Stage {
+                revision: self.revision, raster: raster.clone(), viewport: viewport.clone(), scroll, links,
+                images: svg.as_ref().map_or_else(|| raster.images.as_ref().clone(), |turn| turn.images.clone()),
+                backgrounds: eligible_backgrounds, matches: find_matches.clone(), match_index: find_index,
+            });
         }
         let inspected = self.inspected_node.and_then(|node| {
             page.document.nodes.get(node).map(|entry| InspectedNode {
@@ -1179,7 +1208,8 @@ impl ViewportRequest {
             media_controls: self.media_node.filter(|&node| page.document.attr(node, "controls").is_some()),
             media_work: scripting.is_some_and(|page| page.has_ready_media_selection() || page.has_media_promise_effects()),
             inline_images,
-            inline_notice: svg.map(|turn| turn.notice).unwrap_or_default(),
+            inline_notice: motion_failure.or(svg.map(|turn| turn.notice)).unwrap_or_default(),
+            motion_due,
             svg_files,
             background_pending: scripting.map(crate::scripting::Page::background_pending),
             stylesheet_labels: self.styles.keys().filter_map(|&node| page.document.attr(node, "href")
@@ -1332,6 +1362,45 @@ mod tests {
         let next = request.render(&mut replacement, &signal).unwrap();
         assert!(next.inline_images.is_empty());
         assert!(!next.canvas.pixels.iter().any(|value| value & 0x00ff_ffff == 0xac3198));
+    }
+
+    #[test]
+    fn repainted_area_matches_the_complete_paint() {
+        let mut app = App::new();
+        app.resize(640, 480);
+        app.document = html::parse("<!DOCTYPE html><style>body{margin:8px;width:1400px;background:#eef}
+            #fade{opacity:.5;background:#a02;width:500px;padding:10px}#fade div{opacity:.6;background:#0a2}
+            #clip{overflow:hidden;width:300px;height:60px;border:3px solid #226;border-radius:12px}
+            #over{position:absolute;left:120px;top:90px;width:260px;height:120px;background:rgba(0,0,200,.4);box-shadow:4px 4px 9px #000}
+            #turn{transform:rotate(9deg);width:200px;height:60px;background:linear-gradient(90deg,red,blue)}</style>
+            <body><p>Some <b>text</b> with a <a href=x>link</a> and more words after it.</p>
+            <div id=fade>Outer<div>Inner text</div></div><div id=clip><p>Clipped text</p><p>More clipped text</p></div>
+            <div id=over>Over</div><div id=turn>Turned</div><input value=field><button>Button</button><select><option>One</select>
+            <svg width=200 height=80><circle cx=60 cy=40 r=35 fill=teal /><text x=20 y=45>Drawing</text></svg><div style='height:900px'></div>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let top = app.content_top();
+        for (x, y) in [(0, 0), (0, 70), (150, 40)] {
+            app.set_scroll(y);
+            app.set_scroll_x(x);
+            assert_eq!((app.scroll_x, app.scroll), (x, y));
+            let raster = RasterInputs::from_app(&app);
+            let paint = |area| {
+                let paint = raster.paint(&app.document, &app.forms, None, &app.page, app.scroll, &app.link_paint,
+                    &app.images, &app.backgrounds, &app.matches, app.match_index, None, area).unwrap();
+                assert!(!paint.refused);
+                paint.canvas
+            };
+            let whole = paint(None);
+            for area in [ClipRect::new(0, top, 640, 100), ClipRect::new(40, top + 30, 90, 170), ClipRect::new(130, top + 95, 7, 5),
+                ClipRect::new(333, top + 201, 200, 150), ClipRect::new(600, top, 40, 300), ClipRect::new(0, top, 640, 480 - top)] {
+                let part = paint(Some(area));
+                for row in area.top as usize..area.bottom as usize {
+                    let line = row * whole.width + area.left as usize..row * whole.width + area.right as usize;
+                    assert!(part.pixels[line.clone()] == whole.pixels[line], "{area:?} at {x},{y}, row {row}");
+                }
+            }
+        }
     }
 
     #[test]

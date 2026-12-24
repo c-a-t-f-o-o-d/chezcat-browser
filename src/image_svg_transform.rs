@@ -193,6 +193,12 @@ impl Renderer<'_> {
     /// The transform that places an element in its parent. `visited` lists the
     /// elements whose boxes are already being measured.
     pub(super) fn placement(&mut self, index: usize, style: &Style, device: Matrix, visited: &mut Vec<usize>, size: Option<UseSize>) -> ImageResult<Matrix> {
+        let own = self.own_placement(index, style, device, visited, size)?;
+        // Motion applies on top of the element's own transform.
+        self.motions.get(&index).map_or(Ok(own), |motion| motion.multiply(own))
+    }
+
+    fn own_placement(&mut self, index: usize, style: &Style, device: Matrix, visited: &mut Vec<usize>, size: Option<UseSize>) -> ImageResult<Matrix> {
         let attribute = self.nodes[index].attr("transform");
         if style.transform.list.is_none() && (style.transform.origin.is_none() || attribute.is_none()) {
             return transform(attribute);

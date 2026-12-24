@@ -23,6 +23,7 @@ fn direction(from: Point, to: Point) -> Option<Point> {
 }
 
 impl Vertices {
+    pub(super) fn points(&self) -> impl Iterator<Item = Point> + '_ { self.list.iter().map(|vertex| vertex.point) }
     pub(super) fn start(&mut self, point: Point) {
         self.first = self.list.len();
         self.list.push(Vertex { point, incoming: None, outgoing: None });

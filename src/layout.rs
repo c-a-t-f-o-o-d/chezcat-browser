@@ -605,6 +605,15 @@ impl std::ops::DerefMut for Layout {
     }
 }
 
+/// A value that is noted on a finished layout, which threads can share.
+pub(crate) struct Noted<T>(std::sync::Mutex<T>);
+
+impl<T: Copy> Noted<T> {
+    fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+    pub(crate) fn get(&self) -> T { *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+    pub(crate) fn set(&self, value: T) { *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value; }
+}
+
 /// Painting and hit testing use the same geometry for this document and viewport.
 pub struct ViewportLayout {
     pub(crate) unpainted_backgrounds:Vec<(usize,css::BackgroundImage)>,
@@ -618,7 +627,7 @@ pub struct ViewportLayout {
     pub(crate) opacity_groups: Vec<crate::paint::OpacityGroup>,
     pub(crate) opacity_unavailable: bool,
     pub(crate) opacity_unsupported: bool,
-    pub(crate) opacity_draw_refused: std::cell::Cell<bool>,
+    pub(crate) opacity_draw_refused: Noted<bool>,
     pub(crate) opacity_root_background_unsupported: bool,
     pub anchors: Vec<(String, i32)>,
     anchor_nodes: Vec<usize>,
@@ -640,7 +649,7 @@ pub struct ViewportLayout {
     /// Size and place of every element, shared with the scripts that ask for them.
     geometry: std::sync::Arc<NodeGeometry>,
     /// Set when a limit kept part of the page out of this layout.
-    pub(crate) reached_limit: std::cell::Cell<Option<ReachedLimit>>,
+    pub(crate) reached_limit: Noted<Option<ReachedLimit>>,
     fixed_runs: Vec<bool>,
     fixed_items: Vec<bool>,
     fixed_controls: Vec<bool>,
@@ -1796,7 +1805,7 @@ fn format_viewport(
         opacity_groups: Vec::new(),
         opacity_unavailable: false,
         opacity_unsupported: false,
-        opacity_draw_refused: std::cell::Cell::new(false),
+        opacity_draw_refused: Noted::new(false),
         opacity_root_background_unsupported: false,
         anchors: Vec::new(),
         anchor_nodes: Vec::new(),
@@ -1814,7 +1823,7 @@ fn format_viewport(
         paint_chunks: Vec::new(),
         height: 0,
         geometry: Default::default(),
-        reached_limit: std::cell::Cell::new(None),
+        reached_limit: Noted::new(None),
         fixed_runs: Vec::new(),
         fixed_items: Vec::new(),
         fixed_controls: Vec::new(),

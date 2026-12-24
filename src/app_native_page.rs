@@ -66,9 +66,13 @@ pub(super) struct NativePage {
     visibility: Option<Ticket>,
     resuming: bool,
     recovery: recovery::Recovery,
+    pub(super) motion: super::page_motion::NativeMotion,
 }
 
 impl NativePage {
+    pub(super) fn shown_frame(&mut self, origin: Origin) -> Option<&mut NativePageFrame> {
+        self.frame.as_mut().filter(|(ticket, _)| ticket.origin == origin).map(|(_, frame)| frame)
+    }
     pub(super) fn resources_may_dispatch(&self) -> bool { !self.stopped && !self.resuming }
     pub(super) fn stopped_for_input(&self) -> bool { self.stopped && !self.resuming }
     pub(super) fn enabled(&self) -> bool { self.owner.is_some() }
@@ -157,7 +161,7 @@ impl App {
     }
 
     pub(super) fn native_page_busy(&self) -> bool {
-        self.native_page.worker.as_ref().is_some_and(|worker| worker.busy())
+        self.native_page.worker.as_ref().is_some_and(|worker| worker.busy_besides(usize::from(self.native_page.motion.in_flight())))
             || self.waiting_for_native_history()
             || self.native_page.pending_command.is_some() || self.native_page.requests
             || self.native_page.finish && !self.script_jobs_paused()
@@ -570,6 +574,8 @@ impl App {
                 self.document.title.clone_from(&view.value.page.title);
                 self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
                 let projected_revision = view.value.page.revision;
+                let continued = self.native_page.frame.as_ref().is_some_and(|(ticket, _)| ticket.origin.document == view.ticket.origin.document);
+                self.native_page.motion.follow(view.value.page.motion_due, view.ticket.origin, continued);
                 self.native_page.frame = Some((view.ticket, view.value.page));
                 self.adopt_native_find();
                 let moved = self.accept_native_frame_scroll();
@@ -635,6 +641,7 @@ impl App {
                 if self.native_page.paint_in_flight == Some(event.ticket) {
                     self.native_page.paint_in_flight = None;
                 }
+                self.retire_native_motion(event.ticket);
                 let collected = self.native_page.collection == Some(event.ticket);
                 if collected { self.native_page.collection = None; }
                 if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
@@ -670,6 +677,7 @@ impl App {
                         self.accept_native_media(event.ticket, result);
                     }
                     Completion::Resource(result) => self.accept_native_resource(event.ticket, result),
+                    Completion::Moved(moved) => self.accept_native_motion(event.ticket, moved),
                     Completion::PasswordFilled(result) => {
                         self.native_page.requests = true;
                         self.accept_native_password_fill(event.ticket,result);

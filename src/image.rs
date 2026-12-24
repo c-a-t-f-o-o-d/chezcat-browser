@@ -26,7 +26,7 @@ pub(crate) use svg::ComputedValues as SvgStyle;
 pub(crate) use svg::content as svg_content;
 pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
-pub(crate) use svg::{Drawing, DrawnElement, DrawnSource};
+pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, Timeline as SvgTimeline};
 pub(crate) use svg::Sprite as SvgSprite;
 pub(crate) use svg::LoadedPicture as SvgPicture;
 #[path = "image_tiff.rs"]
