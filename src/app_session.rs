@@ -429,7 +429,9 @@ mod local_network_route_tests {
         let cancel = AtomicBool::new(false);
         let trust = crate::trust::Store::unconfigured();
         let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
-        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        // Reserved ports are refused before a prompt. Nothing listens on this one.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let target = crate::url::parse(&format!("http://{free}/device")).unwrap().0;
         std::thread::scope(|scope| {
             let request = scope.spawn(|| pool.fetch_kind(&target, 64, None,
                 crate::http::FetchMode::Normal, "image"));

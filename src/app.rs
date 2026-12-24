@@ -6970,7 +6970,7 @@ mod tests {
         assert_eq!(app.images.len(), 1);
         assert!(app.scroll > 0);
         assert_eq!(site.requests.lock().unwrap().len(), 4);
-        assert!(app.events.iter().any(|e| e.contains("document's scheme")));
+        assert!(app.events.iter().any(|e| e.contains("Cross-origin image requires an exact host in img-src.")), "{:?}", app.events);
         app.open_address(&format!("{}/doc#top", site.url));
         let request_count = site.requests.lock().unwrap().len();
         app.history_move(-1);
