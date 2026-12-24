@@ -25,6 +25,7 @@ include!("scripting_modules_media_and_graphics.rs");
 include!("scripting_modules_window.rs");
 include!("scripting_modules_network.rs");
 include!("scripting_modules_bindings.rs");
+pub(crate) use script_interface_tables::installation as described_installation;
 
 #[cfg(all(test, windows))]
 pub(crate) static TEST_LOG_OBSERVER: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
@@ -4437,7 +4438,7 @@ impl Bridge<'_> {
         if self.xhr_index(object).is_some(){return self.xhr_member(object,property);}
 
         if script_element_properties::ordinary_interface_member(property) && self.form_named_control(object,property) {return false;}
-        self.placeholder_member(object,property) || self.ordinary_attribute_method(object,property)
+        self.placeholder_member(object,property) || self.described_property(object,property).is_some()
             || parent_children::member(property) && self.parent_node_receiver(object)
             || property == "style" && self.html_element_expando_receiver(object)
             || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
@@ -4450,7 +4451,6 @@ impl Bridge<'_> {
             || self.content_editable_member(object, property)
             || self.element_sibling_member(object, property)
             || self.document_inherited_property(object,property)
-            || self.element_slot_lookup(object, property)
             || self.assigned_slot_lookup(object, property)
             || self.html_offset_member(object, property)
             || self.scroll_offset_member(object, property)
@@ -4860,7 +4860,7 @@ impl Host for Bridge<'_> {
         if let Some((owner, _)) = self.message_instance(object) { return Some(owner); }
         self.range_owner(object).or_else(||self.ordinary_event_owner(object)).or_else(||self.abort_instance(object).map(|(owner, _)| owner)).or_else(||self.standalone_target_owner(object)).or_else(||self.node_list_owner(object)).or_else(||(object==DOCUMENT||self.element_expando_receiver(object)||self.form_author_receiver(object)||self.fragment_receiver(object)||self.collection_receiver(object)||self.canvas_context_receiver(object)).then_some(WINDOW))}
     fn ordinary_native_fallback(&self,object:u32,property:&str)->bool {
-        if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
+        if self.described_property(object,property).is_some(){return false;}
         if self.canonical_attribute_node_member(object,property){return false;}
         if self.canonical_attr_member(object,property){return false;}
         if self.canonical_attribute_factory_member(object,property){return false;}
@@ -5128,17 +5128,17 @@ impl Host for Bridge<'_> {
                 || script_inline_style::method(property).is_some()
                 || supported_css_name(property).is_some();
         }
+        if self.described_property(object,property).is_some(){return false;}
         // Route repeated node walks to ordinary prototype lookup without first
         // testing unrelated element interfaces. Keep form names and inert nodes
         // on their specialized paths, including adopted node handles.
         if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
-            | "parentNode" | "nodeType" | "nodeName" | "getAttribute" | "hasAttribute")
+            | "parentNode" | "nodeType" | "nodeName")
             && node_index(object).is_some() && self.inert_interface(object).is_none()
             && !self.form_author_receiver(object)
         {
             let inherited = match property {
                 "nodeType" | "nodeName" => self.node_identity_receiver(object),
-                "getAttribute" | "hasAttribute" => self.ordinary_attribute_method(object, property),
                 _ => self.node_traversal_receiver(object),
             };
             if inherited { return false; }
@@ -5149,7 +5149,6 @@ impl Host for Bridge<'_> {
         if self.direct_element_name(object, property) { return true; }
         let element = self.element_expando_receiver(object) && self.inert_interface(object).is_none();
         if element && !self.element_native_property(object, property) { return false; }
-        if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
         if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
         if self.class_list_receiver(object){return collection_index(property).is_some();}
@@ -5162,7 +5161,6 @@ impl Host for Bridge<'_> {
         if self.charset_member(object, property) { return false; }
         if self.meta_member(object, property) { return false; }
         if self.aria_reflection_member(object,property){return false;}
-        if self.element_slot_lookup(object,property){return false;}
         if self.element_id_member(object,property){return false;}
         if self.element_class_name_member(object,property){return false;}
         if self.control_labels_member(object,property){return false;}
@@ -5430,6 +5428,7 @@ impl Host for Bridge<'_> {
     }
 
     fn readonly_property(&self, object: u32, property: &str) -> bool {
+        if let Some(described) = self.described_property(object, property) { return described.readonly(); }
         if object == WINDOW && property == "screen"
             || object == SCREEN && matches!(property, "width" | "height") { return true; }
         if object == DOCUMENT && property == "fonts" { return true; }
@@ -5569,7 +5568,7 @@ impl Host for Bridge<'_> {
         if property == "parentRule" && self.computed_style_receiver(object) { return true; }
         if self.html_offset_member(object, property) {return true;}
         if self.node_list_iteration_member(object,property) {return false;}
-        if self.element_sibling_member(object,property) || self.element_slot_lookup(object,property) || self.assigned_slot_lookup(object,property) && self.slottable(object).is_some() {return true;}
+        if self.element_sibling_member(object,property) || self.assigned_slot_lookup(object,property) && self.slottable(object).is_some() {return true;}
         if self.ordinary_event_owner(object).is_some() {return false;}
         if self.media_element_receiver(object) && matches!(property,"currentSrc"|"videoWidth"|"videoHeight"|"duration"|"paused"|"ended"|"seeking"|"readyState"|"networkState") {return true;}
         if script_performance::handle(object) {
@@ -5595,6 +5594,7 @@ impl Host for Bridge<'_> {
     fn nullable_scalar_setter(&self,object:u32,property:&str)->bool{property=="hidden"&&self.html_reflection_receiver(object)}
     fn nullable_string_setter(&self,object:u32,property:&str)->bool{self.aria_reflection_attribute(object,property)}
     fn string_setter(&self, object: u32, property: &str) -> bool {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.text(); }
         if property == "cssText" && self.computed_style_receiver(object) { return true; }
         if object == HISTORY && property == "scrollRestoration" { return true; }
         if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.supports_script_preparation(node)) { return true; }
@@ -5706,7 +5706,6 @@ impl Host for Bridge<'_> {
         if self.output_name_member(object,property){return true;}
         if self.output_value_member(object,property){return true;}
         if matches!(property,"id"|"className")&&self.canonical_selector_receiver(object){return true;}
-        if property=="slot"&&self.slottable(object)==Some(Slottable::Element){return true;}
         if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if property=="className"&&self.attr_element_receiver(object)&&node_index(object).is_some_and(|node|self.html_class_element(node)){return true;}
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object) {return true;}
@@ -5755,7 +5754,7 @@ impl Host for Bridge<'_> {
     }
     fn native_setter_property(&self,object:u32,method:&str)->Option<&'static str>{
         if node_walk_getter(method) { return None; }
-        if method==script_slottable::SLOT_SET&&self.slottable(object)==Some(Slottable::Element){return Some("slot");}
+        if let Some(described) = script_interface_tables::operation(method) { return described.assigns().filter(|_| described.accepts(self, object)); }
         if method==script_element_id::SET&&self.canonical_selector_receiver(object){return Some("id");}
         if method==script_element_class_name::SET&&self.canonical_selector_receiver(object){return Some("className");}
         if method==script_label_html_for::SET&&self.html_label_receiver(object){return Some("htmlFor");}
@@ -5933,6 +5932,7 @@ impl Host for Bridge<'_> {
     }
 
     fn preserves_dom_string_argument(&self,object:u32,method:&str,index:usize)->bool{
+        if let Some(described) = script_interface_tables::operation(method) { return described.keeps_units(index); }
         if script_control_select::range_method(method) && index == 2 {return true;}
         if method==crate::javascript::message_channel_interface::BROADCAST{return index==0;}
         if method == "\0BeforeUnloadEvent.set.returnValue" { return index == 0; }
@@ -5955,17 +5955,13 @@ impl Host for Bridge<'_> {
         if let Some((query, _)) = dom_collections::operation(method) { return index < query.arity(); }
         index==1&&matches!(method,"createElementNS"|xml_documents::CREATE)||index==0&&method=="createElement"
             ||(script_attr::factory_operation(method).is_some_and(|ns|index==usize::from(ns)))
-            ||index==0&&matches!(method,"getAttribute"|"getAttributeNode"|"setAttribute"|"removeAttribute"|"hasAttribute"|"toggleAttribute")
-            ||index==1&&matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS")
             ||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItem"|"removeNamedItem")&&index==0||matches!(name,"getNamedItemNS"|"removeNamedItemNS")&&index==1)
-            ||index==0&&(script_attr::factory_operation(method)==Some(true)||matches!(method,"createAttributeNS"|"setAttributeNS"|"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS")||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
+            ||index==0&&(script_attr::factory_operation(method)==Some(true)||method=="createAttributeNS"||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
             ||index==0&&method==CREATE_CDATA_SECTION
             ||index==0&&method==xml_documents::CREATE
             ||index==0&&(element_names::namespace_method(method)||method=="isDefaultNamespace"&&self.namespace_receiver(object))
             ||index==0&&method=="createElementNS"&&(object==DOCUMENT||self.inert_document(object))
             ||index<3&&method==script_inert_documents::CREATE_DOCTYPE&&self.inert_implementation(object)
-            ||index==1&&method=="setAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))
-            ||index==2&&method=="setAttributeNS"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))
             ||index==0&&(object==DOCUMENT&&matches!(method,"createTextNode"|"createComment")
             ||matches!(self.inert_factory(object,method),Some("createTextNode"|"createComment"))
             ||self.event_target_interface(object)&&matches!(method,"Text"|"Comment"))
@@ -5973,6 +5969,7 @@ impl Host for Bridge<'_> {
                 ||self.event_target_interface(object)&&method=="ProcessingInstruction")
     }
     fn preserves_dom_string_setter(&self,object:u32,property:&str)->bool{
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.text(); }
         if property == "src" && self.iframe_element_receiver(object) { return true; }
         // Preserve DOMString units through conversion; the actual setter keeps
         // context, owner and native lifecycle admission after author code.
@@ -6109,6 +6106,7 @@ impl Host for Bridge<'_> {
         self.control_range(object,method,args)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if let Some(described) = script_interface_tables::operation(method) { return described.conversions(args.len()); }
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
             return match method { "item" => &[(0, false)], "contains" => &[(0, true)], _ => &[] };
         }
@@ -6144,7 +6142,6 @@ impl Host for Bridge<'_> {
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method);}
         if let Some(edit)=character_data_interface::operation(method){return edit.conversions();}
         if method==character_substring::METHOD{return &[(0,false),(1,false)];}
-        if method=="getAttributeNode"{return &[(0,true)];}if method=="getAttributeNodeNS"{return &[(0,true),(1,true)];}
         if let Some(ns)=script_attr::factory_operation(method){return if ns{&[(0,true),(1,true)]}else{&[(0,true)]};}
         if method==adjacent_interface::TEXT {return &[(0,true),(1,true)];}
         if method==adjacent_interface::ELEMENT {return &[(0,true)];}
@@ -6174,11 +6171,6 @@ impl Host for Bridge<'_> {
         }
         if self.inert_factory(object, method).is_some() {
             return if method == "createDocumentFragment" { &[] } else if method == "createElementNS" { &[(0, true), (1, true)] } else { &[(0, true)] };
-        }
-        if method=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1)){return &[(0,true)];}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return &[(0,true),(1,true)];}
-        if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) {
-            return &[(0, true)];
         }
         if let Some(operation) = CanvasOperation::parse(method) {
             return if operation.accepts(self, object) { operation.conversions() } else { &[] };
@@ -6225,11 +6217,6 @@ impl Host for Bridge<'_> {
         if self.ui_receiver(object) && method=="initUIEvent" {return &[(0,true),(4,false)];}
         if method == "isDefaultNamespace" && self.namespace_receiver(object) { return &[(0, true)]; }
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return &[(0,true),(1,true)];}
-        if self.attr_element_receiver(object) && method == "getAttributeNode" { return &[(0, true)]; }
-        if self.attribute_names_receiver(object) && method == "setAttributeNS" { return &[(0, true), (1, true), (2, true)]; }
-        if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return &[(0,true),(1,true)];}
-        if self.has_attributes_receiver(object) && matches!(method,"getAttribute"|"hasAttribute") {return &[(0,true)];}
-        if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return &[(0, true), (1, true)]; }
         if self.collection_receiver(object)&&method=="\0HTMLCollection.item"{return &[(0,false)];}
         if self.collection_receiver(object)&&method=="\0HTMLCollection.namedItem"{return &[(0,true)];}
         if collection_handle_index(object).is_some() {
@@ -6264,13 +6251,8 @@ impl Host for Bridge<'_> {
                     method,
                     "querySelector" | "querySelectorAll" | "matches" | "closest"
                 )
-            || node_index(object).is_some()
-                && matches!(method, "getAttribute" | "hasAttribute" | "removeAttribute")
         {
             return &[(0, true)];
-        }
-        if node_index(object).is_some() && method == "setAttribute" {
-            return &[(0, true), (1, true)];
         }
         &[]
     }
@@ -6281,12 +6263,13 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if let Some(described) = script_interface_tables::operation(method) { return described.length(); }
         if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), "deriveBits" => Some(3), "deriveKey" => Some(5), "encrypt" | "decrypt" => Some(3), "wrapKey" => Some(4), "unwrapKey" => Some(7), _ => None }; }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return Some(1);}
-        if script_attr::node_method(method){return Some(if method=="getAttributeNodeNS"{2}else{1});}
+        if script_attr::node_method(method){return Some(1);}
         if let Some(ns)=script_attr::factory_operation(method){return Some(if ns{2}else{1});}
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return Some(2);}
         if let Some((query, _)) = dom_collections::operation(method) { return Some(query.arity()); }
@@ -6320,7 +6303,6 @@ impl Host for Bridge<'_> {
         if method == "scrollIntoView" && self.class_list_element_receiver(object) { return Some(0); }
         if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) { return Some(1); }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => Some(1), "getNamedItemNS" | "removeNamedItemNS" => Some(2), _ => None }; }
-        if self.attribute_names_receiver(object) && method == "setAttributeNS" { return Some(3); }
         if self.event_receiver(object) && method=="initEvent"
             || self.custom_receiver(object) && method=="initCustomEvent"
             || self.ui_receiver(object) && method=="initUIEvent"
@@ -6329,11 +6311,15 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object) {
             return match method {"contains"|"item"|"toggle"=>Some(1),"replace"=>Some(2),"add"|"remove"|"toString"=>Some(0),_=>None};
         }
-        if self.has_attributes_receiver(object)&&matches!(method,"getAttribute"|"hasAttribute"){return Some(1);}
-        (self.has_attributes_receiver(object)&&matches!(method,"getAttributeNS"|"hasAttributeNS") || self.attribute_names_receiver(object) && matches!(method,"getAttributeNodeNS"|"removeAttributeNS")).then_some(2)
+        None
     }
 
+    fn scripted_operation(&self, method: &str) -> Option<crate::javascript::ScriptedOperation> {
+        script_interface_tables::operation(method)?.scripted()
+    }
+    fn described_operation(&self, method: &str) -> bool { script_interface_tables::operation(method).is_some() }
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
+        if script_interface_tables::operation(method).is_some() { return self.event_target_interface(object).then_some(object); }
         if self.event_target_interface(object) && script_history::history_method_length(method).is_some() {
             return Some(object);
         }
@@ -6385,7 +6371,6 @@ impl Host for Bridge<'_> {
             return Some(object);
         }
         if self.inert_factory(object, method).is_some() { return Some(WINDOW); }
-        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") && self.event_target_interface(object) { return Some(object); }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return Some(object);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET | "\0HTMLElement.get.innerText" | "\0HTMLElement.set.innerText")
             && self.event_target_interface(object) { return Some(object); }
@@ -6550,7 +6535,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&matches!(method,"\0NodeList.get.length"|"\0NodeList.item") {return Some(object);}
         if self.event_target_interface(object)&&script_element_selectors::operation(method).is_some() {return Some(object);}
         if self.event_target_interface(object)&&script_element_siblings::operation(method).is_some() {return Some(object);}
-        if self.event_target_interface(object) && (matches!(method, "Document" | "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET | "DocumentFragment" | "Text" | "Comment") || Slottable::getter(method).is_some() || script_slottable::slot_operation(method) || crate::javascript::document_encoding_getter(method) || crate::javascript::document_visibility_getter(method)) {return Some(object);}
+        if self.event_target_interface(object) && (matches!(method, "Document" | "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET | "DocumentFragment" | "Text" | "Comment") || Slottable::getter(method).is_some() || crate::javascript::document_encoding_getter(method) || crate::javascript::document_visibility_getter(method)) {return Some(object);}
         if self.event_target_interface(object)&&processing_instruction_interface::operation(method).is_some(){return Some(object);}
         if self.event_target_interface(object)&&(parent_node_interface::operation(method)||method==parent_node_interface::MOVE||child_node_interface::operation(method)){return Some(object);}
         if self.event_target_interface(object) && (matches!(method, script_node_root::ROOT_METHOD | script_node_contains::CONTAINS_METHOD | script_clone_node::CLONE_METHOD)||element_names::namespace_method(method)||method==character_substring::METHOD||character_data_interface::operation(method).is_some()||method==text_whole::GETTER||method==text_split_interface::METHOD||method==node_normalize_interface::METHOD) {return Some(object);}
@@ -6601,8 +6586,8 @@ impl Host for Bridge<'_> {
     fn event_path_snapshot(&mut self,event:u32)->Result<Vec<u32>,String>{self.copy_event_path(event)}
 
     fn nullable_string_argument(&self, object: u32, method: &str, index: usize) -> bool {
+        if let Some(described) = script_interface_tables::operation(method) { return described.nullable(index); }
         if index == 0 && matches!(dom_collections::operation(method), Some((dom_collections::Query::Namespace, _))) { return true; }
-        if method=="getAttributeNodeNS"&&index==0{return true;}
         if script_attr::factory_operation(method)==Some(true)&&index==0{return true;}
         if method==xml_documents::CREATE&&index==0{return true;}
         if (STYLE_BASE..DATASET_BASE).contains(&object) && method == "setProperty" && index == 2 { return true; }
@@ -6613,8 +6598,6 @@ impl Host for Bridge<'_> {
         if self.named_map_receiver(object) { return matches!(script_named_map::operation(method).unwrap_or(method),"getNamedItemNS"|"removeNamedItemNS") && index == 0; }
         element_names::namespace_method(method)&&index==0
             ||method == "isDefaultNamespace" && index == 0 && self.namespace_receiver(object)
-            || matches!(method,"getAttributeNS"|"hasAttributeNS") && index==0 && self.has_attributes_receiver(object)
-            || matches!(method,"getAttributeNodeNS" | "removeAttributeNS" | "setAttributeNS") && index == 0 && self.attribute_names_receiver(object)
     }
 
     fn validate_argument_prefix(&self, object: u32, method: &str, next_index: usize, args: &[Value])
@@ -6670,6 +6653,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if let Some(described) = script_interface_tables::operation(method) { return described.required(); }
         if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, "wrapKey" => 4, "unwrapKey" => 7, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
@@ -6689,7 +6673,7 @@ impl Host for Bridge<'_> {
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return 1;}
         if method==script_position::METHOD{return 1;}
         if script_inert_documents::node_equality::operation(method){return 1;}
-        if script_attr::node_method(method){return if method=="getAttributeNodeNS"{2}else{1};}
+        if script_attr::node_method(method){return 1;}
         if let Some((_,setter))=script_attr::member_operation(method){return usize::from(setter);}
         if let Some(ns)=script_attr::factory_operation(method){return if ns{2}else{1};}
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return 2;}
@@ -6715,9 +6699,6 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() {
             return if method == "createDocumentFragment" { 0 } else if method == "createElementNS" { 2 } else { 1 };
         }
-        if method=="toggleAttribute"{return 1;}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return 2;}
-        if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) { return 1; }
         if script_inline_style::handle(object) && method == "item" { return 1; }
         if let Some(operation) = CanvasOperation::parse(method) { return operation.arity(); }
         if matches!(method, "addEventListener" | "removeEventListener") { return 2; }
@@ -6737,12 +6718,8 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return 1;}
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return 2; }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => 1, "getNamedItemNS" | "removeNamedItemNS" => 2, _ => 0 }; }
-        if self.attribute_names_receiver(object) && method == "setAttributeNS" { return 3; }
         if self.class_list_receiver(object)&&method=="replace"{return 2;}
         if self.class_list_receiver(object) && matches!(method,"item"|"contains"|"supports"|"toggle") { return 1; }
-        if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return 2;}
-        if self.has_attributes_receiver(object) && matches!(method,"getAttribute"|"hasAttribute") {return 1;}
-        if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return 2; }
         if object == DOCUMENT && method == "createEvent" && self.event_factory_enabled()
             || self.event_receiver(object) && method == "initEvent"
             || self.custom_receiver(object) && method == "initCustomEvent"
@@ -6750,7 +6727,7 @@ impl Host for Bridge<'_> {
             || self.mouse_receiver(object) && method == "initMouseEvent"
         { return 1; }
         if matches!(method, "isDefaultNamespace" | "compareDocumentPosition") && self.namespace_receiver(object) { return 1; }
-        if self.attr_element_receiver(object) && matches!(method, "getAttributeNode" | "removeAttributeNode") { return 1; }
+        if self.attr_element_receiver(object) && method == "removeAttributeNode" { return 1; }
         if collection_handle_index(object).is_some() && matches!(method, "item" | "namedItem")
             || (object == DOCUMENT || node_index(object).is_some() || matches!(self.inert_node_type(object),Some(1|9)))
                 && matches!(method,"getElementsByTagName"|"getElementsByClassName")
@@ -6760,7 +6737,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION && matches!(method, "assign" | "replace") {
             return 1;
         }
-        if node_index(object).is_some() && matches!(method, "setAttribute" | "insertBefore" | "replaceChild") {
+        if node_index(object).is_some() && matches!(method, "insertBefore" | "replaceChild") {
             2
         } else if (object == DOCUMENT || node_index(object).is_some() || matches!(self.inert_node_type(object),Some(1|9|11)))
             && matches!(
@@ -6775,10 +6752,7 @@ impl Host for Bridge<'_> {
             || node_index(object).is_some()
                 && matches!(
                     method,
-                    "getAttribute"
-                        | "hasAttribute"
-                        | "removeAttribute"
-                        | "appendChild"
+                    "appendChild"
                         | "removeChild"
                 )
             || self.node_list_receiver(object) && method=="\0NodeList.item"
@@ -6796,6 +6770,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if let Some(described) = script_interface_tables::operation(method) { return described.check(self, object, args); }
         if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
             && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
         {
@@ -6829,17 +6804,6 @@ impl Host for Bridge<'_> {
                 }
                 _ => {}
             }
-        }
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
-            if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
-            return self.native_node_access(object);
-        }
-        if method=="toggleAttribute"{
-            if !self.attr_element_receiver(object)&&self.inert_node_type(object)!=Some(1){return Err(("TypeError","toggleAttribute requires a genuine supported Element.".into()));}
-            self.native_node_access(object)?;
-            if self.is_frame_handle(object){return Err(("NotSupportedError","Initial child Element mutation requires its lifecycle hooks.".into()));}
-            let name=script_attribute_names::converted_name(args.first().ok_or(("TypeError","toggleAttribute requires a name.".into()))?)?;
-            return if script_attribute_names::valid_attribute_name_dom(name){Ok(())}else{Err(("InvalidCharacterError","Invalid attribute local name.".into()))};
         }
         if child_node_interface::operation(method){
             if !self.child_node_variadic_receiver(object){return Err(("TypeError","ChildNode method requires a genuine child-node interface.".into()));}
@@ -6941,7 +6905,6 @@ impl Host for Bridge<'_> {
         }
         if matches!(method,TITLE_TEXT_GET|TITLE_TEXT_SET) {return self.native_node_access(object);}
         if let Some(svg)=dom_compat::dataset_accessor(method){return self.validate_dataset_accessor(object,svg);}
-        if script_slottable::slot_operation(method){return self.validate_element_slot(object,method==script_slottable::SLOT_SET);}
         if script_element_id::operation(method){return self.validate_element_id(object,method==script_element_id::SET);}
         if script_element_class_name::operation(method){return self.validate_element_class_name(object,method==script_element_class_name::SET);}
         if script_input_labels::interface(method).is_some(){return self.validate_control_labels(object,method);}
@@ -7117,7 +7080,6 @@ impl Host for Bridge<'_> {
         }
         if matches!(method,"\0NodeList.get.length"|"\0NodeList.item")&&!self.node_list_receiver(object) {return Err(("TypeError","NodeList operation requires a genuine accessible NodeList.".into()));}
         if method=="\0NodeList.item"&&args.is_empty(){return Err(("TypeError","NodeList item requires one argument.".into()));}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){if let Some(name)=args.first(){if !script_attribute_names::valid_attribute_name_dom(script_attribute_names::converted_name(name)?){return Err(("InvalidCharacterError","Invalid attribute local name.".into()));}}}
         if parent_children::operation(method).is_some() && !self.parent_node_receiver(object) {
             return Err(("TypeError","ParentNode getter requires a genuine accessible parent node.".into()));
         }
@@ -7296,15 +7258,8 @@ impl Host for Bridge<'_> {
                 ));
             }
         }
-        if (object == DOCUMENT && method == "getElementById"
-            || node_index(object).is_some()
-                && matches!(method, "getAttribute" | "hasAttribute" | "removeAttribute"))
-            && args.is_empty()
-        {
+        if object == DOCUMENT && method == "getElementById" && args.is_empty() {
             return Err(("TypeError", format!("{method} requires one argument.")));
-        }
-        if node_index(object).is_some() && method == "setAttribute" && args.len() < 2 {
-            return Err(("TypeError", "setAttribute requires two arguments.".into()));
         }
         if object == NAVIGATOR && method == "sendBeacon" {
             let Some(Value::String(source)) = args.first() else {
@@ -7331,6 +7286,7 @@ impl Host for Bridge<'_> {
         property: &str,
         value: &Value,
     ) -> Result<(), (&'static str, String)> {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.check(self, object, value); }
         if property == "cssText" && script_computed_style::index(object).is_some() {
             return if self.computed_style_owner(object) == Some(WINDOW) {
                 Err(("NoModificationAllowedError", "Computed cssText declarations are read-only.".into()))
@@ -7585,6 +7541,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if self.described_member(object, property).is_some() { return None; }
         if object == SUBTLE_CRYPTO {
             return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
                 && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
@@ -7601,7 +7558,6 @@ impl Host for Bridge<'_> {
             return match property { "item" => Some("item"), "contains" => Some("contains"), _ => None };
         }
         if object == DOCUMENT_FONTS { return (property == "check").then_some("check"); }
-        if property=="toggleAttribute"&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_node_member(object,property)||script_attr::node_method(property)&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_factory_member(object,property){return None;}
         if matches!(property,"getElementsByTagName"|"getElementsByTagNameNS"|"getElementsByClassName")&&self.form_named_control(object,property){return None;}
@@ -7609,7 +7565,6 @@ impl Host for Bridge<'_> {
         if object==CONSOLE {return match property {"log"=>Some("log"),"info"=>Some("info"),"warn"=>Some("warn"),"error"=>Some("error"),_=>None};}
         if self.xhr_index(object).is_some(){return None;}
 
-        if self.attribute_method_member(object,property){return None;}
         if self.inert_interface(object).is_some() { return self.inert_factory(object, property); }
         if script_inline_style::handle(object) {
             return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize))
@@ -7651,12 +7606,7 @@ impl Host for Bridge<'_> {
                 .is_some_and(|node| matches!(node.kind, NodeKind::Element { .. }))
         }) {
             return match property {
-                "getAttribute" => Some("getAttribute"),
                 "getElementsByTagName" => Some("getElementsByTagName"),
-                "hasAttribute" => Some("hasAttribute"),
-                "setAttribute" => Some("setAttribute"),
-                "removeAttribute" => Some("removeAttribute"),
-                "toggleAttribute" => Some("toggleAttribute"),
                 "querySelector" => Some("querySelector"),
                 "querySelectorAll" => Some("querySelectorAll"),
                 "matches" => Some("matches"),
@@ -7670,6 +7620,9 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if let Some(described) = script_interface_tables::operation(method) {
+            return (self.event_target_interface(object) || described.accepts(self, object)) && described.accepts(self, receiver);
+        }
         if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
         if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey") { return receiver == SUBTLE_CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
@@ -7743,13 +7696,6 @@ impl Host for Bridge<'_> {
             }
         }
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
-            return (self.event_target_interface(object)||self.has_attributes_receiver(object))&&self.has_attributes_receiver(receiver);
-        }
-        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
-            return (self.event_target_interface(object) || self.attr_element_receiver(object))
-                && (self.attr_element_receiver(receiver) || self.inert_node_type(receiver) == Some(1));
-        }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
             return self.event_target_interface(object) && (self.attr_element_receiver(receiver) || self.template_receiver(receiver));
@@ -7762,7 +7708,6 @@ impl Host for Bridge<'_> {
         if matches!(method,TITLE_TEXT_GET|TITLE_TEXT_SET) {return self.event_target_interface(object) && self.title_receiver(receiver);}
         if matches!(method,crate::javascript::document_location_interface::GET|crate::javascript::document_location_interface::SET) {return self.event_target_interface(object)&&self.document_location_owner(receiver).is_some();}
         if let Some(svg)=dom_compat::dataset_accessor(method){return self.event_target_interface(object)&&self.dataset_accessor_receiver(receiver,svg);}
-        if script_slottable::slot_operation(method){return self.event_target_interface(object)&&self.slottable(receiver)==Some(Slottable::Element);}
         if script_element_id::operation(method){return self.event_target_interface(object)&&self.canonical_selector_receiver(receiver);}
         if script_element_class_name::operation(method){return self.event_target_interface(object)&&self.canonical_selector_receiver(receiver);}
         if script_input_labels::interface(method).is_some(){return self.event_target_interface(object)&&self.control_labels_receiver(receiver,method);}
@@ -7943,7 +7888,6 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&matches!(method,"\0NodeList.get.length"|"\0NodeList.item") {return self.node_list_receiver(receiver);}
         if self.event_target_interface(object)&&script_element_selectors::operation(method).is_some() {return self.selector_operation_receiver(receiver,method);}
         if self.event_target_interface(object) {
-            if script_slottable::slot_operation(method) {return self.slottable(receiver) == Some(Slottable::Element);}
             if let Some(interface) = Slottable::getter(method) {return self.slottable(receiver) == Some(interface);}
             if let Some((family,_))=script_element_siblings::operation(method) {return self.element_sibling_family(receiver)==Some(family);}
         }
@@ -8035,7 +7979,7 @@ impl Host for Bridge<'_> {
             // event does not revoke borrowing; the actual receiver must be live.
             return (EVENT_BASE..self.state.next_event).contains(&object) && self.event_receiver(receiver);
         }
-        if matches!(method, "getAttributeNS" | "hasAttributeNS" | "getAttributeNode" | "getAttributeNodeNS" | "removeAttributeNS" | "setAttributeNS" | "removeAttributeNode" | "setAttributeNode" | "setAttributeNodeNS" | "hasAttributes") {
+        if matches!(method, "removeAttributeNode" | "setAttributeNode" | "setAttributeNodeNS") {
             return self.attr_element_receiver(object) && self.attr_element_receiver(receiver);
         }
         if matches!(method, "isDefaultNamespace" | "compareDocumentPosition") {
@@ -8822,6 +8766,7 @@ impl Host for Bridge<'_> {
         if self.frame_ancestor_origin(object).is_some() {
             return Ok(matches!(property, "0" | "length" | "item" | "contains"));
         }
+        if self.described_property(object, property).is_some() { return Ok(false); }
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(false);}
         if self.canonical_attribute_node_member(object,property){return Ok(false);}
         if self.canonical_attr_member(object,property){return Ok(false);}
@@ -9125,11 +9070,7 @@ impl Host for Bridge<'_> {
                         | "querySelectorAll"
                         | "matches"
                         | "closest"
-                        | "getAttribute"
                         | "getElementsByTagName"
-                        | "hasAttribute"
-                        | "setAttribute"
-                        | "removeAttribute"
                         | "addEventListener"
                         | "removeEventListener"
                 ) || tag(self.doc, node) == "form"
@@ -9364,7 +9305,7 @@ impl Host for Bridge<'_> {
         if script_computed_style::index(object).is_some() {return self.computed_style_get(object,property);}
         if self.node_list_iteration_member(object,property)&&property!="length" {return Ok(Value::Undefined);}
         if self.element_selector_member(object,property) {return Ok(Value::Undefined);}
-        if self.element_slot_lookup(object,property) || self.assigned_slot_lookup(object,property) || self.text_prototype_property(object,property) {return Ok(Value::Undefined);}
+        if self.described_property(object,property).is_some() || self.assigned_slot_lookup(object,property) || self.text_prototype_property(object,property) {return Ok(Value::Undefined);}
         if self.node_tree_method_member(object,property) {return Ok(Value::Undefined);}
         if script_named_map::element(object).is_some() { return self.named_map_get(object, property); }
         if script_class_list::element(object).is_some() { return self.class_list_get(object,property); }
@@ -9791,6 +9732,7 @@ impl Host for Bridge<'_> {
     fn prepare_character_data_edit(&mut self,target:u32,method:&str,args:&[Value])->Result<crate::javascript::NativeCharacterDataEdit,String>{self.native_character_edit(target,method,args)}
     fn set_character_data_splice(&mut self,target:u32,value:Value,offset:usize,removed:usize,inserted:usize)->Result<(),String>{self.write_character_splice(target,value,offset,removed,inserted)}
     fn set(&mut self, object: u32, property: &str, value: Value) -> Result<(), String> {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.run(self, object, value); }
         if self.file_reader_handler_event(object, property).is_some() {
             return self.set_handler(object, property, value).map(|_| ());
         }
@@ -9806,7 +9748,6 @@ impl Host for Bridge<'_> {
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object){return self.anchor_reflection_set(object,property,&value);}
         if self.charset_member(object, property) { return self.charset_reflection_set(object, &value); }
         if self.meta_member(object, property) { return self.meta_set(object, meta_attribute(property).unwrap(), &value); }
-        if property=="slot"&&self.slottable(object)==Some(Slottable::Element){return self.element_slot_set(object,&value);}
         if property=="id"&&self.canonical_selector_receiver(object){return self.element_id_set(object,&value);}
         if property=="className"&&self.canonical_selector_receiver(object){return self.element_class_name_set(object,&value);}
         if self.html_label_for_member(object,property){return self.html_label_for_set(object,&value);}
@@ -10266,6 +10207,7 @@ impl Host for Bridge<'_> {
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        if let Some(described) = script_interface_tables::operation(method) { return described.run(self, object, args); }
         if object == LOCATION_ANCESTOR_ORIGINS {
             self.state.work(1)?;
             return match method {
@@ -10303,7 +10245,7 @@ impl Host for Bridge<'_> {
         if method==text_whole::GETTER{return self.native_whole_text(object);}
         if method==character_substring::METHOD{return self.native_substring_data(object,args);}
         if object==WINDOW&&method=="Document"{return self.create_generic_document();}
-        if script_attr::node_method(method){return match method{"getAttributeNode"=>self.get_attribute_node(object,args),"getAttributeNodeNS"=>self.get_attribute_node_ns(object,args),"removeAttributeNode"=>self.remove_attribute_node(object,args),_=>self.set_attribute_node(object,args)};}
+        if script_attr::node_method(method){return if method=="removeAttributeNode"{self.remove_attribute_node(object,args)}else{self.set_attribute_node(object,args)};}
         if let Some((name,setter))=script_attr::member_operation(method){return if setter{Err("Attr setters require the native conversion transaction.".into())}else{self.attr_get(object,name)};}
         if let Some(ns)=script_attr::factory_operation(method){return self.create_attribute_for_document(object,args,ns);}
         if let Some((query, _)) = dom_collections::operation(method) {
@@ -10370,10 +10312,6 @@ impl Host for Bridge<'_> {
         if object == WINDOW && method == "ProcessingInstruction" {
             return self.create_processing_instruction(DOCUMENT, args);
         }
-        if method=="hasAttributes" {return self.native_has_attributes(object);}
-        if matches!(method,"getAttribute"|"hasAttribute")&&self.frame_traversal_node_type(object)==Some(1){return self.child_qualified_attribute_read(object,args,method=="hasAttribute");}
-        if method=="hasAttributeNS" {return self.has_attribute_ns(object,args);}
-        if method=="getAttributeNS" && self.frame_traversal_node_type(object)==Some(1) {return self.get_attribute_ns(object,args);}
         if method == script_inert_documents::GET { return self.get(object, "implementation"); }
         if object == WINDOW && method == script_inert_documents::parser::CONSTRUCTOR { return self.create_dom_parser(); }
         if method == script_inert_documents::parser::PARSE && self.inert_parser(object) { return self.parse_inert_document(args); }
@@ -10383,15 +10321,6 @@ impl Host for Bridge<'_> {
         if matches!(placeholder::operation(method),Some((_,false))){return self.placeholder_get(object);}
         if method == script_inert_documents::HAS_FEATURE { return Ok(Value::Bool(true)); }
         if self.inert_factory(object, method).is_some() { return self.inert_create_node(object, method, args); }
-        if self.inert_node_type(object)==Some(1)&&matches!(method,"getAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"){return match method{"getAttributeNS"=>self.get_attribute_ns(object,args),"getAttributeNodeNS"=>self.get_attribute_node_ns(object,args),"setAttributeNS"=>self.set_attribute_ns(object,args),_=>self.remove_attribute_ns(object,args)};}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return self.set_inert_attribute(object,args);}
-        if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) {
-            let argument=args.first().ok_or("Attribute operation requires one argument.")?;
-            if method=="getAttributeNode"{return self.get_attribute_node(object,args);}
-            if method=="removeAttribute"{return self.remove_inert_attribute(object,argument);}
-            let value=self.inert_element_attribute(object,argument)?;
-            return Ok(if method=="hasAttribute"{Value::Bool(!matches!(value,Value::Null))}else{value});
-        }
         if method == ELEMENT_INNER_HTML_GET {
             return self.get(object, "innerHTML");
         }
@@ -10712,8 +10641,6 @@ impl Host for Bridge<'_> {
             if self.element_sibling_family(object)!=Some(family) {return Err("Element sibling getter has an incompatible native receiver.".into());}
             return self.element_sibling(object,next);
         }
-        if method == script_slottable::SLOT_GET {return self.element_slot_get(object);}
-        if method == script_slottable::SLOT_SET {return Err("Element.slot setter requires the native conversion transaction.".into());}
         if let Some(interface) = Slottable::getter(method) {return self.assigned_slot(object, interface);}
         if let Some(offset) = Offset::getter(method) {return self.html_offset(object, offset);}
         if let Some((name, false)) = script_scroll_offsets::accessor(method) {
@@ -11095,34 +11022,7 @@ impl Host for Bridge<'_> {
                 }
             ));
         }
-        let node = self.node(object)?;
-        if matches!(method, "getAttribute" | "hasAttribute" | "setAttribute" | "removeAttribute") {
-            let count = if method == "setAttribute" { 2 } else { 1 };
-            if args.len() < count { return Err("Wrong number of attribute arguments.".into()); }
-            let text = self.dom_text(&args[0])?;
-            let namespace = self.doc.nodes[node].namespace;
-            let qualified = self.method_qualified_attribute_name(node, method, text)?;
-            let slot = self.raw_attribute_slot(node, &qualified)?;
-            // Uncertain foreign parser contexts retain their existing raw
-            // mutation policy; only known element namespaces prove absence.
-            if method == "removeAttribute" && namespace.element_uri().is_some() {
-                return self.remove_attribute_at(node, slot);
-            }
-            if matches!(method, "getAttribute" | "hasAttribute") {
-                if method == "hasAttribute" { return Ok(Value::Bool(slot.is_some())); }
-                let Some(slot) = slot else { return Ok(Value::Null); };
-                let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
-                let value = &attrs[slot].value;
-                if value.logical_bytes() > self.state.limits.host.string_bytes { return Err("Attribute value exceeds the host string bound.".into()); }
-                self.state.copies(value.logical_bytes())?;
-                return Self::dom_string_copy(value);
-            }
-            let name = if let Some(slot) = slot { self.copy_attribute_name(node, slot)? }
-                else { crate::html::AttributeName::unqualified_dom(qualified) };
-            let value = if method == "setAttribute" { Some(self.dom_text(&args[1])?) } else { None };
-            self.public_dom_attribute(node,name,value,script_attr::InputPreparation::Pending)?;
-            return Ok(Value::Undefined);
-        }
+        self.node(object)?;
         Err(format!("DOM method {method:?} is not supported."))
     }
 }

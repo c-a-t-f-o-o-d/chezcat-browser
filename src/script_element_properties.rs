@@ -14,11 +14,8 @@ fn common_property(name: &str) -> bool {
         | "compareDocumentPosition" | "contains" | "lookupPrefix" | "lookupNamespaceURI"
         | "isDefaultNamespace" | "insertBefore" | "appendChild" | "replaceChild" | "removeChild"
         | "addEventListener" | "removeEventListener" | "dispatchEvent" | "namespaceURI" | "prefix"
-        | "localName" | "tagName" | "id" | "className" | "classList" | "slot" | "assignedSlot"
-        | "attributes" | "hasAttributes" | "getAttributeNames" | "getAttribute" | "getAttributeNS"
-        | "setAttribute" | "setAttributeNS" | "removeAttribute" | "removeAttributeNS"
-        | "toggleAttribute" | "hasAttribute" | "hasAttributeNS" | "getAttributeNode"
-        | "getAttributeNodeNS" | "setAttributeNode" | "setAttributeNodeNS" | "removeAttributeNode"
+        | "localName" | "tagName" | "id" | "className" | "classList" | "assignedSlot"
+        | "attributes" | "setAttributeNode" | "setAttributeNodeNS" | "removeAttributeNode"
         | "innerHTML" | "outerHTML" | "matches" | "webkitMatchesSelector" | "closest"
         | "getElementsByTagName" | "getElementsByTagNameNS" | "getElementsByClassName"
         | "querySelector" | "querySelectorAll" | "children" | "firstElementChild"
@@ -37,7 +34,7 @@ fn common_property(name: &str) -> bool {
         | "attributeStyleMap" | "computedStyleMap" | "dataset" | "innerText" | "outerText" | "click"
         | "focus" | "blur" | "popover" | "showPopover" | "hidePopover" | "togglePopover"
         | "headingOffset" | "headingReset" | "part"
-    )
+    ) || script_interface_tables::describes("Element", name)
 }
 
 fn handlers_property(name: &str) -> bool {

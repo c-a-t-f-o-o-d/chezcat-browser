@@ -6,6 +6,7 @@
 //! their types and the functions that run them. A member cannot be written
 //! without its function, and a faulty description is refused at registration.
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// Separates interfaces over document handles from interfaces whose data lives
 /// in the script engine. The description is the same for both.
@@ -366,11 +367,13 @@ pub(crate) struct Member<S: Style> {
     pub(crate) exposed: Option<Exposure>,
     /// The well-known symbol under which the same function is installed too.
     pub(crate) symbol: Option<&'static str>,
+    /// The operation name that other code already uses for an older method.
+    pub(crate) called: Option<&'static str>,
 }
 
 impl<S: Style> Member<S> {
     const fn new(name: &'static str, kind: Kind<S>) -> Self {
-        Self { name, kind, place: Place::Prototype, unscopable: false, secure_context: false, exposed: None, symbol: None }
+        Self { name, kind, place: Place::Prototype, unscopable: false, secure_context: false, exposed: None, symbol: None, called: None }
     }
     pub(crate) const fn operation(name: &'static str, signatures: &'static [Signature], run: S::Run) -> Self {
         Self::new(name, Kind::Operation { signatures, run })
@@ -391,6 +394,7 @@ impl<S: Style> Member<S> {
     pub(crate) const fn secure_context(mut self) -> Self { self.secure_context = true; self }
     pub(crate) const fn exposed(mut self, exposure: Exposure) -> Self { self.exposed = Some(exposure); self }
     pub(crate) const fn symbol(mut self, symbol: &'static str) -> Self { self.symbol = Some(symbol); self }
+    pub(crate) const fn called(mut self, operation: &'static str) -> Self { self.called = Some(operation); self }
     /// The setter converts its value itself.
     pub(crate) const fn converts_itself(mut self) -> Self {
         match &mut self.kind {
@@ -570,19 +574,55 @@ impl<S: Style> Interface<S> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MemberNumber(u16);
 
-pub(crate) struct Entry<S: Style> { pub(crate) interface: &'static Interface<S>, pub(crate) member: &'static Member<S> }
+impl MemberNumber {
+    pub(crate) fn index(self) -> usize { usize::from(self.0) }
+}
+
+pub(crate) struct Entry<S: Style> {
+    pub(crate) interface: &'static Interface<S>,
+    pub(crate) member: &'static Member<S>,
+    /// The name of the installed operation, or of the getter.
+    pub(crate) operation: &'static str,
+    /// The name of the setter, if assignment runs one.
+    pub(crate) setter: Option<&'static str>,
+}
+
+/// Hashes the short names of members. It is not for names that a page chooses.
+#[derive(Default)]
+pub(crate) struct NameHasher(u64);
+
+impl Hasher for NameHasher {
+    fn finish(&self) -> u64 { self.0 ^ self.0 >> 32 }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut mix = |word: u64| self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        let (words, rest) = bytes.as_chunks::<8>();
+        words.iter().for_each(|word| mix(u64::from_le_bytes(*word)));
+        if !rest.is_empty() {
+            let mut last = [0; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            mix(u64::from_le_bytes(last));
+        }
+    }
+    // The end mark of a string separates no two names that differ.
+    fn write_u8(&mut self, _: u8) {}
+}
+
+type Names<V> = HashMap<&'static str, V, BuildHasherDefault<NameHasher>>;
 
 /// The descriptions in use, with their members numbered.
 pub(crate) struct Registry<S: Style> {
     interfaces: HashMap<&'static str, &'static Interface<S>>,
     entries: Vec<Entry<S>>,
     numbers: HashMap<(&'static str, &'static str), MemberNumber>,
+    /// The member, and true for its setter.
+    operations: Names<(MemberNumber, bool)>,
+    members: Names<Vec<MemberNumber>>,
 }
 
 impl<S: Style> Registry<S> {
     /// Refuses faulty descriptions with a list of what is wrong.
     pub(crate) fn new(interfaces: &[&'static Interface<S>]) -> Result<Self, Vec<String>> {
-        let mut registry = Self { interfaces: HashMap::new(), entries: Vec::new(), numbers: HashMap::new() };
+        let mut registry = Self { interfaces: HashMap::new(), entries: Vec::new(), numbers: HashMap::new(), operations: Names::default(), members: Names::default() };
         let mut problems = Vec::new();
         for &interface in interfaces {
             let name = interface.name;
@@ -595,12 +635,26 @@ impl<S: Style> Registry<S> {
             for member in interface.members() {
                 let mut found = Vec::new();
                 member.problems(&mut found);
-                match u16::try_from(registry.entries.len()) {
-                    Ok(number) if registry.numbers.insert((name, member.name), MemberNumber(number)).is_none() => {}
-                    Ok(_) => found.push("described twice".into()),
+                let named = |part: &str| -> &'static str { Box::leak(format!("\0{name}.{part}{}", member.name).into_boxed_str()) };
+                let (part, setter) = match member.kind {
+                    Kind::Attribute { set, .. } => ("get.", matches!(set, Assignment::Run(_)).then(|| named("set."))),
+                    _ => ("", None),
+                };
+                let operation = member.called.unwrap_or_else(|| named(part));
+                match u16::try_from(registry.entries.len()).map(MemberNumber) {
+                    Ok(number) => {
+                        if registry.numbers.insert((name, member.name), number).is_some() { found.push("described twice".into()); }
+                        else {
+                            for (operation, sets) in [(Some(operation), false), (setter, true)] {
+                                let Some(operation) = operation else { continue };
+                                if registry.operations.insert(operation, (number, sets)).is_some() { found.push(format!("another member is called {operation:?}")); }
+                            }
+                        }
+                        registry.members.entry(member.name).or_default().push(number);
+                    }
                     Err(_) => found.push("too many members".into()),
                 }
-                registry.entries.push(Entry { interface, member });
+                registry.entries.push(Entry { interface, member, operation, setter });
                 problems.extend(found.into_iter().map(|problem| format!("{name}.{}: {problem}", member.name)));
             }
         }
@@ -636,7 +690,15 @@ impl<S: Style> Registry<S> {
         false
     }
 
-    pub(crate) fn entry(&self, number: MemberNumber) -> &Entry<S> { &self.entries[usize::from(number.0)] }
+    /// The member that an installed operation runs, and whether it is the setter.
+    pub(crate) fn operation(&self, operation: &str) -> Option<(MemberNumber, bool)> { self.operations.get(operation).copied() }
+
+    /// The members with this name in all interfaces.
+    pub(crate) fn members(&self, name: &str) -> &[MemberNumber] { self.members.get(name).map_or(&[], Vec::as_slice) }
+
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = MemberNumber> { (0..self.entries.len() as u16).map(MemberNumber) }
+
+    pub(crate) fn entry(&self, number: MemberNumber) -> &Entry<S> { &self.entries[number.index()] }
 }
 
 #[cfg(test)]

@@ -4,10 +4,6 @@
 //! https://dom.spec.whatwg.org/#find-a-slot
 use super::*;
 
-pub(super) const SLOT_GET: &str = "\0Element.get.slot";
-pub(super) const SLOT_SET: &str = "\0Element.set.slot";
-pub(super) fn slot_operation(method: &str) -> bool { matches!(method, SLOT_GET | SLOT_SET) }
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Slottable {
     Element,
@@ -25,34 +21,20 @@ impl Slottable {
 }
 
 impl Bridge<'_> {
-    pub(super) fn validate_element_slot(&self, object: u32, setter: bool)
-        -> Result<(), (&'static str, String)> {
-        if self.slottable(object) != Some(Slottable::Element) {
-            return Err(("TypeError", "Element.slot requires a genuine Element.".into()));
-        }
-        self.native_node_access(object)?;
-        if setter && self.is_frame_handle(object) {
-            return Err(("NotSupportedError", "Initial child Element.slot writes are unavailable.".into()));
-        }
-        Ok(())
-    }
+    pub(super) fn element_slot_get(&mut self, object: u32) -> Result<Value, String> { self.element_attribute_string_get(object, "slot") }
 
-    pub(super) fn element_slot_get(&mut self, object: u32) -> Result<Value, String> {
-        self.validate_element_slot(object, false).map_err(|(_, message)| message)?;
-        self.element_attribute_string_get(object, "slot")
-    }
-
-    pub(super) fn element_slot_set(&mut self, object: u32, value: &Value) -> Result<(), String> {
-        self.validate_element_slot(object, true).map_err(|(_, message)| message)?;
+    pub(super) fn element_slot_set(&mut self, object: u32, value: &Value) -> Result<Value, String> {
+        if self.is_frame_handle(object) { return Err("Initial child Element.slot writes are unavailable.".into()); }
         let value = self.dom_text(value)?;
         self.state.copies(4)?;
         let name = crate::html::AttributeName::unqualified(script_clone_node::copy_text("slot")?);
         if self.inert_node_type(object) == Some(1) {
-            self.write_inert_dom_attribute_ns(object, name, Some(value))
+            self.write_inert_dom_attribute_ns(object, name, Some(value))?;
         } else {
             let node = self.node(object)?;
-            self.public_dom_attribute(node, name, Some(value), script_attr::InputPreparation::Pending)
+            self.public_dom_attribute(node, name, Some(value), script_attr::InputPreparation::Pending)?;
         }
+        Ok(Value::Undefined)
     }
 
     pub(super) fn html_slot_receiver(&self, object: u32) -> bool {
@@ -76,11 +58,6 @@ impl Bridge<'_> {
     pub(super) fn assigned_slot_lookup(&self, object: u32, name: &str) -> bool {
         name == "assignedSlot"
             && (self.frame_element_sibling_receiver(object) || self.namespace_receiver(object) || matches!(self.inert_node_type(object),Some(1|3)))
-            && !self.form_named_control(object, name)
-    }
-
-    pub(super) fn element_slot_lookup(&self, object: u32, name: &str) -> bool {
-        name == "slot" && self.slottable(object) == Some(Slottable::Element)
             && !self.form_named_control(object, name)
     }
 

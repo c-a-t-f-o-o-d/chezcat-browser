@@ -670,12 +670,6 @@ impl Bridge<'_> {
             "getBoundingClientRect" if self.class_list_element_receiver(object) => Some("getBoundingClientRect"),
             "scrollIntoView" if self.class_list_element_receiver(object) => Some("scrollIntoView"),
             "scrollTo" | "scrollBy" if self.class_list_element_receiver(object) => Some(if property == "scrollTo" { "scrollTo" } else { "scrollBy" }),
-            "getAttributeNode" if self.attr_element_receiver(object) => Some("getAttributeNode"),
-            "hasAttributes" if self.attr_element_receiver(object) => Some("hasAttributes"),
-            "getAttributeNodeNS" if self.attr_element_receiver(object) => Some("getAttributeNodeNS"),
-            "getAttributeNS" if self.attr_element_receiver(object) => Some("getAttributeNS"),
-            "setAttributeNS" if self.attr_element_receiver(object) => Some("setAttributeNS"),
-            "removeAttributeNS" if self.attr_element_receiver(object) => Some("removeAttributeNS"),
             "removeAttributeNode" if self.attr_element_receiver(object) => Some("removeAttributeNode"),
             "setAttributeNode" if self.attr_element_receiver(object) => Some("setAttributeNode"),
             "setAttributeNodeNS" if self.attr_element_receiver(object) => Some("setAttributeNodeNS"),
@@ -760,10 +754,6 @@ impl Bridge<'_> {
         if matches!(method,"setAttributeNode"|"setAttributeNodeNS") && node_index(object).is_some() {return self.validate_attr_attachment(object,args);}
         if method == "replaceChild" && node_index(object).is_some() {
             return self.validate_replace_child(object, args);
-        }
-        if method=="setAttribute"&&node_index(object).is_some(){if let Some(name)=args.first(){if !super::script_attribute_names::valid_attribute_name_dom(super::script_attribute_names::converted_name(name)?){return Err(("InvalidCharacterError","Invalid attribute local name.".into()));}}}
-        if method == "setAttributeNS" && self.attribute_names_receiver(object) {
-            if let (Some(namespace),Some(name))=(args.first(),args.get(1)){super::script_attribute_names::validate_namespace_dom(namespace,super::script_attribute_names::converted_name(name)?)?;}
         }
         if method == "compareDocumentPosition" {
             if !matches!(args.first(), Some(Value::Host(other)) if self.namespace_receiver(*other)) {
@@ -2278,16 +2268,6 @@ impl Bridge<'_> {
         }
         if node_index(object).is_some() {
             match method {
-                "hasAttributes" => {
-                    let node = self.node(object)?;
-                    let NodeKind::Element {attrs,..} = &self.doc.nodes[node].kind else {unreachable!()};
-                    return Ok(Some(Value::Bool(!attrs.is_empty())));
-                }
-                "getAttributeNode" => return self.get_attribute_node(object, args).map(Some),
-                "getAttributeNodeNS" => return self.get_attribute_node_ns(object, args).map(Some),
-                "getAttributeNS" => return self.get_attribute_ns(object, args).map(Some),
-                "setAttributeNS" => return self.set_attribute_ns(object, args).map(Some),
-                "removeAttributeNS" => return self.remove_attribute_ns(object, args).map(Some),
                 "removeAttributeNode" => return self.remove_attribute_node(object, args).map(Some),
                 "setAttributeNode"|"setAttributeNodeNS"=>return self.set_attribute_node(object,args).map(Some),
                 _ => (),

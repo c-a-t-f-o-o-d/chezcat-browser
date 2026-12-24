@@ -25,6 +25,12 @@ enum AttributeOperation {
 #[path = "host_document_property_limits_tests.rs"]
 mod document_property_limits_tests;
 
+/// The name, operation and length with which a described method is installed.
+fn described_method(interface: &str, name: &'static str) -> (&'static str, &'static str, usize) {
+    let (operation, _, length) = crate::scripting::described_installation(interface, name).expect("The method has a description.");
+    (name, operation, length)
+}
+
 impl Runtime {
     pub(crate) fn define_history_interface(&mut self, window: u32) -> Result<(), String> {
         let marker = self.inhibit_transient_collection();
@@ -418,7 +424,7 @@ impl Runtime {
                         NODE_TEXT_CONTENT_GET, Some(NODE_TEXT_CONTENT_SET))?;
                 }
                 if name=="Element" {
-                    for(key,operation,length)in[("getElementsByTagName",super::ELEMENT_GET_ELEMENTS_TAG,1),("getElementsByTagNameNS",super::ELEMENT_GET_ELEMENTS_TAG_NS,2),("getElementsByClassName",super::ELEMENT_GET_ELEMENTS_CLASS,1),("getAttributeNode","getAttributeNode",1),("getAttributeNodeNS","getAttributeNodeNS",2),("setAttributeNode","setAttributeNode",1),("setAttributeNodeNS","setAttributeNodeNS",1),("removeAttributeNode","removeAttributeNode",1)]{
+                    for(key,operation,length)in[("getElementsByTagName",super::ELEMENT_GET_ELEMENTS_TAG,1),("getElementsByTagNameNS",super::ELEMENT_GET_ELEMENTS_TAG_NS,2),("getElementsByClassName",super::ELEMENT_GET_ELEMENTS_CLASS,1),described_method("Element", "getAttributeNode"),described_method("Element", "getAttributeNodeNS"),("setAttributeNode","setAttributeNode",1),("setAttributeNodeNS","setAttributeNodeNS",1),("removeAttributeNode","removeAttributeNode",1)]{
                         let method=self.allocate_host_function_with_length(window,operation,length).map_err(Fault::new)?;
                         if let Some(Function::Host{receiver_required,..})=self.functions.get_mut(method.id){*receiver_required=true;}
                         self.store_property(self.function_properties[method.id],"name".into(),Value::String(key.into()),Some((false,false,true)))?;
@@ -447,29 +453,20 @@ impl Runtime {
                         self.define_host_attribute(prototype, window, key, getter, Some(setter))?;
                     }
                     self.define_element_sibling_getters(prototype,window,"Element")?;
-                    self.define_host_attribute(prototype, window, "slot",
-                        "\0Element.get.slot", Some("\0Element.set.slot"))?;
+                    self.define_described_attribute(prototype, window, "Element", "slot")?;
                     self.define_readonly_node_getter(prototype, window, "assignedSlot", "\0Element.get.assignedSlot")?;
-                    self.deferred_host_method(prototype,window,"hasAttributeNS","hasAttributeNS",2)?;
-                    self.deferred_host_method(prototype,window,"hasAttributes","hasAttributes",0)?;
-                    for (key, operation) in [
-                        ("querySelector", "\0Element.querySelector"),
-                        ("querySelectorAll", "\0Element.querySelectorAll"),
-                        ("matches", "\0Element.matches"),
-                        ("closest", "\0Element.closest"),
-                        ("getAttributeNS", "getAttributeNS"),
-                        ("getAttributeNodeNS", "getAttributeNodeNS"),
-                        ("setAttributeNS", "setAttributeNS"),
-                        ("removeAttributeNS", "removeAttributeNS"),
-                        ("getAttribute", "getAttribute"),
-                        ("setAttribute", "setAttribute"),
-                        ("getAttributeNode", "getAttributeNode"),
-                        ("hasAttribute", "hasAttribute"),
-                        ("removeAttribute", "removeAttribute"),
-                        ("toggleAttribute", "toggleAttribute"),
-                        ("getAttributeNames", "\0Element.getAttributeNames"),
+                    for (key, operation, length) in [
+                        described_method("Element", "hasAttributeNS"), described_method("Element", "hasAttributes"),
+                        ("querySelector", "\0Element.querySelector", 1),
+                        ("querySelectorAll", "\0Element.querySelectorAll", 1),
+                        ("matches", "\0Element.matches", 1),
+                        ("closest", "\0Element.closest", 1),
+                        described_method("Element", "getAttributeNS"), described_method("Element", "getAttributeNodeNS"), described_method("Element", "setAttributeNS"),
+                        described_method("Element", "removeAttributeNS"), described_method("Element", "getAttribute"), described_method("Element", "setAttribute"),
+                        described_method("Element", "getAttributeNode"), described_method("Element", "hasAttribute"), described_method("Element", "removeAttribute"),
+                        described_method("Element", "toggleAttribute"), described_method("Element", "getAttributeNames"),
                     ] {
-                        self.deferred_host_method(prototype,window,key,operation,if key=="getAttributeNames"{0}else if key=="setAttributeNS"{3}else if matches!(key,"setAttribute"|"getAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS"){2}else{1})?;
+                        self.deferred_host_method(prototype,window,key,operation,length)?;
                     }
                 }
                 if name == "HTMLElement" {
@@ -1389,6 +1386,11 @@ impl Runtime {
             getter: AttributeOperation::Host(window, getter),
             setter: setter.map(|operation| AttributeOperation::Host(window, operation)),
         })
+    }
+
+    fn define_described_attribute(&mut self, prototype: usize, window: u32, interface: &str, name: &'static str) -> Result<(), Fault> {
+        let (getter, setter, _) = crate::scripting::described_installation(interface, name).expect("The attribute has a description.");
+        self.define_host_attribute(prototype, window, name, getter, setter)
     }
 
     pub(super) fn define_native_attribute(

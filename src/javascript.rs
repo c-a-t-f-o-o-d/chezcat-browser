@@ -565,6 +565,9 @@ mod text_encoding;
 mod url_api;
 #[path = "headers_api.rs"]
 mod headers_api;
+#[path = "element_attribute_operations.rs"]
+mod element_attribute_operations;
+pub(crate) use element_attribute_operations::ScriptedOperation;
 #[path = "response_api.rs"]
 mod response_api;
 #[path = "fetch_body.rs"]
@@ -1605,6 +1608,10 @@ pub trait Host {
     fn method_length(&self, _object: u32, _method: &str) -> Option<usize> { None }
     /// Optional owner for a real native method whose first lookup may occur in
     /// another supported realm. This grants no constructor/prototype capability.
+    /// Whether an interface description supplies the operation.
+    fn described_operation(&self, _method: &str) -> bool { false }
+    /// The described operations that the engine runs itself.
+    fn scripted_operation(&self, _method: &str) -> Option<ScriptedOperation> { None }
     fn native_method_owner(&self, _object:u32, _method:&str) -> Option<u32> { None }
     /// Trusted zero-argument getter with a native receiver: no author calls,
     /// VM-arena results, argument conversion or collection-inhibition escape.
@@ -12307,7 +12314,7 @@ impl Runtime {
             if method==DOCUMENT_ADOPT_NODE&&matches!(kind,"NotSupportedError"|"HierarchyRequestError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if (method==parent_node_interface::MOVE||method==parent_node_interface::REPLACE_ALL||matches!(method,"appendChild"|"insertBefore"|"removeChild"|"replaceChild"))&&matches!(kind,"HierarchyRequestError"|"NotFoundError"|"NotSupportedError"|"WrongDocumentError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method.starts_with("\0XHR.")&&!matches!(kind,"TypeError"|"RangeError") {let exception=self.native_dom_exception(kind,&message)?;return Err(Fault::thrown(exception));}
-            if matches!(method,"setAttribute"|"setAttributeNS"|"toggleAttribute")&&matches!(kind,"NamespaceError"|"InvalidCharacterError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
+            if matches!(kind,"NamespaceError"|"InvalidCharacterError")&&host.described_operation(method){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method==HTML_FORM_REQUEST&&kind=="NotFoundError"{return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if matches!(method,"\0HTMLElement.get.dataset"|"\0SVGElement.get.dataset")&&matches!(kind,"NotSupportedError"|"SecurityError") {
                 return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));
@@ -12351,16 +12358,7 @@ impl Runtime {
             let owner=self.browser_global.map(|(window,_)|window).ok_or_else(||Fault::new("Range factory requires its native realm."))?;
             return host.create_range_in_realm(owner,object,method==range_interface::RANGE).map_err(Fault::new);
         }
-        if method=="toggleAttribute"{
-            let present=self.call_host(object,"hasAttribute",&args[..1],host)?;
-            let Value::Bool(present)=present else{return Err(Fault::new("Native attribute presence did not return a boolean."));};
-            let desired=args.get(1).map_or(!present,Value::truthy);
-            if desired!=present{
-                if desired{let name=self.copy_value(&args[0])?;self.call_host(object,"setAttribute",&[name,Value::String(String::new())],host)?;}
-                else{self.call_host(object,"removeAttribute",&args[..1],host)?;}
-            }
-            return Ok(Value::Bool(desired));
-        }
+        if let Some(operation) = host.scripted_operation(method) { return operation.run(self, object, args, host); }
         if matches!(method,"\0NamedNodeMap.removeNamedItem"|"\0NamedNodeMap.removeNamedItemNS"){
             let(owner,attr)=host.named_map_removal_target(object,method=="\0NamedNodeMap.removeNamedItemNS",args).map_err(Fault::new)?;
             let Some(attr)=attr else{return Err(Fault::thrown(self.native_dom_exception("NotFoundError","The requested attribute is absent from this NamedNodeMap.")?));};
@@ -12384,16 +12382,6 @@ impl Runtime {
                 Prepared::Write{data,result}=>{let outcome=self.host_set_native(object,"data",data,host);host.finish_pi_operation(object,outcome.is_ok());outcome?;return Ok(result);},
                 Prepared::Names(names)=>{if names.len()>self.limits.heap.object_properties{return Err(Fault::new("PI attribute names exceed the array/property allowance."));}let output=Value::Object(self.new_object(Some(names.len()))?);for(index,name)in names.into_iter().enumerate(){self.step()?;let(text,units)=name.into_parts();let value=units.map_or_else(||Value::String(text),Value::StringUnits);self.create_data_property(&output,PropertyKey::String(index.to_string()),value,host)?;}return Ok(output);}
             }
-        }
-        if method=="\0Element.getAttributeNames" {
-            let names=host.attribute_name_snapshot(object).map_err(Fault::new)?;
-            if names.len()>self.limits.heap.object_properties{return Err(Fault::new("Attribute names exceed the array/property allowance."));}
-            let output=Value::Object(self.new_object(Some(names.len()))?);
-            for (index,name) in names.into_iter().enumerate(){
-                self.step()?;
-                let(text,units)=name.into_parts();let value=units.map_or_else(||Value::String(text),Value::StringUnits);self.create_data_property(&output,PropertyKey::String(index.to_string()),value,host)?;
-            }
-            return Ok(output);
         }
         if method==event_interface::PATH_METHOD {
             return self.event_path_array(object,host);
