@@ -6,7 +6,7 @@ use crate::css::Calculated;
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
-const PROPERTIES: [(&str, bool); 53] = [
+const PROPERTIES: [(&str, bool); 56] = [
     ("opacity", false),
     ("fill-opacity", true),
     ("stroke-opacity", true),
@@ -54,6 +54,9 @@ const PROPERTIES: [(&str, bool); 53] = [
     ("white-space", true),
     ("direction", true),
     ("writing-mode", true),
+    ("unicode-bidi", false),
+    ("text-orientation", true),
+    ("glyph-orientation-vertical", true),
     ("text-anchor", true),
     ("dominant-baseline", true),
     ("alignment-baseline", false),

@@ -1,7 +1,7 @@
-//! Horizontal left-to-right SVG text from the engine's own font outlines.
+//! SVG text from the engine's own font outlines.
 //! https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm
 use super::text_path::Track;
-use super::text_style::{Anchor, Baseline, Shift};
+use super::text_style::{Anchor, Baseline, Flow, Shift};
 use super::*;
 use crate::fonts::{Book, Face};
 use std::ops::Range;
@@ -23,15 +23,28 @@ pub(super) struct Span {
     pub(super) style: Style,
     /// Downward offset from the text position to the alphabetic baseline.
     offset: f64,
+    /// The part of it that does not come from an alignment.
+    shift: f64,
     underline: bool,
     overline: bool,
     through: bool,
 }
 
+/// Positions run along the line and away from it until they are final.
 pub(super) struct Character {
     pub(super) span: usize,
-    face: Option<Arc<Face>>,
-    glyph: u16,
+    pub(super) source: char,
+    pub(super) face: Option<Arc<Face>>,
+    pub(super) glyph: u16,
+    /// A formatting character, or one whose picture is part of another.
+    pub(super) empty: bool,
+    /// Not turned in vertical text.
+    pub(super) upright: bool,
+    /// In a run from right to left.
+    pub(super) right: bool,
+    /// Part of the character before it, and never placed on its own.
+    pub(super) attached: bool,
+    chunk: usize,
     /// Collapsible white space at the end of the text is removed.
     space: bool,
     pub(super) x: f64,
@@ -42,6 +55,11 @@ pub(super) struct Character {
     /// Past the end of a path.
     pub(super) hidden: bool,
     absolute: (Option<f64>, Option<f64>),
+}
+
+impl Character {
+    /// The width of the glyph for a size of one user unit.
+    pub(super) fn width(&self) -> f64 { self.face.as_ref().map_or(0.6, |face| f64::from(face.font.advance(self.glyph, 1.))) }
 }
 
 /// Position attributes of one element over its addressable characters.
@@ -64,12 +82,6 @@ fn fonts() -> Book {
         return book;
     }
     Book::system()
-}
-
-fn right_to_left(character: char) -> bool {
-    matches!(character as u32,
-        0x0590..=0x08ff | 0x200f | 0x202b | 0x202e | 0x2067 | 0xfb1d..=0xfdff | 0xfe70..=0xfeff
-        | 0x10800..=0x10fff | 0x1e800..=0x1efff)
 }
 
 fn list(node: &Node, key: &str, reference: f64, style: &Style) -> ImageResult<Vec<f64>> {
@@ -111,7 +123,12 @@ impl Renderer<'_> {
         // Glyph outlines have their own bounds. They use the shared work
         // allowance but not the author path segment count.
         let segments = self.work.segments;
-        let mut build = Build { book, spans: Vec::new(), characters: Vec::new(), lists: Vec::new(), tracks: Vec::new(), outlines: HashMap::new() };
+        // Text on a path is horizontal text.
+        let tracked = self.nodes[index].children.iter().any(|&child| self.nodes[child].name == "textPath");
+        let mut build = Build {
+            book, flow: if tracked { Flow::Horizontal } else { style.text.flow }, controls: Vec::new(), visual: Vec::new(),
+            spans: Vec::new(), characters: Vec::new(), lists: Vec::new(), tracks: Vec::new(), outlines: HashMap::new(),
+        };
         self.collect(&mut build, index, style, matrix, (0., [false; 3]))?;
         while build.characters.last().is_some_and(|last| last.space && !build.spans[last.span].style.text.preserve) {
             build.characters.pop();
@@ -125,6 +142,7 @@ impl Renderer<'_> {
             track.range.start = track.range.start.min(track.range.end);
         }
         self.work.tick(build.characters.len().saturating_mul(4 + build.lists.len()))?;
+        build.arrange(&style.text);
         build.position();
         let layout = build.outline(matrix, &mut self.work, segments)?;
         self.work.segments = segments;
@@ -136,9 +154,6 @@ impl Renderer<'_> {
     fn collect(&mut self, build: &mut Build, index: usize, style: &Style, matrix: Matrix, inherited: (f64, [bool; 3])) -> ImageResult<()> {
         self.work.tick(1)?;
         let text = &style.text;
-        if text.vertical {
-            return Err("SVG vertical writing mode is not implemented.".into());
-        }
         let size = style.font_size;
         let face = build.book.select(&text.families, text.weight, text.italic);
         let (ascent, descent) = ascent_descent(face.as_ref());
@@ -150,7 +165,8 @@ impl Renderer<'_> {
         };
         let shift = inherited.0 - raise;
         let align = match text.alignment.unwrap_or(text.dominant) {
-            Baseline::Alphabetic => 0.,
+            Baseline::Auto if build.flow == Flow::Vertical => (ascent - descent) / 2.,
+            Baseline::Auto | Baseline::Alphabetic => 0.,
             Baseline::Middle => build.x_height(face.as_ref()) / 2.,
             Baseline::Central => (ascent - descent) / 2.,
             Baseline::Hanging => ascent * 0.8,
@@ -161,7 +177,7 @@ impl Renderer<'_> {
         let [underline, overline, through] = inherited.1;
         let lines = [underline || text.underline, overline || text.overline, through || text.through];
         let span = build.spans.len();
-        build.spans.push(Span { element: index, style: style.clone(), offset: shift + align * size, underline: lines[0], overline: lines[1], through: lines[2] });
+        build.spans.push(Span { element: index, style: style.clone(), offset: shift + align * size, shift, underline: lines[0], overline: lines[1], through: lines[2] });
         let segments = self.work.segments;
         let node = &self.nodes[index];
         let node_name = node.name.clone();
@@ -187,6 +203,8 @@ impl Renderer<'_> {
         } else {
             None
         };
+        let (open, close) = text_flow::controls(style.text.order, style.text.rtl);
+        build.control(open);
         let slot = lists.map(|lists| {
             build.lists.push(lists);
             build.lists.len() - 1
@@ -219,6 +237,7 @@ impl Renderer<'_> {
                 _ => {}
             }
         }
+        build.control(close);
         if let Some(slot) = slot {
             build.lists[slot].range.end = build.characters.len();
         }
@@ -226,16 +245,25 @@ impl Renderer<'_> {
     }
 }
 
-struct Build {
+pub(super) struct Build {
     book: Book,
-    spans: Vec<Span>,
-    characters: Vec<Character>,
+    pub(super) flow: Flow,
+    /// Formatting characters of elements, with the character after them.
+    pub(super) controls: Vec<(usize, char)>,
+    /// The characters in the order of the line.
+    pub(super) visual: Vec<usize>,
+    pub(super) spans: Vec<Span>,
+    pub(super) characters: Vec<Character>,
     lists: Vec<Lists>,
     tracks: Vec<Track>,
     outlines: Outlines,
 }
 
 impl Build {
+    fn control(&mut self, characters: &[char]) {
+        self.controls.extend(characters.iter().map(|control| (self.characters.len(), *control)));
+    }
+
     fn outline_of(&mut self, face: &Arc<Face>, glyph: u16) -> Arc<Outline> {
         let font = &face.font;
         self.outlines.entry((Arc::as_ptr(font) as usize, glyph)).or_insert_with(|| {
@@ -255,7 +283,7 @@ impl Build {
 
     fn characters(&mut self, content: &str, span: usize, first: Option<&Arc<Face>>) -> ImageResult<()> {
         let style = &self.spans[span].style;
-        let (text, size) = (style.text.clone(), style.font_size);
+        let text = style.text.clone();
         for source in content.chars() {
             let space = matches!(source, ' ' | '\t' | '\n' | '\r');
             if space && !text.preserve {
@@ -266,9 +294,6 @@ impl Build {
                 }
             }
             let character = if space { ' ' } else { source };
-            if right_to_left(character) {
-                return Err("SVG right-to-left text is not implemented.".into());
-            }
             if self.characters.len() >= MAX_CHARACTERS {
                 return Err("SVG text character limit reached (16384).".into());
             }
@@ -276,32 +301,44 @@ impl Build {
                 .or_else(|| self.book.resolve(&text.families, text.weight, text.italic, character))
                 .or_else(|| first.cloned());
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_index(character));
-            let mut advance = face.as_ref().map_or(0.6, |face| f64::from(face.font.advance(glyph, 1.))) * size + text.letter;
-            if matches!(character, ' ' | '\u{a0}') {
-                advance += text.word;
-            }
             self.characters.push(Character {
-                span, face, glyph, space, x: 0., y: 0., advance, stretch: 1., rotate: 0., hidden: false, absolute: (None, None),
+                span, source: character, face, glyph, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
+                x: 0., y: 0., advance: 0., stretch: 1., rotate: 0., hidden: false, absolute: (None, None),
             });
         }
         Ok(())
     }
 
     fn position(&mut self) {
-        let Self { spans, characters, lists, tracks, .. } = self;
+        let Self { spans, characters, lists, tracks, visual, flow, .. } = self;
         // Natural advances with kerning inside one face and size.
         let mut pen = 0.;
-        for at in 0..characters.len() {
-            if let Some((before, now)) = at.checked_sub(1).map(|before| (&characters[before], &characters[at])) {
+        let mut before: Option<usize> = None;
+        for &at in visual.iter() {
+            if characters[at].attached && characters[at].right { continue; }
+            if let Some((before, now)) = before.map(|before| (&characters[before], &characters[at])) {
                 let size = spans[now.span].style.font_size;
                 if let (Some(a), Some(b)) = (&before.face, &now.face) {
-                    if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size {
+                    if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size && !(before.upright || now.upright) {
                         pen += f64::from(b.font.kerning(before.glyph, now.glyph, 1.)) * size;
                     }
                 }
             }
             characters[at].x = pen;
             pen += characters[at].advance;
+            before = Some(at);
+        }
+        // Marks stand over the middle of their letter from right to left.
+        let mut letters = Vec::with_capacity(characters.len());
+        let mut letter = 0;
+        for at in 0..characters.len() {
+            if !characters[at].attached { letter = at; }
+            letters.push(letter);
+            if at == letter || !characters[at].right { continue; }
+            let size = spans[characters[at].span].style.font_size;
+            let ink = characters[at].face.as_ref().and_then(|face| face.font.bounds(characters[at].glyph)).map_or(0., |ink| (ink[0] + ink[2]) / 2.);
+            let base = &characters[letter];
+            characters[at].x = base.x + base.width() * spans[base.span].style.font_size / 2. - ink * size;
         }
         // Ancestors come first, so a descendant's own value replaces theirs.
         let mut relative = vec![(0., 0.); characters.len()];
@@ -311,12 +348,21 @@ impl Build {
         for list in lists.iter() {
             for (offset, at) in list.range.clone().enumerate() {
                 let character = &mut characters[at];
-                if let Some(x) = list.x.get(offset) { character.absolute.0 = Some(*x); }
-                if let Some(y) = list.y.get(offset) { character.absolute.1 = Some(*y); }
-                if let Some(dx) = list.dx.get(offset) { relative[at].0 = *dx; }
-                if let Some(dy) = list.dy.get(offset) { relative[at].1 = *dy; }
+                // Along the line and away from it.
+                let ((x, y), (dx, dy), sign) = match flow {
+                    Flow::Horizontal => ((&list.x, &list.y), (&list.dx, &list.dy), 1.),
+                    Flow::SidewaysLeft => ((&list.y, &list.x), (&list.dy, &list.dx), -1.),
+                    _ => ((&list.y, &list.x), (&list.dy, &list.dx), 1.),
+                };
+                if let Some(x) = x.get(offset).filter(|_| !character.attached) { character.absolute.0 = Some(*x * sign); }
+                if let Some(y) = y.get(offset).filter(|_| !character.attached) { character.absolute.1 = Some(*y); }
+                if let Some(dx) = dx.get(offset) { relative[at].0 = *dx * sign; }
+                if let Some(dy) = dy.get(offset) { relative[at].1 = *dy; }
                 if let Some(angle) = list.rotate.get(offset).or(list.rotate.last()) { character.rotate = *angle; }
             }
+        }
+        for at in 1..characters.len() {
+            if characters[at].attached { characters[at].rotate = characters[at - 1].rotate; }
         }
         for track in tracks.iter().filter(|track| !track.range.is_empty()) {
             // Text on a path starts its own chunk, and so does text after it.
@@ -334,6 +380,8 @@ impl Build {
         }
         // Inner lengths resolve first and then move as one unit.
         let mut resolved: Vec<Range<usize>> = Vec::new();
+        let mut rank = vec![0; characters.len()];
+        for (place, &at) in visual.iter().enumerate() { rank[at] = place; }
         for list in lists.iter().rev() {
             let Some((target, glyphs)) = list.length.filter(|_| !list.range.is_empty()) else { continue };
             let range = list.range.clone();
@@ -349,17 +397,20 @@ impl Build {
                     character.stretch *= factor;
                 }
             } else {
-                let unit = |at: usize| resolved.iter().find(|inner| inner.contains(&at)).map_or(at, |inner| inner.start);
-                let units = range.clone().filter(|&at| unit(at) == at).count();
+                let unit = |at: usize| {
+                    let letter = letters[at].max(range.start);
+                    resolved.iter().find(|inner| inner.contains(&letter)).map_or(letter, |inner| inner.start)
+                };
+                let line: Vec<(usize, usize)> = visual.iter().filter(|at| range.contains(at)).map(|&at| (at, unit(at))).collect();
+                let units = line.chunk_by(|a, b| a.1 == b.1).count();
                 let step = if units > 1 { delta / (units - 1) as f64 } else { 0. };
-                let mut moved = -step;
-                for at in range.clone() {
-                    if unit(at) == at { moved += step; }
-                    characters[at].x += moved;
+                for (unit, group) in line.chunk_by(|a, b| a.1 == b.1).enumerate() {
+                    for &(at, _) in group { characters[at].x += step * unit as f64; }
                 }
             }
-            for character in &mut characters[range.end..] {
-                character.x += delta;
+            let last = range.clone().map(|at| rank[at]).max().unwrap_or(0);
+            for at in (0..characters.len()).filter(|&at| rank[at] > last && !range.contains(&at)) {
+                characters[at].x += delta;
             }
             resolved.retain(|inner| inner.start < range.start || inner.end > range.end);
             resolved.push(range);
@@ -374,7 +425,7 @@ impl Build {
             character.y += shift.1;
         }
         // Each absolute position starts a chunk that is anchored on its own.
-        let mut start = 0;
+        let (mut start, mut number) = (0, 0);
         while start < characters.len() {
             let end = (start + 1..characters.len()).find(|&at| characters[at].absolute != (None, None)).unwrap_or(characters.len());
             let chunk = &mut characters[start..end];
@@ -389,13 +440,19 @@ impl Build {
                 Anchor::End if text.rtl => origin - left,
                 _ => origin - right,
             };
+            number += 1;
             for character in chunk {
                 character.x += shift;
+                character.chunk = number;
             }
             start = end;
         }
         for track in tracks.iter() {
             track.follow(spans, characters);
+        }
+        for character in characters.iter_mut().filter(|_| *flow != Flow::Horizontal) {
+            let along = if *flow == Flow::SidewaysLeft { -character.x } else { character.x };
+            (character.x, character.y) = (character.y, along);
         }
     }
 
@@ -403,6 +460,14 @@ impl Build {
         let characters = std::mem::take(&mut self.characters);
         let spans = self.spans.iter().map(|span| (span.element, span.style.clone())).collect();
         let mut layout = Layout { pieces: Vec::new(), cells: Vec::new(), owners: Vec::new(), spans };
+        let turn = match self.flow { Flow::Horizontal => 0., Flow::SidewaysLeft => -90., _ => 90. };
+        let line: Vec<usize> = self.visual.iter().copied().filter(|&at| !(characters[at].attached && characters[at].right)).collect();
+        // Decorations join neighbors so that a line has no seams.
+        let level = |character: &Character| if turn == 0. { character.y } else { character.x };
+        let ends: HashMap<usize, usize> = line.chunk_by(|&a, &b| {
+            let (a, b) = (&characters[a], &characters[b]);
+            a.span == b.span && a.chunk == b.chunk && !a.hidden && !b.hidden && a.rotate == 0. && b.rotate == 0. && level(a) == level(b)
+        }).map(|run| (run[0], run[run.len() - 1])).collect();
         let mut start = 0;
         while start < characters.len() {
             let span = characters[start].span;
@@ -417,13 +482,13 @@ impl Build {
                 if character.hidden {
                     continue;
                 }
-                let (sin, cos) = character.rotate.to_radians().sin_cos();
+                let (sin, cos) = (character.rotate + turn).to_radians().sin_cos();
                 let place = |x: f64, y: f64| {
                     let y = y + offset;
                     (character.x + x * cos - y * sin, character.y + x * sin + y * cos)
                 };
                 let (ascent, descent) = ascent_descent(character.face.as_ref());
-                let rectangle = |top: f64, bottom: f64, right: f64, target: &mut Path, work: &mut Work<'_>| {
+                let mut rectangle = |top: f64, bottom: f64, right: f64, target: &mut Path, work: &mut Work<'_>| {
                     polygon(vec![place(0., top), place(right, top), place(right, bottom), place(0., bottom)], target, work)
                 };
                 rectangle(-ascent * size, descent * size, character.advance, &mut layout.cells, work)?;
@@ -431,21 +496,12 @@ impl Build {
                 if !style.visible {
                     continue;
                 }
-                // Join upright neighbors so that a line has no seams.
-                let run = |at: usize| {
-                    characters[at + 1..end].iter().take_while(|next| !next.hidden && next.absolute == (None, None) && next.rotate == 0. && next.y == character.y).count() + at
-                };
-                let joined = at > start && !characters[at - 1].hidden && character.rotate == 0. && character.absolute == (None, None)
-                    && characters[at - 1].rotate == 0. && characters[at - 1].y == character.y;
-                let lines = &self.spans[span];
-                if (lines.underline || lines.overline || lines.through) && !joined {
-                    let right = if character.rotate == 0. {
-                        let last = &characters[run(at)];
-                        last.x + last.advance - character.x
-                    } else {
-                        character.advance
-                    };
+                if let Some(last) = ends.get(&at) {
+                    let last = &characters[*last];
+                    let along = if turn == 0. { last.x - character.x } else { (last.y - character.y).abs() };
+                    let right = if character.rotate == 0. { along + last.advance } else { character.advance };
                     let thick = size * 0.07;
+                    let lines = &self.spans[span];
                     if lines.underline { rectangle(size * 0.1, size * 0.1 + thick, right, &mut below, work)?; }
                     if lines.overline { rectangle(-ascent * size, thick - ascent * size, right, &mut below, work)?; }
                     if lines.through { rectangle(-size * 0.3 - thick / 2., thick / 2. - size * 0.3, right, &mut above, work)?; }
@@ -454,10 +510,18 @@ impl Build {
                 let slant = if style.text.italic && !face.italic { 0.2 } else { 0. };
                 let bold = style.text.weight >= 600 && face.weight < 600;
                 let outline = self.outline_of(face, character.glyph);
+                // An upright glyph stands in the middle of the line, below its position.
+                let (sine, cosine) = character.rotate.to_radians().sin_cos();
+                let (middle, top) = (character.width() * size / 2. + self.spans[span].shift, size * ascent / (ascent + descent).max(0.01));
+                let stand = |x: f64, y: f64| {
+                    let (x, y) = (x - middle, (y + top) * character.stretch);
+                    (character.x + x * cosine - y * sine, character.y + x * sine + y * cosine)
+                };
                 for shift in [0., size / 32.].into_iter().take(if bold { 2 } else { 1 }) {
                     for contour in outline.iter() {
                         let point = |(x, y, on): (f64, f64, bool)| {
-                            (place(((x + y * slant) * size + shift) * character.stretch, -y * size), on)
+                            let (x, y) = ((x + y * slant) * size + shift, -y * size);
+                            (if character.upright { stand(x, y) } else { place(x * character.stretch, y) }, on)
                         };
                         glyph_contour(&mut contour.iter().map(|p| point(*p)).collect::<Vec<_>>(), matrix, &mut path, work)?;
                     }

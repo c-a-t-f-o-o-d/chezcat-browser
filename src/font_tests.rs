@@ -50,7 +50,10 @@ fn polygon(points: &[(i16, i16)]) -> Vec<Vertex> {
     points.iter().map(|&(x, y)| (x, y, true)).collect()
 }
 
-fn tables() -> BTreeMap<[u8; 4], Vec<u8>> {
+fn tables() -> BTreeMap<[u8; 4], Vec<u8>> { tables_mapping(&[]) }
+
+/// The glyphs also stand for further characters.
+fn tables_mapping(more: &[(u32, u32)]) -> BTreeMap<[u8; 4], Vec<u8>> {
     let missing = simple(&[
         polygon(&[(40, 0), (40, 700), (640, 700), (640, 0)]),
         polygon(&[(150, 110), (530, 110), (530, 590), (150, 590)]),
@@ -161,7 +164,7 @@ fn tables() -> BTreeMap<[u8; 4], Vec<u8>> {
         push16(&mut hmtx, advance);
         push16(&mut hmtx, 0);
     }
-    let mappings = [
+    let mut mappings = vec![
         (32u32, 1u32),
         (65, 2),
         (86, 3),
@@ -169,6 +172,8 @@ fn tables() -> BTreeMap<[u8; 4], Vec<u8>> {
         (233, 6),
         (0x1f600, 7),
     ];
+    mappings.extend_from_slice(more);
+    mappings.sort_unstable();
     let mut cmap = vec![0u8; 12 + 16 + mappings.len() * 12];
     put16(&mut cmap, 2, 1);
     put16(&mut cmap, 4, 3);
@@ -302,6 +307,10 @@ fn sfnt(tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
 
 pub(crate) fn fixture_font() -> Vec<u8> {
     sfnt(tables())
+}
+
+pub(crate) fn fixture_font_mapping(more: &[(u32, u32)]) -> Vec<u8> {
+    sfnt(tables_mapping(more))
 }
 
 fn woff_from_sfnt(font: &[u8]) -> Vec<u8> {

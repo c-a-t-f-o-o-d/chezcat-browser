@@ -43,6 +43,8 @@ mod pattern;
 mod marker;
 #[path="image_svg_text.rs"]
 mod text;
+#[path = "image_svg_text_flow.rs"]
+mod text_flow;
 #[path="image_svg_text_style.rs"]
 mod text_style;
 #[path = "image_svg_animation.rs"]
