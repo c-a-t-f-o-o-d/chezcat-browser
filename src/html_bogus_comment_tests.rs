@@ -162,10 +162,10 @@ fn bogus_comment_loaded_and_inert_preprocessing_replaces_nulls_without_decoding_
 }
 
 #[test]
-fn bogus_comment_checked_null_and_later_unsupported_markup_guards_remain() {
-    for source in ["<!bad\0>", "</\0bad>", "<![CDATA[\0]]>", "<!--\0-->"] {
-        assert!(parse_fragment(source, "div", true).unwrap_err()
-            .contains("NULL handling outside text-only contexts"), "{source:?}");
+fn bogus_comment_fragment_nulls_are_replaced_and_later_unsupported_markup_guards_remain() {
+    for (source, expected) in [("<!bad\0>", "bad\u{fffd}"), ("</\0bad>", "\u{fffd}bad"),
+        ("<![CDATA[\0]]>", "[CDATA[\u{fffd}]]"), ("<!--\0-->", "\u{fffd}")] {
+        assert_eq!(comments(&parse_fragment(source, "div", true).unwrap()), [expected], "{source:?}");
     }
     for source in [
         "<!marker><table><tr><td>x</td></tr></table>",

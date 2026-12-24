@@ -30,6 +30,24 @@ class FoundationControls(unittest.TestCase):
         cases=f.tokenizer_cases('control.test',data)
         self.assertEqual(len(cases),2)
         self.assertEqual(ord(cases[0].source),0xd800)
+    def tokens(self,tokens,errors,diagnostics='diagnostics-supported'):
+        case=f.tokenizer_cases('control.test',b'{"tests":[{"description":"original","input":"a&ampb","lastStartTag":"p","initialStates":["RCDATA state"],"output":[["Character","a&"],["Character","b"]],"errors":[{"code":"missing","line":1,"col":6}]}]}')[0]
+        return case,f.classify(case,dict(status='tokens',value=f.json.dumps(dict(tokens=tokens,errors=errors)),diagnostics=diagnostics))
+    def test_tokens_and_errors_must_both_match(self):
+        error=[dict(code='missing',line=1,col=6)]
+        self.assertEqual(self.tokens([['Character','a&b']],error)[1]['outcome'],'pass')
+        self.assertEqual(self.tokens([['Character','a&']],error)[1]['reason'],'native token mismatch')
+        for errors in ([],[dict(code='missing',line=1,col=5)],error*2):
+            self.assertEqual(self.tokens([['Character','a&b']],errors)[1]['reason'],'native parse error mismatch')
+        self.assertEqual(self.tokens([['Character','a&b']],error,'diagnostics-unavailable')[1]['outcome'],'harness_blocked')
+    def test_malformed_token_response_is_a_harness_block(self):
+        case=self.tokens([],[])[0]
+        for value in ['','{}','[]']:
+            self.assertEqual(f.classify(case,dict(status='tokens',value=value,diagnostics='diagnostics-supported'))['outcome'],'harness_blocked')
+    def test_tokenizer_request_selects_state_and_last_start_tag(self):
+        lines=f.request_text(self.tokens([],[])[0]).split('\n')
+        self.assertEqual(lines[1],'tokenizer')
+        self.assertEqual([bytes.fromhex(line).decode() for line in lines[4:7]],['RCDATA state','p','a&ampb'])
     def test_missing_input_is_owned_harness_block(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(f.FixtureError):

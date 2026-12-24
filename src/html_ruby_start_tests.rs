@@ -319,8 +319,11 @@ fn ruby_start_slice_retains_checked_context_select_table_and_foreign_refusals() 
     for context in ["select", "option", "optgroup"] {
         assert!(parse_fragment("<ruby><rt>A<rb>B", context, true).is_err());
     }
-    for source in ["<ruby><select><option>A<rt>B", "<ruby><table><rt>B", "<ruby><rt>\0<rb>B"] {
+    for source in ["<ruby><select><option>A<rt>B", "<ruby><table><rt>B"] {
         assert!(parse_fragment(source, "div", false).is_err(), "{source}");
     }
+    let nulls = parse_fragment("<ruby id=host><rt>\0<rb>B", "div", false).unwrap();
+    assert_eq!(children(&nulls, id(&nulls, "host")), ["rt", "rb"]);
+    assert!(nulls.nodes[nulls.nodes[id(&nulls, "host")].children[0]].children.is_empty());
     assert!(parse_fragment("<svg><ruby><rt>A<rb>B</ruby></svg>", "template", false).is_err());
 }

@@ -1,9 +1,9 @@
 //! A small HTML subset parser. It builds an arena of nodes without recursion.
 //!
 //! Tree construction and foreign content remain partial. Named character
-//! references use the complete pinned normative table. Numeric references,
-//! legacy matching, and attribute ambiguity follow
-//! https://html.spec.whatwg.org/multipage/parsing.html#character-reference-state
+//! references use the complete pinned normative table. Tokens come from one
+//! resumable tokenizer that follows
+//! https://html.spec.whatwg.org/multipage/parsing.html#tokenization
 //! An unfinished tag consumes the rest of the input. Loaded documents report
 //! tree capacity exhaustion before commit. Small internal parses keep a prefix.
 
@@ -13,12 +13,10 @@ use crate::dom_string::DomString;
 
 #[path = "html_named_references.rs"]
 mod named_references;
-#[path = "html_script_data.rs"]
-mod script_data;
 #[path = "html_data_characters.rs"]
 mod data_characters;
-#[path = "html_tag_tokens.rs"]
-mod tag_tokens;
+#[path = "html_tokenizer.rs"]
+mod tokenizer;
 
 #[cfg(test)]
 #[path = "html_script_data_tests.rs"]
@@ -96,8 +94,9 @@ mod details_groups;
 mod table_construction;
 #[path="html_active_formatting.rs"]
 mod active_formatting;
-#[path="html_processing_instructions.rs"]
-mod processing_instructions;
+#[cfg(test)]
+#[path="html_processing_instruction_tests.rs"]
+mod processing_instruction_tests;
 #[path="html_document_mode.rs"]
 mod document_mode;
 #[path="html_element_names.rs"]
@@ -692,7 +691,7 @@ pub(crate) fn parse_contextual_fragment_units(input:&[u16],context:&str,scriptin
         let decoded=if let Some(units)=text.raw_units(){
             named_references::decode_units(units,false,remaining,None)?
         }else{
-            let decoded=named_references::decode(text.scalar()?,false,None)?;
+            let decoded=literal_text(text.scalar()?,tokenizer::State::Rcdata,None)?;
             if decoded.capacity()>remaining{return Err("Decoded RCDATA storage allowance exhausted.".into());}
             DomString::from(decoded)
         };
@@ -758,18 +757,7 @@ fn parse_internal_with_svg(
     } else {
         format!("HTML document node limit reached ({node_limit} nodes).")
     };
-    // HTML input preprocessing happens before tokenization, so an LF produced
-    // by a numeric reference remains distinct from a literal source CR.
-    let normalized = if input.contains('\r') {
-        Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(input)
-    };
-    let input = normalized.as_ref();
     let text_context = context.is_some_and(|name| contextual_text_context(name,scripting));
-    if checked && input.contains('\0') && !text_context {
-        return Err("HTML fragment NULL handling outside text-only contexts is not implemented.".into());
-    }
     let mut document = Document {
         kind:DocumentKind::Html,mode:if context.is_none(){DocumentMode::Quirks}else{DocumentMode::NoQuirks},
         stylesheet_limits: crate::css::StylesheetLimits::default(),
@@ -806,11 +794,8 @@ fn parse_internal_with_svg(
         }],
     };
     if text_context {
-        let text = if matches!(context, Some("title" | "textarea")) {
-            named_references::decode(input, false, loaded.map(|tree| tree.check_cancel))?.replace('\0', "\u{fffd}")
-        } else {
-            html_raw_text(input, loaded.map(|tree| tree.check_cancel))?
-        };
+        let state = if matches!(context, Some("title" | "textarea")) { tokenizer::State::Rcdata } else { tokenizer::State::Rawtext };
+        let text = literal_text(input, state, loaded.map(|tree| tree.check_cancel))?;
         if !append_text_value(&mut document, 0, text, node_limit)? { return Err(node_limit_error()); }
         document.scripting_enabled = scripting;
         return Ok(document);
@@ -820,9 +805,8 @@ fn parse_internal_with_svg(
     let mut structure = loaded.filter(|_| !checked).map(|_|document_structure::Structure::new(scripting));
     let mut tables = table_construction::Tables::default();
     let mut formatting=active_formatting::Formatting::default();
-    let mut position = 0;
+    let mut tokenizer = tokenizer::Tokenizer::new();
     let mut title_seen = false;
-    let mut plaintext = false;
     // If unsupported foreign recovery escapes through an unrelated ancestor,
     // later elements cannot safely be classified from this subset's stack.
     let mut uncertain_foreign_recovery = false;
@@ -831,191 +815,129 @@ fn parse_internal_with_svg(
     let mut fragment_table = None;
     let mut tokens = 0u8;
 
-    while position < input.len() {
-        if tokens == 0 {
-            if let Some(loaded) = loaded { (loaded.check_cancel)()?; }
+    loop {
+        let check = loaded.map(|tree| tree.check_cancel);
+        if tokens % 16 == 0 {
+            if let Some(check) = check { check()?; }
         }
         tokens = tokens.wrapping_add(1);
         let parent = *stack.last().unwrap();
-        let rest = &input[position..];
-        if plaintext || !rest.starts_with('<') {
-            let end = if plaintext { input.len() } else { position + rest.find('<').unwrap_or(rest.len()) };
-            if native_foreign && !plaintext && foreign_content::owns_text(&document, &stack) {
-                let text = named_references::decode(&input[position..end], false, loaded.map(|tree| tree.check_cancel))?;
-                if !foreign_content::text(&mut document, parent, text, node_limit, loaded.map(|tree| tree.check_cancel))? {
-                    if fail_on_capacity { return Err(node_limit_error()); }
-                    break;
-                }
-                position = end;
-                continue;
-            }
-            if svg.root.is_some() && !input[position..end].bytes().all(|b| tag_space(b, true)) {
-                return Err("Template SVG only admits whitespace between supported shapes.".into());
-            }
-            if let Some(start)=&mut structure {
-                let mut text=if plaintext {html_raw_text(&input[position..end],loaded.map(|tree| tree.check_cancel))?}
-                    else {named_references::decode(&input[position..end], false, loaded.map(|tree| tree.check_cancel))?};
-                // The next decoded token is checked before DATA NUL filtering,
-                // table text buffering or active formatting can consume it.
-                if ignore_initial_lf.take() == Some(parent) && text.starts_with('\n') { text.remove(0); }
-                if initial && text.bytes().any(|b|!matches!(b,9|10|12|13|32)){initial=false;}
-                let check=loaded.unwrap().check_cancel;
-                let html_data=!uncertain_foreign_recovery && start.supports_data_nulls(&document,&stack);
-                if let Some(text)=tables.characters(&mut document,&mut stack,text,node_limit,check,html_data)? {
-                    start.text(&mut document,&mut stack,text,node_limit,&mut formatting,check,html_data)?;
-                }
-                position=end;continue;
-            }
-            let before_root=context.is_none()&&parent==0&&!document.nodes[0].children.iter().any(|&node|matches!(document.nodes[node].kind,NodeKind::Element{..}));
-            if before_root {
-                let source=&input[position..end];let trimmed=source.trim_start_matches(|ch:char|ch.is_ascii()&&tag_space(ch as u8,true));
-                position+=source.len()-trimmed.len();if position==end{continue;}
-            }
-            if initial {initial=false;}
-
-
-            let appended = if checked {
-                let mut text = named_references::decode(&input[position..end], false, loaded.map(|tree| tree.check_cancel))?;
-                if fragment_table.is_some() {
-                    for chunk in text.as_bytes().chunks(RAW_TEXT_CHECK_BYTES) {
-                        if let Some(loaded) = loaded { (loaded.check_cancel)()?; }
-                        if chunk.iter().any(|&byte| !tag_space(byte, true)) { return Err(fragment_table_error()); }
-                    }
-                }
-                if ignore_initial_lf.take() == Some(parent) && text.starts_with('\n') { text.remove(0); }
-                if !text.is_empty() && fragment_table.is_none(){formatting.reconstruct(&mut document,&mut stack,node_limit,None)?;}
-                append_text_value(&mut document, *stack.last().unwrap(), text, node_limit)?
-            } else if plaintext {
-                append_text_value(&mut document, parent,
-                    html_raw_text(&input[position..end], loaded.map(|tree| tree.check_cancel))?, node_limit)?
-            } else { append_text(&mut document, parent, &input[position..end], node_limit)? };
-            if !appended {
-                if fail_on_capacity { return Err(node_limit_error()); }
-                break;
-            }
-            position = end;
-            continue;
+        let foreign = if native_foreign { foreign_content::current(&document, &stack) }
+            else { uncertain_foreign_recovery || svg.root.is_some()
+                || parent != 0 && document.nodes[parent].namespace != Namespace::Html };
+        let token = tokenizer.next(input, true, foreign, check)?;
+        if tokenizer.take_cdata() && checked {
+            return Err("HTML fragment declaration/comment tokens are not implemented.".into());
         }
-        if rest.starts_with("</>") { position += 3; continue; }
-        ignore_initial_lf = None;
-
-        let comment = rest.strip_prefix("<!--");
-        let doctype_open = rest.get(..9).is_some_and(|prefix| prefix.eq_ignore_ascii_case("<!doctype"));
-        let bogus_end = rest.starts_with("</")
-            && rest.as_bytes().get(2).is_some_and(|byte| !byte.is_ascii_alphabetic());
-        if comment.is_some() || rest.starts_with("<!") && !doctype_open || bogus_end {
-            let check = loaded.map(|tree| tree.check_cancel);
-            let foreign_cdata = rest.starts_with("<![CDATA[") && if native_foreign { foreign_content::current(&document, &stack) }
-                else { uncertain_foreign_recovery || svg.root.is_some()
-                    || parent != 0 && document.nodes[parent].namespace != Namespace::Html };
-            tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;
-            if foreign_cdata {
-                if checked { return Err("HTML fragment declaration/comment tokens are not implemented.".into()); }
-                let (text, consumed) = foreign_content::cdata(rest, check)?;
-                position += consumed;
-                let appended = if foreign_content::owns_text(&document, &stack) {
-                    foreign_content::text(&mut document, parent, text, node_limit, check)?
-                } else if let (Some(start), Some(check)) = (&mut structure, check) {
-                    // An integration point uses the current HTML character rules.
-                    let html_data = start.supports_data_nulls(&document, &stack);
-                    if let Some(text) = tables.characters(&mut document, &mut stack, text, node_limit, check, html_data)? {
-                        start.text(&mut document, &mut stack, text, node_limit, &mut formatting, check, html_data)?;
-                    }
-                    true
-                } else { append_text_value(&mut document, parent, text, node_limit)? };
-                if !appended {
-                    if fail_on_capacity { return Err(node_limit_error()); }
-                    break;
+        let mut tag = match token {
+            tokenizer::Token::Suspended(_) => unreachable!("The complete input was presented."),
+            tokenizer::Token::End => {
+                // A checked consumer needs the complete tag before it admits these.
+                match tokenizer.unfinished_tag().filter(|_| checked) {
+                    Some("table") => return Err("Incomplete HTML fragment table tag.".into()),
+                    Some("textarea") => return Err("Incomplete HTML fragment TEXTAREA tag.".into()),
+                    _ => break,
                 }
-                continue;
             }
-            let parent=*stack.last().unwrap();
-            let parent=if native_foreign&&foreign_content::current(&document,&stack){parent}else{structure.as_ref().map_or(parent,|s|s.comment_parent(parent))};
-            // A comment neither leaves the current tree context nor terminates
-            // a checked SVG island. Its data never reenters markup scanning.
-            let (data, consumed) = if let Some(comment) = comment {
-                let (data, consumed) = comments::token(comment, check)?;
-                (data, 4 + consumed)
-            } else {
-                let (data, consumed) = comments::bogus(&rest[2..], check)?;
-                (data, 2 + consumed)
-            };
-            if document.nodes.len()>=node_limit {
-                if fail_on_capacity{return Err(node_limit_error());}break;
-            }
-            let data=comments::copy_data(data, check)?;
-            append_markup_leaf(&mut document,parent,NodeKind::Comment(data.into()))?;
-            position+=consumed;continue;
-        }
-        if doctype_open {
-            // Fragments consume the token but never enter the initial document branch.
-            tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;
-            let token=doctype::read(&rest[9..],loaded.map(|loaded|loaded.check_cancel))?;
-            if initial {
-                if document.nodes.len()==node_limit {if fail_on_capacity{return Err(node_limit_error());}break;}
-                document.nodes.try_reserve(1).map_err(|_|"Cannot reserve native doctype node.")?;
-                document.nodes[0].children.try_reserve(1).map_err(|_|"Cannot reserve native doctype child link.")?;
-                let node=document.nodes.len();document.mode=token.mode;
-                document.nodes.push(Node{kind:NodeKind::DocumentType(token.data),namespace:Namespace::None,children:Vec::new()});
-                document.nodes[0].children.push(node);
-                if let Some(doctype)=inert_doctype.as_deref_mut(){*doctype=Some(node);}
-                initial=false;
-            }
-            position+=9+token.consumed;continue;
-        }
-        if rest.starts_with("<?") {
-            let (token,consumed)=processing_instructions::read(rest,loaded.map(|load|load.check_cancel))?;
-            if !matches!(token,processing_instructions::Token::Eof) {
-                tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;
-                if document.nodes.len()>=node_limit {
-                    if fail_on_capacity {return Err(node_limit_error());}break;
-                }
-                let parent=*stack.last().unwrap();
-            let parent=if native_foreign&&foreign_content::current(&document,&stack){parent}else{structure.as_ref().map_or(parent,|s|s.comment_parent(parent))};
-                if let Some(kind)=token.into_kind(loaded.map(|tree| tree.check_cancel))? {append_markup_leaf(&mut document,parent,kind)?;}
-            }
-            position+=consumed;continue;
-        }
-        let mut tag = match read_tag_mode(input, position, checked, loaded.map(|tree| tree.check_cancel))? {
-            TagToken::Complete(tag) => tag,
-            TagToken::Incomplete => break,
-            TagToken::Unsupported(error) => return Err(error.into()),
-            TagToken::NotATag => {
-                if fragment_table.is_some() { return Err(fragment_table_error()); }
-                if svg.root.is_some() {
-                    return Err("Template SVG contains a malformed tag.".into());
-                }
+            tokenizer::Token::Characters(text) => {
                 if native_foreign && foreign_content::owns_text(&document, &stack) {
-                    if !append_text_value(&mut document, parent, "<".into(), node_limit)? {
+                    if !foreign_content::text(&mut document, parent, tokenizer::owned(text)?, node_limit, check)? {
                         if fail_on_capacity { return Err(node_limit_error()); }
                         break;
                     }
-                    position += 1;
                     continue;
                 }
-                if let Some(start)=&mut structure{
-                    initial=false;
-                    let check=loaded.unwrap().check_cancel;
-                    let html_data=!uncertain_foreign_recovery && start.supports_data_nulls(&document,&stack);
-                    if let Some(text)=tables.characters(&mut document,&mut stack,"<".into(),node_limit,check,html_data)? {
-                        start.text(&mut document,&mut stack,text,node_limit,&mut formatting,check,html_data)?;
-                    }
-                    position+=1;continue;
+                if svg.root.is_some() && !text.bytes().all(tokenizer::space) {
+                    return Err("Template SVG only admits whitespace between supported shapes.".into());
                 }
-                if checked {formatting.reconstruct(&mut document,&mut stack,node_limit,None)?;}
-                if !append_text(&mut document, *stack.last().unwrap(), "<", node_limit)? {
+                let first_newline = ignore_initial_lf.take() == Some(parent) && text.starts_with('\n');
+                let mut text = tokenizer::owned(text)?;
+                if let (Some(start), Some(check)) = (&mut structure, check) {
+                    // The first decoded character is checked before NULL filtering,
+                    // table text buffering or active formatting can consume it.
+                    if first_newline { text.remove(0); }
+                    if initial && !text.bytes().all(tokenizer::space) { initial = false; }
+                    let html_data = !uncertain_foreign_recovery && start.supports_data_nulls(&document, &stack);
+                    if let Some(text) = tables.characters(&mut document, &mut stack, text, node_limit, check, html_data)? {
+                        start.text(&mut document, &mut stack, text, node_limit, &mut formatting, check, html_data)?;
+                    }
+                    continue;
+                }
+                let before_root = context.is_none() && parent == 0
+                    && !document.nodes[0].children.iter().any(|&node| matches!(document.nodes[node].kind, NodeKind::Element { .. }));
+                if before_root {
+                    let kept = text.trim_start_matches(|ch: char| u8::try_from(ch).is_ok_and(tokenizer::space));
+                    if kept.is_empty() { continue; }
+                    if kept.len() < text.len() { text = tokenizer::copy(kept)?; }
+                }
+                initial = false;
+                if checked {
+                    // HTML content ignores a literal NULL. Unknown foreign text replaces it.
+                    if text.contains('\0') {
+                        let html = parent == 0 || document.nodes[parent].namespace == Namespace::Html;
+                        text = if html { data_characters::without_nulls(text, check.unwrap_or(&|| Ok(())))? } else { html_raw_text(&text, check)? };
+                    }
+                    if fragment_table.is_some() {
+                        for chunk in text.as_bytes().chunks(RAW_TEXT_CHECK_BYTES) {
+                            if let Some(check) = check { check()?; }
+                            if !chunk.iter().copied().all(tokenizer::space) { return Err(fragment_table_error()); }
+                        }
+                    }
+                    if first_newline { text.remove(0); }
+                    if !text.is_empty() && fragment_table.is_none() { formatting.reconstruct(&mut document, &mut stack, node_limit, None)?; }
+                }
+                if !append_text_value(&mut document, *stack.last().unwrap(), text, node_limit)? {
                     if fail_on_capacity { return Err(node_limit_error()); }
                     break;
                 }
-                position += 1;
                 continue;
             }
+            tokenizer::Token::Doctype(token) => {
+                ignore_initial_lf = None;
+                // Fragments consume the token but never enter the initial document branch.
+                tables.flush(&mut document, &mut stack, &mut formatting, node_limit)?;
+                if initial {
+                    if document.nodes.len() == node_limit {
+                        if fail_on_capacity { return Err(node_limit_error()); }
+                        break;
+                    }
+                    let node = document.nodes.len();
+                    let (data, mode) = token.into_node();
+                    append_markup_leaf(&mut document, 0, NodeKind::DocumentType(data))?;
+                    document.mode = mode;
+                    if let Some(doctype) = inert_doctype.as_deref_mut() { *doctype = Some(node); }
+                    initial = false;
+                }
+                continue;
+            }
+            token @ (tokenizer::Token::Comment(_) | tokenizer::Token::Instruction { .. }) => {
+                // These leaves neither leave the current tree context nor end a
+                // checked SVG island. Their data never reenters markup scanning.
+                ignore_initial_lf = None;
+                tables.flush(&mut document, &mut stack, &mut formatting, node_limit)?;
+                let parent = *stack.last().unwrap();
+                let parent = if native_foreign && foreign_content::current(&document, &stack) { parent }
+                    else { structure.as_ref().map_or(parent, |start| start.comment_parent(parent)) };
+                if document.nodes.len() >= node_limit {
+                    if fail_on_capacity { return Err(node_limit_error()); }
+                    break;
+                }
+                let kind = match token {
+                    tokenizer::Token::Comment(data) => NodeKind::Comment(tokenizer::owned(data)?.into()),
+                    tokenizer::Token::Instruction { target, data } => NodeKind::ProcessingInstruction { target, data: data.into() },
+                    _ => continue,
+                };
+                append_markup_leaf(&mut document, parent, kind)?;
+                continue;
+            }
+            tokenizer::Token::Tag(tag) => tag,
         };
+        ignore_initial_lf = None;
+        tag.clean_syntax &= tokenizer::strict(&tag.name, checked);
         if !uncertain_foreign_recovery {
             initial_templates.observe_original_start(&document, &stack, &tag);
         }
-        if initial {initial=false;}
-        position = tag.end;
+        initial = false;
         if native_foreign {
             let made = document.nodes.len();
             match foreign_content::tag(&mut document, &mut stack, &mut tag, node_limit, fail_on_capacity)? {
@@ -1280,51 +1202,34 @@ fn parse_internal_with_svg(
         }
         formatting.topology.linked(node,parent)?;
         if raw {
-            let check = loaded.map(|tree| tree.check_cancel);
             let native_script = tag.name == "script" && document.nodes[node].namespace == Namespace::Html;
-            let (content_end, after_end_tag) = if native_script {
-                match script_data::end(input, position, check)? {
-                    Some(opening) => text_end_tag(input, opening, &tag.name, checked, true, check)?,
-                    None => (input.len(), input.len()),
+            tokenizer.set_state(match tag.name.as_str() {
+                "title" | "textarea" => tokenizer::State::Rcdata,
+                "script" if native_script => tokenizer::State::Script,
+                _ => tokenizer::State::Rawtext,
+            });
+            let (mut content, closing) = text_content(&mut tokenizer, input, check)?;
+            if checked && tag.name == "textarea" {
+                let Some(closing) = closing else {
+                    return Err("HTML fragment TEXTAREA requires a complete matching end tag.".into());
+                };
+                if !closing.clean_syntax || closing.self_closing || !closing.attrs.is_empty() {
+                    return Err("HTML fragment TEXTAREA end-tag recovery is not implemented.".into());
                 }
-            } else { raw_text_end_mode(input, position, &tag.name, checked, check)? };
-            if checked && !native_script && tag.name == "script" && input[position..content_end].contains("<!--") {
+            }
+            if checked && !native_script && tag.name == "script" && content.contains("<!--") {
                 return Err("HTML fragment foreign escaped script-data tokenization is not implemented.".into());
             }
-            if matches!(tag.name.as_str(), "title" | "textarea") {
-                // RCDATA recognizes only its own end tag as markup. Decode
-                // entities after finding that tag so '&lt;/textarea&gt;' stays
-                // text rather than prematurely closing the element.
-                let mut content =
-                    named_references::decode(&input[position..content_end], false, check)?.replace('\0', "\u{fffd}");
-                if tag.name == "textarea" && content.starts_with('\n') {
-                    content.remove(0);
-                }
-                if tag.name == "title" && !title_seen && document.nodes[node].namespace == Namespace::Html {
-                    title_seen = true;
-                    // Keep a useful window title even when the source spans lines.
-                    document.title = content
-                        .split_ascii_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                }
-                if !append_text_value(&mut document, node, content, node_limit)? {
-                    if fail_on_capacity { return Err(node_limit_error()); }
-                    break;
-                }
-            } else if html_raw || document.nodes[node].namespace == Namespace::Html {
-                let content = html_raw_text(&input[position..content_end], check)?;
-                if !append_text_value(&mut document, node, content, node_limit)? {
-                    if fail_on_capacity { return Err(node_limit_error()); }
-                    break;
-                }
-            } else if matches!(tag.name.as_str(), "style" | "script")
-                && !append_text_value(&mut document, node, input[position..content_end].to_owned(), node_limit)?
-            {
+            if tag.name == "textarea" && content.starts_with('\n') { content.remove(0); }
+            if tag.name == "title" && !title_seen && document.nodes[node].namespace == Namespace::Html {
+                title_seen = true;
+                // Keep a useful window title even when the source spans lines.
+                document.title = content.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            if !append_text_value(&mut document, node, content, node_limit)? {
                 if fail_on_capacity { return Err(node_limit_error()); }
                 break;
             }
-            position = after_end_tag;
         } else if svg_empty {
             if svg.root == Some(node) {
                 svg_namespace::publish(&mut document.nodes[node..]);
@@ -1343,7 +1248,7 @@ fn parse_internal_with_svg(
             // PLAINTEXT changes tokenization, not the tree insertion mode.
             // Its remaining character tokens still reconstruct formatting and
             // follow the existing table/ordinary character insertion paths.
-            if native_plaintext { plaintext = true; }
+            if native_plaintext { tokenizer.set_state(tokenizer::State::Plaintext); }
             if fail_on_capacity && document.nodes[node].namespace==Namespace::Html {formatting.opened(&document,&stack,node)?;}
             if checked && tag.name == "pre"
                 || native_preformatted && document.nodes[node].namespace == Namespace::Html {
@@ -1439,10 +1344,6 @@ fn append_markup_leaf(document:&mut Document,parent:usize,kind:NodeKind)->Result
     Ok(())
 }
 
-fn append_text(document: &mut Document, parent: usize, source: &str, node_limit: usize) -> Result<bool,String> {
-    append_text_value(document, parent, named_references::decode(source, false, None)?, node_limit)
-}
-
 fn append_text_value(document: &mut Document, parent: usize, text: String, node_limit: usize) -> Result<bool,String> {
     if text.is_empty() {
         return Ok(true);
@@ -1474,23 +1375,34 @@ struct Tag {
     closing: bool,
     self_closing: bool,
     clean_syntax: bool,
-    end: usize,
     duplicate_attributes: bool,
 }
 
-enum TagToken {
-    Complete(Tag),
-    Incomplete,
-    NotATag,
-    Unsupported(&'static str),
+/// Read the text of a RCDATA, RAWTEXT or script element and its end tag. The
+/// end of input leaves no end tag, even when one was begun.
+fn text_content(tokenizer: &mut tokenizer::Tokenizer, input: &str, check: Option<&dyn Fn() -> Result<(), String>>)
+    -> Result<(String, Option<Tag>), String>
+{
+    let mut content = String::new();
+    loop {
+        match tokenizer.next(input, true, false, check)? {
+            tokenizer::Token::Characters(text) if content.is_empty() => content = tokenizer::owned(text)?,
+            tokenizer::Token::Characters(text) => {
+                content.try_reserve_exact(text.len()).map_err(|_| "Cannot reserve HTML element text.")?;
+                content.push_str(&text);
+            }
+            tokenizer::Token::Tag(tag) => return Ok((content, Some(tag))),
+            _ => return Ok((content, None)),
+        }
+    }
 }
 
-fn tag_space(byte: u8, _checked: bool) -> bool {
-    tag_tokens::space(byte)
-}
-
-fn read_tag_mode(input: &str, start: usize, checked: bool, check: Option<&dyn Fn() -> Result<(), String>>) -> Result<TagToken, String> {
-    tag_tokens::read(input, start, checked, check)
+/// Read a whole fragment in a text state, where no end tag is appropriate.
+fn literal_text(input: &str, state: tokenizer::State, check: Option<&dyn Fn() -> Result<(), String>>) -> Result<String, String> {
+    let mut tokenizer = tokenizer::Tokenizer::new();
+    tokenizer.set_state(state);
+    if let Some(check) = check { check()?; }
+    Ok(text_content(&mut tokenizer, input, check)?.0)
 }
 
 fn find_generic_end(stack: &[usize], document: &Document, incoming: &str, floor: usize) -> Option<usize> {
@@ -1759,60 +1671,6 @@ fn html_raw_text(input: &str, check: Option<&dyn Fn() -> Result<(), String>>) ->
     Ok(output)
 }
 
-fn raw_text_end_mode(input: &str, start: usize, name: &str, checked: bool,
-    check: Option<&dyn Fn() -> Result<(), String>>) -> Result<(usize, usize), String> {
-    let bytes = input.as_bytes();
-    let mut position = start;
-    let mut next_check = position;
-    while position < bytes.len() {
-        if position >= next_check {
-            if let Some(check) = check { check()?; }
-            next_check = position.saturating_add(RAW_TEXT_CHECK_BYTES);
-        }
-        let end = next_check.min(bytes.len());
-        let Some(offset) = bytes[position..end].iter().position(|&b| b == b'<') else {
-            position = end;
-            continue;
-        };
-        let opening = position + offset;
-        let name_start = opening + 2;
-        let name_end = name_start + name.len();
-        if bytes.get(opening + 1) == Some(&b'/')
-            && bytes
-                .get(name_start..name_end)
-                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name.as_bytes()))
-            && bytes
-                .get(name_end)
-                .is_some_and(|byte| tag_space(*byte, checked) || matches!(byte, b'/' | b'>'))
-        {
-            return text_end_tag(input, opening, name, checked, false, check);
-        }
-        position = opening + 1;
-    }
-    if checked && name == "textarea" {
-        return Err("HTML fragment TEXTAREA requires a complete matching end tag.".into());
-    }
-    Ok((input.len(), input.len()))
-}
-
-fn text_end_tag(input: &str, opening: usize, name: &str, checked: bool, native_script: bool,
-    check: Option<&dyn Fn() -> Result<(), String>>) -> Result<(usize, usize), String> {
-    // Script end-token attributes have no activation or fragment authority.
-    // Apply ordinary token recovery while retaining the surrounding fragment's
-    // NULL, context and native-resource checks.
-    match read_tag_mode(input, opening, checked && !native_script, check)? {
-        TagToken::Complete(tag) if checked && name == "textarea"
-            && (!tag.clean_syntax || tag.self_closing || !tag.attrs.is_empty()) =>
-            Err("HTML fragment TEXTAREA end-tag recovery is not implemented.".into()),
-        TagToken::Complete(tag) => Ok((opening, tag.end)),
-        // Once the appropriate name and a delimiter have been consumed, EOF
-        // discards the incomplete tag; it does not emit its buffered spelling.
-        TagToken::Incomplete if !checked || native_script => Ok((opening, input.len())),
-        _ if checked => Err("HTML fragment raw-text end-tag recovery is not implemented.".into()),
-        _ => Ok((input.len(), input.len())),
-    }
-}
-
 pub(crate) fn is_void(name: &str) -> bool {
     matches!(
         name,
@@ -1835,7 +1693,7 @@ pub(crate) fn is_void(name: &str) -> bool {
 
 #[cfg(test)]
 fn decode_entities(input: &str) -> String {
-    named_references::decode(input, false, None).unwrap()
+    literal_text(input, tokenizer::State::Rcdata, None).unwrap()
 }
 
 #[cfg(test)]
@@ -2215,8 +2073,6 @@ mod block_end_table_metadata_tests;
 #[path = "html_generic_end_tests.rs"]
 mod generic_end_tests;
 
-#[path = "html_comments.rs"]
-mod comments;
 #[cfg(test)]
 #[path = "html_comment_tests.rs"]
 mod comment_tests;
