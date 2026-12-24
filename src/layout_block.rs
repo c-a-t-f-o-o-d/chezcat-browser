@@ -14,17 +14,14 @@ struct BlockGeometry {
     y: i32,
 }
 
-/// Paint items and the interrupted parent flow of a box whose children are
+/// Drawing and the interrupted parent flow of a box whose children are
 /// being laid out.
 struct OpenBlock {
     top: i32,
     vertical: i32,
     reference: Option<i32>,
     specified_height: Option<i32>,
-    background: Option<usize>,
-    background_image: Option<usize>,
-    borders: [Option<usize>; 4],
-    hit_box: Option<usize>,
+    drawing: Drawing,
     marker: Option<usize>,
     list: bool,
     atom_start: usize,
@@ -151,109 +148,13 @@ impl Engine<'_> {
         BlockGeometry { margin, padding, border, width, outer_width, x, y }
     }
 
-    /// Reserve the paint items below the content and start the inner flow.
+    /// Settle the drawing below the content and start the inner flow.
     #[inline(never)]
     fn open_block(&mut self, index: usize, style: &Style, link: Option<usize>, geometry: &BlockGeometry) -> OpenBlock {
-        let BlockGeometry { padding, border, width, outer_width, x, y, .. } = *geometry;
+        let BlockGeometry { padding, border, width, x, y, .. } = *geometry;
         let top = y + border[0] + padding[0];
         let left = x + border[3] + padding[3];
-        let colors = style.border_color.map(|color| color.unwrap_or(style.color));
-        // A color propagated to the canvas is not repainted on its source box.
-        // https://drafts.csswg.org/css-backgrounds-3/#body-background
-        let mut background = if self.canvas_background==Some(index){None}else{style.background.and_then(|color|self.rect(x,y,outer_width,0,color))};
-        // Keep the outer item bounds for geometry/hits. Color clipping changes
-        // only coverage, using the actual used border and padding dimensions.
-        let uniform = (border[0] > 0 && border == [border[0]; 4]
-            && style.border_solid == [true; 4] && colors == [colors[0]; 4]
-            && style.border_alpha == [style.border_alpha[0]; 4])
-            .then_some(crate::paint::UniformBorder {
-                width: border[0], color: colors[0], alpha: style.border_alpha[0],
-            });
-        let clip_insets = match style.background_clip {
-            Some(css::BackgroundClip::PaddingBox) => border,
-            Some(css::BackgroundClip::ContentBox) => std::array::from_fn(|side| border[side].saturating_add(padding[side])),
-            _ => [0; 4],
-        };
-        let origin_insets = match style.background_origin {
-            Some(css::BackgroundOrigin::BorderBox) => [0; 4],
-            Some(css::BackgroundOrigin::ContentBox) => std::array::from_fn(|side| border[side].saturating_add(padding[side])),
-            _ => border,
-        };
-        let mut rounded_border = false;
-        if style.background_image.is_some() || matches!(style.display, Display::Block | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineBlock) {
-            let circular = if style.background_image.is_none() && (border == [0; 4] || uniform.is_some()) { style.circular_radius() } else { None };
-            let radius = circular.unwrap_or(0.0) * self.zoom;
-            let insets = clip_insets;
-            // Unequal rounded insets produce elliptical inner corners, outside
-            // this circular-color slice. Preserve their existing decoration.
-            let insets = if radius > 0.0 && insets != [insets[0]; 4] { [0; 4] } else { insets };
-            // A transparent color material still needs the circular stroke.
-            // Reuse the ordinary item admission and final-size bookkeeping;
-            // alpha zero leaves the original destination visible inside it.
-            if background.is_none() && style.background.is_none()
-                && radius > 0.0 && uniform.is_some()
-                && matches!(style.background_clip, None | Some(css::BackgroundClip::BorderBox)) {
-                background = self.rect(x, y, outer_width, 0, 0);
-                if let Some(item) = background {
-                    if let PaintItem::Rect { alpha, .. } = &mut self.layout.items[item] { *alpha = 0; }
-                }
-            }
-            if let Some(item) = background.filter(|_| circular.is_some() || insets != [0; 4]) {
-                if let PaintItem::Rect { color, alpha, .. } = self.layout.items[item] {
-                    self.layout.items[item] = PaintItem::RoundedRect {
-                        node:index,
-                        x, y, width: outer_width, height: 0, color, alpha, radius,
-                        border: if circular.is_some() { uniform } else { None },
-                        background_insets: insets,
-                    };
-                    rounded_border = circular.is_some() && uniform.is_some();
-                }
-            }
-        }
-        // Opaque/unequal borders, elliptical inner curves and propagated
-        // canvas colors retain their existing presentation.
-        let image_radius = if (style.background.is_none() || self.canvas_background != Some(index))
-            && (border == [0; 4] || style.border_alpha == [0; 4])
-            && clip_insets == [clip_insets[0]; 4]
-        { style.circular_radius().unwrap_or(0.0) * self.zoom } else { 0.0 };
-        let joint_color = if image_radius > 0.0 { background.and(style.background) } else { None };
-        let background_image = self.background_image(index, style, x, y, outer_width, 0, clip_insets, origin_insets, image_radius, joint_color);
-        if background_image.is_some() && joint_color.is_some() {
-            // Keep original item geometry/order and admission accounting.
-            // Its material moves to the admitted image item, which also paints
-            // the color when the resource is unavailable or has not arrived.
-            if let Some(item) = background {
-                match &mut self.layout.items[item] {
-                    PaintItem::Rect { alpha, .. } | PaintItem::RoundedRect { alpha, .. } => *alpha = 0,
-                    _ => unreachable!(),
-                }
-            }
-        }
-        let borders: [Option<usize>; 4] = std::array::from_fn(|side| {
-            if border[side] > 0 && !rounded_border {
-                let item=self.rect(x, y, 0, 0, colors[side]);
-                if let Some(item)=item {if let PaintItem::Rect {alpha,..}=&mut self.layout.items[item] {*alpha=style.border_alpha[side];}}
-                item
-            } else {
-                None
-            }
-        });
-        let hit_box = if self.layout.items.len() < MAX_ITEMS
-        {
-            let item = self.layout.items.len();
-            self.layout.items.push(PaintItem::HitBox {
-                node:index,
-                x,
-                y,
-                width: outer_width,
-                height: 0,
-                link,
-                control: self.active_label.filter(|_| link.is_none()),
-            });
-            Some(item)
-        } else {
-            None
-        };
+        let drawing = self.block_drawing(index, style, link, padding, border);
         let tag = match &self.doc.nodes[index].kind {
             NodeKind::Element { tag, .. } => {
                 if let Some(id) = self.anchor_label(index) {
@@ -339,7 +240,7 @@ impl Engine<'_> {
             .map(|height| self.constrained(height, style.min_height, style.max_height,
                 reference, style, vertical));
         self.flow.definite_height = specified_height;
-        OpenBlock { top, vertical, reference, specified_height, background, background_image, borders, hit_box,
+        OpenBlock { top, vertical, reference, specified_height, drawing,
             marker, list, atom_start, first_box: self.boxes.len(), first_line_completion, previous }
     }
 
@@ -380,7 +281,7 @@ impl Engine<'_> {
     #[inline(never)]
     fn close_block(&mut self, index: usize, style: &Style, depth: usize, geometry: BlockGeometry, open: OpenBlock, formatting: Option<FormattingContext>) -> i32 {
         let BlockGeometry { margin, padding, border, width, outer_width, x, y } = geometry;
-        let OpenBlock { top, vertical, reference, specified_height, background, background_image, borders, hit_box,
+        let OpenBlock { top, vertical, reference, specified_height, drawing,
             marker, list, atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
         if let Some(run) = marker {
@@ -402,24 +303,6 @@ impl Engine<'_> {
         );
         let outer_height =
             (border[0] + padding[0] + content_height + padding[2] + border[2]).clamp(0, MAX_HEIGHT);
-        if let Some(item) = background {
-            self.set_rect(item, x, y, outer_width, outer_height);
-        }
-        if let Some(item) = background_image {
-            self.set_background_rect(item, x, y, outer_width, outer_height);
-        }
-        if let Some(item) = hit_box {
-            if let PaintItem::HitBox { height, .. } = &mut self.layout.items[item] {
-                *height = outer_height;
-            }
-        }
-        let boxes = crate::paint::border_segments(x,y,outer_width,outer_height,border,style.border_alpha);
-        for side in 0..4 {
-            if let Some(item) = borders[side] {
-                let (x, y, w, h) = boxes[side];
-                self.set_rect(item, x, y, w, h);
-            }
-        }
         self.boxes.push(BoxKind::of(style.display), Some(index), first_box, BoxRecord {
             x,
             y,
@@ -431,12 +314,8 @@ impl Engine<'_> {
             last_empty_baseline: self.flow.last_empty_line.filter(|(line,_)|*line==self.line_completions).map(|(_,baseline)|baseline-y),
             padding,
             border,
-            background,
-            background_image,
-            borders,
-            hit_box,
             formatting,
-        });
+        }, drawing);
         self.used_margins.insert(index,margin);
         // A min/max-height constraint can establish a different final flex size.
         if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid) && content_height != natural_height {

@@ -35,6 +35,9 @@ mod block;
 #[path = "layout_box_tree.rs"]
 mod box_tree;
 use box_tree::{BoxId, BoxKind, BoxRecord, BoxTree};
+#[path = "layout_box_drawing.rs"]
+mod box_drawing;
+use box_drawing::Drawing;
 #[cfg(test)]
 #[path = "layout_box_tree_tests.rs"]
 mod box_tree_tests;
@@ -202,7 +205,10 @@ struct IntrinsicInline {
 #[derive(Clone, Copy)]
 struct Mark {
     runs: usize,
+    /// Place in the final display list, which includes what boxes draw.
     items: usize,
+    /// Place among the items that are in the list during layout.
+    content: usize,
     atoms: usize,
     controls: usize,
     anchors: usize,
@@ -1543,6 +1549,8 @@ struct Engine<'a> {
     formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
     measure_visits: usize,
     boxes: BoxTree,
+    /// Items that boxes will draw.
+    drawn: usize,
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
     text_inline_boxes: Vec<TextInlineBox>,
@@ -1991,6 +1999,7 @@ fn format_viewport(
         formulas: Default::default(),
         measure_visits: 0,
         boxes: BoxTree::new(doc.nodes.len()),
+        drawn: 0,
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
         last_inline_unforced: None,
@@ -2034,6 +2043,7 @@ fn format_viewport(
     engine.cache_decorations();
     engine.apply_relative();
     engine.place_positioned();
+    engine.draw_boxes();
     if let Some(meter) = budget.as_deref_mut() {
         engine.grid_budget.settle(meter)?;
     }
@@ -3627,17 +3637,13 @@ impl<'a> Engine<'a> {
                     layers.push((node, color));
                 }
             }
-            let mut backgrounds = Vec::new();
-            for (node, color) in layers {
-                let mut x = left + gaps[0];
-                for &cell_width in widths.iter().take(row.cells.len()) {
-                    if let Some(item) = self.rect_for(node, x, top, cell_width, 0, color) {
-                        backgrounds.push((item, x, cell_width));
-                    }
-                    x = x.saturating_add(cell_width + gaps[0])
-                        .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-                }
-            }
+            let mut x = 0_i32;
+            let cells = widths.iter().take(row.cells.len()).map(|&cell_width| {
+                let cell = (x, cell_width);
+                x = x.saturating_add(cell_width + gaps[0]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                cell
+            }).collect();
+            let drawing = self.row_drawing(layers, cells);
             if let Some(node) = row.node {
                 if let Some(id) = self.anchor_label(node) {
                     self.anchor(node, id, top);
@@ -3701,11 +3707,7 @@ impl<'a> Engine<'a> {
                 // Stretch only the cell's border/background; its contents keep
                 // their measured height and move together for vertical alignment.
                 if let Some(mut content) = self.spans[node] {
-                    if let Some(record) = self.boxes.get(node) {
-                        content.start.items += usize::from(record.background.is_some())
-                            + usize::from(record.background_image.is_some())
-                            + record.borders.iter().filter(|n| n.is_some()).count()
-                            + usize::from(record.hit_box.is_some());
+                    if self.boxes.get(node).is_some() {
                         content.end.boxes =
                             content.end.boxes.saturating_sub(1).max(content.start.boxes);
                         if self.anchor_label(node).is_some() {
@@ -3716,12 +3718,9 @@ impl<'a> Engine<'a> {
                     self.resize_box(node, (height - vertical).max(0), depth + 1);
                 }
             }
-            for (item, x, cell_width) in backgrounds {
-                self.set_rect(item, x, top, cell_width, height);
-            }
             self.boxes.push(BoxKind::TableRow, row.node, start.boxes, BoxRecord {
                 x: left + gaps[0], y: top, width: row_width, height, natural_height: height, ..Default::default()
-            });
+            }, drawing);
             if let Some(node) = row.node {
                 self.spans[node] = Some(Span {
                     start,
@@ -3770,7 +3769,8 @@ impl<'a> Engine<'a> {
     fn mark(&self) -> Mark {
         Mark {
             runs: self.layout.runs.len(),
-            items: self.layout.items.len(),
+            items: self.item_count(),
+            content: self.layout.items.len(),
             atoms: self.atoms.len(),
             controls: self.layout.controls.len(),
             anchors: self.layout.anchors.len(),
@@ -3831,7 +3831,8 @@ impl<'a> Engine<'a> {
         let mark = checkpoint.mark;
         self.layout.runs.truncate(mark.runs);
         self.run_nodes.truncate(mark.runs);
-        self.layout.items.truncate(mark.items);
+        self.layout.items.truncate(mark.content);
+        self.drawn = mark.items - mark.content;
         self.atoms.truncate(mark.atoms);
         self.layout.controls.truncate(mark.controls);
         self.layout.anchors.truncate(mark.anchors);
@@ -3869,16 +3870,13 @@ impl<'a> Engine<'a> {
             shift(&mut run.x, dx);
             shift(&mut run.y, dy);
         }
-        for item in &mut self.layout.items[span.start.items..span.end.items] {
+        for item in &mut self.layout.items[span.start.content..span.end.content] {
             match item {
-                PaintItem::Rect { x, y, .. }
-                | PaintItem::RoundedRect { x, y, .. }
-                | PaintItem::Background { x, y, .. }
-                | PaintItem::Image { x, y, .. }
-                | PaintItem::HitBox { x, y, .. } => {
+                PaintItem::Image { x, y, .. } => {
                     shift(x, dx);
                     shift(y, dy);
                 }
+                // Text and controls move with their runs and controls.
                 _ => {}
             }
         }
@@ -5691,39 +5689,7 @@ impl<'a> Engine<'a> {
         let record = self.boxes.record_mut(id);
         let mut formatting = record.formatting.take();
         record.height = height.clamp(0, MAX_HEIGHT);
-        let outer_width = record.width
-            + record.padding[1]
-            + record.padding[3]
-            + record.border[1]
-            + record.border[3];
-        let outer_height = record.height
-            + record.padding[0]
-            + record.padding[2]
-            + record.border[0]
-            + record.border[2];
-        let BoxRecord { x: left, y: top, width: content_width, height: content_height, padding, border,
-            background, background_image, borders, hit_box, .. } = *record;
-        if let Some(item) = background {
-            self.set_rect(item, left, top, outer_width, outer_height);
-        }
-        if let Some(item) = background_image {
-            self.set_background_rect(item, left, top, outer_width, outer_height);
-        }
-        if let Some(item) = hit_box {
-            if let PaintItem::HitBox { width, height, .. } = &mut self.layout.items[item] {
-                *width = outer_width;
-                *height = outer_height;
-            }
-        }
-        let alpha=borders.map(|item|item.and_then(|item|match self.layout.items.get(item) {
-            Some(PaintItem::Rect {alpha,..})=>Some(*alpha),_=>None,
-        }).unwrap_or(255));
-        let sides=crate::paint::border_segments(left,top,outer_width,outer_height,border,alpha);
-        for (side, (x, y, w, h)) in sides.into_iter().enumerate() {
-            if let Some(item) = borders[side] {
-                self.set_rect(item, x, y, w, h);
-            }
-        }
+        let BoxRecord { x: left, y: top, width: content_width, height: content_height, padding, border, .. } = *record;
         if depth < MAX_DEPTH {
             if let Some(formatting) = &mut formatting {
                 match formatting {
@@ -6347,7 +6313,7 @@ impl<'a> Engine<'a> {
         let padding = self.edges(style.padding, available, style, false);
         let margin = self.edges(style.margin, available, style, true);
         let border = self.border(style, available);
-        let before = self.layout.items.len();
+        let before = self.item_count();
         let start = self.atoms.len();
         let start_line = self.flow.completed_lines;
         let start_y = self.flow.y;
@@ -7016,7 +6982,7 @@ impl<'a> Engine<'a> {
         style: &Style,
         link: Option<usize>,
     ) -> Option<usize> {
-        if self.layout.runs.len() == MAX_RUNS || self.layout.items.len() == MAX_ITEMS {
+        if self.layout.runs.len() == MAX_RUNS || self.item_count() >= MAX_ITEMS {
             return None;
         }
         let index = self.layout.runs.len();
@@ -7061,7 +7027,7 @@ impl<'a> Engine<'a> {
         let mut count = 0;
         for word in &formula.words {
             let index = self.layout.runs.len();
-            if index == MAX_RUNS || self.layout.items.len() == MAX_ITEMS { break; }
+            if index == MAX_RUNS || self.item_count() >= MAX_ITEMS { break; }
             let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
             self.layout.runs.push(TextRun {
                 node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
@@ -7304,9 +7270,9 @@ impl<'a> Engine<'a> {
     }
 
     fn image_control(&mut self, node: usize, style: &Style) {
-        if self.layout.controls.len() >= forms::MAX_CONTROLS || self.layout.items.len() >= MAX_ITEMS
+        if self.layout.controls.len() >= forms::MAX_CONTROLS || self.item_count() >= MAX_ITEMS
         {
-            self.reached(if self.layout.items.len() >= MAX_ITEMS { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
+            self.reached(if self.item_count() >= MAX_ITEMS { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -7682,7 +7648,7 @@ impl<'a> Engine<'a> {
     }
 
     fn image(&mut self, node: usize, style: &Style, link: Option<usize>, depth: usize) {
-        if self.layout.items.len() >= MAX_ITEMS {
+        if self.item_count() >= MAX_ITEMS {
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -7743,7 +7709,7 @@ impl<'a> Engine<'a> {
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
         let words = if self.math(node) { self.formula_words(node, x, y, style, link) } else { 0 };
-        let item = self.layout.items.len();
+        let (item, before) = (self.layout.items.len(), self.item_count());
         let html_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img");
         let colors = style.border_color.map(|color| color.unwrap_or(style.color));
@@ -7820,7 +7786,7 @@ impl<'a> Engine<'a> {
             self.decorations.push(Decoration {
                 node,
                 radius: if rounded_decoration { outer_radius } else { 0.0 },
-                before: item,
+                before,
                 depth,
                 start: self.atoms.len() - 1,
                 end: self.atoms.len(),
@@ -7959,86 +7925,12 @@ impl<'a> Engine<'a> {
         self.flow.preserved_break_after = false;
     }
 
-    fn rect_for(&mut self,node:usize,x:i32,y:i32,width:i32,height:i32,color:u32)->Option<usize>{
-        let item=self.rect(x,y,width,height,color)?;if let PaintItem::Rect{node:owner,..}=&mut self.layout.items[item]{*owner=node;}Some(item)
-    }
-    fn rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: u32) -> Option<usize> {
-        if self.layout.items.len() >= MAX_ITEMS {
-            return None;
-        }
-        let index = self.layout.items.len();
-        self.layout.items.push(PaintItem::Rect {
-            node:self.current_node,
-            x,
-            y,
-            width,
-            height,
-            color,
-            alpha: 255,
-        });
-        Some(index)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn background_image(
-        &mut self,
-        node: usize,
-        style: &Style,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        clip_insets: [i32; 4],
-        origin_insets: [i32; 4],
-        radius: f32,
-        backing_color: Option<u32>,
-    ) -> Option<usize> {
-        if self.layout.items.len() >= MAX_ITEMS {
-            return None;
-        }
-        let image = style.background_image.as_ref()?.clone();
-        let index = self.layout.items.len();
-        self.layout.items.push(PaintItem::Background {
-            node, x, y, width, height, image,
-            presentation: self.background_presentation(style),
-            clip_insets, origin_insets, radius, backing_color,
-        });
-        Some(index)
-    }
-
-    fn set_background_rect(&mut self, item: usize, x: i32, y: i32, width: i32, height: i32) {
-        if let PaintItem::Background { x: rx, y: ry, width: rw, height: rh, .. } = &mut self.layout.items[item] {
-            *rx = x;
-            *ry = y;
-            *rw = width.max(0);
-            *rh = height.max(0);
-        }
-    }
-
-    fn set_rect(&mut self, item: usize, x: i32, y: i32, width: i32, height: i32) {
-        if let PaintItem::Rect {
-            x: rx,
-            y: ry,
-            width: rw,
-            height: rh,
-            ..
-        } | PaintItem::RoundedRect {
-            x: rx, y: ry, width: rw, height: rh, ..
-        } = &mut self.layout.items[item]
-        {
-            *rx = x;
-            *ry = y;
-            *rw = width.max(0);
-            *rh = height.max(0);
-        }
-    }
-
     fn cache_decorations(&mut self) {
         // Freeze each inline owner's original-flow fragments before relative
         // children move. Moving a subtree later translates only its own cached
         // decorations, never an ancestor's background or border.
         let mut remaining =
-            MAX_ITEMS.saturating_sub(self.layout.items.len() + self.decoration_items);
+            MAX_ITEMS.saturating_sub(self.item_count() + self.decoration_items);
         for decoration in &mut self.decorations[self.decoration_cursor..] {
             if remaining == 0 {
                 break;

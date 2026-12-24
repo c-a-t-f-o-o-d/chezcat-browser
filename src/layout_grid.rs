@@ -427,7 +427,7 @@ impl Engine<'_> {
         {
             Some((control.x, control.width))
         } else {
-            self.layout.items[span.start.items..span.end.items]
+            self.layout.items[span.start.content..span.end.content]
                 .iter()
                 .find_map(|item| {
                     if let PaintItem::Image { node, x, width, .. } = item {
