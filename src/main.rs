@@ -46,7 +46,7 @@ mod http;
 mod image;
 mod image_data;
 mod image_selection;
-// The first converted interface removes this allowance.
+// Some kinds of member wait for the first interface that has them.
 #[allow(dead_code)]
 mod interface_description;
 mod javascript;

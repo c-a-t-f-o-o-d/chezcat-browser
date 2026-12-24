@@ -5,7 +5,7 @@ use crate::html::{AttributeName, AttributeNamespace};
 use crate::dom_string::DomStringRef;
 
 pub(super) const ATTR_BASE: u32 = 0x8200_0000;
-pub(super) fn node_method(method:&str)->bool{matches!(method,"getAttributeNode"|"getAttributeNodeNS"|"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode")}
+pub(super) fn node_method(method:&str)->bool{matches!(method,"setAttributeNode"|"setAttributeNodeNS"|"removeAttributeNode")}
 pub(super) fn factory_operation(method:&str)->Option<bool>{match method{crate::javascript::DOCUMENT_CREATE_ATTRIBUTE=>Some(false),crate::javascript::DOCUMENT_CREATE_ATTRIBUTE_NS=>Some(true),_=>None}}
 #[cfg(test)]
 mod factory_storage_tests{
@@ -507,7 +507,7 @@ impl Bridge<'_> {
         Ok(attrs.iter().position(|attr| attr.name.qualified == *qualified))
     }
 
-    pub(super) fn method_qualified_attribute_name(&mut self, node: usize, _method: &str, mut name: DomString)
+    pub(super) fn method_qualified_attribute_name(&mut self, node: usize, mut name: DomString)
         -> Result<DomString, String>
     {
         // Keep the existing qualified-name normalization for each operation.
@@ -529,7 +529,7 @@ impl Bridge<'_> {
             "setAttribute" | "removeAttribute" => {
                 let Some(name) = args.first() else { return Ok(None); };
                 let text = self.dom_text(name)?;
-                let qualified = self.method_qualified_attribute_name(node, method, text)?;
+                let qualified = self.method_qualified_attribute_name(node, text)?;
                 let slot = self.raw_attribute_slot(node, &qualified)?;
                 (slot, qualified, None, method == "removeAttribute")
             }

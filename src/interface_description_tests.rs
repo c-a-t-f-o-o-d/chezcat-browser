@@ -200,6 +200,23 @@ fn members_are_numbered_and_found_through_inheritance_and_mixins() {
 }
 
 #[test]
+fn installed_operations_lead_back_to_their_member() {
+    static OLD: Interface<Table> = Interface { name: "Old", members: &[Member::constant("A", 1.0).called("plain"), Member::constant("remove", 1.0)], ..PLAIN };
+    static CLASH: Interface<Table> = Interface { name: "Clash", members: &[Member::constant("B", 1.0).called("plain")], ..PLAIN };
+    let registry = Registry::new(&[&NODE, &ELEMENT, &OLD]).ok().unwrap();
+    assert_eq!(registry.operation("plain"), Some((registry.find("Old", "A").unwrap(), false)));
+    assert_eq!(registry.operation("\0Element.remove"), Some((registry.find("Element", "remove").unwrap(), false)));
+    let html = registry.find("Element", "innerHTML").unwrap();
+    assert_eq!((registry.operation("\0Element.get.innerHTML"), registry.operation("\0Element.set.innerHTML")), (Some((html, false)), Some((html, true))));
+    assert_eq!(registry.entry(registry.find("Element", "remove").unwrap()).operation, "\0Element.remove");
+    assert_eq!((registry.operation("remove"), registry.operation("")), (None, None));
+    assert_eq!(registry.members("remove"), [registry.find("Element", "remove").unwrap(), registry.find("Old", "remove").unwrap()]);
+    assert!(registry.members("missing").is_empty());
+    assert_eq!(registry.numbers().map(|number| registry.entry(number).member.name).filter(|&name| name == "remove").count(), 2);
+    assert_eq!(Registry::new(&[&OLD, &CLASH]).err().unwrap(), ["Clash.B: another member is called \"plain\""]);
+}
+
+#[test]
 fn exposure_combines_the_interface_the_member_and_the_secure_context() {
     static CRYPTO: Interface<Table> = Interface {
         name: "Crypto", exposed: Exposure::EVERYWHERE,

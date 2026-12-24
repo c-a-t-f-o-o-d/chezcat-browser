@@ -11,12 +11,21 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-#[path = "script_site_startup_tests.rs"]
-mod site_startup_tests;
-#[cfg(test)]
-#[path = "script_location_ancestor_tests.rs"]
-mod location_ancestor_tests;
+// Every module below this one is declared in the list of its area. Add new
+// files there. Included lists keep all module paths as they are.
+include!("scripting_modules_dom_tree.rs");
+include!("scripting_modules_document.rs");
+include!("scripting_modules_element.rs");
+include!("scripting_modules_forms.rs");
+include!("scripting_modules_inputs.rs");
+include!("scripting_modules_html_elements.rs");
+include!("scripting_modules_events.rs");
+include!("scripting_modules_styles.rs");
+include!("scripting_modules_media_and_graphics.rs");
+include!("scripting_modules_window.rs");
+include!("scripting_modules_network.rs");
+include!("scripting_modules_bindings.rs");
+pub(crate) use script_interface_tables::installation as described_installation;
 
 #[cfg(all(test, windows))]
 pub(crate) static TEST_LOG_OBSERVER: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
@@ -25,9 +34,6 @@ use crate::forms::{self, Forms, Kind};
 use crate::html::{Document, Node, NodeKind};
 use crate::dom_string::DomString;
 
-#[cfg(test)]
-#[path="script_native_dom_string_tests.rs"]
-mod native_dom_string_tests;
 use crate::javascript::adjacent_interface;
 use crate::javascript::anchor_url_interface;
 use crate::javascript::html_reflection_interface::{meta_attribute, meta_operation, charset_operation};
@@ -37,268 +43,39 @@ use crate::javascript::{Host, Runtime, Value,
     ELEMENT_INNER_HTML_GET, ELEMENT_INNER_HTML_SET, ELEMENT_STYLE_GET, ELEMENT_STYLE_SET, SVG_STYLE_GET,SVG_STYLE_SET,
     NODE_TEXT_CONTENT_GET, NODE_TEXT_CONTENT_SET, NODE_VALUE_GET, NODE_VALUE_SET, NODE_HAS_CHILDREN, NODE_TRAVERSAL_GETTERS};
 
-#[path = "script_promises.rs"]
-mod script_promises;
 use crate::loader::Script;
 
-#[path = "script_dom_compat.rs"]
-mod dom_compat;
 use dom_compat::{dataset_attribute, navigator_readonly};
-#[path = "script_queries.rs"]
-mod queries;
 use queries::node_list_index;
-#[cfg(test)]
-#[path = "script_parent_children_tests.rs"]
-mod parent_children_tests;
-#[path = "script_element_attribute_list.rs"]
-mod script_element_attribute_list;
-#[path = "script_parent_children.rs"]
-mod parent_children;
-#[path = "script_collections.rs"]
-mod dom_collections;
 use dom_collections::collection_handle_index;
-#[path = "script_tree_order.rs"]
-mod tree_order;
-#[path = "script_node_sets.rs"]
-mod node_sets;
-#[path = "script_node_state.rs"]
-mod node_state;
-#[path = "script_dom_tree.rs"]
-mod dom_tree;
-#[path = "script_position.rs"]
-mod script_position;
-#[path = "script_node_root.rs"]
-mod script_node_root;
-#[path = "script_clone_node.rs"]
-mod script_clone_node;
-#[cfg(test)]
-#[path = "script_clone_node_tests.rs"]
-mod script_clone_node_tests;
-#[cfg(test)]
-#[path = "script_form_clone_tests.rs"]
-mod script_form_clone_tests;
-#[path = "script_node_contains.rs"]
-mod script_node_contains;
-#[cfg(test)]
-#[path = "script_node_contains_tests.rs"]
-mod node_contains_tests;
-#[path = "script_document_fragments.rs"]
-mod script_document_fragments;
-#[path = "script_timezone.rs"]
-mod script_timezone;
-#[path = "script_computed_style.rs"]
-mod script_computed_style;
-#[path = "script_inline_style.rs"]
-mod script_inline_style;
-#[cfg(test)]
-#[path = "script_inline_easing_tests.rs"]
-mod script_inline_easing_tests;
 use dom_tree::DomState;
-#[path = "script_attr.rs"]
-mod script_attr;
-#[path = "script_hidden_inputs.rs"]
-mod script_hidden_inputs;
-#[path = "script_text_inputs.rs"]
-mod script_text_inputs;
-#[path="script_iframe_sandbox.rs"]
-mod script_iframe_sandbox;
-#[path = "script_textarea_interface.rs"]
-mod script_textarea_interface;
-#[path = "script_input_accessors.rs"]
-mod script_input_accessors;
-#[path = "script_control_select.rs"]
-mod script_control_select;
-#[path = "script_content_editable.rs"]
-mod script_content_editable;
-#[path = "script_canvas.rs"]
-mod script_canvas;
-#[path = "script_canvas_context.rs"]
-mod script_canvas_context;
 use script_canvas_context::Operation as CanvasOperation;
-#[cfg(test)]
-#[path = "script_input_accessor_tests.rs"]
-mod script_input_accessor_tests;
-#[cfg(test)]
-#[path = "script_input_selection_read_tests.rs"]
-mod script_input_selection_read_tests;
-#[cfg(test)]
-#[path = "script_textarea_selection_read_tests.rs"]
-mod script_textarea_selection_read_tests;
-#[cfg(test)]
-#[path = "script_input_checkedness_tests.rs"]
-mod script_input_checkedness_tests;
-#[path = "script_buttons.rs"]
-mod script_buttons;
-#[path = "script_attribute_names.rs"]
-mod script_attribute_names;
-#[path = "script_class_list.rs"]
-mod script_class_list;
-#[path = "script_named_map.rs"]
-mod script_named_map;
-#[path = "script_normalize.rs"]
-mod script_normalize;
-#[cfg(test)]
-#[path = "script_node_sets_tests.rs"]
-mod script_node_sets_tests;
-#[cfg(test)]
-#[path = "script_tree_order_tests.rs"]
-mod script_tree_order_tests;
-#[cfg(test)]
-#[path = "script_sibling_order_storage_tests.rs"]
-mod script_sibling_order_storage_tests;
-#[cfg(test)]
-#[path = "script_node_state_tests.rs"]
-mod script_node_state_tests;
-#[cfg(test)]
-#[path = "script_id_index_tests.rs"]
-mod script_id_index_tests;
-#[cfg(test)]
-#[path = "script_node_handle_tests.rs"]
-mod script_node_handle_tests;
-#[cfg(test)]
-#[path = "script_character_storage_tests.rs"]
-mod script_character_storage_tests;
-#[cfg(test)]
-#[path = "script_main_child_storage_tests.rs"]
-mod script_main_child_storage_tests;
-#[path = "script_element_properties.rs"]
-mod script_element_properties;
-#[path = "script_created_events.rs"]
-mod script_created_events;
-#[path = "script_anchor_mouse.rs"]
-mod script_anchor_mouse;
-#[path = "script_focus_events.rs"]
-mod script_focus_events;
-#[path = "script_anchor_url.rs"]
-mod script_anchor_url;
 pub use script_anchor_mouse::AnchorMouseInput;
 pub(crate) use script_anchor_mouse::NativeMouseEvent;
-#[path = "script_dispatch.rs"]
-mod script_dispatch;
-#[path = "script_ranges.rs"]
-mod script_ranges;
-#[path = "script_abort.rs"]
-mod script_abort;
-#[path = "script_pi_attributes.rs"]
-mod script_pi_attributes;
 use crate::javascript::{parent_node_interface,child_node_interface};
 use crate::javascript::processing_instruction_interface;
-#[path = "script_message_channel.rs"]
-mod script_message_channel;
-#[path = "script_session_broadcast.rs"]
-pub(crate) mod session_broadcast;
-#[path = "script_media_query_list.rs"]
-mod script_media_query_list;
 use crate::javascript::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA, MEDIA_QUERY_ADD_LISTENER, MEDIA_QUERY_REMOVE_LISTENER};
-#[cfg(test)]
-#[path = "script_listener_object_tests.rs"]
-mod script_listener_object_tests;
-#[cfg(test)]
-#[path = "script_listener_object_realm_tests.rs"]
-mod script_listener_object_realm_tests;
-#[path = "script_navigation.rs"]
-mod page_navigation;
 pub use page_navigation::Navigation;
-#[path = "script_forms.rs"]
-mod script_forms;
-#[path="script_form_reset.rs"]
-mod script_form_reset;
-#[path="script_form_validation.rs"]
-mod script_form_validation;
-#[path="script_form_request.rs"]
-mod script_form_request;
-#[path="script_control_eligibility.rs"]
-mod script_control_eligibility;
-#[path = "script_resources.rs"]
-mod script_resources;
-#[path="script_xhr.rs"]
-mod script_xhr;
-#[path="script_file_reader.rs"]
-mod script_file_reader;
-#[path="script_fetch.rs"]
-mod script_fetch;
-#[cfg(test)]
-#[path = "script_blob_stream_tests.rs"]
-mod script_blob_stream_tests;
 pub use script_resources::DynamicScript;
 pub(crate) use script_resources::{BrowserRequests, ScriptBatch, ScriptBatchIter};
 #[cfg(test)]
 pub use script_resources::ScriptRequest;
 use script_resources::DynamicState;
-#[path = "script_blank_frames.rs"]
-mod script_blank_frames;
-#[path = "script_inert_documents.rs"]
-mod script_inert_documents;
 use script_inert_documents::character_substring;
 use script_inert_documents::text_whole;
 use crate::javascript::text_split_interface;
 use crate::javascript::node_normalize_interface;
 use crate::javascript::character_data_interface;
 
-#[path = "script_mutation_child_list.rs"]
-mod script_mutation_child_list;
-#[path = "script_stylesheets.rs"]
-mod script_stylesheets;
-#[path = "script_charset.rs"]
-mod script_charset;
 pub use script_stylesheets::DynamicStylesheet;
 use script_stylesheets::StylesheetState;
-#[path = "script_images.rs"]
-mod script_images;
-#[path = "script_media.rs"]
-mod script_media;
-#[path = "script_media_play.rs"]
-mod script_media_play;
 pub(crate) use script_media::event_name as media_event_name;
 pub use script_images::DynamicImage;
 pub(crate) use script_images::MAX_IMAGE_REQUESTS;
 use script_images::ImagesState;
-#[path = "script_select_fragments.rs"]
-mod script_select_fragments;
-#[cfg(test)]
-#[path = "script_textarea_fragment_tests.rs"]
-mod script_textarea_fragment_tests;
-#[cfg(test)]
-#[path = "script_textarea_clone_tests.rs"]
-mod script_textarea_clone_tests;
-#[cfg(test)]
-#[path = "script_created_radio_tests.rs"]
-mod script_created_radio_tests;
-#[path = "script_element_siblings.rs"]
-mod script_element_siblings;
-#[path = "script_slottable.rs"]
-mod script_slottable;
-#[path = "script_offset_parent.rs"]
-mod script_offset_parent;
 use script_offset_parent::Offset;
-#[path = "script_scroll_offsets.rs"]
-mod script_scroll_offsets;
-#[path = "script_transform.rs"]
-mod script_transform;
-#[cfg(test)]
-#[path = "script_translate_tests.rs"]
-mod translate_tests;
 use script_slottable::Slottable;
 
-#[path = "script_element_selectors.rs"]
-mod script_element_selectors;
-#[path = "script_document_properties.rs"]
-mod script_document_properties;
-#[path = "script_font_set.rs"]
-mod script_font_set;
-
-#[path = "script_inner_html.rs"]
-mod script_inner_html;
-#[path = "script_meta_element.rs"]
-mod script_meta_element;
-#[path="script_title_element.rs"]
-mod script_title_element;
-#[path = "script_history.rs"]
-mod script_history;
-#[path = "script_crypto_random.rs"]
-mod script_crypto_random;
-#[path = "script_performance.rs"]
-mod script_performance;
 #[cfg(test)]
 pub use script_history::HistoryData;
 use script_history::HistoryState;
@@ -394,20 +171,6 @@ pub struct Outcome {
     pub errors: usize,
 }
 
-#[path = "script_identity_map.rs"]
-mod identity_map;
-#[path = "script_retained_storage.rs"]
-mod retained_storage;
-
-#[path = "script_listeners.rs"]
-mod listener_store;
-#[cfg(test)]
-#[path = "script_listener_storage_tests.rs"]
-mod listener_storage_tests;
-#[cfg(test)]
-#[path = "script_event_target_storage_tests.rs"]
-mod event_target_storage_tests;
-
 struct Listener {
     serial: usize,
     target: u32,
@@ -424,9 +187,6 @@ struct ListenerOptions {
     passive: bool,
     signal: Option<u32>,
 }
-
-#[path = "script_timer_queue.rs"]
-mod timer_queue;
 
 struct Timer {
     id: u32,
@@ -4678,7 +4438,7 @@ impl Bridge<'_> {
         if self.xhr_index(object).is_some(){return self.xhr_member(object,property);}
 
         if script_element_properties::ordinary_interface_member(property) && self.form_named_control(object,property) {return false;}
-        self.placeholder_member(object,property) || self.ordinary_attribute_method(object,property)
+        self.placeholder_member(object,property) || self.described_property(object,property).is_some()
             || parent_children::member(property) && self.parent_node_receiver(object)
             || property == "style" && self.html_element_expando_receiver(object)
             || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
@@ -4691,7 +4451,6 @@ impl Bridge<'_> {
             || self.content_editable_member(object, property)
             || self.element_sibling_member(object, property)
             || self.document_inherited_property(object,property)
-            || self.element_slot_lookup(object, property)
             || self.assigned_slot_lookup(object, property)
             || self.html_offset_member(object, property)
             || self.scroll_offset_member(object, property)
@@ -5101,7 +4860,7 @@ impl Host for Bridge<'_> {
         if let Some((owner, _)) = self.message_instance(object) { return Some(owner); }
         self.range_owner(object).or_else(||self.ordinary_event_owner(object)).or_else(||self.abort_instance(object).map(|(owner, _)| owner)).or_else(||self.standalone_target_owner(object)).or_else(||self.node_list_owner(object)).or_else(||(object==DOCUMENT||self.element_expando_receiver(object)||self.form_author_receiver(object)||self.fragment_receiver(object)||self.collection_receiver(object)||self.canvas_context_receiver(object)).then_some(WINDOW))}
     fn ordinary_native_fallback(&self,object:u32,property:&str)->bool {
-        if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
+        if self.described_property(object,property).is_some(){return false;}
         if self.canonical_attribute_node_member(object,property){return false;}
         if self.canonical_attr_member(object,property){return false;}
         if self.canonical_attribute_factory_member(object,property){return false;}
@@ -5369,17 +5128,17 @@ impl Host for Bridge<'_> {
                 || script_inline_style::method(property).is_some()
                 || supported_css_name(property).is_some();
         }
+        if self.described_property(object,property).is_some(){return false;}
         // Route repeated node walks to ordinary prototype lookup without first
         // testing unrelated element interfaces. Keep form names and inert nodes
         // on their specialized paths, including adopted node handles.
         if matches!(property, "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
-            | "parentNode" | "nodeType" | "nodeName" | "getAttribute" | "hasAttribute")
+            | "parentNode" | "nodeType" | "nodeName")
             && node_index(object).is_some() && self.inert_interface(object).is_none()
             && !self.form_author_receiver(object)
         {
             let inherited = match property {
                 "nodeType" | "nodeName" => self.node_identity_receiver(object),
-                "getAttribute" | "hasAttribute" => self.ordinary_attribute_method(object, property),
                 _ => self.node_traversal_receiver(object),
             };
             if inherited { return false; }
@@ -5390,7 +5149,6 @@ impl Host for Bridge<'_> {
         if self.direct_element_name(object, property) { return true; }
         let element = self.element_expando_receiver(object) && self.inert_interface(object).is_none();
         if element && !self.element_native_property(object, property) { return false; }
-        if property=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))&&!self.form_named_control(object,property){return false;}
         if self.inert_implementation(object){return false;}
         if self.dataset_accessor_member(object,property){return false;}
         if self.class_list_receiver(object){return collection_index(property).is_some();}
@@ -5403,7 +5161,6 @@ impl Host for Bridge<'_> {
         if self.charset_member(object, property) { return false; }
         if self.meta_member(object, property) { return false; }
         if self.aria_reflection_member(object,property){return false;}
-        if self.element_slot_lookup(object,property){return false;}
         if self.element_id_member(object,property){return false;}
         if self.element_class_name_member(object,property){return false;}
         if self.control_labels_member(object,property){return false;}
@@ -5671,6 +5428,7 @@ impl Host for Bridge<'_> {
     }
 
     fn readonly_property(&self, object: u32, property: &str) -> bool {
+        if let Some(described) = self.described_property(object, property) { return described.readonly(); }
         if object == WINDOW && property == "screen"
             || object == SCREEN && matches!(property, "width" | "height") { return true; }
         if object == DOCUMENT && property == "fonts" { return true; }
@@ -5810,7 +5568,7 @@ impl Host for Bridge<'_> {
         if property == "parentRule" && self.computed_style_receiver(object) { return true; }
         if self.html_offset_member(object, property) {return true;}
         if self.node_list_iteration_member(object,property) {return false;}
-        if self.element_sibling_member(object,property) || self.element_slot_lookup(object,property) || self.assigned_slot_lookup(object,property) && self.slottable(object).is_some() {return true;}
+        if self.element_sibling_member(object,property) || self.assigned_slot_lookup(object,property) && self.slottable(object).is_some() {return true;}
         if self.ordinary_event_owner(object).is_some() {return false;}
         if self.media_element_receiver(object) && matches!(property,"currentSrc"|"videoWidth"|"videoHeight"|"duration"|"paused"|"ended"|"seeking"|"readyState"|"networkState") {return true;}
         if script_performance::handle(object) {
@@ -5836,6 +5594,7 @@ impl Host for Bridge<'_> {
     fn nullable_scalar_setter(&self,object:u32,property:&str)->bool{property=="hidden"&&self.html_reflection_receiver(object)}
     fn nullable_string_setter(&self,object:u32,property:&str)->bool{self.aria_reflection_attribute(object,property)}
     fn string_setter(&self, object: u32, property: &str) -> bool {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.text(); }
         if property == "cssText" && self.computed_style_receiver(object) { return true; }
         if object == HISTORY && property == "scrollRestoration" { return true; }
         if property == "text" && self.attr_element_receiver(object) && node_index(object).is_some_and(|node| self.supports_script_preparation(node)) { return true; }
@@ -5947,7 +5706,6 @@ impl Host for Bridge<'_> {
         if self.output_name_member(object,property){return true;}
         if self.output_value_member(object,property){return true;}
         if matches!(property,"id"|"className")&&self.canonical_selector_receiver(object){return true;}
-        if property=="slot"&&self.slottable(object)==Some(Slottable::Element){return true;}
         if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if property=="className"&&self.attr_element_receiver(object)&&node_index(object).is_some_and(|node|self.html_class_element(node)){return true;}
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object) {return true;}
@@ -5996,7 +5754,7 @@ impl Host for Bridge<'_> {
     }
     fn native_setter_property(&self,object:u32,method:&str)->Option<&'static str>{
         if node_walk_getter(method) { return None; }
-        if method==script_slottable::SLOT_SET&&self.slottable(object)==Some(Slottable::Element){return Some("slot");}
+        if let Some(described) = script_interface_tables::operation(method) { return described.assigns().filter(|_| described.accepts(self, object)); }
         if method==script_element_id::SET&&self.canonical_selector_receiver(object){return Some("id");}
         if method==script_element_class_name::SET&&self.canonical_selector_receiver(object){return Some("className");}
         if method==script_label_html_for::SET&&self.html_label_receiver(object){return Some("htmlFor");}
@@ -6174,6 +5932,7 @@ impl Host for Bridge<'_> {
     }
 
     fn preserves_dom_string_argument(&self,object:u32,method:&str,index:usize)->bool{
+        if let Some(described) = script_interface_tables::operation(method) { return described.keeps_units(index); }
         if script_control_select::range_method(method) && index == 2 {return true;}
         if method==crate::javascript::message_channel_interface::BROADCAST{return index==0;}
         if method == "\0BeforeUnloadEvent.set.returnValue" { return index == 0; }
@@ -6196,17 +5955,13 @@ impl Host for Bridge<'_> {
         if let Some((query, _)) = dom_collections::operation(method) { return index < query.arity(); }
         index==1&&matches!(method,"createElementNS"|xml_documents::CREATE)||index==0&&method=="createElement"
             ||(script_attr::factory_operation(method).is_some_and(|ns|index==usize::from(ns)))
-            ||index==0&&matches!(method,"getAttribute"|"getAttributeNode"|"setAttribute"|"removeAttribute"|"hasAttribute"|"toggleAttribute")
-            ||index==1&&matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS")
             ||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItem"|"removeNamedItem")&&index==0||matches!(name,"getNamedItemNS"|"removeNamedItemNS")&&index==1)
-            ||index==0&&(script_attr::factory_operation(method)==Some(true)||matches!(method,"createAttributeNS"|"setAttributeNS"|"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"removeAttributeNS")||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
+            ||index==0&&(script_attr::factory_operation(method)==Some(true)||method=="createAttributeNS"||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
             ||index==0&&method==CREATE_CDATA_SECTION
             ||index==0&&method==xml_documents::CREATE
             ||index==0&&(element_names::namespace_method(method)||method=="isDefaultNamespace"&&self.namespace_receiver(object))
             ||index==0&&method=="createElementNS"&&(object==DOCUMENT||self.inert_document(object))
             ||index<3&&method==script_inert_documents::CREATE_DOCTYPE&&self.inert_implementation(object)
-            ||index==1&&method=="setAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))
-            ||index==2&&method=="setAttributeNS"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1))
             ||index==0&&(object==DOCUMENT&&matches!(method,"createTextNode"|"createComment")
             ||matches!(self.inert_factory(object,method),Some("createTextNode"|"createComment"))
             ||self.event_target_interface(object)&&matches!(method,"Text"|"Comment"))
@@ -6214,6 +5969,7 @@ impl Host for Bridge<'_> {
                 ||self.event_target_interface(object)&&method=="ProcessingInstruction")
     }
     fn preserves_dom_string_setter(&self,object:u32,property:&str)->bool{
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.text(); }
         if property == "src" && self.iframe_element_receiver(object) { return true; }
         // Preserve DOMString units through conversion; the actual setter keeps
         // context, owner and native lifecycle admission after author code.
@@ -6350,6 +6106,7 @@ impl Host for Bridge<'_> {
         self.control_range(object,method,args)
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
+        if let Some(described) = script_interface_tables::operation(method) { return described.conversions(args.len()); }
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
             return match method { "item" => &[(0, false)], "contains" => &[(0, true)], _ => &[] };
         }
@@ -6385,7 +6142,6 @@ impl Host for Bridge<'_> {
         if processing_instruction_interface::operation(method).is_some(){return processing_instruction_interface::conversions(method);}
         if let Some(edit)=character_data_interface::operation(method){return edit.conversions();}
         if method==character_substring::METHOD{return &[(0,false),(1,false)];}
-        if method=="getAttributeNode"{return &[(0,true)];}if method=="getAttributeNodeNS"{return &[(0,true),(1,true)];}
         if let Some(ns)=script_attr::factory_operation(method){return if ns{&[(0,true),(1,true)]}else{&[(0,true)]};}
         if method==adjacent_interface::TEXT {return &[(0,true),(1,true)];}
         if method==adjacent_interface::ELEMENT {return &[(0,true)];}
@@ -6415,11 +6171,6 @@ impl Host for Bridge<'_> {
         }
         if self.inert_factory(object, method).is_some() {
             return if method == "createDocumentFragment" { &[] } else if method == "createElementNS" { &[(0, true), (1, true)] } else { &[(0, true)] };
-        }
-        if method=="toggleAttribute"&&(self.attr_element_receiver(object)||self.inert_node_type(object)==Some(1)){return &[(0,true)];}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return &[(0,true),(1,true)];}
-        if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) {
-            return &[(0, true)];
         }
         if let Some(operation) = CanvasOperation::parse(method) {
             return if operation.accepts(self, object) { operation.conversions() } else { &[] };
@@ -6466,11 +6217,6 @@ impl Host for Bridge<'_> {
         if self.ui_receiver(object) && method=="initUIEvent" {return &[(0,true),(4,false)];}
         if method == "isDefaultNamespace" && self.namespace_receiver(object) { return &[(0, true)]; }
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return &[(0,true),(1,true)];}
-        if self.attr_element_receiver(object) && method == "getAttributeNode" { return &[(0, true)]; }
-        if self.attribute_names_receiver(object) && method == "setAttributeNS" { return &[(0, true), (1, true), (2, true)]; }
-        if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return &[(0,true),(1,true)];}
-        if self.has_attributes_receiver(object) && matches!(method,"getAttribute"|"hasAttribute") {return &[(0,true)];}
-        if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return &[(0, true), (1, true)]; }
         if self.collection_receiver(object)&&method=="\0HTMLCollection.item"{return &[(0,false)];}
         if self.collection_receiver(object)&&method=="\0HTMLCollection.namedItem"{return &[(0,true)];}
         if collection_handle_index(object).is_some() {
@@ -6505,13 +6251,8 @@ impl Host for Bridge<'_> {
                     method,
                     "querySelector" | "querySelectorAll" | "matches" | "closest"
                 )
-            || node_index(object).is_some()
-                && matches!(method, "getAttribute" | "hasAttribute" | "removeAttribute")
         {
             return &[(0, true)];
-        }
-        if node_index(object).is_some() && method == "setAttribute" {
-            return &[(0, true), (1, true)];
         }
         &[]
     }
@@ -6522,12 +6263,13 @@ impl Host for Bridge<'_> {
     }
 
     fn method_length(&self, object:u32, method:&str) -> Option<usize> {
+        if let Some(described) = script_interface_tables::operation(method) { return described.length(); }
         if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), "deriveBits" => Some(3), "deriveKey" => Some(5), "encrypt" | "decrypt" => Some(3), "wrapKey" => Some(4), "unwrapKey" => Some(7), _ => None }; }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
         if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return Some(1);}
-        if script_attr::node_method(method){return Some(if method=="getAttributeNodeNS"{2}else{1});}
+        if script_attr::node_method(method){return Some(1);}
         if let Some(ns)=script_attr::factory_operation(method){return Some(if ns{2}else{1});}
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return Some(2);}
         if let Some((query, _)) = dom_collections::operation(method) { return Some(query.arity()); }
@@ -6561,7 +6303,6 @@ impl Host for Bridge<'_> {
         if method == "scrollIntoView" && self.class_list_element_receiver(object) { return Some(0); }
         if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) { return Some(1); }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => Some(1), "getNamedItemNS" | "removeNamedItemNS" => Some(2), _ => None }; }
-        if self.attribute_names_receiver(object) && method == "setAttributeNS" { return Some(3); }
         if self.event_receiver(object) && method=="initEvent"
             || self.custom_receiver(object) && method=="initCustomEvent"
             || self.ui_receiver(object) && method=="initUIEvent"
@@ -6570,11 +6311,15 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object) {
             return match method {"contains"|"item"|"toggle"=>Some(1),"replace"=>Some(2),"add"|"remove"|"toString"=>Some(0),_=>None};
         }
-        if self.has_attributes_receiver(object)&&matches!(method,"getAttribute"|"hasAttribute"){return Some(1);}
-        (self.has_attributes_receiver(object)&&matches!(method,"getAttributeNS"|"hasAttributeNS") || self.attribute_names_receiver(object) && matches!(method,"getAttributeNodeNS"|"removeAttributeNS")).then_some(2)
+        None
     }
 
+    fn scripted_operation(&self, method: &str) -> Option<crate::javascript::ScriptedOperation> {
+        script_interface_tables::operation(method)?.scripted()
+    }
+    fn described_operation(&self, method: &str) -> bool { script_interface_tables::operation(method).is_some() }
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
+        if script_interface_tables::operation(method).is_some() { return self.event_target_interface(object).then_some(object); }
         if self.event_target_interface(object) && script_history::history_method_length(method).is_some() {
             return Some(object);
         }
@@ -6626,7 +6371,6 @@ impl Host for Bridge<'_> {
             return Some(object);
         }
         if self.inert_factory(object, method).is_some() { return Some(WINDOW); }
-        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") && self.event_target_interface(object) { return Some(object); }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return Some(object);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET | "\0HTMLElement.get.innerText" | "\0HTMLElement.set.innerText")
             && self.event_target_interface(object) { return Some(object); }
@@ -6791,7 +6535,7 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&matches!(method,"\0NodeList.get.length"|"\0NodeList.item") {return Some(object);}
         if self.event_target_interface(object)&&script_element_selectors::operation(method).is_some() {return Some(object);}
         if self.event_target_interface(object)&&script_element_siblings::operation(method).is_some() {return Some(object);}
-        if self.event_target_interface(object) && (matches!(method, "Document" | "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET | "DocumentFragment" | "Text" | "Comment") || Slottable::getter(method).is_some() || script_slottable::slot_operation(method) || crate::javascript::document_encoding_getter(method) || crate::javascript::document_visibility_getter(method)) {return Some(object);}
+        if self.event_target_interface(object) && (matches!(method, "Document" | "\0Document.get.documentElement" | crate::javascript::DOCUMENT_DOCTYPE_GET | DOCUMENT_CURRENT_SCRIPT_GET | DOCUMENT_ACTIVE_ELEMENT_GET | "DocumentFragment" | "Text" | "Comment") || Slottable::getter(method).is_some() || crate::javascript::document_encoding_getter(method) || crate::javascript::document_visibility_getter(method)) {return Some(object);}
         if self.event_target_interface(object)&&processing_instruction_interface::operation(method).is_some(){return Some(object);}
         if self.event_target_interface(object)&&(parent_node_interface::operation(method)||method==parent_node_interface::MOVE||child_node_interface::operation(method)){return Some(object);}
         if self.event_target_interface(object) && (matches!(method, script_node_root::ROOT_METHOD | script_node_contains::CONTAINS_METHOD | script_clone_node::CLONE_METHOD)||element_names::namespace_method(method)||method==character_substring::METHOD||character_data_interface::operation(method).is_some()||method==text_whole::GETTER||method==text_split_interface::METHOD||method==node_normalize_interface::METHOD) {return Some(object);}
@@ -6842,8 +6586,8 @@ impl Host for Bridge<'_> {
     fn event_path_snapshot(&mut self,event:u32)->Result<Vec<u32>,String>{self.copy_event_path(event)}
 
     fn nullable_string_argument(&self, object: u32, method: &str, index: usize) -> bool {
+        if let Some(described) = script_interface_tables::operation(method) { return described.nullable(index); }
         if index == 0 && matches!(dom_collections::operation(method), Some((dom_collections::Query::Namespace, _))) { return true; }
-        if method=="getAttributeNodeNS"&&index==0{return true;}
         if script_attr::factory_operation(method)==Some(true)&&index==0{return true;}
         if method==xml_documents::CREATE&&index==0{return true;}
         if (STYLE_BASE..DATASET_BASE).contains(&object) && method == "setProperty" && index == 2 { return true; }
@@ -6854,8 +6598,6 @@ impl Host for Bridge<'_> {
         if self.named_map_receiver(object) { return matches!(script_named_map::operation(method).unwrap_or(method),"getNamedItemNS"|"removeNamedItemNS") && index == 0; }
         element_names::namespace_method(method)&&index==0
             ||method == "isDefaultNamespace" && index == 0 && self.namespace_receiver(object)
-            || matches!(method,"getAttributeNS"|"hasAttributeNS") && index==0 && self.has_attributes_receiver(object)
-            || matches!(method,"getAttributeNodeNS" | "removeAttributeNS" | "setAttributeNS") && index == 0 && self.attribute_names_receiver(object)
     }
 
     fn validate_argument_prefix(&self, object: u32, method: &str, next_index: usize, args: &[Value])
@@ -6911,6 +6653,7 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
+        if let Some(described) = script_interface_tables::operation(method) { return described.required(); }
         if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, "wrapKey" => 4, "unwrapKey" => 7, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
@@ -6930,7 +6673,7 @@ impl Host for Bridge<'_> {
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return 1;}
         if method==script_position::METHOD{return 1;}
         if script_inert_documents::node_equality::operation(method){return 1;}
-        if script_attr::node_method(method){return if method=="getAttributeNodeNS"{2}else{1};}
+        if script_attr::node_method(method){return 1;}
         if let Some((_,setter))=script_attr::member_operation(method){return usize::from(setter);}
         if let Some(ns)=script_attr::factory_operation(method){return if ns{2}else{1};}
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return 2;}
@@ -6956,9 +6699,6 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() {
             return if method == "createDocumentFragment" { 0 } else if method == "createElementNS" { 2 } else { 1 };
         }
-        if method=="toggleAttribute"{return 1;}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return 2;}
-        if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) { return 1; }
         if script_inline_style::handle(object) && method == "item" { return 1; }
         if let Some(operation) = CanvasOperation::parse(method) { return operation.arity(); }
         if matches!(method, "addEventListener" | "removeEventListener") { return 2; }
@@ -6978,12 +6718,8 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return 1;}
         if object == HISTORY && matches!(method,"replaceState"|"pushState") { return 2; }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => 1, "getNamedItemNS" | "removeNamedItemNS" => 2, _ => 0 }; }
-        if self.attribute_names_receiver(object) && method == "setAttributeNS" { return 3; }
         if self.class_list_receiver(object)&&method=="replace"{return 2;}
         if self.class_list_receiver(object) && matches!(method,"item"|"contains"|"supports"|"toggle") { return 1; }
-        if self.has_attributes_receiver(object) && matches!(method,"getAttributeNS"|"hasAttributeNS") {return 2;}
-        if self.has_attributes_receiver(object) && matches!(method,"getAttribute"|"hasAttribute") {return 1;}
-        if self.attribute_names_receiver(object) && matches!(method,"getAttributeNS" | "hasAttributeNS" | "getAttributeNodeNS" | "removeAttributeNS") { return 2; }
         if object == DOCUMENT && method == "createEvent" && self.event_factory_enabled()
             || self.event_receiver(object) && method == "initEvent"
             || self.custom_receiver(object) && method == "initCustomEvent"
@@ -6991,7 +6727,7 @@ impl Host for Bridge<'_> {
             || self.mouse_receiver(object) && method == "initMouseEvent"
         { return 1; }
         if matches!(method, "isDefaultNamespace" | "compareDocumentPosition") && self.namespace_receiver(object) { return 1; }
-        if self.attr_element_receiver(object) && matches!(method, "getAttributeNode" | "removeAttributeNode") { return 1; }
+        if self.attr_element_receiver(object) && method == "removeAttributeNode" { return 1; }
         if collection_handle_index(object).is_some() && matches!(method, "item" | "namedItem")
             || (object == DOCUMENT || node_index(object).is_some() || matches!(self.inert_node_type(object),Some(1|9)))
                 && matches!(method,"getElementsByTagName"|"getElementsByClassName")
@@ -7001,7 +6737,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION && matches!(method, "assign" | "replace") {
             return 1;
         }
-        if node_index(object).is_some() && matches!(method, "setAttribute" | "insertBefore" | "replaceChild") {
+        if node_index(object).is_some() && matches!(method, "insertBefore" | "replaceChild") {
             2
         } else if (object == DOCUMENT || node_index(object).is_some() || matches!(self.inert_node_type(object),Some(1|9|11)))
             && matches!(
@@ -7016,10 +6752,7 @@ impl Host for Bridge<'_> {
             || node_index(object).is_some()
                 && matches!(
                     method,
-                    "getAttribute"
-                        | "hasAttribute"
-                        | "removeAttribute"
-                        | "appendChild"
+                    "appendChild"
                         | "removeChild"
                 )
             || self.node_list_receiver(object) && method=="\0NodeList.item"
@@ -7037,6 +6770,7 @@ impl Host for Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if let Some(described) = script_interface_tables::operation(method) { return described.check(self, object, args); }
         if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
             && !script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))
         {
@@ -7070,17 +6804,6 @@ impl Host for Bridge<'_> {
                 }
                 _ => {}
             }
-        }
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
-            if !self.has_attributes_receiver(object){return Err(("TypeError","Attribute list reads require a genuine Element.".into()));}
-            return self.native_node_access(object);
-        }
-        if method=="toggleAttribute"{
-            if !self.attr_element_receiver(object)&&self.inert_node_type(object)!=Some(1){return Err(("TypeError","toggleAttribute requires a genuine supported Element.".into()));}
-            self.native_node_access(object)?;
-            if self.is_frame_handle(object){return Err(("NotSupportedError","Initial child Element mutation requires its lifecycle hooks.".into()));}
-            let name=script_attribute_names::converted_name(args.first().ok_or(("TypeError","toggleAttribute requires a name.".into()))?)?;
-            return if script_attribute_names::valid_attribute_name_dom(name){Ok(())}else{Err(("InvalidCharacterError","Invalid attribute local name.".into()))};
         }
         if child_node_interface::operation(method){
             if !self.child_node_variadic_receiver(object){return Err(("TypeError","ChildNode method requires a genuine child-node interface.".into()));}
@@ -7182,7 +6905,6 @@ impl Host for Bridge<'_> {
         }
         if matches!(method,TITLE_TEXT_GET|TITLE_TEXT_SET) {return self.native_node_access(object);}
         if let Some(svg)=dom_compat::dataset_accessor(method){return self.validate_dataset_accessor(object,svg);}
-        if script_slottable::slot_operation(method){return self.validate_element_slot(object,method==script_slottable::SLOT_SET);}
         if script_element_id::operation(method){return self.validate_element_id(object,method==script_element_id::SET);}
         if script_element_class_name::operation(method){return self.validate_element_class_name(object,method==script_element_class_name::SET);}
         if script_input_labels::interface(method).is_some(){return self.validate_control_labels(object,method);}
@@ -7358,7 +7080,6 @@ impl Host for Bridge<'_> {
         }
         if matches!(method,"\0NodeList.get.length"|"\0NodeList.item")&&!self.node_list_receiver(object) {return Err(("TypeError","NodeList operation requires a genuine accessible NodeList.".into()));}
         if method=="\0NodeList.item"&&args.is_empty(){return Err(("TypeError","NodeList item requires one argument.".into()));}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){if let Some(name)=args.first(){if !script_attribute_names::valid_attribute_name_dom(script_attribute_names::converted_name(name)?){return Err(("InvalidCharacterError","Invalid attribute local name.".into()));}}}
         if parent_children::operation(method).is_some() && !self.parent_node_receiver(object) {
             return Err(("TypeError","ParentNode getter requires a genuine accessible parent node.".into()));
         }
@@ -7537,15 +7258,8 @@ impl Host for Bridge<'_> {
                 ));
             }
         }
-        if (object == DOCUMENT && method == "getElementById"
-            || node_index(object).is_some()
-                && matches!(method, "getAttribute" | "hasAttribute" | "removeAttribute"))
-            && args.is_empty()
-        {
+        if object == DOCUMENT && method == "getElementById" && args.is_empty() {
             return Err(("TypeError", format!("{method} requires one argument.")));
-        }
-        if node_index(object).is_some() && method == "setAttribute" && args.len() < 2 {
-            return Err(("TypeError", "setAttribute requires two arguments.".into()));
         }
         if object == NAVIGATOR && method == "sendBeacon" {
             let Some(Value::String(source)) = args.first() else {
@@ -7572,6 +7286,7 @@ impl Host for Bridge<'_> {
         property: &str,
         value: &Value,
     ) -> Result<(), (&'static str, String)> {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.check(self, object, value); }
         if property == "cssText" && script_computed_style::index(object).is_some() {
             return if self.computed_style_owner(object) == Some(WINDOW) {
                 Err(("NoModificationAllowedError", "Computed cssText declarations are read-only.".into()))
@@ -7826,6 +7541,7 @@ impl Host for Bridge<'_> {
     }
 
     fn method(&self, object: u32, property: &str) -> Option<&'static str> {
+        if self.described_member(object, property).is_some() { return None; }
         if object == SUBTLE_CRYPTO {
             return (matches!(property, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
                 && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)))
@@ -7842,7 +7558,6 @@ impl Host for Bridge<'_> {
             return match property { "item" => Some("item"), "contains" => Some("contains"), _ => None };
         }
         if object == DOCUMENT_FONTS { return (property == "check").then_some("check"); }
-        if property=="toggleAttribute"&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_node_member(object,property)||script_attr::node_method(property)&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_factory_member(object,property){return None;}
         if matches!(property,"getElementsByTagName"|"getElementsByTagNameNS"|"getElementsByClassName")&&self.form_named_control(object,property){return None;}
@@ -7850,7 +7565,6 @@ impl Host for Bridge<'_> {
         if object==CONSOLE {return match property {"log"=>Some("log"),"info"=>Some("info"),"warn"=>Some("warn"),"error"=>Some("error"),_=>None};}
         if self.xhr_index(object).is_some(){return None;}
 
-        if self.attribute_method_member(object,property){return None;}
         if self.inert_interface(object).is_some() { return self.inert_factory(object, property); }
         if script_inline_style::handle(object) {
             return self.attr_element_receiver(node_handle((object - STYLE_BASE) as usize))
@@ -7892,12 +7606,7 @@ impl Host for Bridge<'_> {
                 .is_some_and(|node| matches!(node.kind, NodeKind::Element { .. }))
         }) {
             return match property {
-                "getAttribute" => Some("getAttribute"),
                 "getElementsByTagName" => Some("getElementsByTagName"),
-                "hasAttribute" => Some("hasAttribute"),
-                "setAttribute" => Some("setAttribute"),
-                "removeAttribute" => Some("removeAttribute"),
-                "toggleAttribute" => Some("toggleAttribute"),
                 "querySelector" => Some("querySelector"),
                 "querySelectorAll" => Some("querySelectorAll"),
                 "matches" => Some("matches"),
@@ -7911,6 +7620,9 @@ impl Host for Bridge<'_> {
     }
 
     fn accepts_receiver(&self, object: u32, method: &str, receiver: u32) -> bool {
+        if let Some(described) = script_interface_tables::operation(method) {
+            return (self.event_target_interface(object) || described.accepts(self, object)) && described.accepts(self, receiver);
+        }
         if object == CRYPTO && matches!(method, "randomUUID" | "getRandomValues") { return receiver == CRYPTO; }
         if object == SUBTLE_CRYPTO && matches!(method, "digest" | "importKey" | "generateKey" | "exportKey" | "sign" | "verify" | "deriveBits" | "deriveKey" | "encrypt" | "decrypt" | "wrapKey" | "unwrapKey") { return receiver == SUBTLE_CRYPTO; }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") {
@@ -7984,13 +7696,6 @@ impl Host for Bridge<'_> {
             }
         }
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
-        if matches!(method,"hasAttributes"|"\0Element.getAttributeNames"|"getAttributeNS"|"hasAttributeNS"|"getAttribute"|"hasAttribute") {
-            return (self.event_target_interface(object)||self.has_attributes_receiver(object))&&self.has_attributes_receiver(receiver);
-        }
-        if matches!(method,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute"|"hasAttributes"|"\0Element.getAttributeNames") {
-            return (self.event_target_interface(object) || self.attr_element_receiver(object))
-                && (self.attr_element_receiver(receiver) || self.inert_node_type(receiver) == Some(1));
-        }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
             return self.event_target_interface(object) && (self.attr_element_receiver(receiver) || self.template_receiver(receiver));
@@ -8003,7 +7708,6 @@ impl Host for Bridge<'_> {
         if matches!(method,TITLE_TEXT_GET|TITLE_TEXT_SET) {return self.event_target_interface(object) && self.title_receiver(receiver);}
         if matches!(method,crate::javascript::document_location_interface::GET|crate::javascript::document_location_interface::SET) {return self.event_target_interface(object)&&self.document_location_owner(receiver).is_some();}
         if let Some(svg)=dom_compat::dataset_accessor(method){return self.event_target_interface(object)&&self.dataset_accessor_receiver(receiver,svg);}
-        if script_slottable::slot_operation(method){return self.event_target_interface(object)&&self.slottable(receiver)==Some(Slottable::Element);}
         if script_element_id::operation(method){return self.event_target_interface(object)&&self.canonical_selector_receiver(receiver);}
         if script_element_class_name::operation(method){return self.event_target_interface(object)&&self.canonical_selector_receiver(receiver);}
         if script_input_labels::interface(method).is_some(){return self.event_target_interface(object)&&self.control_labels_receiver(receiver,method);}
@@ -8184,7 +7888,6 @@ impl Host for Bridge<'_> {
         if self.event_target_interface(object)&&matches!(method,"\0NodeList.get.length"|"\0NodeList.item") {return self.node_list_receiver(receiver);}
         if self.event_target_interface(object)&&script_element_selectors::operation(method).is_some() {return self.selector_operation_receiver(receiver,method);}
         if self.event_target_interface(object) {
-            if script_slottable::slot_operation(method) {return self.slottable(receiver) == Some(Slottable::Element);}
             if let Some(interface) = Slottable::getter(method) {return self.slottable(receiver) == Some(interface);}
             if let Some((family,_))=script_element_siblings::operation(method) {return self.element_sibling_family(receiver)==Some(family);}
         }
@@ -8276,7 +7979,7 @@ impl Host for Bridge<'_> {
             // event does not revoke borrowing; the actual receiver must be live.
             return (EVENT_BASE..self.state.next_event).contains(&object) && self.event_receiver(receiver);
         }
-        if matches!(method, "getAttributeNS" | "hasAttributeNS" | "getAttributeNode" | "getAttributeNodeNS" | "removeAttributeNS" | "setAttributeNS" | "removeAttributeNode" | "setAttributeNode" | "setAttributeNodeNS" | "hasAttributes") {
+        if matches!(method, "removeAttributeNode" | "setAttributeNode" | "setAttributeNodeNS") {
             return self.attr_element_receiver(object) && self.attr_element_receiver(receiver);
         }
         if matches!(method, "isDefaultNamespace" | "compareDocumentPosition") {
@@ -9063,6 +8766,7 @@ impl Host for Bridge<'_> {
         if self.frame_ancestor_origin(object).is_some() {
             return Ok(matches!(property, "0" | "length" | "item" | "contains"));
         }
+        if self.described_property(object, property).is_some() { return Ok(false); }
         if self.dataset_accessor_member(object,property){self.state.work(1)?;return Ok(false);}
         if self.canonical_attribute_node_member(object,property){return Ok(false);}
         if self.canonical_attr_member(object,property){return Ok(false);}
@@ -9366,11 +9070,7 @@ impl Host for Bridge<'_> {
                         | "querySelectorAll"
                         | "matches"
                         | "closest"
-                        | "getAttribute"
                         | "getElementsByTagName"
-                        | "hasAttribute"
-                        | "setAttribute"
-                        | "removeAttribute"
                         | "addEventListener"
                         | "removeEventListener"
                 ) || tag(self.doc, node) == "form"
@@ -9605,7 +9305,7 @@ impl Host for Bridge<'_> {
         if script_computed_style::index(object).is_some() {return self.computed_style_get(object,property);}
         if self.node_list_iteration_member(object,property)&&property!="length" {return Ok(Value::Undefined);}
         if self.element_selector_member(object,property) {return Ok(Value::Undefined);}
-        if self.element_slot_lookup(object,property) || self.assigned_slot_lookup(object,property) || self.text_prototype_property(object,property) {return Ok(Value::Undefined);}
+        if self.described_property(object,property).is_some() || self.assigned_slot_lookup(object,property) || self.text_prototype_property(object,property) {return Ok(Value::Undefined);}
         if self.node_tree_method_member(object,property) {return Ok(Value::Undefined);}
         if script_named_map::element(object).is_some() { return self.named_map_get(object, property); }
         if script_class_list::element(object).is_some() { return self.class_list_get(object,property); }
@@ -10032,6 +9732,7 @@ impl Host for Bridge<'_> {
     fn prepare_character_data_edit(&mut self,target:u32,method:&str,args:&[Value])->Result<crate::javascript::NativeCharacterDataEdit,String>{self.native_character_edit(target,method,args)}
     fn set_character_data_splice(&mut self,target:u32,value:Value,offset:usize,removed:usize,inserted:usize)->Result<(),String>{self.write_character_splice(target,value,offset,removed,inserted)}
     fn set(&mut self, object: u32, property: &str, value: Value) -> Result<(), String> {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.run(self, object, value); }
         if self.file_reader_handler_event(object, property).is_some() {
             return self.set_handler(object, property, value).map(|_| ());
         }
@@ -10047,7 +9748,6 @@ impl Host for Bridge<'_> {
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object){return self.anchor_reflection_set(object,property,&value);}
         if self.charset_member(object, property) { return self.charset_reflection_set(object, &value); }
         if self.meta_member(object, property) { return self.meta_set(object, meta_attribute(property).unwrap(), &value); }
-        if property=="slot"&&self.slottable(object)==Some(Slottable::Element){return self.element_slot_set(object,&value);}
         if property=="id"&&self.canonical_selector_receiver(object){return self.element_id_set(object,&value);}
         if property=="className"&&self.canonical_selector_receiver(object){return self.element_class_name_set(object,&value);}
         if self.html_label_for_member(object,property){return self.html_label_for_set(object,&value);}
@@ -10507,6 +10207,7 @@ impl Host for Bridge<'_> {
     }
 
     fn call(&mut self, object: u32, method: &str, args: &[Value]) -> Result<Value, String> {
+        if let Some(described) = script_interface_tables::operation(method) { return described.run(self, object, args); }
         if object == LOCATION_ANCESTOR_ORIGINS {
             self.state.work(1)?;
             return match method {
@@ -10544,7 +10245,7 @@ impl Host for Bridge<'_> {
         if method==text_whole::GETTER{return self.native_whole_text(object);}
         if method==character_substring::METHOD{return self.native_substring_data(object,args);}
         if object==WINDOW&&method=="Document"{return self.create_generic_document();}
-        if script_attr::node_method(method){return match method{"getAttributeNode"=>self.get_attribute_node(object,args),"getAttributeNodeNS"=>self.get_attribute_node_ns(object,args),"removeAttributeNode"=>self.remove_attribute_node(object,args),_=>self.set_attribute_node(object,args)};}
+        if script_attr::node_method(method){return if method=="removeAttributeNode"{self.remove_attribute_node(object,args)}else{self.set_attribute_node(object,args)};}
         if let Some((name,setter))=script_attr::member_operation(method){return if setter{Err("Attr setters require the native conversion transaction.".into())}else{self.attr_get(object,name)};}
         if let Some(ns)=script_attr::factory_operation(method){return self.create_attribute_for_document(object,args,ns);}
         if let Some((query, _)) = dom_collections::operation(method) {
@@ -10611,10 +10312,6 @@ impl Host for Bridge<'_> {
         if object == WINDOW && method == "ProcessingInstruction" {
             return self.create_processing_instruction(DOCUMENT, args);
         }
-        if method=="hasAttributes" {return self.native_has_attributes(object);}
-        if matches!(method,"getAttribute"|"hasAttribute")&&self.frame_traversal_node_type(object)==Some(1){return self.child_qualified_attribute_read(object,args,method=="hasAttribute");}
-        if method=="hasAttributeNS" {return self.has_attribute_ns(object,args);}
-        if method=="getAttributeNS" && self.frame_traversal_node_type(object)==Some(1) {return self.get_attribute_ns(object,args);}
         if method == script_inert_documents::GET { return self.get(object, "implementation"); }
         if object == WINDOW && method == script_inert_documents::parser::CONSTRUCTOR { return self.create_dom_parser(); }
         if method == script_inert_documents::parser::PARSE && self.inert_parser(object) { return self.parse_inert_document(args); }
@@ -10624,15 +10321,6 @@ impl Host for Bridge<'_> {
         if matches!(placeholder::operation(method),Some((_,false))){return self.placeholder_get(object);}
         if method == script_inert_documents::HAS_FEATURE { return Ok(Value::Bool(true)); }
         if self.inert_factory(object, method).is_some() { return self.inert_create_node(object, method, args); }
-        if self.inert_node_type(object)==Some(1)&&matches!(method,"getAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"){return match method{"getAttributeNS"=>self.get_attribute_ns(object,args),"getAttributeNodeNS"=>self.get_attribute_node_ns(object,args),"setAttributeNS"=>self.set_attribute_ns(object,args),_=>self.remove_attribute_ns(object,args)};}
-        if method=="setAttribute"&&self.inert_node_type(object)==Some(1){return self.set_inert_attribute(object,args);}
-        if matches!(method,"getAttribute"|"getAttributeNode"|"hasAttribute"|"removeAttribute") && self.inert_node_type(object) == Some(1) {
-            let argument=args.first().ok_or("Attribute operation requires one argument.")?;
-            if method=="getAttributeNode"{return self.get_attribute_node(object,args);}
-            if method=="removeAttribute"{return self.remove_inert_attribute(object,argument);}
-            let value=self.inert_element_attribute(object,argument)?;
-            return Ok(if method=="hasAttribute"{Value::Bool(!matches!(value,Value::Null))}else{value});
-        }
         if method == ELEMENT_INNER_HTML_GET {
             return self.get(object, "innerHTML");
         }
@@ -10953,8 +10641,6 @@ impl Host for Bridge<'_> {
             if self.element_sibling_family(object)!=Some(family) {return Err("Element sibling getter has an incompatible native receiver.".into());}
             return self.element_sibling(object,next);
         }
-        if method == script_slottable::SLOT_GET {return self.element_slot_get(object);}
-        if method == script_slottable::SLOT_SET {return Err("Element.slot setter requires the native conversion transaction.".into());}
         if let Some(interface) = Slottable::getter(method) {return self.assigned_slot(object, interface);}
         if let Some(offset) = Offset::getter(method) {return self.html_offset(object, offset);}
         if let Some((name, false)) = script_scroll_offsets::accessor(method) {
@@ -11336,34 +11022,7 @@ impl Host for Bridge<'_> {
                 }
             ));
         }
-        let node = self.node(object)?;
-        if matches!(method, "getAttribute" | "hasAttribute" | "setAttribute" | "removeAttribute") {
-            let count = if method == "setAttribute" { 2 } else { 1 };
-            if args.len() < count { return Err("Wrong number of attribute arguments.".into()); }
-            let text = self.dom_text(&args[0])?;
-            let namespace = self.doc.nodes[node].namespace;
-            let qualified = self.method_qualified_attribute_name(node, method, text)?;
-            let slot = self.raw_attribute_slot(node, &qualified)?;
-            // Uncertain foreign parser contexts retain their existing raw
-            // mutation policy; only known element namespaces prove absence.
-            if method == "removeAttribute" && namespace.element_uri().is_some() {
-                return self.remove_attribute_at(node, slot);
-            }
-            if matches!(method, "getAttribute" | "hasAttribute") {
-                if method == "hasAttribute" { return Ok(Value::Bool(slot.is_some())); }
-                let Some(slot) = slot else { return Ok(Value::Null); };
-                let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
-                let value = &attrs[slot].value;
-                if value.logical_bytes() > self.state.limits.host.string_bytes { return Err("Attribute value exceeds the host string bound.".into()); }
-                self.state.copies(value.logical_bytes())?;
-                return Self::dom_string_copy(value);
-            }
-            let name = if let Some(slot) = slot { self.copy_attribute_name(node, slot)? }
-                else { crate::html::AttributeName::unqualified_dom(qualified) };
-            let value = if method == "setAttribute" { Some(self.dom_text(&args[1])?) } else { None };
-            self.public_dom_attribute(node,name,value,script_attr::InputPreparation::Pending)?;
-            return Ok(Value::Undefined);
-        }
+        self.node(object)?;
         Err(format!("DOM method {method:?} is not supported."))
     }
 }
@@ -11728,173 +11387,6 @@ fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
     if !items.complete() { return Err("Inline style has an unterminated string or function.".into()); }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "script_compat_tests.rs"]
-mod compatibility_tests;
-
-#[cfg(test)]
-#[path = "script_dom_implementation_feature_tests.rs"]
-mod dom_implementation_feature_tests;
-
-#[cfg(test)]
-#[path="script_dom_implementation_own_properties_tests.rs"]
-mod dom_implementation_own_properties_tests;
-
-#[cfg(test)]
-#[path="script_domparser_own_properties_tests.rs"]
-mod domparser_own_properties_tests;
-
-#[cfg(test)]
-#[path="script_named_map_setter_tests.rs"]
-mod named_map_setter_tests;
-
-#[cfg(test)]
-#[path="script_named_map_remover_tests.rs"]
-mod named_map_remover_tests;
-
-#[cfg(test)]
-#[path="script_element_toggle_attribute_tests.rs"]
-mod element_toggle_attribute_tests;
-
-#[cfg(test)]
-#[path = "script_child_nodes_tests.rs"]
-mod script_child_nodes_tests;
-
-#[cfg(test)]
-#[path = "script_assigned_slot_tests.rs"]
-mod script_assigned_slot_tests;
-
-#[cfg(test)]
-#[path = "script_inner_text_tests.rs"]
-mod script_inner_text_tests;
-
-#[cfg(test)]
-#[path = "script_assigned_slot_realm_tests.rs"]
-mod script_assigned_slot_realm_tests;
-
-#[cfg(test)]
-#[path = "script_text_construction_tests.rs"]
-mod script_text_construction_tests;
-
-#[cfg(test)]
-#[path = "script_computed_style_tests.rs"]
-mod script_computed_style_tests;
-
-#[cfg(test)]
-#[path = "script_computed_style_protocol_tests.rs"]
-mod script_computed_style_protocol_tests;
-
-#[cfg(test)]
-#[path = "script_computed_overflow_tests.rs"]
-mod script_computed_overflow_tests;
-
-#[cfg(test)]
-#[path = "script_computed_position_tests.rs"]
-mod script_computed_position_tests;
-#[cfg(test)]
-#[path = "script_computed_opacity_tests.rs"]
-mod script_computed_opacity_tests;
-
-#[cfg(test)]
-#[path = "script_selector_negation_tests.rs"]
-mod script_selector_negation_tests;
-
-#[cfg(test)]
-#[path = "script_selector_negation_protocol_tests.rs"]
-mod script_selector_negation_protocol_tests;
-
-#[cfg(test)]
-#[path = "script_dom_object_string_tests.rs"]
-mod script_dom_object_string_tests;
-
-#[cfg(test)]
-#[path = "script_dom_object_string_protocol_tests.rs"]
-mod script_dom_object_string_protocol_tests;
-
-#[cfg(test)]
-#[path = "script_container_object_string_tests.rs"]
-mod script_container_object_string_tests;
-
-#[cfg(test)]
-#[path = "script_container_object_realm_tests.rs"]
-mod script_container_object_realm_tests;
-
-#[cfg(test)]
-#[path = "script_svg_element_interface_tests.rs"]
-mod script_svg_element_interface_tests;
-
-#[cfg(test)]
-#[path = "script_offset_parent_tests.rs"]
-mod script_offset_parent_tests;
-
-#[cfg(test)]
-#[path = "script_offset_coordinate_tests.rs"]
-mod script_offset_coordinate_tests;
-
-#[cfg(test)]
-#[path = "script_scroll_offset_tests.rs"]
-mod script_scroll_offset_tests;
-
-#[cfg(test)]
-#[path = "script_node_list_iteration_tests.rs"]
-mod script_node_list_iteration_tests;
-
-#[cfg(test)]
-#[path = "script_node_list_iteration_protocol_tests.rs"]
-mod script_node_list_iteration_protocol_tests;
-
-#[cfg(test)]
-#[path = "script_document_node_tests.rs"]
-mod script_document_node_tests;
-
-#[cfg(test)]
-#[path = "script_element_sibling_tests.rs"]
-mod script_element_sibling_tests;
-
-#[cfg(test)]
-#[path = "script_element_sibling_protocol_tests.rs"]
-mod script_element_sibling_protocol_tests;
-
-#[cfg(test)]
-#[path = "script_element_sibling_security_tests.rs"]
-mod script_element_sibling_security_tests;
-
-#[cfg(test)]
-#[path = "script_element_selector_prototype_tests.rs"]
-mod script_element_selector_prototype_tests;
-
-#[cfg(test)]
-#[path = "script_element_selector_protocol_tests.rs"]
-mod script_element_selector_protocol_tests;
-
-#[cfg(test)]
-#[path = "script_element_selector_security_tests.rs"]
-mod script_element_selector_security_tests;
-
-#[cfg(test)]
-#[path = "script_document_own_properties_tests.rs"]
-mod script_document_own_properties_tests;
-
-#[cfg(test)]
-#[path = "script_document_own_descriptor_tests.rs"]
-mod script_document_own_descriptor_tests;
-
-#[cfg(test)]
-#[path = "script_document_prebound_methods_tests.rs"]
-mod script_document_prebound_methods_tests;
-
-#[cfg(test)]
-#[path = "script_document_dispatch_tests.rs"]
-mod script_document_dispatch_tests;
-
-#[cfg(test)]
-#[path = "script_comment_tests.rs"]
-mod script_comment_tests;
-
-#[cfg(test)]
-#[path = "script_background_style_tests.rs"]
-mod background_style_tests;
 
 #[cfg(test)]
 mod tests {
@@ -14980,1886 +14472,16 @@ mod browser_budget_tests {
     }
 }
 
-#[cfg(test)]
-#[path = "script_timer_global_tests.rs"]
-mod timer_global_tests;
-
-#[cfg(test)]
-#[path = "script_canvas_dimension_tests.rs"]
-mod canvas_dimension_tests;
-
-#[cfg(test)]
-#[path = "script_canvas_protocol_tests.rs"]
-mod canvas_protocol_tests;
-
-#[cfg(test)]
-#[path="script_element_attribute_storage_tests.rs"]
-mod element_attribute_storage_tests;
-
-#[cfg(test)]
-#[path="script_attribute_payload_tests.rs"]
-mod attribute_payload_tests;
-
-#[cfg(test)]
-#[path="script_named_map_reflection_tests.rs"]
-mod script_named_map_reflection_tests;
-#[cfg(test)]
-#[path="script_passive_classname_attributes_tests.rs"]
-mod script_passive_classname_attributes_tests;
-#[cfg(test)]
-#[path="script_passive_focus_attributes_tests.rs"]
-mod script_passive_focus_attributes_tests;
-#[cfg(test)]
-#[path="script_focus_event_tests.rs"]
-mod script_focus_event_tests;
-#[cfg(test)]
-#[path="script_keyboard_event_tests.rs"]
-mod script_keyboard_event_tests;
-
-#[cfg(test)]
-#[path = "script_range_tests.rs"]
-mod range_tests;
-
-#[cfg(test)]
-#[path="script_xhr_tests.rs"]
-mod script_xhr_tests;
-#[cfg(test)]
-#[path="script_file_reader_tests.rs"]
-mod script_file_reader_tests;
-
-#[cfg(test)]
-#[path="script_animation_event_tests.rs"]
-mod animation_event_tests;
-
-#[cfg(test)]
-#[path="script_wheel_event_tests.rs"]
-mod wheel_event_tests;
-
-#[cfg(test)]
-#[path="script_nested_template_tests.rs"]
-mod nested_template_tests;
-
-#[cfg(test)]
-#[path="script_error_event_tests.rs"]
-mod error_event_tests;
-
-#[cfg(test)]
-#[path="script_inert_selector_tests.rs"]
-mod inert_selector_tests;
-
-#[cfg(test)]
-#[path="script_passive_html_import_tests.rs"]
-mod passive_html_import_tests;
-
-#[cfg(test)]
-#[path="script_native_control_import_tests.rs"]
-mod native_control_import_tests;
-
-#[path="script_svg_dom.rs"]
-mod svg_dom;
-
-#[cfg(test)]
-#[path="script_dynamic_svg_tests.rs"]
-mod dynamic_svg_tests;
-
-#[cfg(test)]
-#[path="script_inert_observation_tests.rs"]
-mod inert_observation_tests;
-
-#[cfg(test)]
-#[path="script_content_observation_tests.rs"]
-mod content_observation_tests;
-
-#[path="script_content_observation.rs"]
-mod content_observation;
-
-#[cfg(test)]
-#[path="script_attribute_notification_tests.rs"]
-mod attribute_notification_tests;
-
-#[path="script_attribute_notifications.rs"]
-mod attribute_notifications;
-
-#[cfg(test)]
-#[path="script_style_slot_notification_tests.rs"]
-mod style_slot_notification_tests;
-
-#[cfg(test)]
-#[path="script_transient_observation_tests.rs"]
-mod transient_observation_tests;
-
-#[cfg(test)]
-#[path="script_placeholder_tests.rs"]
-mod placeholder_tests;
-
-#[path="script_placeholder.rs"]
-mod placeholder;
-
-#[cfg(test)]
-#[path="script_computed_presentation_tests.rs"]
-mod computed_presentation_tests;
-
-#[cfg(test)]
-#[path="script_css_text_tests.rs"]
-mod css_text_tests;
-
-#[path="script_css_text.rs"]
-mod css_text;
-
-#[cfg(test)]
-#[path="script_structural_selector_tests.rs"]
-mod structural_selector_tests;
-
-#[cfg(test)]
-#[path="script_native_focus_selector_tests.rs"]
-mod native_focus_selector_tests;
-
-#[cfg(test)]
-#[path="script_visibility_hit_tests.rs"]
-mod visibility_hit_tests;
-
-#[cfg(test)]
-#[path="script_stacking_tests.rs"]
-mod stacking_tests;
-
-#[cfg(test)]
-#[path="script_html_reflector_tests.rs"]
-mod html_reflector_tests;
-
-#[path="script_html_reflections.rs"]
-mod html_reflections;
-
-#[cfg(test)]
-#[path="script_tab_index_reflection_tests.rs"]
-mod tab_index_reflection_tests;
-
-#[path="script_aria_reflections.rs"]
-mod aria_reflections;
-
-#[cfg(test)]
-#[path="script_aria_reflection_tests.rs"]
-mod aria_reflection_tests;
-
-#[cfg(test)]
-#[path="script_replace_self_tests.rs"]
-mod replacement_self_tests;
-
-#[cfg(test)]
-#[path="script_svg_style_geometry_tests.rs"]
-mod svg_style_geometry_tests;
-
-#[cfg(test)]
-#[path="script_console_diagnostics_tests.rs"]
-mod console_diagnostics_tests;
-
-#[path="script_document_active_element.rs"]
-mod document_active_element;
-
-#[cfg(test)]
-#[path="script_document_active_element_tests.rs"]
-mod document_active_element_tests;
-
-#[cfg(test)]
-#[path="script_character_data_properties_tests.rs"]
-mod character_data_properties_tests;
-
-#[cfg(test)]
-#[path="script_svg_author_properties_tests.rs"]
-mod svg_author_properties_tests;
-
-#[cfg(test)]
-#[path="script_fragment_author_prototype_tests.rs"]
-mod fragment_author_prototype_tests;
-
-#[cfg(test)]
-#[path="script_native_wrapper_prototype_tests.rs"]
-mod native_wrapper_prototype_tests;
-
-#[cfg(test)]
-#[path="script_event_author_prototype_tests.rs"]
-mod event_author_prototype_tests;
-
-#[cfg(test)]
-#[path="script_node_base_uri_tests.rs"]
-mod node_base_uri_tests;
-
-#[path="script_node_base_uri.rs"]
-mod node_base_uri;
-
-#[cfg(test)]
-#[path="script_custom_host_content_tests.rs"]
-mod custom_host_content_tests;
-
-#[cfg(test)]
-#[path="script_native_document_records_tests.rs"]
-mod native_document_records_tests;
-
 use script_inert_documents::element_names;
-
-#[cfg(test)]
-#[path="script_native_expanded_names_tests.rs"]
-mod native_expanded_names_tests;
 
 use script_inert_documents::xml_documents;
 
-#[cfg(test)]
-#[path="script_native_xml_document_tests.rs"]
-mod native_xml_document_tests;
-#[cfg(test)]
-#[path="script_native_cdata_tests.rs"]
-mod native_cdata_tests;
-#[cfg(test)]
-#[path="script_xml_doctype_adoption_tests.rs"]
-mod xml_doctype_adoption_tests;
-#[cfg(test)]
-#[path="script_document_children_tests.rs"]
-mod document_children_tests;
-#[cfg(test)]
-#[path="script_document_clone_tests.rs"]
-mod document_clone_tests;
-#[cfg(test)]
-#[path="script_node_adoption_tests.rs"]
-mod node_adoption_tests;
-#[cfg(test)]
-#[path="script_inert_direct_insertion_tests.rs"]
-mod inert_direct_insertion_tests;
-#[cfg(test)]
-#[path="script_xml_factory_root_identity_tests.rs"]
-mod xml_factory_root_identity_tests;
-#[cfg(test)]
-#[path="script_domparser_node_identity_tests.rs"]
-mod domparser_node_identity_tests;
-#[cfg(test)]
-#[path="script_inert_attribute_factory_tests.rs"]
-mod inert_attribute_factory_tests;
-#[cfg(test)]
-#[path="script_inert_attribute_attachment_tests.rs"]
-mod inert_attribute_attachment_tests;
-
-#[cfg(test)]
-#[path="script_inert_foreign_attribute_tests.rs"]
-mod inert_foreign_attribute_tests;
-
-#[cfg(test)]
-#[path="script_attribute_namespace_tests.rs"]
-mod attribute_namespace_tests;
-
-#[cfg(test)]
-#[path="script_attribute_name_tests.rs"]
-mod attribute_name_tests;
-
-#[cfg(test)]
-#[path="script_attribute_clone_tests.rs"]
-mod attribute_clone_tests;
-
-#[cfg(test)]
-#[path="script_element_name_units_tests.rs"]
-mod element_name_units_tests;
-
-#[cfg(test)]
-#[path="script_attribute_filter_units_tests.rs"]
-mod attribute_filter_units_tests;
-
-#[cfg(test)]
-#[path="script_inert_document_import_tests.rs"]
-mod inert_document_import_tests;
-
-#[cfg(test)]
-#[path="script_template_document_owner_tests.rs"]
-mod template_document_owner_tests;
-
-#[cfg(test)]
-#[path="script_inert_template_import_tests.rs"]
-mod inert_template_import_tests;
-
-#[cfg(test)]
-#[path="script_generic_document_tests.rs"]
-mod generic_document_tests;
-
-#[cfg(test)]
-#[path="script_document_template_clone_tests.rs"]
-mod document_template_clone_tests;
-
-#[cfg(test)]
-#[path="script_template_document_children_tests.rs"]
-mod template_document_children_tests;
-
-#[cfg(test)]
-#[path="script_loaded_document_clone_tests.rs"]
-mod loaded_document_clone_tests;
-#[cfg(test)]
-#[path="script_foreign_content_tests.rs"]
-mod foreign_content_tests;
-#[cfg(test)]
-#[path="script_html_tokenizer_tests.rs"]
-mod html_tokenizer_tests;
-#[cfg(test)]
-#[path="script_template_host_children_tests.rs"]
-mod template_host_children_tests;
-
-#[cfg(test)]
-#[path="script_node_namespace_lookup_tests.rs"]
-mod node_namespace_lookup_tests;
-
-#[cfg(test)]
-#[path="script_pi_domstring_validation_tests.rs"]
-mod pi_domstring_validation_tests;
-
-#[cfg(test)]
-#[path="script_character_substring_tests.rs"]
-mod character_substring_tests;
-
-#[cfg(test)]
-#[path="script_character_splice_tests.rs"]
-mod character_splice_tests;
-
-#[cfg(test)]
-#[path="script_text_whole_tests.rs"]
-mod text_whole_tests;
-
-#[cfg(test)]
-#[path="script_text_split_tests.rs"]
-mod text_split_tests;
-
-#[cfg(test)]
-#[path="script_shared_normalize_tests.rs"]
-mod shared_normalize_tests;
-
-#[cfg(test)]
-#[path="script_node_equality_tests.rs"]
-mod node_equality_tests;
-
-#[cfg(test)]
-#[path="script_inert_position_tests.rs"]
-mod inert_position_tests;
-
-#[cfg(test)]
-#[path="script_inert_attribute_units_tests.rs"]
-mod inert_attribute_units_tests;
-
-#[cfg(test)]
-#[path="script_identifier_lookup_tests.rs"]
-mod identifier_lookup_tests;
-
-#[cfg(test)]
-#[path = "script_token_list_exact_reads_tests.rs"]
-mod token_list_exact_reads_tests;
-
-#[path = "script_token_list_reads.rs"]
-mod token_list_reads;
-
-#[cfg(test)]
-#[path = "script_token_list_interface_tests.rs"]
-mod token_list_interface_tests;
-
-#[cfg(test)]
-#[path="script_html_class_domstring_tests.rs"]
-mod html_class_domstring_tests;
-
-#[cfg(test)]
-#[path="script_token_list_exact_mutation_tests.rs"]
-mod token_list_exact_mutation_tests;
-
-#[path="script_token_list_mutation.rs"]
-mod token_list_mutation;
-
-#[cfg(test)]
-#[path="script_token_list_toggle_tests.rs"]
-mod token_list_toggle_tests;
-
-#[cfg(test)]
-#[path="script_token_list_replace_tests.rs"]
-mod token_list_replace_tests;
-
-#[cfg(test)]
-#[path="script_token_list_for_each_tests.rs"]
-mod token_list_for_each_tests;
-
-#[cfg(test)]
-#[path="script_node_list_for_each_tests.rs"]
-mod node_list_for_each_tests;
-
-#[cfg(test)]
-#[path="script_node_list_item_tests.rs"]
-mod node_list_item_tests;
-
-#[cfg(test)]
-#[path="script_html_title_domstring_tests.rs"]
-mod html_title_domstring_tests;
-
-#[cfg(test)]
-#[path="script_html_language_domstring_tests.rs"]
-mod html_language_domstring_tests;
-
-#[cfg(test)]
-#[path="script_css_id_exact_tests.rs"]
-mod css_id_exact_tests;
-
-#[cfg(test)]
-#[path="script_collection_named_exact_tests.rs"]
-mod collection_named_exact_tests;
-
-#[cfg(test)]
-#[path="script_collection_reflect_definition_tests.rs"]
-mod collection_reflect_definition_tests;
-
-#[cfg(test)]
-#[path="script_native_ordinary_reflect_definition_tests.rs"]
-mod native_ordinary_reflect_definition_tests;
-
-#[cfg(test)]
-#[path="script_native_ordinary_reflect_get_tests.rs"]
-mod native_ordinary_reflect_get_tests;
-
-#[cfg(test)]
-#[path="script_native_ordinary_reflect_set_tests.rs"]
-mod native_ordinary_reflect_set_tests;
-
-#[cfg(test)]
-#[path="script_form_named_exact_tests.rs"]
-mod form_named_exact_tests;
-
-#[cfg(test)]
-#[path="script_element_id_accessor_tests.rs"]
-mod element_id_accessor_tests;
-
-#[path="script_element_id.rs"]
-mod script_element_id;
-
-#[cfg(test)]
-#[path="script_form_owner_id_exact_tests.rs"]
-mod form_owner_id_exact_tests;
-#[cfg(test)]
-#[path="script_html_id_domstring_tests.rs"]
-mod html_id_domstring_tests;
-#[cfg(test)]
-#[path="script_html_id_materialization_tests.rs"]
-mod html_id_materialization_tests;
-#[cfg(test)]
-#[path="script_live_name_domstring_tests.rs"]
-mod live_name_domstring_tests;
-
-#[path="script_form_id_guards.rs"]
-mod form_id_guards;
-
-#[cfg(test)]
-#[path="script_document_name_method_tests.rs"]
-mod document_name_method_tests;
-
-#[cfg(test)]
-#[path="script_owned_name_list_tests.rs"]
-mod owned_name_list_tests;
-
-#[cfg(test)]
-#[path="script_passive_name_domstring_tests.rs"]
-mod passive_name_domstring_tests;
-
-#[cfg(test)]
-#[path="script_passive_name_materialization_tests.rs"]
-mod passive_name_materialization_tests;
-
-#[cfg(test)]
-#[path="script_html_metadata_materialization_tests.rs"]
-mod html_metadata_materialization_tests;
-
-#[cfg(test)]
-#[path="script_element_class_name_accessor_tests.rs"]
-mod element_class_name_accessor_tests;
-
-#[path="script_element_class_name.rs"]
-mod script_element_class_name;
-#[path="script_element_class_list.rs"]
-mod script_element_class_list;
-#[path="script_output_html_for.rs"]
-mod script_output_html_for;
-#[path="script_output_form.rs"]
-mod script_output_form;
-#[path="script_output_metadata.rs"]
-mod script_output_metadata;
-#[cfg(test)]
-#[path="script_element_class_list_accessor_tests.rs"]
-mod element_class_list_accessor_tests;
-#[cfg(test)]
-#[path="script_inert_html_class_list_tests.rs"]
-mod inert_html_class_list_tests;
-#[cfg(test)]
-#[path="script_inert_element_properties_tests.rs"]
-mod inert_element_properties_tests;
-
-#[cfg(test)]
-#[path="script_inert_foreign_class_list_tests.rs"]
-mod inert_foreign_class_list_tests;
-
-#[cfg(test)]
-#[path="script_inert_reflection_namespace_tests.rs"]
-mod inert_reflection_namespace_tests;
-
-#[cfg(test)]
-#[path="script_aria_domstring_reflection_tests.rs"]
-mod aria_domstring_reflection_tests;
-
-#[cfg(test)]
-#[path="script_html_aria_domstring_tests.rs"]
-mod html_aria_domstring_tests;
-
-#[cfg(test)]
-#[path="script_html_label_for_domstring_tests.rs"]
-mod html_label_for_domstring_tests;
-
-#[cfg(test)]
-#[path="script_html_label_for_accessor_tests.rs"]
-mod html_label_for_accessor_tests;
-
-#[path="script_label_html_for.rs"]
-mod script_label_html_for;
-
-#[cfg(test)]
-#[path="script_html_label_control_tests.rs"]
-mod script_html_label_control_tests;
-
-
 use script_inert_documents::label_control as script_label_control;
-
-#[cfg(test)]
-#[path="script_html_label_form_tests.rs"]
-mod html_label_form_tests;
 
 use script_inert_documents::label_control::label_form as script_label_form;
 
-#[cfg(test)]
-#[path="script_html_input_labels_tests.rs"]
-mod html_input_labels_tests;
-
 use script_inert_documents::label_control::input_labels as script_input_labels;
 
-#[cfg(test)]
-#[path="script_button_textarea_labels_tests.rs"]
-mod button_textarea_labels_tests;
-
-#[cfg(test)]
-#[path="script_remaining_builtin_labels_tests.rs"]
-mod remaining_builtin_labels_tests;
-
-#[cfg(test)]
-#[path="script_output_for_domstring_tests.rs"]
-mod output_for_domstring_tests;
-
-#[cfg(test)]
-#[path="script_output_html_for_tests.rs"]
-mod output_html_for_tests;
-
-#[cfg(test)]
-#[path="script_output_form_tests.rs"]
-mod output_form_tests;
-
-#[cfg(test)]
-#[path="script_output_name_type_tests.rs"]
-mod output_name_type_tests;
-
-#[cfg(test)]
-#[path="script_output_text_replacement_tests.rs"]
-mod output_text_replacement_tests;
-
-#[path="script_text_replacement.rs"]
-mod script_text_replacement;
-
-#[cfg(test)]
-#[path="script_descendant_text_tests.rs"]
-mod descendant_text_tests;
-
-#[path="script_text_content.rs"]
-mod script_text_content;
-
-#[cfg(test)]
-#[path="script_output_value_default_tests.rs"]
-mod output_value_default_tests;
-
-#[path="script_output_value.rs"]
-mod script_output_value;
-
-#[path="script_output_reset.rs"]
-mod script_output_reset;
 pub(crate) use script_output_reset::reset_form;
 
-#[cfg(test)]
-#[path="script_output_reset_tests.rs"]
-mod output_reset_tests;
-
-#[cfg(test)]
-#[path="script_output_form_attribute_tests.rs"]
-mod output_form_attribute_tests;
-
-#[cfg(test)]
-#[path="script_output_validation_tests.rs"]
-mod output_validation_tests;
-
-#[path="script_output_validation.rs"]
-mod script_output_validation;
-
-#[cfg(test)]
-#[path="script_output_validity_state_tests.rs"]
-mod output_validity_state_tests;
-
-#[path="script_output_validity_state.rs"]
-mod script_output_validity_state;
-
-#[cfg(test)]
-#[path="script_control_form_accessor_tests.rs"]
-mod control_form_accessor_tests;
-
-#[path="script_control_form.rs"]
-mod script_control_form;
-
-#[cfg(test)]
-#[path="script_control_type_tests.rs"]
-mod control_type_tests;
-
-#[path="script_control_type.rs"]
-mod script_control_type;
-
-#[cfg(test)]
-#[path="script_form_length_tests.rs"]
-mod form_length_tests;
-
 use script_inert_documents::label_control::form_length as script_form_length;
-
-#[cfg(test)]
-#[path="script_fieldset_metadata_tests.rs"]
-mod fieldset_metadata_tests;
-
-#[path="script_fieldset.rs"]
-mod script_fieldset;
-
-#[cfg(test)]
-#[path="script_fieldset_name_tests.rs"]
-mod fieldset_name_tests;
-
-#[cfg(test)]
-#[path="script_fieldset_disabled_tests.rs"]
-mod fieldset_disabled_tests;
-
-#[cfg(test)]
-#[path="script_fieldset_validation_tests.rs"]
-mod fieldset_validation_tests;
-
-#[path="script_fieldset_validation.rs"]
-mod script_fieldset_validation;
-
-#[cfg(test)]
-#[path="script_fieldset_validity_tests.rs"]
-mod fieldset_validity_tests;
-
-#[cfg(test)]
-#[path="script_fieldset_form_attribute_tests.rs"]
-mod fieldset_form_attribute_tests;
-
-#[cfg(test)]
-#[path="script_legend_form_tests.rs"]
-mod legend_form_tests;
-
-#[path="script_legend_form.rs"]
-mod script_legend_form;
-
-#[cfg(test)]
-#[path="script_progress_numeric_tests.rs"]
-mod progress_numeric_tests;
-
-#[path="script_progress_numeric.rs"]
-mod script_progress_numeric;
-
-#[cfg(test)]
-#[path="script_meter_numeric_tests.rs"]
-mod meter_numeric_tests;
-
-#[path="script_meter_numeric.rs"]
-mod script_meter_numeric;
-
-#[cfg(test)]
-#[path="script_gauge_lifecycle_tests.rs"]
-mod gauge_lifecycle_tests;
-
-#[cfg(test)]
-#[path="script_time_datetime_tests.rs"]
-mod time_datetime_tests;
-
-#[path="script_time_datetime.rs"]
-mod script_time_datetime;
-
-#[cfg(test)]
-#[path="script_data_value_tests.rs"]
-mod data_value_tests;
-
-#[path="script_data_value.rs"]
-mod script_data_value;
-
-#[cfg(test)]
-#[path="script_quote_interface_tests.rs"]
-mod quote_interface_tests;
-
-#[cfg(test)]
-#[path="script_heading_interface_tests.rs"]
-mod heading_interface_tests;
-
-#[cfg(test)]
-#[path="script_heading_align_tests.rs"]
-mod heading_align_tests;
-
-#[path="script_heading_align.rs"]
-mod script_heading_align;
-
-#[cfg(test)]
-#[path="script_div_align_tests.rs"]
-mod div_align_tests;
-
-#[path="script_div_align.rs"]
-mod script_div_align;
-
-#[cfg(test)]
-#[path="script_legend_align_tests.rs"]
-mod legend_align_tests;
-
-#[path="script_legend_align.rs"]
-mod script_legend_align;
-
-#[cfg(test)]
-#[path="script_legend_inert_import_tests.rs"]
-mod legend_inert_import_tests;
-
-#[cfg(test)]
-#[path="script_legend_native_copy_tests.rs"]
-mod legend_native_copy_tests;
-
-#[cfg(test)]
-#[path="script_paragraph_align_tests.rs"]
-mod paragraph_align_tests;
-
-#[path="script_paragraph_align.rs"]
-mod script_paragraph_align;
-
-#[cfg(test)]
-#[path="script_ul_type_tests.rs"]
-mod ul_type_tests;
-
-#[path="script_ul_type.rs"]
-mod script_ul_type;
-
-#[cfg(test)]
-#[path="script_ul_compact_tests.rs"]
-mod ul_compact_tests;
-
-#[path="script_ul_compact.rs"]
-mod script_ul_compact;
-
-#[cfg(test)]
-#[path="script_span_interface_tests.rs"]
-mod span_interface_tests;
-
-#[cfg(test)]
-#[path="script_dl_compact_tests.rs"]
-mod dl_compact_tests;
-
-#[path="script_dl_compact.rs"]
-mod script_dl_compact;
-
-#[cfg(test)]
-#[path="script_li_type_tests.rs"]
-mod li_type_tests;
-
-#[path="script_li_type.rs"]
-mod script_li_type;
-
-#[cfg(test)]
-#[path="script_li_value_tests.rs"]
-mod li_value_tests;
-
-#[path="script_li_value.rs"]
-mod script_li_value;
-
-#[cfg(test)]
-#[path="script_ol_type_tests.rs"]
-mod ol_type_tests;
-
-#[path="script_ol_type.rs"]
-mod script_ol_type;
-
-#[cfg(test)]
-#[path="script_details_open_tests.rs"]
-mod details_open_tests;
-
-#[cfg(test)]
-#[path="script_ol_reversed_tests.rs"]
-mod ol_reversed_tests;
-
-#[path="script_ol_reversed.rs"]
-mod script_ol_reversed;
-#[path = "script_details_open.rs"]
-mod script_details_open;
-#[path = "script_details_name.rs"]
-mod script_details_name;
-#[path = "script_details_group.rs"]
-mod script_details_group;
-#[path = "script_details_insert.rs"]
-mod script_details_insert;
-#[path = "script_details_toggle.rs"]
-mod script_details_toggle;
-
-#[cfg(test)]
-#[path="script_ol_start_tests.rs"]
-mod ol_start_tests;
-
-#[path="script_ol_start.rs"]
-mod script_ol_start;
-
-#[cfg(test)]
-#[path="script_ol_compact_tests.rs"]
-mod ol_compact_tests;
-
-#[path="script_ol_compact.rs"]
-mod script_ol_compact;
-
-#[cfg(test)]
-#[path="script_pre_width_tests.rs"]
-mod pre_width_tests;
-
-#[path="script_pre_width.rs"]
-mod script_pre_width;
-
-#[cfg(test)]
-#[path="script_hr_align_tests.rs"]
-mod hr_align_tests;
-
-#[path="script_hr_align.rs"]
-mod script_hr_align;
-
-#[cfg(test)]
-#[path="script_hr_color_tests.rs"]
-mod hr_color_tests;
-
-#[path="script_hr_color.rs"]
-mod script_hr_color;
-
-#[cfg(test)]
-#[path="script_hr_no_shade_tests.rs"]
-mod hr_no_shade_tests;
-
-#[path="script_hr_no_shade.rs"]
-mod script_hr_no_shade;
-
-#[cfg(test)]
-#[path="script_hr_size_tests.rs"]
-mod hr_size_tests;
-
-#[path="script_hr_size.rs"]
-mod script_hr_size;
-
-#[cfg(test)]
-#[path="script_hr_width_tests.rs"]
-mod hr_width_tests;
-
-#[path="script_hr_width.rs"]
-mod script_hr_width;
-
-#[cfg(test)]
-#[path="script_br_clear_tests.rs"]
-mod br_clear_tests;
-
-#[path="script_br_clear.rs"]
-mod script_br_clear;
-
-#[cfg(test)]
-#[path="script_menu_compact_tests.rs"]
-mod menu_compact_tests;
-
-#[path="script_menu_compact.rs"]
-mod script_menu_compact;
-
-#[cfg(test)]
-#[path="script_dir_compact_tests.rs"]
-mod dir_compact_tests;
-
-#[path="script_dir_compact.rs"]
-mod script_dir_compact;
-
-#[cfg(test)]
-#[path="script_font_color_tests.rs"]
-mod font_color_tests;
-
-#[path="script_font_color.rs"]
-mod script_font_color;
-
-#[cfg(test)]
-#[path="script_font_face_tests.rs"]
-mod font_face_tests;
-
-#[path="script_font_face.rs"]
-mod script_font_face;
-
-#[cfg(test)]
-#[path="script_font_size_tests.rs"]
-mod font_size_tests;
-
-#[path="script_font_size.rs"]
-mod script_font_size;
-
-#[cfg(test)]
-#[path="script_pre_alias_tests.rs"]
-mod pre_alias_tests;
-
-#[cfg(test)]
-#[path="script_unknown_interface_tests.rs"]
-mod unknown_interface_tests;
-
-#[cfg(test)]
-#[path="script_historical_html_tests.rs"]
-mod historical_html_tests;
-
-#[cfg(test)]
-#[path="script_semantic_html_tests.rs"]
-mod semantic_html_tests;
-
-#[cfg(test)]
-#[path="script_unknown_fallback_tests.rs"]
-mod unknown_fallback_tests;
-
-#[cfg(test)]
-#[path="script_mod_datetime_tests.rs"]
-mod mod_datetime_tests;
-
-#[path="script_mod_datetime.rs"]
-mod script_mod_datetime;
-
-#[cfg(test)]
-#[path="script_map_name_tests.rs"]
-mod map_name_tests;
-
-#[path="script_map_name.rs"]
-mod script_map_name;
-
-#[cfg(test)]
-#[path="script_map_areas_tests.rs"]
-mod map_areas_tests;
-
-#[path="script_map_areas.rs"]
-mod script_map_areas;
-
-#[cfg(test)]
-#[path="script_area_alt_tests.rs"]
-mod area_alt_tests;
-
-#[path="script_area_alt.rs"]
-mod script_area_alt;
-
-#[cfg(test)]
-#[path="script_area_coords_tests.rs"]
-mod area_coords_tests;
-
-#[path="script_area_coords.rs"]
-mod script_area_coords;
-
-#[cfg(test)]
-#[path="script_area_shape_tests.rs"]
-mod area_shape_tests;
-
-#[path="script_area_shape.rs"]
-mod script_area_shape;
-
-#[cfg(test)]
-#[path="script_area_download_tests.rs"]
-mod area_download_tests;
-
-#[path="script_area_download.rs"]
-mod script_area_download;
-
-#[cfg(test)]
-#[path="script_area_rel_tests.rs"]
-mod area_rel_tests;
-
-#[path="script_area_rel.rs"]
-mod script_area_rel;
-
-#[cfg(test)]
-#[path="script_area_ping_tests.rs"]
-mod area_ping_tests;
-
-#[path="script_area_ping.rs"]
-mod script_area_ping;
-
-#[cfg(test)]
-#[path="script_area_rel_list_tests.rs"]
-mod area_rel_list_tests;
-
-#[path="script_area_rel_list.rs"]
-mod script_area_rel_list;
-
-#[cfg(test)]
-#[path="script_area_target_tests.rs"]
-mod area_target_tests;
-
-#[path="script_area_target.rs"]
-mod script_area_target;
-
-#[cfg(test)]
-#[path="script_area_hreflang_tests.rs"]
-mod area_hreflang_tests;
-
-#[path="script_area_hreflang.rs"]
-mod script_area_hreflang;
-
-#[cfg(test)]
-#[path="script_area_type_tests.rs"]
-mod area_type_tests;
-
-#[path="script_area_type.rs"]
-mod script_area_type;
-
-#[cfg(test)]
-#[path="script_area_referrer_policy_tests.rs"]
-mod area_referrer_policy_tests;
-
-#[path="script_area_referrer_policy.rs"]
-mod script_area_referrer_policy;
-
-#[cfg(test)]
-#[path="script_area_href_tests.rs"]
-mod area_href_tests;
-
-#[path="script_area_href.rs"]
-mod script_area_href;
-
-#[cfg(test)]
-#[path="script_area_url_tests.rs"]
-mod area_url_tests;
-
-#[path="script_area_url.rs"]
-mod script_area_url;
-
-#[cfg(test)]
-#[path="script_hyperlink_stringifier_tests.rs"]
-mod hyperlink_stringifier_tests;
-
-#[path="script_hyperlink_stringifier.rs"]
-mod script_hyperlink_stringifier;
-
-#[cfg(test)]
-#[path="script_area_no_href_tests.rs"]
-mod area_no_href_tests;
-
-#[path="script_area_no_href.rs"]
-mod script_area_no_href;
-
-#[cfg(test)]
-#[path="script_area_detached_copy_tests.rs"]
-mod area_detached_copy_tests;
-
-#[cfg(test)]
-#[path="script_area_connection_tests.rs"]
-mod area_connection_tests;
-
-#[cfg(test)]
-#[path="script_param_name_tests.rs"]
-mod param_name_tests;
-
-#[path="script_param_name.rs"]
-mod script_param_name;
-
-#[cfg(test)]
-#[path="script_param_metadata_tests.rs"]
-mod param_metadata_tests;
-
-#[path="script_param_metadata.rs"]
-mod script_param_metadata;
-
-#[cfg(test)]
-#[path="script_param_detached_copy_tests.rs"]
-mod param_detached_copy_tests;
-
-#[cfg(test)]
-#[path="script_param_connection_tests.rs"]
-mod param_connection_tests;
-
-#[cfg(test)]
-#[path="script_datalist_interface_tests.rs"]
-mod datalist_interface_tests;
-
-#[cfg(test)]
-#[path="script_datalist_options_tests.rs"]
-mod datalist_options_tests;
-
-#[path="script_datalist_options.rs"]
-mod script_datalist_options;
-#[path="script_form_author_properties.rs"]
-mod script_form_author_properties;
-#[cfg(test)]
-#[path="script_form_author_properties_tests.rs"]
-mod form_author_properties_tests;
-#[cfg(test)]
-#[path="script_form_tree_tests.rs"]
-mod form_tree_tests;
-#[path="script_select_controlled_options.rs"]
-mod script_select_controlled_options;
-#[cfg(test)]
-#[path="script_select_controlled_options_tests.rs"]
-mod select_controlled_options_tests;
-
-#[cfg(test)]
-#[path="script_datalist_detached_copy_tests.rs"]
-mod datalist_detached_copy_tests;
-
-#[cfg(test)]
-#[path="script_datalist_connection_tests.rs"]
-mod datalist_connection_tests;
-
-#[cfg(test)]
-#[path="script_option_interface_tests.rs"]
-mod option_interface_tests;
-
-#[cfg(test)]
-#[path="script_option_disabled_tests.rs"]
-mod option_disabled_tests;
-
-#[path="script_option_disabled.rs"]
-mod script_option_disabled;
-
-#[cfg(test)]
-#[path="script_option_form_tests.rs"]
-mod option_form_tests;
-
-#[path="script_option_form.rs"]
-mod script_option_form;
-
-#[cfg(test)]
-#[path="script_option_index_tests.rs"]
-mod option_index_tests;
-
-#[path="script_option_index.rs"]
-mod script_option_index;
-
-#[cfg(test)]
-#[path="script_optgroup_interface_tests.rs"]
-mod optgroup_interface_tests;
-
-#[cfg(test)]
-#[path="script_optgroup_disabled_tests.rs"]
-mod optgroup_disabled_tests;
-
-#[path="script_optgroup_disabled.rs"]
-mod script_optgroup_disabled;
-
-#[cfg(test)]
-#[path="script_optgroup_label_tests.rs"]
-mod optgroup_label_tests;
-
-#[path="script_optgroup_label.rs"]
-mod script_optgroup_label;
-
-#[cfg(test)]
-#[path="script_optgroup_detached_copy_tests.rs"]
-mod optgroup_detached_copy_tests;
-
-#[cfg(test)]
-#[path="script_optgroup_connection_tests.rs"]
-mod optgroup_connection_tests;
-
-#[cfg(test)]
-#[path="script_optgroup_fragment_tests.rs"]
-mod optgroup_fragment_tests;
-
-#[cfg(test)]
-#[path="script_optgroup_adoption_tests.rs"]
-mod optgroup_adoption_tests;
-
-#[cfg(test)]
-#[path="script_optgroup_content_tests.rs"]
-mod optgroup_content_tests;
-
-#[cfg(test)]
-#[path="script_option_label_tests.rs"]
-mod option_label_tests;
-
-#[path="script_option_label.rs"]
-mod script_option_label;
-#[path="script_html_aware_text.rs"]
-mod script_html_aware_text;
-
-#[cfg(test)]
-#[path="script_option_value_tests.rs"]
-mod option_value_tests;
-
-#[path="script_option_value.rs"]
-mod script_option_value;
-
-#[cfg(test)]
-#[path="script_option_text_tests.rs"]
-mod option_text_tests;
-
-#[path="script_option_text.rs"]
-mod script_option_text;
-
-#[cfg(test)]
-#[path="script_option_default_selected_tests.rs"]
-mod option_default_selected_tests;
-
-#[path="script_option_default_selected.rs"]
-mod script_option_default_selected;
-
-#[cfg(test)]
-#[path="script_select_disabled_tests.rs"]
-mod select_disabled_tests;
-
-#[path="script_select_disabled.rs"]
-mod script_select_disabled;
-
-#[cfg(test)]
-#[path="script_select_required_tests.rs"]
-mod select_required_tests;
-
-#[path="script_select_required.rs"]
-mod script_select_required;
-
-#[cfg(test)]
-#[path="script_select_name_tests.rs"]
-mod select_name_tests;
-
-#[path="script_select_name.rs"]
-mod script_select_name;
-
-#[cfg(test)]
-#[path="script_textarea_name_tests.rs"]
-mod textarea_name_tests;
-
-#[path="script_textarea_name.rs"]
-mod script_textarea_name;
-
-#[cfg(test)]
-#[path="script_textarea_disabled_tests.rs"]
-mod textarea_disabled_tests;
-
-#[path="script_textarea_disabled.rs"]
-mod script_textarea_disabled;
-
-#[cfg(test)]
-#[path="script_textarea_required_tests.rs"]
-mod textarea_required_tests;
-
-#[path="script_textarea_required.rs"]
-mod script_textarea_required;
-
-#[cfg(test)]
-#[path="script_textarea_read_only_tests.rs"]
-mod textarea_read_only_tests;
-
-#[path="script_textarea_read_only.rs"]
-mod script_textarea_read_only;
-
-#[cfg(test)]
-#[path="script_textarea_dimensions_tests.rs"]
-mod textarea_dimensions_tests;
-
-#[path="script_textarea_dimensions.rs"]
-mod script_textarea_dimensions;
-
-#[cfg(test)]
-#[path="script_textarea_text_length_tests.rs"]
-mod textarea_text_length_tests;
-
-#[path="script_textarea_text_length.rs"]
-mod script_textarea_text_length;
-
-#[cfg(test)]
-#[path="script_textarea_default_value_tests.rs"]
-mod textarea_default_value_tests;
-
-#[path="script_textarea_default_value.rs"]
-mod script_textarea_default_value;
-
-#[cfg(test)]
-#[path="script_textarea_max_length_tests.rs"]
-mod textarea_max_length_tests;
-
-#[path="script_textarea_max_length.rs"]
-mod script_textarea_max_length;
-
-#[cfg(test)]
-#[path="script_textarea_min_length_tests.rs"]
-mod textarea_min_length_tests;
-
-#[path="script_textarea_min_length.rs"]
-mod script_textarea_min_length;
-
-#[cfg(test)]
-#[path="script_textarea_wrap_tests.rs"]
-mod textarea_wrap_tests;
-
-#[path="script_textarea_wrap.rs"]
-mod script_textarea_wrap;
-
-#[cfg(test)]
-#[path="script_textarea_autocomplete_tests.rs"]
-mod textarea_autocomplete_tests;
-
-#[path="script_textarea_autocomplete.rs"]
-mod script_textarea_autocomplete;
-
-#[cfg(test)]
-#[path="script_select_autocomplete_tests.rs"]
-mod select_autocomplete_tests;
-
-#[path="script_autofill.rs"]
-mod script_autofill;
-#[path="script_select_autocomplete.rs"]
-mod script_select_autocomplete;
-
-#[cfg(test)]
-#[path="script_input_autocomplete_tests.rs"]
-mod input_autocomplete_tests;
-
-#[path="script_input_autocomplete.rs"]
-mod script_input_autocomplete;
-
-#[cfg(test)]
-#[path="script_form_autocomplete_tests.rs"]
-mod form_autocomplete_tests;
-
-#[path="script_form_autocomplete.rs"]
-mod script_form_autocomplete;
-
-#[cfg(test)]
-#[path="script_form_name_tests.rs"]
-mod form_name_tests;
-
-#[path="script_form_name.rs"]
-mod script_form_name;
-
-#[cfg(test)]
-#[path="script_form_no_validate_tests.rs"]
-mod form_no_validate_tests;
-
-#[path="script_form_no_validate.rs"]
-mod script_form_no_validate;
-
-#[cfg(test)]
-#[path="script_form_accept_charset_tests.rs"]
-mod form_accept_charset_tests;
-
-#[path="script_form_accept_charset.rs"]
-mod script_form_accept_charset;
-
-#[cfg(test)]
-#[path="script_form_target_tests.rs"]
-mod form_target_tests;
-
-#[path="script_form_target.rs"]
-mod script_form_target;
-
-#[cfg(test)]
-#[path="script_form_rel_tests.rs"]
-mod form_rel_tests;
-
-#[path="script_form_rel.rs"]
-mod script_form_rel;
-
-#[cfg(test)]
-#[path="script_form_rel_list_tests.rs"]
-mod form_rel_list_tests;
-
-#[path="script_link_rel_list.rs"]
-mod script_link_rel_list;
-
-#[path="script_form_rel_list.rs"]
-mod script_form_rel_list;
-
-#[cfg(test)]
-#[path="script_form_method_tests.rs"]
-mod form_method_tests;
-
-#[path="script_form_method.rs"]
-mod script_form_method;
-
-#[cfg(test)]
-#[path="script_form_enctype_tests.rs"]
-mod form_enctype_tests;
-
-#[path="script_form_enctype.rs"]
-mod script_form_enctype;
-
-#[cfg(test)]
-#[path="script_form_action_tests.rs"]
-mod form_action_tests;
-
-#[path="script_form_action.rs"]
-mod script_form_action;
-
-#[cfg(test)]
-#[path="script_input_form_action_tests.rs"]
-mod input_form_action_tests;
-
-#[path="script_input_form_action.rs"]
-mod script_input_form_action;
-
-#[cfg(test)]
-#[path="script_button_form_action_tests.rs"]
-mod button_form_action_tests;
-
-#[path="script_button_form_action.rs"]
-mod script_button_form_action;
-
-#[cfg(test)]
-#[path="script_submitter_form_method_tests.rs"]
-mod submitter_form_method_tests;
-
-#[path="script_input_form_method.rs"]
-mod script_input_form_method;
-
-#[path="script_button_form_method.rs"]
-mod script_button_form_method;
-
-#[cfg(test)]
-#[path="script_submitter_form_enctype_tests.rs"]
-mod submitter_form_enctype_tests;
-
-#[path="script_input_form_enctype.rs"]
-mod script_input_form_enctype;
-
-#[path="script_button_form_enctype.rs"]
-mod script_button_form_enctype;
-
-#[cfg(test)]
-#[path="script_submitter_form_no_validate_tests.rs"]
-mod submitter_form_no_validate_tests;
-
-#[path="script_input_form_no_validate.rs"]
-mod script_input_form_no_validate;
-
-#[path="script_button_form_no_validate.rs"]
-mod script_button_form_no_validate;
-
-#[cfg(test)]
-#[path="script_submitter_form_target_input_tests.rs"]
-mod submitter_form_target_input_tests;
-
-#[cfg(test)]
-#[path="script_submitter_form_target_button_tests.rs"]
-mod submitter_form_target_button_tests;
-
-#[path="script_input_form_target.rs"]
-mod script_input_form_target;
-
-#[path="script_button_form_target.rs"]
-mod script_button_form_target;
-
-#[cfg(test)]
-#[path="script_control_names_input_tests.rs"]
-mod control_names_input_tests;
-
-#[cfg(test)]
-#[path="script_control_names_button_tests.rs"]
-mod control_names_button_tests;
-
-#[path="script_input_name.rs"]
-mod script_input_name;
-
-#[path="script_button_name.rs"]
-mod script_button_name;
-
-#[cfg(test)]
-#[path="script_control_names_raw_form_tests.rs"]
-mod control_names_raw_form_tests;
-
-#[cfg(test)]
-#[path="script_control_disabled_tests.rs"]
-mod control_disabled_tests;
-
-#[path="script_input_disabled.rs"]
-mod script_input_disabled;
-
-#[path="script_button_disabled.rs"]
-mod script_button_disabled;
-
-#[cfg(test)]
-#[path="script_input_constraint_flags_tests.rs"]
-mod input_constraint_flags_tests;
-
-#[path="script_input_required.rs"]
-mod script_input_required;
-
-#[path="script_input_read_only.rs"]
-mod script_input_read_only;
-
-#[cfg(test)]
-#[path="script_input_max_length_tests.rs"]
-mod input_max_length_tests;
-
-#[cfg(test)]
-#[path="script_input_min_length_tests.rs"]
-mod input_min_length_tests;
-
-#[path="script_input_max_length.rs"]
-mod script_input_max_length;
-
-#[path="script_input_min_length.rs"]
-mod script_input_min_length;
-
-#[cfg(test)]
-#[path="script_input_constraint_metadata_tests.rs"]
-mod input_constraint_metadata_tests;
-
-#[path="script_input_pattern.rs"]
-mod script_input_pattern;
-
-#[path="script_input_min.rs"]
-mod script_input_min;
-
-#[path="script_input_max.rs"]
-mod script_input_max;
-
-#[path="script_input_step.rs"]
-mod script_input_step;
-
-#[cfg(test)]
-#[path="script_button_type_value_tests.rs"]
-mod button_type_value_tests;
-
-#[path="script_button_type.rs"]
-mod script_button_type;
-
-#[path="script_button_value.rs"]
-mod script_button_value;
-
-#[cfg(test)]
-#[path="script_form_reset_tests.rs"]
-mod form_reset_tests;
-
-#[cfg(test)]
-#[path="script_form_reset_output_tests.rs"]
-mod form_reset_output_tests;
-
-#[cfg(test)]
-#[path="script_submit_event_tests.rs"]
-mod submit_event_tests;
-
-#[cfg(test)]
-#[path = "script_form_data_event_tests.rs"]
-mod form_data_event_tests;
-
-#[cfg(test)]
-#[path="script_invalid_event_tests.rs"]
-mod invalid_event_tests;
-
-#[cfg(test)]
-#[path="script_form_validation_tests.rs"]
-mod form_validation_tests;
-
-#[cfg(test)]
-#[path="script_form_request_tests.rs"]
-mod form_request_tests;
-
-#[cfg(test)]
-#[path="script_control_eligibility_tests.rs"]
-mod control_eligibility_tests;
-
-#[cfg(test)]
-#[path="script_inert_control_eligibility_tests.rs"]
-mod inert_control_eligibility_tests;
-
-#[cfg(test)]
-#[path="script_control_validation_tests.rs"]
-mod control_validation_tests;
-
-#[path="script_control_validation.rs"]
-mod script_control_validation;
-
-#[cfg(test)]
-#[path="script_control_custom_validity_tests.rs"]
-mod control_custom_validity_tests;
-
-#[path="script_control_custom_validity.rs"]
-mod script_control_custom_validity;
-
-#[cfg(test)]
-#[path="script_candidate_validity_tests.rs"]
-mod candidate_validity_tests;
-
-#[path="script_candidate_validity.rs"]
-mod script_candidate_validity;
-
-#[cfg(test)]
-#[path="script_text_length_validation_tests.rs"]
-mod text_length_validation_tests;
-
-#[cfg(test)]
-#[path="script_pattern_validation_tests.rs"]
-mod pattern_validation_tests;
-
-#[cfg(test)]
-#[path="script_password_input_tests.rs"]
-mod password_input_tests;
-
-#[cfg(test)]
-#[path="script_text_type_transition_tests.rs"]
-mod text_type_transition_tests;
-
-#[cfg(test)]
-#[path="script_text_family_admission_tests.rs"]
-mod text_family_admission_tests;
-
-#[cfg(test)]
-#[path="script_tree_walker_filter_tests.rs"]
-mod tree_walker_filter_tests;
-
-#[cfg(test)]
-#[path="script_range_clone_contents_tests.rs"]
-mod range_clone_contents_tests;
-
-#[cfg(test)]
-#[path="script_range_comparison_tests.rs"]
-mod range_comparison_tests;
-
-#[cfg(test)]
-#[path="script_static_range_tests.rs"]
-mod static_range_tests;
-
-#[cfg(test)]
-#[path="script_static_range_inert_tests.rs"]
-mod static_range_inert_tests;
-
-#[cfg(test)]
-#[path="script_node_iterator_state_tests.rs"]
-mod node_iterator_state_tests;
-
-#[cfg(test)]
-#[path="script_node_iterator_live_tests.rs"]
-mod node_iterator_live_tests;
-
-#[cfg(test)]
-#[path="script_inert_traversal_factory_tests.rs"]
-mod inert_traversal_factory_tests;
-
-#[cfg(test)]
-#[path="script_child_traversal_tests.rs"]
-mod child_traversal_tests;
-
-#[cfg(test)]
-#[path="script_static_range_child_tests.rs"]
-mod static_range_child_tests;
-
-#[cfg(test)]
-#[path="script_range_delete_tests.rs"]
-mod range_delete_tests;
-
-#[cfg(test)]
-#[path="script_range_extract_tests.rs"]
-mod range_extract_tests;
-
-#[cfg(test)]
-#[path="script_range_insert_tests.rs"]
-mod range_insert_tests;
-
-#[cfg(test)]
-#[path="script_range_surround_tests.rs"]
-mod range_surround_tests;
-
-#[cfg(test)]
-#[path="script_range_attr_tests.rs"]
-mod range_attr_tests;
-
-#[cfg(test)]
-#[path="script_range_child_tests.rs"]
-mod range_child_tests;
-
-#[cfg(test)]
-#[path="script_range_inert_tests.rs"]
-mod range_inert_tests;
-
-#[cfg(test)]
-#[path="script_range_native_cloning_tests.rs"]
-mod range_native_cloning_tests;
-
-#[cfg(test)]
-#[path="script_range_inert_deletion_tests.rs"]
-mod range_inert_deletion_tests;
-
-#[cfg(test)]
-#[path="script_range_inert_extraction_tests.rs"]
-mod range_inert_extraction_tests;
-
-#[cfg(test)]
-#[path="script_range_inert_wrapping_tests.rs"]
-mod range_inert_wrapping_tests;
-
-#[cfg(test)]
-#[path="script_range_clone_realm_tests.rs"]
-mod range_clone_realm_tests;
-
-#[cfg(test)]
-#[path="script_event_inert_paths_tests.rs"]
-mod event_inert_paths_tests;
-
-#[cfg(test)]
-#[path="script_event_listener_signal_tests.rs"]
-mod event_listener_signal_tests;
-
-#[cfg(test)]
-#[path="script_event_default_passive_tests.rs"]
-mod event_default_passive_tests;
-
-#[cfg(test)]
-#[path="script_event_child_paths_tests.rs"]
-mod event_child_paths_tests;
-
-#[cfg(test)]
-#[path="script_event_type_units_tests.rs"]
-mod event_type_units_tests;
-
-#[cfg(test)]
-#[path="script_event_child_methods_tests.rs"]
-mod event_child_methods_tests;
-
-#[cfg(test)]
-#[path="script_abort_signal_timeout_tests.rs"]
-mod abort_signal_timeout_tests;
-
-#[cfg(test)]
-#[path="script_abort_signal_any_tests.rs"]
-mod abort_signal_any_tests;
-
-#[cfg(test)]
-#[path="script_pi_pseudo_attributes_tests.rs"]
-mod pi_pseudo_attributes_tests;
-
-#[cfg(test)]
-#[path="script_parent_node_variadic_tests.rs"]
-mod parent_node_variadic_tests;
-
-#[cfg(test)]
-#[path="script_child_node_variadic_tests.rs"]
-mod child_node_variadic_tests;
-
-#[cfg(test)]
-#[path="script_state_preserving_move_tests.rs"]
-mod state_preserving_move_tests;
-
-#[cfg(test)]
-#[path="script_import_node_binding_order_tests.rs"]
-mod import_node_binding_order_tests;
-
-#[cfg(test)]
-#[path="script_dataset_native_writes_tests.rs"]
-mod dataset_native_writes_tests;
-
-#[cfg(test)]
-#[path="script_dataset_native_interface_tests.rs"]
-mod dataset_native_interface_tests;
-
-#[cfg(test)]
-#[path="script_dataset_native_accessors_tests.rs"]
-mod dataset_native_accessors_tests;
-
-#[cfg(test)]
-#[path="script_dataset_raw_named_read_tests.rs"]
-mod dataset_raw_named_read_tests;
-
-#[cfg(test)]
-#[path="script_dataset_raw_inspection_tests.rs"]
-mod dataset_raw_inspection_tests;
-
-#[cfg(test)]
-#[path="script_dataset_raw_deletion_tests.rs"]
-mod dataset_raw_deletion_tests;
-
-#[cfg(test)]
-#[path="script_attribute_namespace_presence_tests.rs"]
-mod attribute_namespace_presence_tests;
-
-#[cfg(test)]
-#[path="script_attribute_list_presence_tests.rs"]
-mod attribute_list_presence_tests;
-
-#[cfg(test)]
-#[path="script_dataset_raw_assignment_tests.rs"]
-mod dataset_raw_assignment_tests;
-
-#[cfg(test)]
-#[path="script_dataset_native_definitions_tests.rs"]
-mod dataset_native_definitions_tests;
-
-#[cfg(test)]
-#[path="script_dataset_own_key_snapshot_tests.rs"]
-mod dataset_own_key_snapshot_tests;
-
-#[cfg(test)]
-#[path="script_dataset_inherited_keys_tests.rs"]
-mod dataset_inherited_keys_tests;
-
-#[cfg(test)]
-#[path="script_dataset_bulk_definitions_tests.rs"]
-mod dataset_bulk_definitions_tests;
-
-#[cfg(test)]
-#[path="script_dataset_reflect_set_tests.rs"]
-mod dataset_reflect_set_tests;
-
-#[cfg(test)]
-#[path="script_dataset_integrity_tests.rs"]
-mod dataset_integrity_tests;
-
-#[cfg(test)]
-#[path="script_dataset_symbol_properties_tests.rs"]
-mod dataset_symbol_properties_tests;
-
-#[cfg(test)]
-#[path="script_dataset_reflect_get_tests.rs"]
-mod dataset_reflect_get_tests;
-
-#[cfg(test)]
-#[path="script_script_data_block_tree_tests.rs"]
-mod script_data_block_tree_tests;
-
-#[cfg(test)]
-#[path="script_noscript_text_content_tests.rs"]
-mod noscript_text_content_tests;
-
-#[cfg(test)]
-#[path="script_relational_selector_tests.rs"]
-mod relational_selector_tests;
-
-#[path="script_input_multiple.rs"]
-mod script_input_multiple;
-
-#[cfg(test)]
-#[path="script_grid_track_tests.rs"]
-mod grid_track_tests;
-
-#[path = "script_form_data.rs"]
-mod script_form_data;
-
-#[cfg(test)]
-#[path = "script_css_raw_custom_tests.rs"]
-mod css_raw_custom_tests;
-
-#[cfg(test)]
-#[path = "script_css_raw_value_comments_tests.rs"]
-mod css_raw_value_comments_tests;
-
-#[cfg(test)]
-#[path = "script_custom_embedded_priority_tests.rs"]
-mod custom_embedded_priority_tests;
-
-#[cfg(test)]
-#[path = "script_css_raw_name_case_tests.rs"]
-mod css_raw_name_case_tests;
-
-#[cfg(test)]
-#[path = "script_css_raw_name_trivia_tests.rs"]
-mod css_raw_name_trivia_tests;
-
-#[cfg(test)]
-#[path = "script_css_raw_priority_tests.rs"]
-mod css_raw_priority_tests;
-
-#[cfg(test)]
-#[path="script_html_tree_tests.rs"]
-mod html_tree_tests;
-
-#[cfg(test)]
-#[path = "script_binding_facts_tests.rs"]
-mod binding_facts_tests;

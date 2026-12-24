@@ -1,0 +1,46 @@
+//! Element operations that create script objects or run other operations.
+use super::{Fault, Host, PropertyKey, Runtime, Value};
+
+/// An operation of a described interface that the engine runs.
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptedOperation(fn(&mut Runtime, u32, &[Value], &mut dyn Host) -> Result<Value, Fault>);
+
+impl ScriptedOperation {
+    pub(crate) const TOGGLE_ATTRIBUTE: Self = Self(toggle_attribute);
+    pub(crate) const ATTRIBUTE_NAMES: Self = Self(attribute_names);
+
+    pub(super) fn run(self, runtime: &mut Runtime, object: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        (self.0)(runtime, object, args, host)
+    }
+}
+
+fn toggle_attribute(runtime: &mut Runtime, object: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    let name = &args[..1];
+    let Value::Bool(present) = runtime.call_host(object, "hasAttribute", name, host)? else {
+        return Err(Fault::new("Native attribute presence did not return a boolean."));
+    };
+    // An undefined second argument counts as false, not as omitted.
+    let desired = args.get(1).map_or(!present, Value::truthy);
+    if desired && !present {
+        let name = runtime.copy_value(&args[0])?;
+        runtime.call_host(object, "setAttribute", &[name, Value::String(String::new())], host)?;
+    } else if present && !desired {
+        runtime.call_host(object, "removeAttribute", name, host)?;
+    }
+    Ok(Value::Bool(desired))
+}
+
+fn attribute_names(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    let names = host.attribute_name_snapshot(object).map_err(Fault::new)?;
+    if names.len() > runtime.limits.heap.object_properties {
+        return Err(Fault::new("Attribute names exceed the array/property allowance."));
+    }
+    let output = Value::Object(runtime.new_object(Some(names.len()))?);
+    for (index, name) in names.into_iter().enumerate() {
+        runtime.step()?;
+        let (text, units) = name.into_parts();
+        let value = units.map_or_else(|| Value::String(text), Value::StringUnits);
+        runtime.create_data_property(&output, PropertyKey::String(index.to_string()), value, host)?;
+    }
+    Ok(output)
+}

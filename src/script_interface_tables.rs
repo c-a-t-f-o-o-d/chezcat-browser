@@ -1,0 +1,220 @@
+//! The described interfaces over document handles, and the answers that the
+//! binding functions take from them. Register a new interface in INTERFACES.
+use super::*;
+use crate::interface_description::{Assignment, Conversion, Entry, Exposure, Interface, Kind, Member, Place, Registry, Step, Style, Type};
+use crate::javascript::ScriptedOperation;
+use std::sync::LazyLock;
+
+static INTERFACES: &[&Interface<Handles>] = &[&script_element_attribute_methods::ELEMENT];
+
+/// Interfaces whose objects are handles to nodes and other native objects.
+pub(super) struct Handles;
+
+impl Style for Handles {
+    type Run = Behavior;
+    type Is = fn(&Bridge<'_>, u32) -> bool;
+}
+
+/// The kind and the message of an exception.
+pub(super) type Refusal = (&'static str, String);
+
+/// What a member does once its arguments are converted.
+#[derive(Clone, Copy)]
+pub(super) struct Behavior {
+    pub(super) child_documents: ChildDocuments,
+    /// Checks that end the call with an exception before it has an effect.
+    pub(super) check: fn(&Bridge<'_>, u32, &[Value]) -> Result<(), Refusal>,
+    pub(super) act: Act,
+}
+
+/// Whether nodes of an initial child document support a member.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ChildDocuments { Refused, WhileConnected, Always }
+
+#[derive(Clone, Copy)]
+pub(super) enum Act {
+    Native(fn(&mut Bridge<'_>, u32, &[Value]) -> Result<Value, String>),
+    /// Creates script objects or runs other operations, so the engine runs it.
+    Scripted(ScriptedOperation),
+}
+
+/// One installed operation: a method, a getter or a setter.
+pub(super) struct Described {
+    entry: &'static Entry<Handles>,
+    behavior: Behavior,
+    setter: bool,
+    /// By argument count: the index, and true for a string preference.
+    conversions: Vec<Vec<(usize, bool)>>,
+}
+
+struct Tables { registry: Registry<Handles>, members: Vec<(Described, Option<Described>)> }
+
+static TABLES: LazyLock<Tables> = LazyLock::new(|| Tables::new(INTERFACES).unwrap_or_else(|problems| panic!("{}", problems.join("\n"))));
+
+/// What the binding functions cannot do for a member yet. A member that needs
+/// it must not get a default answer instead.
+fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&'static str> {
+    // The binding calls have string conversions. They leave a boolean to the
+    // member, because that conversion neither fails nor runs page code.
+    let text = |conversion: &Conversion| conversion.step == Step::String(Type::DomString) && !conversion.optional;
+    let known = |conversion: &Conversion| text(conversion) || matches!(conversion.step, Step::Pass | Step::Boolean);
+    if interface.exposed != Exposure::WINDOW || member.exposed.is_some() || interface.secure_context || member.secure_context { return Some("exposure"); }
+    if member.place != Place::Prototype || member.symbol.is_some() { return Some("this place"); }
+    match member.kind {
+        Kind::Constant(_) => Some("constants"),
+        Kind::Operation { signatures: [signature], .. } =>
+            (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
+        Kind::Operation { .. } => Some("overloads"),
+        Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
+        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || value.nullable).then_some("this conversion"),
+    }
+}
+
+impl Tables {
+    fn new(interfaces: &[&'static Interface<Handles>]) -> Result<Self, Vec<String>> {
+        let registry = Registry::new(interfaces)?;
+        let problems: Vec<_> = interfaces.iter().flat_map(|interface| interface.members().filter_map(|member| {
+            missing(interface, member).map(|what| format!("{}.{}: the binding calls lack {what}", interface.name, member.name))
+        })).collect();
+        if !problems.is_empty() { return Err(problems); }
+        let entries: Vec<&'static Entry<Handles>> = registry.numbers().map(|number| {
+            let entry = registry.entry(number);
+            &*Box::leak(Box::new(Entry { ..*entry }))
+        }).collect();
+        let members = entries.into_iter().map(|entry| match entry.member.kind {
+            Kind::Operation { run, .. } => (Described::new(entry, run, false), None),
+            Kind::Attribute { get, set, .. } => (Described::new(entry, get, false),
+                if let Assignment::Run(set) = set { Some(Described::new(entry, set, true)) } else { None }),
+            Kind::Constant(_) => unreachable!("refused above"),
+        }).collect();
+        Ok(Self { registry, members })
+    }
+
+    fn operation(&self, name: &str) -> Option<&Described> {
+        let (number, setter) = self.registry.operation(name)?;
+        let (operation, assignment) = &self.members[number.index()];
+        if setter { assignment.as_ref() } else { Some(operation) }
+    }
+
+    fn named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a (Described, Option<Described>)> {
+        self.registry.members(name).iter().map(|number| &self.members[number.index()])
+    }
+}
+
+/// The member that an installed operation runs.
+pub(super) fn operation(name: &str) -> Option<&'static Described> { TABLES.operation(name) }
+
+/// How a member is installed: its operation, its setter and its length.
+pub(crate) fn installation(interface: &str, name: &str) -> Option<(&'static str, Option<&'static str>, usize)> {
+    let entry = TABLES.registry.entry(TABLES.registry.find(interface, name)?);
+    Some((entry.operation, entry.setter, entry.member.required_arguments()))
+}
+
+/// Whether an interface has a described member with this name.
+pub(super) fn describes(interface: &str, name: &str) -> bool {
+    TABLES.named(name).any(|(member, _)| member.entry.interface.name == interface)
+}
+
+impl Described {
+    fn new(entry: &'static Entry<Handles>, behavior: Behavior, setter: bool) -> Self {
+        let longest = match entry.member.kind { Kind::Operation { signatures: [signature], .. } => signature.arguments.len(), _ => 0 };
+        let conversions = (0..=longest).map(|count| entry.member.conversions(count).iter()
+            .filter(|conversion| matches!(conversion.step, Step::String(_))).map(|conversion| (conversion.index, true)).collect()).collect();
+        Self { entry, behavior, setter, conversions }
+    }
+
+    pub(super) fn readonly(&self) -> bool { self.entry.member.readonly() }
+
+    pub(super) fn required(&self) -> usize { self.entry.member.required_arguments() }
+
+    /// The length of a method. An accessor has none of its own.
+    pub(super) fn length(&self) -> Option<usize> { matches!(self.entry.member.kind, Kind::Operation { .. }).then(|| self.required()) }
+
+    pub(super) fn conversions(&self, count: usize) -> &[(usize, bool)] { &self.conversions[count.min(self.conversions.len() - 1)] }
+
+    /// The type of an argument, and whether null and undefined become null.
+    fn argument(&self, index: usize) -> Option<(Type, bool)> {
+        let Kind::Operation { signatures: [signature], .. } = self.entry.member.kind else { return None };
+        signature.argument(index).map(|argument| argument.ty.inner())
+    }
+
+    pub(super) fn nullable(&self, index: usize) -> bool { self.argument(index).is_some_and(|(_, nullable)| nullable) }
+
+    /// Whether an argument keeps unpaired surrogates.
+    pub(super) fn keeps_units(&self, index: usize) -> bool { matches!(self.argument(index), Some((Type::DomString, _))) }
+
+    /// The attribute that a setter assigns to.
+    pub(super) fn assigns(&self) -> Option<&'static str> { self.setter.then_some(self.entry.member.name) }
+
+    pub(super) fn accepts(&self, bridge: &Bridge<'_>, receiver: u32) -> bool {
+        (self.entry.interface.is)(bridge, receiver) && match self.behavior.child_documents {
+            ChildDocuments::Refused => !bridge.is_frame_handle(receiver),
+            ChildDocuments::WhileConnected => !bridge.is_frame_handle(receiver) || bridge.frame_traversal_node_type(receiver).is_some(),
+            ChildDocuments::Always => true,
+        }
+    }
+
+    pub(super) fn check(&self, bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refusal> {
+        if args.len() < self.required() {
+            return Err(("TypeError", format!("{} requires at least {} argument(s).", self.entry.member.name, self.required())));
+        }
+        (self.behavior.check)(bridge, object, args)
+    }
+
+    pub(super) fn scripted(&self) -> Option<ScriptedOperation> {
+        match self.behavior.act { Act::Scripted(operation) => Some(operation), Act::Native(_) => None }
+    }
+
+    pub(super) fn run(&self, bridge: &mut Bridge<'_>, object: u32, args: &[Value]) -> Result<Value, String> {
+        let name = self.entry.member.name;
+        if args.len() < self.required() { return Err(format!("{name} requires {} argument(s).", self.required())); }
+        // Each call counts, so a loop of calls meets the limits on work and time.
+        bridge.state.work(1)?;
+        match self.behavior.act {
+            Act::Native(act) => act(bridge, object, args),
+            Act::Scripted(_) => Err(format!("{name} is not a native operation.")),
+        }
+    }
+}
+
+/// An assignment to a described attribute.
+pub(super) struct Assigned { described: &'static Described, readonly: bool, value: Option<Conversion> }
+
+impl Assigned {
+    pub(super) fn text(&self) -> bool { self.value.is_some_and(|value| value.step == Step::String(Type::DomString)) }
+
+    pub(super) fn check(&self, bridge: &Bridge<'_>, object: u32, value: &Value) -> Result<(), Refusal> {
+        if self.readonly { return Err(("TypeError", format!("{} is read-only.", self.described.entry.member.name))); }
+        self.described.check(bridge, object, std::slice::from_ref(value))
+    }
+
+    pub(super) fn run(&self, bridge: &mut Bridge<'_>, object: u32, value: Value) -> Result<(), String> {
+        if self.readonly { return Err(format!("{} is read-only.", self.described.entry.member.name)); }
+        self.described.run(bridge, object, &[value]).map(|_| ())
+    }
+}
+
+impl Bridge<'_> {
+    /// The member that a property name reaches on the prototypes of an object.
+    /// A form control with the same name comes first.
+    pub(super) fn described_property(&self, object: u32, name: &str) -> Option<&'static Described> {
+        self.described_member(object, name).filter(|_| !self.form_named_control(object, name))
+    }
+
+    pub(super) fn described_member(&self, object: u32, name: &str) -> Option<&'static Described> {
+        TABLES.named(name).map(|(member, _)| member).find(|member| member.accepts(self, object))
+    }
+
+    /// Setters do not see the named controls of a form.
+    pub(super) fn described_assignment(&self, object: u32, name: &str) -> Option<Assigned> {
+        TABLES.named(name).find_map(|(member, setter)| {
+            if !matches!(member.entry.member.kind, Kind::Attribute { .. }) { return None; }
+            let described = setter.as_ref().unwrap_or(member);
+            described.accepts(self, object).then(|| Assigned { described, readonly: setter.is_none(), value: member.entry.member.assignment() })
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "script_interface_tables_tests.rs"]
+mod tests;

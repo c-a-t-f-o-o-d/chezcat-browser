@@ -1,13 +1,6 @@
 //! Ordered qualified attribute names from the real element storage.
 use super::*;
 impl Bridge<'_> {
-    pub(super) fn ordinary_attribute_method(&self,object:u32,property:&str)->bool{
-        self.attribute_method_member(object,property)&&!self.form_named_control(object,property)
-    }
-    pub(super) fn attribute_method_member(&self,object:u32,property:&str)->bool{
-        if matches!(property,"hasAttributes"|"getAttributeNames"|"hasAttributeNS"|"getAttributeNS"|"getAttribute"|"hasAttribute"){return self.has_attributes_receiver(object);}
-        matches!(property,"getAttributeNS"|"hasAttributeNS"|"getAttributeNodeNS"|"setAttributeNS"|"removeAttributeNS"|"getAttribute"|"getAttributeNode"|"getAttributeNames"|"hasAttributes"|"hasAttribute"|"removeAttribute"|"setAttribute"|"toggleAttribute")&&self.attribute_names_receiver(object)
-    }
     pub(super) fn has_attributes_receiver(&self,object:u32)->bool {
         self.attribute_names_receiver(object)||self.frame_traversal_node_type(object)==Some(1)
     }
