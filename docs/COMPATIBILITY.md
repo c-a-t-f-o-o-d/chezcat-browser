@@ -33,7 +33,7 @@ and newly implemented interfaces do not establish that the live site works.
 
 ## December 17 development measurements
 
-On [`9850ce8`](https://github.com/c-a-t-f-o-o-d/chezcat-browser/commit/9850ce8de4920ac72c1a7e2a27d6d5da4de5aa8d),
+On [`c8b613c`](https://github.com/c-a-t-f-o-o-d/chezcat-browser/commit/c8b613c8fe47a0346e3242ee8257e4c92735c83e),
 the unchanged legacy jQuery 1.12.4 / Bootstrap 3.4.1 application completes
 initialization, trusted dropdown opening and selection, its asynchronous update
 and the real form GET/result journey at 1280×800 with zero script errors.

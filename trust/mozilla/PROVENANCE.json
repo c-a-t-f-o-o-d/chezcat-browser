@@ -23,11 +23,11 @@
   "limitation": "A Mozilla-derived data subset is not the entire Firefox policy. No automatic refresh, OneCRL, revocation or CT implementation is claimed.",
   "verifier_review": {
     "date_utc": "2026-12-22",
-    "source_commit": "f510fd4fe60cf6241997f12879ba209a65eccd9f",
-    "previous_review_commit": "a8023a65828a60d6c9dcfc49da1942afdf02d203",
+    "source_commit": "d9478c63bf754917c2d82b6052b9c9f10d02431b",
+    "previous_review_commit": "7934d5be94c22782d417dc6f838bef1523746c71",
     "changed_input": "src/x509.rs",
     "changed_input_commits": [
-      "f510fd4fe60cf6241997f12879ba209a65eccd9f"
+      "d9478c63bf754917c2d82b6052b9c9f10d02431b"
     ],
     "reviewed_x509_sha256": "6b50b1f9965c284299d9debecdc7fbaf66e707fcb85ec4e891d369cb959d12c0",
     "server_auth_authorities_checked": 113,
