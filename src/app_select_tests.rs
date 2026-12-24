@@ -88,7 +88,7 @@ fn select_mouse_chooses_only_enabled_rows_and_emits_input_then_change() {
         canvas.pixels[bounds.y as usize * canvas.width + bounds.x as usize],
         0x526d80
     );
-    assert_eq!(canvas.pixels[0], ui::NAVY);
+    assert_eq!(canvas.pixels[0], app.browser_palette().chrome);
     if let Ok(directory) = std::env::var("CHEZCAT_SELECT_QA") {
         let path = Path::new(&directory);
         std::fs::create_dir_all(path).unwrap();

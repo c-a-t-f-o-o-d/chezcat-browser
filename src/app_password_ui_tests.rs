@@ -500,7 +500,8 @@ fn password_forms_require_visible_paint_inside_viewport_and_overflow_clip() {
     for (name, source) in [
         ("transparent ancestor", LOGIN.replace("<form id=f", "<form style='opacity:0' id=f")),
         ("transparent field", LOGIN.replace("<input id=p", "<input style='opacity:0' id=p")),
-        ("unsupported opacity", LOGIN.replace("<form id=f", "<form style='opacity:calc(.5)' id=f")),
+        ("calculated transparent ancestor", LOGIN.replace("<form id=f", "<form style='opacity:calc(0)' id=f")),
+        ("unsupported opacity", LOGIN.replace("<form id=f", "<form style='opacity:min(.5,.75)' id=f")),
         ("horizontal offscreen", LOGIN.replace("<form id=f", "<form style='position:absolute;left:1500px;top:20px;width:300px' id=f")),
         ("vertical offscreen", LOGIN.replace("<form id=f", "<form style='position:absolute;left:20px;top:1500px;width:300px' id=f")),
         ("translated offscreen", LOGIN.replace("<form id=f", "<form style='transform:translate(1500px,0)' id=f")),

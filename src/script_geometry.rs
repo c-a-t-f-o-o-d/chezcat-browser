@@ -536,13 +536,18 @@ fn offset_parent_budget_refusal_preserves_the_available_rebuild() {
     let doc = crate::html::parse("<html><body><div id=outer style='position:relative'><button id=b>B</button></div></body></html>");
     let forms = Forms::new(&doc);
     let id = |name| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(name)).unwrap();
-    let mut geometry = Geometry::new(640, 480, 1.0, &HashMap::new(), HashMap::new(), &Book::empty())
+    let fresh = || Geometry::new(640, 480, 1.0, &HashMap::new(), HashMap::new(), &Book::empty())
         .with_limits(Limits { layouts_per_job: 1 });
-    let work_required = doc.nodes.len() + layout::offset_parent_work(&doc);
-    let bytes_required = layout::offset_parent_storage(doc.nodes.len());
     let read = |geometry: &mut Geometry, work: &mut usize, copies: &mut usize| {
         geometry.offset_parent(&doc, &forms, id("b"), work, copies)
     };
+    let (mut work, mut copies) = (1_000_000, 1_000_000);
+    assert_eq!(read(&mut fresh(), &mut work, &mut copies).unwrap(), Some(id("outer")));
+    let (work_required, bytes_required) = (1_000_000 - work, 1_000_000 - copies);
+    // Styles are charged on top of the traversal for offset parents.
+    assert!(work_required >= doc.nodes.len() + layout::offset_parent_work(&doc));
+    assert!(bytes_required >= layout::offset_parent_storage(doc.nodes.len()));
+    let mut geometry = fresh();
     for (mut work, mut copies) in [(work_required - 1, bytes_required), (work_required, bytes_required - 1)] {
         assert!(read(&mut geometry, &mut work, &mut copies).is_err());
         assert!(!geometry.measured);

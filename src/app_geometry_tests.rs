@@ -60,8 +60,9 @@ document.title='nested-inline-bounds-ok';
     assert_eq!(app.document.title, "nested-inline-bounds-ok");
     for name in ["label", "picture"] {
         let node = id(&app, name);
-        assert!(!app.page.visual_unavailable[node], "{name} visual bounds");
-        assert!(app.page.visual_border_rects[node].unwrap().width > 0.0);
+        // Separate visual bounds exist only on pages with a transform.
+        assert!(app.page.visual_border_rects.is_empty() && app.page.visual_unavailable.is_empty());
+        assert!(app.page.border_rects[node].unwrap().width > 0, "{name} bounds");
     }
 }
 
@@ -225,7 +226,9 @@ document.title = read('link') + '|' + read('plain');
 #[test]
 fn domrect_unmeasured_inline_is_explicit_and_layout_flush_limit_still_recovers() {
     let fixture = Fixture::new();
-    let app = fixture.open("<html><body><span id=s><span>Unmeasured nested fragment</span></span><script>document.getElementById('s').getBoundingClientRect();document.title='fake zero';</script></body></html>");
+    let app = fixture.open("<html><body><span id=s><span id=t>Nested fragment</span></span><script>var s=document.getElementById('s').getBoundingClientRect(),t=document.getElementById('t').getBoundingClientRect();if(!(s.width>0&&s.height>0)||s.x!==t.x||s.y!==t.y||s.width!==t.width||s.height!==t.height)throw 'nested bounds';document.title='nested bounds';</script></body></html>");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app)); assert_eq!(app.document.title, "nested bounds");
+    let app = fixture.open("<html><body><table><tr id=s><td>Cell</td></tr></table><script>document.getElementById('s').getBoundingClientRect();document.title='fake zero';</script></body></html>");
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 1);
     assert!(report(&app).contains("unmeasured inline")); assert_ne!(app.document.title, "fake zero");
     let mut app = fixture.open_with_limits(r#"<html><body><div id=box style='width:10px;height:10px'></div><script>

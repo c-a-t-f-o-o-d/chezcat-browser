@@ -58,9 +58,22 @@ fn responsive_pseudo_selector_suffixes_unknown_lists_and_existing_caps_remain_at
     }
     let sixteen=std::iter::once("*").chain(std::iter::repeat_n("::before",15)).collect::<Vec<_>>().join(",");
     assert_eq!(parse_selector_list(&sixteen,true).unwrap().len(),16);
-    assert!(parse_selector_list(&(sixteen+",::after"),true).is_none());
+    // The size of a list is bounded by its source length, not by a member count.
+    let more=parse_selector_list(&(sixteen+",::after"),true).unwrap();
+    assert_eq!((more.len(),more[16].target),(17,SelectorTarget::After));
+    let longest="*,".repeat(MAX_SELECTOR_BYTES*8-4)+"::after";
+    assert_eq!(longest.len(),MAX_SELECTOR_BYTES*16-1);
+    assert_eq!(parse_selector_list(&longest,true).unwrap().last().unwrap().target,SelectorTarget::After);
+    assert!(parse_selector_list(&("*,".to_string()+&longest),true).is_none(),"No prefix success beyond the source limit");
     assert!(parse_selector(&format!("{}::before","a".repeat(MAX_SELECTOR_BYTES))).is_none());
-    assert!(parse_selector_list("div:before",true).is_none(),"Legacy single-colon aliases are outside this double-colon slice");
+    for (source,target) in [("div:before",SelectorTarget::Before),("div:AFTER",SelectorTarget::After)] {
+        let legacy=parse_selector_list(source,true).unwrap();
+        assert_eq!((legacy.len(),legacy[0].target),(1,target),"{source}");
+        assert!(!valid_query_selector(source),"{source}");
+    }
+    for source in ["div:before()","div:before.more","div:before::after"] {
+        assert!(parse_selector_list(source,true).is_none(),"No prefix success for {source}");
+    }
 }
 
 #[test]
