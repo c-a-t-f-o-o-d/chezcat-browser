@@ -107,6 +107,20 @@ impl Bridge<'_> {
         if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
+        let document_policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
+            .or(self.doc.response_referrer_policy);
+        if start.document_policy && start.target_scope != network::TargetScope::Cors
+            && !matches!(start.outgoing.method, crate::http::ScriptMethod::Get | crate::http::ScriptMethod::Head)
+        {
+            // https://fetch.spec.whatwg.org/#append-a-request-origin-header
+            // A same-origin target cannot be a downgrade, so only the policy
+            // that omits every referrer hides the origin.
+            if document_policy == Some(crate::http::script_referrer::Policy::NoReferrer) {
+                start.origin_header = crate::http::ScriptOriginHeader::Null;
+            } else if start.target_scope == network::TargetScope::NoCors {
+                return Err(deny("This Fetch mode requires an explicit no-referrer policy for Origin."));
+            }
+        }
         let referrer = match start.referrer {
             network::FetchReferrer::Omit => None,
             network::FetchReferrer::Explicit(spec) => Some(spec),
@@ -122,9 +136,7 @@ impl Bridge<'_> {
             }
             network::FetchReferrer::InheritFromDocument(source) => {
                 use crate::http::script_referrer::{Policy, Spec};
-                let policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
-                    .or(self.doc.response_referrer_policy);
-                match policy {
+                match document_policy {
                     // A known omission stays absent for the entire transport,
                     // including a cross-origin read or a redirect.
                     Some(Policy::NoReferrer) => None,

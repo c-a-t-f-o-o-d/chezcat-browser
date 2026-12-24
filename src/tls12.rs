@@ -841,7 +841,7 @@ mod tests {
         for cut in 0..message.len() {
             assert!(signed_parameters(&message[..cut]).is_err());
         }
-        for scheme in [0x0201, 0x0203, 0x0603, 0x0809, 0x0807, 0] {
+        for scheme in [0x0201, 0x0203, 0x0603, 0x0807, 0x0808, 0x080c, 0] {
             assert!(signed_parameters(&exchange(X25519, &[7; 32], scheme, &[1])).is_err());
         }
         for (group, public) in [
@@ -873,6 +873,20 @@ mod tests {
         .err()
         .unwrap()
         .contains("do not match"));
+        // An ordinary RSA key does not sign with the scheme of a PSS-only key,
+        // nor the other way round.
+        let ecdhe_rsa = Suite::from_id(0xc02f).unwrap();
+        let constraints = x509::PssConstraints { hash: Hash::Sha256, min_salt_len: 32 };
+        let pss = x509::VerifiedServer {
+            key: x509::PublicKey::RsaPss { modulus: vec![1], exponent: vec![3], constraints: Some(constraints) },
+            summary: String::new(),
+        };
+        for (server, scheme) in [(&rsa, 0x0809), (&rsa, 0x080b), (&pss, 0x0804), (&pss, 0x0401)] {
+            let message = exchange(X25519, &[7; 32], scheme, &[1; 256]);
+            let parsed = signed_parameters(&message).unwrap();
+            assert!(verify_parameters(&parsed, server, ecdhe_rsa, &[1; 32], &[2; 32])
+                .unwrap_err().contains("do not match"), "{scheme:04x}");
+        }
         let zero = exchange(X25519, &[0; 32], 0x0804, &[1]);
         assert!(shared_key(&signed_parameters(&zero).unwrap(), &[5; 32]).is_err());
     }

@@ -1431,7 +1431,7 @@ mod tests {
             );
             assert_eq!(
                 offered.iter().find(|(kind, _)| *kind == 13).unwrap().1,
-                [0, 16, 4, 3, 5, 3, 8, 4, 8, 5, 8, 6, 4, 1, 5, 1, 6, 1]
+                [0, 22, 4, 3, 5, 3, 8, 4, 8, 5, 8, 6, 8, 9, 8, 10, 8, 11, 4, 1, 5, 1, 6, 1]
             );
             assert_eq!(
                 offered.iter().find(|(kind, _)| *kind == 16).unwrap().1,

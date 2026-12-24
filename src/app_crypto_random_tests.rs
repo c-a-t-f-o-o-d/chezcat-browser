@@ -167,7 +167,7 @@ var policies=crypto.subtle.importKey('raw',password,'PBKDF2',false,['deriveKey']
   refused(crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array([1]),iterations:0},key,hmac,false,['sign']),'OperationError'),
   refused(crypto.subtle.deriveKey(params,key,{name:'HMAC',hash:'SHA-256',length:7},false,['sign']),'OperationError'),
   refused(crypto.subtle.deriveKey(params,key,{name:'HMAC',hash:'SHA-1',length:256},false,['sign']),'NotSupportedError'),
-  refused(crypto.subtle.deriveKey(params,key,{name:'AES-GCM',length:256},false,['encrypt']),'SyntaxError'),
+  refused(crypto.subtle.deriveKey(params,key,{name:'AES-GCM',length:256},false,['sign']),'SyntaxError'),
   crypto.subtle.deriveKey(params,key,hmac,false,['sign']).then(function(derived){
    if(derived.extractable||derived.usages.join(',')!=='sign')throw Error('Derived authority');
    return refused(crypto.subtle.exportKey('raw',derived),'InvalidAccessError');

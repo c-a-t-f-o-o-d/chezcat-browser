@@ -3597,11 +3597,18 @@ mod local_network_ui_tests {
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
+    /// A port that nothing listens on. The reserved ports never get as far as
+    /// a permission prompt.
+    fn closed_loopback_device() -> crate::url::HttpUrl {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        crate::url::parse(&format!("http://{}/device", listener.local_addr().unwrap())).unwrap().0
+    }
+
     #[test]
     fn privacy_action_revokes_tab_local_network_grant() {
         let mut app = App::new();
         let origin = crate::url::parse("https://public.example/").unwrap().0;
-        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        let target = closed_loopback_device();
         let trace = crate::network_trace::Trace::default();
         trace.set_local_network_owner(app.local_network_access.clone()).unwrap();
         trace.bind_document_address(origin, crate::http::AddressSpace::Public).unwrap();
@@ -3664,7 +3671,7 @@ mod local_network_ui_tests {
         let source = crate::url::parse("https://public.example/").unwrap().0;
         app.location = Location { url: Some(source.clone()), path: None, root: None, fragment: None };
         app.document_address_space = Some(crate::http::AddressSpace::Public);
-        let target = crate::url::parse("http://127.0.0.1:9/device").unwrap().0;
+        let target = closed_loopback_device();
         app.start_checked_request(NavigationRequest {
             location: Location { url: Some(target), path: None, root: None, fragment: None },
             kind: NavigationKind::New,
