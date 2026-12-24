@@ -10,31 +10,13 @@ use std::time::{Duration, Instant};
 pub(super) struct Playback {
     animation: Arc<Animation>,
     started: Instant,
-    ends_ms: Vec<u64>,
-    cycle_ms: u64,
     frame: usize,
     deadline: Option<Instant>,
 }
 
 impl Playback {
     pub(super) fn new(animation: Arc<Animation>, started: Instant, now: Instant) -> Self {
-        let mut cycle_ms = 0;
-        let ends_ms = animation
-            .frames
-            .iter()
-            .map(|frame| {
-                cycle_ms += u64::from(frame.delay_ms.max(20));
-                cycle_ms
-            })
-            .collect();
-        let mut player = Self {
-            animation,
-            started,
-            ends_ms,
-            cycle_ms,
-            frame: 0,
-            deadline: None,
-        };
+        let mut player = Self { animation, started, frame: 0, deadline: None };
         player.advance(now);
         player
     }
@@ -51,30 +33,8 @@ impl Playback {
     }
 
     pub(super) fn advance(&mut self, now: Instant) -> bool {
-        if self.animation.frames.len() <= 1 || self.cycle_ms == 0 {
-            self.deadline = None;
-            return false;
-        }
-        let elapsed = now.saturating_duration_since(self.started).as_millis();
-        let cycle = u128::from(self.cycle_ms);
-        let finished = self
-            .animation
-            .plays
-            .is_some_and(|plays| elapsed >= cycle * u128::from(plays));
-        let frame = if finished {
-            self.animation.frames.len() - 1
-        } else {
-            let phase = (elapsed % cycle) as u64;
-            self.ends_ms.partition_point(|end| *end <= phase)
-        };
-        self.deadline = if finished {
-            None
-        } else {
-            let boundary = (elapsed / cycle) * cycle + u128::from(self.ends_ms[frame]);
-            u64::try_from(boundary)
-                .ok()
-                .and_then(|ms| self.started.checked_add(Duration::from_millis(ms)))
-        };
+        let (frame, next) = self.animation.frame_at(now.saturating_duration_since(self.started).as_millis());
+        self.deadline = next.and_then(|next| self.started.checked_add(Duration::from_millis(u64::try_from(next).ok()?)));
         let changed = frame != self.frame;
         self.frame = frame;
         changed
@@ -345,7 +305,7 @@ mod tests {
             let player = &app.animations[&node];
             let first = app.images[&node].clone();
             let second = player.animation.frames[1].bitmap.clone();
-            let due = player.started + Duration::from_millis(player.ends_ms[0]);
+            let due = player.started + Duration::from_millis(player.animation.frame_at(0).1.unwrap() as u64);
             let layout = app.page.items.as_ptr();
             assert!(app.next_script_timer().is_none());
             assert!(app.poll_image_frames_at(due));

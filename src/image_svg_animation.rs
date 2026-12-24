@@ -430,6 +430,25 @@ pub(crate) struct Timeline {
     tracks: Vec<Option<Track>>,
     /// The parts of the simple duration where a track changes.
     parts: Vec<Option<Vec<f64>>>,
+    /// For each track, the value that the rules of the document give its
+    /// property, and whether an important one does.
+    bases: Vec<(Option<String>, bool)>,
+    /// Decoded pictures of the document, by element.
+    pictures: HashMap<usize, Held>,
+    /// The pixels of these pictures.
+    held: usize,
+    /// When one of the pictures in the last frame changes.
+    turn: Option<f64>,
+}
+
+/// A picture that stays decoded between frames.
+struct Held {
+    /// The address that it came from.
+    key: u64,
+    source: picture::Cached,
+    pixels: usize,
+    /// The animations of an embedded document.
+    inner: Option<Box<Timeline>>,
 }
 
 /// New values of one frame.
@@ -446,10 +465,9 @@ fn reference(node: &Node) -> Option<&str> {
 }
 
 impl Timeline {
-    /// None if the drawing never changes by itself.
-    fn new(nodes: &[Node]) -> Option<Self> {
+    /// A drawing without animation elements can still have moving pictures.
+    fn new(nodes: &[Node], rules: &[Vec<stylesheet::Block>]) -> Self {
         let elements: Vec<usize> = (0..nodes.len()).filter(|&at| animates(&nodes[at].name)).collect();
-        if elements.is_empty() { return None; }
         let mut ids: HashMap<&str, usize> = HashMap::new();
         for (at, node) in nodes.iter().enumerate() {
             if let Some(id) = node.attr("id").filter(|id| !id.is_empty()) { ids.entry(id).or_insert(at); }
@@ -467,12 +485,20 @@ impl Timeline {
         let find = |id: &str| ids.get(id).and_then(|at| elements.binary_search(at).ok());
         let schedule = Schedule::new(elements.iter().map(|&at| &nodes[at]), &find);
         let parts = tracks.iter().map(|track| track.as_ref().and_then(Track::parts)).collect();
-        Some(Self { schedule, tracks, parts })
+        let bases = tracks.iter().map(|track| {
+            let Some(Track { target, effect: Effect::Set(key), .. }) = track else { return (None, false) };
+            let inline = nodes[*target].attr("style").and_then(|text| declarations(text).ok()).unwrap_or_default();
+            let blocks = rules.get(*target).into_iter().flatten().flat_map(|block| block.iter());
+            let (value, pinned) = priority::winner(blocks.chain(&inline), key);
+            (value.filter(|value| !value.contains("var(")).map(str::to_owned), pinned)
+        }).collect();
+        Self { schedule, tracks, parts, bases, pictures: HashMap::new(), held: 0, turn: None }
     }
 
     /// Change the attributes to those of a document time.
     fn apply(&mut self, time: f64, nodes: &mut [Node], records: Option<&[Option<&ComputedValues>]>, work: &mut Work<'_>) -> ImageResult<Frame> {
         self.schedule.advance(time, work)?;
+        self.turn = None;
         let mut active: Vec<(f64, usize, Moment)> = (0..self.tracks.len()).filter(|&at| self.tracks[at].is_some())
             .filter_map(|at| self.schedule.moment(at).map(|(begin, moment)| (begin, at, moment))).collect();
         // The element that began last has the last word.
@@ -485,10 +511,11 @@ impl Timeline {
                 continue;
             };
             let record = records.and_then(|records| records[track.target]);
+            if record.map_or(self.bases[at].1, |record| record.is_pinned(key)) { continue; }
             let node = &mut nodes[track.target];
             let list = frame.values.entry(track.target).or_default();
             let below = list.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone())
-                .or_else(|| record.map_or_else(|| styled(node, key), |record| record.current(key)))
+                .or_else(|| record.map_or_else(|| self.bases[at].0.clone(), |record| record.current(key)))
                 .or_else(|| node.attr(key).map(str::to_owned)).unwrap_or_else(|| initial(key).to_owned());
             work.tick(below.len() + track.values.len())?;
             let Some(value) = track.apply(key, moment, &below) else { continue };
@@ -507,14 +534,8 @@ impl Timeline {
     pub(crate) fn next(&self) -> Option<f64> {
         let steps = (0..self.tracks.len()).filter(|&at| self.tracks[at].is_some())
             .filter_map(|at| self.schedule.step(at, self.parts[at].as_deref()));
-        self.schedule.upcoming().into_iter().chain(steps).min_by(f64::total_cmp)
+        self.schedule.upcoming().into_iter().chain(steps).chain(self.turn).min_by(f64::total_cmp)
     }
-}
-
-/// The value in the style attribute of an element without page styles.
-fn styled(node: &Node, key: &str) -> Option<String> {
-    let declared = declarations(node.attr("style")?).ok()?;
-    declared.iter().rev().find(|d| d.key == key).map(|d| d.value.to_owned())
 }
 
 /// The value of an attribute that is not there.
@@ -557,10 +578,55 @@ pub(super) struct Playhead<'a> {
 }
 
 impl Playhead<'_> {
+    /// Whether no frame of the drawing has been drawn yet.
+    pub(super) fn begins(self) -> bool { self.timeline.borrow().is_none() }
+
+    /// Read the animations of a document, whose rules give the first values.
+    pub(super) fn begin(self, nodes: &[Node], rules: &[Vec<stylesheet::Block>]) { *self.timeline.borrow_mut() = Some(Timeline::new(nodes, rules)); }
+
+    /// The pixels of pictures that wait for the next frame.
+    pub(super) fn held(self) -> usize { self.timeline.borrow().as_ref().map_or(0, |timeline| timeline.held) }
+
+    /// A picture that an earlier frame has decoded.
+    pub(super) fn picture(self, index: usize, key: u64) -> Option<picture::Cached> {
+        self.timeline.borrow().as_ref()?.pictures.get(&index).filter(|held| held.key == key).map(|held| held.source.clone())
+    }
+
+    pub(super) fn keep(self, index: usize, key: u64, source: &picture::Cached, pixels: usize) {
+        if let Some(timeline) = self.timeline.borrow_mut().as_mut() {
+            let old = timeline.pictures.insert(index, Held { key, source: source.clone(), pixels, inner: None });
+            timeline.held = timeline.held + pixels - old.map_or(0, |old| old.pixels);
+        }
+    }
+
+    /// Draw a document inside of this one, at the same time.
+    pub(super) fn within<T>(self, index: usize, draw: impl FnOnce(Playhead<'_>) -> T) -> T {
+        let inner = self.timeline.borrow_mut().as_mut().and_then(|timeline| timeline.pictures.get_mut(&index)?.inner.take());
+        let inner = std::cell::RefCell::new(inner.map(|inner| *inner));
+        let out = draw(Playhead { timeline: &inner, time: self.time });
+        let inner = inner.into_inner();
+        self.wait(inner.as_ref().and_then(Timeline::next));
+        if let Some(held) = self.timeline.borrow_mut().as_mut().and_then(|timeline| timeline.pictures.get_mut(&index)) { held.inner = inner.map(Box::new); }
+        out
+    }
+
+    /// The frame of a picture file at this time.
+    pub(super) fn frame(self, animation: &super::super::Animation) -> Arc<Bitmap> {
+        // A time that was rounded down still reaches its frame.
+        let (at, next) = animation.frame_at((self.time.max(0.) * 1000. + 1e-6) as u128);
+        self.wait(next.map(|next| next as f64 / 1000.));
+        animation.frames[at].bitmap.clone()
+    }
+
+    /// Note when a picture changes next.
+    fn wait(self, next: Option<f64>) {
+        if let Some(timeline) = self.timeline.borrow_mut().as_mut() {
+            timeline.turn = timeline.turn.into_iter().chain(next).min_by(f64::total_cmp);
+        }
+    }
+
     pub(super) fn apply(self, nodes: &mut [Node], records: Option<&[Option<&ComputedValues>]>, work: &mut Work<'_>) -> ImageResult<Frame> {
-        let mut timeline = self.timeline.borrow_mut();
-        if timeline.is_none() { *timeline = Timeline::new(nodes); }
-        timeline.as_mut().map_or_else(|| Ok(Frame::default()), |timeline| timeline.apply(self.time, nodes, records, work))
+        self.timeline.borrow_mut().as_mut().map_or_else(|| Ok(Frame::default()), |timeline| timeline.apply(self.time, nodes, records, work))
     }
 }
 
@@ -641,12 +707,18 @@ impl Film {
     }
 }
 
+/// Whether markup can change over time. Most files have no animation, and one
+/// look tells.
+pub(super) fn moving(data: &[u8]) -> bool {
+    let named = |word: &[u8]| data.windows(word.len() + 1).any(|part| matches!(part[0], b'<' | b':') && &part[1..] == word);
+    [&b"animate"[..], b"set", b"discard"].iter().any(|word| named(word))
+        || [&b"image"[..], b"feImage"].iter().any(|word| named(word)) && data.windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"))
+}
+
 /// An SVG file as it is at the begin of its document time.
 pub(in crate::image) fn decode_file(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<super::super::DecodedImage> {
     let still = || super::decode(data, check).map(super::super::DecodedImage::still);
-    // Most files have no animation, and one look tells.
-    let named = |word: &[u8]| data.windows(word.len() + 1).any(|part| matches!(part[0], b'<' | b':') && &part[1..] == word);
-    if ![&b"animate"[..], b"set", b"discard"].iter().any(|word| named(word)) { return still(); }
+    if !moving(data) { return still(); }
     let mut source = Vec::new();
     source.try_reserve_exact(data.len()).map_err(|_| "Cannot retain an animated SVG file.")?;
     source.extend_from_slice(data);

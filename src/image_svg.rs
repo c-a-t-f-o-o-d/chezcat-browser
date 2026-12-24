@@ -47,6 +47,8 @@ mod text;
 mod text_flow;
 #[path="image_svg_text_style.rs"]
 mod text_style;
+#[path = "image_svg_priority.rs"]
+mod priority;
 #[path = "image_svg_animation.rs"]
 mod animation;
 pub(crate) use animation::{animates, Film, Timeline};
@@ -67,7 +69,7 @@ pub(crate) use hit::{Drawing, DrawnElement, DrawnSource};
 #[path = "image_svg_sprite.rs"]
 mod sprite;
 pub(crate) use sprite::Sprite;
-pub(crate) use picture::LoadedPicture;
+pub(crate) use picture::{data_moves, LoadedPicture};
 
 const MAX_SOURCE: usize = 8 * 1024 * 1024; // Embedded pictures take most of a large document.
 const MAX_INLINE: usize = 1024 * 1024;
@@ -435,6 +437,8 @@ pub(crate) struct ComputedValues {
     foreign: bool,
     /// The picture file that the element names.
     picture: Option<Arc<LoadedPicture>>,
+    /// The properties that important rules set, which no animation changes.
+    pinned: priority::Pinned,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32,detached:bool }
@@ -455,7 +459,7 @@ impl PaintContext {
     }
 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false,picture:None } }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false,picture:None,pinned:priority::Pinned::default() } }
     pub(crate) fn set_window(&mut self, window: Option<Point>) { self.window = window; }
     /// The record of an element from another file.
     pub(crate) fn foreign() -> Self { Self { foreign: true, ..Self::new(16., 16.) } }
@@ -1939,6 +1943,8 @@ struct Renderer<'a> {
     /// Transparent layers that can be used again.
     spare: Vec<Vec<u32>>,
     work: Work<'a>,
+    /// The document time, if the drawing moves.
+    playhead: Option<animation::Playhead<'a>>,
     /// Where moving elements are.
     motions: HashMap<usize, Matrix>,
     /// What the animation elements change.
@@ -2977,6 +2983,29 @@ enum Prepared<'a> {
     Ready(Box<Renderer<'a>>, Matrix),
 }
 
+/// The size of a document that layout has not decided.
+fn measured(root: &Node, style: &Style, used: Option<(usize, usize)>) -> ImageResult<(f64, f64)> {
+    if let Some((width, height)) = used {
+        return Ok((width as f64, height as f64));
+    }
+    let scale = parse_view_box(root)?.filter(|[_, _, width, height]| *width > 0. && *height > 0.).map(|[_, _, width, height]| (width, height));
+    let fallback = scale.unwrap_or((300., 150.));
+    let explicit = (geometry::resolve(style, "width", fallback.0)?, geometry::resolve(style, "height", fallback.1)?);
+    Ok(match explicit {
+        (Some(width), None) if scale.is_some() => (width, width * fallback.1 / fallback.0),
+        (None, Some(height)) if scale.is_some() => (height * fallback.0 / fallback.1, height),
+        (width, height) => (width.unwrap_or(fallback.0), height.unwrap_or(fallback.1)),
+    })
+}
+
+/// Media queries see the size that the image has without its style sheets.
+fn surroundings(root: &Node, used: Option<(usize, usize)>, context: Option<&ComputedValues>) -> ImageResult<crate::css::MediaEnvironment> {
+    let fallback = parse_view_box(root)?.filter(|[_, _, width, height]| *width > 0. && *height > 0.).map_or((300., 150.), |[_, _, width, height]| (width, height));
+    let plain = computed(root, &Style { window: Some(fallback), ..Style::default() }, &[], fallback, true, context, None)?;
+    let (width, height) = measured(root, &plain, used)?;
+    Ok(crate::css::MediaEnvironment { width, height, hover: crate::css::Hover::None })
+}
+
 fn prepare<'a>(
     data: &[u8],
     target: Target<'a>,
@@ -3018,7 +3047,16 @@ fn prepare<'a>(
         None => None,
     };
     let frame = match target.playhead {
-        Some(playhead) => playhead.apply(&mut nodes, geometry.as_deref(), &mut work)?,
+        Some(playhead) => {
+            if playhead.begins() {
+                // Animations start from the values of the document's own rules.
+                let rules = if geometry.is_none() && nodes.iter().any(|node| node.name == "style") {
+                    stylesheet::matched(&nodes, surroundings(&nodes[0], target.used, None)?, &mut work)?
+                } else { Vec::new() };
+                playhead.begin(&nodes, &rules);
+            }
+            playhead.apply(&mut nodes, geometry.as_deref(), &mut work)?
+        }
         None => animation::Frame::default(),
     };
     let root = &nodes[0];
@@ -3026,23 +3064,9 @@ fn prepare<'a>(
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
     let context = geometry.as_ref().and_then(|values| values[0]);
-    let measured = |style: &Style| -> ImageResult<(f64, f64)> {
-        if let Some((width, height)) = target.used {
-            return Ok((width as f64, height as f64));
-        }
-        let explicit = (geometry::resolve(style, "width", fallback.0)?, geometry::resolve(style, "height", fallback.1)?);
-        Ok(match explicit {
-            (Some(width), None) if scalable_view_box.is_some() => (width, width * fallback.1 / fallback.0),
-            (None, Some(height)) if scalable_view_box.is_some() => (height * fallback.0 / fallback.1, height),
-            (width, height) => (width.unwrap_or(fallback.0), height.unwrap_or(fallback.1)),
-        })
-    };
-    // Media queries see the size that the image has without its style sheets.
-    let plain = measured(&computed(root, &Style { window: Some(fallback), ..Style::default() }, &[], fallback, true, context, None)?)?;
-    let environment = crate::css::MediaEnvironment { width: plain.0, height: plain.1, hover: crate::css::Hover::None };
-    let rules = stylesheet::matched(&nodes, environment, &mut work)?;
+    let rules = stylesheet::matched(&nodes, surroundings(root, target.used, context)?, &mut work)?;
     let root_style = computed(root, &Style { window: Some(fallback), ..Style::default() }, &rules[0], fallback, true, context, None)?;
-    let (width, height) = measured(&root_style)?;
+    let (width, height) = measured(root, &root_style, target.used)?;
     if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
         return Err("SVG image dimensions must be positive.".into());
     }
@@ -3100,7 +3124,8 @@ fn prepare<'a>(
         contextual: false,
         contexts: Vec::new(),
         pictures: HashMap::new(),
-        cached: 0,
+        cached: target.playhead.map_or(0, |playhead| playhead.held()),
+        playhead: target.playhead,
         depth: target.depth,
         spare: Vec::new(),
         motions: HashMap::new(),

@@ -28,7 +28,7 @@ pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
 pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, Film, Timeline as SvgTimeline};
 pub(crate) use svg::Sprite as SvgSprite;
-pub(crate) use svg::LoadedPicture as SvgPicture;
+pub(crate) use svg::{data_moves as svg_data_moves, LoadedPicture as SvgPicture};
 #[path = "image_tiff.rs"]
 mod tiff;
 #[path = "image_webp.rs"]
@@ -101,6 +101,23 @@ pub struct DecodedImage {
     pub animation: Option<std::sync::Arc<Animation>>,
     /// An explicit static fallback, never a suppressed malformed-image error.
     pub notice: Option<String>,
+}
+
+impl Animation {
+    /// The frame at a number of milliseconds since the begin, and when the
+    /// next one follows. None is the end of the animation.
+    pub(crate) fn frame_at(&self, elapsed: u128) -> (usize, Option<u128>) {
+        let delay = |frame: &ImageFrame| u128::from(frame.delay_ms.max(20));
+        let cycle: u128 = self.frames.iter().map(delay).sum();
+        if self.frames.len() <= 1 { return (0, None); }
+        if self.plays.is_some_and(|plays| elapsed >= cycle * u128::from(plays)) { return (self.frames.len() - 1, None); }
+        let mut end = elapsed / cycle * cycle;
+        for (at, frame) in self.frames.iter().enumerate() {
+            end += delay(frame);
+            if end > elapsed { return (at, Some(end)); }
+        }
+        (0, None)
+    }
 }
 
 impl DecodedImage {
