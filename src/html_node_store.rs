@@ -26,6 +26,8 @@ pub struct NodeStore {
     facts: Facts,
     /// What the parser did after the first script, until all of it is seen.
     pub(super) log: Option<Box<super::construction_log::ConstructionLog>>,
+    /// The script that the end of the source cut off.
+    pub(super) cut: Option<usize>,
     #[cfg(test)]
     written: tests::Written,
 }
@@ -125,6 +127,9 @@ impl<'a> IntoIterator for &'a NodeStore {
 
 /// Facts
 impl NodeStore {
+    /// The script without an end tag that the source ended in. It never runs.
+    pub(crate) fn cut_script(&self) -> Option<usize> { self.cut }
+
     /// The size of the facts about one node.
     pub(crate) const FACT_BYTES: usize = size_of::<Option<usize>>() + size_of::<usize>();
 

@@ -9,6 +9,7 @@ impl Bridge<'_> {
 
     pub(super) fn document_inherited_property(&self, object:u32, name:&str)->bool {
         if name == "importNode" { return object == DOCUMENT || self.inert_document(object); }
+        if script_interface_tables::describes("Document", name) { return self.described_member(object, name).is_some(); }
         if matches!(name, "createCDATASection" | "createProcessingInstruction") {
             return object == DOCUMENT || self.inert_document(object);
         }
@@ -34,7 +35,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn document_native_property(&self, name: &str) -> bool {
-        dom_tree::native_node_member(name)
+        dom_tree::native_node_member(name) || script_interface_tables::describes("Document", name)
             // An unavailable native factory keeps its diagnostic dispatch;
             // its presence/callable exposure remains controlled by the gate.
             || matches!(name, "createEvent" | "createTreeWalker" | "implementation" | "createCDATASection" | "createProcessingInstruction" | "importNode")

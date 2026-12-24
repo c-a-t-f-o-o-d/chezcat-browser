@@ -4,7 +4,7 @@ use super::*;
 
 /// Formatting elements in the order they were opened. A marker keeps formatting
 /// from entering a cell, caption, template or embedded object.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Formatting {
     entries: Vec<Option<usize>>,
     /// Storage of attributes that reopened elements repeat.
@@ -99,7 +99,7 @@ impl Builder<'_> {
 
     /// Create another element for the token that created this one.
     fn copy_formatting(&mut self, source: usize) -> Result<usize, String> {
-        if self.doc.nodes.len() >= self.options.nodes { return self.node_limit(); }
+        if self.doc.nodes.len() >= self.options.nodes && !self.known.has_spare() { return self.node_limit(); }
         let NodeKind::Element { tag, attrs, id, href, .. } = &self.doc.nodes[source].kind else { return Err("Invalid HTML formatting element.".into()) };
         // Reopening can repeat one large attribute many times from a small
         // input. Charge the storage that each copy keeps before making it.

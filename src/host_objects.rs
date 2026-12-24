@@ -568,6 +568,8 @@ impl Runtime {
                         ("getElementsByTagName",super::DOCUMENT_GET_ELEMENTS_TAG,1),
                         ("getElementsByTagNameNS", super::DOCUMENT_GET_ELEMENTS_TAG_NS, 2),
                         ("getElementsByClassName",super::DOCUMENT_GET_ELEMENTS_CLASS,1),
+                        described_method("Document", "write"), described_method("Document", "writeln"),
+                        described_method("Document", "open"), described_method("Document", "close"),
                     ] {
                         let method = self.allocate_host_function_with_length(window, operation, length)
                             .map_err(Fault::new)?;

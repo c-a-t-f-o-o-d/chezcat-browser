@@ -449,7 +449,7 @@ impl Builder<'_> {
     pub(super) fn end_of_file(&mut self) -> Result<(), String> {
         loop {
             match self.mode {
-                Mode::Text => { self.error("eof-in-text")?; self.close_text(); }
+                Mode::Text => { self.error("eof-in-text")?; self.cut_script(); self.close_text(); }
                 Mode::InTableText => self.flush_table_text()?,
                 Mode::Initial | Mode::BeforeHtml | Mode::BeforeHead | Mode::InHead | Mode::InHeadNoscript | Mode::AfterHead => self.leave_early_mode()?,
                 Mode::AfterBody | Mode::AfterFrameset | Mode::AfterAfterBody | Mode::AfterAfterFrameset => return Ok(()),

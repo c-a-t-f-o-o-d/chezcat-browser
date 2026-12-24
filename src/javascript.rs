@@ -1000,6 +1000,8 @@ pub(crate) const NODE_VALUE_GET: &str = "\0Node.get.nodeValue";
 pub(crate) const NODE_VALUE_SET: &str = "\0Node.set.nodeValue";
 pub(crate) const NODE_TEXT_CONTENT_GET: &str = "\0Node.get.textContent";
 pub(crate) const NODE_TEXT_CONTENT_SET: &str = "\0Node.set.textContent";
+pub(crate) const DOCUMENT_WRITE: &str = "\0Document.write";
+pub(crate) const DOCUMENT_WRITELN: &str = "\0Document.writeln";
 pub(crate) const DOCUMENT_IMPORT_NODE: &str = "\0Document.importNode";
 pub(crate) const DOCUMENT_ADOPT_NODE:&str="\0Document.adoptNode";
 pub(crate) const DOCUMENT_CREATE_ATTRIBUTE:&str="\0Document.createAttribute";
@@ -1146,7 +1148,16 @@ pub struct PreparedInlineClassic {
     pub(crate) _storage: crate::script_storage::Lease,
 }
 
+/// What the parser did with a part of written markup.
+pub struct WrittenMarkup {
+    pub(crate) records: Vec<NativeChildListChange>,
+    /// The parser stopped at the end tag of this script.
+    pub(crate) script: Option<usize>,
+}
+
 pub trait Host {
+    /// Parse the text that was written last, up to the next script in it.
+    fn parse_written_markup(&mut self, _observed: bool) -> Option<WrittenMarkup> { None }
     fn media_source_origin(&self)->Option<String> {None}
     fn begin_dynamic_script_candidates(&mut self) {}
     fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
@@ -6360,6 +6371,17 @@ impl Runtime {
                     return Err(error);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Parse what document.write was given. Each script in it runs, and can
+    /// write itself, before the text after it is parsed.
+    fn run_written_markup(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
+        while let Some(part) = host.parse_written_markup(self.observes_children()) {
+            if !part.records.is_empty() { self.queue_parser_changes(part.records.into_iter(), host).map_err(Fault::new)?; }
+            let Some(node) = part.script else { break };
+            self.run_dynamic_script_candidates(DynamicScriptCandidates { first: Some(node), ..DynamicScriptCandidates::default() }, host)?;
         }
         Ok(())
     }
@@ -12302,7 +12324,7 @@ impl Runtime {
             if method==DOCUMENT_ADOPT_NODE&&matches!(kind,"NotSupportedError"|"HierarchyRequestError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if (method==parent_node_interface::MOVE||method==parent_node_interface::REPLACE_ALL||matches!(method,"appendChild"|"insertBefore"|"removeChild"|"replaceChild"))&&matches!(kind,"HierarchyRequestError"|"NotFoundError"|"NotSupportedError"|"WrongDocumentError"){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method.starts_with("\0XHR.")&&!matches!(kind,"TypeError"|"RangeError") {let exception=self.native_dom_exception(kind,&message)?;return Err(Fault::thrown(exception));}
-            if matches!(kind,"NamespaceError"|"InvalidCharacterError")&&host.described_operation(method){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
+            if matches!(kind,"NamespaceError"|"InvalidCharacterError"|"InvalidStateError"|"NotSupportedError")&&host.described_operation(method){return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if method==HTML_FORM_REQUEST&&kind=="NotFoundError"{return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));}
             if matches!(method,"\0HTMLElement.get.dataset"|"\0SVGElement.get.dataset")&&matches!(kind,"NotSupportedError"|"SecurityError") {
                 return Err(Fault::thrown(self.native_dom_exception(kind,&message)?));
@@ -12651,6 +12673,7 @@ impl Runtime {
         }
         self.finish_host_microtask(host,ticket)?;
         if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
+        if result.is_ok() && matches!(method, DOCUMENT_WRITE | DOCUMENT_WRITELN) { self.run_written_markup(host)?; }
         result
     }
 

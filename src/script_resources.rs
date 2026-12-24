@@ -193,6 +193,9 @@ impl Page {
         dynamic_node: Option<usize>,
     ) -> bool {
         self.state.executed=self.state.executed.saturating_add(1);
+        // The parser waits for the scripts that it runs while it is not done.
+        let point = (dynamic_node.is_none() && self.state.ready == "loading").then_some(script.node);
+        let writing = self.state.writing.enter(point);
         let previous;
         let result = {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
@@ -223,6 +226,7 @@ impl Page {
         // The microtask checkpoint is part of execution. Restore the
         // prior slot before later script jobs and resource/lifecycle events.
         self.microtask_checkpoint(doc, forms);
+        self.state.writing.leave(writing);
         self.state.current_script = previous;
         completed
     }
@@ -338,6 +342,8 @@ impl Page {
         let before = self.state.errors;
         self.state.dynamic.in_flight = self.state.dynamic.in_flight.saturating_sub(1);
         let event = match result {
+            // Written text took the element out of the page before it was parsed.
+            _ if self.state.writing.dropped(request.node) => "",
             Ok(script) => {
                 let limited_total = request.parser_network.is_some();
                 #[cfg(test)]
@@ -361,7 +367,9 @@ impl Page {
                 "error"
             }
         };
-        let event_layout_changed = if request.parser_network.is_some()
+        let event_layout_changed = if event.is_empty() {
+            false
+        } else if request.parser_network.is_some()
             || self.state.dom.retriable_parser_scripts.contains(&request.node)
         {
             // Parser-origin nodes are absent from the DOM-created resource
@@ -572,7 +580,7 @@ impl Bridge<'_> {
         // Async parser work shares this queue. Only an eligible script
         // created by the document can carry non-parser request metadata.
         let insertion = if parser_network.is_none() && self.post_connection_script(node)
-            && !self.state.dom.retriable_parser_scripts.contains(&node)
+            && !self.state.dom.retriable_parser_scripts.contains(&node) && !self.state.writing.wrote_script(node)
         {
             crate::csp::ScriptInsertion::Created
         } else {
