@@ -47,7 +47,8 @@ mod text;
 mod text_style;
 #[path = "image_svg_animation.rs"]
 mod animation;
-pub(crate) use animation::{animates, Timeline};
+pub(crate) use animation::{animates, Film, Timeline};
+pub(super) use animation::decode_file;
 #[path = "image_svg_text_path.rs"]
 mod text_path;
 #[path="image_svg_geometry.rs"]

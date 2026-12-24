@@ -1,6 +1,7 @@
 //! Image playback is independent of scripting. Immutable composited frames are
 //! shared across references; advancing a frame never parses or reflows a page.
 use super::*;
+use super::svg_animation::Layer;
 use crate::image::Animation;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ pub(super) struct Playback {
 }
 
 impl Playback {
-    fn new(animation: Arc<Animation>, started: Instant, now: Instant) -> Self {
+    pub(super) fn new(animation: Arc<Animation>, started: Instant, now: Instant) -> Self {
         let mut cycle_ms = 0;
         let ends_ms = animation
             .frames
@@ -38,7 +39,18 @@ impl Playback {
         player
     }
 
-    fn advance(&mut self, now: Instant) -> bool {
+    pub(super) fn deadline(&self) -> Option<Instant> { self.deadline }
+
+    pub(super) fn shown(&self) -> Arc<Bitmap> { self.animation.frames[self.frame].bitmap.clone() }
+
+    pub(super) fn same(&self, other: &Self) -> bool { Arc::ptr_eq(&self.animation, &other.animation) && self.started == other.started }
+
+    /// An SVG file, which draws its own frames, and when it began.
+    pub(super) fn film(&self) -> Option<(Arc<Animation>, Instant)> {
+        self.animation.film.is_some().then(|| (self.animation.clone(), self.started))
+    }
+
+    pub(super) fn advance(&mut self, now: Instant) -> bool {
         if self.animation.frames.len() <= 1 || self.cycle_ms == 0 {
             self.deadline = None;
             return false;
@@ -71,11 +83,12 @@ impl Playback {
 
 fn image_union_bytes<'a>(
     images: &HashMap<usize, Arc<Bitmap>>, backgrounds: &HashMap<usize, Arc<Bitmap>>,
-    animations: impl Iterator<Item = (usize, &'a Arc<Animation>)>, excluded: usize,
+    animations: impl Iterator<Item = ((usize, bool), &'a Arc<Animation>)>, excluded: usize,
     background: bool, asset: &crate::image::DecodedImage,
 ) -> Result<usize, String> {
         let mut seen = HashSet::new();
         let mut bytes = 0usize;
+        let mut films: Vec<&Arc<Animation>> = Vec::new();
         let mut count = |bitmap: &Arc<Bitmap>| -> Result<(), String> {
             let pointer = Arc::as_ptr(bitmap);
             if !seen.contains(&pointer) {
@@ -88,10 +101,16 @@ fn image_union_bytes<'a>(
         for (&node, bitmap) in images { if background || node != excluded { count(bitmap)?; } }
         for (&node, bitmap) in backgrounds { if !background || node != excluded { count(bitmap)?; } }
         for (node, animation) in animations {
-            if background || node != excluded { for frame in &animation.frames { count(&frame.bitmap)?; } }
+            if node != (excluded, background) { for frame in &animation.frames { count(&frame.bitmap)?; } films.push(animation); }
         }
         count(&asset.bitmap)?;
-        if let Some(animation) = &asset.animation { for frame in &animation.frames { count(&frame.bitmap)?; } }
+        if let Some(animation) = &asset.animation { for frame in &animation.frames { count(&frame.bitmap)?; } films.push(animation); }
+        films.retain(|animation| animation.film.is_some());
+        films.sort_unstable_by_key(|animation| Arc::as_ptr(animation));
+        films.dedup_by_key(|animation| Arc::as_ptr(animation));
+        for film in films.iter().filter_map(|animation| animation.film.as_ref()) {
+            bytes = bytes.checked_add(film.bytes()).ok_or("Image byte count overflow.")?;
+        }
         Ok(bytes)
     }
 
@@ -109,24 +128,25 @@ fn fit_image(asset: &mut crate::image::DecodedImage, total: impl Fn(&crate::imag
 pub(crate) struct ImageBudget {
     images: HashMap<usize, Arc<Bitmap>>,
     backgrounds: HashMap<usize, Arc<Bitmap>>,
-    animations: HashMap<usize, Arc<Animation>>,
+    /// By node, and whether it is a background.
+    animations: HashMap<(usize, bool), Arc<Animation>>,
     densities: HashMap<usize, f64>,
 }
 
 impl ImageBudget {
     pub(super) fn admit(&mut self, node: usize, asset: &mut crate::image::DecodedImage, parser: bool) -> Result<(), String> {
         fit_image(asset, |candidate| image_union_bytes(&self.images, &self.backgrounds,
-            self.animations.iter().map(|(&id, animation)| (id, animation)), node, false, candidate))?;
+            self.animations.iter().map(|(&key, animation)| (key, animation)), node, false, candidate))?;
         self.images.insert(node, asset.bitmap.clone());
         if !parser { self.densities.insert(node, 1.0); }
-        if let Some(animation) = &asset.animation { self.animations.insert(node, animation.clone()); }
-        else { self.animations.remove(&node); }
+        if let Some(animation) = &asset.animation { self.animations.insert((node, false), animation.clone()); }
+        else { self.animations.remove(&(node, false)); }
         Ok(())
     }
 
     pub(super) fn remove(&mut self, node: usize) {
         self.images.remove(&node);
-        self.animations.remove(&node);
+        self.animations.remove(&(node, false));
         self.densities.remove(&node);
     }
 
@@ -136,16 +156,34 @@ impl ImageBudget {
 impl App {
     pub(super) fn image_budget_snapshot(&self) -> ImageBudget {
         ImageBudget { images: self.images.clone(), backgrounds: self.backgrounds.clone(),
-            animations: self.animations.iter().map(|(&id, player)| (id, player.animation.clone())).collect(),
+            animations: self.retained_animations().map(|(key, animation)| (key, animation.clone())).collect(),
             densities: self.image_densities.clone() }
     }
 
+    fn retained_animations(&self) -> impl Iterator<Item = ((usize, bool), &Arc<Animation>)> {
+        self.animations.iter().map(|(&node, player)| ((node, false), &player.animation))
+            .chain(self.background_animations.iter().filter(|(node, _)| self.backgrounds.contains_key(node))
+                .map(|(&node, (animation, _))| ((node, true), animation)))
+    }
+
     pub(super) fn image_union_bytes(&self, excluded: usize, background: bool, asset: &crate::image::DecodedImage) -> Result<usize, String> {
-        image_union_bytes(&self.images, &self.backgrounds, self.animations.iter().map(|(&id, player)| (id, &player.animation)), excluded, background, asset)
+        image_union_bytes(&self.images, &self.backgrounds, self.retained_animations(), excluded, background, asset)
     }
 
     pub(super) fn fit_document_image(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
         fit_image(asset, |candidate| self.image_union_bytes(node, false, candidate))
+    }
+
+    pub(super) fn fit_document_background(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
+        fit_image(asset, |candidate| self.image_union_bytes(node, true, candidate))
+    }
+
+    /// A reused resource has one time origin, even if references arrive
+    /// in separate background-loader deliveries.
+    pub(super) fn animation_start(&self, animation: &Arc<Animation>, now: Instant) -> Instant {
+        self.animations.values().map(|player| (&player.animation, player.started))
+            .chain(self.background_animations.values().map(|(animation, started)| (animation, *started)))
+            .find(|(other, _)| Arc::ptr_eq(animation, other)).map_or(now, |(_, started)| started)
     }
 
     pub(super) fn install_animations(&mut self, animations: HashMap<usize, Arc<Animation>>) {
@@ -154,13 +192,7 @@ impl App {
             if animation.frames.is_empty() {
                 continue;
             }
-            // A reused resource has one time origin, even if references arrive
-            // in separate background-loader deliveries.
-            let started = self
-                .animations
-                .values()
-                .find(|other| Arc::ptr_eq(&animation, &other.animation))
-                .map_or(now, |other| other.started);
+            let started = self.animation_start(&animation, now);
             let player = Playback::new(animation, started, now);
             self.images
                 .insert(node, player.animation.frames[player.frame].bitmap.clone());
@@ -172,7 +204,8 @@ impl App {
         if self.animations.is_empty() {
             return Vec::new();
         }
-        self.visible_images(|node| self.animations.contains_key(&node)).into_keys().collect()
+        self.visible_pictures(|(node, layer)| layer == Layer::Image && self.animations.contains_key(&node))
+            .into_keys().map(|(node, _)| node).collect()
     }
 
     pub(super) fn next_image_frame(&self) -> Option<Instant> {
@@ -255,6 +288,7 @@ mod tests {
 
     fn sequence(plays: Option<u32>) -> Arc<Animation> {
         Arc::new(Animation {
+            film: None,
             frames: [0xffff0000, 0xff00ff00, 0xff0000ff]
                 .into_iter()
                 .zip([10, 30, 40])

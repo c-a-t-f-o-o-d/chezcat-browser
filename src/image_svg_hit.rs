@@ -4,13 +4,15 @@
 use super::*;
 use crate::css::PointerEvents;
 use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Edges of all outlines and clips that one drawing keeps for its targets.
 const MAX_EDGES: usize = MAX_SEGMENTS;
 /// Time to collect the targets. The pointer waits for the first answer.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// The same for a moving drawing, whose targets change with its frames.
+const MOVING_PATIENCE: Duration = Duration::from_millis(50);
 
 /// The page element behind one element of the source, in source order.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,13 +41,24 @@ pub(crate) struct Drawing {
     size: (usize, usize),
     /// When its document time began.
     started: Instant,
-    /// None if the drawing exceeds the limits above.
-    targets: OnceLock<Option<Targets>>,
+    /// The time of the frame that the page shows, if it moves.
+    shown: Mutex<Option<f64>>,
+    aim: Mutex<Option<Aim>>,
 }
+
+/// The targets of one frame.
+struct Aim {
+    time: Option<f64>,
+    /// None if the drawing exceeds the limits above.
+    targets: Option<Targets>,
+    timeline: RefCell<Option<Timeline>>,
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(PoisonError::into_inner) }
 
 impl Drawing {
     pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), started: Instant) -> Self {
-        Self { source, size, started, targets: OnceLock::new() }
+        Self { source, size, started, shown: Mutex::new(None), aim: Mutex::new(None) }
     }
 
     pub(crate) fn moves(&self) -> bool { self.source.moves }
@@ -56,6 +69,9 @@ impl Drawing {
     }
 
     pub(crate) fn started(&self) -> Instant { self.started }
+
+    /// The page shows the frame of this time from now on.
+    pub(crate) fn show(&self, time: f64) { *lock(&self.shown) = Some(time); }
 
     /// The pixels at a document time in seconds. The timeline belongs to this
     /// drawing and keeps its place between calls.
@@ -75,12 +91,22 @@ impl Drawing {
     /// The page element that is hit at a pixel of the drawing, and the link
     /// element around it with its address.
     pub(crate) fn at(&self, x: i32, y: i32) -> Option<(usize, Option<(usize, &str)>)> {
-        let targets = self.targets.get_or_init(|| {
-            let started = Instant::now();
-            let check = || if started.elapsed() > PATIENCE { Err("SVG pointer target time limit reached.".into()) } else { Ok(()) };
-            collect(&self.source, self.size, &check).ok()
-        });
-        let element = &self.source.elements[targets.as_ref()?.at((f64::from(x) + 0.5, f64::from(y) + 0.5))?];
+        let time = *lock(&self.shown);
+        let mut aim = lock(&self.aim);
+        if aim.as_ref().is_none_or(|aim| aim.time != time) {
+            let timeline = aim.take().map_or_else(|| RefCell::new(None), |aim| aim.timeline);
+            let collected = |playhead: Option<animation::Playhead<'_>>, patience: Duration| {
+                let started = Instant::now();
+                let check = || if started.elapsed() > patience { Err("SVG pointer target time limit reached.".into()) } else { Ok(()) };
+                collect(&self.source, self.size, playhead, &check).ok()
+            };
+            // Shapes that take too long to follow are found where they began.
+            let targets = time.and_then(|time| collected(Some(animation::Playhead { timeline: &timeline, time }), MOVING_PATIENCE))
+                .or_else(|| collected(None, PATIENCE));
+            *aim = Some(Aim { time, targets, timeline });
+        }
+        let targets = aim.as_ref()?.targets.as_ref()?;
+        let element = &self.source.elements[targets.at((f64::from(x) + 0.5, f64::from(y) + 0.5))?];
         let link = element.link.map(|link| &self.source.links[link]);
         Some((element.node, link.map(|(node, address)| (*node, address.as_str()))))
     }
@@ -128,8 +154,8 @@ impl Targets {
     }
 }
 
-fn collect(source: &DrawnSource, size: (usize, usize), check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
-    let target = Target { used: Some(size), ..Target::default() };
+fn collect<'a>(source: &'a DrawnSource, size: (usize, usize), playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
+    let target = Target { used: Some(size), playhead, ..Target::default() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         // A document without a scale draws nothing.

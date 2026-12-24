@@ -383,6 +383,7 @@ impl App {
         self.responsive_images = Default::default();
         self.animations.clear();
         self.backgrounds.clear();
+        self.background_animations.clear();
         self.background_requests.clear();
         self.svg_sprites = Default::default();
         self.events.clear();

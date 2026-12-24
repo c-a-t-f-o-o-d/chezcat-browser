@@ -4,7 +4,7 @@
 use super::page_document::PageDocument;
 use super::page_presentation::RasterInputs;
 use super::page_worker::{Command, Origin, Refusal, Ticket};
-use super::svg_animation::{visible_images, Motions};
+use super::svg_animation::{show, visible_pictures, Films, Layer, Motions, Pictures};
 use super::*;
 use crate::javascript::ExecutionInterrupt;
 use crate::paint::ClipRect;
@@ -48,6 +48,8 @@ pub(crate) struct Request {
 pub(crate) struct Moved {
     revision: u64,
     areas: Vec<(ClipRect, Vec<u32>)>,
+    /// The times of drawings, for the pointer.
+    times: Vec<(usize, f64)>,
     due: Option<Instant>,
     failed: Option<String>,
 }
@@ -80,13 +82,14 @@ fn areas(parts: impl Iterator<Item = ClipRect>) -> Vec<ClipRect> {
 impl PageMotion {
     /// Bring the drawings of a new layout to the current time. Returns when
     /// the next one changes, and what stopped.
-    pub(super) fn begin(&mut self, viewport: &layout::ViewportLayout, window: ClipRect, images: &mut Images) -> (Option<Instant>, Option<String>) {
+    pub(super) fn begin(&mut self, viewport: &layout::ViewportLayout, window: ClipRect, films: &Films, mut pictures: Pictures<'_>) -> (Option<Instant>, Option<String>) {
         let now = Instant::now();
-        self.motions.sync(&viewport.drawings, images, now);
+        self.motions.sync(viewport, films, &mut pictures, now);
         if self.motions.is_empty() { return (None, None); }
-        let visible = visible_images(viewport, window, |node| self.motions.has(node));
-        let (_, failed) = self.motions.draw(&visible, images, now);
-        (self.motions.next(&visible), failed)
+        let visible = visible_pictures(viewport, window, |key| self.motions.has(key));
+        let drawn = self.motions.draw(&visible, &mut pictures, now);
+        show(viewport, &drawn.times);
+        (self.motions.next(&visible), drawn.failed)
     }
 }
 
@@ -97,14 +100,16 @@ impl PageDocument {
         let begun = Instant::now();
         let raster = stage.raster.clone();
         let window = raster.window(stage.scroll);
-        let pictures: Vec<usize> = request.pictures.iter().map(|(node, _)| *node).collect();
+        let sent: Vec<_> = request.pictures.iter().map(|(node, _)| (*node, Layer::Image)).collect();
         stage.images.extend(request.pictures.into_iter().map(|(node, bitmap)| (node, Arc::new(bitmap))));
         let motions = &mut self.motion.motions;
-        let visible = visible_images(&stage.viewport, window, |node| motions.has(node) || pictures.contains(&node));
-        let (mut changed, failed) = motions.draw(&visible, &mut stage.images, begun);
-        moved.failed = failed;
-        changed.extend(pictures);
-        for area in areas(changed.iter().filter_map(|node| visible.get(node)).map(|part| raster.on_canvas(*part, stage.scroll))) {
+        let visible = visible_pictures(&stage.viewport, window, |key| motions.has(key) || sent.contains(&key));
+        let drawn = motions.draw(&visible, &mut Pictures { images: &mut stage.images, backgrounds: &mut stage.backgrounds }, begun);
+        moved.failed = drawn.failed;
+        moved.times = drawn.times;
+        let mut changed = drawn.changed;
+        changed.extend(sent);
+        for area in areas(changed.iter().filter_map(|key| visible.get(key)).map(|part| raster.on_canvas(*part, stage.scroll))) {
             let Some(paint) = raster.paint(&self.document, &self.forms, self.scripting.as_ref(), &stage.viewport, stage.scroll,
                 &stage.links, &stage.images, &stage.backgrounds, &stage.matches, stage.match_index, Some(interrupt), Some(area)) else { break };
             if paint.refused { break; }
@@ -201,6 +206,7 @@ impl App {
                 frame.canvas.pixels[row * width + left..row * width + right].copy_from_slice(line);
             }
         }
+        show(&frame.viewport, &moved.times);
         self.native_page.motion.wait(moved.due);
         self.note_motion_failure(moved.failed);
     }

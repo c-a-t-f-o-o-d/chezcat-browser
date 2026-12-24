@@ -57,6 +57,27 @@ fn page_drawings_move_without_scripts_or_layout() {
 }
 
 #[test]
+fn page_pointer_finds_moving_shapes_where_they_are_shown() {
+    let mut app = page("<svg id=slide width=100 height=20 pointer-events=visiblePainted><rect id=bar width=10 height=20 fill=red>
+        <animate attributeName=x from=0 to=80 dur=8s fill=freeze /></rect><g><rect id=way width=5 height=20><animateMotion path='M20 0H100' dur=8s /></rect></g></svg>", false);
+    let (slide, bar, way) = (node(&app, "slide"), node(&app, "bar"), node(&app, "way"));
+    let hits = |app: &App| [5, 22, 45, 62, 85].map(|x| app.page.drawings[&slide].at(x, 10).map(|(node, _)| node));
+    let start = started(&app, "slide");
+    assert_eq!(hits(&app), [Some(bar), Some(way), None, None, None]);
+    app.poll_svg_motions(start + Duration::from_secs(4));
+    assert_eq!(hits(&app), [None, None, Some(bar), Some(way), None]);
+    // A new layout and time that nobody sees change nothing.
+    app.reflow();
+    assert_eq!(hits(&app), [None, None, Some(bar), Some(way), None]);
+    app.view = View::Resources;
+    app.poll_svg_motions(start + Duration::from_secs(8));
+    assert_eq!(hits(&app), [None, None, Some(bar), Some(way), None]);
+    app.view = View::Page;
+    app.poll_svg_motions(start + Duration::from_secs(8));
+    assert_eq!(hits(&app), [None, None, None, None, Some(bar)]);
+}
+
+#[test]
 fn page_animation_goes_on_after_a_layout() {
     let mut app = page(&format!("{SLIDE}<p id=text>Text</p>"), false);
     let start = started(&app, "slide");
@@ -103,7 +124,7 @@ fn page_animation_reads_page_styles_references_and_buttons() {
     app.poll_svg_motions(start + Duration::from_secs(5));
     assert_eq!(app.images[&node(&app, "paint")].pixels[0], RED);
     assert_eq!(app.images[&node(&app, "icon")].pixels[0], RED);
-    assert!(app.svg_motions.has(node(&app, "icon")) && !app.svg_motions.has(node(&app, "still")));
+    assert!(app.svg_motions.has((node(&app, "icon"), Layer::Image)) && !app.svg_motions.has((node(&app, "still"), Layer::Image)));
 }
 
 #[test]
@@ -117,7 +138,7 @@ fn page_animation_that_is_too_much_stops_at_its_last_frame() {
     assert!(!app.poll_svg_motions(start + Duration::from_secs(1_000_000)));
     assert_eq!(left(&app, "slide"), shown);
     assert!(app.next_page_timer().is_none());
-    assert!(app.events.iter().any(|event| event.contains("Inline SVG animation stopped")), "{:?}", app.events);
+    assert!(app.events.iter().any(|event| event.contains("SVG animation stopped")), "{:?}", app.events);
 }
 
 #[track_caller]
@@ -190,6 +211,68 @@ fn moves(app: &mut App, wake: &Receiver<()>) {
             None => { wake.recv_timeout(Duration::from_secs(10)).expect("Neither a timer nor an answer is awaited."); }
         }
     }
+}
+
+const FILE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='50'><rect width='20' height='50' fill='#f00'>
+    <animate attributeName='width' values='20;200;20' dur='.4s' repeatCount='indefinite'/></rect></svg>";
+
+/// The frames of a page whose pictures are files.
+fn files_move(name: &str, body: &str) {
+    let folder = Folder::page(name, &format!("<!DOCTYPE html><title>Files</title><body style='margin:0'>{body}<p>Text</p>"));
+    std::fs::write(folder.0.join("wait.svg"), FILE).unwrap();
+    native(&folder, |app, wake| {
+        until(app, wake, |app| !app.is_loading() && !app.films().is_empty() && reds(app) > 0);
+        let revision = app.native_page_frame().unwrap().revision;
+        for _ in 0..5 { moves(app, wake); }
+        assert_eq!(app.native_page_frame().unwrap().revision, revision, "{name} was laid out again");
+        app.set_host_document_visibility(false);
+        assert!(app.native_motion_due().is_none());
+    });
+}
+
+#[test]
+fn window_shows_moving_svg_files() {
+    files_move("svg-file", "<img src=wait.svg>");
+    files_move("svg-file-size", "<img src=wait.svg width=100 height=100 style='object-fit:cover'><img src=wait.svg>");
+    files_move("svg-background", "<div style='width:300px;height:120px;background:url(wait.svg)'>Over</div>");
+    files_move("svg-body", "<style>body{background:url(wait.svg) no-repeat}</style>");
+    files_move("svg-control", "<style>button{width:90px;height:40px;background:url(wait.svg)}</style><button></button>");
+}
+
+#[test]
+fn window_shows_the_frames_of_animated_backgrounds() {
+    let folder = Folder::page("gif-background", "<!DOCTYPE html><title>Motion</title><body style='margin:0'><div style='width:200px;height:120px;background:url(motion.gif)'></div>");
+    native(&folder, |app, wake| {
+        until(app, wake, |app| !app.background_animations.is_empty() && !app.is_loading());
+        let frame = app.native_page_frame().unwrap();
+        let (first, revision) = (frame.canvas.pixels.clone(), frame.revision);
+        until(app, wake, |app| app.native_page_frame().is_some_and(|frame| frame.revision == revision && frame.canvas.pixels != first));
+    });
+}
+
+#[test]
+fn page_files_move_and_follow_their_replacement() {
+    let folder = Folder::page("svg-file-page", "<body style='margin:0'><img id=one src=wait.svg><img id=two src=wait.svg><div id=back style='width:200px;height:50px;background:url(wait.svg)'></div>");
+    std::fs::write(folder.0.join("wait.svg"), FILE).unwrap();
+    let mut app = App::new();
+    app.scripts_enabled = false;
+    app.resize(800, 600);
+    app.open(&folder.0.join("index.html"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.backgrounds.is_empty() || app.animations.len() < 2 { app.poll_load(); assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(2)); }
+    let films = app.films();
+    let (one, two, back) = (node(&app, "one"), node(&app, "two"), node(&app, "back"));
+    assert_eq!(films.len(), 3);
+    // References to one file show the same time.
+    let start = films[&(one, Layer::Image)].1;
+    assert_eq!(films[&(two, Layer::Image)].1, start);
+    app.poll_svg_motions(start + Duration::from_millis(100_100));
+    let row = |bitmap: &Bitmap| bitmap.pixels[..200].iter().filter(|pixel| **pixel == RED).count();
+    assert_eq!((row(&app.images[&one]), row(&app.images[&two])), (110, 110));
+    assert_ne!(row(&app.backgrounds[&back]), 20);
+    // Without images nothing is left to move.
+    app.set_images_enabled(false);
+    assert!(app.next_page_timer().is_none());
 }
 
 #[test]

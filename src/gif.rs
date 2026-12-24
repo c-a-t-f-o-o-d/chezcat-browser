@@ -393,7 +393,7 @@ fn decode_internal(data: &[u8], check: Check<'_>, animated: bool) -> Result<Deco
                 return Ok(DecodedImage {
                     bitmap: poster.ok_or("GIF contains no image.")?,
                     animation: if retain_frames && frames.len() > 1 {
-                        Some(Arc::new(Animation { frames, plays }))
+                        Some(Arc::new(Animation { frames, plays, film: None }))
                     } else {
                         None
                     },
