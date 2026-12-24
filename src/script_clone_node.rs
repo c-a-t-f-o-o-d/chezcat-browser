@@ -69,7 +69,7 @@ impl Bridge<'_> {
         if !self.clone_node_receiver(object) {
             return Err(("TypeError", "cloneNode requires a genuine accessible Node.".into()));
         }
-        if !self.attr_receiver(object) && !self.inert_clone_receiver(object) && !node_index(object).is_some_and(|node| self.dom_accessible(node)) {
+        if !self.attr_receiver(object) && !self.inert_clone_receiver(object) && !self.loaded_document(object) && !node_index(object).is_some_and(|node| self.dom_accessible(node)) {
             return Err(("NotSupportedError", "Cloning this Node interface or child document is unavailable.".into()));
         }
         Ok(())
@@ -143,6 +143,7 @@ impl Bridge<'_> {
         let mut staged: Vec<DetachedCopy> = Vec::new();
         let mut bytes = 0usize;
         let mut templates=Vec::new();
+        let mut copied_controls=Vec::new();
         while let Some(&(handle, parent, depth)) = pending.get(staged.len()) {
             let passive_noscript=self.passive_inert_noscript_host(handle)?;
             let children = self.template_import_children(handle).ok_or("Inert import source is unavailable.")?;
@@ -159,6 +160,7 @@ impl Bridge<'_> {
             };
             self.state.work(count.saturating_add(attributes).saturating_add(1))?;
             if self.template_receiver(handle){templates.try_reserve(1).map_err(|_|"Cannot reserve main template import hosts.")?;templates.push((handle,node_handle(base+staged.len())));}
+            if let Some(control)=self.inert_copied_control(handle){copied_controls.try_reserve(1).map_err(|_|"Cannot reserve imported control state.")?;copied_controls.push((base+staged.len(),control));}
             let source = self.template_import_source(handle).ok_or("Inert import source is unavailable.")?;
             let cost = match &source {
                 ImportSource::Parsed { node, .. } => {
@@ -237,7 +239,11 @@ impl Bridge<'_> {
             children.extend(start..start + count);
             staged.push(DetachedCopy { node: Node { kind, namespace, children }, parent, unsafe_nonce, script: None });
         }
-        let form_plan=self.prepare_imported_controls(&mut staged,bytes)?;
+        let mut form_plan=self.prepare_imported_controls(&mut staged,bytes)?;
+        if let Some(plan)=form_plan.as_mut(){
+            let limit=self.state.retained_limit.saturating_sub(self.state.retained).saturating_sub(bytes);let state=&mut *self.state;
+            for (node,control) in &copied_controls{self.forms.restore_copied_state(plan,*node,control.value.as_ref(),control.checked,limit,|work,copies|{state.work(work)?;state.copies(copies)})?;}
+        }
         let bytes=bytes.checked_add(form_plan.as_ref().map_or(0,|plan|plan.retained_bytes)).ok_or("Imported native control payload overflow.")?;
         self.publish_template_copies(&templates,deep,staged,bytes,form_plan)
     }
@@ -263,6 +269,7 @@ impl Bridge<'_> {
         self.validate_clone_receiver(object).map_err(|(_, message)| message)?;
         if self.attr_receiver(object){return self.clone_attribute_node(object,None);}
         self.validate_document_clone(object,deep).map_err(|(_,message)|message)?;
+        if self.loaded_document(object) {return self.clone_loaded_document_node(object,deep);}
         if self.inert_clone_receiver(object) {return self.clone_inert_tree(object,deep);}
         let root = self.dom_node(object)?;
         let base = self.doc.nodes.len();

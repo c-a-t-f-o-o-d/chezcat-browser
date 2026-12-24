@@ -136,7 +136,7 @@ impl Bridge<'_> {
         if !parked {
             let handle = self.reserve_inert_storage(1, payload, 1, 0, metadata)?;
             let arena = &mut self.state.inert_documents;
-            arena.generated.push(GeneratedNode { node, unsafe_nonce: false });
+            arena.generated.push(GeneratedNode { node, unsafe_nonce: false, control: None });
             arena.entries.push(Entry::Node(InertNode {
                 kind: Kind::Parsed { source: ParsedSource::Generated(source), initial_template: None },
                 owner, parent, children: Vec::new(),
@@ -166,7 +166,7 @@ impl Bridge<'_> {
         self.reserve_inert_storage(1, payload, 1, 0, metadata)?;
         self.commit_main_nodes(node_growth);
         let arena = &mut self.state.inert_documents;
-        arena.generated.push(GeneratedNode { node, unsafe_nonce: false });
+        arena.generated.push(GeneratedNode { node, unsafe_nonce: false, control: None });
         arena.entries.push(Entry::ParkedNode);
         arena.adopted.commit(index_growth);
         arena.adopted.insert(handle, InertNode {
