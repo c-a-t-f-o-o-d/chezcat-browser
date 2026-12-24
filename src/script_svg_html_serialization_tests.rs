@@ -30,9 +30,9 @@ var shape=document.getElementById('shape'),svg=document.getElementById('vector')
 "##);
 }
 #[test]
-fn svg_html_serialization_passive_owner_and_quota_refusal_preserves_tree_then_recovers(){
+fn svg_html_serialization_reads_active_attributes_and_quota_refusal_preserves_tree(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var svg=document.getElementById('vector'),guarded=document.getElementById('guard'),foreign=document.createElementNS('urn:foreign','node');");let before=format!("{:?}",d.nodes);let commits=p.state.dom_commits;let controls=f.controls.len();
- for code in ["guarded.innerHTML;","guarded.outerHTML;"]{p.begin_job();assert!(!refusal(&mut d,&mut f,&mut p,code).is_empty());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);}
+ run(&mut d,&mut f,&mut p,"var rect='<rect onclick=\"bad\" width=\"1\" height=\"1\"></rect>';if(guarded.innerHTML!==rect||guarded.outerHTML!=='<svg id=\"guard\">'+rect+'</svg>')throw 'reading markup does not activate it';");assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);
  run(&mut d,&mut f,&mut p,"if(foreign.outerHTML!==undefined)throw \'foreign factory must not fabricate a markup getter\';");
  let strings=p.state.limits.host.string_bytes;
  for mode in 0..4{p.begin_job();match mode{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.limits.host.string_bytes=8,_=>p.state.execution_deadline=Some(Instant::now()-Duration::from_secs(1))};let e=refusal(&mut d,&mut f,&mut p,"svg.outerHTML;").to_ascii_lowercase();assert!(e.contains("limit")||e.contains("allowance"),"{mode}: {e}");assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);assert_eq!(f.controls.len(),controls);p.state.limits.host.string_bytes=strings;}

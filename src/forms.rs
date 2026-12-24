@@ -81,11 +81,7 @@ pub fn kind(doc: &Document, node: usize) -> Option<Kind> {
 }
 
 fn tag(doc: &Document, node: usize) -> &str {
-    match &doc.nodes[node].kind {
-        NodeKind::Element { tag, .. } => tag,
-        NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }
-        | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => "",
-    }
+    crate::html::html_name(&doc.nodes[node])
 }
 
 /// HTML integer-prefix parsing restricted to the signed WebIDL long range.

@@ -180,13 +180,12 @@ fn scoped_end_retains_html_identity_attributes_comments_and_case_folding() {
 }
 
 #[test]
-fn scoped_end_preserves_existing_exact_foreign_name_fallback() {
+fn scoped_end_applies_after_html_starts_leave_mathml() {
     let source = "<div><math><li>A</li><dd>B</dd><dt>C</dt><h2>D</h2><h3>E</h1>F</h3></math><h2>G</h1>H";
     for doc in native_documents(source).into_iter().chain([parse(source)]) {
-        let math = element(&doc, "math");
-        assert_eq!(tree(&doc, math), "<math><li>A</li><dd>B</dd><dt>C</dt><h2>D</h2><h3>EF</h3></math>");
-        assert!(doc.nodes[math].children.iter().all(|&node| doc.nodes[node].namespace == Namespace::UnknownForeign));
-        assert_eq!(tree(&doc, element(&doc, "div")), "<div><math><li>A</li><dd>B</dd><dt>C</dt><h2>D</h2><h3>EF</h3></math><h2>G</h2>H</div>");
+        assert!(doc.nodes[element(&doc, "math")].children.is_empty());
+        assert!(["li", "dd", "dt", "h2", "h3"].iter().all(|name| doc.nodes[element(&doc, name)].namespace == Namespace::Html));
+        assert_eq!(tree(&doc, element(&doc, "div")), "<div><math></math><li>A</li><dd>B</dd><dt>C</dt><h2>D</h2><h3>E</h3>F<h2>G</h2>H</div>");
     }
 }
 

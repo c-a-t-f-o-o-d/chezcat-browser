@@ -226,7 +226,7 @@ impl Structure {
         check: &dyn Fn() -> Result<(), String>,
     ) -> Result<Action, String> {
         let name = token.name.as_str();
-        if self.mode != Mode::InHeadNoscript && matches!(name,"html"|"head"|"body"|"frameset") && stack.iter().skip(1).any(|&n|doc.nodes[n].namespace!=Namespace::Html ||
+        if self.mode != Mode::InHeadNoscript && matches!(name,"html"|"head"|"body"|"frameset") && stack.iter().skip(1).any(|&n|token.closing&&foreign_content::boundary(doc,n) || doc.nodes[n].namespace==Namespace::Html &&
             matches!(&doc.nodes[n].kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"template"|"noscript"|"object"|"iframe"))){
             return Ok(Action::Consumed);
         }
@@ -378,7 +378,7 @@ impl Structure {
         check: &dyn Fn() -> Result<(), String>,
         html_data: bool,
     ) -> Result<(), String> {
-        if html_data && doc.nodes[*stack.last().unwrap()].namespace == Namespace::Html {
+        if html_data {
             text = data_characters::without_nulls(text, check)?;
         }
         if text.is_empty() {
