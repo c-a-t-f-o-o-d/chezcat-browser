@@ -11,7 +11,7 @@ fn owner(item: &PaintItem, runs: &[TextRun], controls: &[ControlBox]) -> usize {
         | PaintItem::HitBox { node, .. } => *node,
     }
 }
-fn visible(styles: &[std::rc::Rc<Style>], node: usize) -> bool {
+fn visible(styles: &[std::sync::Arc<Style>], node: usize) -> bool {
     node == 0 || styles.get(node).is_some_and(|s| s.visible)
 }
 fn mapping(count: usize) -> Result<Vec<usize>, String> {

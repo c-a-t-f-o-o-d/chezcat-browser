@@ -79,8 +79,8 @@ fn id(doc: &Document, name: &str) -> usize {
     (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap()
 }
 
-fn at<'a>(doc: &Document, styles: &'a [Style], name: &str) -> &'a Style {
-    &styles[id(doc, name)]
+fn at<'a, S: std::borrow::Borrow<Style>>(doc: &Document, styles: &'a [S], name: &str) -> &'a Style {
+    styles[id(doc, name)].borrow()
 }
 
 fn set_style(doc: &mut Document, node: usize, value: &str) {

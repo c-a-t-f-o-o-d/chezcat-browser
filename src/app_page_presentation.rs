@@ -629,7 +629,12 @@ impl CachedViewportCascade {
             .saturating_mul(4 * std::mem::size_of::<usize>())
             .saturating_add(document.style_policy.clone_work_bytes())
             .saturating_add(key.checked.capacity().saturating_mul(std::mem::size_of::<(usize, bool)>()));
+        // A style that several elements share is held once.
+        let mut counted = HashSet::new();
+        counted.try_reserve(source.styles.len()).ok()?;
         let bytes = source.styles.iter().fold(explicit_inputs, |total, style| {
+            let total = total.saturating_add(std::mem::size_of::<Arc<crate::css::Style>>());
+            if !counted.insert(Arc::as_ptr(style)) { return total; }
             let family_bytes = style.font_families.iter().fold(0usize, |total, family| {
                 total.saturating_add(std::mem::size_of::<String>()).saturating_add(family.len())
             });
@@ -1043,7 +1048,7 @@ impl ViewportRequest {
             let mut budget = crate::css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
             selected_style = crate::css::compute_with_environment_and_properties_budgeted_cached(
                 &page.document, &self.styles, Some(&document_checked), Some(self.environment), &mut budget, page.stylesheet_cache.as_ref(),
-            )?.styles.get(node).cloned();
+            )?.styles.get(node).map(|style| crate::css::Style::clone(style));
         }
         let mut scroll_request = None;
         let mut scroll_x_request = None;

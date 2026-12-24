@@ -10,7 +10,7 @@ fn book() -> Book {
 
 fn picture_with(attributes: &str, content: &str, zoom: f32) -> Picture {
     let doc = crate::html::parse(&format!("<!doctype html><style>math{{font:100px Test}}</style><math {attributes}>{content}</math>"));
-    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Rc::new).collect();
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(std::sync::Arc::new).collect();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).expect("a math element");
     layout(&doc, &styles, &book(), zoom, root)
 }
@@ -143,7 +143,7 @@ fn mathml_operators_stretch_over_their_row() {
     assert!(arrow.len() > 2 && arrow.iter().all(|glyph| glyph.0 == 4 && glyph.2 == arrow[0].2), "{arrow:?}");
     // A font without larger forms gives a scaled glyph.
     let doc = crate::html::parse("<!doctype html><style>math{font:100px Plain}</style><math><mo stretchy=true>A</mo><mspace height=200px /></math>");
-    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Rc::new).collect();
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(std::sync::Arc::new).collect();
     let mut plain = Book::empty();
     plain.add("Plain".into(), 400, false, Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();

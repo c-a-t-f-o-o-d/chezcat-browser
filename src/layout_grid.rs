@@ -542,13 +542,13 @@ impl Engine<'_> {
             let original_width = self.styles[child].width;
             if entry.element {
                 match self.grid_item_width(child, style, width, depth) {
-                    Ok(Some(value)) => std::rc::Rc::make_mut(&mut self.styles[child]).width = value,
+                    Ok(Some(value)) => std::sync::Arc::make_mut(&mut self.styles[child]).width = value,
                     Ok(None) => {}
                     Err(()) => group.complete = false,
                 }
             }
             for &child in &children[entry.nodes.clone()] { self.walk(child, link, depth + 1); }
-            std::rc::Rc::make_mut(&mut self.styles[child]).width = original_width;
+            std::sync::Arc::make_mut(&mut self.styles[child]).width = original_width;
             self.finish_line(false, 0);
             let natural_height = self.flow.y.saturating_sub(item_top).max(0);
             let span = Span { start, end: self.mark() };

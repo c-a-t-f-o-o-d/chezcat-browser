@@ -14,7 +14,7 @@ fn reserve<T>(count: usize) -> Result<Vec<T>, String> {
     Ok(values)
 }
 
-fn effective<'a>(doc: &Document, styles: &'a [Style], node: usize,
+fn effective<'a>(doc: &Document, styles: &'a [std::sync::Arc<Style>], node: usize,
     zero: &'a css::order::Value) -> &'a css::order::Value {
     match (doc.nodes.get(node), styles.get(node)) {
         (Some(node), Some(style))
@@ -51,7 +51,7 @@ fn preorder(doc: &Document, parents: &[Option<usize>],
 }
 
 impl ItemOrder {
-    pub(super) fn prepare(doc: &Document, styles: &[Style], parents: &[Option<usize>],
+    pub(super) fn prepare(doc: &Document, styles: &[std::sync::Arc<Style>], parents: &[Option<usize>],
         mut budget: Option<&mut css::CssBudget<'_>>) -> Result<Self, String> {
         if !styles.iter().any(|style| !style.order.is_zero()) {
             return Ok(Self::default());

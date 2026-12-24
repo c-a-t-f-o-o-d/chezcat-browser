@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 #[path="css_stylesheet_cache.rs"]
 mod stylesheet_cache;
+#[path="css_shared_styles.rs"]
+mod shared_styles;
 #[path="css_rule_candidates.rs"]
 mod rule_candidates;
 pub(crate) use stylesheet_cache::{PreparedStylesheetCache, StylesheetCache};
@@ -1100,7 +1102,8 @@ pub(crate) fn compute_with_environment(
     checked: Option<&dyn Fn(usize)->Option<bool>>,
     environment: Option<MediaEnvironment>,
 ) -> Vec<Style> {
-    compute_with_environment_and_properties(doc, external, checked, environment).styles
+    let output = compute_with_environment_and_properties(doc, external, checked, environment);
+    output.styles.into_iter().map(std::sync::Arc::unwrap_or_clone).collect()
 }
 
 pub(crate) fn compute_with_environment_and_properties(
@@ -1250,7 +1253,9 @@ fn compute_cascade(
     let rules = prepared.rules();
     let has_transform_rules = prepared.has_transform;
 
-    let mut computed = vec![Style::default(); doc.nodes.len()];
+    let mut computed = vec![std::sync::Arc::new(Style::default()); doc.nodes.len()];
+    let mut shared = shared_styles::Shared::new(doc.nodes.len());
+    let mut matched: Vec<shared_styles::Match> = Vec::new();
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
@@ -1312,24 +1317,16 @@ fn compute_cascade(
             || doc.scripting_enabled
                 && crate::html::html_name(node) == "noscript"
         {
-            let mut style = Style::inherited(&parent);
-            style.display = Display::None;
-            computed[index] = style;
+            computed[index] = shared.leaf(parents[index], &parent, true);
             continue;
         }
         // Comments are real DOM leaves with no CSS box or inherited display.
         if node.kind.is_nonrendered_node() {
-            let mut style = Style::inherited(&parent);
-            style.display = Display::None;
-            computed[index] = style;
+            computed[index] = shared.leaf(parents[index], &parent, true);
             continue;
         }
         let NodeKind::Element { tag, .. } = &node.kind else {
-            let mut inherited = parent;
-            inherited.transform = Transform::None;
-            inherited.translate = Transform::None;
-            inherited.opacity = 1.0;
-            computed[index] = inherited;
+            computed[index] = shared.leaf(parents[index], &parent, false);
             continue;
         };
         // HTML defaults and presentational hints never apply to MathML.
@@ -1337,6 +1334,82 @@ fn compute_cascade(
         let tag = if node.namespace == crate::html::Namespace::Other { &FOREIGN } else { tag };
         let math_tag = crate::mathml::element(doc, index);
         eligible[index] = true;
+        matched.clear();
+        let candidates = if let Some(indexed) = prepared.rule_candidates() {
+            indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
+        } else { rule_candidates::Candidates::All(0..rules.len()) };
+        for (candidate, order) in candidates.enumerate() {
+            if candidate % 512 == 0 {
+                if let Some(budget) = transform_meter.as_deref() { budget.check_execution()?; }
+            }
+            if budget == 0 {
+                complete = false;
+                break;
+            }
+            let rule = &rules[order];
+            let mut rule_budget = budget;
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(1)?;
+                rule_budget = rule_budget.min(meter.remaining_work());
+            }
+            let before = rule_budget;
+            let specificity = rule
+                .selectors
+                .iter()
+                .filter(|selector| matches_selector(selector, index, &match_context, &mut rule_budget))
+                .map(|selector| selector.specificity)
+                .max();
+            let before_specificity = rule.selectors.iter()
+                .filter(|selector| selector.target==SelectorTarget::Before)
+                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::Before))
+                .map(|selector| selector.specificity).max();
+            let spent = before - rule_budget;
+            budget -= spent;
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(spent)?;
+                if rule_budget == 0 && meter.remaining_work() == 0 { return Err("CSS selector job work limit reached.".into()); }
+            }
+            if budget == 0 { complete = false; }
+            if specificity.is_some() || before_specificity.is_some() {
+                matched.push((order, specificity, before_specificity));
+            }
+        }
+        // An earlier element with the same inputs already has the result.
+        let inputs = if complete { shared.inputs(doc, &parents, index, paint_needed.get(index) == Some(&true)) } else { None };
+        if let Some(origin) = inputs.as_ref().and_then(|inputs| shared.find(inputs, &matched)) {
+            shared.origins[index] = origin;
+            computed[index] = computed[origin].clone();
+            variables[index] = variables[origin].clone();
+            overflow_known[index] = overflow_known[origin];
+            position_known[index] = position_known[origin];
+            if !transform_known.is_empty() { transform_known[index] = transform_known[origin]; }
+            if let Some(&size) = font_sizes.get(&origin) {
+                if let Some(meter)=meter.as_deref_mut() {meter.font_size(false)?;}
+                else if let Some(meter)=transform_meter.as_deref_mut() {meter.font_size(false)?;}
+                font_sizes.try_reserve(1).map_err(|_|"Font-size snapshot reservation failed.")?;
+                font_sizes.insert(index,size);
+            }
+            if let Some(&action) = touch_actions.get(&origin) {
+                if let Some(meter)=meter.as_deref_mut() {meter.touch_action(false)?;}
+                else if let Some(meter)=transform_meter.as_deref_mut() {meter.touch_action(false)?;}
+                touch_actions.try_reserve(1).map_err(|_|"Touch-action snapshot reservation failed.")?;
+                touch_actions.insert(index,action);
+            }
+            if let Some(&opacity) = opacities.get(&origin) {
+                if let Some(meter) = meter.as_deref_mut() { meter.opacity(false)?; }
+                else if let Some(meter) = transform_meter.as_deref_mut() { meter.opacity(false)?; }
+                opacities.try_reserve(1).map_err(|_| "Opacity snapshot reservation failed.")?;
+                opacities.insert(index, opacity);
+            }
+            if let Some(&translate) = individual_translates.get(&origin) {
+                let copies = 3 * std::mem::size_of::<(usize, Option<Transform>)>();
+                if let Some(meter) = transform_meter.as_deref_mut() { meter.copies(copies)?; }
+                else if let Some(meter) = meter.as_deref_mut() { meter.copies(copies)?; }
+                individual_translates.try_reserve(1).map_err(|_| "Individual translate snapshot reservation failed.")?;
+                individual_translates.insert(index, translate);
+            }
+            continue;
+        }
         let mut style = Style::inherited(&parent);
         if !has_element_parent { style.image_rendering = ImageRendering::Auto; }
         style.root_font_size = root_font_size;
@@ -1458,41 +1531,8 @@ fn compute_cascade(
         let mut before_applicable = Vec::new();
         let mut has_transform = false;
         let mut has_direction = false;
-        let candidates = if let Some(indexed) = prepared.rule_candidates() {
-            indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
-        } else { rule_candidates::Candidates::All(0..rules.len()) };
-        for (candidate, order) in candidates.enumerate() {
-            if candidate % 512 == 0 {
-                if let Some(budget) = transform_meter.as_deref() { budget.check_execution()?; }
-            }
-            if budget == 0 {
-                complete = false;
-                break;
-            }
+        for &(order, specificity, before_specificity) in &matched {
             let rule = &rules[order];
-            let mut rule_budget = budget;
-            if let Some(meter) = meter.as_deref_mut() {
-                meter.work(1)?;
-                rule_budget = rule_budget.min(meter.remaining_work());
-            }
-            let before = rule_budget;
-            let specificity = rule
-                .selectors
-                .iter()
-                .filter(|selector| matches_selector(selector, index, &match_context, &mut rule_budget))
-                .map(|selector| selector.specificity)
-                .max();
-            let before_specificity = rule.selectors.iter()
-                .filter(|selector| selector.target==SelectorTarget::Before)
-                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::Before))
-                .map(|selector| selector.specificity).max();
-            let spent = before - rule_budget;
-            budget -= spent;
-            if let Some(meter) = meter.as_deref_mut() {
-                meter.work(spent)?;
-                if rule_budget == 0 && meter.remaining_work() == 0 { return Err("CSS selector job work limit reached.".into()); }
-            }
-            if budget == 0 { complete = false; }
             if let Some(specificity) = specificity {
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.work(rule.declarations.len())?;
@@ -2088,7 +2128,8 @@ fn compute_cascade(
                 style.before_block_padding_top=padding_top.flatten();
             }
         }
-        computed[index] = style;
+        computed[index] = std::sync::Arc::new(style);
+        if let Some(inputs) = inputs.filter(|_| complete) { shared.offer(inputs, &matched, index); }
     }
     let overflows = computed.iter().zip(overflow_known).map(|(style, known)| known.iter().all(|known| *known).then_some(style.overflow)).collect();
     let positions = computed.iter().zip(position_known).map(|(style, known)| known.then_some(style.position)).collect();
@@ -2105,16 +2146,25 @@ fn compute_cascade(
     check_css_deadline(meter.as_deref().and_then(CssBudget::deadline)
         .or_else(|| transform_meter.as_deref().and_then(CssBudget::deadline)))?;
     let mut presentation=Vec::new();
+    let mut slots=Vec::new();
     // The transform-only layout path keeps its existing no-property cost.
     // Presentation reads can request a funded complete snapshot separately.
     if transform_meter.is_none()||meter.is_some(){
         if let Some(meter)=meter.as_deref_mut(){meter.presentation(computed.len())?;meter.work(computed.len().saturating_mul(2))?;}
-        presentation.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
-        let extra=presentation.capacity().checked_sub(computed.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
+        // Elements with one result share its snapshot. Other nodes have none.
+        slots.try_reserve_exact(computed.len()).map_err(|_|"Computed presentation index reservation failed.")?;
+        slots.resize(computed.len(), usize::MAX);
+        let mut presented = Vec::new();
+        for index in 0..computed.len() {
+            if eligible[index] && shared.origins[index] == index { slots[index] = presented.len(); presented.push(index); }
+        }
+        for index in 0..computed.len() { slots[index] = slots[shared.origins[index]]; }
+        presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
+        let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(computed.iter().enumerate().map(|(index,style)|computed_style::ComputedPresentation{font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
 
 fn prefix(text: &str, maximum: usize) -> &str {
