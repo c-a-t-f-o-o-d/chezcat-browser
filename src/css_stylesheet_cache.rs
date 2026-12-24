@@ -208,6 +208,7 @@ fn parse_sources<C>(
                 declaration.stylesheet = Some(*owner);
                 has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
             }
+            rule.typed = rule.declarations.iter().map(typed_values::prepare).collect();
         }
     }
     layers.finish(&mut rules);
