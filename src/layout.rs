@@ -29,6 +29,8 @@ const RELAYOUT_BYTES_PER_UNIT: usize = 32;
 const MAX_POSITIONED: usize = 2_048;
 #[path = "layout_button_icon.rs"]
 mod button_icon;
+#[path = "layout_block.rs"]
+mod block;
 #[path="layout_scroll.rs"]
 mod scrolling;
 #[path = "layout_offset_parent.rs"]
@@ -209,7 +211,7 @@ struct Span {
 
 struct FlexItem {
     nodes: Vec<usize>,
-    style: Style,
+    style: std::rc::Rc<Style>,
     margin: [i32; 4],
     edges: [i32; 2], // Horizontal and vertical padding + borders.
     intrinsic: Intrinsic,
@@ -233,7 +235,7 @@ struct FlexItem {
 
 struct FlexGroup {
     context: Option<usize>,
-    style: Style,
+    style: std::rc::Rc<Style>,
     items: Vec<FlexItem>,
     lines: Vec<std::ops::Range<usize>>,
     // This container or a nested flex item wraps columns, so a height assigned
@@ -3285,6 +3287,8 @@ impl<'a> Engine<'a> {
     }
 
     fn walk(&mut self, index: usize, link: Option<usize>, depth: usize) {
+        #[cfg(test)]
+        block::stack_tests::note();
         if depth > MAX_DEPTH || self.finished() || index >= self.styles.len() {
             return;
         }
@@ -3476,396 +3480,6 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
-        self.finish_line(false, 0);
-        self.separate("\n");
-        let available = (self.flow.right - self.flow.left).max(1);
-        let mut margin = self.edges(style.margin, available, style, true);
-        let padding = self.edges(style.padding, available, style, false);
-        let border = self.border(style, available);
-        let horizontal = padding[1] + padding[3] + border[1] + border[3];
-        // Cells are already admitted at their column minima. Keep the outer
-        // table and its clip wide enough to contain those same columns.
-        let table_minimum = if style.display == Display::Table {
-            let rows = self.table_rows(index);
-            let columns = self.table_columns(&rows, depth);
-            if columns.is_empty() {
-                0
-            } else {
-                let spacing = self.length(style.border_spacing[0], 0, style)
-                    .unwrap_or(0).max(0);
-                let gaps = spacing.saturating_mul(
-                    columns.len().saturating_add(1).min(129) as i32);
-                columns.iter().fold(0i32, |width, column| {
-                    width.saturating_add(column.0)
-                }).saturating_add(gaps).min(MAX_WIDTH)
-            }
-        } else {
-            0
-        };
-        let caption_minimum = if style.display == Display::Table {
-            self.table_caption_minimum(index, depth)
-        } else { 0 };
-        let width = self
-            .dimension(style.width, Some(available), style, horizontal)
-            .unwrap_or_else(|| {
-                if style.display == Display::Table {
-                    let intrinsic = self.intrinsic(index, depth);
-                    available
-                        .max((intrinsic.minimum - horizontal).max(0))
-                        .min((intrinsic.preferred - horizontal).max(0))
-                } else {
-                    available.saturating_sub(margin[1] + margin[3] + horizontal)
-                }
-            })
-            .clamp(0, MAX_WIDTH);
-        let width = self
-            .constrained(
-                width,
-                style.min_width,
-                style.max_width,
-                Some(available),
-                style,
-                horizontal,
-            )
-            .max(table_minimum)
-            // Caption contributions include their own edges and margins.
-            // The grid border edge is the wrapper width: subtract grid edges
-            // here because block sizing adds them once to its content width.
-            .max(caption_minimum.saturating_sub(horizontal).max(0))
-            .min(MAX_WIDTH);
-        let spare = (available - width - horizontal - margin[1] - margin[3]).max(0);
-        match (
-            style.margin[3] == Length::Auto,
-            style.margin[1] == Length::Auto,
-        ) {
-            (true, true) => {
-                margin[3] = spare / 2;
-                margin[1] = spare - margin[3];
-            }
-            (true, false) => margin[3] = spare,
-            (false, true) => margin[1] = spare,
-            _ if self.doc.attr(index, "align").is_none() => {
-                // HTML's legacy center/align behavior also aligns fixed-width
-                // descendants. CSS text-align alone never centers block boxes.
-                match style.legacy_align {
-                    Some(Align::Center) => margin[3] += spare / 2,
-                    Some(Align::Right) => margin[3] += spare,
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-        let x = (self.flow.left + margin[3]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        let y = self
-            .flow
-            .y
-            .saturating_add(margin[0])
-            .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        let outer_width = (width + horizontal).max(0);
-        // Top captions precede the decorated grid in the table wrapper.
-        let y = if style.display == Display::Table {
-            self.table_captions(index, style, link, depth, x, y, outer_width, false)
-        } else { y };
-        let top = y + border[0] + padding[0];
-        let left = x + border[3] + padding[3];
-        let colors = style.border_color.map(|color| color.unwrap_or(style.color));
-        // A color propagated to the canvas is not repainted on its source box.
-        // https://drafts.csswg.org/css-backgrounds-3/#body-background
-        let mut background = if self.canvas_background==Some(index){None}else{style.background.and_then(|color|self.rect(x,y,outer_width,0,color))};
-        // Keep the outer item bounds for geometry/hits. Color clipping changes
-        // only coverage, using the actual used border and padding dimensions.
-        let uniform = (border[0] > 0 && border == [border[0]; 4]
-            && style.border_solid == [true; 4] && colors == [colors[0]; 4]
-            && style.border_alpha == [style.border_alpha[0]; 4])
-            .then_some(crate::paint::UniformBorder {
-                width: border[0], color: colors[0], alpha: style.border_alpha[0],
-            });
-        let clip_insets = match style.background_clip {
-            Some(css::BackgroundClip::PaddingBox) => border,
-            Some(css::BackgroundClip::ContentBox) => std::array::from_fn(|side| border[side].saturating_add(padding[side])),
-            _ => [0; 4],
-        };
-        let origin_insets = match style.background_origin {
-            Some(css::BackgroundOrigin::BorderBox) => [0; 4],
-            Some(css::BackgroundOrigin::ContentBox) => std::array::from_fn(|side| border[side].saturating_add(padding[side])),
-            _ => border,
-        };
-        let mut rounded_border = false;
-        if style.background_image.is_some() || matches!(style.display, Display::Block | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineBlock) {
-            let circular = if style.background_image.is_none() && (border == [0; 4] || uniform.is_some()) { style.circular_radius() } else { None };
-            let radius = circular.unwrap_or(0.0) * self.zoom;
-            let insets = clip_insets;
-            // Unequal rounded insets produce elliptical inner corners, outside
-            // this circular-color slice. Preserve their existing decoration.
-            let insets = if radius > 0.0 && insets != [insets[0]; 4] { [0; 4] } else { insets };
-            // A transparent color material still needs the circular stroke.
-            // Reuse the ordinary item admission and final-size bookkeeping;
-            // alpha zero leaves the original destination visible inside it.
-            if background.is_none() && style.background.is_none()
-                && radius > 0.0 && uniform.is_some()
-                && matches!(style.background_clip, None | Some(css::BackgroundClip::BorderBox)) {
-                background = self.rect(x, y, outer_width, 0, 0);
-                if let Some(item) = background {
-                    if let PaintItem::Rect { alpha, .. } = &mut self.layout.items[item] { *alpha = 0; }
-                }
-            }
-            if let Some(item) = background.filter(|_| circular.is_some() || insets != [0; 4]) {
-                if let PaintItem::Rect { color, alpha, .. } = self.layout.items[item] {
-                    self.layout.items[item] = PaintItem::RoundedRect {
-                        node:index,
-                        x, y, width: outer_width, height: 0, color, alpha, radius,
-                        border: if circular.is_some() { uniform } else { None },
-                        background_insets: insets,
-                    };
-                    rounded_border = circular.is_some() && uniform.is_some();
-                }
-            }
-        }
-        // Opaque/unequal borders, elliptical inner curves and propagated
-        // canvas colors retain their existing presentation.
-        let image_radius = if (style.background.is_none() || self.canvas_background != Some(index))
-            && (border == [0; 4] || style.border_alpha == [0; 4])
-            && clip_insets == [clip_insets[0]; 4]
-        { style.circular_radius().unwrap_or(0.0) * self.zoom } else { 0.0 };
-        let joint_color = if image_radius > 0.0 { background.and(style.background) } else { None };
-        let background_image = self.background_image(index, style, x, y, outer_width, 0, clip_insets, origin_insets, image_radius, joint_color);
-        if background_image.is_some() && joint_color.is_some() {
-            // Keep original item geometry/order and admission accounting.
-            // Its material moves to the admitted image item, which also paints
-            // the color when the resource is unavailable or has not arrived.
-            if let Some(item) = background {
-                match &mut self.layout.items[item] {
-                    PaintItem::Rect { alpha, .. } | PaintItem::RoundedRect { alpha, .. } => *alpha = 0,
-                    _ => unreachable!(),
-                }
-            }
-        }
-        let borders: [Option<usize>; 4] = std::array::from_fn(|side| {
-            if border[side] > 0 && !rounded_border {
-                let item=self.rect(x, y, 0, 0, colors[side]);
-                if let Some(item)=item {if let PaintItem::Rect {alpha,..}=&mut self.layout.items[item] {*alpha=style.border_alpha[side];}}
-                item
-            } else {
-                None
-            }
-        });
-        let hit_box = if self.layout.items.len() < MAX_ITEMS
-        {
-            let item = self.layout.items.len();
-            self.layout.items.push(PaintItem::HitBox {
-                node:index,
-                x,
-                y,
-                width: outer_width,
-                height: 0,
-                link,
-                control: self.active_label.filter(|_| link.is_none()),
-            });
-            Some(item)
-        } else {
-            None
-        };
-        let tag = match &self.doc.nodes[index].kind {
-            NodeKind::Element { tag, .. } => {
-                if let Some(id) = self.anchor_label(index) {
-                    self.anchor(index, id, y);
-                }
-                tag.clone()
-            }
-            _ => String::new(),
-        };
-        let minimum_line_height = self.line_metrics(style);
-        let indent = self.length(style.text_indent.length,width,style).unwrap_or(0);
-        let previous = std::mem::replace(
-            &mut self.flow,
-            Flow::new(
-                left,
-                left + width.max(1),
-                top,
-                style.align,
-                style.white_space,
-                minimum_line_height,
-            ).with_indent(indent,style.text_indent.hanging,style.text_indent.each_line),
-        );
-        let list = matches!(tag.as_str(), "ul" | "ol");
-        if list {
-            let start = self
-                .doc
-                .attr(index, "start")
-                .and_then(|value| value.parse::<i32>().ok())
-                .unwrap_or(1)
-                .clamp(-1_000_000, 1_000_000);
-            self.lists.push(start);
-        }
-        let marker = if style.display_alias == Some("list-item") {
-            let count = if let Some(counter) = self.lists.last_mut() {
-                if let Some(value) = self
-                    .doc
-                    .attr(index, "value")
-                    .filter(|_| tag == "li")
-                    .and_then(|value| value.parse::<i32>().ok())
-                {
-                    *counter = value.clamp(-1_000_000, 1_000_000);
-                }
-                let value = *counter;
-                *counter = counter.saturating_add(1);
-                value
-            } else {
-                1
-            };
-            let text = counter_style::marker(style.list_style, count);
-            text.and_then(|text| {
-                let marker_width = self.text_width(&text, style);
-                self.add_run(
-                    text,
-                    left - marker_width - (8.0 * self.zoom) as i32,
-                    top,
-                    style,
-                    None,
-                )
-            })
-        } else {
-            None
-        };
-        if marker.is_some() {
-            self.separate(" ");
-        }
-        let atom_start = self.atoms.len();
-        // An earlier descendant flow must keep its first-baseline priority.
-        let first_line_completion = self.line_completions;
-        let vertical = border[0] + padding[0] + padding[2] + border[2];
-        // The actual HTML document element uses the initial containing block.
-        // An auto-height root still leaves its descendants' basis unresolved.
-        let reference = if self.doc.kind == crate::html::DocumentKind::Html
-            && self.parents[index] == Some(0)
-            && self.doc.nodes[index].namespace == crate::html::Namespace::Html
-            && matches!(&self.doc.nodes[index].kind, NodeKind::Element { tag, .. } if tag == "html")
-            && matches!(&self.doc.nodes[0].kind, NodeKind::Element { tag, .. } if tag == "#document")
-        {
-            Some(self.viewport.height)
-        } else {
-            previous.definite_height
-        };
-        let specified_height = self.dimension(style.height, reference, style, vertical)
-            .map(|height| self.constrained(height, style.min_height, style.max_height,
-                reference, style, vertical));
-        self.flow.definite_height = specified_height;
-        let formatting = if style.skip_contents {
-            None
-        } else if style.display.flex_container() {
-            let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
-                height, style.min_height, style.max_height, reference, style, vertical));
-            Some(FormattingContext::Flex(self.flex(index, style, link, depth, width, specified_height, limits)))
-        } else if style.display == Display::Grid {
-            let group = self.grid(index, style, link, depth, width, specified_height);
-            self.grid_budget.incomplete |= !group.complete;
-            Some(FormattingContext::Grid(group))
-        } else if style.display == Display::Table {
-            self.table(index, style, link, depth, width);
-            None
-        } else {
-            // An empty generated block can still establish intrinsic height
-            // through percentage padding. Its percentage basis is the host's
-            // content width, as for an ordinary in-flow block child.
-            if let Some(padding_top)=style.before_block_padding_top {
-                let generated_height=self.length(padding_top,width,style).unwrap_or(0).max(0);
-                self.flow.y=self.flow.y.saturating_add(generated_height).min(MAX_HEIGHT);
-            }
-            for &child in self.layout_children(index) {
-                self.walk(child, link, depth + 1);
-                if self.finished() {
-                    break;
-                }
-            }
-            None
-        };
-        self.finish_line(false, 0);
-        if let Some(run) = marker {
-            if let Some(first) = self.atoms.get(atom_start) {
-                self.layout.runs[run].y = first.y;
-            }
-        }
-        if list {
-            self.lists.pop();
-        }
-        let natural_height = (self.flow.y - top).max(0);
-        let content_height = self.constrained(
-            specified_height.unwrap_or(natural_height),
-            style.min_height,
-            style.max_height,
-            reference,
-            style,
-            vertical,
-        );
-        let outer_height =
-            (border[0] + padding[0] + content_height + padding[2] + border[2]).clamp(0, MAX_HEIGHT);
-        if let Some(item) = background {
-            self.set_rect(item, x, y, outer_width, outer_height);
-        }
-        if let Some(item) = background_image {
-            self.set_background_rect(item, x, y, outer_width, outer_height);
-        }
-        if let Some(item) = hit_box {
-            if let PaintItem::HitBox { height, .. } = &mut self.layout.items[item] {
-                *height = outer_height;
-            }
-        }
-        let boxes = crate::paint::border_segments(x,y,outer_width,outer_height,border,style.border_alpha);
-        for side in 0..4 {
-            if let Some(item) = borders[side] {
-                let (x, y, w, h) = boxes[side];
-                self.set_rect(item, x, y, w, h);
-            }
-        }
-        self.boxes[index] = Some(BoxRecord {
-            x,
-            y,
-            width,
-            height: content_height,
-            natural_height,
-            definite_height: specified_height.is_some(),
-            first_empty_baseline: self.flow.first_empty_line.filter(|(line,_)|*line==first_line_completion.saturating_add(1)).map(|(_,baseline)|baseline-y),
-            last_empty_baseline: self.flow.last_empty_line.filter(|(line,_)|*line==self.line_completions).map(|(_,baseline)|baseline-y),
-            padding,
-            border,
-            background,
-            background_image,
-            borders,
-            hit_box,
-            formatting,
-        });
-        self.used_margins.insert(index,margin);
-        self.placed_boxes.push(index);
-        // A min/max-height constraint can establish a different final flex size.
-        if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid) && content_height != natural_height {
-            self.resize_box(index, content_height, depth);
-        }
-        // Ordinary block descendants contribute their real in-flow baselines.
-        let first_empty_line = (style.display==Display::Block && !style.overflow.y.scrollable())
-            .then_some(self.flow.first_empty_line).flatten()
-            .filter(|(line,_)|*line==first_line_completion.saturating_add(1));
-        let last_empty_line = (style.display==Display::Block && !style.overflow.y.scrollable())
-            .then_some(self.flow.last_empty_line).flatten()
-            .filter(|(line,_)|*line==self.line_completions);
-        self.flow = previous;
-        if self.flow.first_empty_line.is_none() { self.flow.first_empty_line=first_empty_line; }
-        if let Some(line)=last_empty_line { self.flow.last_empty_line=Some(line); }
-        // Bottom captions extend wrapper flow, never the grid border/scroll box.
-        let bottom = y.saturating_add(outer_height).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        let bottom = if style.display == Display::Table {
-            self.table_captions(index, style, link, depth, x, bottom, outer_width, true)
-        } else { bottom };
-        self.flow.y = bottom
-            .saturating_add(margin[2])
-            .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        // Following anonymous inline content is not the first child line.
-        self.flow.indent_first = false;
-        self.flow.x = self.flow.line_start();
-        self.flow.space_pending = false;
-        self.separate("\n");
-    }
-
     fn table_caption_minimum(&mut self, index: usize, depth: usize) -> i32 {
         let captions: Vec<_> = self.layout_children(index).iter().copied()
             .take(table_rows::MAX_TABLE_VISITS)
@@ -3963,68 +3577,7 @@ impl<'a> Engine<'a> {
             .map(|v| self.length(v, 0, style).unwrap_or(0).max(0));
         let edges = gaps[0] * (columns.len() as i32 + 1);
         let room = (width - edges).max(0);
-        let minimum = columns.iter().map(|col| col.0).sum::<i32>();
-        let mut widths: Vec<_> = columns.iter().map(|col| col.0).collect();
-        let mut spare = (room - minimum).max(0);
-        // Grow through the admitted minimum, percentage, specified and
-        // maximum guesses in order. Only adjacent guesses interpolate;
-        // automatic preferred content cannot compete with an earlier stage.
-        let mut desired = vec![0; columns.len()];
-        for stage in 0..3 {
-            if spare == 0 { break; }
-            for ((want, &(minimum, preferred, percent, constrained)), &used)
-                in desired.iter_mut().zip(&columns).zip(&widths)
-            {
-                let target = if percent > 0.0 {
-                    minimum.max((room as f32 * percent).round() as i32)
-                } else if stage == 2 || (stage == 1 && constrained) {
-                    minimum.max(preferred)
-                } else { minimum };
-                *want = target.saturating_sub(used).max(0);
-            }
-            let total = desired.iter().map(|&n| i64::from(n)).sum::<i64>();
-            if total == 0 { continue; }
-            let allot = spare.min(total.min(i64::from(MAX_HEIGHT)) as i32);
-            let (mut cumulative, mut assigned) = (0i64, 0i32);
-            for (&want, used) in desired.iter().zip(&mut widths) {
-                cumulative += i64::from(want);
-                let next = (i64::from(allot) * cumulative / total) as i32;
-                if want > 0 { *used += next - assigned; }
-                assigned = next;
-            }
-            spare -= assigned;
-        }
-        if spare > 0 && !widths.is_empty() {
-            // This stage starts after admitted preferred demands are met.
-            // Every column here has an originating cell; column-box-only
-            // tracks and fixed-mode sizing remain outside this subset.
-            let class = |col: &(i32, i32, f32, bool)| {
-                if !col.3 && col.2 == 0.0 { if col.1 > 0 { 0 } else { 1 } }
-                else if col.2 == 0.0 && col.1 > 0 { 2 }
-                else if col.2 > 0.0 { 3 } else { 4 }
-            };
-            let priority = columns.iter().map(class).min().unwrap_or(4);
-            let weight = |col: &(i32, i32, f32, bool)| -> f64 {
-                if class(col) != priority { 0.0 }
-                else { match priority { 0 | 2 => f64::from(col.1),
-                    3 => f64::from(col.2), _ => 1.0 } }
-            };
-            let total: f64 = columns.iter().map(weight).sum();
-            let (mut cumulative, mut assigned) = (0.0, 0);
-            for (col, used) in columns.iter().zip(&mut widths) {
-                let share = weight(col);
-                if share == 0.0 { continue; }
-                cumulative += share;
-                // Cumulative rounding preserves the exact available sum and
-                // leaves non-recipients unchanged, including zero-width tracks.
-                let next = if cumulative >= total { spare } else {
-                    ((f64::from(spare) * cumulative / total).round() as i32)
-                        .clamp(assigned, spare)
-                };
-                *used += next - assigned;
-                assigned = next;
-            }
-        }
+        let widths = Self::table_column_widths(&columns, room);
         let left = self.flow.left;
         self.flow.y = self.flow.y.saturating_add(gaps[1]).min(MAX_HEIGHT);
         let row_width = (width - 2 * gaps[0]).max(0);
@@ -4084,30 +3637,8 @@ impl<'a> Engine<'a> {
                 let original = self.styles[node].clone();
                 let padding = self.edges(original.padding, width, &original, false);
                 let border = self.border(&original, width);
-                let horizontal = padding[1] + padding[3] + border[1] + border[3];
-                let mut used = (*original).clone();
-                used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
-                used.margin = [Length::Px(0.0); 4];
-                used.width = Length::Px((widths[column] - horizontal).max(0) as f32 / self.zoom);
-                used.min_width = Length::Auto;
-                used.max_width = None;
-                used.border_box = false;
-                used.legacy_align = None;
-                used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
-                used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
                 let vertical = padding[0] + padding[2] + border[0] + border[2];
-                used.height = self
-                    .dimension(original.height, None, &original, vertical)
-                    .map(|n| Length::Px(n as f32 / self.zoom))
-                    .unwrap_or(Length::Auto);
-                used.min_height = self
-                    .dimension(original.min_height, None, &original, vertical)
-                    .map(|n| Length::Px(n as f32 / self.zoom))
-                    .unwrap_or(Length::Auto);
-                used.max_height = original
-                    .max_height
-                    .and_then(|n| self.dimension(n, None, &original, vertical))
-                    .map(|n| Length::Px(n as f32 / self.zoom));
+                let used = self.table_cell_style(&original, padding, border, widths[column]);
                 let minimum_line_height = self.line_metrics(&used);
                 let prior = std::mem::replace(
                     &mut self.flow,
@@ -4120,7 +3651,7 @@ impl<'a> Engine<'a> {
                         minimum_line_height,
                     ),
                 );
-                self.styles[node] = std::rc::Rc::new(used);
+                self.styles[node] = used;
                 self.walk(node, link, depth + 2);
                 self.finish_line(false, 0);
                 // Cell height is a content minimum, not a clipping block height.
@@ -4454,7 +3985,465 @@ impl<'a> Engine<'a> {
 
     /// Intrinsic widths are cached once per node. This is a bounded approximation
     /// to CSS min/max-content using the renderer's fonts and supported boxes.
+    /// The block style that carries an item's assigned sizes into its layout.
+    #[inline(never)]
+    fn flex_item_style(&self, old: &Style, item: &FlexItem, width: i32, height: Option<i32>, assigned: Option<i32>) -> std::rc::Rc<Style> {
+        let mut used = old.clone();
+        used.margin = [Length::Px(0.0); 4];
+        used.width = Length::Px(item.width as f32 / self.zoom);
+        used.min_width = Length::Px(0.0);
+        used.max_width = None;
+        used.border_box = false;
+        used.padding = self
+            .edges(old.padding, width, old, false)
+            .map(|n| Length::Px(n as f32 / self.zoom));
+        used.border_width = self
+            .border(old, width)
+            .map(|n| Length::Px(n as f32 / self.zoom));
+        // The assigned content width must not change the original height's box model.
+        if let Some(h) =
+            self.dimension(item.style.height, height, &item.style, item.edges[1])
+        {
+            used.height = Length::Px(h as f32 / self.zoom);
+        }
+        used.min_height = self
+            .dimension(old.min_height, height, old, item.edges[1])
+            .map(|n| Length::Px(n as f32 / self.zoom))
+            .unwrap_or(Length::Auto);
+        used.max_height = old
+            .max_height
+            .and_then(|n| self.dimension(n, height, old, item.edges[1]))
+            .map(|n| Length::Px(n as f32 / self.zoom));
+        if let Some(h) = assigned {
+            used.height = Length::Px(h as f32 / self.zoom);
+            used.min_height = Length::Auto;
+            used.max_height = None;
+        }
+        if matches!(used.display, Display::Inline | Display::InlineBlock | Display::InlineFlex) {
+            used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
+        }
+        std::rc::Rc::new(used)
+    }
+
+    #[inline(never)]
+    fn table_cell_style(&self, original: &Style, padding: [i32; 4], border: [i32; 4], width: i32) -> std::rc::Rc<Style> {
+        let horizontal = padding[1] + padding[3] + border[1] + border[3];
+        let mut used = original.clone();
+        used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
+        used.margin = [Length::Px(0.0); 4];
+        used.width = Length::Px((width - horizontal).max(0) as f32 / self.zoom);
+        used.min_width = Length::Auto;
+        used.max_width = None;
+        used.border_box = false;
+        used.legacy_align = None;
+        used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
+        used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
+        let vertical = padding[0] + padding[2] + border[0] + border[2];
+        used.height = self
+            .dimension(original.height, None, original, vertical)
+            .map(|n| Length::Px(n as f32 / self.zoom))
+            .unwrap_or(Length::Auto);
+        used.min_height = self
+            .dimension(original.min_height, None, original, vertical)
+            .map(|n| Length::Px(n as f32 / self.zoom))
+            .unwrap_or(Length::Auto);
+        used.max_height = original
+            .max_height
+            .and_then(|n| self.dimension(n, None, original, vertical))
+            .map(|n| Length::Px(n as f32 / self.zoom));
+        std::rc::Rc::new(used)
+    }
+
+    #[inline(never)]
+    fn inline_block_style(&self, style: &Style, padding: [i32; 4], border: [i32; 4], width: i32, containing_height: Option<i32>) -> std::rc::Rc<Style> {
+        let mut used = style.clone();
+        used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
+        used.width = Length::Px(width as f32 / self.zoom);
+        used.min_width = Length::Auto;
+        used.max_width = None;
+        used.border_box = false;
+        used.margin = [Length::Px(0.0); 4];
+        // Percentage edges refer to the containing block, not the shrunken box.
+        used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
+        used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
+        let vertical = padding[0] + padding[2] + border[0] + border[2];
+        used.height = self
+            .dimension(style.height, containing_height, style, vertical)
+            .map(|n| Length::Px(n as f32 / self.zoom))
+            .unwrap_or(Length::Auto);
+        used.min_height = self
+            .dimension(style.min_height, containing_height, style, vertical)
+            .map(|n| Length::Px(n as f32 / self.zoom))
+            .unwrap_or(Length::Auto);
+        used.max_height = style
+            .max_height
+            .and_then(|n| self.dimension(n, containing_height, style, vertical))
+            .map(|n| Length::Px(n as f32 / self.zoom));
+        std::rc::Rc::new(used)
+    }
+
+    /// Distribute the room between the columns' admitted minimum and maximum.
+    #[inline(never)]
+    fn table_column_widths(columns: &[(i32, i32, f32, bool)], room: i32) -> Vec<i32> {
+        let minimum = columns.iter().map(|col| col.0).sum::<i32>();
+        let mut widths: Vec<_> = columns.iter().map(|col| col.0).collect();
+        let mut spare = (room - minimum).max(0);
+        // Grow through the admitted minimum, percentage, specified and
+        // maximum guesses in order. Only adjacent guesses interpolate;
+        // automatic preferred content cannot compete with an earlier stage.
+        let mut desired = vec![0; columns.len()];
+        for stage in 0..3 {
+            if spare == 0 { break; }
+            for ((want, &(minimum, preferred, percent, constrained)), &used)
+                in desired.iter_mut().zip(columns).zip(&widths)
+            {
+                let target = if percent > 0.0 {
+                    minimum.max((room as f32 * percent).round() as i32)
+                } else if stage == 2 || (stage == 1 && constrained) {
+                    minimum.max(preferred)
+                } else { minimum };
+                *want = target.saturating_sub(used).max(0);
+            }
+            let total = desired.iter().map(|&n| i64::from(n)).sum::<i64>();
+            if total == 0 { continue; }
+            let allot = spare.min(total.min(i64::from(MAX_HEIGHT)) as i32);
+            let (mut cumulative, mut assigned) = (0i64, 0i32);
+            for (&want, used) in desired.iter().zip(&mut widths) {
+                cumulative += i64::from(want);
+                let next = (i64::from(allot) * cumulative / total) as i32;
+                if want > 0 { *used += next - assigned; }
+                assigned = next;
+            }
+            spare -= assigned;
+        }
+        if spare > 0 && !widths.is_empty() {
+            // This stage starts after admitted preferred demands are met.
+            // Every column here has an originating cell; column-box-only
+            // tracks and fixed-mode sizing remain outside this subset.
+            let class = |col: &(i32, i32, f32, bool)| {
+                if !col.3 && col.2 == 0.0 { if col.1 > 0 { 0 } else { 1 } }
+                else if col.2 == 0.0 && col.1 > 0 { 2 }
+                else if col.2 > 0.0 { 3 } else { 4 }
+            };
+            let priority = columns.iter().map(class).min().unwrap_or(4);
+            let weight = |col: &(i32, i32, f32, bool)| -> f64 {
+                if class(col) != priority { 0.0 }
+                else { match priority { 0 | 2 => f64::from(col.1),
+                    3 => f64::from(col.2), _ => 1.0 } }
+            };
+            let total: f64 = columns.iter().map(weight).sum();
+            let (mut cumulative, mut assigned) = (0.0, 0);
+            for (col, used) in columns.iter().zip(&mut widths) {
+                let share = weight(col);
+                if share == 0.0 { continue; }
+                cumulative += share;
+                // Cumulative rounding preserves the exact available sum and
+                // leaves non-recipients unchanged, including zero-width tracks.
+                let next = if cumulative >= total { spare } else {
+                    ((f64::from(spare) * cumulative / total).round() as i32)
+                        .clamp(assigned, spare)
+                };
+                *used += next - assigned;
+                assigned = next;
+            }
+        }
+        widths
+    }
+
+    /// Widths of text that keeps its spaces and line breaks.
+    #[inline(never)]
+    fn preserved_text_intrinsic(&mut self, node: usize, text: &str, style: &Style) -> (Intrinsic, IntrinsicInline) {
+        let has_tabs = text.contains('\t');
+        let tab_space = if has_tabs { self.tab_space_width(node, style) } else { 0 };
+        let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
+        let letter = self.letter_spacing(style);
+        let mut previous_letter = false;
+        let mut minimum_letter = false;
+        let font = self.font_spec(style);
+        let shaped = font.as_ref().map(|font| font.shape(text).with_word_spacing(spacing));
+        // Preferred sizing matches uninterrupted native preserved placement
+        // continuously, restarting at forced breaks, tabs and bounded
+        // run boundaries. Retain the
+        // existing minimum-content producer and whole-node ceiling.
+        let ascii = text.is_ascii();
+        let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
+        let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
+            && (ascii || bounded_wrap) && text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character));
+        let mut ascii_word = !emergency && !text.is_empty();
+        let pre_wrap_ascii = bounded_wrap && style.white_space == WhiteSpace::PreWrap;
+        let mut break_spaces_ascii = bounded_wrap && style.white_space == WhiteSpace::BreakSpaces;
+        let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
+        let mut ascii_head_tab = None;
+        let mut tabs = 0u8;
+        let mut preferred_tab = None;
+        let mut first_preferred_tab = None;
+        let mut first_tab_free = false;
+        let mut native_formfeed_seen = false;
+        // Bitmap fallback uses the same fixed advance for every Unicode
+        // scalar, so its tab phases share the existing ASCII summaries.
+        let native_preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+        let mut preferred_tab_allowed = native_preserved;
+        let (mut ascii_head_open, mut ascii_fragment) = (true, true);
+        let mut pen = crate::text::Pen::default();
+        let (mut segment_width, mut segment_bytes) = (0i32, 0usize);
+        let (mut line, mut word, mut longest, mut preferred) =
+            (0i32, 0i32, 0i32, 0i32);
+        let mut first_line = None;
+        let mut first_line_content = false;
+        let mut line_content = false;
+        let mut middle = 0;
+        for (i, character) in text.chars().enumerate() {
+            let unit = crate::text::letter_unit(character);
+            let letter_pair = if previous_letter && unit { letter } else { 0 };
+            previous_letter = unit;
+            if character == '\t' { tabs = (tabs + 1).min(2); }
+            ascii_word &= if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
+            if character == '\u{000c}' {
+                break_spaces_ascii = false;
+                // Preferred native measurement uses the same formfeed
+                // pen advance as uninterrupted preserved placement.
+                // Minimum boundaries and Unicode soft wraps stay separate.
+                native_formfeed_seen |= font.is_some();
+            }
+            // Reuse the same metrics for the existing word and placed
+            // tab consumers, and retain the first tab's local prefix.
+            let tab = if preferred_tab_allowed && character == '\t' {
+                Some(self.tab_metrics(style, tab_space))
+            } else { None };
+            if character == '\t' {
+                if tabs == 1 { preferred_tab = tab.map(|tab| (line, tab)); }
+                else if let (Some((_, first)), Some(tab)) = (preferred_tab, tab) {
+                    if first.interval == 0 && tab.interval != 0 {
+                        preferred_tab = Some((line, tab));
+                    } else { preferred_tab_allowed &= first.preserves_phase(tab); }
+                }
+            }
+            let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment { tab } else { None };
+            if head_tab.is_some() { ascii_head_tab = head_tab; }
+            let attach_head_space = break_spaces_ascii && ascii_head_open
+                && ascii_fragment && character == ' ';
+            if (pre_wrap_ascii || break_spaces_ascii) && matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n') {
+                if ascii_head_open {
+                    ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
+                    ascii_head_open = false;
+                }
+                ascii_fragment_width = 0;
+                ascii_fragment = true;
+            }
+            // Keep precise native Unicode metadata within the existing
+            // whole-node shaping ceiling. Placement chunks by UTF8 bytes.
+            if (!ascii || native_formfeed_seen) && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
+                preferred_tab_allowed = false;
+            }
+            if bounded_wrap && segment_bytes + character.len_utf8() > 4_096 {
+                pen = crate::text::Pen::default();
+                segment_width = 0;
+                segment_bytes = 0;
+            }
+            let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
+                && !matches!(character, '\r' | '\n' | '\t') {
+                font.as_ref().map(|font| {
+                    let next = font.advance_pen_spaced(&mut pen, character, spacing);
+                    let delta = next - segment_width;
+                    segment_width = next;
+                    segment_bytes += character.len_utf8();
+                    delta
+                })
+            } else { None };
+            if matches!(character, '\r' | '\n' | '\t') || segment_bytes >= 4_096 {
+                pen = crate::text::Pen::default();
+                segment_width = 0;
+                segment_bytes = 0;
+            }
+            if !matches!(character, '\r' | '\n') { line_content = true; }
+            if matches!(character, '\r' | '\n') {
+                if first_line.is_none() { first_tab_free = tabs == 0 && preferred_tab_allowed; first_preferred_tab = if preferred_tab_allowed { preferred_tab } else { None }; first_line = Some(line); first_line_content = line_content; }
+                else { middle = middle.max(line); }
+                longest = longest.max(word);
+                preferred = preferred.max(line);
+                line = 0;
+                word = 0;
+                minimum_letter = false;
+                line_content = false;
+            } else if matches!(character, ' ' | '\t' | '\u{000c}') {
+                if style.white_space == WhiteSpace::BreakSpaces {
+                    // A break follows each preserved space/tab, so the
+                    // character still belongs to the preceding unbroken
+                    // minimum-content fragment. Tab stops start anew
+                    // when that fragment moves to its own line.
+                    // Emergency units may also break before the retained gap.
+                    let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(if emergency { 0 } else { word }, style, tab_space), |tab| tab.advance(if emergency { 0 } else { word })) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if !emergency && minimum_letter && unit { letter } else { 0 }) };
+                    longest = longest.max(if emergency { word.max(gap) } else { word.saturating_add(gap) });
+                } else {
+                    longest = longest.max(word);
+                }
+                word = 0;
+                minimum_letter = false;
+                let placed_gap = if character == '\t' {
+                    tab.map_or_else(|| self.tab_advance(line, style, tab_space), |tab| tab.advance(line))
+                } else {
+                    metric_width.unwrap_or(advance.saturating_add(if character == ' ' { spacing } else { 0 })).saturating_add(letter_pair)
+                };
+                line = line.saturating_add(placed_gap);
+                // Break-spaces can wrap after this space, so its
+                // advance belongs to the preceding boundary fragment.
+                if attach_head_space { ascii_head = ascii_head.saturating_add(placed_gap); }
+            } else {
+                let width = shaped
+                    .as_ref()
+                    .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
+                let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
+                line = line.saturating_add(placed_width);
+                if emergency && collapsed_word_character(character) {
+                    longest = longest.max(word);
+                    let mut buffer = [0; 4];
+                    word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
+                } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
+                let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
+                minimum_letter = unit;
+                if pre_wrap_ascii || break_spaces_ascii {
+                    ascii_fragment &= collapsed_word_character(character);
+                    ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
+                }
+            }
+        }
+        preferred = preferred.max(line).min(MAX_WIDTH);
+        let ascii_boundaries = !emergency && (pre_wrap_ascii || break_spaces_ascii);
+        if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
+        if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
+        // First-line metadata was validated at its forced break;
+        // ineligible later lines cannot erase that captured phase.
+        if !preferred_tab_allowed || first_line.is_some() { preferred_tab = None; }
+        let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
+        if emergency { ascii_head = 0; ascii_head_tab = None; }
+        // Preserved whitespace is already part of each fragment width;
+        // it never becomes a collapsed pending gap. Only first/last
+        // lines join adjacent inline contributions.
+        let inline = IntrinsicInline {
+            first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
+            last: line.clamp(0, MAX_WIDTH),
+            breaks: first_line.is_some(),
+            leading_space: false,
+            trailing_space: false,
+            leading_space_width: 0,
+            trailing_space_width: 0,
+            first_letter: self.letter_edge(text.chars().next(), style),
+            last_letter: self.letter_edge(text.chars().next_back(), style),
+            leading_space_letter: None,
+            trailing_space_letter: None,
+            first_content: if first_line.is_some() { first_line_content } else { line_content },
+            last_content: line_content,
+            middle: middle.clamp(0, MAX_WIDTH),
+            ascii_word,
+            ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
+            ascii_head_tab,
+            tabs,
+            preferred_tab,
+            first_preferred_tab,
+            first_tab_free,
+            ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
+        };
+        (Intrinsic {
+            preferred,
+            minimum: if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap) {
+                preferred
+            } else {
+                longest.max(word).min(preferred)
+            },
+        }, inline)
+    }
+
+    #[inline(never)]
+    fn replaced_intrinsic(&mut self, node: usize, tag: &str, style: &Style) -> Intrinsic {
+        let width = if self.math(node) { self.formula(node).width } else if self.canvas(node) {
+            let mut intrinsic_style = style.clone();
+            if intrinsic_style.width.has_percentage() {
+                intrinsic_style.width = Length::Auto;
+            }
+            self.image_dimensions(node, &intrinsic_style, 0, None).0
+        } else if tag != "img" && !self.video(node) && !self.inline_svg(node) {
+            let mut intrinsic_style = style.clone();
+            if intrinsic_style.width.has_percentage() {
+                intrinsic_style.width = Length::Auto;
+            }
+            if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
+                intrinsic_style.max_width = None;
+            }
+            self.image_control_dimensions(node, &intrinsic_style, 0, None).0
+        } else if tag == "img" && self.image_sizes.contains_key(&node)
+            && (style.width == Length::Auto || style.width.has_percentage())
+            && !style.height.has_percentage()
+            && self.length(style.height, 0, style).is_some() {
+            // A definite height transfers the decoded image's ratio to
+            // its automatic width before flex or shrink-to-fit sizing.
+            // Percentage widths have no containing block at this stage.
+            let mut intrinsic_style = style.clone();
+            intrinsic_style.width = Length::Auto;
+            if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
+                intrinsic_style.max_width = None;
+            }
+            self.image_dimensions(node, &intrinsic_style, 0, None).0
+        } else {
+            self.doc
+                .attr(node, "width")
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .map(|n| (n * self.zoom).round() as i32)
+                .or_else(|| {
+                    self.image_sizes
+                        .get(&node)
+                        .map(|(w, _)| (*w as f32 * self.zoom).round() as i32)
+                })
+                .unwrap_or_else(|| {
+                    ((self
+                        .doc
+                        .attr(node, "alt")
+                        .unwrap_or("Image")
+                        .chars()
+                        .count()
+                        .min(40) as i32)
+                        * GLYPH_ADVANCE
+                        * self.scale(style)
+                        + 20)
+                        .clamp(64, 360)
+                })
+        };
+        Intrinsic {
+            preferred: width.clamp(0, MAX_WIDTH),
+            minimum: width.clamp(0, MAX_WIDTH),
+        }
+    }
+
+    #[inline(never)]
+    fn control_intrinsic(&mut self, node: usize, kind: Kind, style: &Style) -> Intrinsic {
+        let scale = self.scale(style);
+        let width = if matches!(kind, Kind::Checkbox | Kind::Radio) {
+            (GLYPH_HEIGHT + 4) * scale
+        } else if matches!(kind, Kind::Text | Kind::TextArea) {
+            (if kind==Kind::TextArea{crate::decimal_number::html_positive_with_fallback(self.doc.attr(node,"cols").unwrap_or(""),20) as i32}else{self.doc.attr(node,"size").and_then(|s|s.parse::<i32>().ok()).filter(|n|*n>0).unwrap_or(20)}).clamp(1,200)
+                * self.text_width("0", style).max(1)
+                + 12
+        } else {
+            self.text_width(
+                &forms::caption(self.doc, node, kind)
+                    .chars()
+                    .take(80)
+                    .collect::<String>(),
+                style,
+            )
+            .max(1)
+                + if kind == Kind::Select { 36 } else { 20 }
+        };
+        Intrinsic {
+            preferred: width,
+            minimum: width,
+        }
+    }
+
     fn intrinsic(&mut self, node: usize, depth: usize) -> Intrinsic {
+        #[cfg(test)]
+        block::stack_tests::note();
         if depth > MAX_DEPTH || self.measure_visits >= 40_000 {
             if self.grid_budget.measuring { self.grid_budget.measurement_complete = false; }
             return Intrinsic::default();
@@ -4481,290 +4470,17 @@ impl<'a> Engine<'a> {
                 value
             }
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                let has_tabs = text.contains('\t');
-                let tab_space = if has_tabs { self.tab_space_width(node, &style) } else { 0 };
-                let advance = self.space_width(&style);
-                let spacing = self.preserved_word_spacing(text, &style);
-                let letter = self.letter_spacing(&style);
-                let mut previous_letter = false;
-                let mut minimum_letter = false;
-                let font = self.font_spec(&style);
-                let shaped = font.as_ref().map(|font| font.shape(text).with_word_spacing(spacing));
-                // Preferred sizing matches uninterrupted native preserved placement
-                // continuously, restarting at forced breaks, tabs and bounded
-                // run boundaries. Retain the
-                // existing minimum-content producer and whole-node ceiling.
-                let ascii = text.is_ascii();
-                let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
-                let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
-                    && (ascii || bounded_wrap) && text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character));
-                let mut ascii_word = !emergency && !text.is_empty();
-                let pre_wrap_ascii = bounded_wrap && style.white_space == WhiteSpace::PreWrap;
-                let mut break_spaces_ascii = bounded_wrap && style.white_space == WhiteSpace::BreakSpaces;
-                let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
-                let mut ascii_head_tab = None;
-                let mut tabs = 0u8;
-                let mut preferred_tab = None;
-                let mut first_preferred_tab = None;
-                let mut first_tab_free = false;
-                let mut native_formfeed_seen = false;
-                // Bitmap fallback uses the same fixed advance for every Unicode
-                // scalar, so its tab phases share the existing ASCII summaries.
-                let native_preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
-                let mut preferred_tab_allowed = native_preserved;
-                let (mut ascii_head_open, mut ascii_fragment) = (true, true);
-                let mut pen = crate::text::Pen::default();
-                let (mut segment_width, mut segment_bytes) = (0i32, 0usize);
-                let (mut line, mut word, mut longest, mut preferred) =
-                    (0i32, 0i32, 0i32, 0i32);
-                let mut first_line = None;
-                let mut first_line_content = false;
-                let mut line_content = false;
-                let mut middle = 0;
-                for (i, character) in text.chars().enumerate() {
-                    let unit = crate::text::letter_unit(character);
-                    let letter_pair = if previous_letter && unit { letter } else { 0 };
-                    previous_letter = unit;
-                    if character == '\t' { tabs = (tabs + 1).min(2); }
-                    ascii_word &= if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
-                    if character == '\u{000c}' {
-                        break_spaces_ascii = false;
-                        // Preferred native measurement uses the same formfeed
-                        // pen advance as uninterrupted preserved placement.
-                        // Minimum boundaries and Unicode soft wraps stay separate.
-                        native_formfeed_seen |= font.is_some();
-                    }
-                    // Reuse the same metrics for the existing word and placed
-                    // tab consumers, and retain the first tab's local prefix.
-                    let tab = if preferred_tab_allowed && character == '\t' {
-                        Some(self.tab_metrics(&style, tab_space))
-                    } else { None };
-                    if character == '\t' {
-                        if tabs == 1 { preferred_tab = tab.map(|tab| (line, tab)); }
-                        else if let (Some((_, first)), Some(tab)) = (preferred_tab, tab) {
-                            if first.interval == 0 && tab.interval != 0 {
-                                preferred_tab = Some((line, tab));
-                            } else { preferred_tab_allowed &= first.preserves_phase(tab); }
-                        }
-                    }
-                    let head_tab = if break_spaces_ascii && ascii_head_open && ascii_fragment { tab } else { None };
-                    if head_tab.is_some() { ascii_head_tab = head_tab; }
-                    let attach_head_space = break_spaces_ascii && ascii_head_open
-                        && ascii_fragment && character == ' ';
-                    if (pre_wrap_ascii || break_spaces_ascii) && matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n') {
-                        if ascii_head_open {
-                            ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
-                            ascii_head_open = false;
-                        }
-                        ascii_fragment_width = 0;
-                        ascii_fragment = true;
-                    }
-                    // Keep precise native Unicode metadata within the existing
-                    // whole-node shaping ceiling. Placement chunks by UTF8 bytes.
-                    if (!ascii || native_formfeed_seen) && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
-                        preferred_tab_allowed = false;
-                    }
-                    if bounded_wrap && segment_bytes + character.len_utf8() > 4_096 {
-                        pen = crate::text::Pen::default();
-                        segment_width = 0;
-                        segment_bytes = 0;
-                    }
-                    let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
-                        && !matches!(character, '\r' | '\n' | '\t') {
-                        font.as_ref().map(|font| {
-                            let next = font.advance_pen_spaced(&mut pen, character, spacing);
-                            let delta = next - segment_width;
-                            segment_width = next;
-                            segment_bytes += character.len_utf8();
-                            delta
-                        })
-                    } else { None };
-                    if matches!(character, '\r' | '\n' | '\t') || segment_bytes >= 4_096 {
-                        pen = crate::text::Pen::default();
-                        segment_width = 0;
-                        segment_bytes = 0;
-                    }
-                    if !matches!(character, '\r' | '\n') { line_content = true; }
-                    if matches!(character, '\r' | '\n') {
-                        if first_line.is_none() { first_tab_free = tabs == 0 && preferred_tab_allowed; first_preferred_tab = if preferred_tab_allowed { preferred_tab } else { None }; first_line = Some(line); first_line_content = line_content; }
-                        else { middle = middle.max(line); }
-                        longest = longest.max(word);
-                        preferred = preferred.max(line);
-                        line = 0;
-                        word = 0;
-                        minimum_letter = false;
-                        line_content = false;
-                    } else if matches!(character, ' ' | '\t' | '\u{000c}') {
-                        if style.white_space == WhiteSpace::BreakSpaces {
-                            // A break follows each preserved space/tab, so the
-                            // character still belongs to the preceding unbroken
-                            // minimum-content fragment. Tab stops start anew
-                            // when that fragment moves to its own line.
-                            // Emergency units may also break before the retained gap.
-                            let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(if emergency { 0 } else { word }, &style, tab_space), |tab| tab.advance(if emergency { 0 } else { word })) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if !emergency && minimum_letter && unit { letter } else { 0 }) };
-                            longest = longest.max(if emergency { word.max(gap) } else { word.saturating_add(gap) });
-                        } else {
-                            longest = longest.max(word);
-                        }
-                        word = 0;
-                        minimum_letter = false;
-                        let placed_gap = if character == '\t' {
-                            tab.map_or_else(|| self.tab_advance(line, &style, tab_space), |tab| tab.advance(line))
-                        } else {
-                            metric_width.unwrap_or(advance.saturating_add(if character == ' ' { spacing } else { 0 })).saturating_add(letter_pair)
-                        };
-                        line = line.saturating_add(placed_gap);
-                        // Break-spaces can wrap after this space, so its
-                        // advance belongs to the preceding boundary fragment.
-                        if attach_head_space { ascii_head = ascii_head.saturating_add(placed_gap); }
-                    } else {
-                        let width = shaped
-                            .as_ref()
-                            .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
-                        let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
-                        line = line.saturating_add(placed_width);
-                        if emergency && collapsed_word_character(character) {
-                            longest = longest.max(word);
-                            let mut buffer = [0; 4];
-                            word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
-                        } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
-                        let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
-                        minimum_letter = unit;
-                        if pre_wrap_ascii || break_spaces_ascii {
-                            ascii_fragment &= collapsed_word_character(character);
-                            ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
-                        }
-                    }
-                }
-                preferred = preferred.max(line).min(MAX_WIDTH);
-                let ascii_boundaries = !emergency && (pre_wrap_ascii || break_spaces_ascii);
-                if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
-                if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
-                // First-line metadata was validated at its forced break;
-                // ineligible later lines cannot erase that captured phase.
-                if !preferred_tab_allowed || first_line.is_some() { preferred_tab = None; }
-                let ascii_tail = if ascii_boundaries && ascii_fragment { ascii_fragment_width } else { 0 };
-                if emergency { ascii_head = 0; ascii_head_tab = None; }
-                // Preserved whitespace is already part of each fragment width;
-                // it never becomes a collapsed pending gap. Only first/last
-                // lines join adjacent inline contributions.
-                inline_info = Some(IntrinsicInline {
-                    first: first_line.unwrap_or(line).clamp(0, MAX_WIDTH),
-                    last: line.clamp(0, MAX_WIDTH),
-                    breaks: first_line.is_some(),
-                    leading_space: false,
-                    trailing_space: false,
-                    leading_space_width: 0,
-                    trailing_space_width: 0,
-                    first_letter: self.letter_edge(text.chars().next(), &style),
-                    last_letter: self.letter_edge(text.chars().next_back(), &style),
-                    leading_space_letter: None,
-                    trailing_space_letter: None,
-                    first_content: if first_line.is_some() { first_line_content } else { line_content },
-                    last_content: line_content,
-                    middle: middle.clamp(0, MAX_WIDTH),
-                    ascii_word,
-                    ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
-                    ascii_head_tab,
-                    tabs,
-                    preferred_tab,
-                    first_preferred_tab,
-                    first_tab_free,
-                    ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
-                });
-                Intrinsic {
-                    preferred,
-                    minimum: if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::BreakSpacesNoWrap) {
-                        preferred
-                    } else {
-                        longest.max(word).min(preferred)
-                    },
-                }
+                let (value, inline) = self.preserved_text_intrinsic(node, text, &style);
+                inline_info = Some(inline);
+                value
             }
             NodeKind::Element { .. } if style.skip_contents => Intrinsic::default(),
             NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || self.loaded_image_control(node) => {
-                let width = if self.math(node) { self.formula(node).width } else if self.canvas(node) {
-                    let mut intrinsic_style = (*style).clone();
-                    if intrinsic_style.width.has_percentage() {
-                        intrinsic_style.width = Length::Auto;
-                    }
-                    self.image_dimensions(node, &intrinsic_style, 0, None).0
-                } else if tag != "img" && !self.video(node) && !self.inline_svg(node) {
-                    let mut intrinsic_style = (*style).clone();
-                    if intrinsic_style.width.has_percentage() {
-                        intrinsic_style.width = Length::Auto;
-                    }
-                    if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
-                        intrinsic_style.max_width = None;
-                    }
-                    self.image_control_dimensions(node, &intrinsic_style, 0, None).0
-                } else if tag == "img" && self.image_sizes.contains_key(&node)
-                    && (style.width == Length::Auto || style.width.has_percentage())
-                    && !style.height.has_percentage()
-                    && self.length(style.height, 0, &style).is_some() {
-                    // A definite height transfers the decoded image's ratio to
-                    // its automatic width before flex or shrink-to-fit sizing.
-                    // Percentage widths have no containing block at this stage.
-                    let mut intrinsic_style = (*style).clone();
-                    intrinsic_style.width = Length::Auto;
-                    if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
-                        intrinsic_style.max_width = None;
-                    }
-                    self.image_dimensions(node, &intrinsic_style, 0, None).0
-                } else {
-                    self.doc
-                        .attr(node, "width")
-                        .and_then(|s| s.parse::<f32>().ok())
-                        .filter(|n| n.is_finite() && *n >= 0.0)
-                        .map(|n| (n * self.zoom).round() as i32)
-                        .or_else(|| {
-                            self.image_sizes
-                                .get(&node)
-                                .map(|(w, _)| (*w as f32 * self.zoom).round() as i32)
-                        })
-                        .unwrap_or_else(|| {
-                            ((self
-                                .doc
-                                .attr(node, "alt")
-                                .unwrap_or("Image")
-                                .chars()
-                                .count()
-                                .min(40) as i32)
-                                * GLYPH_ADVANCE
-                                * self.scale(&style)
-                                + 20)
-                                .clamp(64, 360)
-                        })
-                };
-                Intrinsic {
-                    preferred: width.clamp(0, MAX_WIDTH),
-                    minimum: width.clamp(0, MAX_WIDTH),
-                }
+                self.replaced_intrinsic(node, tag, &style)
             }
             NodeKind::Element { .. } => {
                 if let Some(kind) = forms::kind(self.doc, node) {
-                    let scale = self.scale(&style);
-                    let width = if matches!(kind, Kind::Checkbox | Kind::Radio) {
-                        (GLYPH_HEIGHT + 4) * scale
-                    } else if matches!(kind, Kind::Text | Kind::TextArea) {
-                        (if kind==Kind::TextArea{crate::decimal_number::html_positive_with_fallback(self.doc.attr(node,"cols").unwrap_or(""),20) as i32}else{self.doc.attr(node,"size").and_then(|s|s.parse::<i32>().ok()).filter(|n|*n>0).unwrap_or(20)}).clamp(1,200)
-                            * self.text_width("0", &style).max(1)
-                            + 12
-                    } else {
-                        self.text_width(
-                            &forms::caption(self.doc, node, kind)
-                                .chars()
-                                .take(80)
-                                .collect::<String>(),
-                            &style,
-                        )
-                        .max(1)
-                            + if kind == Kind::Select { 36 } else { 20 }
-                    };
-                    Intrinsic {
-                        preferred: width,
-                        minimum: width,
-                    }
+                    self.control_intrinsic(node, kind, &style)
                 } else if style.display == Display::Grid && style.grid_columns.tracks().is_some() {
                     match self.explicit_grid_intrinsic(node, &style, depth) {
                         Some(value) => value,
@@ -5706,7 +5422,7 @@ impl<'a> Engine<'a> {
         let basis = (!measuring).then_some(width);
         let mut group = FlexGroup {
             context: self.inline_context,
-            style: style.clone(),
+            style: std::rc::Rc::new(style.clone()),
             items: Vec::new(),
             lines: Vec::new(),
             wraps_columns: !row && style.flex_wrap,
@@ -5742,9 +5458,9 @@ impl<'a> Engine<'a> {
                 }
             }
             let mut child_style = if anonymous {
-                Style::inherited(style)
+                std::rc::Rc::new(Style::inherited(style))
             } else {
-                (*self.styles[child]).clone()
+                self.styles[child].clone()
             };
             let image = self.replaced_image(child);
             if image {
@@ -5760,14 +5476,14 @@ impl<'a> Engine<'a> {
                 };
                 if child_style.width == Length::Auto {
                     if let Some(value) = hint("width") {
-                        child_style.width = value;
+                        std::rc::Rc::make_mut(&mut child_style).width = value;
                     }
                 }
                 if child_style.height == Length::Auto
                     || (height.is_none() && child_style.height.has_percentage())
                 {
                     if let Some(value) = hint("height") {
-                        child_style.height = value;
+                        std::rc::Rc::make_mut(&mut child_style).height = value;
                     }
                 }
             }
@@ -5919,41 +5635,7 @@ impl<'a> Engine<'a> {
             for &child in &item.nodes {
                 let old = self.styles[child].clone();
                 if !item.anonymous {
-                    let mut used = (*old).clone();
-                    used.margin = [Length::Px(0.0); 4];
-                    used.width = Length::Px(item.width as f32 / self.zoom);
-                    used.min_width = Length::Px(0.0);
-                    used.max_width = None;
-                    used.border_box = false;
-                    used.padding = self
-                        .edges(old.padding, width, &old, false)
-                        .map(|n| Length::Px(n as f32 / self.zoom));
-                    used.border_width = self
-                        .border(&old, width)
-                        .map(|n| Length::Px(n as f32 / self.zoom));
-                    // The assigned content width must not change the original height's box model.
-                    if let Some(h) =
-                        self.dimension(item.style.height, height, &item.style, item.edges[1])
-                    {
-                        used.height = Length::Px(h as f32 / self.zoom);
-                    }
-                    used.min_height = self
-                        .dimension(old.min_height, height, &old, item.edges[1])
-                        .map(|n| Length::Px(n as f32 / self.zoom))
-                        .unwrap_or(Length::Auto);
-                    used.max_height = old
-                        .max_height
-                        .and_then(|n| self.dimension(n, height, &old, item.edges[1]))
-                        .map(|n| Length::Px(n as f32 / self.zoom));
-                    if let Some(h) = assigned {
-                        used.height = Length::Px(h as f32 / self.zoom);
-                        used.min_height = Length::Auto;
-                        used.max_height = None;
-                    }
-                    if matches!(used.display, Display::Inline | Display::InlineBlock | Display::InlineFlex) {
-                        used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
-                    }
-                    self.styles[child] = std::rc::Rc::new(used);
+                    self.styles[child] = self.flex_item_style(&old, item, width, height, assigned);
                 }
                 self.assigned_item = sized.then_some(child);
                 self.walk(child, link, depth + 1);
@@ -6566,29 +6248,7 @@ impl<'a> Engine<'a> {
         let previous_context = self.inline_context.replace(index);
         let separator = self.pending_separator;
         let start = self.mark();
-        let mut used = style.clone();
-        used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
-        used.width = Length::Px(width as f32 / self.zoom);
-        used.min_width = Length::Auto;
-        used.max_width = None;
-        used.border_box = false;
-        used.margin = [Length::Px(0.0); 4];
-        // Percentage edges refer to the containing block, not the shrunken box.
-        used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
-        used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
-        let vertical = padding[0] + padding[2] + border[0] + border[2];
-        used.height = self
-            .dimension(style.height, previous.definite_height, style, vertical)
-            .map(|n| Length::Px(n as f32 / self.zoom))
-            .unwrap_or(Length::Auto);
-        used.min_height = self
-            .dimension(style.min_height, previous.definite_height, style, vertical)
-            .map(|n| Length::Px(n as f32 / self.zoom))
-            .unwrap_or(Length::Auto);
-        used.max_height = style
-            .max_height
-            .and_then(|n| self.dimension(n, previous.definite_height, style, vertical))
-            .map(|n| Length::Px(n as f32 / self.zoom));
+        let used = self.inline_block_style(style, padding, border, width, previous.definite_height);
         self.block(index, &used, link, depth);
         let height = self.flow.y.max(0);
         let span = Span {
@@ -9222,7 +8882,7 @@ mod tests {
 
     #[test]
     fn link_box_padding_children_overlays_and_fixed_scroll_share_paint_order() {
-        let doc = parse("<body style='margin:0'><a href=outer style='display:inline-block;width:160px;height:80px;padding:10px;background:red'><a href=inner style='display:block;width:60px;height:30px;background:blue'>Inner</a><input name=q style='width:100px;height:25px'></a><a href=empty style='display:inline-block;width:50px;height:40px'></a><div style='position:absolute;left:2px;top:2px;width:5px;height:5px;background:black'></div><a href=fixed style='position:fixed;right:5px;bottom:5px;width:60px;height:40px;background:green'>Pin</a></body>");
+        let doc = parse("<body style='margin:0'><a href=outer style='display:inline-block;width:160px;height:80px;padding:10px;background:red'><table style='border-spacing:0'><tr><td style='padding:0'><a href=inner style='display:block;width:60px;height:30px;background:blue'>Inner</a><input name=q style='width:100px;height:25px'></td></tr></table></a><a href=empty style='display:inline-block;width:50px;height:40px'></a><div style='position:absolute;left:2px;top:2px;width:5px;height:5px;background:black'></div><a href=fixed style='position:fixed;right:5px;bottom:5px;width:60px;height:40px;background:green'>Pin</a></body>");
         let mut page = build_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::new());
         assert_eq!(page.link_at(8, 8), Some("outer"));
         assert_eq!(page.link_at(12, 12), Some("inner"));
