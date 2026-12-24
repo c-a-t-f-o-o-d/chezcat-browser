@@ -181,3 +181,41 @@ fn svg_servers_focal_radius_paints_between_two_circles() {
     let moved = ramp("fr='2' fx='16'");
     assert_eq!((pixel(&moved, 16, 10), pixel(&moved, 28, 10)), (RED, BLUE));
 }
+
+#[test]
+fn svg_servers_context_paint_takes_the_colors_of_the_host() {
+    let marker = |content: &str, host: &str| {
+        image(&format!("<marker id='m' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10' refX='5' refY='5'>{content}</marker>\
+            <g fill='blue'><path d='M10 10H30' stroke-width='2' marker-end='url(#m)' {host}/></g>"))
+    };
+    let square = |paint: &str| format!("<rect width='10' height='10' {paint}/>");
+    let at = |img: &Bitmap| pixel(img, 28, 7);
+    assert_eq!(at(&marker(&square("fill='context-stroke'"), "stroke='red'")), RED);
+    assert_eq!(at(&marker(&square("fill='context-fill'"), "stroke='red'")), BLUE);
+    assert_eq!(at(&marker(&square("fill='none' stroke='context-stroke' stroke-width='9'"), "stroke='red'")), RED);
+    assert_eq!(at(&marker(&square("fill='context-stroke'"), "color='red' stroke='currentColor'")), RED);
+    assert_eq!(at(&marker(&square("fill='context-stroke'"), "")), 0, "a missing stroke paints nothing");
+    // Inherited inside the marker, and through a nested reuse.
+    assert_eq!(at(&marker(&format!("<g fill='context-stroke'><g>{}</g></g>", square("")), "stroke='red'")), RED);
+    assert_eq!(at(&marker(&format!("<defs><g id='s'>{}</g></defs><use href='#s' fill='context-stroke'/>", square("fill='context-fill'")), "stroke='red'")), RED);
+    // Outside of a marker or a reused element there is no context.
+    let alone = image("<rect width='40' height='20' fill='context-fill' stroke='context-stroke'/>");
+    assert!(alone.pixels.iter().all(|&p| p == 0));
+    let reused = image("<defs><rect id='r' width='40' height='20' fill='context-fill'/></defs><use href='#r' fill='red'/>");
+    assert!(reused.pixels.iter().all(|&p| p == RED));
+}
+
+#[test]
+fn svg_servers_context_gradients_keep_the_box_of_the_host() {
+    // The host box spans x 10 to 30 with a hard stop at x 20.
+    let ramp = "<linearGradient id='g'><stop offset='.5' stop-color='red'/><stop offset='.5' stop-color='blue'/></linearGradient>";
+    for group in ["", "opacity='.999'", "clip-path='url(#c)'", "filter='opacity(1)'"] {
+        let img = image(&format!("{ramp}<clipPath id='c'><rect width='90' height='90'/></clipPath>\
+            <marker id='m' markerUnits='userSpaceOnUse' markerWidth='16' markerHeight='16' refX='8' refY='8'><g {group}><rect width='16' height='16' fill='context-fill'/></g></marker>\
+            <path d='M10 5H30V15H10Z' fill='url(#g)' marker-start='url(#m)' marker-mid='none' marker-end='none'/><path d='M15 10' marker-start='url(#m)'/>"));
+        assert_eq!(pixel(&img, 4, 10), RED, "{group}");
+        let wide = image(&format!("{ramp}<clipPath id='c'><rect width='90' height='90'/></clipPath>\
+            <defs><g id='s'><rect x='10' width='20' height='20' {group} fill='context-fill'/></g></defs><use href='#s' fill='url(#g)'/>"));
+        assert_eq!((pixel(&wide, 12, 10), pixel(&wide, 28, 10)), (RED, BLUE), "{group}");
+    }
+}

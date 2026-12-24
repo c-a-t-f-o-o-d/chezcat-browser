@@ -69,10 +69,10 @@ fn svg_shared_paint_unavailable_winners_refuse_and_later_values_recover() {
     let external = |fill: &str| render(&format!("#shape{{fill:{fill}}}"), shape()).unwrap().pixels[5 * 20 + 10];
     assert_eq!(external("url(https://unrequested.invalid/p)"), 0);
     assert_eq!(external("url(https://unrequested.invalid/p) #a02040"), 0xffa02040);
-    assert!(render("#shape{fill:context-fill}", shape())
+    assert!(render("#shape{fill:lab(50% 0 0)}", shape())
         .unwrap_err()
         .contains("unavailable"));
-    let image = render("#shape{fill:context-fill;fill:#a02040}", shape()).unwrap();
+    let image = render("#shape{fill:lab(50% 0 0);fill:#a02040}", shape()).unwrap();
     assert_eq!(image.pixels[5 * 20 + 10], 0xffa02040);
     let image = render(
         "#icon{color:lab(50% 0 0)}#shape{fill:#a02040;stroke:none}",
