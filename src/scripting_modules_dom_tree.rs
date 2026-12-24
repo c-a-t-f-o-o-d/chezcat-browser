@@ -247,3 +247,6 @@ mod grid_track_tests;
 #[cfg(test)]
 #[path = "script_custom_embedded_priority_tests.rs"]
 mod custom_embedded_priority_tests;
+#[cfg(test)]
+#[path = "script_tree_fact_tests.rs"]
+mod tree_fact_tests;

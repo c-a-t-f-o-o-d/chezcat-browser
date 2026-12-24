@@ -4,7 +4,7 @@ fn page(spare:usize)->(Document,Forms,Page){
     // Exactly 255 native nodes include the Document and three structural elements.
     let markup=format!("<html><head></head><body>{}</body></html>","<p></p>".repeat(255-4));
     let mut doc=crate::html::parse_loaded_document(&markup,&||Ok(())).unwrap();assert_eq!(doc.nodes.len(),255);
-    let mut nodes=Vec::new();nodes.try_reserve_exact(doc.nodes.len()+spare).unwrap();nodes.append(&mut doc.nodes);doc.nodes=nodes;
+    let mut nodes=Vec::new();nodes.try_reserve_exact(doc.nodes.len()+spare).unwrap();nodes.append(&mut doc.nodes);doc.nodes=nodes.into();
     doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::new();
     assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);(doc,forms,page)
 }

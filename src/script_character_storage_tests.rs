@@ -102,7 +102,7 @@ fn character_storage_clone_compacts_source_and_content_moves_real_capacity() {
     let source = doc.nodes[parent].children[0];
     doc.nodes[source].kind = NodeKind::Text(wide("x", 128).into());
     // Exact initial node backing makes later minimum-growth witnesses deterministic.
-    doc.nodes = doc.nodes.into_boxed_slice().into_vec();
+    doc.nodes = std::mem::take(&mut *doc.nodes).into_boxed_slice().into_vec().into();
     let (mut doc, mut forms, mut page) = start(doc);
     let before = page.state.retained;
     let clone_cost=1+Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.main_node_minimum(1).unwrap();
