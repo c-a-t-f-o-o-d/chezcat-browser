@@ -37,6 +37,8 @@ pub(super) struct ReceivedDocument {
     pub referrer_policy: Option<http::script_referrer::Policy>,
     pub notice: String,
     pub events: Vec<String>,
+    /// The time since the document was requested.
+    pub waited: Duration,
 }
 
 pub(super) enum Received {
@@ -56,7 +58,7 @@ pub(super) fn receive(
     upgrade_form_redirects: bool,
     cross_origin: bool,
     network: &crate::network_trace::Trace,
-    deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
+    deliver: &mut Deliver<'_>,
 ) -> Result<Received, String> {
     let mut events = Vec::new();
     events.push(options.blocking.description());
@@ -81,7 +83,7 @@ fn receive_response(
     upgrade_form_redirects: bool,
     cross_origin: bool,
     network: &crate::network_trace::Trace,
-    deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
+    deliver: &mut Deliver<'_>,
     mut events: Vec<String>,
 ) -> Result<Received, String> {
     let url = location.url.clone().ok_or("The document has no web address.")?;
@@ -183,6 +185,7 @@ fn receive_response(
         referrer_policy,
         notice,
         events,
+        waited: Duration::ZERO,
     })))
 }
 
@@ -219,6 +222,7 @@ fn read_file(location: Location, options: &LoadOptions, cancel: &AtomicBool, eve
         referrer_policy: None,
         notice: String::new(),
         events,
+        waited: Duration::ZERO,
     })
 }
 

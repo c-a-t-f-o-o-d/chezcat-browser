@@ -1,11 +1,52 @@
 //! The page side of a document load. All decoding and parsing of a received
 //! document happens here, from bytes that carry no trust.
 use super::document_source::{DocumentKind, ReceivedDocument};
+use super::page_port::{Port, ResourceKind};
+use super::page_resources::{animation_description, image_plan, load_critical_resources, load_images, LoadStats};
 use super::*;
 
 #[cfg(test)]
 #[path = "page_load_tests.rs"]
 mod tests;
+
+/// What the user and the window set for the page.
+#[derive(Clone, Debug)]
+pub(super) struct PageOptions {
+    pub(super) mode: http::FetchMode,
+    /// Whether the document waits for its pictures.
+    pub(super) complete: bool,
+    pub(super) javascript: bool,
+    pub(super) parser_async_scripts: bool,
+    pub(super) images: bool,
+    pub(super) media_limits: crate::media::Limits,
+    pub(super) audio_limits: crate::audio::Limits,
+    pub(super) stylesheet_limits: css::StylesheetLimits,
+    pub(super) script_capacity: crate::javascript::limits::Capacities,
+    pub(super) media_environment: Option<css::MediaEnvironment>,
+    pub(super) image_environment: crate::image_selection::Environment,
+}
+
+impl PageOptions {
+    pub(super) fn new(options: &LoadOptions, mode: http::FetchMode) -> Self {
+        Self {
+            mode,
+            complete: false,
+            javascript: options.javascript,
+            parser_async_scripts: options.parser_async_scripts,
+            images: options.images,
+            media_limits: options.media_limits,
+            audio_limits: options.audio_limits,
+            stylesheet_limits: options.stylesheet_limits,
+            script_capacity: options.script_capacity,
+            media_environment: options.media_environment,
+            image_environment: crate::image_selection::Environment {
+                viewport_width: f64::from(options.viewport_width),
+                viewport_height: f64::from(options.viewport_height),
+                density: f64::from(options.density_milli) / 1000.0,
+            },
+        }
+    }
+}
 
 struct Opened {
     raw: String,
@@ -24,7 +65,7 @@ impl Opened {
     }
 }
 
-fn read(received: &mut ReceivedDocument, options: &LoadOptions, cancel: &AtomicBool) -> Result<Opened, String> {
+fn read(received: &mut ReceivedDocument, options: &PageOptions, cancel: &AtomicBool) -> Result<Opened, String> {
     let check = || check_cancel(cancel);
     let location = &received.location;
     let bytes = std::mem::take(&mut received.body);
@@ -67,7 +108,7 @@ fn read(received: &mut ReceivedDocument, options: &LoadOptions, cancel: &AtomicB
 /// Decode and parse a received document, then read its policies and base address.
 pub(super) fn open(
     mut received: ReceivedDocument,
-    options: &LoadOptions,
+    options: &PageOptions,
     network: crate::network_trace::Trace,
     cancel: &AtomicBool,
 ) -> Result<Loaded, String> {
@@ -127,11 +168,7 @@ pub(super) fn open(
         image_densities: HashMap::new(),
         image_sources: HashMap::new(),
         responsive_images: Vec::new(),
-        image_environment: crate::image_selection::Environment {
-            viewport_width: f64::from(options.viewport_width),
-            viewport_height: f64::from(options.viewport_height),
-            density: f64::from(options.density_milli) / 1000.0,
-        },
+        image_environment: options.image_environment,
         animations: HashMap::new(),
         scripts: Vec::new(),
         csp,
@@ -213,6 +250,117 @@ pub(super) fn open(
         }
     }
     Ok(loaded)
+}
+
+/// The page side of a load, from the received bytes to the last picture. The
+/// document goes out once its style sheets, fonts and scripts are here.
+pub(super) fn load(
+    received: ReceivedDocument,
+    options: &PageOptions,
+    network: crate::network_trace::Trace,
+    cancel: &AtomicBool,
+    port: &Port,
+    deliver: &mut Deliver<'_>,
+) -> Result<LoadEnd, String> {
+    let started = Instant::now().checked_sub(received.waited).unwrap_or_else(Instant::now);
+    let mut loaded = open(received, options, network, cancel)?;
+    port.policies(&loaded.csp);
+    let mut stats = LoadStats::new(started);
+    let (mut image_plan, responsive_images) = image_plan(
+        &loaded.document,
+        loaded.scripting_blocked.is_none(),
+        options.image_environment,
+        &mut loaded.events,
+    );
+    loaded.responsive_images = responsive_images;
+    loaded.image_densities = image_plan
+        .iter()
+        .map(|image| (image.node, image.density))
+        .collect();
+    loaded.image_sources = image_plan.iter().map(|image| {
+        let source = if crate::image_data::is_data(&image.target) { image.target.clone() }
+            else { navigation::resolve(&image.target, &loaded.base).map(|target| target.display()).unwrap_or_else(|_| image.target.clone()) };
+        (image.node, source)
+    }).collect();
+    if !options.images {
+        for image in &image_plan {
+            if let Ok(resolved) = navigation::resolve(&image.target, &loaded.base) {
+                if let Some(url) = resolved.url {
+                    port.blocked(&url.display(), ResourceKind::Image, "Images disabled by user.");
+                }
+            }
+        }
+        stats.skipped += image_plan.len();
+        loaded.events.push(format!(
+            "Images disabled by user: {} image reference(s) skipped before fetching or decoding.",
+            image_plan.len()
+        ));
+        image_plan.clear();
+    }
+    load_critical_resources(&mut loaded, &mut stats, cancel, port, options.mode, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
+    check_cancel(cancel)?;
+    loaded.events.push(format!(
+        "DISPLAY READY: {} ms after document request; CSS, fonts and classic script sources ready; images load afterward.",
+        started.elapsed().as_millis()
+    ));
+    let base = loaded.base.clone();
+    let origin = loaded.location.url.clone();
+    let image_policy = loaded.csp.clone();
+    let notice = loaded.notice.clone();
+    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty()) {
+        scripts.network.allowance.state.lock().unwrap().unspent = stats.remaining_bytes();
+        stats.shared_network_remaining = Some(scripts.network.allowance.clone());
+    }
+    loaded.skipped = stats.skipped;
+    // Whoever gets a part of the load also finds its entries in the network view.
+    let mut deliver = |delivery| { port.settle()?; deliver(delivery) };
+    let mut waiting = Some(Box::new(loaded));
+    if !options.complete {
+        deliver(Delivery::Document(waiting.take().expect("the document of this load")))?;
+    }
+    load_images(
+        &image_plan,
+        &base,
+        origin.as_ref(),
+        &image_policy,
+        &mut stats,
+        cancel,
+        port,
+        &mut |delivery| match (&mut waiting, delivery) {
+            (Some(loaded), Delivery::Images(update)) => {
+                loaded.images.extend(update.images);
+                loaded.animations.extend(update.animations);
+                loaded.events.extend(update.events);
+                Ok(())
+            }
+            (_, delivery) => deliver(delivery),
+        },
+    )?;
+    check_cancel(cancel)?;
+    let mut events = Vec::new();
+    if stats.omitted_messages > 0 {
+        events.push(format!(
+            "{} repeated/additional resource messages omitted.",
+            stats.omitted_messages
+        ));
+    }
+    let total = started.elapsed();
+    events.push(format!(
+        "LOAD TIMING: document/parse {} ms; resources {} ms; total {} ms. {} resource attempts; {} reused references ({} earlier failures). Reuse ends with this document load.",
+        stats.document_ready.as_millis(), total.saturating_sub(stats.document_ready).as_millis(), total.as_millis(), stats.attempts, stats.reused, stats.reused_failures
+    ));
+    events.push("Classic JavaScript uses a bounded subset after document parsing. Session cookies stay in memory with host-only/Domain scope and bundled public-suffix boundaries. No HTTP authentication, referrer header, frames, CSS imports, speculative requests or telemetry. Linked stylesheets use ordinary or explicit CORS checks according to the element. Top-level Location can navigate to another HTTPS site. Automatic redirects stay on the selected origin. Classic scripts may cross origins only over HTTPS from HTTPS pages, with CSP and request checks at each hop. Marked scripts require CORS authorization and use the selected credential mode. Unmarked scripts omit credentials after origin exit.".to_owned());
+    if let Some(mut loaded) = waiting {
+        loaded.events.append(&mut events);
+        loaded.skipped = stats.skipped;
+        deliver(Delivery::Document(loaded))?;
+    }
+    Ok(LoadEnd {
+        download: false,
+        events,
+        skipped: stats.skipped,
+        notice,
+    })
 }
 
 fn image_document_markup(address: &str, bytes: usize, bitmap: Option<&Bitmap>) -> String {
