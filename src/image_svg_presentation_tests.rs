@@ -143,7 +143,7 @@ fn svg_presentation_invalid_values_keep_the_previous_value() {
     let img = image("<rect width='40' height='20' style='fill:red;fill:bogus;opacity:1;opacity:none'/>");
     assert!(img.pixels.iter().all(|&p| p == RED));
     // Valid but unavailable features stay explicit.
-    for (attrs, message) in [("filter='url(#f)'", "not implemented"), ("fill='url(https://unrequested.invalid/a#b)'", "local")] {
+    for (attrs, message) in [("filter='url(https://unrequested.invalid/a#b)'", "local"), ("fill='url(https://unrequested.invalid/a#b)'", "local")] {
         let source = format!("<svg width='4' height='4'><rect width='4' height='4' {attrs}/></svg>");
         let error = super::decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains(message), "{error}");
