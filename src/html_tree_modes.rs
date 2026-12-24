@@ -208,7 +208,12 @@ impl Builder<'_> {
                 _ => return self.ignore("unexpected-end-tag"),
             },
             Mode::InBody => return self.end_in_body(name),
-            Mode::Text => { self.close_text(); return Ok(false); }
+            Mode::Text => {
+                let node = self.current();
+                self.close_text();
+                self.end_script(node)?;
+                return Ok(false);
+            }
             Mode::InTable | Mode::InTableText => return self.end_in_table(name),
             Mode::InCaption => match name {
                 "caption" => { self.close_caption()?; return Ok(false); }

@@ -34,7 +34,7 @@ use crate::forms::{self, Forms, Kind};
 use crate::html::{Document, Node, NodeKind};
 use crate::dom_string::DomString;
 
-use crate::javascript::adjacent_interface;
+use crate::javascript::{adjacent_interface, NativeChildListChange};
 use crate::javascript::anchor_url_interface;
 use crate::javascript::html_reflection_interface::{meta_attribute, meta_operation, charset_operation};
 use crate::javascript::{Host, Runtime, Value,
@@ -341,6 +341,29 @@ enum StartupStep {
     Source { index: usize, notify_load: bool },
     ExternalError { node: usize, meta_referrer_policy: Option<crate::html::MetaReferrerPolicy> },
     Interactive,
+}
+
+impl StartupStep {
+    /// The script element that the parser waits for.
+    fn parser_node(&self, sources: &[Script]) -> Option<usize> {
+        match *self {
+            Self::Source { index, .. } => Some(sources[index].node),
+            Self::ExternalError { node, .. } => Some(node),
+            Self::Interactive => None,
+        }
+    }
+}
+
+/// Observers hear of this many parsed nodes at a time.
+const PARSER_RECORDS: usize = 4096;
+
+/// What startup still has to do for the markup after a script.
+#[derive(Default)]
+struct UnparsedRest {
+    /// The parsed title, until its element is in the document.
+    title: Option<String>,
+    placed: HashSet<usize>,
+    handlers_full: bool,
 }
 
 struct StartupBudget {
@@ -1992,113 +2015,6 @@ impl Page {
                 }
             }
         }
-        // Compile each attribute as an ordinary function in this small global
-        // environment. Legacy implicit form/element name scope is unsupported.
-        // Handler compilation invokes no author code and cannot mutate tree order.
-        let mut next = Some(0);
-        'handlers: while let Some(node) = next {
-            next = doc.next_active(node);
-            if let Err(error) = self.state.work(1) {
-                self.state.error("inline handler scan", &error);
-                break;
-            }
-            if doc.nodes[node].namespace != crate::html::Namespace::Html {
-                continue;
-            }
-            let script_element = html_script_element(doc, node);
-            let window_error_element = html_window_error_element(doc, node);
-            for name in [
-                "onclick",
-                "onauxclick",
-                "oninput",
-                "onchange",
-                "onsubmit",
-                "onformdata",
-                "onreset",
-                "oninvalid",
-                "onload",
-                "onpageshow",
-                "onpagehide",
-                "onunload",
-                "onbeforeunload",
-                "onpopstate",
-                "onhashchange",
-                "onunhandledrejection",
-                "onrejectionhandled",
-                "ontoggle",
-                "onkeydown",
-                "onkeyup",
-                "onfocus", "onblur",
-                "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
-                "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
-            ] {
-                if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
-                    && !((script_element || window_error_element) && name == "onerror")
-                    && !(window_error_element && matches!(name, "onunhandledrejection" | "onrejectionhandled"))
-                    && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
-                let Some(source) = doc.attr(node, name) else {
-                    continue;
-                };
-                let window_error_handler = name == "onerror" && window_error_element;
-                let target = if window_error_handler || matches!(name, "onunhandledrejection" | "onrejectionhandled") && window_error_element
-                    || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body"
-                {
-                    WINDOW
-                } else {
-                    node_handle(node)
-                };
-                if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && target != WINDOW {
-                    if !(script_element && name == "onload") {
-                        continue;
-                    }
-                }
-                let label = format!("inline {name} on node {node}");
-                if source.len() > MAX_HANDLER_BYTES {
-                    self.state
-                        .error(&label, "Inline event handler exceeds 8 KiB.");
-                    continue;
-                }
-                if let Err(error) = policy.allows_attribute(source) {
-                    self.state.error(&label, &error);
-                    continue;
-                }
-                if self.state.listener_limit_reached() {
-                    self.state
-                        .error(&label, "Event listener limit reached (64 per document).");
-                    break 'handlers;
-                }
-                let result = if window_error_handler {
-                    self.runtime.compile_window_error_handler(source)
-                } else {
-                    self.runtime.compile_handler(source)
-                };
-                match result {
-                    Ok(function @ Value::Function(_)) => {
-                        if let Err(error) = self.state.add_listener(
-                            target,
-                            &name[2..],
-                            function,
-                            true,
-                            ListenerOptions::default(),
-                        ) {
-                            self.state.error(&label, &error);
-                        }
-                    }
-                    Ok(_) => self
-                        .state
-                        .error(&label, "Handler did not compile to a function."),
-                    Err(error) => self.state.error(&label, &error),
-                }
-            }
-        }
-        let limits = self.state.limits;
-        let mut budget = StartupBudget {
-            deadline: Instant::now() + Duration::from_secs(limits.startup_seconds),
-            steps: limits.startup_steps,
-            copies: limits.startup_copy,
-            regexp: limits.startup_regexp,
-            host: limits.startup_host_work,
-        };
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
         let (sequence, mut preparation_errors, ordered_parser_steps) = match self.startup_sequence(doc, sources) {
@@ -2107,6 +2023,37 @@ impl Page {
                 self.state.error("JavaScript startup", &error);
                 return Outcome { errors: self.state.errors, ..Outcome::default() };
             }
+        };
+        // Each script before the end of parsing sees only the elements that
+        // come before it. The loader needed the whole tree, and so did the
+        // preparation above.
+        let first = sequence.iter().map_while(|step| step.parser_node(sources)).next();
+        let mut unparsed = None;
+        if let Some(first) = first.filter(|&node| doc.nodes.logs_script(node)) {
+            doc.nodes.rewind_to_script(first);
+            self.state.dom_committed();
+            self.state.dirty = true;
+            self.state.layout_changed();
+            let mut rest = UnparsedRest::default();
+            if matches!(self.state.title_element(doc), Ok(None)) { rest.title = Some(std::mem::take(&mut doc.title)); }
+            unparsed = Some(rest);
+        }
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = doc.next_active(node);
+            if let Err(error) = self.state.work(1) {
+                self.state.error("inline handler scan", &error);
+                break;
+            }
+            if !self.install_content_handlers(doc, policy, node, None) { break; }
+        }
+        let limits = self.state.limits;
+        let mut budget = StartupBudget {
+            deadline: Instant::now() + Duration::from_secs(limits.startup_seconds),
+            steps: limits.startup_steps,
+            copies: limits.startup_copy,
+            regexp: limits.startup_regexp,
+            host: limits.startup_host_work,
         };
         let inline_errors = if matches!(delivery, StartupDelivery::NativeWorker) {
             Vec::new()
@@ -2129,13 +2076,31 @@ impl Page {
         // A repeated module URL shares the first element's completion, even
         // when the parser rejected the module or evaluation exhausted a limit.
         let mut module_results = std::collections::HashMap::<&str, bool>::new();
-        for step in sequence.into_iter().chain(inline_error_steps) {
+        'steps: for step in sequence.into_iter().chain(inline_error_steps) {
             if self.execution_interrupted() {
                 break;
             }
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
             let Some((mut host_copy, mut host_work)) = self.begin_startup_job(&budget) else { break };
+            if let Some(rest) = &mut unparsed {
+                let script = step.parser_node(sources).filter(|_| self.state.ready == "loading");
+                let mut records = self.continue_document(doc, policy, script, rest).into_iter();
+                if script.is_none() { unparsed = None; }
+                // Observers get the records in parts, each in a job of its own.
+                while records.len() > 0 {
+                    let mut bridge = Bridge { doc, forms, state: &mut self.state };
+                    if let Err(error) = self.runtime.queue_parser_changes(records.by_ref().take(PARSER_RECORDS), &mut bridge) {
+                        self.state.error("Parser mutation records", &error);
+                        break;
+                    }
+                    self.microtask_checkpoint(doc, forms);
+                    self.charge_startup_job(&mut budget, host_copy, host_work);
+                    if self.execution_interrupted() { break 'steps; }
+                    let Some(next) = self.begin_startup_job(&budget) else { break 'steps };
+                    (host_copy, host_work) = next;
+                }
+            }
             // Result and readiness listeners share the startup allowance.
             match step {
                 StartupStep::Source { index, notify_load } => {
@@ -2188,6 +2153,19 @@ impl Page {
             self.state.parser_referrer_cursor = None;
             self.charge_startup_job(&mut budget, host_copy, host_work);
         }
+        // The markup is complete, so a script that stops the startup does not
+        // cut the document short. Nor does a navigation, which gives this
+        // document back when it fails.
+        if let Some(mut rest) = unparsed {
+            let signal = self.state.execution_interrupt.clone();
+            if signal.is_some() { self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new()); }
+            self.begin_job();
+            let records = self.continue_document(doc, policy, None, &mut rest);
+            // The next job calls the observers.
+            let queued = self.runtime.queue_parser_changes(records.into_iter(), &mut Bridge { doc, forms, state: &mut self.state });
+            if let Err(error) = queued { self.state.error("Parser mutation records", &error); }
+            if let Some(signal) = signal { self.set_execution_interrupt(signal); }
+        }
         // An interrupted startup turn can leave the same document installed
         // for a later turn. It must never keep a parser callback's snapshot.
         if self.state.ready == "loading" {
@@ -2226,6 +2204,172 @@ impl Page {
             layout_changed: changed,
             errors: self.state.errors,
         }
+    }
+
+    /// Put the parsed nodes up to the end tag of a script in place, or all
+    /// that are left. Returns the changes that observers have to hear of.
+    fn continue_document(&mut self, doc: &mut Document, policy: &crate::csp::PolicySet, script: Option<usize>, rest: &mut UnparsedRest) -> Vec<NativeChildListChange> {
+        let state = &mut self.state;
+        let (mut added, mut moves) = (Vec::new(), Vec::new());
+        let observed = self.runtime.observes_children();
+        let subtree = |nodes: &crate::html::NodeStore, root: usize| {
+            let mut all = vec![root];
+            let mut at = 0;
+            while let Some(&node) = all.get(at) { all.extend(&nodes[node].children); at += 1; }
+            all
+        };
+        let changed = doc.nodes.replay_to_script(script, &mut |nodes, played| {
+            let moved = match played {
+                crate::html::Played::Move(moved) => moved,
+                crate::html::Played::Attribute(node, name) => { added.push((node, Some(name))); return; }
+            };
+            if observed { moves.push(moved); }
+            if let Some(from) = moved.from.filter(|_| !state.ranges.is_empty()) {
+                state.ranges_remove(from.parent, from.position, 1, &subtree(nodes, moved.node));
+            }
+            let Some(to) = moved.to else { return };
+            state.ranges_insert(to.parent, to.position, 1);
+            if moved.from.is_none() && rest.placed.insert(moved.node) { added.push((moved.node, None)); }
+            // A script may have taken the parent out of the document.
+            let detached = state.detached_nodes.contains(&to.parent);
+            if detached == state.detached_nodes.contains(&moved.node) { return; }
+            for node in subtree(nodes, moved.node) {
+                if detached { state.detached_nodes.insert(node); } else { state.detached_nodes.remove(&node); }
+            }
+        });
+        if !changed { return Vec::new(); }
+        state.dom_committed();
+        state.dirty = true;
+        state.layout_changed();
+        // The window shows the parsed title with its element, unless a script
+        // made a title before it.
+        match state.title_element(doc) {
+            Ok(Some(title)) if !rest.placed.contains(&title) => rest.title = None,
+            Ok(None) if script.is_some() => {}
+            _ => if let Some(title) = rest.title.take().filter(|_| doc.title.is_empty()) { doc.title = title; },
+        }
+        for (node, only) in added {
+            if rest.handlers_full { break; }
+            if let Err(error) = self.state.work(1) {
+                self.state.error("inline handler scan", &error);
+                break;
+            }
+            let apart = doc.nodes.ancestors(node).skip(1).any(|ancestor| doc.inert_children(ancestor));
+            if apart || doc.nodes.connected(node) && !doc.active(node) { continue; }
+            rest.handlers_full = !self.install_content_handlers(doc, policy, node, only.as_deref());
+        }
+        let handle = |node: usize| if node == 0 { DOCUMENT } else { node_handle(node) };
+        let mut records = Vec::new();
+        for moved in moves {
+            // The contents of a template are another tree.
+            if doc.nodes.ancestors(moved.node).skip(1).any(|ancestor| doc.parked_template(ancestor)) { continue; }
+            for (place, added) in [(moved.from, false), (moved.to, true)] {
+                let Some(place) = place else { continue };
+                let nodes = vec![handle(moved.node)];
+                let (added, removed) = if added { (nodes, Vec::new()) } else { (Vec::new(), nodes) };
+                records.push(NativeChildListChange { target: handle(place.parent), added, removed,
+                    previous: place.previous.map(handle), next: place.next.map(handle) });
+            }
+        }
+        records
+    }
+
+    /// Compile the event handler attributes of an element that the parser
+    /// made, or only the one of this name. Each is an ordinary function in this
+    /// small global environment. Legacy implicit form/element name scope is
+    /// unsupported. Compilation invokes no author code and cannot mutate tree
+    /// order. False means that no more handlers fit.
+    fn install_content_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
+        if doc.nodes[node].namespace != crate::html::Namespace::Html {
+            return true;
+        }
+        let script_element = html_script_element(doc, node);
+        let window_error_element = html_window_error_element(doc, node);
+        for name in [
+            "onclick",
+            "onauxclick",
+            "oninput",
+            "onchange",
+            "onsubmit",
+            "onformdata",
+            "onreset",
+            "oninvalid",
+            "onload",
+            "onpageshow",
+            "onpagehide",
+            "onunload",
+            "onbeforeunload",
+            "onpopstate",
+            "onhashchange",
+            "onunhandledrejection",
+            "onrejectionhandled",
+            "ontoggle",
+            "onkeydown",
+            "onkeyup",
+            "onfocus", "onblur",
+            "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
+            "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
+        ] {
+            if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+                && !((script_element || window_error_element) && name == "onerror")
+                && !(window_error_element && matches!(name, "onunhandledrejection" | "onrejectionhandled"))
+                && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
+            if only.is_some_and(|only| only != name) { continue; }
+            let Some(source) = doc.attr(node, name) else {
+                continue;
+            };
+            let window_error_handler = name == "onerror" && window_error_element;
+            let target = if window_error_handler || matches!(name, "onunhandledrejection" | "onrejectionhandled") && window_error_element
+                || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body"
+            {
+                WINDOW
+            } else {
+                node_handle(node)
+            };
+            if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && target != WINDOW {
+                if !(script_element && name == "onload") {
+                    continue;
+                }
+            }
+            let label = format!("inline {name} on node {node}");
+            if source.len() > MAX_HANDLER_BYTES {
+                self.state
+                    .error(&label, "Inline event handler exceeds 8 KiB.");
+                continue;
+            }
+            if let Err(error) = policy.allows_attribute(source) {
+                self.state.error(&label, &error);
+                continue;
+            }
+            if self.state.listener_limit_reached() {
+                self.state
+                    .error(&label, "Event listener limit reached (64 per document).");
+                return false;
+            }
+            let result = if window_error_handler {
+                self.runtime.compile_window_error_handler(source)
+            } else {
+                self.runtime.compile_handler(source)
+            };
+            match result {
+                Ok(function @ Value::Function(_)) => {
+                    if let Err(error) = self.state.add_listener(
+                        target,
+                        &name[2..],
+                        function,
+                        true,
+                        ListenerOptions::default(),
+                    ) {
+                        self.state.error(&label, &error);
+                    }
+                }
+                Ok(_) => self
+                    .state
+                    .error(&label, "Handler did not compile to a function."),
+                Err(error) => self.state.error(&label, &error),
+            }
+        }
+        true
     }
 
     fn begin_startup_job(&mut self, budget: &StartupBudget) -> Option<(usize, usize)> {
@@ -4634,13 +4778,13 @@ impl Host for Bridge<'_> {
     fn mutation_tree_generation(&self) -> Option<u64> { self.state.dom_commits }
 
     fn mutation_child_list_changes(&mut self, target: u32, method: &str, args: &[Value])
-        -> Result<Vec<crate::javascript::NativeChildListChange>, String>
+        -> Result<Vec<NativeChildListChange>, String>
     {
         self.child_list_change_plan(target, method, args)
     }
 
     fn mutation_insertion_attributes(
-        &mut self, destination: &crate::javascript::NativeChildListChange,
+        &mut self, destination: &NativeChildListChange,
     ) -> Result<Vec<crate::javascript::NativeInsertionAttribute>, String> {
         self.details_insertion_attributes(destination)
     }
@@ -9970,6 +10114,10 @@ impl Host for Bridge<'_> {
             }
             self.state.rebuild(self.doc)?;
             if let Some(node)=self.state.title_element(self.doc)? {return self.set_title_text(node_handle(node),&value);}
+            if let Some(head)=self.doc.head().filter(|_|self.doc.kind==crate::html::DocumentKind::Html) {
+                let title=self.append_title_element(head)?;
+                return self.set_title_text(title,&value);
+            }
             let value = self.text(&value)?;
             self.state
                 .replace_storage(self.doc.title.capacity(), value.capacity(), value.len())?;
@@ -11474,6 +11622,33 @@ mod tests {
         assert!(page.take_native_request().is_none());
         let result = page.console_eval(&mut doc, &mut forms, "if(!refused) throw 'Expected refusal';");
         assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn an_interrupted_startup_leaves_the_whole_document_with_its_handlers() {
+        use crate::javascript::ExecutionInterrupt;
+        let mut doc = html::parse_loaded_document_with_scripting(
+            "<p>1<script>var ran = true;</script><p id=late onclick='1'>2<body onhashchange='1'>", true, &|| Ok(())).unwrap();
+        let node = (0..doc.nodes.len()).find(|&node| tag(&doc, node) == "script").unwrap();
+        let whole = format!("{:?}", doc.nodes);
+        let mut forms = Forms::new(&doc);
+        let mut limits = crate::javascript::limits::BROWSER;
+        // Startup first looks at the signal when the script is due.
+        limits.host_work = (limits.host_work / 4096) * 4096 + 2048;
+        let mut page = Page::with_limits(limits);
+        let signal = ExecutionInterrupt::new();
+        page.set_execution_interrupt(signal.clone());
+        signal.cancel();
+        let source = Script { node, label: "inline".into(), source: "var ran = true;".into() };
+        page.start_native_page(&mut doc, &mut forms, &[source], &crate::csp::PolicySet::default());
+        assert_eq!(page.error_count(), 0, "{}", page.report());
+        assert_eq!(format!("{:?}", doc.nodes), whole);
+        assert!(page.execution_interrupted());
+        // The navigation failed, so this document goes on.
+        page.set_execution_interrupt(ExecutionInterrupt::new());
+        page.console_eval(&mut doc, &mut forms,
+            "document.title = [typeof ran, typeof document.getElementById('late').onclick, typeof window.onhashchange].join();");
+        assert_eq!(doc.title, "undefined,function,function", "{}", page.report());
     }
 
     #[test]

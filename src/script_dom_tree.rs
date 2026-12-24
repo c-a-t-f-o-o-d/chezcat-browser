@@ -1486,6 +1486,26 @@ impl Bridge<'_> {
         self.prepare_caption_replacement(Some(owner), (parent, &children), None, descendants, &[])
     }
 
+    /// Put a new title element into the head, as a write of the document's
+    /// title does when there is none.
+    pub(super) fn append_title_element(&mut self, head: usize) -> Result<u32, String> {
+        let kind = NodeKind::Element { expanded_name: Vec::new(), tag: "title".into(), id: None, href: None, attrs: Vec::new() };
+        let Value::Host(title) = self.create_dom_node(kind)? else { return Err("Cannot create a title element.".into()) };
+        let node = self.dom_node(title)?;
+        let available = self.state.retained_limit.saturating_sub(self.state.retained);
+        let (growth, bytes) = retained_storage::grow(&self.doc.nodes[head].children, 1, available)?;
+        self.state.replace_storage(0, bytes, size_of::<usize>())?;
+        self.doc.nodes.grow_children(head, growth);
+        // An empty title has no controls, resources or scripts to follow up,
+        // and no range can end after the last child.
+        self.doc.nodes.place_before(node, head, None);
+        self.state.detached_nodes.remove(&node);
+        self.state.dom_committed();
+        self.state.dirty = true;
+        self.state.layout_changed();
+        Ok(title)
+    }
+
     fn mutate_dom_tree(
         &mut self,
         parent: usize,

@@ -93,6 +93,8 @@ struct Builder<'a> {
     /// Stop when body content turns out to be a document.
     plain: bool,
     structured: bool,
+    /// Write down the changes after the first script.
+    log_scripts: bool,
 }
 
 /// Build a tree and report which node is the document type.
@@ -100,6 +102,15 @@ pub(super) fn build(input: &str, options: Options<'_>) -> Result<(Document, Opti
     let mut builder = Builder::new(options)?;
     builder.run(input)?;
     builder.finish()
+}
+
+/// Build a document for scripts, which run while only the part before them
+/// is in place. The tree is complete and comes with a log of its later part.
+pub(super) fn build_document(input: &str, options: Options<'_>) -> Result<Document, String> {
+    let mut builder = Builder::new(options)?;
+    builder.log_scripts = builder.options.scripting;
+    builder.run(input)?;
+    Ok(builder.finish()?.0)
 }
 
 /// Build body content without implied elements, or a document when the markup
@@ -196,6 +207,7 @@ impl<'a> Builder<'a> {
             full: false,
             plain: false,
             structured: false,
+            log_scripts: false,
         };
         let Some(context) = context else { return Ok(builder) };
         let state = match context.html_name() {
@@ -432,7 +444,7 @@ impl<'a> Builder<'a> {
     fn insert_foreign(&mut self, tag: &mut Tag, namespace: Namespace) -> Result<(), String> {
         if !tag.self_closing { self.check_depth()?; }
         let node = self.create(tag, namespace, self.place(None))?;
-        if tag.self_closing { self.acknowledged = true; Ok(()) } else { self.push_open(node) }
+        if tag.self_closing { self.acknowledged = true; self.end_script(node) } else { self.push_open(node) }
     }
 
     fn insert_root(&mut self, tag: &mut Tag) -> Result<(), String> {
@@ -544,11 +556,18 @@ impl<'a> Builder<'a> {
             if self.doc.nodes[node].namespace == Namespace::Html { return self.end(name); }
             if foreign_content::local(&self.doc, node).eq_ignore_ascii_case(name) {
                 self.stack.truncate(position);
-                return Ok(());
+                return self.end_script(node);
             }
         }
         // A document always has an open HTML element above its foreign ones.
         Ok(())
+    }
+
+    /// The parser reached the end tag of an element. If it is a script, the
+    /// script runs with the document as it is now.
+    fn end_script(&mut self, node: usize) -> Result<(), String> {
+        if !self.log_scripts || foreign_content::resource_name(&self.doc.nodes[node]) != "script" { return Ok(()); }
+        self.doc.log_script(node)
     }
 
     // Characters

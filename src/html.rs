@@ -22,6 +22,9 @@ mod node_ids;
 #[path = "html_node_store.rs"]
 mod node_store;
 pub(crate) use node_store::{Backing, Charge, NodeStore};
+#[path = "html_construction_log.rs"]
+mod construction_log;
+pub(crate) use construction_log::Played;
 
 #[cfg(test)]
 #[path = "html_script_data_tests.rs"]
@@ -627,7 +630,7 @@ pub(crate) fn parse_loaded_document(
 pub(crate) fn parse_loaded_document_with_scripting(
     input: &str, scripting: bool, check_cancel: &dyn Fn() -> Result<(), String>,
 ) -> Result<Document, String> {
-    let (mut document, _) = tree_builder::build(input, tree_builder::Options { context: None, scripting,
+    let mut document = tree_builder::build_document(input, tree_builder::Options { context: None, scripting,
         nodes: MAX_LOADED_DOCUMENT_NODES, strict: true, details: true, check: check_cancel })?;
     document.scripting_enabled = scripting;
     Ok(document)

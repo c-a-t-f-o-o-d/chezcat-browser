@@ -16,7 +16,9 @@ var root=document.getElementById('bound'),boundText=root.firstChild,source=docum
     let click=|app:&mut App,node|{let rect=app.page.controls.iter().find(|rect|rect.node==node).unwrap();let (x,y)=(rect.x+10,app.content_top()+rect.y+10-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);};
     click(&mut app,field);app.paste("edited");
     let value=&app.forms.controls[&field].value;let editing=(value.text(),value.cursor,value.anchor,value.offset);
-    let available=app.document.nodes.len();let limit=app.scripting.as_mut().unwrap().native_node_limit_for_test(available);
+    // The element and its text take two nodes when they come back, and the
+    // text of the title one. The copy can take none.
+    let available=app.document.nodes.len()+3;let limit=app.scripting.as_mut().unwrap().native_node_limit_for_test(available);
     click(&mut app,run);
     app.scripting.as_mut().unwrap().native_node_limit_for_test(limit);
     assert_eq!(app.document.title,"Loaded clone snapshot active","{}",app.scripting.as_ref().unwrap().report());

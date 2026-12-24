@@ -53,6 +53,9 @@ fn character_storage_baseline_and_shrinking_setters_refund_owned_buffers() {
     doc.nodes[text].kind = NodeKind::Text(wide("x", 64).into());
     doc.nodes[comment].kind = NodeKind::Comment(wide("y", 128).into());
     doc.title = wide("old", 32);
+    // Without a head the title has no element and stays a plain string.
+    let head = doc.head().unwrap();
+    doc.nodes.take_out(head);
     let baseline = document_bytes(&doc) - doc.nodes.fact_bytes();
     let (mut doc, mut forms, mut page) = start(doc);
     let expected=baseline+doc.nodes.fact_bytes()+page.state.node_sets_storage_bytes();

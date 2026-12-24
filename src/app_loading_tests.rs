@@ -114,8 +114,13 @@ function direct(event) {
   if(this!==event.target||this!==event.currentTarget||event.eventPhase!==2)throw 'invalid direct result';
   results.push('target-'+this.id);
 }
-document.getElementById('ordinary').addEventListener('load',direct);
-document.getElementById('wrong-type').addEventListener('error',direct);
+// No script runs between the start tag of a later script and its result, so
+// the listeners go on when the result is on its way to the element.
+function attach(event) {
+  if(event.target.id==='ordinary'||event.target.id==='wrong-type')event.target.addEventListener(event.type,direct);
+}
+document.addEventListener('load',attach,true);
+document.addEventListener('error',attach,true);
 document.addEventListener('DOMContentLoaded',function(){results.push('dom');});
 window.addEventListener('load',function(){
   document.title=results.join('|');
@@ -138,38 +143,47 @@ function record(event, element, expected) {
   results.push('handler-'+element.id+'-'+document.readyState);
   queueMicrotask(function(){results.push('micro-'+element.id);});
 }
-var ordinary=document.getElementById('ordinary');
-var deferred=document.getElementById('deferred');
-var cleared=document.getElementById('cleared');
-var failed=document.getElementById('failed');
-if (!('onload' in ordinary) || !('onerror' in ordinary) || typeof ordinary.onload!=='function' ||
-    ordinary.onerror!==null || typeof cleared.onerror!=='function' || typeof failed.onerror!=='function')
-  throw 'incorrect script handler property';
-ordinary.addEventListener('load',function(){results.push('listener-ordinary');});
-function replacement(event){record(event,this,'load');}
-ordinary.onload=replacement;
-if (ordinary.onload!==replacement) throw 'incorrect replacement identity';
-cleared.onerror=null;
-if (cleared.onerror!==null) throw 'cleared handler remains';
-cleared.addEventListener('error',function(){results.push('listener-cleared');});
-deferred.onload=function(event){record(event,this,'load');};
+document.addEventListener('error',function(event){
+  if (event.target.id==='failed' && typeof event.target.onerror!=='function') throw 'incorrect failed handler property';
+},true);
+document.addEventListener('load',function(event){
+  var ordinary=event.target;
+  if (ordinary.id!=='ordinary') return;
+  if (!('onload' in ordinary) || !('onerror' in ordinary) || typeof ordinary.onload!=='function' || ordinary.onerror!==null)
+    throw 'incorrect script handler property';
+  ordinary.addEventListener('load',function(){results.push('listener-ordinary');});
+  function replacement(event){record(event,this,'load');}
+  ordinary.onload=replacement;
+  if (ordinary.onload!==replacement) throw 'incorrect replacement identity';
+},true);
 document.addEventListener('DOMContentLoaded',function(){results.push('dom');});
 </script>
 <script id="failed" onerror="record(event,this,'error')" src="/parser-missing.js"></script>
 <script id="ordinary" onload="throw 'old load handler ran'" src="/parser-ordinary.js"></script>
 <script id="cleared" onerror="throw 'cleared error handler ran'" defer src="/parser-wrong-type.js"></script>
-<script id="deferred" defer src="/parser-deferred.js"></script>"#;
+<script id="deferred" defer src="/parser-deferred.js"></script>
+<script>
+var deferred=document.getElementById('deferred');
+var cleared=document.getElementById('cleared');
+if (typeof cleared.onerror!=='function') throw 'incorrect deferred handler property';
+cleared.onerror=null;
+if (cleared.onerror!==null) throw 'cleared handler remains';
+cleared.addEventListener('error',function(){results.push('listener-cleared');});
+deferred.onload=function(event){record(event,this,'load');};
+</script>"#;
 
 const PARSER_RESULT_HANDLERS_CSP: &str = r#"<!doctype html><title>Parser handler CSP pending</title>
 <meta http-equiv="Content-Security-Policy" content="script-src-attr 'none'">
 <script>
 var results=[];
-var target=document.getElementById('failed');
-if (target.onerror!==null) throw 'blocked content handler is active';
-target.onerror=function(event){
-  if (!event.isTrusted || event.target!==target || this!==target) throw 'wrong CSP test event';
-  results.push('idl-error');
-};
+document.addEventListener('error',function(event){
+  var target=event.target;
+  if (target.id!=='failed' || target.onerror!==null) throw 'blocked content handler is active';
+  target.onerror=function(event){
+    if (!event.isTrusted || event.target!==target || this!==target) throw 'wrong CSP test event';
+    results.push('idl-error');
+  };
+},true);
 window.onload=function(){document.title=results.join('|');};
 </script>
 <script id="failed" onerror="throw 'blocked content handler ran'" src="/parser-missing.js"></script>"#;
@@ -234,8 +248,9 @@ function result(event) {
   results.push(element.id+'-'+document.readyState);
   queueMicrotask(function(){results.push('micro-'+element.id);});
 }
-for (var id of ['ordinary','cors','deferred','async','unsupported'])
-  document.getElementById(id).addEventListener('error',result);
+document.addEventListener('error',function(event){
+  if (['ordinary','cors','deferred','async','unsupported'].indexOf(event.target.id)>=0) event.target.addEventListener('error',result);
+},true);
 document.addEventListener('DOMContentLoaded',function(){results.push('dom');});
 window.addEventListener('load',function(){document.title=results.join('|');});
 </script>

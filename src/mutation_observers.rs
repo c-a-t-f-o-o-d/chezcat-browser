@@ -510,17 +510,34 @@ impl Runtime {
                     self.push_attribute_records(&mut entries, attr.target, attr.change, observers)?;
                 }
             }
-            let observers = self.matching_observers(change.target, true, None, host)?;
-            entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve child-list records."))?;
-            let change = Rc::new(change);
-            for (observer, _) in observers {
-                entries.push((observer, Record {
-                    target: change.target, old_value: Value::Null, child_list: Some(Rc::clone(&change)), attribute: None,
-                    added_nodes: None, removed_nodes: None,
-                }));
-            }
+            self.push_child_records(&mut entries, change, host)?;
         }
         self.prepare_mutation_effects_with_iterators(target,generation,entries,transient,iterators)
+    }
+
+    fn push_child_records(&mut self, entries: &mut Vec<(usize, Record)>, change: NativeChildListChange, host: &dyn Host) -> Result<(), Fault> {
+        let observers = self.matching_observers(change.target, true, None, host)?;
+        entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve child-list records."))?;
+        let change = Rc::new(change);
+        for (observer, _) in observers {
+            entries.push((observer, Record {
+                target: change.target, old_value: Value::Null, child_list: Some(Rc::clone(&change)), attribute: None,
+                added_nodes: None, removed_nodes: None,
+            }));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observes_children(&self) -> bool { self.mutations.observes_tree_mutations() }
+
+    /// Queue records of changes that the parser has already made.
+    pub(crate) fn queue_parser_changes(&mut self, changes: impl Iterator<Item = NativeChildListChange>, host: &dyn Host) -> Result<(), String> {
+        let mut entries = Vec::new();
+        for change in changes { self.push_child_records(&mut entries, change, host).map_err(Fault::display)?; }
+        match self.prepare_mutation_records(0, 0, entries).map_err(Fault::display)? {
+            Some(pending) => self.finish_mutation_records(pending, true).map_err(Fault::display),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn prepare_setter_observation(&mut self,handle:u32,name:&str,value:&Value,reflected:Option<&str>,host:&mut dyn Host)->Result<(Option<PreparedChange>,bool),Fault>{

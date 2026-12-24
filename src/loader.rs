@@ -5514,12 +5514,12 @@ try { childMethod.call({}); } catch (error) { childTypeError = error instanceof 
 if (!childTypeError) throw 'wrong child exception realm';
 window.addEventListener('error', function(event) {
     reports++;
-    if (event.isTrusted && event.cancelable && event.error === 'original') document.title += 'report ';
+    if (event.isTrusted && event.cancelable && event.error === 'original') document.title += 'report';
 });
 queueMicrotask(function(){ throw 'original'; });
 queueMicrotask(Function("throw 'unclassified';"));
 queueMicrotask(function(){ childMethod.call({}); });
-queueMicrotask(function(){ document.title += 'tail ' + reports; });
+queueMicrotask(function(){ document.title += ' tail ' + reports; });
 </script>
 "#);
         let loaded = local(&location).unwrap();
@@ -5684,10 +5684,16 @@ document.title = trace + 'done';
             let location = folder.page(&format!(r#"
 <!doctype html>
 <head>
-<script>var marker = new Error('failure');</script>
-<script id=failing>
-queueMicrotask(function() {{ document.title += ' micro'; }});
-throw marker;
+<script>
+var marker = new Error('failure');
+// The handler belongs to an element that comes after this script.
+if (window.onerror !== null) throw 'early handler';
+document.addEventListener('DOMContentLoaded', function() {{
+    var failing = document.createElement('script');
+    failing.id = 'failing';
+    failing.text = "queueMicrotask(function() {{ document.title += ' micro'; }});\nthrow marker;";
+    document.head.appendChild(failing);
+}});
 </script>
 </head>
 <{tag} id=alias onerror="
