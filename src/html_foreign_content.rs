@@ -1,14 +1,11 @@
-//! SVG and MathML insertion for full HTML documents.
+//! Names and records of SVG and MathML elements in HTML markup.
 //! https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inforeign
-//! Checked fragments keep their separate passive SVG admission.
 use super::*;
 
 const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
-
-type Cancel<'a> = Option<&'a dyn Fn() -> Result<(), String>>;
 
 /// The local name when HTML gives the element its behavior, otherwise empty.
 pub(crate) fn html_name(node: &Node) -> &str {
@@ -26,134 +23,55 @@ pub(crate) fn resource_name(node: &Node) -> &str {
     }
 }
 
-/// Where the parser continues after the foreign rules have seen a tag token.
-pub(super) enum Action {
-    /// The current HTML insertion rules process the token.
-    Html,
-    Consumed,
-    /// The document has no room for the element.
-    Full,
-}
-
-fn local(doc: &Document, node: usize) -> &str {
+pub(super) fn local(doc: &Document, node: usize) -> &str {
     match &doc.nodes[node].kind {
         NodeKind::Element { tag, .. } => tag,
         _ => "",
     }
 }
 
-/// Parsed SVG and MathML elements. Fragment recovery uses its own unknown class.
-fn foreign(doc: &Document, node: usize) -> bool {
-    matches!(doc.nodes[node].namespace, Namespace::Svg | Namespace::Other)
+pub(super) fn math_text_name(name: &str) -> bool { matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext") }
+
+/// A MathML element whose character content is ordinary HTML content.
+pub(super) fn math_text_point(doc: &Document, node: usize) -> bool {
+    doc.nodes[node].namespace == Namespace::Other && math_text_name(local(doc, node))
 }
 
-fn math_text_point(doc: &Document, node: usize) -> bool {
-    doc.nodes[node].namespace == Namespace::Other
-        && matches!(local(doc, node), "mi" | "mo" | "mn" | "ms" | "mtext")
-}
-
-fn html_point(doc: &Document, node: usize) -> bool {
-    match doc.nodes[node].namespace {
-        Namespace::Svg => matches!(local(doc, node), "foreignObject" | "desc" | "title"),
-        Namespace::Other => local(doc, node) == "annotation-xml"
-            && doc.attr(node, "encoding").is_some_and(|value| value.eq_ignore_ascii_case("text/html")
-                || value.eq_ignore_ascii_case("application/xhtml+xml")),
+pub(super) fn html_point_name(namespace: Namespace, name: &str, encoding: Option<&str>) -> bool {
+    match namespace {
+        Namespace::Svg => matches!(name, "foreignObject" | "desc" | "title"),
+        Namespace::Other => name == "annotation-xml" && encoding.is_some_and(|value|
+            value.eq_ignore_ascii_case("text/html") || value.eq_ignore_ascii_case("application/xhtml+xml")),
         _ => false,
     }
 }
 
+/// A foreign element that holds HTML content.
+pub(super) fn html_point(doc: &Document, node: usize) -> bool {
+    let namespace = doc.nodes[node].namespace;
+    matches!(namespace, Namespace::Svg | Namespace::Other)
+        && html_point_name(namespace, local(doc, node), doc.attr(node, "encoding"))
+}
+
 /// Foreign elements in the special category, which also end every element scope.
 /// Other foreign ancestors do not hide an open HTML element.
-pub(super) fn boundary(doc: &Document, node: usize) -> bool {
+pub(super) fn special(doc: &Document, node: usize) -> bool {
     match doc.nodes[node].namespace {
-        Namespace::Html => false,
         Namespace::Svg => matches!(local(doc, node), "foreignObject" | "desc" | "title"),
-        Namespace::Other => matches!(local(doc, node), "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
+        Namespace::Other => math_text_name(local(doc, node)) || local(doc, node) == "annotation-xml",
+        Namespace::Html => false,
+        // An element of unknown origin never lets a search continue.
         Namespace::None | Namespace::UnknownForeign => true,
     }
 }
 
-/// Comments, instructions and CDATA sections see the actual current node.
-pub(super) fn current(doc: &Document, stack: &[usize]) -> bool {
-    foreign(doc, *stack.last().unwrap())
-}
-
-/// Characters at an integration point follow the HTML insertion rules.
-pub(super) fn owns_text(doc: &Document, stack: &[usize]) -> bool {
-    let node = *stack.last().unwrap();
-    foreign(doc, node) && !math_text_point(doc, node) && !html_point(doc, node)
-}
-
-pub(super) fn text(doc: &mut Document, parent: usize, text: String, limit: usize, check: Cancel<'_>) -> Result<bool, String> {
-    let text = if text.contains('\0') { html_raw_text(&text, check)? } else { text };
-    append_text_value(doc, parent, text, limit)
-}
-
-fn breakout(tag: &Tag) -> bool {
+/// HTML start tags that end foreign content.
+pub(super) fn breakout(tag: &Tag) -> bool {
     matches!(tag.name.as_str(), "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt"
         | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu"
         | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup"
         | "table" | "tt" | "u" | "ul" | "var")
         || tag.name == "font" && tag.attrs.iter().any(|(name, _)| matches!(name.as_str(), "color" | "face" | "size"))
-}
-
-fn leave(doc: &Document, stack: &mut Vec<usize>) {
-    while stack.len() > 1 {
-        let node = *stack.last().unwrap();
-        if !foreign(doc, node) || math_text_point(doc, node) || html_point(doc, node) { break; }
-        stack.pop();
-    }
-}
-
-/// Dispatch one tag token. HTML tokens leave the stack ready for the HTML rules.
-pub(super) fn tag(doc: &mut Document, stack: &mut Vec<usize>, tag: &mut Tag, limit: usize, strict: bool) -> Result<Action, String> {
-    let node = *stack.last().unwrap();
-    if !foreign(doc, node) { return Ok(Action::Html); }
-    let name = tag.name.as_str();
-    if tag.closing {
-        if matches!(name, "br" | "p") {
-            leave(doc, stack);
-            return Ok(Action::Html);
-        }
-        for position in (1..stack.len()).rev() {
-            let open = stack[position];
-            if !foreign(doc, open) { return Ok(Action::Html); }
-            // Adjusted SVG names differ from the lowercase token only in case.
-            if local(doc, open).eq_ignore_ascii_case(name) {
-                stack.truncate(position);
-                return Ok(Action::Consumed);
-            }
-        }
-        return Ok(Action::Consumed);
-    }
-    if html_point(doc, node)
-        || math_text_point(doc, node) && !matches!(name, "mglyph" | "malignmark")
-        || name == "svg" && doc.nodes[node].namespace == Namespace::Other && local(doc, node) == "annotation-xml" {
-        return Ok(Action::Html);
-    }
-    if breakout(tag) {
-        leave(doc, stack);
-        return Ok(Action::Html);
-    }
-    let deep = !tag.self_closing && stack.len() == MAX_DEPTH;
-    if doc.nodes.len() >= limit || deep {
-        if !strict { return Ok(Action::Full); }
-        return Err(if deep { format!("HTML document nesting limit reached ({MAX_DEPTH} open nodes).") }
-            else { format!("HTML document node limit reached ({limit} nodes).") });
-    }
-    let namespace = doc.nodes[node].namespace;
-    let (kind, closed) = (element(tag, namespace)?, tag.self_closing);
-    doc.nodes.try_reserve(1).map_err(|_| "Cannot reserve foreign element.")?;
-    doc.nodes[node].children.try_reserve(1).map_err(|_| "Cannot reserve foreign element edge.")?;
-    stack.try_reserve(1).map_err(|_| "Cannot reserve foreign element stack.")?;
-    let made = doc.nodes.len();
-    if tag.duplicate_attributes && matches!(tag.name.as_str(), "script" | "style" | "link") {
-        doc.nonce_unsafe_nodes.insert(made);
-    }
-    doc.nodes.push(Node { kind, namespace, children: Vec::new() });
-    doc.nodes[node].children.push(made);
-    if !closed { stack.push(made); }
-    Ok(Action::Consumed)
 }
 
 /// Build the native record with adjusted names. The token's name stays in place.

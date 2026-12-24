@@ -19,9 +19,9 @@ impl Document {
         Ok(name == other_name)
     }
 
-    pub(super) fn enforce_initial_details_groups(
-        &mut self, scripting: bool, check_cancel: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+    pub(super) fn initially_closed_details(
+        &self, scripting: bool, check_cancel: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Vec<usize>, String> {
         let candidates = self.initial_named_disclosures(scripting, check_cancel)?;
         let mut closed = Vec::new();
         {
@@ -39,14 +39,7 @@ impl Document {
             }
         }
         check_cancel()?;
-        for &node in &closed {
-            let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind else { unreachable!() };
-            attrs.retain(|attr| !attr.name.html_is("open"));
-        }
-        if scripting {
-            self.initial_details_closed = closed;
-        }
-        Ok(())
+        Ok(closed)
     }
 
     fn initial_named_disclosures(

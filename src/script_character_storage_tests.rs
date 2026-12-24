@@ -18,7 +18,7 @@ fn start(mut doc: Document) -> (Document, Forms, Page) {
 #[test]
 fn character_storage_constructors_admit_capacity_before_identity_and_copy_only_text() {
     for family in 0..3 {
-        let (mut doc, mut forms, mut page) = start(crate::html::parse("<html><body></body></html>"));
+        let (mut doc, mut forms, mut page) = start(crate::html::parse("<html><body><p></p></body></html>"));
         let kind = || match family {
             0 => NodeKind::Text(wide("x", 64).into()),
             1 => NodeKind::Comment(wide("x", 64).into()),

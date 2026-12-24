@@ -84,16 +84,23 @@ mod foreign_content;
 mod svg_namespace;
 #[path="html_doctype.rs"]
 mod doctype;
-#[path="html_document_structure.rs"]
-mod document_structure;
-#[path = "html_template_initial.rs"]
-mod template_initial;
 #[path = "html_details_groups.rs"]
 mod details_groups;
-#[path="html_table_construction.rs"]
-mod table_construction;
-#[path="html_active_formatting.rs"]
-mod active_formatting;
+#[path = "html_tree_builder.rs"]
+mod tree_builder;
+pub(crate) use tree_builder::FragmentContext;
+#[cfg(test)]
+#[path = "html_document_structure_tests.rs"]
+mod document_structure_tests;
+#[cfg(test)]
+#[path = "html_table_construction_tests.rs"]
+mod table_construction_tests;
+#[cfg(test)]
+#[path = "html_tree_builder_tests.rs"]
+mod tree_builder_tests;
+#[cfg(test)]
+#[path = "html_active_formatting_tests.rs"]
+mod active_formatting_tests;
 #[cfg(test)]
 #[path="html_processing_instruction_tests.rs"]
 mod processing_instruction_tests;
@@ -611,14 +618,11 @@ impl NodeKind {
     }
 }
 
+/// Parse built-in or preview markup. Markup with a document type or a document
+/// tag becomes a complete document. Other markup is body content directly below
+/// the root. A tree that reaches a limit keeps the part before it.
 pub fn parse(input: &str) -> Document {
-    parse_internal(input, None, false, None, None).expect("Document parsing retains its bounded prefix behavior.")
-}
-
-#[derive(Clone, Copy)]
-struct LoadedTree<'a> {
-    nodes: usize,
-    check_cancel: &'a dyn Fn() -> Result<(), String>,
+    tree_builder::build_plain(input).expect("Document parsing retains its bounded prefix behavior.")
 }
 
 pub(crate) fn parse_loaded_document(
@@ -631,37 +635,33 @@ pub(crate) fn parse_loaded_document(
 pub(crate) fn parse_loaded_document_with_scripting(
     input: &str, scripting: bool, check_cancel: &dyn Fn() -> Result<(), String>,
 ) -> Result<Document, String> {
-    let mut document = parse_internal(input, None, scripting, Some(LoadedTree {
-        nodes: MAX_LOADED_DOCUMENT_NODES,
-        check_cancel,
-    }), None)?;
+    let (mut document, _) = tree_builder::build(input, tree_builder::Options { context: None, scripting,
+        nodes: MAX_LOADED_DOCUMENT_NODES, strict: true, details: true, check: check_cancel })?;
     document.scripting_enabled = scripting;
     Ok(document)
 }
 
-/// Inert documents reuse the tokenizer with cancellation and strict capacity
-/// admission. The returned index identifies the actual retained doctype node.
+/// Inert documents have a caller's node allowance and strict limits. The
+/// returned index identifies the actual retained doctype node.
 pub(crate) fn parse_inert_html(
     input: &str, nodes: usize, check_cancel: &dyn Fn() -> Result<(), String>,
 ) -> Result<(Document, Option<usize>), String> {
-    let mut doctype = None;
-    let parsed = parse_internal(
-        input, None, false, Some(LoadedTree { nodes, check_cancel }), Some(&mut doctype),
-    )?;
-    Ok((parsed, doctype))
+    tree_builder::build(input, tree_builder::Options { context: None, scripting: false, nodes, strict: true,
+        details: false, check: check_cancel })
 }
 
-/// Checked fragment subset. The context sets the tokenizer state directly;
-/// callers never create a source wrapper that markup could escape. Unsupported
-/// tree-builder recovery and declaration forms reject explicitly.
+/// Parse a fragment for an HTML element with this name.
 pub(crate) fn parse_fragment(input: &str, context: &str, scripting: bool) -> Result<Document, String> {
-    checked_fragment(input,context,scripting,false)
+    parse_contextual_fragment(input, FragmentContext::html(context), scripting)
 }
 
-// Range result publication has native passive-SVG admission. Reuse the
-// checked island builder while retaining each other producer's existing path.
-pub(crate) fn parse_contextual_fragment(input:&str,context:&str,scripting:bool)->Result<Document,String>{
-    checked_fragment(input,context,scripting,true)
+/// Parse a fragment with the rules that its context element selects. The root
+/// record holds the parsed children in place of the context.
+pub(crate) fn parse_contextual_fragment(input: &str, context: FragmentContext<'_>, scripting: bool) -> Result<Document, String> {
+    let (mut document, _) = tree_builder::build(input, tree_builder::Options { context: Some(context), scripting,
+        nodes: MAX_NODES, strict: true, details: false, check: &|| Ok(()) })?;
+    document.scripting_enabled = scripting;
+    Ok(document)
 }
 
 // Literal tokenizer contexts share the same context/scripting decision for
@@ -697,24 +697,7 @@ pub(crate) fn parse_contextual_fragment_units(input:&[u16],context:&str,scriptin
         };
         text=decoded;
     }
-    let mut parsed=parse_contextual_fragment("",context,scripting)?;
-    if !text.is_empty(){
-        parsed.nodes.try_reserve(1).map_err(|_|"Cannot reserve HTML literal Text.")?;
-        parsed.nodes[0].children.try_reserve(1).map_err(|_|"Cannot reserve HTML literal Text edge.")?;
-        parsed.nodes.push(Node{kind:NodeKind::Text(text),namespace:Namespace::None,children:Vec::new()});
-        parsed.nodes[0].children.push(1);
-    }
-    Ok(parsed)
-}
-
-fn checked_fragment(input:&str,context:&str,scripting:bool,contextual_svg:bool)->Result<Document,String>{
-    // Cell contents use the ordinary in-body fragment path. The checked
-    // token loop still rejects row/cell boundaries and table recovery, so
-    // input cannot close the context or create siblings in the outer row.
-    if !matches!(context, "td" | "th" | "div" | "span" | "p" | "a" | "section" | "article" | "main" | "header" | "footer" | "aside" | "nav" | "li" | "ul" | "ol" | "dl" | "dt" | "dd" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "em" | "b" | "strong" | "i" | "u" | "small" | "label" | "pre" | "blockquote" | "body" | "title" | "textarea" | "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "select" | "optgroup" | "option" | "template" | "noscript") {
-        return Err("HTML fragment parsing for this element context is not implemented.".into());
-    }
-    parse_internal_with_svg(input, Some(context), scripting, None, None, contextual_svg)
+    tree_builder::text_fragment(context,scripting,text)
 }
 
 pub(crate) fn svg_dom_name(name:&str)->bool{svg_namespace::dom_name(name)}
@@ -725,646 +708,38 @@ pub(crate) use foreign_content::{html_name, resource_name};
 pub(crate) use crate::custom_element_name::valid as valid_custom_element_name;
 
 
-fn parse_internal(
-    input: &str,
-    context: Option<&str>,
-    scripting: bool,
-    loaded: Option<LoadedTree<'_>>,
-    inert_doctype: Option<&mut Option<usize>>,
-) -> Result<Document, String> {
-    parse_internal_with_svg(input,context,scripting,loaded,inert_doctype,false)
+/// The children of one node as short markup, for tests of tree shape.
+#[cfg(test)]
+fn shape(document: &Document, node: usize) -> String {
+    document.nodes[node].children.iter().map(|&child| match &document.nodes[child].kind {
+        NodeKind::Element { tag, .. } => format!("<{tag}>{}</{tag}>", shape(document, child)),
+        NodeKind::Text(text) | NodeKind::Cdata(text) => text.render_projection().to_string(),
+        NodeKind::Comment(text) => format!("<!--{text}-->"),
+        NodeKind::ProcessingInstruction { target, data } => format!("<?{target} {data}>"),
+        NodeKind::DocumentFragment | NodeKind::DocumentType(_) => panic!("Unexpected parsed node."),
+    }).collect()
 }
 
-fn parse_internal_with_svg(
-    input:&str,context:Option<&str>,scripting:bool,loaded:Option<LoadedTree<'_>>,
-    mut inert_doctype:Option<&mut Option<usize>>,contextual_svg:bool,
-)->Result<Document,String>{
-    let checked = context.is_some();
-    // Full documents use the specified foreign insertion rules. Fragments keep
-    // a checked passive SVG subset and refuse everything else.
-    let native_foreign = !checked;
-    let template_svg = context == Some("template");
-    let track_details_groups = !checked && inert_doctype.is_none();
-    let mut has_open_named_details = false;
-    let checked_svg = template_svg || contextual_svg;
-    let mut initial=context.is_none();
-    if let Some(loaded) = loaded { (loaded.check_cancel)()?; }
-    let node_limit = loaded.map_or(MAX_NODES, |loaded| loaded.nodes);
-    let fail_on_capacity = checked || loaded.is_some();
-    let formatting_limits=loaded.unwrap_or(LoadedTree{nodes:node_limit,check_cancel:&||Ok(())});
-    let node_limit_error = || if checked {
-        "HTML fragment node limit reached.".into()
-    } else {
-        format!("HTML document node limit reached ({node_limit} nodes).")
-    };
-    let text_context = context.is_some_and(|name| contextual_text_context(name,scripting));
-    let mut document = Document {
-        kind:DocumentKind::Html,mode:if context.is_none(){DocumentMode::Quirks}else{DocumentMode::NoQuirks},
-        stylesheet_limits: crate::css::StylesheetLimits::default(),
-        media_environment: None,
-        title: String::new(),
-        content_type: "text/html".into(),
-        encoding: crate::text_codec::Encoding::UTF8,
-        response_referrer_policy: None,
-        meta_referrer_policy: None,
-        scripting_enabled: false,
-        nonce_unsafe_nodes: HashSet::new(),
-        withheld_inline_styles: HashSet::new(),
-        ordinary_templates: HashSet::new(),
-        style_policy: crate::csp::PolicySet::default(),
-        cssom_style_authorized: HashSet::new(),
-        mutated_style_attributes: HashSet::new(),
-        pending_scroll_styles: crate::css::pending_scroll::Store::new(),
-        parser_script_failures: Vec::new(),
-        parser_async_scripts: None,
-        initial_details_closed: Vec::new(),
-            native_focus: crate::html::NativeNode::default(),
-            native_hover: crate::html::NativeNode::default(),
-            fragment_target: crate::html::NativeNode::default(),
-            fragment_focus_start: crate::html::NativeNode::default(),
-        nodes: vec![Node {
-            kind: NodeKind::Element {expanded_name:Vec::new(),
-                tag: context.unwrap_or("#document").into(),
-                id: None,
-                href: None,
-                attrs: Vec::new(),
-            },
-            children: Vec::new(),
-            namespace: Namespace::None,
-        }],
-    };
-    if text_context {
-        let state = if matches!(context, Some("title" | "textarea")) { tokenizer::State::Rcdata } else { tokenizer::State::Rawtext };
-        let text = literal_text(input, state, loaded.map(|tree| tree.check_cancel))?;
-        if !append_text_value(&mut document, 0, text, node_limit)? { return Err(node_limit_error()); }
-        document.scripting_enabled = scripting;
-        return Ok(document);
-    }
-    let mut stack = vec![0];
-    let mut initial_templates = template_initial::InitialTemplates::new(context == Some("template"))?;
-    let mut structure = loaded.filter(|_| !checked).map(|_|document_structure::Structure::new(scripting));
-    let mut tables = table_construction::Tables::default();
-    let mut formatting=active_formatting::Formatting::default();
-    let mut tokenizer = tokenizer::Tokenizer::new();
-    let mut title_seen = false;
-    // If unsupported foreign recovery escapes through an unrelated ancestor,
-    // later elements cannot safely be classified from this subset's stack.
-    let mut uncertain_foreign_recovery = false;
-    let mut svg = svg_namespace::Island::default();
-    let mut ignore_initial_lf = None;
-    let mut fragment_table = None;
-    let mut tokens = 0u8;
+#[cfg(test)]
+fn fragment_shape(source: &str, context: &str) -> String {
+    let document = parse_fragment(source, context, true).unwrap_or_else(|error| panic!("{context}: {source}: {error}"));
+    shape(&document, 0)
+}
 
-    loop {
-        let check = loaded.map(|tree| tree.check_cancel);
-        if tokens % 16 == 0 {
-            if let Some(check) = check { check()?; }
-        }
-        tokens = tokens.wrapping_add(1);
-        let parent = *stack.last().unwrap();
-        let foreign = if native_foreign { foreign_content::current(&document, &stack) }
-            else { uncertain_foreign_recovery || svg.root.is_some()
-                || parent != 0 && document.nodes[parent].namespace != Namespace::Html };
-        let token = tokenizer.next(input, true, foreign, check)?;
-        if tokenizer.take_cdata() && checked {
-            return Err("HTML fragment declaration/comment tokens are not implemented.".into());
-        }
-        let mut tag = match token {
-            tokenizer::Token::Suspended(_) => unreachable!("The complete input was presented."),
-            tokenizer::Token::End => {
-                // A checked consumer needs the complete tag before it admits these.
-                match tokenizer.unfinished_tag().filter(|_| checked) {
-                    Some("table") => return Err("Incomplete HTML fragment table tag.".into()),
-                    Some("textarea") => return Err("Incomplete HTML fragment TEXTAREA tag.".into()),
-                    _ => break,
-                }
-            }
-            tokenizer::Token::Characters(text) => {
-                if native_foreign && foreign_content::owns_text(&document, &stack) {
-                    if !foreign_content::text(&mut document, parent, tokenizer::owned(text)?, node_limit, check)? {
-                        if fail_on_capacity { return Err(node_limit_error()); }
-                        break;
-                    }
-                    continue;
-                }
-                if svg.root.is_some() && !text.bytes().all(tokenizer::space) {
-                    return Err("Template SVG only admits whitespace between supported shapes.".into());
-                }
-                let first_newline = ignore_initial_lf.take() == Some(parent) && text.starts_with('\n');
-                let mut text = tokenizer::owned(text)?;
-                if let (Some(start), Some(check)) = (&mut structure, check) {
-                    // The first decoded character is checked before NULL filtering,
-                    // table text buffering or active formatting can consume it.
-                    if first_newline { text.remove(0); }
-                    if initial && !text.bytes().all(tokenizer::space) { initial = false; }
-                    let html_data = !uncertain_foreign_recovery && start.supports_data_nulls(&document, &stack);
-                    if let Some(text) = tables.characters(&mut document, &mut stack, text, node_limit, check, html_data)? {
-                        start.text(&mut document, &mut stack, text, node_limit, &mut formatting, check, html_data)?;
-                    }
-                    continue;
-                }
-                let before_root = context.is_none() && parent == 0
-                    && !document.nodes[0].children.iter().any(|&node| matches!(document.nodes[node].kind, NodeKind::Element { .. }));
-                if before_root {
-                    let kept = text.trim_start_matches(|ch: char| u8::try_from(ch).is_ok_and(tokenizer::space));
-                    if kept.is_empty() { continue; }
-                    if kept.len() < text.len() { text = tokenizer::copy(kept)?; }
-                }
-                initial = false;
-                if checked {
-                    // HTML content ignores a literal NULL. Unknown foreign text replaces it.
-                    if text.contains('\0') {
-                        let html = parent == 0 || document.nodes[parent].namespace == Namespace::Html;
-                        text = if html { data_characters::without_nulls(text, check.unwrap_or(&|| Ok(())))? } else { html_raw_text(&text, check)? };
-                    }
-                    if fragment_table.is_some() {
-                        for chunk in text.as_bytes().chunks(RAW_TEXT_CHECK_BYTES) {
-                            if let Some(check) = check { check()?; }
-                            if !chunk.iter().copied().all(tokenizer::space) { return Err(fragment_table_error()); }
-                        }
-                    }
-                    if first_newline { text.remove(0); }
-                    if !text.is_empty() && fragment_table.is_none() { formatting.reconstruct(&mut document, &mut stack, node_limit, None)?; }
-                }
-                if !append_text_value(&mut document, *stack.last().unwrap(), text, node_limit)? {
-                    if fail_on_capacity { return Err(node_limit_error()); }
-                    break;
-                }
-                continue;
-            }
-            tokenizer::Token::Doctype(token) => {
-                ignore_initial_lf = None;
-                // Fragments consume the token but never enter the initial document branch.
-                tables.flush(&mut document, &mut stack, &mut formatting, node_limit)?;
-                if initial {
-                    if document.nodes.len() == node_limit {
-                        if fail_on_capacity { return Err(node_limit_error()); }
-                        break;
-                    }
-                    let node = document.nodes.len();
-                    let (data, mode) = token.into_node();
-                    append_markup_leaf(&mut document, 0, NodeKind::DocumentType(data))?;
-                    document.mode = mode;
-                    if let Some(doctype) = inert_doctype.as_deref_mut() { *doctype = Some(node); }
-                    initial = false;
-                }
-                continue;
-            }
-            token @ (tokenizer::Token::Comment(_) | tokenizer::Token::Instruction { .. }) => {
-                // These leaves neither leave the current tree context nor end a
-                // checked SVG island. Their data never reenters markup scanning.
-                ignore_initial_lf = None;
-                tables.flush(&mut document, &mut stack, &mut formatting, node_limit)?;
-                let parent = *stack.last().unwrap();
-                let parent = if native_foreign && foreign_content::current(&document, &stack) { parent }
-                    else { structure.as_ref().map_or(parent, |start| start.comment_parent(parent)) };
-                if document.nodes.len() >= node_limit {
-                    if fail_on_capacity { return Err(node_limit_error()); }
-                    break;
-                }
-                let kind = match token {
-                    tokenizer::Token::Comment(data) => NodeKind::Comment(tokenizer::owned(data)?.into()),
-                    tokenizer::Token::Instruction { target, data } => NodeKind::ProcessingInstruction { target, data: data.into() },
-                    _ => continue,
-                };
-                append_markup_leaf(&mut document, parent, kind)?;
-                continue;
-            }
-            tokenizer::Token::Tag(tag) => tag,
-        };
-        ignore_initial_lf = None;
-        tag.clean_syntax &= tokenizer::strict(&tag.name, checked);
-        if !uncertain_foreign_recovery {
-            initial_templates.observe_original_start(&document, &stack, &tag);
-        }
-        initial = false;
-        if native_foreign {
-            let made = document.nodes.len();
-            match foreign_content::tag(&mut document, &mut stack, &mut tag, node_limit, fail_on_capacity)? {
-                foreign_content::Action::Html => {}
-                foreign_content::Action::Consumed => {
-                    if document.nodes.len() > made { formatting.topology.linked(made, parent)?; }
-                    continue;
-                }
-                foreign_content::Action::Full => break,
-            }
-        }
-        let mut foster=false;
-        let structural_parent=if let Some(start)=&mut structure {
-            tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;
-            let active=tables.has_active(&stack);
-            if active {
-                match tables.tag(&mut document,&mut stack,&tag,node_limit,&mut formatting)? {
-                    table_construction::Action::Consumed=>continue,
-                    table_construction::Action::Foster=>foster=true,
-                    table_construction::Action::Normal=>{}
-                }
-            }
-            let parent=match start.tag(&mut document,&mut stack,&mut tag,node_limit,loaded.unwrap().check_cancel)? {
-                document_structure::Action::Consumed=>continue,
-                document_structure::Action::AtHead(head)=>Some(head),
-                document_structure::Action::Normal=>None,
-            };
-            if !active && matches!(tables.tag(&mut document,&mut stack,&tag,node_limit,&mut formatting)?,table_construction::Action::Consumed){continue;}
-            parent
-        }else{None};
+/// A node allowance and cancellation check for tests of one parse.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct LoadedTree<'a> { nodes: usize, check_cancel: &'a dyn Fn() -> Result<(), String> }
 
-        let starts_template_svg = checked_svg && tag.name == "svg" && !tag.closing;
-        let inside_template_svg = checked_svg && svg.root.is_some();
-        if checked {
-            // Template contents form a fresh HTML scope. End tags inside one
-            // cannot close an ancestor in the surrounding fragment.
-            let scope_start = stack.iter().rposition(|&node| matches!(&document.nodes[node].kind,NodeKind::Element{tag,..} if tag=="template")).unwrap_or(0);
-            let scope = &stack[scope_start..];
-            checked_select_tag(scope, &document, &tag.name, tag.closing)?;
-            if let Some(table) = fragment_table {
-                if *stack.last().unwrap() != table || tag.name != "table" || !tag.closing
-                    || !tag.clean_syntax || tag.self_closing || !tag.attrs.is_empty() {
-                    return Err(fragment_table_error());
-                }
-                fragment_table = None;
-            } else if tag.name == "table" {
-                checked_fragment_table_start(&tag, &stack, &document)?;
-            }
-            if template_svg && tag.name=="template" && svg.root.is_none() && tag.closing {
-                if scope_start>0 {stack.truncate(scope_start);formatting.clear_to_marker();}continue;
-            }
-            if tag.name == "textarea" && (tag.closing || tag.self_closing || !tag.clean_syntax) {
-                return Err("HTML fragment TEXTAREA requires an ordinary start tag and a matching end tag.".into());
-            }
-            if matches!(tag.name.as_str(), "html" | "head" | "body" | "frameset" | "frame" | "caption" | "colgroup" | "col" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" | "math" | "image" | "xmp" | "noembed" | "noframes" | "plaintext" | "listing")
-                || tag.name == "picture" && (context != Some("template") || svg.root.is_some())
-                || tag.name == "template" && (!template_svg || svg.root.is_some())
-                || tag.name == "svg" && !(starts_template_svg || inside_template_svg) {
-                return Err(format!("HTML fragment structural, table/select or foreign-content recovery is not implemented (tag {:.32}, closing {}, context {:.32}).",tag.name,tag.closing,context.unwrap_or("#document")));
-            }
-            if (starts_template_svg || inside_template_svg) && !tag.closing {
-                if let Some((kind,name))=svg_namespace::template_refusal(&tag){
-                    return Err(format!("Template SVG contains an unsupported {kind}: {name:.64} (element {:.64}).",tag.name));
-                }
-            }
-            if !tag.closing {
-                if scope.iter().skip(1).any(|&node| matches!(&document.nodes[node].kind, NodeKind::Element {tag: open, ..} if open == "p" && tag.name == "listing")) {
-                    return Err("HTML fragment implied definition/heading/block recovery is not implemented.".into());
-                }
-            }
-        }
-
-        let mut close_inserted_paragraph = false;
-        if tag.closing {
-            let parent=*stack.last().unwrap();
-            // Foreign end tags were dispatched above. Whatever remains uses the HTML rules.
-            let html_rules = native_foreign || parent == 0 || document.nodes[parent].namespace == Namespace::Html;
-            if fail_on_capacity && html_rules && fragment_formatting(&tag.name) && formatting.end(&mut document,&mut stack,&tag.name,&mut tables,formatting_limits)? {continue;}
-            if let Some(root) = svg.root {
-                let exact = tag.clean_syntax && tag.attrs.is_empty() && !tag.self_closing &&
-                    matches!(&document.nodes[parent].kind, NodeKind::Element { tag: open, .. } if open == &tag.name);
-                if !exact {
-                    return Err("Template SVG requires matching end tags.".into());
-                } else if parent == root {
-                    svg_namespace::publish(&mut document.nodes[root..]);
-                    svg.root = None;
-                }
-            }
-            if html_rules
-                && close_scoped_end(&mut stack, &document, &tag.name) {
-                continue;
-            }
-            if !uncertain_foreign_recovery
-                && html_rules
-                && matches!(tag.name.as_str(), "p" | "br") {
-                if initial_templates.is_initial(&stack) { continue; }
-                if tag.name == "p" && close_paragraph_in_button_scope(&mut stack, &document) {
-                    continue;
-                }
-                // Recover through the ordinary insertion path after document,
-                // table and checked foreign-context dispatch. End-token
-                // attributes never belong to either recovered element.
-                close_inserted_paragraph = tag.name == "p";
-                tag.closing = false;
-                tag.self_closing = false;
-                tag.clean_syntax = true;
-                tag.duplicate_attributes = false;
-                tag.id = None;
-                tag.href = None;
-                tag.attrs.clear();
-                if structure.is_some() {
-                    match tables.tag(&mut document, &mut stack, &tag, node_limit, &mut formatting)? {
-                        table_construction::Action::Consumed => continue,
-                        table_construction::Action::Foster => foster = true,
-                        table_construction::Action::Normal => {}
-                    }
-                }
-            } else {
-                let floor=if template_svg {stack.iter().rposition(|&node|matches!(&document.nodes[node].kind,NodeKind::Element{tag,..} if tag=="template")).unwrap_or(0)}else{0};
-                // Native generic ends stop at a special element before their
-                // target. Keep specialized and foreign fallback routes intact.
-                let index = if !uncertain_foreign_recovery
-                    && html_rules
-                    && !fragment_formatting(&tag.name)
-                    && !matches!(tag.name.as_str(), "form" | "template" | "applet" | "marquee" | "object"
-                        | "html" | "head" | "body" | "frameset" | "frame" | "table" | "caption"
-                        | "col" | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th") {
-                    find_generic_end(&stack, &document, &tag.name, floor)
-                } else {
-                    stack.iter().enumerate().rfind(|(index,node)| *index>floor && matches!(&document.nodes[**node].kind,NodeKind::Element{tag:name,..} if name==&tag.name)
-                        && (!native_foreign || document.nodes[**node].namespace == Namespace::Html)).map(|(index,_)|index)
-                };
-                // Except for TEMPLATE, an integration point hides these open elements.
-                let index = index.filter(|&index| !native_foreign || tag.name == "template"
-                    || !stack[index + 1..].iter().any(|&node| foreign_content::boundary(&document, node)));
-                if let Some(index) = index {
-                    if index > 0 {
-                        if structure.is_some() && tables.blocks_end(&document,&stack,index) {continue;}
-                        if fail_on_capacity && document.nodes[stack[index]].namespace==Namespace::Html && matches!(tag.name.as_str(),"template"|"object"|"applet"|"marquee") {formatting.clear_to_marker();}
-                        if document.nodes[*stack.last().unwrap()].namespace == Namespace::UnknownForeign
-                            && document.nodes[stack[index]].namespace != Namespace::UnknownForeign
-                        {
-                            uncertain_foreign_recovery = true;
-                        }
-                        stack.truncate(index);
-                    }
-                }
-                continue;
-            }
-        }
-
-        let was_foreign = document.nodes[*stack.last().unwrap()].namespace == Namespace::UnknownForeign;
-        if fail_on_capacity && !uncertain_foreign_recovery {
-            close_ruby_annotation_start(&mut stack, &document, &tag.name);
-        }
-        let native_paragraph_start = structure.is_some() && !uncertain_foreign_recovery
-            && matches!(tag.name.as_str(), "pre" | "listing" | "xmp")
-            && (native_foreign || matches!(document.nodes[*stack.last().unwrap()].namespace, Namespace::None | Namespace::Html));
-        // XMP closes a paragraph before reconstructing formatting, while only
-        // PRE/LISTING consume an immediately following LF token.
-        let native_preformatted = native_paragraph_start && matches!(tag.name.as_str(), "pre" | "listing");
-        if tag.name == "button" && !uncertain_foreign_recovery || native_paragraph_start {
-            let current = *stack.last().unwrap();
-            if native_foreign || current == 0 || document.nodes[current].namespace == Namespace::Html {
-                let previous_depth = stack.len();
-                // These native starts close their target before insertion or
-                // any active formatting reconstruction for the incoming token.
-                if native_paragraph_start {
-                    close_paragraph_in_button_scope(&mut stack, &document);
-                } else {
-                    close_scoped_end(&mut stack, &document, "button");
-                }
-                if stack.len() < previous_depth && structure.is_some() {
-                    // Closure can expose a table parent after the original
-                    // placement decision. Refresh before insertion or active
-                    // formatting consumes foster insertion state.
-                    foster = match tables.tag(&mut document, &mut stack, &tag, node_limit, &mut formatting)? {
-                        table_construction::Action::Consumed => continue,
-                        table_construction::Action::Foster => true,
-                        table_construction::Action::Normal => false,
-                    };
-                }
-            }
-        }
-        let native_plaintext = tag.name == "plaintext" && !uncertain_foreign_recovery
-            && svg.root.is_none() && (native_foreign || matches!(document.nodes[*stack.last().unwrap()].namespace,
-                Namespace::None | Namespace::Html));
-        if !native_paragraph_start && (tag.name != "plaintext" || native_plaintext) {
-            close_implied(&mut stack, &document, &tag.name);
-        }
-        if fail_on_capacity && !was_foreign && structural_parent.is_none() && active_formatting::reconstructs_on_start(&tag.name) {
-            if tag.name=="a"{formatting.end(&mut document,&mut stack,&tag.name,&mut tables,formatting_limits)?;}
-            let table_foster=foster;
-            if formatting.reconstruct(&mut document,&mut stack,node_limit,foster.then_some(&mut tables))? {foster=false;}
-            if tag.name=="nobr" && formatting.close_nested_nobr(&mut document,&mut stack,&mut tables,formatting_limits)? {
-                foster=table_foster && table_construction::foster_target(&document,*stack.last().unwrap());
-                if formatting.reconstruct(&mut document,&mut stack,node_limit,foster.then_some(&mut tables))? {foster=false;}
-            }
-        }
-        let parent = if foster {tables.foster_location(&document)?.0} else {structural_parent.unwrap_or_else(||*stack.last().unwrap())};
-        if was_foreign && document.nodes[parent].namespace != Namespace::UnknownForeign {
-            uncertain_foreign_recovery = true;
-        }
-        let node = document.nodes.len();
-        let foreign_root = if !native_foreign { None } else {
-            match tag.name.as_str() { "svg" => Some(Namespace::Svg), "math" => Some(Namespace::Other), _ => None }
-        };
-        let enters_svg = tag.name == "svg" && checked_svg && !uncertain_foreign_recovery &&
-            (parent == 0 || document.nodes[parent].namespace == Namespace::Html);
-        let svg_empty = tag.self_closing && (foreign_root.is_some()
-            || (enters_svg || svg.root.is_some()) && svg_namespace::shape_element(&tag.name));
-        if enters_svg {
-            svg.root = Some(node);
-        }
-        let html_raw = (matches!(tag.name.as_str(), "iframe" | "xmp" | "noembed" | "noframes")
-            || tag.name == "noscript" && scripting)
-            && !uncertain_foreign_recovery && svg.root.is_none()
-            && (native_foreign || matches!(document.nodes[parent].namespace, Namespace::None | Namespace::Html));
-        let raw = html_raw || !svg_empty && matches!(tag.name.as_str(), "script" | "style" | "title" | "textarea");
-        // These legacy metadata starts immediately close in checked native HTML.
-        let fragment_legacy_void = checked && !uncertain_foreign_recovery
-            && matches!(tag.name.as_str(), "basefont" | "bgsound")
-            && (parent == 0 || document.nodes[parent].namespace == Namespace::Html);
-        let void = is_void(&tag.name) || fragment_legacy_void
-            || structure.is_some() && matches!(tag.name.as_str(),"basefont"|"bgsound"|"frame");
-        let nesting_full = !raw && !void && !svg_empty && stack.len() == MAX_DEPTH;
-        if document.nodes.len() == node_limit || nesting_full {
-            if checked { return Err("HTML fragment node/depth limit reached.".into()); }
-            if fail_on_capacity {
-                return Err(if nesting_full {
-                    format!("HTML document nesting limit reached ({MAX_DEPTH} open nodes).")
-                } else {
-                    node_limit_error()
-                });
-            }
-            break;
-        }
-        if matches!(tag.name.as_str(), "script" | "style" | "link") && tag.duplicate_attributes {
-            document.nonce_unsafe_nodes.insert(node);
-        }
-        let slot=document.nodes[parent].children.len();
-        if foster {tables.link_before_table(&mut document,node)?;} else {document.nodes[parent].children.push(node);}
-        document.nodes.push(if let Some(namespace) = foreign_root {
-            Node { kind: foreign_content::element(&mut tag, namespace)?, namespace, children: Vec::new() }
-        } else { Node {
-            namespace: if uncertain_foreign_recovery
-                || matches!(tag.name.as_str(), "svg" | "math")
-                || document.nodes[parent].namespace == Namespace::UnknownForeign
-            { Namespace::UnknownForeign } else { Namespace::Html },
-            kind: NodeKind::Element {expanded_name:Vec::new(),
-                tag: tag.name.clone(),
-                id: tag.id,
-                href: tag.href,
-                attrs: tag.attrs.into_iter().map(|(name, value)| Attribute::unqualified(name, value)).collect(),
-            },
-            children: Vec::new(),
-        } });
-
-        if track_details_groups && !has_open_named_details && document.is_details(node) {
-            has_open_named_details = document.dom_attr(node, "open").is_some()
-                && document.dom_attr(node, "name").is_some_and(|name| !name.is_empty());
-        }
-        formatting.topology.linked(node,parent)?;
-        if raw {
-            let native_script = tag.name == "script" && document.nodes[node].namespace == Namespace::Html;
-            tokenizer.set_state(match tag.name.as_str() {
-                "title" | "textarea" => tokenizer::State::Rcdata,
-                "script" if native_script => tokenizer::State::Script,
-                _ => tokenizer::State::Rawtext,
-            });
-            let (mut content, closing) = text_content(&mut tokenizer, input, check)?;
-            if checked && tag.name == "textarea" {
-                let Some(closing) = closing else {
-                    return Err("HTML fragment TEXTAREA requires a complete matching end tag.".into());
-                };
-                if !closing.clean_syntax || closing.self_closing || !closing.attrs.is_empty() {
-                    return Err("HTML fragment TEXTAREA end-tag recovery is not implemented.".into());
-                }
-            }
-            if checked && !native_script && tag.name == "script" && content.contains("<!--") {
-                return Err("HTML fragment foreign escaped script-data tokenization is not implemented.".into());
-            }
-            if tag.name == "textarea" && content.starts_with('\n') { content.remove(0); }
-            if tag.name == "title" && !title_seen && document.nodes[node].namespace == Namespace::Html {
-                title_seen = true;
-                // Keep a useful window title even when the source spans lines.
-                document.title = content.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-            }
-            if !append_text_value(&mut document, node, content, node_limit)? {
-                if fail_on_capacity { return Err(node_limit_error()); }
-                break;
-            }
-        } else if svg_empty {
-            if svg.root == Some(node) {
-                svg_namespace::publish(&mut document.nodes[node..]);
-                svg.root = None;
-            }
-        } else if !void {
-            // A trailing slash does not close a non-void HTML element.
-            if structure.is_some() && tag.name=="table" && document.nodes[node].namespace==Namespace::Html {
-                tables.opened(node,parent,slot,stack.len())?;
-            }
-            stack.push(node);
-            if tag.name == "template" && document.nodes[node].namespace == Namespace::Html {
-                initial_templates.opened(node, &stack)?;
-            }
-            if checked && tag.name == "table" { fragment_table = Some(node); }
-            // PLAINTEXT changes tokenization, not the tree insertion mode.
-            // Its remaining character tokens still reconstruct formatting and
-            // follow the existing table/ordinary character insertion paths.
-            if native_plaintext { tokenizer.set_state(tokenizer::State::Plaintext); }
-            if fail_on_capacity && document.nodes[node].namespace==Namespace::Html {formatting.opened(&document,&stack,node)?;}
-            if checked && tag.name == "pre"
-                || native_preformatted && document.nodes[node].namespace == Namespace::Html {
-                ignore_initial_lf = Some(node);
-            }
-            if close_inserted_paragraph { stack.pop(); }
-        }
-    }
-
-    if fragment_table.is_some() { return Err(fragment_table_error()); }
-    if let Some(start)=&mut structure {tables.flush(&mut document,&mut stack,&mut formatting,node_limit)?;start.finish(&mut document,&mut stack,node_limit)?;}
-    formatting.topology.finish(&mut document,checked,formatting_limits.check_cancel)?;
-    if has_open_named_details {
-        document.enforce_initial_details_groups(scripting, formatting_limits.check_cancel)?;
-    }
-    if checked_svg && svg.root.is_some() { return Err("Template SVG requires an explicit close.".into()); }
-    if checked { document.scripting_enabled = scripting; }
-    if let Some(loaded) = loaded { (loaded.check_cancel)()?; }
+#[cfg(test)]
+fn parse_internal(input: &str, context: Option<&str>, scripting: bool, loaded: Option<LoadedTree<'_>>,
+    inert_doctype: Option<&mut Option<usize>>) -> Result<Document, String> {
+    let loaded = loaded.expect("tests state their limits");
+    let (mut document, doctype) = tree_builder::build(input, tree_builder::Options { context: context.map(FragmentContext::html),
+        scripting, nodes: loaded.nodes, strict: true, details: context.is_none() && inert_doctype.is_none(), check: loaded.check_cancel })?;
+    if let Some(found) = inert_doctype { *found = doctype; }
+    if context.is_some() { document.scripting_enabled = scripting; }
     Ok(document)
-}
-
-fn fragment_table_error() -> String {
-    "HTML fragment tables require ordinary flow, supported non-element content and an immediately matching end tag.".into()
-}
-
-// Keep the finite table path in ordinary flow. The main token loop retains
-// its real whitespace and markup leaves, and requires a clean explicit close.
-fn checked_fragment_table_start(open: &Tag, stack: &[usize], document: &Document) -> Result<(), String> {
-    let flow = stack.iter().all(|&node| matches!(&document.nodes[node].kind,
-        NodeKind::Element { tag, .. } if matches!(tag.as_str(),
-            "body" | "main" | "div" | "section" | "article" | "header" | "footer" | "aside" | "nav" |
-            "blockquote" | "figure" | "figcaption" | "ul" | "ol" | "li" | "dl" | "dt" | "dd")));
-    if flow && open.clean_syntax && !open.closing && !open.self_closing { Ok(()) }
-    else { Err(fragment_table_error()) }
-}
-
-// This finite conventional select slice follows the current in-body select,
-// option and optgroup rules where the existing stack is sufficient. It does
-// not claim customizable-select content or unsupported parser recovery.
-// Validate before the generic stack can pop an unrelated ancestor or publish
-// any result. Unchecked full-document parsing deliberately keeps its policy.
-fn checked_select_tag(stack: &[usize], document: &Document, incoming: &str, closing: bool) -> Result<(), String> {
-    let name = |node: usize| match &document.nodes[node].kind {
-        NodeKind::Element { tag, .. } => tag.as_str(),
-        _ => "",
-    };
-    let context = name(0);
-    let select = stack.iter().position(|&node| name(node) == "select");
-    let active = select.is_some() || matches!(context, "optgroup" | "option");
-    let unsupported = || "HTML fragment nonconventional select recovery is not implemented.".to_owned();
-    if !active {
-        let group = stack.iter().any(|&node| name(node) == "optgroup");
-        let current = *stack.last().unwrap();
-        // Outside SELECT, a group start can close only the current group.
-        // Refuse intervening ancestors before the shared implied-end helper
-        // could pop them. Explicit balanced passive children remain ordinary.
-        return match (incoming, closing) {
-            ("optgroup", false) if !group || name(current) == "optgroup" => Ok(()),
-            ("optgroup", true) if current != 0 && name(current) == "optgroup" => Ok(()),
-            // A SELECT nested in an outside group needs its own scope recovery;
-            // do not expose an outer group to the conventional SELECT branch.
-            ("select", false) if !group => Ok(()),
-            ("select" | "option" | "optgroup", _) => Err(unsupported()),
-            _ => Ok(()),
-        };
-    }
-    // A conventional option fragment can contain character data only in this
-    // slice. Rich option content remains explicitly unsupported.
-    if context == "option" { return Err(unsupported()); }
-    let current = *stack.last().unwrap();
-    match (incoming, closing) {
-        ("hr", false) if select.is_some_and(|position| position > 0) => Ok(()),
-        ("select", false) => Err(unsupported()), // Nested select needs recovery.
-        ("select", true) if select.is_some_and(|position| position > 0) => Ok(()),
-        ("option", false) => Ok(()), // close_implied pops the prior option.
-        ("option", true) if current != 0 && name(current) == "option" => Ok(()),
-        ("optgroup", false) if context != "optgroup" => Ok(()),
-        ("optgroup", true) if stack.iter().skip(1).any(|&node| name(node) == "optgroup") => Ok(()),
-        _ => Err(unsupported()),
-    }
-}
-
-fn fragment_formatting(name: &str) -> bool {
-    matches!(name, "a" | "b" | "i" | "em" | "strong" | "u" | "small" | "big" | "code" | "font" | "nobr" | "s" | "strike" | "tt")
-}
-
-fn append_markup_leaf(document:&mut Document,parent:usize,kind:NodeKind)->Result<(),String>{
-    document.nodes.try_reserve(1).map_err(|_|"Cannot reserve native markup leaf.")?;
-    document.nodes[parent].children.try_reserve(1).map_err(|_|"Cannot reserve markup leaf child link.")?;
-    let node=document.nodes.len();
-    document.nodes.push(Node{kind,namespace:Namespace::None,children:Vec::new()});
-    document.nodes[parent].children.push(node);
-    Ok(())
-}
-
-fn append_text_value(document: &mut Document, parent: usize, text: String, node_limit: usize) -> Result<bool,String> {
-    if text.is_empty() {
-        return Ok(true);
-    }
-    if let Some(&last) = document.nodes[parent].children.last() {
-        if let NodeKind::Text(previous) = &mut document.nodes[last].kind {
-            previous.append_parser_scalar(&text)?;
-            return Ok(true);
-        }
-    }
-    if document.nodes.len() == node_limit {
-        return Ok(false);
-    }
-    let node = document.nodes.len();
-    document.nodes[parent].children.push(node);
-    document.nodes.push(Node {
-        kind: NodeKind::Text(text.into()),
-        children: Vec::new(),
-        namespace: Namespace::None,
-    });
-    Ok(true)
 }
 
 struct Tag {
@@ -1374,26 +749,14 @@ struct Tag {
     attrs: Vec<(String, String)>,
     closing: bool,
     self_closing: bool,
-    clean_syntax: bool,
     duplicate_attributes: bool,
 }
 
-/// Read the text of a RCDATA, RAWTEXT or script element and its end tag. The
-/// end of input leaves no end tag, even when one was begun.
-fn text_content(tokenizer: &mut tokenizer::Tokenizer, input: &str, check: Option<&dyn Fn() -> Result<(), String>>)
-    -> Result<(String, Option<Tag>), String>
-{
-    let mut content = String::new();
-    loop {
-        match tokenizer.next(input, true, false, check)? {
-            tokenizer::Token::Characters(text) if content.is_empty() => content = tokenizer::owned(text)?,
-            tokenizer::Token::Characters(text) => {
-                content.try_reserve_exact(text.len()).map_err(|_| "Cannot reserve HTML element text.")?;
-                content.push_str(&text);
-            }
-            tokenizer::Token::Tag(tag) => return Ok((content, Some(tag))),
-            _ => return Ok((content, None)),
-        }
+impl Tag {
+    /// A start tag that the tree builder implies.
+    fn bare(name: &str) -> Self {
+        Self { name: name.into(), id: None, href: None, attrs: Vec::new(), closing: false, self_closing: false,
+            duplicate_attributes: false }
     }
 }
 
@@ -1402,248 +765,13 @@ fn literal_text(input: &str, state: tokenizer::State, check: Option<&dyn Fn() ->
     let mut tokenizer = tokenizer::Tokenizer::new();
     tokenizer.set_state(state);
     if let Some(check) = check { check()?; }
-    Ok(text_content(&mut tokenizer, input, check)?.0)
-}
-
-fn find_generic_end(stack: &[usize], document: &Document, incoming: &str, floor: usize) -> Option<usize> {
-    for index in (floor + 1..stack.len()).rev() {
-        let node = &document.nodes[stack[index]];
-        if foreign_content::boundary(document, stack[index]) { return None; }
-        if node.namespace != Namespace::Html { continue; }
-        let NodeKind::Element { tag, .. } = &node.kind else { return None; };
-        if tag == incoming { return Some(index); }
-        if active_formatting::special_html(tag) { return None; }
+    let mut content = String::new();
+    while let tokenizer::Token::Characters(text) = tokenizer.next(input, true, false, check)? {
+        if content.is_empty() { content = tokenizer::owned(text)?; continue; }
+        content.try_reserve_exact(text.len()).map_err(|_| "Cannot reserve HTML element text.")?;
+        content.push_str(&text);
     }
-    None
-}
-
-fn close_scoped_end(stack: &mut Vec<usize>, document: &Document, incoming: &str) -> bool {
-    let heading = |name: &str| matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
-    let any_heading = heading(incoming);
-    // The ordinary in-body end group also uses exact-target ordinary scope.
-    // FORM and marker-clearing APPLET/MARQUEE/OBJECT ends stay separate.
-    if !any_heading && !matches!(incoming, "li" | "dd" | "dt"
-        | "address" | "article" | "aside" | "blockquote" | "button" | "center"
-        | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption"
-        | "figure" | "footer" | "header" | "hgroup" | "listing" | "main" | "menu"
-        | "nav" | "ol" | "pre" | "search" | "section" | "select" | "summary" | "ul") {
-        return false;
-    }
-    // These end rules use ordinary scope, with UL/OL added only for LI.
-    // The context at index zero is not an element inserted by this parse.
-    for index in (1..stack.len()).rev() {
-        let node = stack[index];
-        let name = match &document.nodes[node].kind {
-            NodeKind::Element { tag, .. } => tag.as_str(),
-            _ => continue,
-        };
-        if document.nodes[node].namespace == Namespace::Html
-            && if any_heading { heading(name) } else { name == incoming } {
-            // Popping through the target also removes its implied end tags;
-            // existing nodes and active formatting entries retain identity.
-            stack.truncate(index);
-            return true;
-        }
-        if active_formatting::scope_boundary(document, node)
-            || incoming == "li" && matches!(name, "ul" | "ol") && document.nodes[node].namespace == Namespace::Html {
-            return true;
-        }
-    }
-    // A recognized end with no in-scope target is ignored, without falling
-    // through to generic name matching across an HTML scope boundary.
-    true
-}
-
-fn close_ruby_annotation_start(stack: &mut Vec<usize>, document: &Document, incoming: &str) {
-    let except_rtc = match incoming {
-        "rb" | "rtc" => false,
-        "rp" | "rt" => true,
-        _ => return,
-    };
-    // Only an actual HTML RUBY in ordinary scope enables implied ends.
-    // The synthetic fragment context at index zero is never a target.
-    let mut ruby_in_scope = false;
-    for &node in stack.iter().skip(1).rev() {
-        if document.nodes[node].namespace == Namespace::Html
-            && matches!(&document.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "ruby") {
-            ruby_in_scope = true;
-            break;
-        }
-        if active_formatting::scope_boundary(document, node) { return; }
-    }
-    if !ruby_in_scope { return; }
-    // Generate implied ends from the current node only. A nonmember stops
-    // recovery even when another annotation remains open below it.
-    while stack.len() > 1 {
-        let node = &document.nodes[*stack.last().unwrap()];
-        if node.namespace != Namespace::Html { break; }
-        let NodeKind::Element { tag, .. } = &node.kind else { break; };
-        if !matches!(tag.as_str(), "dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc")
-            || except_rtc && tag == "rtc" { break; }
-        stack.pop();
-    }
-}
-
-// HR generates implied ends only behind an actual SELECT in ordinary scope.
-// A synthetic fragment context is not an open element and cannot enable this.
-fn close_select_implied_for_hr(stack: &mut Vec<usize>, document: &Document) {
-    let mut select_in_scope = false;
-    for &index in stack.iter().skip(1).rev() {
-        let node = &document.nodes[index];
-        if node.namespace == Namespace::Html
-            && matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "select") {
-            select_in_scope = true;
-            break;
-        }
-        if active_formatting::scope_boundary(document, index) { return; }
-    }
-    if !select_in_scope { return; }
-    while stack.len() > 1 {
-        let node = &document.nodes[*stack.last().unwrap()];
-        if node.namespace != Namespace::Html { break; }
-        let NodeKind::Element { tag, .. } = &node.kind else { break; };
-        if !matches!(tag.as_str(), "dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc") { break; }
-        stack.pop();
-    }
-}
-
-fn close_implied(stack: &mut Vec<usize>, document: &Document, incoming: &str) {
-    match incoming {
-        "dt" | "dd" => close_prior_list_item(stack, document, &["dt", "dd"]),
-        "li" => close_prior_list_item(stack, document, &["li"]),
-        _ => {}
-    }
-    if matches!(
-        incoming,
-        "address"
-            | "aside"
-            | "details"
-            | "dialog"
-            | "dir"
-            | "dl"
-            | "dt"
-            | "dd"
-            | "fieldset"
-            | "figcaption"
-            | "figure"
-            | "hgroup"
-            | "menu"
-            | "nav"
-            | "search"
-            | "summary"
-            | "p"
-            | "div"
-            | "center"
-            | "table"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "ul"
-            | "ol"
-            | "li"
-            | "section"
-            | "article"
-            | "header"
-            | "footer"
-            | "main"
-            | "blockquote"
-            | "pre"
-            | "plaintext"
-            | "hr"
-    ) {
-        close_paragraph_in_button_scope(stack, document);
-    }
-    if incoming == "hr" { close_select_implied_for_hr(stack, document); }
-    // A heading start examines only the current node after paragraph closure.
-    // Older headings behind any other current node remain open.
-    let heading = |name: &str| matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
-    if heading(incoming) && stack.len() > 1 {
-        let current = &document.nodes[*stack.last().unwrap()];
-        if current.namespace == Namespace::Html
-            && matches!(&current.kind, NodeKind::Element { tag, .. } if heading(tag)) {
-            stack.pop();
-        }
-    }
-    if matches!(incoming, "option" | "optgroup") {
-        close_in_scope(
-            stack,
-            document,
-            "option",
-            &["select", "datalist", "optgroup", "html"],
-        );
-    }
-    if incoming == "optgroup" {
-        close_in_scope(stack, document, "optgroup", &["select", "datalist", "html"]);
-    }
-    if matches!(incoming, "td" | "th" | "tr" | "thead" | "tbody" | "tfoot") {
-        close_in_scope(stack, document, "td", &["tr", "table", "html"]);
-        close_in_scope(stack, document, "th", &["tr", "table", "html"]);
-    }
-    if matches!(incoming, "tr" | "thead" | "tbody" | "tfoot") {
-        close_in_scope(stack, document, "tr", &["table", "html"]);
-    }
-    if matches!(incoming, "thead" | "tbody" | "tfoot") {
-        for tag in ["thead", "tbody", "tfoot"] {
-            close_in_scope(stack, document, tag, &["table", "html"]);
-        }
-    }
-}
-
-// List starts look for their own matching item before testing special nodes.
-// Truncation changes only the open stack; native children and formatting
-// entries remain available for the normal insertion/reconstruction paths.
-fn close_prior_list_item(stack: &mut Vec<usize>, document: &Document, targets: &[&str]) {
-    for position in (1..stack.len()).rev() {
-        let node = &document.nodes[stack[position]];
-        if foreign_content::boundary(document, stack[position]) { return; }
-        if node.namespace != Namespace::Html { continue; }
-        let NodeKind::Element { tag, .. } = &node.kind else { return; };
-        if targets.contains(&tag.as_str()) {
-            stack.truncate(position);
-            return;
-        }
-        if active_formatting::special_html(tag) && !matches!(tag.as_str(), "address" | "div" | "p") {
-            return;
-        }
-    }
-}
-
-// https://html.spec.whatwg.org/multipage/parsing.html#has-an-element-in-button-scope
-fn close_paragraph_in_button_scope(stack: &mut Vec<usize>, document: &Document) -> bool {
-    for position in (1..stack.len()).rev() {
-        let node = &document.nodes[stack[position]];
-        if foreign_content::boundary(document, stack[position]) { return false; }
-        if node.namespace != Namespace::Html { continue; }
-        let NodeKind::Element { tag, .. } = &node.kind else { return false; };
-        if tag == "p" {
-            stack.truncate(position);
-            return true;
-        }
-        if matches!(tag.as_str(), "applet" | "caption" | "html" | "table" | "td" | "th"
-            | "marquee" | "object" | "select" | "template" | "button") {
-            return false;
-        }
-    }
-    false
-}
-
-fn close_in_scope(stack: &mut Vec<usize>, document: &Document, target: &str, barriers: &[&str]) {
-    for position in (1..stack.len()).rev() {
-        if foreign_content::boundary(document, stack[position]) { return; }
-        if document.nodes[stack[position]].namespace != Namespace::Html { continue; }
-        if let NodeKind::Element { tag, .. } = &document.nodes[stack[position]].kind {
-            if tag == target {
-                stack.truncate(position);
-                return;
-            }
-            if tag == "template" || barriers.contains(&tag.as_str()) {
-                return;
-            }
-        }
-    }
+    Ok(content)
 }
 
 const RAW_TEXT_CHECK_BYTES: usize = 16 * 1024;
@@ -1884,9 +1012,9 @@ mod tests {
         let doc = parse("<select id=outer><option>Outer<select id=inner><option>Inner<option>Next</select></option></select>");
         let outer = doc.nodes[0].children[0];
         let option = doc.nodes[outer].children[0];
-        let inner = doc.nodes[option].children[1];
-        assert_eq!(doc.attr(inner, "id"), Some("inner"));
-        assert_eq!(doc.nodes[inner].children.len(), 2);
+        // A nested start tag ends the open select, so later options follow it.
+        assert_eq!(doc.nodes[option].children.len(), 1);
+        assert_eq!(shape(&doc, 0), "<select><option>Outer</option></select><option>Inner</option><option>Next</option>");
     }
 
     #[test]

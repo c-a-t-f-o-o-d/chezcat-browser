@@ -276,7 +276,8 @@ fn inner_html_context_and_parser_limits_do_not_commit_a_prefix() {
     assert!(matches!(&template.nodes[1].kind, NodeKind::Element { tag, .. } if tag == "b"));
     assert!(matches!(&template.nodes[template.nodes[1].children[0]].kind, NodeKind::Text(text) if text == "x"));
     for context in ["table", "tr", "select", "svg"] {
-        assert!(crate::html::parse_fragment("<b>x</b>", context, true).is_err(), "{context}");
+        let doc = crate::html::parse_fragment("<b>x</b>", context, true).unwrap();
+        assert!(doc.nodes[0].children == [1] && matches!(&doc.nodes[1].kind, NodeKind::Element { tag, .. } if tag == "b"), "{context}");
     }
     let (_,_,page,result)=run("<div id=root></div>",r#"
 var root=document.getElementById('root');
@@ -286,8 +287,24 @@ root.innerHTML='<p><b>x<div>y';
 if(root.innerHTML!=='<p><b>x</b></p><div><b>y</b></div>')throw 'implied-close reconstruction';
 "#);
     assert_eq!(result.errors,0,"{}",page.report());
-    for source in ["<xmp><img src=x></xmp>","<plaintext><img src=x>","<picture><img src=x></picture>","<b><table><tr><td>held"] {
-        assert!(crate::html::parse_fragment(source, "div", true).is_err(), "{source}");
+    let (_,_,page,result)=run("<div id=root></div>",r#"
+var root=document.getElementById('root');
+[['<xmp><img src=x></xmp>','<xmp><img src=x></xmp>'],['<plaintext><img src=x>','<plaintext><img src=x></plaintext>'],
+ ['<picture><b>x</b></picture>','<picture><b>x</b></picture>'],
+ ['<b><table><tr><td>held','<b><table><tbody><tr><td>held</td></tr></tbody></table></b>'],
+ ['<table>A<tr><td>B<caption>C','A<table><tbody><tr><td>B</td></tr></tbody><caption>C</caption></table>']].forEach(function(item){
+  root.innerHTML=item[0];if(root.innerHTML!==item[1])throw item[0]+': '+root.innerHTML;
+});
+"#);
+    assert_eq!(result.errors,0,"{}",page.report());
+    let (mut doc,mut forms,mut page,_)=run("<div id=root>held</div>","");
+    let root=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("root")).unwrap();
+    let children=doc.nodes[root].children.clone();
+    let deep="<div>".repeat(200);
+    for source in ["<b>x</b><template>x</template>","<svg><foreignObject></foreignObject></svg>","<math></math>",&deep] {
+        let nodes=doc.nodes.len();
+        assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.set_inner_html(root,source).is_err(),"{source}");
+        assert_eq!((doc.nodes.len(),&doc.nodes[root].children),(nodes,&children),"{source}");
     }
     let nulls = crate::html::parse_fragment("a\0b", "div", true).unwrap();
     assert!(nulls.nodes.len() == 2 && matches!(&nulls.nodes[1].kind, NodeKind::Text(text) if text == "ab"));
@@ -360,21 +377,26 @@ document.title='table-ok';
 }
 
 #[test]
-fn inner_html_empty_table_requires_explicit_balanced_tokens_in_flow() {
-    for source in [
-        "<table>", "<table", "<table id='unfinished", "</table>", "<table/>", "<table/></table>",
-        "<table></tabl", "<table></table", "<table></table x>", "<table></table/>", "<table></table/ >",
-        "<table / ></table>", "<table>x</table>",
-        "<table><b>text</b></table>", "<table><tr><td>x</td></tr></table>",
-        "<table><table></table></table>", "<table></div></table>", "<p><table></table></p>",
-        "<div><b><table></table></b></div>", "<select><table></table></select>",
-        "<div><table></table></table></div>",
-    ] {
-        assert!(crate::html::parse_fragment(source, "div", true).is_err(), "{source}");
-    }
-    for context in ["table", "tbody", "tr", "td", "select", "p", "svg"] {
-        assert!(crate::html::parse_fragment("<table></table>", context, true).is_err(), "{context}");
-    }
+fn inner_html_empty_table_closes_like_document_markup() {
+    let (_, _, page, outcome) = run("<div id=root></div><table><tbody id=body><tr id=row><td id=cell></td></tr></tbody></table><p id=text></p>", r#"
+var root=document.getElementById('root');
+function check(target,source,expected){target.innerHTML=source;if(target.innerHTML!==expected)throw source+': '+target.innerHTML;}
+['<table>','<table/>','<table/></table>','<table></tabl','<table></table','<table></table x>','<table></table/>','<table></table/ >',
+ '<table / ></table>','<table></div></table>'].forEach(function(source){check(root,source,'<table></table>');});
+['<table',"<table id='unfinished",'</table>'].forEach(function(source){check(root,source,'');});
+check(root,'<table>x</table>','x<table></table>');
+check(root,'<table><b>text</b></table>','<b>text</b><table></table>');
+check(root,'<table><tr><td>x</td></tr></table>','<table><tbody><tr><td>x</td></tr></tbody></table>');
+check(root,'<table><table></table></table>','<table></table><table></table>');
+check(root,'<p><table></table></p>',document.compatMode==='CSS1Compat'?'<p></p><table></table><p></p>':'<p><table></table></p>');
+check(root,'<div><b><table></table></b></div>','<div><b><table></table></b></div>');
+check(root,'<div><table></table></table></div>','<div><table></table></div>');
+check(document.getElementById('cell'),'<table></table>','<table></table>');
+check(document.getElementById('text'),'<table></table>','<table></table>');
+check(document.getElementById('row'),'<table></table>','');
+check(document.getElementById('body'),'<table></table>','');
+"#);
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     let nested = crate::html::parse_fragment("<section><table></table><table></table></section>", "div", true).unwrap();
     assert_eq!(nested.nodes[1].children.len(), 2);
     assert!(crate::html::parse_fragment(&format!("{}<table></table>", "<div>".repeat(127)), "div", true).is_err());
@@ -392,7 +414,7 @@ fn inner_html_rejection_keeps_tree_forms_resources_and_retained_storage() {
     let before = bridge.doc.nodes.len();
     let children = bridge.doc.nodes[root].children.clone();
     // Radio groups still need separate native admission and rollback semantics.
-    for source in ["<input type=radio value=new>","<form></form>","<div id=f>collision</div>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<p onclick='x()'>handler</p>","<div><svg><foreignObject></foreignObject></svg></div>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table>","<img src='/pending.ppm'><table></table><table>content</table>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
+    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<div id=f>collision</div>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<p onclick='x()'>handler</p>","<div><svg><foreignObject></foreignObject></svg></div>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
         assert!(bridge.set_inner_html(root, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), before, "{source}");
         assert_eq!(bridge.doc.nodes[root].children, children, "{source}");
@@ -674,9 +696,10 @@ verify(detached);verify(connected);
         page.begin_job();
         page.runtime.execute(&format!("var checked={target},retained=checked.firstChild,before=checked.innerHTML;"),
             &mut Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap();
+        let deep = format!("<span>A<section>B</span>C</section>D{}", "<div>".repeat(200));
         for (markup, expected) in [
-            ("<select><option><span>A</span></option></select>", "HTML fragment nonconventional select recovery is not implemented."),
-            ("<span>A<section>B</span>C</section>D<table><tr></tr></table>", "HTML fragment tables require ordinary flow, supported non-element content and an immediately matching end tag."),
+            ("<select><option><span>A</span></option></select><form></form>", "HTML fragment replacement of native controls/forms or unsupported resources is not implemented."),
+            (deep.as_str(), "HTML fragment depth limit reached."),
         ] {
             page.begin_job();
             let tree=format!("{:?}",doc.nodes);
@@ -724,7 +747,7 @@ verify(document.createElement('div'));verify(document.getElementById('root'));
 }
 
 #[test]
-fn cell_inner_html_replaces_children_but_keeps_table_structure_out_of_scope() {
+fn cell_inner_html_ignores_the_tags_of_its_own_table() {
     let markup = "<table><tbody><tr><th id=label>old</th><td id=value>pending</td></tr></tbody></table>";
     let (_, _, page, outcome) = run(markup, r#"
         var label = document.getElementById('label'), value = document.getElementById('value');
@@ -737,15 +760,18 @@ fn cell_inner_html_replaces_children_but_keeps_table_structure_out_of_scope() {
     "#);
     assert_eq!(outcome.errors, 0, "{}", page.report());
     for context in ["td", "th"] {
-        for source in ["</td><td>escape", "</th>", "<tr><td>new", "<tbody>", "<table></table>"] {
-            assert!(crate::html::parse_fragment(source, context, true).is_err(), "{context} {source}");
+        for (source, children) in [("</td><td>kept", 1), ("</th>", 0), ("<tr><td>new", 1), ("<tbody>", 0), ("<table></table>", 1)] {
+            let parsed = crate::html::parse_fragment(source, context, true).unwrap();
+            assert_eq!((parsed.nodes.len(), parsed.nodes[0].children.len()), (children + 1, children), "{context} {source}");
         }
     }
     let (doc, _, page, outcome) = run(markup, r#"
-        document.getElementById('value').innerHTML = '<span>changed</span></td><td>escape';
+        document.getElementById('value').innerHTML = '<span>changed</span></td><td>kept';
+        if (document.getElementById('value').innerHTML !== '<span>changed</span>kept') throw 'cell content';
     "#);
-    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     let value = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("value")).unwrap();
-    assert_eq!(doc.nodes[value].children.len(), 1);
-    assert!(matches!(&doc.nodes[doc.nodes[value].children[0]].kind, NodeKind::Text(t) if t == "pending"));
+    assert_eq!(doc.nodes[value].children.len(), 2);
+    assert!(matches!(&doc.nodes[doc.nodes[value].children[1]].kind, NodeKind::Text(t) if t == "kept"));
+    assert_eq!((0..doc.nodes.len()).filter(|&i| matches!(&doc.nodes[i].kind, NodeKind::Element { tag, .. } if tag == "td")).count(), 1);
 }

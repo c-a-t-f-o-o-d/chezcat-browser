@@ -10,12 +10,22 @@ import foundation_corpus as f
 class FoundationControls(unittest.TestCase):
     def case(self,expected='| "A"\n'):
         return f.Case('control','tree','original','',1,'A',expected,entry='fragment',context='div')
+    def tree(self,tree,errors=()):
+        return f.json.dumps(dict(tree=tree,errors=list(errors)))
+
+    def test_tree_errors_are_recorded_and_malformed_results_block(self):
+        case=self.case();error=dict(code='missing-doctype',line=1,col=1)
+        result=f.classify(case,dict(status='tree',value=self.tree(case.expected,[error]),diagnostics='diagnostics-supported'))
+        self.assertEqual((result['outcome'],result['native_errors']),('pass',[error]))
+        for value in ['','[]','{"tree":"a"}',case.expected]:
+            self.assertEqual(f.classify(case,dict(status='tree',value=value,diagnostics='diagnostics-supported'))['outcome'],'harness_blocked')
+
     def test_wrong_tree_is_product_failure(self):
-        result=f.classify(self.case(),dict(status='tree',value='| "wrong"\n',diagnostics='diagnostics-unavailable'))
+        result=f.classify(self.case(),dict(status='tree',value=self.tree('| "wrong"\n'),diagnostics='diagnostics-unavailable'))
         self.assertEqual(result['outcome'],'fail')
     def test_diagnostic_omission_is_not_a_pass(self):
         case=self.case();case.errors={'count':0}
-        result=f.classify(case,dict(status='tree',value=case.expected,diagnostics='diagnostics-unavailable'))
+        result=f.classify(case,dict(status='tree',value=self.tree(case.expected),diagnostics='diagnostics-unavailable'))
         self.assertEqual(result['outcome'],'harness_blocked')
         self.assertEqual(result['comparison'],'pass')
     def test_malformed_fixture_is_not_a_product_failure(self):

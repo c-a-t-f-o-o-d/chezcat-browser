@@ -1,4 +1,5 @@
 use super::*;
+use tree_builder::scope_boundary;
 
 #[test]
 fn scoped_end_shared_ordinary_predicate_uses_exact_html_scope_boundaries() {
@@ -74,13 +75,9 @@ fn fragment_formatting_reconstructs_after_implied_end_and_keeps_nested_template_
     .unwrap();
     let outer = first(&doc, "b");
     assert_eq!(kids(&doc, outer), ["#outer", "template", "#end"]);
-    assert!(
-        parse_fragment(
-            "<b><svg><foreignObject></foreignObject></svg>",
-            "template",
-            true
-        )
-        .is_err()
+    assert_eq!(
+        fragment_shape("<b>A<svg><foreignObject><p>B</b>C</p></foreignObject></svg>D", "template"),
+        "<b>A<svg><foreignObject><p>BC</p></foreignObject></svg>D</b>"
     );
 }
 
@@ -258,20 +255,13 @@ fn active_formatting_charges_clones_and_preserves_checked_fragment_limits() {
     let fragment = parse_fragment("<b><i></b>X", "div", false).unwrap();
     assert_eq!(kids(&fragment, 0), ["b", "i"]);
     assert_eq!(kids(&fragment, fragment.nodes[0].children[1]), ["#X"]);
-    assert!(parse_fragment("<table><tr><td>X", "div", false).is_err());
+    assert_eq!(fragment_shape("<table><tr><td>X", "div"), "<table><tbody><tr><td>X</td></tr></tbody></table>");
     let mut doc = parse_loaded_document("<p><b data-x=1234>A", &|| Ok(())).unwrap();
     let b = first(&doc, "b");
     let body = first(&doc, "body");
-    let mut fmt = Formatting::default();
-    fmt.opened(&doc, &[0, body, b], b).unwrap();
-    fmt.copied = crate::javascript::limits::BROWSER.host.retained_bytes;
     let before = doc.nodes.len();
-    let mut stack = vec![0, body];
-    assert!(
-        fmt.reconstruct(&mut doc, &mut stack, 100, None)
-            .unwrap_err()
-            .contains("storage limit")
-    );
+    let (result, stack) = tree_builder::reopen_without_storage(&mut doc, &[0, body], b);
+    assert!(result.unwrap_err().contains("storage limit"));
     assert_eq!(doc.nodes.len(), before);
     assert_eq!(stack, [0, body]);
 }

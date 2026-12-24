@@ -1,7 +1,7 @@
 //! Real committed focus readback, canonical Document accessor and owner guards.
 use super::*;
-fn fixture(markup: &str) -> (Document, Forms, Page) {
-    let mut doc = crate::html::parse(markup);
+fn fixture(markup: &str) -> (Document, Forms, Page) { open(crate::html::parse(markup)) }
+fn open(mut doc: Document) -> (Document, Forms, Page) {
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);
     let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
@@ -70,8 +70,12 @@ fn document_active_element_inert_and_child_documents_keep_owner_and_origin_scope
 }
 #[test]
 fn document_active_element_document_element_and_empty_fallbacks_are_actual_nodes() {
-    for markup in ["<html><head></head></html>", ""] {
-        let (mut doc, mut forms, mut page) = fixture(markup);
+    let mut bare = crate::html::parse("<html><head></head></html>");
+    // Markup always gives the root element a body. A tree change can remove it.
+    let root = bare.nodes[0].children[0];
+    bare.nodes[root].children.pop();
+    for doc in [bare, crate::html::parse("")] {
+        let (mut doc, mut forms, mut page) = open(doc);
         run(
             &mut doc,
             &mut forms,

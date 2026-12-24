@@ -817,13 +817,19 @@ impl Bridge<'_> {
             }
         };
         if context.is_some_and(|node|self.doc.nodes[node].namespace!=crate::html::Namespace::Html){return Err("Foreign contextual fragment parsing is not implemented.".into());}
+        let node=context;
         let context=context.map_or("body",|node|{let name=tag(self.doc,node);if name=="html"{"body"}else{name}});
+        let scripting=self.doc.scripting_enabled;
         let parsed=match args.first(){
             Some(Value::String(source))=>{
                 self.state.work(source.len())?;
                 self.state.copies(source.len().checked_mul(2).ok_or("HTML fragment source size overflow.")?)?;
                 if source.len()>self.state.limits.host.string_bytes{return Err("HTML fragment source exceeds the host string limit.".into());}
-                crate::html::parse_contextual_fragment(source,context,self.doc.scripting_enabled)?
+                let context=match node{
+                    Some(node)if context!="body"=>self.html_fragment_context(node)?,
+                    _=>crate::html::FragmentContext{mode:self.doc.mode,..crate::html::FragmentContext::html("body")},
+                };
+                crate::html::parse_contextual_fragment(source,context,scripting)?
             },
             Some(Value::StringUnits(units))=>{
                 if !crate::html::contextual_text_context(context,self.doc.scripting_enabled){return Err("Contextual fragment raw UTF-16 markup outside supported text contexts is not implemented.".into());}

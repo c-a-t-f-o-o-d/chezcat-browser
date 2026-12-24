@@ -141,12 +141,12 @@ fn fragment_legacy_void_uses_real_node_budget_without_growing_open_depth() {
         assert!(limited(&source, 2).unwrap_err().contains("node limit"));
         let full = format!("<{name}>").repeat(MAX_NODES - 1);
         assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-        assert!(parse_fragment(&format!("{full}<{name}>"), "div", true).unwrap_err().contains("node/depth limit"));
+        assert!(parse_fragment(&format!("{full}<{name}>"), "div", true).unwrap_err().contains("node limit"));
     }
     let deep = format!("{}<basefont><bgsound>A", "<div>".repeat(MAX_DEPTH - 1));
     let doc = parse_fragment(&deep, "div", true).unwrap();
     assert_eq!(doc.nodes.len(), MAX_DEPTH + 3);
-    assert!(parse_fragment(&format!("{deep}<span>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{deep}<span>"), "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -164,18 +164,20 @@ fn fragment_legacy_void_cancellation_discards_a_prefix_and_fresh_parse_recovers(
 }
 
 #[test]
-fn fragment_legacy_void_preserves_frame_foreign_select_table_and_context_refusals() {
+fn fragment_legacy_void_stays_empty_in_frame_foreign_select_and_table_content() {
     for context in ["basefont", "bgsound", "frame", "button"] {
-        assert!(parse_fragment("A", context, true).unwrap_err().contains("element context"));
+        assert_eq!(fragment_shape("A", context), "A");
     }
     for name in ["basefont", "bgsound"] {
-        for source in [format!("<frame><{name}>"), format!("<{name}><frame>"), format!("<{name}><frameset></frameset>"),
-            format!("<select><{name}></select>"), format!("<table><{name}></table>")] {
-            assert!(parse_fragment(&source, "div", true).is_err(), "{source}");
+        let void = format!("<{name}></{name}>");
+        for (source, expected) in [(format!("<frame><{name}>"), void.clone()), (format!("<{name}><frame>"), void.clone()),
+            (format!("<{name}><frameset></frameset>"), void.clone()), (format!("<select><{name}></select>"), format!("<select>{void}</select>")),
+            (format!("<table><{name}></table>"), format!("{void}<table></table>"))] {
+            assert_eq!(fragment_shape(&source, "div"), expected, "{source}");
         }
         assert_eq!(contents(&parse_fragment(&format!("<{name}>\0"), "div", true).unwrap(), 0), format!("<{name}></{name}>"));
-        assert!(parse_fragment(&format!("<svg><g><{name}></g></svg>"), "template", true).is_err());
-        assert!(parse_fragment(&format!("<{name}><svg></svg>"), "div", true).is_err());
+        assert_eq!(fragment_shape(&format!("<svg><g><{name}></g></svg>"), "template"), format!("<svg><g>{void}</g></svg>"));
+        assert_eq!(fragment_shape(&format!("<{name}><svg></svg>"), "div"), format!("{void}<svg></svg>"));
         let fresh = parse_fragment(&format!("<{name}>A"), "div", true).unwrap();
         assert_eq!(contents(&fresh, 0), format!("<{name}></{name}>A"));
     }

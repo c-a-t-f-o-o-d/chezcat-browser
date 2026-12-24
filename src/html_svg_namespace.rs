@@ -1,16 +1,5 @@
 //! Provenance for balanced inline SVG shapes in ordinary HTML flow.
-use super::{AttributeNamespace, Namespace, Node, NodeKind, Tag};
-
-#[derive(Default)]
-pub(super) struct Island {
-    // Nodes stay unknown until the outer SVG end tag has been consumed.
-    pub(super) root: Option<usize>,
-}
-
-pub(super) fn shape_element(name: &str) -> bool {
-    matches!(name, "svg" | "defs" | "g" | "mask" | "clippath" | "lineargradient" | "radialgradient" | "stop" | "symbol" | "use"
-        | "circle" | "ellipse" | "line" | "path" | "polygon" | "polyline" | "rect")
-}
+use super::Namespace;
 
 fn passive_presentation_attribute(name:&str)->bool{
     // Values remain real attribute data. URI-bearing presentation attributes
@@ -22,13 +11,6 @@ fn passive_presentation_attribute(name:&str)->bool{
         "stroke-dasharray"|"stroke-dashoffset"|"stroke-linecap"|"stroke-linejoin"|"stroke-miterlimit"|
         "text-anchor"|"text-decoration"|"text-overflow"|"text-rendering"|"transform-origin"|"unicode-bidi"|
         "vector-effect"|"white-space"|"word-spacing"|"writing-mode")
-}
-
-pub(super) fn template_refusal(tag: &Tag) -> Option<(&'static str, &str)> {
-    if !shape_element(&tag.name){return Some(("element",&tag.name));}
-    if tag.duplicate_attributes{return Some(("duplicate attributes on element",&tag.name));}
-    if !tag.clean_syntax{return Some(("malformed element",&tag.name));}
-    tag.attrs.iter().find_map(|(key,value)|(!passive_attribute(&tag.name,key,value)).then_some(("attribute",key.as_str())))
 }
 
 fn passive_attribute(tag:&str,key:&str,value:&str)->bool{match key {
@@ -67,59 +49,20 @@ pub(super) fn dom_attribute(tag:&str,name:&super::AttributeName,value:&str)->boo
         _=>false,
     };}
     let key=match name.qualified.as_str(){"viewBox"=>"viewbox","preserveAspectRatio"=>"preserveaspectratio","pathLength"=>"pathlength","maskUnits"=>"maskunits","maskContentUnits"=>"maskcontentunits","clipPathUnits"=>"clippathunits","gradientUnits"=>"gradientunits","gradientTransform"=>"gradienttransform","spreadMethod"=>"spreadmethod",name=>name};
-    // The checked template parser preserves this legacy XML spelling as a
-    // null-namespace attribute. Transfer only its bounded passive values.
+    // A script can set this name without a namespace. Allow only its two
+    // passive values.
     if key=="xml:space"{return matches!(value,"default"|"preserve");}
     if key.contains(':'){return false;}
     let tag=match tag{"clipPath"=>"clippath","linearGradient"=>"lineargradient","radialGradient"=>"radialgradient",name=>name};passive_attribute(tag,key,value)
 }
 
-pub(super) fn publish(nodes: &mut [Node]) {
-    // Arena allocation follows source order. Each completed island owns a
-    // disjoint slice, including its elements and non-rendering text/comment nodes.
-    for node in nodes {
-        if let NodeKind::Element { tag, attrs, .. } = &mut node.kind {
-            node.namespace = Namespace::Svg;
-            // Same-length ASCII tag adjustment retains the admitted backing.
-            let upper=match tag.as_str(){"clippath"=>Some(4),"lineargradient"|"radialgradient"=>Some(6),_=>None};
-            if let Some(index)=upper{tag.get_mut(index..index+1).expect("ASCII SVG tag adjustment").make_ascii_uppercase();}
-            for attr in attrs {
-                // The shape subset supports these adjusted, case-sensitive
-                // attribute names without implementing their graphics APIs.
-                let adjusted = match attr.name.qualified.as_str() {
-                    "viewbox" => Some("viewBox"),
-                    "preserveaspectratio" => Some("preserveAspectRatio"),
-                    "pathlength" => Some("pathLength"),
-                    "maskunits" => Some("maskUnits"),
-                    "maskcontentunits" => Some("maskContentUnits"),
-                    "clippathunits" => Some("clipPathUnits"),
-                    "gradientunits" => Some("gradientUnits"),
-                    "gradienttransform" => Some("gradientTransform"),
-                    "spreadmethod" => Some("spreadMethod"),
-                    _ => None,
-                };
-                if let Some(name) = adjusted { attr.name.qualified = name.into(); }
-                if attr.name.html_is("xmlns") {
-                    attr.name.namespace = vec![AttributeNamespace {
-                        uri: "http://www.w3.org/2000/xmlns/".into(), prefix: None, local: "xmlns".into(),
-                    }];
-                }else if attr.name.html_is("xmlns:xlink"){
-                    attr.name.namespace=vec![AttributeNamespace{uri:"http://www.w3.org/2000/xmlns/".into(),prefix:Some("xmlns".into()),local:"xlink".into()}];
-                }else if attr.name.html_is("xlink:href"){
-                    attr.name.namespace=vec![AttributeNamespace{uri:"http://www.w3.org/1999/xlink".into(),prefix:Some("xlink".into()),local:"href".into()}];
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html::{parse, parse_fragment, Document, MAX_DEPTH, MAX_NODES};
+    use crate::html::{parse, parse_fragment, Document, Node, NodeKind, MAX_DEPTH, MAX_NODES};
 
     #[test]
-    fn checked_template_svg_enable_background_preserves_safe_values_and_refuses_others() {
+    fn template_svg_keeps_background_values_and_only_safe_ones_transfer() {
         for value in ["new", "new 0 0 40 20", "accumulate", "inherit"] {
             let markup = format!("<svg id=root enable-background='{value}'><g id=group enable-background='new'><path d='M0 0H1V1Z'/></g></svg>");
             let doc = parse_fragment(&markup, "template", true).unwrap();
@@ -130,23 +73,28 @@ mod tests {
         for attribute in ["enable-background='new 0 0 40 20 url(#outside)'", "enable-background='new 0 0 NaN 20'",
             "enable-background='new 0 0 -1 20'", "enable-background='new 0 0 40'",
             "enable-background='url(#outside)'", "other:enable-background='new'"] {
-            let markup = format!("<svg {attribute}><path d='M0 0H1V1Z'/></svg>");
-            assert!(parse_fragment(&markup, "template", true).is_err(), "{attribute}");
+            let doc = parse_fragment(&format!("<svg {attribute}><path d='M0 0H1V1Z'/></svg>"), "template", true).unwrap();
+            assert!(!crate::html::svg_dom_transfer(&doc.nodes[1]), "{attribute}");
+            assert!(crate::html::svg_dom_transfer(&doc.nodes[2]), "{attribute}");
         }
-        assert!(parse_fragment("<svg><path enable-background='new' d='M0 0'/></svg>", "template", true).is_err());
+        let doc = parse_fragment("<svg><path enable-background='new' d='M0 0'/></svg>", "template", true).unwrap();
+        assert!(!crate::html::svg_dom_transfer(&doc.nodes[2]));
     }
 
     #[test]
-    fn checked_template_svg_xml_space_preserves_supported_values_only() {
+    fn template_svg_space_is_namespaced_and_only_supported_values_transfer() {
         let doc = parse_fragment("<svg id=root xml:space='preserve'><g id=group xml:space='default'><path d='M0 0H1V1Z'/></g></svg>", "template", true).unwrap();
         assert_eq!(node(&doc,"root").namespace,Namespace::Svg);
         let root=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("root")).unwrap();
         let group=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("group")).unwrap();
-        assert_eq!(doc.attr(root,"xml:space"),Some("preserve"));
-        assert_eq!(doc.attr(group,"xml:space"),Some("default"));
+        for (element,value) in [(root,"preserve"),(group,"default")] {
+            let NodeKind::Element{attrs,..}=&doc.nodes[element].kind else{unreachable!()};
+            let space=attrs.iter().find(|attr|attr.name.qualified=="xml:space").unwrap();let owner=&space.name.namespace[0];
+            assert_eq!((owner.local.as_str(),owner.uri.as_str(),space.value.as_str()),("space","http://www.w3.org/XML/1998/namespace",value));
+        }
         for attribute in ["xml:space='unexpected'","xml:space='preserve url(#outside)'","other:space='preserve'"] {
-            let markup=format!("<svg {attribute}><path d='M0 0'/></svg>");
-            assert!(parse_fragment(&markup,"template",true).is_err(),"{attribute}");
+            let doc=parse_fragment(&format!("<svg {attribute}><path d='M0 0'/></svg>"),"template",true).unwrap();
+            assert!(!crate::html::svg_dom_transfer(&doc.nodes[1]),"{attribute}");
         }
     }
 
@@ -243,8 +191,11 @@ mod tests {
             assert_eq!(node(&doc, "shape").namespace, Namespace::Svg, "{bad}");
         }
         let titled = "<svg id=root><title>Label</title><path d='M0 0'/></svg>";
-        assert!(parse_fragment(titled, "template", true).is_err());
-        assert!(crate::html::parse_contextual_fragment(titled, "div", true).is_err());
+        for context in ["template", "div"] {
+            let doc = parse_fragment(titled, context, true).unwrap();
+            assert_eq!(doc.title, "", "{context}");
+            assert!(doc.nodes[1..].iter().all(|node| !matches!(node.kind, NodeKind::Element { .. }) || node.namespace == Namespace::Svg));
+        }
     }
 
     #[test]
@@ -297,7 +248,10 @@ mod tests {
         let doc = parse(&many);
         assert_eq!(doc.nodes.len(), MAX_NODES);
         assert!(doc.nodes[1..].iter().all(|n| n.namespace == Namespace::Svg));
-        assert!(parse_fragment("<svg><circle/></svg>", "div", true).is_err());
-        assert!(parse_fragment("<circle/>", "svg", false).is_err());
+        assert!(parse_fragment(&many, "div", true).unwrap_err().contains("node limit"));
+        assert!(parse_fragment(&depth, "div", true).unwrap_err().contains("depth limit"));
+        // An HTML element that is only named svg does not select foreign rules.
+        let doc = parse_fragment("<circle/>", "svg", false).unwrap();
+        assert_eq!(doc.nodes[1].namespace, Namespace::Html);
     }
 }

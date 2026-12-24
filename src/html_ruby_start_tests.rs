@@ -273,7 +273,7 @@ fn ruby_implied_pops_count_only_real_nodes_and_avoid_false_nesting_refusal() {
     unique_links(&doc);
     let too_deep = format!("<ruby>{}<rt>", "<span>".repeat(MAX_DEPTH));
     assert!(parse_loaded_document(&too_deep, &|| Ok(())).unwrap_err().contains("nesting limit"));
-    assert!(parse_fragment(&too_deep, "div", false).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&too_deep, "div", false).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -308,22 +308,23 @@ fn ruby_starts_keep_foreign_names_resume_in_html_and_leave_the_flat_subset() {
         assert_eq!(children(&doc, id(&doc, "host")), ["rt", "rb"]);
     }
     let doc = parse("<ruby id=host><rt>A<rb>B");
-    assert_eq!(tree(&doc, id(&doc, "host")), "<ruby><rt>A<rb>B</rb></rt></ruby>");
+    assert_eq!(tree(&doc, id(&doc, "host")), "<ruby><rt>A</rt><rb>B</rb></ruby>");
 }
 
 #[test]
-fn ruby_start_slice_retains_checked_context_select_table_and_foreign_refusals() {
+fn ruby_starts_close_annotations_only_inside_an_open_ruby_element() {
     for context in ["ruby", "rb", "rtc", "rp", "rt"] {
-        assert!(parse_fragment("<rt>A<rb>B", context, false).unwrap_err().contains("element context"));
+        assert_eq!(fragment_shape("<rt>A<rb>B", context), "<rt>A<rb>B</rb></rt>", "{context}");
     }
     for context in ["select", "option", "optgroup"] {
-        assert!(parse_fragment("<ruby><rt>A<rb>B", context, true).is_err());
+        assert_eq!(fragment_shape("<ruby><rt>A<rb>B", context), "<ruby><rt>A</rt><rb>B</rb></ruby>", "{context}");
     }
-    for source in ["<ruby><select><option>A<rt>B", "<ruby><table><rt>B"] {
-        assert!(parse_fragment(source, "div", false).is_err(), "{source}");
+    for (source, expected) in [("<ruby><rt>A<select><option>B<rb>C", "<ruby><rt>A<select><option>B<rb>C</rb></option></select></rt></ruby>"),
+        ("<ruby><table><rt>B", "<ruby><rt>B</rt><table></table></ruby>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     let nulls = parse_fragment("<ruby id=host><rt>\0<rb>B", "div", false).unwrap();
     assert_eq!(children(&nulls, id(&nulls, "host")), ["rt", "rb"]);
     assert!(nulls.nodes[nulls.nodes[id(&nulls, "host")].children[0]].children.is_empty());
-    assert!(parse_fragment("<svg><ruby><rt>A<rb>B</ruby></svg>", "template", false).is_err());
+    assert_eq!(fragment_shape("<svg><ruby><rt>A<rb>B</ruby></svg>", "template"), "<svg></svg><ruby><rt>A</rt><rb>B</rb></ruby>");
 }

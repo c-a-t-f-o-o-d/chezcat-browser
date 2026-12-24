@@ -248,7 +248,7 @@ fn pre_listing_leave_foreign_content_and_drop_the_first_newline() {
 }
 
 #[test]
-fn pre_listing_preserve_checked_pre_and_context_only_refusal_boundaries() {
+fn pre_listing_drop_a_first_newline_only_below_their_own_start_tag() {
     for context in ["div", "pre", "template"] {
         for scripting in [false, true] {
             let doc = parse_fragment("<pre id=subject>\nA</pre>", context, scripting).unwrap();
@@ -256,8 +256,9 @@ fn pre_listing_preserve_checked_pre_and_context_only_refusal_boundaries() {
             assert_eq!(doc.scripting_enabled, scripting);
             let doc = parse_fragment("\nA", "pre", scripting).unwrap();
             assert_eq!(children(&doc, 0), ["#\nA"]);
-            assert!(parse_fragment("<listing>\nA</listing>", context, scripting).unwrap_err().contains("structural"));
-            assert!(parse_fragment("\nA", "listing", scripting).unwrap_err().contains("element context"));
+            let doc = parse_fragment("<listing id=subject>\nA</listing>", context, scripting).unwrap();
+            assert_eq!(children(&doc, id(&doc, "subject")), ["#A"]);
+            assert_eq!(children(&parse_fragment("\nA", "listing", scripting).unwrap(), 0), ["#\nA"]);
         }
     }
 }
@@ -266,7 +267,7 @@ fn pre_listing_preserve_checked_pre_and_context_only_refusal_boundaries() {
 fn pre_listing_preserve_flat_and_text_only_entries() {
     for name in ["pre", "listing"] {
         let doc = parse(&format!("<{name} id=subject>\nA</{name}>"));
-        assert_eq!(children(&doc, id(&doc, "subject")), ["#\nA"]);
+        assert_eq!(children(&doc, id(&doc, "subject")), ["#A"]);
     }
     for doc in documents("<textarea id=t>\nA</textarea><style id=s>\nB</style><script id=c>\nC</script>") {
         assert_eq!(children(&doc, id(&doc, "t")), ["#A"]);

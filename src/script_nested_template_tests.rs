@@ -57,7 +57,7 @@ t.innerHTML='<div>Before<template></div><span>Inside</span></template>After</div
     );
 }
 #[test]
-fn nested_template_resources_stay_inert_and_unsupported_recovery_is_atomic() {
+fn nested_template_resources_stay_inert_and_a_refused_depth_is_atomic() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
         &mut doc,
@@ -74,12 +74,12 @@ if(c.childNodes.length!==3||c.firstChild.textContent!=='document.title="never";'
     let out = page.console_eval(
         &mut doc,
         &mut forms,
-        "t.innerHTML='<template><table><tr><td>not implemented</td></tr></table></template>';",
+        "t.innerHTML='<template><table><tr><td>'+'<div>'.repeat(200);",
     );
     assert_eq!(out.errors, 1);
     assert_eq!(page.state.retained, retained);
     assert_eq!(doc.nodes.len(), nodes);
-    run(&mut doc,&mut forms,&mut page,"if(t.content!==root||root.firstChild!==n||n.content!==c||t.innerHTML!==old)throw 'failed parse changed identity';");
+    run(&mut doc,&mut forms,&mut page,"if(t.content!==root||root.firstChild!==n||n.content!==c||t.innerHTML!==old)throw 'failed parse changed identity';t.innerHTML='<template><tr><td>cell</template><template><option>choice</template>';if(root.childNodes.length!==2||root.firstChild.content.firstChild.localName!=='tr'||root.firstChild.content.textContent!=='cell'||root.lastChild.content.firstChild.localName!=='option')throw 'row and option templates';");
 }
 #[test]
 fn nested_template_retained_refusal_preserves_existing_indexes_and_recovers() {

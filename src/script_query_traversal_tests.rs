@@ -21,7 +21,7 @@ fn browser_query_topology_keeps_siblings_text_root_detached_scope_and_fatal_work
 #[test]
 fn browser_query_candidates_fit_exact_owned_capacity_and_refuse_one_byte_short_without_mutation() {
     let(mut doc,mut forms,mut page)=page(&format!("<html><body>{}</body></html>","<p></p>".repeat(6000)));
-    let baseline=page.state.retained;let limit=page.state.retained_limit;let count=6002;
+    let baseline=page.state.retained;let limit=page.state.retained_limit;let count=6003;
     page.state.retained_limit=baseline+count*size_of::<usize>()-1;page.begin_job();
     assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.query_candidates(0).is_err());
     assert_eq!(page.state.retained,baseline);assert!(page.state.node_lists.is_empty());
@@ -35,7 +35,7 @@ fn browser_live_name_list_borrows_filter_and_compacts_one_admitted_candidate_vec
     let(mut doc,mut forms,mut page)=page(&format!("<html><body>{}</body></html>","<div name=match></div>".repeat(6000)));
     let Value::Host(handle)=execute(&mut page,&mut doc,&mut forms,"var named=document.getElementsByName('match');named;") else{panic!("Expected name list")};
     let baseline=page.state.retained;let limit=page.state.retained_limit;
-    page.state.retained_limit=baseline+6002*size_of::<usize>()-1;page.begin_job();
+    page.state.retained_limit=baseline+6003*size_of::<usize>()-1;page.begin_job();
     assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.node_list_get(handle,"length").is_err());
     assert_eq!(page.state.retained,baseline);page.state.retained_limit+=1;page.begin_job();
     assert_eq!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.node_list_get(handle,"length").unwrap().to_number(),6000.0);

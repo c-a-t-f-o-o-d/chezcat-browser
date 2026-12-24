@@ -341,8 +341,10 @@ fn data_null_checked_fragments_follow_the_same_character_rules() {
     assert_eq!(pre, [["text \nx"], ["text y"]]);
     let document = parse_fragment("<table>\0 \0</table>", "div", true).unwrap();
     assert_eq!(children(&document, element(&document, "table")), ["text  "]);
-    assert!(parse_fragment("<svg>\0<g/></svg>", "template", true).is_err());
-    assert!(parse_fragment("<svg><g id='\0'/></svg>", "template", true).is_err());
+    // Foreign character content keeps a replacement character.
+    assert_eq!(fragment_shape("<svg>\0<g/></svg>", "template"), "<svg>\u{fffd}<g></g></svg>");
+    let document = parse_fragment("<svg><g id='\0'/></svg>", "template", true).unwrap();
+    assert_eq!(document.attr(element(&document, "g"), "id"), Some("\u{fffd}"));
     for context in ["title", "textarea", "script", "style", "plaintext"] {
         let document = parse_fragment("A\0B", context, true).unwrap();
         assert_eq!(children(&document, 0), ["text A\u{fffd}B"], "{context}");

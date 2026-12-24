@@ -140,6 +140,18 @@ impl Bridge<'_> {
         Ok(())
     }
 
+    /// The parser context for markup that an HTML element of the page receives.
+    pub(super) fn html_fragment_context(&mut self,node:usize)->Result<crate::html::FragmentContext<'_>,String>{
+        let mut in_form=false;
+        let mut ancestor=Some(node);
+        while let Some(at)=ancestor{
+            self.state.work(1)?;
+            if crate::html::html_name(&self.doc.nodes[at])=="form"{in_form=true;break;}
+            ancestor=self.state.tree.parents[at];
+        }
+        Ok(crate::html::FragmentContext{mode:self.doc.mode,in_form,..crate::html::FragmentContext::html(tag(self.doc,node))})
+    }
+
     // Observation and native commit must predict the same actual parsed tree.
     pub(super) fn parse_inner_html_units(&mut self,node:usize,units:&[u16])->Result<Document,String>{
         // Other contexts retain their existing native lifecycle guards.
@@ -224,9 +236,9 @@ impl Bridge<'_> {
                 self.state.work(source.len())?;
                 self.state.copies(source.len().saturating_mul(2))?;
                 if source.len()>self.state.limits.host.string_bytes{return Err("HTML fragment source exceeds the host string limit.".into());}
-                // The checked contextual parser retains provenance for balanced
-                // passive SVG islands in ordinary HTML fragment replacement.
-                crate::html::parse_contextual_fragment(source,tag(self.doc,node),self.doc.scripting_enabled)?
+                let scripting=self.doc.scripting_enabled;
+                let context=self.html_fragment_context(node)?;
+                crate::html::parse_contextual_fragment(source,context,scripting)?
             },
             crate::dom_string::DomStringRef::Raw(units)=>{
                 self.parse_inner_html_units(node,units)?
@@ -300,7 +312,7 @@ impl Bridge<'_> {
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
                     || name == "style" && (connected || depth[local] != 1)
-                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "title" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
+                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "title" | "template" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
                 // Detached style blocks are ordinary created nodes until a tree

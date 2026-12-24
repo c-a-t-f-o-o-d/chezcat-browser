@@ -228,12 +228,10 @@ fn script_context_fragments_never_treat_input_end_tags_as_appropriate() {
 }
 
 #[test]
-fn script_data_checked_fragment_guards_remain_explicit() {
+fn script_data_fragments_replace_nulls_and_plaintext_never_ends() {
     assert_script(&parse_fragment("<script>A\0B</script>", "div", false).unwrap(), "A\u{fffd}B", None);
-    assert!(parse_fragment("<plaintext>A</plaintext>", "div", false)
-        .unwrap_err().contains("structural, table/select or foreign-content recovery"));
-    assert!(parse_fragment("A", "table", false)
-        .unwrap_err().contains("element context is not implemented"));
+    assert_eq!(fragment_shape("<plaintext>A</plaintext><p>", "div"), "<plaintext>A</plaintext><p></plaintext>");
+    assert_eq!(fragment_shape("A<script>B</script>", "table"), "A<script>B</script>");
 }
 
 #[test]

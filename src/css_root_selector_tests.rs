@@ -11,11 +11,14 @@ fn query(doc: &Document, source: &str, candidates: &[usize]) -> Vec<usize> {
 
 #[test]
 fn css_root_first_real_document_element_excludes_context_fragment_and_detached_roots() {
-    let mut doc = crate::html::parse("<!--lead-->text<article id=first><div id=child><html id=nested></html></div></article><section id=second></section>");
+    let mut doc = crate::html::parse("<!--lead-->text<article id=first><div id=child><main id=nested></main></div></article><section id=second></section>");
     let first = id(&doc, "first");
     let child = id(&doc, "child");
     let second = id(&doc, "second");
     let nested = id(&doc, "nested");
+    // Markup cannot nest a root element, but tree changes can.
+    let NodeKind::Element { tag, .. } = &mut doc.nodes[nested].kind else { unreachable!() };
+    *tag = "html".into();
     let detached = doc.nodes.len();
     doc.nodes.push(crate::html::Node {
         kind: NodeKind::Element {expanded_name:Vec::new(), tag: "html".into(), id: Some("detached".into()), href: None, attrs: Vec::new() },

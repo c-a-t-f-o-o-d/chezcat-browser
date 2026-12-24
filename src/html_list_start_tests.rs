@@ -135,7 +135,7 @@ fn definition_start_leaves_mathml_and_continues_the_html_list() {
         assert_eq!(document.nodes[inside].namespace, Namespace::Html);
         assert_eq!(document.nodes[after].namespace, Namespace::Html);
     }
-    assert!(parse_fragment("<dl><dt>A<svg><g><dd>B</dd></g></svg></dl>", "template", true).is_err());
+    assert_eq!(fragment_shape("<dl><dt>A<svg><g><dd>B</dd></g></svg></dl>", "template"), "<dl><dt>A<svg><g></g></svg></dt><dd>B</dd></dl>");
 }
 
 #[test]
@@ -147,9 +147,9 @@ fn definition_start_keeps_real_node_depth_and_formatting_capacity_admission() {
     assert!(limited("<dl><dt><b>A<dd>B", 7).unwrap_err().contains("node limit"));
     let full = format!("<dl>{}", "<dt>".repeat(MAX_NODES - 2));
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-    assert!(parse_fragment(&format!("{full}<dd>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{full}<dd>"), "div", true).unwrap_err().contains("node limit"));
     let deep = format!("<dl>{}<dd>", "<dt><section>".repeat(MAX_DEPTH));
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -166,9 +166,10 @@ fn definition_start_cancellation_returns_no_prefix_and_fresh_parse_recovers() {
 }
 
 #[test]
-fn definition_start_keeps_later_end_tag_and_unsupported_tree_refusals() {
-    for suffix in ["<table><tr><td>x</td></tr></table>", "<svg></svg>", "<select><input></select>"] {
-        assert!(parse_fragment(&format!("<dl><dt>A<dd>B</dl>{suffix}"), "div", true).is_err(), "{suffix}");
+fn definition_start_keeps_the_list_when_other_content_follows() {
+    for (suffix, expected) in [("<table><tr><td>x</td></tr></table>", "<table><tbody><tr><td>x</td></tr></tbody></table>"),
+        ("<svg></svg>", "<svg></svg>"), ("<select><input></select>", "<select></select><input></input>")] {
+        assert_eq!(fragment_shape(&format!("<dl><dt>A<dd>B</dl>{suffix}"), "div"), format!("<dl><dt>A</dt><dd>B</dd></dl>{expected}"), "{suffix}");
         let fresh = parse_fragment("<dl><dt>A<dd>B", "div", true).unwrap();
         assert_eq!(fresh.nodes[element(&fresh, "dl")].children.len(), 2);
     }
