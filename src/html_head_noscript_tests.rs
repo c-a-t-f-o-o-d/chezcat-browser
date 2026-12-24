@@ -268,8 +268,8 @@ fn head_noscript_body_template_and_foreign_contexts_stay_separate() {
         assert_eq!(children(&document, element(&document, "noscript")), ["p"]);
     }
     for document in documents("<body><svg><noscript>x\0</noscript></svg>") {
-        assert_eq!(document.nodes[element(&document, "noscript")].namespace, Namespace::UnknownForeign);
-        assert_eq!(children(&document, element(&document, "noscript")), ["text x\0"]);
+        assert_eq!(document.nodes[element(&document, "noscript")].namespace, Namespace::Svg);
+        assert_eq!(children(&document, element(&document, "noscript")), ["text x\u{fffd}"]);
     }
 }
 
