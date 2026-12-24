@@ -131,7 +131,7 @@ impl Runtime {
                     | writable_stream::Op::Transform(writable_stream::TransformOp::Constructor))))=>return Ok(()),
                 Some(Function::Native(Builtin::FormData(form_data_api::Op::Constructor)))=>return Ok(()),
                 Some(Function::Native(
-                    Builtin::Headers(headers_api::Op::Constructor)
+                    Builtin::Described(engine_interface_tables::Described::Constructor(_))
                     | Builtin::Request(request_api::Op::Constructor)
                     | Builtin::Response(response_api::Op::Constructor)
                 )) => return Ok(()),

@@ -563,6 +563,8 @@ mod template_literals;
 mod text_encoding;
 #[path = "url_api.rs"]
 mod url_api;
+#[path = "engine_interface_tables.rs"]
+mod engine_interface_tables;
 #[path = "headers_api.rs"]
 mod headers_api;
 #[path = "element_attribute_operations.rs"]
@@ -5272,7 +5274,8 @@ enum Builtin {
     WindowStructuredClone,
     Date(date::Op),
     Url(url_api::Op),
-    Headers(headers_api::Op),
+    Described(engine_interface_tables::Described),
+    HeadersIteratorNext,
     Response(response_api::Op),
     Blob(blob_api::Op),
     MediaSource(media_source::Op),
@@ -11073,8 +11076,8 @@ impl Runtime {
             Some(Function::Native(Builtin::FormData(form_data_api::Op::Constructor))) => {
                 self.form_data_construct(args, new_target, host)
             }
-            Some(Function::Native(Builtin::Headers(headers_api::Op::Constructor))) => {
-                self.headers_construct(args, new_target, host)
+            Some(Function::Native(Builtin::Described(engine_interface_tables::Described::Constructor(index)))) => {
+                self.construct_described(*index, args, new_target, host)
             }
             Some(Function::Native(Builtin::Url(url_api::Op::Constructor(kind)))) => {
                 self.url_construct(*kind, args, host)
@@ -13094,9 +13097,10 @@ impl Runtime {
             Some(Function::Native(Builtin::FormData(operation))) => {
                 return self.form_data_builtin(*operation, args, this, host);
             }
-            Some(Function::Native(Builtin::Headers(operation))) => {
-                return self.headers_builtin(*operation, args, this, host);
+            Some(Function::Native(Builtin::Described(described))) => {
+                return self.call_described(*described, args, this, host);
             }
+            Some(Function::Native(Builtin::HeadersIteratorNext)) => return self.headers_iterator_next(this),
             Some(Function::Native(Builtin::Url(operation))) => {
                 return self.url_builtin(*operation, args, this, host);
             }
@@ -13730,7 +13734,8 @@ impl Runtime {
             | Builtin::Promise(_)
             | Builtin::Date(_)
             | Builtin::Url(_)
-            | Builtin::Headers(_)
+            | Builtin::Described(_)
+            | Builtin::HeadersIteratorNext
             | Builtin::Response(_)
             | Builtin::Blob(_)
             | Builtin::MediaSource(_)

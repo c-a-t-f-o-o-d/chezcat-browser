@@ -169,8 +169,8 @@ fn binding_shape_of_three_interfaces_matches_the_reference() {
 #[test]
 fn binding_time_of_one_million_attribute_reads() {
     let mut realm = Realm::new();
-    assert!(realm.run("var probeNode=document.getElementById('i');"));
-    for (name, call) in [("empty loop", "0"), ("getAttribute", "probeNode.getAttribute('id')"), ("hasAttribute", "probeNode.hasAttribute('id')"), ("tagName", "probeNode.tagName")] {
+    assert!(realm.run("var probeNode=document.getElementById('i'),probeHeaders=new Headers([['a','b']]);"));
+    for (name, call) in [("empty loop", "0"), ("getAttribute", "probeNode.getAttribute('id')"), ("hasAttribute", "probeNode.hasAttribute('id')"), ("tagName", "probeNode.tagName"), ("Headers.get", "probeHeaders.get('a')")] {
         let mut best = Duration::MAX;
         for _ in 0..3 {
             let start = Instant::now();

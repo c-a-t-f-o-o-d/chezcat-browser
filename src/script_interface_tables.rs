@@ -62,9 +62,9 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
     if member.place != Place::Prototype || member.symbol.is_some() { return Some("this place"); }
     match member.kind {
         Kind::Constant(_) => Some("constants"),
-        Kind::Operation { signatures: [signature], .. } =>
+        Kind::Operation { signatures: [signature], .. } if signature.variadic().is_none() =>
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
-        Kind::Operation { .. } => Some("overloads"),
+        Kind::Operation { .. } => Some("overloads and variadic arguments"),
         Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
         Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || value.nullable).then_some("this conversion"),
     }
