@@ -14,17 +14,58 @@ pub(super) type Cached = Option<Source>;
 #[derive(Clone)]
 pub(super) enum Source {
     Pixels(Arc<Bitmap>),
+    /// A picture file with several frames.
+    Frames(Arc<super::super::Animation>),
     /// A vector document with its natural size, drawn again for each use.
     Document(Arc<Vec<u8>>, Point),
 }
 
 impl Source {
+    /// Pixels or frames of a file that is not a document.
+    fn file(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Self> {
+        if !lively(data) { return Ok(Self::Pixels(Arc::new(super::super::decode_checked(data, check)?))); }
+        let image = super::super::decode_asset_checked(data, check)?;
+        Ok(match image.animation {
+            Some(animation) if animation.frames.len() > 1 => Self::Frames(animation),
+            _ => Self::Pixels(image.bitmap),
+        })
+    }
+
+    /// The pixels that it keeps.
+    fn pixels(&self) -> usize {
+        match self {
+            Self::Pixels(bitmap) => bitmap.pixels.len(),
+            Self::Frames(animation) => {
+                let mut frames: Vec<&Arc<Bitmap>> = animation.frames.iter().map(|frame| &frame.bitmap).collect();
+                frames.sort_unstable_by_key(|bitmap| Arc::as_ptr(bitmap));
+                frames.dedup_by_key(|bitmap| Arc::as_ptr(bitmap));
+                frames.iter().map(|bitmap| bitmap.pixels.len()).sum()
+            }
+            Self::Document(..) => 0,
+        }
+    }
+
     fn size(&self) -> Point {
         match self {
             Self::Pixels(bitmap) => (bitmap.width as f64, bitmap.height as f64),
+            Self::Frames(animation) => (animation.frames[0].bitmap.width as f64, animation.frames[0].bitmap.height as f64),
             Self::Document(_, size) => *size,
         }
     }
+}
+
+/// Whether a file that is not a document can have several frames.
+fn lively(data: &[u8]) -> bool {
+    let has = |mark: &[u8]| data.windows(mark.len()).any(|part| part == mark);
+    data.starts_with(b"GIF8") || data.starts_with(b"\x89PNG") && has(b"acTL") || data.starts_with(b"RIFF") && has(b"ANIM")
+}
+
+/// Whether the picture of a data URL can change over time.
+pub(crate) fn data_moves(address: &str) -> bool {
+    let still = |kind: &str| address.trim_start().get(5..).and_then(|rest| rest.get(..kind.len())).is_some_and(|start| start.eq_ignore_ascii_case(kind));
+    if ["image/jpeg", "image/bmp", "image/x-"].into_iter().any(still) { return false; }
+    let bytes = crate::image_data::prepare(address).and_then(|data| data.bytes(&|| Ok(())));
+    bytes.is_ok_and(|bytes| if looks_like(&bytes) { animation::moving(&bytes) } else { lively(&bytes) })
 }
 
 /// A picture file that a page has loaded for its drawings.
@@ -39,9 +80,25 @@ impl LoadedPicture {
             let size = document_size(data, &std::cell::Cell::new(MAX_WORK), check)?;
             return Ok(Self { source: Source::Document(Arc::new(data.to_vec()), size), bytes: data.len() });
         }
-        let bitmap = super::super::decode_checked(data, check)?;
-        let bytes = bitmap.pixels.len() * std::mem::size_of::<u32>();
-        Ok(Self { source: Source::Pixels(Arc::new(bitmap)), bytes })
+        let source = Source::file(data, check)?;
+        let bytes = source.pixels() * std::mem::size_of::<u32>();
+        Ok(Self { source, bytes })
+    }
+
+    /// Whether it changes over time.
+    pub(crate) fn moves(&self) -> bool {
+        match &self.source {
+            Source::Pixels(_) => false,
+            Source::Frames(_) => true,
+            Source::Document(data, _) => animation::moving(data),
+        }
+    }
+
+    /// The first frame alone, which needs less memory.
+    pub(crate) fn still(&self) -> Option<Self> {
+        let Source::Frames(animation) = &self.source else { return None };
+        let source = Source::Pixels(animation.frames[0].bitmap.clone());
+        Some(Self { bytes: source.pixels() * std::mem::size_of::<u32>(), source })
     }
 
     /// The memory that the picture keeps.
@@ -168,10 +225,23 @@ impl Renderer<'_> {
         // An image document never requests external images. A page supplies
         // those of its own drawings.
         let loaded = self.geometry.as_ref().and_then(|values| values[index]).and_then(|value| value.picture.as_ref());
-        let source = match loaded {
-            Some(picture) => Some(picture.source.clone()),
-            None => self.embedded(index)?,
+        let key = if loaded.is_some() { 0 } else {
+            let node = &self.nodes[index];
+            let href = node.attr("href").or_else(|| node.attr("xlink:href")).unwrap_or("");
+            self.work.tick(href.len() / 16 + 1)?;
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(href, &mut hash);
+            std::hash::Hasher::finish(&hash)
         };
+        let source = match (self.playhead.and_then(|playhead| playhead.picture(index, key)), loaded) {
+            (Some(source), _) => source,
+            (None, Some(picture)) => Some(picture.source.clone()),
+            (None, None) => self.embedded(index)?,
+        };
+        if let Some(playhead) = self.playhead {
+            let pixels = source.as_ref().filter(|_| loaded.is_none()).map_or(0, Source::pixels);
+            if playhead.picture(index, key).is_none() { playhead.keep(index, key, &source, pixels); }
+        }
         self.pictures.insert(index, source.clone());
         Ok(source)
     }
@@ -194,6 +264,8 @@ impl Renderer<'_> {
                 let size = document_size(&bytes, &work, check)?;
                 return Ok(Source::Document(Arc::new(bytes), size));
             }
+            // Only a drawing that moves needs all frames.
+            if self.playhead.is_some() { return Source::file(&bytes, check); }
             Ok(Source::Pixels(Arc::new(super::super::decode_checked(&bytes, check)?)))
         })();
         // Broken pictures render nothing, but a cancelled decode still stops.
@@ -203,11 +275,14 @@ impl Renderer<'_> {
             self.work.tick(BROKEN)?;
             return Ok(None);
         };
-        if let Source::Pixels(bitmap) = &source {
-            self.cached += bitmap.pixels.len();
-            if self.cached > MAX_CACHED {
-                return Err("SVG embedded picture limit reached (8 million pixels).".into());
-            }
+        // Too many frames leave the first one.
+        let source = match source {
+            Source::Frames(animation) if self.cached + Source::Frames(animation.clone()).pixels() > MAX_CACHED => Source::Pixels(animation.frames[0].bitmap.clone()),
+            source => source,
+        };
+        self.cached += source.pixels();
+        if self.cached > MAX_CACHED {
+            return Err("SVG embedded picture limit reached (8 million pixels).".into());
         }
         Ok(Some(source))
     }
@@ -249,7 +324,12 @@ impl Renderer<'_> {
         let [a, b, c, d, ..] = space.0;
         let side = |length: f64| if length.is_finite() { length.round().clamp(1., 4096.) as usize } else { 1 };
         let (columns, rows) = (side(w * a.hypot(b)), side(h * c.hypot(d)));
+        let source = match source {
+            Source::Frames(animation) => Source::Pixels(self.playhead.map_or_else(|| animation.frames[0].bitmap.clone(), |playhead| playhead.frame(&animation))),
+            source => source,
+        };
         let bitmap = match source {
+            Source::Frames(_) => return Ok(()),
             Source::Pixels(bitmap) => {
                 let (columns, rows) = (columns.min(bitmap.width), rows.min(bitmap.height));
                 if (columns, rows) == (bitmap.width, bitmap.height) || !style.smooth {
@@ -266,7 +346,10 @@ impl Renderer<'_> {
                 let check = self.work.check;
                 let work = std::cell::Cell::new(self.work.left);
                 let target = Target { canvas: Some((columns, rows)), depth: self.depth + 1, work: Some(&work), ..Target::default() };
-                let drawn = rasterize(&bytes, target, None, check);
+                let drawn = match self.playhead {
+                    Some(playhead) => playhead.within(index, |playhead| rasterize(&bytes, Target { playhead: Some(playhead), ..target }, None, check)),
+                    None => rasterize(&bytes, target, None, check),
+                };
                 check()?;
                 self.work.left = work.get();
                 match drawn {

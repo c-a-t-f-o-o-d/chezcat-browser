@@ -223,7 +223,11 @@ impl App {
         let (_, limit) = file.limits();
         let used: usize = self.svg_sprites.files.iter().filter(|(other, _)| other.slot() == file.slot())
             .map(|(_, state)| if let State::Ready(resource) = state { resource.bytes() } else { 0 }).sum();
-        let result = result.and_then(|resource| {
+        let result = result.map(|resource| match &resource {
+            // Pictures without room for all frames show their first one.
+            Resource::Picture(picture) if used + picture.bytes() > limit => picture.still().map_or(resource.clone(), |still| Resource::Picture(Arc::new(still))),
+            _ => resource,
+        }).and_then(|resource| {
             if used + resource.bytes() > limit { Err(format!("SVG file allowance reached ({} MiB per document).", limit >> 20)) } else { Ok(resource) }
         });
         let state = match result {

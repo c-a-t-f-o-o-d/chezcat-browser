@@ -340,3 +340,36 @@ fn window_shows_the_frames_of_animated_images() {
         assert!(app.native_motion_due().is_none());
     });
 }
+
+#[test]
+fn page_important_rules_stay_above_animated_values() {
+    let mut app = page("<style>.a{fill:lime!important}.b{fill:lime}.c{width:30px!important}#d{fill:bogus!important}</style>
+        <svg id=drawing width=100 height=40><g fill=blue><rect class=a width=20 height=20><set attributeName=fill to=red /></rect>
+        <rect class=b x=20 width=20 height=20><set attributeName=fill to=red /></rect>
+        <rect x=40 width=20 height=20 style='fill:blue!important'><set attributeName=fill to=red /></rect>
+        <rect id=d x=60 width=20 height=20><set attributeName=fill to=red /></rect>
+        <rect class=c y=20 width=10 height=20 fill=red><animate attributeName=width from=60 to=60 dur=9s /></rect></g></svg>", false);
+    let start = started(&app, "drawing");
+    app.poll_svg_motions(start + Duration::from_secs(1));
+    let image = &app.images[&node(&app, "drawing")];
+    assert_eq!([10, 30, 50, 70].map(|x| image.pixels[10 * image.width + x]), [0xff00ff00, RED, 0xff0000ff, RED]);
+    assert_eq!([29, 31].map(|x| image.pixels[30 * image.width + x]), [RED, 0]);
+}
+
+#[test]
+fn window_shows_moving_pictures_in_drawings() {
+    let folder = Folder::page("svg-picture-motion", "<!DOCTYPE html><title>Pictures</title><body style='margin:0'>
+        <svg width=160 height=96><image href=motion.gif width=160 height=96 /></svg><svg id=still width=20 height=20><rect width=20 height=20 /></svg>");
+    native(&folder, |app, wake| {
+        let mut frames = std::collections::HashSet::new();
+        for _ in 0..4 {
+            let seen = frames.clone();
+            let frame = |app: &App| app.native_page_frame().map(|frame| {
+                let at = app.content_top() as usize * frame.canvas.width;
+                frame.canvas.pixels[at..at + 60 * frame.canvas.width].to_vec()
+            });
+            until(app, wake, |app| frame(app).is_some_and(|pixels| !seen.contains(&pixels) && pixels.iter().any(|pixel| *pixel & 0xffffff != 0xffffff)));
+            frames.insert(frame(app).unwrap());
+        }
+    });
+}

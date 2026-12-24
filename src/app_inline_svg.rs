@@ -316,6 +316,7 @@ impl Writer<'_> {
     /// The reference that the renderer follows. An empty one names nothing.
     fn reference(&mut self, tag: &str, address: &str, node: usize) -> Result<String, String> {
         if crate::svg_reference::fragment(address).is_some() || crate::image_data::is_data(address) {
+            self.moves |= matches!(tag, "image" | "feImage") && crate::image::svg_data_moves(address);
             return Ok(address.to_owned());
         }
         let (file, fragment) = address.split_once('#').unwrap_or((address, ""));
@@ -324,6 +325,7 @@ impl Writer<'_> {
             if let Some(Resource::Picture(picture)) = self.files.available.get(&wanted) {
                 let record = self.geometry.last_mut().ok_or("Inline SVG computed geometry is absent.")?;
                 record.set_picture(picture.clone());
+                self.moves |= picture.moves();
             }
             self.files.want(wanted)?;
             return Ok(String::new());

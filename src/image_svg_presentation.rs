@@ -73,6 +73,8 @@ pub(super) fn page_text(key: &str) -> bool {
 pub(super) fn index(key: &str) -> Option<usize> {
     PROPERTIES.iter().position(|(name, _)| *name == key)
 }
+#[cfg(test)]
+pub(super) fn count() -> usize { PROPERTIES.len() }
 pub(super) fn name(index: usize) -> &'static str {
     PROPERTIES[index].0
 }

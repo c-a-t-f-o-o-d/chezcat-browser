@@ -38,6 +38,7 @@ pub(super) fn compute<'a>(
         }
     }
     for d in declarations {
+        if d.important { value.pin(&d.name, &d.value); }
         if !crate::image::SvgStyle::property(&d.name) {
             continue;
         }

@@ -269,3 +269,102 @@ fn svg_files_that_never_change_have_no_animation() {
     }
     assert!(super::super::decode_asset_checked(b"<svg xmlns='http://www.w3.org/2000/svg' width='0' height='5'><set/></svg>", &|| Ok(())).is_err());
 }
+
+const LIME: u32 = 0xff00ff00;
+
+/// One pixel that is red and then lime, for 100 milliseconds each. Zero
+/// repeats without an end.
+fn blinker(plays: Option<u8>) -> String {
+    let mut data = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0".to_vec();
+    if let Some(plays) = plays { data.extend(b"!\xff\x0bNETSCAPE2.0\x03\x01"); data.extend([plays, 0, 0]); }
+    for code in [0x44, 0x4c] {
+        data.extend(b"!\xf9\x04\0\x0a\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02");
+        data.extend([code, 1, 0]);
+    }
+    data.push(b';');
+    format!("data:image/gif,{}", data.iter().map(|byte| format!("%{byte:02X}")).collect::<String>())
+}
+fn embedded(body: &str) -> String {
+    let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='20'>{body}</svg>");
+    format!("data:image/svg+xml,{}", source.bytes().map(|byte| format!("%{byte:02X}")).collect::<String>())
+}
+
+#[test]
+fn svg_animation_shows_the_frames_of_embedded_pictures() {
+    let picture = |href: &str| format!("<image width='20' height='20' href='{href}'/>");
+    let film = Film::new(&picture(&blinker(Some(0))));
+    for (time, color, next) in [(0., RED, 0.1), (0.09, RED, 0.1), (0.1, LIME, 0.2), (0.2, RED, 0.3), (7.35, LIME, 7.4), (0., RED, 0.1)] {
+        assert_eq!((film.color(time), film.next()), (color, Some(next)), "{time}");
+    }
+    let once = Film::new(&picture(&blinker(None)));
+    assert_eq!([(once.color(0.15), once.next()), (once.color(5.), once.next())], [(LIME, Some(0.2)), (LIME, None)]);
+    // A drawing without a clock shows the first frame.
+    assert_eq!(super::decode(film.0.as_bytes(), &|| Ok(())).unwrap().pixels[1005], RED);
+    // The picture of a filter moves as well, and one that nobody sees waits.
+    let filter = Film::new(&format!("<filter id='f' x='0' y='0' width='1' height='1' color-interpolation-filters='sRGB'><feImage href='{}'/></filter><rect width='20' height='20' filter='url(#f)'/>", blinker(Some(0))));
+    assert_eq!((filter.color(0.), filter.color(0.1), filter.next()), (RED, LIME, Some(0.2)));
+    let hidden = Film::new(&format!("<g display='none'>{}</g>", picture(&blinker(Some(0)))));
+    assert_eq!((hidden.color(0.), hidden.next()), (0, None));
+}
+
+#[test]
+fn svg_animation_runs_embedded_documents_at_the_same_time() {
+    let slide = "<rect width='2' height='20' fill='red'><animate attributeName='x' from='0' to='8' dur='4s' fill='freeze'/></rect>";
+    let inner = embedded(slide);
+    let film = Film::new(&format!("<image id='i' width='10' height='20' href='{inner}'/><use href='#i' x='50'/>"));
+    for (time, left) in [(0., 0), (1., 2), (2., 4), (4., 8), (9., 8), (1., 2)] {
+        let image = film.at(time);
+        let reds: Vec<usize> = (0..100).filter(|&x| image.pixels[1000 + x] == RED).collect();
+        assert_eq!(reds, [left, left + 1, left + 50, left + 51], "{time}");
+        assert_eq!(film.next().is_some(), time < 4., "{time}");
+    }
+    // Two levels, with a picture file inside.
+    let deep = Film::new(&format!("<image width='10' height='20' href='{}'/>", embedded(&format!("<image width='10' height='20' href='{}'/>", blinker(Some(0))))));
+    assert_eq!((deep.color(0.), deep.color(0.1), deep.next()), (RED, LIME, Some(0.2)));
+    // An animated address shows another picture.
+    let other = Film::new(&format!("<image width='20' height='20' href='{}'><set attributeName='href' to='{}' begin='1s'/></image>", blinker(None), embedded("<rect width='10' height='20' fill='blue'/>")));
+    assert_eq!([0., 0.5, 1.].map(|time| other.at(time).pixels[1010]), [RED, LIME, 0xff0000ff]);
+}
+
+#[test]
+fn svg_files_with_moving_pictures_move() {
+    let file = |body: &str| super::super::decode_asset_checked(format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>{body}</svg>").as_bytes(), &|| Ok(())).unwrap();
+    let moving = file(&format!("<image width='20' height='20' href='{}'/>", blinker(Some(0))));
+    assert_eq!(moving.bitmap.pixels[0], RED);
+    let timeline = RefCell::new(None);
+    let shown = moving.animation.as_ref().and_then(|animation| animation.film.as_ref()).unwrap().frame(0.1, &timeline, &|| Ok(())).unwrap();
+    assert_eq!(shown.pixels[0], LIME);
+    assert!(file(&format!("<image width='20' height='20' href='{}'/>", embedded("<rect width='9' height='9'/>"))).animation.is_none());
+    assert!(data_moves(&blinker(None)) && !data_moves(&embedded("<rect/>")) && !data_moves("data:image/jpeg,GIF89a") && !data_moves("data:,"));
+}
+
+#[test]
+fn svg_animation_stays_below_important_rules() {
+    const BLUE: u32 = 0xff0000ff;
+    let color = |sheet: &str, attributes: &str| Film::new(&format!("<style>{sheet}</style><rect id='bar' width='10' height='20' fill='blue' {attributes}>
+        <set attributeName='fill' to='red'/></rect>")).color(1.);
+    assert_eq!(color("", ""), RED);
+    assert_eq!(color("rect{fill:lime}", "style='fill:lime'"), RED);
+    assert_eq!(color("rect{fill:lime!important}", "style='fill:blue'"), LIME);
+    assert_eq!(color("rect{fill:lime}", "style='fill:blue!important'"), BLUE);
+    assert_eq!(color("rect{fill:bogus!important;stroke:none!important}", ""), RED);
+    assert_eq!(color("g rect{fill:lime!important}", ""), RED);
+    let width = |rule: &str| Film::new(&format!("<style>#bar{{{rule}}}</style><rect id='bar' width='10' height='20' fill='red'><animate attributeName='width' to='90' dur='2s'/></rect>")).red(1.).unwrap().1;
+    assert_eq!([width(""), width("width:30px"), width("width:30px!important")], [50, 60, 30]);
+}
+
+#[test]
+fn svg_animation_starts_from_the_rules_of_its_file() {
+    let bar = |sheet: &str, style: &str, animation: &str| {
+        let film = Film::new(&format!("<style>{sheet}</style><rect id='bar' width='10' height='20' fill='red' style='{style}'>{animation}</rect>"));
+        film.red(1.).unwrap().1
+    };
+    let by = "<animate attributeName='width' by='40' dur='2s'/>";
+    assert_eq!(bar("", "", by), 30);
+    assert_eq!(bar("rect{width:20px}", "", by), 40);
+    assert_eq!(bar("#bar{width:20px}rect{width:50px}", "", by), 40);
+    assert_eq!(bar("rect{width:20px}", "width:5px", by), 25);
+    assert_eq!(bar("rect{width:bogus}", "", by), 30);
+    // The media of the sheet apply, and other sizes do not.
+    assert_eq!(bar("@media (width:100px){rect{width:20px}}@media (width:9px){rect{width:60px}}", "", by), 40);
+}
