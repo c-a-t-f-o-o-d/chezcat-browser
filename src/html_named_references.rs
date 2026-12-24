@@ -8,65 +8,16 @@ mod data;
 const CANCEL_INTERVAL: usize = 4096;
 type Cancel<'a> = Option<&'a dyn Fn() -> Result<(), String>>;
 
+pub(super) const MAX_NAME_BYTES: usize = data::MAX_NAME_BYTES;
+
 enum Replacement {
     Named(&'static str),
     Numeric(char),
 }
 
-pub(super) fn decode(input: &str, attribute: bool, check: Cancel<'_>) -> Result<String, String> {
-    let mut length = 0usize;
-    walk(input, attribute, check, |part| {
-        length = length.checked_add(part.len()).ok_or("Decoded HTML reference length overflow.")?;
-        Ok(())
-    })?;
-    let mut output = String::new();
-    output.try_reserve_exact(length).map_err(|_| "Cannot reserve decoded HTML reference text.")?;
-    walk(input, attribute, check, |part| {
-        output.push_str(part);
-        Ok(())
-    })?;
-    debug_assert_eq!(output.len(), length);
-    Ok(output)
-}
-
 fn poll(check: Cancel<'_>) -> Result<(), String> {
     if let Some(check) = check { check()?; }
     Ok(())
-}
-
-fn walk(
-    input: &str, attribute: bool, check: Cancel<'_>,
-    mut emit: impl FnMut(&str) -> Result<(), String>,
-) -> Result<(), String> {
-    poll(check)?;
-    let bytes = input.as_bytes();
-    let mut position = 0usize;
-    let mut literal = 0usize;
-    let mut next_check = CANCEL_INTERVAL;
-    while position < bytes.len() {
-        if position >= next_check {
-            poll(check)?;
-            next_check = position.saturating_add(CANCEL_INTERVAL);
-        }
-        if bytes[position] == b'&' {
-            if let Some((replacement, consumed)) = reference(&input[position + 1..], attribute, check)? {
-                emit(&input[literal..position])?;
-                match replacement {
-                    Replacement::Named(value) => emit(value)?,
-                    Replacement::Numeric(value) => {
-                        let mut encoded = [0; 4];
-                        emit(value.encode_utf8(&mut encoded))?;
-                    }
-                }
-                position += 1 + consumed;
-                literal = position;
-                continue;
-            }
-        }
-        position += 1;
-    }
-    emit(&input[literal..])?;
-    poll(check)
 }
 
 #[derive(Clone,Copy)]
@@ -75,10 +26,6 @@ impl ReferenceInput<'_>{
     // Character-reference syntax and the attribute ambiguity exception are
     // ASCII. Other code units terminate a candidate without changing them.
     fn get(self,index:usize)->Option<u8>{match self{Self::Bytes(bytes)=>bytes.get(index).copied(),Self::Units(units)=>units.get(index).and_then(|&unit|u8::try_from(unit).ok())}}
-}
-
-fn reference(input:&str,attribute:bool,check:Cancel<'_>)->Result<Option<(Replacement,usize)>,String>{
-    reference_input(ReferenceInput::Bytes(input.as_bytes()),attribute,check)
 }
 
 fn reference_input(input:ReferenceInput<'_>,attribute:bool,check:Cancel<'_>)->Result<Option<(Replacement,usize)>,String>{
@@ -95,7 +42,11 @@ fn reference_input(input:ReferenceInput<'_>,attribute:bool,check:Cancel<'_>)->Re
     Ok(Some((Replacement::Numeric(numeric_character(number)),position)))
 }
 
-fn named(input:ReferenceInput<'_>,attribute:bool)->Option<(&'static str,usize)>{
+/// The longest name at the start of `input`, its replacement, its length and
+/// whether it ends with a semicolon.
+pub(super) fn longest(input:&[u8])->Option<(&'static str,usize,bool)>{longest_input(ReferenceInput::Bytes(input))}
+
+fn longest_input(input:ReferenceInput<'_>)->Option<(&'static str,usize,bool)>{
     let mut prefix=[0u8;data::MAX_NAME_BYTES];let mut matched=None;
     for index in 0..data::MAX_NAME_BYTES{
         let Some(byte)=input.get(index)else{break;};
@@ -106,7 +57,11 @@ fn named(input:ReferenceInput<'_>,attribute:bool)->Option<(&'static str,usize)>{
         }
         if byte==b';'{break;}
     }
-    let(value,consumed,semicolon)=matched?;
+    matched
+}
+
+fn named(input:ReferenceInput<'_>,attribute:bool)->Option<(&'static str,usize)>{
+    let(value,consumed,semicolon)=longest_input(input)?;
     if attribute&&!semicolon&&input.get(consumed).is_some_and(|byte|byte.is_ascii_alphanumeric()||byte==b'='){return None;}
     Some((value,consumed))
 }
@@ -145,7 +100,19 @@ fn walk_units(input:&[u16],attribute:bool,check:Cancel<'_>,mut emit:impl FnMut(&
     emit(&input[literal..])?;poll(check)
 }
 
-fn numeric_character(number: u32) -> char {
+/// The parse error of a numeric reference before its replacement is chosen.
+pub(super) fn numeric_error(number: u32) -> Option<&'static str> {
+    Some(match number {
+        0 => "null-character-reference",
+        0x110000.. => "character-reference-outside-unicode-range",
+        0xd800..=0xdfff => "surrogate-character-reference",
+        _ if super::tokenizer::noncharacter(number) => "noncharacter-character-reference",
+        9 | 10 | 12 | 0x20..=0x7e | 0xa0.. => return None,
+        _ => "control-character-reference",
+    })
+}
+
+pub(super) fn numeric_character(number: u32) -> char {
     // HTML numeric-reference corrections do not replace undefined C1 controls.
     let corrected = match number {
         0 => 0xfffd,

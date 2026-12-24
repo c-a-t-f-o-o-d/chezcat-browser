@@ -199,7 +199,10 @@ def freeze(cache,materialized):
 
 def request_text(case):
     values=[PROTOCOL,case.kind,case.entry,case.scripting]
-    values.extend(value.encode('utf-8').hex() for value in [case.namespace,case.context,case.source])
+    # A tokenizer request selects its initial state and last start tag instead
+    # of a fragment context.
+    first,second=(case.initial_state,case.last_start_tag or '') if case.kind=='tokenizer' else (case.namespace,case.context)
+    values.extend(value.encode('utf-8').hex() for value in [first,second,case.source])
     return '\n'.join(values)+'\n'
 
 def execute(exe,case,folder,timeout=5):
@@ -223,10 +226,28 @@ def execute(exe,case,folder,timeout=5):
     except (ValueError,UnicodeError) as error:return dict(outcome='harness_blocked',reason='malformed native response: '+str(error))
     return dict(status=status,value=value,diagnostics=diagnostics)
 
+def joined(tokens):
+    """Adjacent character tokens are one token in the fixture format."""
+    output=[]
+    for token in tokens:
+        if token[0]=='Character' and output and output[-1][0]=='Character':output[-1]=['Character',output[-1][1]+token[1]]
+        else:output.append(list(token))
+    return output
+
+def classify_tokens(case,result):
+    if result['diagnostics']!='diagnostics-supported':
+        return dict(outcome='harness_blocked',reason='Required parse diagnostics unavailable')
+    try:value=json.loads(result['value']);actual=(value['tokens'],value['errors'])
+    except (ValueError,KeyError,TypeError) as error:return dict(outcome='harness_blocked',reason='malformed native tokens: '+str(error))
+    if actual[0]!=joined(case.expected):return dict(outcome='fail',reason='native token mismatch',actual=value,comparison='fail')
+    if actual[1]!=(case.errors or []):return dict(outcome='fail',reason='native parse error mismatch',actual=value,comparison='fail')
+    return dict(outcome='pass',comparison='pass')
+
 def classify(case,result):
     if 'outcome' in result:return result
     status=result['status']
     if status in ['fail','harness_blocked']:return dict(outcome=status,reason=result['value'])
+    if case.kind=='tokenizer' and status=='tokens':return classify_tokens(case,result)
     if status not in ['tree','page']:return dict(outcome='harness_blocked',reason='unexpected native result kind')
     match=result['value']==case.expected
     if not match:return dict(outcome='fail',reason='native output mismatch',actual=result['value'],comparison='fail')

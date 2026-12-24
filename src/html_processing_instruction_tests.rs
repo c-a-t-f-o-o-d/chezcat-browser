@@ -23,10 +23,17 @@ fn html_processing_instruction_modes_literal_data_targets_question_end_and_bogus
         ("<?alpha.thing>",Some("comment ?alpha.thing")),("<?bad$eof",Some("comment ?bad$eof")),
         ("<?",None),("<?valid",None),("<?valid data?",None),
     ] {
-        let (token,consumed)=read(input,None).unwrap();
-        assert_eq!(consumed,input.find('>').map_or(input.len(),|i|i+1));
-        let actual=token.into_kind(None).unwrap().map(|kind|shape(&Node{kind,namespace:Namespace::None,children:Vec::new()}));
+        let mut tokenizer=tokenizer::Tokenizer::new();
+        let actual=match tokenizer.next(input,true,false,None).unwrap() {
+            tokenizer::Token::Instruction{target,data}=>Some(format!("PI {target}:{data}")),
+            tokenizer::Token::Comment(data)=>Some(format!("comment {data}")),
+            tokenizer::Token::End=>None,
+            _=>panic!("unexpected token for {input:?}"),
+        };
         assert_eq!(actual.as_deref(),expected,"{input:?}");
+        // The first '>' ends the token, and nothing else is consumed.
+        let rest=match tokenizer.next(input,true,false,None).unwrap() {tokenizer::Token::Characters(text)=>text.into_owned(),_=>String::new()};
+        assert_eq!(rest,input.split_once('>').map_or("",|(_,tail)|tail),"{input:?}");
     }
 }
 

@@ -187,7 +187,9 @@ fn fragment_doctype_does_not_hide_later_unsupported_tree_or_null_input() {
     for context in ["table", "tr", "svg"] {
         assert!(parse_fragment("<!doctype html>", context, true).unwrap_err().contains("element context"));
     }
-    assert!(parse_fragment("<!doctype h\0tml><span>tail</span>", "div", true).unwrap_err().contains("NULL handling"));
+    let nulls = parse_fragment("<!doctype h\0tml><span>tail</span>", "div", true).unwrap();
+    no_doctype(&nulls, "div", true);
+    assert_eq!(nulls.nodes.len(), 3);
     assert!(parse_fragment("<svg><!doctype html><![CDATA[x]]></svg>", "template", true).unwrap_err().contains("declaration/comment"));
 }
 

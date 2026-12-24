@@ -229,8 +229,7 @@ fn script_context_fragments_never_treat_input_end_tags_as_appropriate() {
 
 #[test]
 fn script_data_checked_fragment_guards_remain_explicit() {
-    assert!(parse_fragment("<script>A\0B</script>", "div", false)
-        .unwrap_err().contains("NULL handling outside text-only contexts"));
+    assert_script(&parse_fragment("<script>A\0B</script>", "div", false).unwrap(), "A\u{fffd}B", None);
     assert!(parse_fragment("<plaintext>A</plaintext>", "div", false)
         .unwrap_err().contains("structural, table/select or foreign-content recovery"));
     assert!(parse_fragment("A", "table", false)

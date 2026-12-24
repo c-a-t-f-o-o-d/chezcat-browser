@@ -15291,6 +15291,9 @@ mod loaded_document_clone_tests;
 #[path="script_foreign_content_tests.rs"]
 mod foreign_content_tests;
 #[cfg(test)]
+#[path="script_html_tokenizer_tests.rs"]
+mod html_tokenizer_tests;
+#[cfg(test)]
 #[path="script_template_host_children_tests.rs"]
 mod template_host_children_tests;
 

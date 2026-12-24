@@ -186,7 +186,9 @@ fn heading_starts_keep_rawtext_rcdata_and_other_checked_refusals() {
     for source in ["<select><h1>A", "<h1>A<table><tr></tr></table>", "<h1>A<svg></svg>"] {
         assert!(parse_fragment(source, "div", true).is_err(), "{source}");
     }
-    assert!(parse_fragment("<h1>A<h2>\0", "div", true).unwrap_err().contains("NULL handling"));
+    let nulls = parse_fragment("<h1>A<h2>\0", "div", true).unwrap();
+    assert_eq!(children(&nulls, 0), ["h1", "h2"]);
+    assert!(nulls.nodes[nulls.nodes[0].children[1]].children.is_empty());
     assert!(parse_fragment("<svg><h1></h1></svg>", "template", true).is_err());
 }
 

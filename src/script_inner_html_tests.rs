@@ -286,9 +286,11 @@ root.innerHTML='<p><b>x<div>y';
 if(root.innerHTML!=='<p><b>x</b></p><div><b>y</b></div>')throw 'implied-close reconstruction';
 "#);
     assert_eq!(result.errors,0,"{}",page.report());
-    for source in ["<xmp><img src=x></xmp>","<plaintext><img src=x>","<picture><img src=x></picture>","<b><table><tr><td>held","a\0b"] {
+    for source in ["<xmp><img src=x></xmp>","<plaintext><img src=x>","<picture><img src=x></picture>","<b><table><tr><td>held"] {
         assert!(crate::html::parse_fragment(source, "div", true).is_err(), "{source}");
     }
+    let nulls = crate::html::parse_fragment("a\0b", "div", true).unwrap();
+    assert!(nulls.nodes.len() == 2 && matches!(&nulls.nodes[1].kind, NodeKind::Text(text) if text == "ab"));
     let recovered_p = crate::html::parse_fragment("</p>", "div", true).unwrap();
     assert_eq!(recovered_p.nodes[0].children, [1]);
     assert!(matches!(&recovered_p.nodes[1].kind, NodeKind::Element { tag, attrs, id: None, href: None, .. }

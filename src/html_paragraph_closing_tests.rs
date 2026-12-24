@@ -226,7 +226,9 @@ fn paragraph_block_slice_retains_definition_heading_and_other_checked_refusals()
     for source in ["<p>A<listing>B", "<p>A<xmp>B</xmp>", "<p>A<svg></svg>", "<p>A<table><tr></tr></table>"] {
         assert!(parse_fragment(source, "div", true).is_err(), "{source}");
     }
-    assert!(parse_fragment("<p>A<address>\0", "div", true).unwrap_err().contains("NULL handling"));
+    let nulls = parse_fragment("<p>A<address>\0", "div", true).unwrap();
+    assert_eq!(children(&nulls, 0), ["p", "address"]);
+    assert!(nulls.nodes[nulls.nodes[0].children[1]].children.is_empty());
     assert!(parse_fragment("<svg><g id='a'id='b'></g></svg>", "template", true).is_err());
 }
 

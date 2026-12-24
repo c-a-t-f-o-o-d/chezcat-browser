@@ -284,11 +284,13 @@ fn ordinary_end_preserves_checked_listing_select_table_and_strict_svg_gates() {
         assert!(parse_fragment(&format!("<table></{end}></table>"), "div", true).is_err(), "{end}");
         assert!(parse_fragment(&format!("<svg><g></{end}></g></svg>"), "template", true).is_err(), "{end}");
     }
-    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>", "\0"] {
+    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
         assert!(parse_fragment(&format!("<section>A<object>B</section>C</object>D{suffix}"), "div", true).is_err());
         let fresh = parse_fragment("<section>A<object>B</section>C</object>D", "div", true).unwrap();
         assert_eq!(contents(&fresh, 0), "<section>A<object>BC</object>D</section>");
     }
+    let nulls = parse_fragment("<section>A<object>B\0</section>\0C</object>D\0", "div", true).unwrap();
+    assert_eq!(contents(&nulls, 0), "<section>A<object>BC</object>D</section>");
 }
 
 #[test]

@@ -134,7 +134,9 @@ fn fragment_table_leaves_refuse_non_whitespace_and_all_element_child_recovery() 
         "<template></template>"] {
         assert!(parse_fragment(&format!("<table> \n{content}</table>"), "div", true).is_err(), "{content:?}");
     }
-    assert!(parse_fragment("<table><!--m-->\0</table>", "div", true).unwrap_err().contains("NULL handling"));
+    let nulls = parse_fragment("<table><!--m-->\0</table>", "div", true).unwrap();
+    assert_eq!(nulls.nodes[table(&nulls)].children.len(), 1);
+    assert!(parse_fragment("<table>\0x</table>", "div", true).is_err());
 }
 
 #[test]

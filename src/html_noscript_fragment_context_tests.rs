@@ -15,7 +15,7 @@ fn noscript_fragment_context_nested_enabled_raw_boundary_and_following_nodes(){
 fn noscript_fragment_context_disabled_context_and_nested_markup_keep_real_elements(){
  let d=parse_fragment("<b id=real>&amp;</b>","noscript",false).unwrap();assert!(!d.scripting_enabled);assert_eq!(d.nodes[0].children,[node(&d,"b")]);assert_eq!(d.attr(node(&d,"b"),"id"),Some("real"));assert!(matches!(&d.nodes[d.nodes[node(&d,"b")].children[0]].kind,NodeKind::Text(t)if t=="&"));
  let nested=parse_fragment("<noscript><b id=real>Fallback</b></noscript>","div",false).unwrap();assert!(nested.nodes[node(&nested,"noscript")].children.contains(&node(&nested,"b")));
- assert!(parse_fragment("\0","noscript",false).is_err());
+ assert!(parse_fragment("\0","noscript",false).unwrap().nodes[0].children.is_empty());
 }
 #[test]
 fn noscript_fragment_context_actual_raw_storage_cancel_refusal_and_recovery(){
