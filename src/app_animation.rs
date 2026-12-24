@@ -168,71 +168,35 @@ impl App {
         }
     }
 
-    fn visible_animated_nodes(&self) -> HashSet<usize> {
-        let mut nodes = HashSet::new();
-        if self.animations.is_empty()
-            || !self.images_enabled
-            || self.view != View::Page
-            || self.browser_panel.is_some()
-            || self.resubmission.is_some()
-            || self.pending.as_ref().is_some_and(|load| !load.committed)
-        {
-            return nodes;
+    fn visible_animated_nodes(&self) -> Vec<usize> {
+        if self.animations.is_empty() {
+            return Vec::new();
         }
-        let viewport =
-            crate::paint::ClipRect::new(0, self.scroll, self.width, self.viewport_height());
-        for (index, item) in self.page.items.iter().enumerate() {
-            let (node, rectangle) = match *item {
-                PaintItem::Image {
-                    node,
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } => (node, crate::paint::ClipRect::new(x, y, width, height)),
-                PaintItem::Control(control) => {
-                    let rect = &self.page.controls[control];
-                    (
-                        rect.node,
-                        crate::paint::ClipRect::new(rect.x, rect.y, rect.width, rect.height),
-                    )
-                }
-                _ => continue,
-            };
-            if !self.animations.contains_key(&node) {
-                continue;
-            }
-            let rectangle = rectangle.intersect(viewport);
-            let rectangle = self
-                .page
-                .paint_clip(index)
-                .map_or(rectangle, |clip| rectangle.intersect(clip));
-            if rectangle.right > rectangle.left && rectangle.bottom > rectangle.top {
-                nodes.insert(node);
-            }
-        }
-        nodes
+        self.visible_images(|node| self.animations.contains_key(&node)).into_keys().collect()
     }
 
     pub(super) fn next_image_frame(&self) -> Option<Instant> {
         self.visible_animated_nodes()
             .iter()
             .filter_map(|node| self.animations[node].deadline)
+            .chain(self.next_svg_frame())
+            .chain(self.native_motion_due())
             .min()
     }
 
     fn poll_image_frames_at(&mut self, now: Instant) -> bool {
         let visible = self.visible_animated_nodes();
-        let mut changed = false;
+        let mut changed = self.poll_svg_motions(now);
         for node in visible {
             let player = self.animations.get_mut(&node).unwrap();
             if player.deadline.is_some_and(|due| due <= now) && player.advance(now) {
                 self.images
                     .insert(node, player.animation.frames[player.frame].bitmap.clone());
+                self.native_picture_changed(node, now);
                 changed = true;
             }
         }
+        self.poll_native_motion(now);
         changed
     }
 

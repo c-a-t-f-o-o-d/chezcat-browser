@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "app_animation.rs"]
 mod animation;
+#[path = "app_svg_animation.rs"]
+mod svg_animation;
 #[path = "app_media.rs"]
 mod media_ui;
 #[path = "app_audio.rs"]
@@ -390,6 +392,7 @@ pub struct App {
     image_densities: HashMap<usize, f64>,
     responsive_images: responsive_images::State,
     animations: HashMap<usize, animation::Playback>,
+    svg_motions: svg_animation::Motions,
     media: Option<media_ui::Player>,
     media_worker: Option<crate::media::Worker>,
     embedded_video: Option<media_ui::Embedded>,
@@ -552,6 +555,7 @@ impl App {
             image_densities: HashMap::new(),
             responsive_images: responsive_images::State::default(),
             animations: HashMap::new(),
+            svg_motions: Default::default(),
             media: None,
             media_worker: None,
             embedded_video: None,
@@ -1593,6 +1597,7 @@ impl App {
             page.stop_timers("The operating system could not schedule the timer wake-up.");
         }
         self.animations.clear();
+        self.svg_motions.stop();
         self.events.push(
             "Page timer could not be scheduled; image animations stopped at their current frame."
                 .into(),
@@ -2424,6 +2429,7 @@ impl App {
             let viewports_complete=self.sync_inline_svg_viewports(svg_started);
             if previous_svg_error && svg_complete && viewports_complete && self.status.starts_with("Inline SVG") {self.status="Ready".into();}
         }
+        self.sync_svg_motions();
         self.sync_background_images();
         self.sync_media_controls();
         self.observe_layout();
@@ -3874,7 +3880,7 @@ impl App {
     }
     fn input_viewport(&self) -> Option<&layout::ViewportLayout> {
         if self.native_page_active() {
-            self.native_page_frame().map(|frame| &frame.viewport)
+            self.native_page_frame().map(|frame| &*frame.viewport)
         } else {
             Some(&self.page)
         }
@@ -4456,6 +4462,8 @@ impl App {
 mod opacity_paint;
 #[path = "app_document_paint.rs"]
 mod document_paint;
+#[path = "app_page_motion.rs"]
+pub(crate) mod page_motion;
 #[path = "app_page_presentation.rs"]
 pub(crate) mod page_presentation;
 

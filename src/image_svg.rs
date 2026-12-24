@@ -45,7 +45,10 @@ mod marker;
 mod text;
 #[path="image_svg_text_style.rs"]
 mod text_style;
-#[path="image_svg_text_path.rs"]
+#[path = "image_svg_animation.rs"]
+mod animation;
+pub(crate) use animation::{animates, Timeline};
+#[path = "image_svg_text_path.rs"]
 mod text_path;
 #[path="image_svg_geometry.rs"]
 mod geometry;
@@ -1933,6 +1936,10 @@ struct Renderer<'a> {
     /// Transparent layers that can be used again.
     spare: Vec<Vec<u32>>,
     work: Work<'a>,
+    /// Where moving elements are.
+    motions: HashMap<usize, Matrix>,
+    /// What the animation elements change.
+    frame: animation::Frame,
 }
 
 impl Renderer<'_> {
@@ -2438,8 +2445,19 @@ impl Renderer<'_> {
             + 1;
         self.work.tick(cost.checked_mul(4).ok_or("SVG style work overflow.")?)?;
         let origin=self.nodes[index].parent;
-        computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().and_then(|values|values[index]),
-            origin.and_then(|parent|self.geometry.as_ref().and_then(|values|values[parent])))
+        let mut style = computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().and_then(|values|values[index]),
+            origin.and_then(|parent|self.geometry.as_ref().and_then(|values|values[parent])))?;
+        for (key, value) in self.frame.values.get(&index).into_iter().flatten() {
+            // A value with an error leaves the property as it is.
+            let _ = if geometry::property(key).is_some() {
+                geometry::apply(&mut style, parent, &self.nodes[index].name, key, value, false, index == 0)
+            } else if key == "font-size" {
+                geometry::font_size(&mut style, parent, value, false)
+            } else if key != "transform" {
+                style_property(&mut style, parent, key, value, self.viewport).map(|_| ())
+            } else { Ok(()) };
+        }
+        Ok(style)
     }
 
     /// Make the paints of an element available to what it instantiates.
@@ -2920,6 +2938,8 @@ struct Target<'a> {
     measure: bool,
     /// Embedded documents share the work of the document around them.
     work: Option<&'a std::cell::Cell<usize>>,
+    /// The time to show. Without one, animation elements have no effect.
+    playhead: Option<animation::Playhead<'a>>,
 }
 
 fn rasterize(
@@ -2977,7 +2997,7 @@ fn prepare<'a>(
         check,
     };
     check()?;
-    let nodes = parse_xml(text, geometry.is_none(), &mut work)?;
+    let mut nodes = parse_xml(text, geometry.is_none(), &mut work)?;
     // Inline markup supplies one record per element. Characters use the values
     // of the element that contains them.
     let geometry = match geometry {
@@ -2993,6 +3013,10 @@ fn prepare<'a>(
             Some(records.into_iter().map(|record| (!record.foreign).then_some(record)).collect::<Vec<_>>())
         }
         None => None,
+    };
+    let frame = match target.playhead {
+        Some(playhead) => playhead.apply(&mut nodes, geometry.as_deref(), &mut work)?,
+        None => animation::Frame::default(),
     };
     let root = &nodes[0];
     let view_box = parse_view_box(root)?;
@@ -3076,6 +3100,8 @@ fn prepare<'a>(
         cached: 0,
         depth: target.depth,
         spare: Vec::new(),
+        motions: HashMap::new(),
+        frame,
         work,
     };
     let mut stack = vec![(0usize, Style { window: Some(size), ..Style::default() })];
@@ -3090,6 +3116,11 @@ fn prepare<'a>(
         for &child in renderer.nodes[index].children.iter().rev() {
             stack.push((child, style.clone()));
         }
+    }
+    if let Some(playhead) = target.playhead {
+        let frame = std::mem::take(&mut renderer.frame);
+        renderer.move_targets(playhead, &frame)?;
+        renderer.frame = frame;
     }
     Ok(Prepared::Ready(Box::new(renderer), matrix))
 }
@@ -3586,6 +3617,9 @@ mod length_tests;
 #[cfg(test)]
 #[path="image_svg_paint_recovery_tests.rs"]
 mod paint_recovery_tests;
+#[cfg(test)]
+#[path="image_svg_animation_tests.rs"]
+mod animation_tests;
 #[cfg(test)]
 #[path="image_svg_document_tests.rs"]
 mod document_tests;

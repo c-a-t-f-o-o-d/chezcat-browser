@@ -27,6 +27,7 @@ pub(super) enum Control {
     Stop,
     Seek(i32),
 }
+#[derive(Clone)]
 pub(super) struct ControlState {
     pub playing: bool,
     pub ended: bool,
@@ -37,6 +38,7 @@ pub(super) struct ControlState {
 }
 
 /// Browser-owned snapshot. The page never receives playback state or UI fonts.
+#[derive(Clone)]
 pub(super) struct EmbeddedBar {
     node: usize,
     state: ControlState,
@@ -1094,7 +1096,7 @@ impl App {
             && !self.downloads_open()
     }
     fn media_layout(&self) -> Option<&crate::layout::ViewportLayout> {
-        if self.native_page_active() { self.native_page_frame().map(|frame| &frame.viewport) } else { Some(&self.page) }
+        if self.native_page_active() { self.native_page_frame().map(|frame| &*frame.viewport) } else { Some(&self.page) }
     }
     fn media_has_controls(&self, node: usize) -> bool {
         if self.native_page_active() {

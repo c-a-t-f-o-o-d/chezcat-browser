@@ -36,6 +36,8 @@ pub(super) struct DocumentPainter<'a> {
     pub(super) video_retired: bool,
     pub(super) background_color: &'a dyn Fn(u32) -> u32,
     pub(super) text_color: &'a dyn Fn(&layout::TextRun) -> u32,
+    /// The only part of the canvas that is wanted.
+    pub(super) area: Option<ClipRect>,
 }
 
 impl DocumentPainter<'_> {
@@ -66,18 +68,19 @@ impl DocumentPainter<'_> {
             return true;
         }
         let dy = self.top - self.scroll;
+        let (top, bottom) = self.area.map_or((self.top, self.bottom), |area| (area.top.max(self.top), area.bottom.min(self.bottom)));
         match *item {
             PaintItem::HitBox { .. } => false,
             PaintItem::Control(index) => {
                 let rect = &self.page.controls[index];
                 let y = rect.y + dy;
-                self.view == View::Page && y < self.bottom && y.saturating_add(rect.height) > self.top
+                self.view == View::Page && y < bottom && y.saturating_add(rect.height) > top
             }
             PaintItem::Rect { y, height, .. }
             | PaintItem::RoundedRect { y, height, .. }
             | PaintItem::Image { y, height, .. } => {
                 let y = y + dy;
-                y < self.bottom && y.saturating_add(height) > self.top
+                y < bottom && y.saturating_add(height) > top
             }
             PaintItem::Background { y, height, .. } => {
                 #[cfg(test)]
@@ -85,12 +88,12 @@ impl DocumentPainter<'_> {
                     return true;
                 }
                 let y = y + dy;
-                self.view == View::Page && y < self.bottom && y.saturating_add(height) > self.top
+                self.view == View::Page && y < bottom && y.saturating_add(height) > top
             }
             PaintItem::Text(index) => {
                 let run = &self.page.runs[index];
                 let y = run.y + dy;
-                let vertical = y + run.height() > self.top && y < self.bottom;
+                let vertical = y + run.height() > top && y < bottom;
                 #[cfg(test)]
                 if PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
                     return vertical;
@@ -130,6 +133,7 @@ impl DocumentPainter<'_> {
         let top = self.top;
         let bottom = self.bottom;
         let viewport = crate::paint::ClipRect::new(0, top, self.width, bottom - top);
+        let viewport = self.area.map_or(viewport, |area| viewport.intersect(area));
         // Refuse document paint atomically before any authored pixels, while
         // preserving the independently allocated browser/inspector surface.
         let preflight = if self.page.opacity_unavailable { Err(()) }
@@ -144,6 +148,7 @@ impl DocumentPainter<'_> {
         let paint_refused = preflight.is_err();
         self.page.opacity_draw_refused.set(paint_refused);
         let mut opacity = preflight.unwrap_or(None);
+        canvas.set_clip(self.area);
         canvas.fill_rect(
             0,
             0,
@@ -188,6 +193,7 @@ impl DocumentPainter<'_> {
             let clip = self.page.paint_clip(item_index).map_or(viewport, |clip| {
                 viewport.intersect(clip.translate_y(top - self.scroll))
             });
+            if self.area.is_some() && (clip.right <= clip.left || clip.bottom <= clip.top) { continue; }
             canvas.set_clip(Some(clip));
             match *item {
                 PaintItem::HitBox { .. } => {}

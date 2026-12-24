@@ -1,0 +1,239 @@
+//! Drawings at fixed document times. The expected places and colors follow
+//! from the authored values and the timing model of SMIL 3.
+use super::*;
+use std::cell::RefCell;
+
+const RED: u32 = 0xffff0000;
+
+/// A drawing of 100 by 20 pixels that keeps its timeline between times.
+struct Film(String, RefCell<Option<Timeline>>);
+
+impl Film {
+    fn new(body: &str) -> Self {
+        Self(format!("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='100' height='20'>{body}</svg>"), RefCell::new(None))
+    }
+    /// A red bar of 10 pixels with the given animation elements inside.
+    fn bar(animations: &str) -> Self {
+        Self::new(&format!("<rect id='bar' width='10' height='20' fill='red'>{animations}</rect>"))
+    }
+    fn at(&self, time: f64) -> Bitmap {
+        let playhead = Some(animation::Playhead { timeline: &self.1, time });
+        match rasterize(self.0.as_bytes(), Target { playhead, ..Target::default() }, None, &|| Ok(())) {
+            Ok(SvgRaster::Painted(bitmap)) => bitmap,
+            Ok(SvgRaster::Empty(..)) => panic!("empty: {}", self.0),
+            Err(error) => panic!("{error}: {}", self.0),
+        }
+    }
+    /// Where the red pixels of the middle row begin and how many there are.
+    fn red(&self, time: f64) -> Option<(usize, usize)> {
+        let image = self.at(time);
+        let row = &image.pixels[10 * image.width..11 * image.width];
+        let first = row.iter().position(|pixel| *pixel == RED)?;
+        Some((first, row.iter().filter(|pixel| **pixel == RED).count()))
+    }
+    fn left(&self, time: f64) -> usize {
+        self.red(time).unwrap_or_else(|| panic!("nothing red at {time}: {}", self.0)).0
+    }
+    fn color(&self, time: f64) -> u32 { self.at(time).pixels[1005] }
+    fn next(&self) -> Option<f64> { self.1.borrow().as_ref().and_then(Timeline::next) }
+}
+
+#[test]
+fn svg_animation_moves_an_attribute_between_its_begin_and_end() {
+    let film = Film::bar("<animate attributeName='x' from='10' to='50' begin='1s' dur='4s'/>");
+    assert_eq!([0., 0.999, 1., 2., 3., 4.5, 5., 9.].map(|time| film.left(time)), [0, 0, 10, 20, 30, 45, 0, 0]);
+    let frozen = Film::bar("<animate attributeName='x' from='10' to='50' dur='4s' fill='freeze'/>");
+    assert_eq!([0., 2., 4., 100.].map(|time| frozen.left(time)), [10, 30, 50, 50]);
+    // Going back shows what was there before.
+    assert_eq!([1., 0.].map(|time| frozen.left(time)), [20, 10]);
+    // An image without a clock shows the document without animation.
+    let still = super::decode(frozen.0.as_bytes(), &|| Ok(())).unwrap();
+    assert_eq!(still.pixels[1000], RED);
+}
+
+#[test]
+fn svg_animation_clock_values_and_errors() {
+    for (dur, expected) in [("2s", 50), ("2", 50), ("2000ms", 50), ("00:02", 50), ("00:00:02.0", 50), (" 2s ", 50), (".5s", 0),
+        ("0.05min", 34), ("-2s", 0), ("2 s", 0), ("two", 0), ("00:61", 0)] {
+        let film = Film::bar(&format!("<animate attributeName='x' from='0' to='100' dur='{dur}'/>"));
+        let left = film.at(1.).pixels[1000..1100].iter().position(|pixel| *pixel == RED).unwrap();
+        assert_eq!(left, expected, "{dur}");
+    }
+}
+
+#[test]
+fn svg_animation_repeats_accumulates_and_ends() {
+    let film = Film::bar("<animate attributeName='x' from='0' to='20' dur='1s' repeatCount='2.5' fill='freeze'/>");
+    assert_eq!([0.5, 1., 1.75, 2.25, 2.5, 7.].map(|time| film.left(time)), [10, 0, 15, 5, 10, 10]);
+    let whole = Film::bar("<animate attributeName='x' from='0' to='20' dur='1s' repeatCount='3' accumulate='sum' fill='freeze'/>");
+    assert_eq!([0.5, 1., 1.5, 2.5, 3., 9.].map(|time| whole.left(time)), [10, 20, 30, 50, 60, 60]);
+    let forever = Film::bar("<animate attributeName='x' from='0' to='20' dur='1s' repeatCount='indefinite'/>");
+    assert_eq!(forever.left(86_400.5), 10);
+    let total = Film::bar("<animate attributeName='x' from='0' to='20' dur='1s' repeatDur='1.5s'/>");
+    assert_eq!([1.25, 1.5].map(|time| total.left(time)), [5, 0]);
+    let cut = Film::bar("<animate attributeName='x' from='0' to='20' dur='1s' repeatCount='indefinite' end='1.5s' fill='freeze'/>");
+    assert_eq!([1.25, 1.5, 4.].map(|time| cut.left(time)), [5, 10, 10]);
+    let short = Film::bar("<animate attributeName='x' from='0' to='80' dur='4s' max='1s' fill='freeze'/>");
+    assert_eq!([0.5, 3.].map(|time| short.left(time)), [10, 20]);
+}
+
+#[test]
+fn svg_animation_begins_follow_lists_and_other_elements() {
+    let film = Film::new("<rect width='10' height='20' fill='red'>
+        <animate id='there' attributeName='x' values='0;40' dur='2s' begin='0s;back.end+1s' fill='freeze'/>
+        <animate id='back' attributeName='x' values='40;0' dur='2s' begin='there.end' fill='freeze'/></rect>");
+    // A cycle of five seconds.
+    for turn in [0., 5., 5000.] {
+        assert_eq!([0.5, 1., 2.5, 3., 4.5].map(|time| film.left(turn + time)), [10, 20, 30, 20, 0], "{turn}");
+    }
+    let early = Film::bar("<animate id='a' attributeName='y' to='0' begin='3s' dur='1s'/><set attributeName='x' to='30' begin='a.begin-1s' dur='1s'/>");
+    // The begin is known only when the other element begins.
+    assert_eq!([2.5, 3.5].map(|time| early.left(time)), [0, 0]);
+    let negative = Film::bar("<animate attributeName='x' from='0' to='40' begin='-1s' dur='4s'/>");
+    assert_eq!([0., 1.].map(|time| negative.left(time)), [10, 20]);
+    let over = Film::bar("<set attributeName='x' to='40' begin='-3s' dur='2s' fill='freeze'/>");
+    assert_eq!(over.left(1.), 0);
+    // Events and indefinite begins wait for something that has not happened.
+    for begin in ["indefinite", "click", "bar.click", "missing.end", "nonsense("] {
+        let film = Film::bar(&format!("<set attributeName='x' to='40' begin='{begin}'/>"));
+        assert_eq!((film.left(5.), film.next()), (0, None), "{begin}");
+    }
+    let ended = Film::bar("<set id='a' attributeName='y' to='0' begin='2s' dur='1s'/><set attributeName='x' to='40' end='a.begin'/>");
+    assert_eq!([1., 2.].map(|time| ended.left(time)), [40, 0]);
+}
+
+#[test]
+fn svg_animation_restarts() {
+    let film = |restart: &str| Film::bar(&format!("<animate attributeName='x' from='0' to='40' begin='0s;1s;5s' dur='4s' restart='{restart}'/>"));
+    let (always, idle, never) = (film("always"), film("whenNotActive"), film("never"));
+    assert_eq!([0.5, 2., 4.5, 6.].map(|time| always.left(time)), [5, 10, 35, 10]);
+    assert_eq!([0.5, 2., 4.5, 6.].map(|time| idle.left(time)), [5, 20, 0, 10]);
+    assert_eq!([0.5, 2., 4.5, 6.].map(|time| never.left(time)), [5, 20, 0, 0]);
+}
+
+#[test]
+fn svg_animation_calculation_modes() {
+    let bar = |attributes: &str| Film::bar(&format!("<animate attributeName='x' dur='4s' {attributes}/>"));
+    let at = |film: &Film| [0., 0.5, 1., 2., 3., 3.9].map(|time| film.left(time));
+    assert_eq!(at(&bar("values='0;40;60'")), [0, 10, 20, 40, 50, 59]);
+    assert_eq!(at(&bar("values='0;40;60;' keyTimes='0;.25;1'")), [0, 20, 40, 47, 54, 60]);
+    assert_eq!(at(&bar("values='0;40;60' calcMode='paced'")), [0, 8, 15, 30, 45, 59]);
+    assert_eq!(at(&bar("values='0;40;60' calcMode='discrete'")), [0, 0, 0, 40, 60, 60]);
+    assert_eq!(at(&bar("values='0;40;60' calcMode='discrete' keyTimes='0;.1;.6'")), [0, 40, 40, 40, 60, 60]);
+    // The curve of ease-in-out is symmetric, and slow at both ends.
+    let eased = bar("values='0;80' calcMode='spline' keyTimes='0;1' keySplines='.42 0 .58 1'");
+    assert_eq!([0., 1., 2., 3.].map(|time| eased.left(time)), [0, 11, 40, 70]);
+    // Errors in the lists leave the element without an effect.
+    for wrong in ["values='10;40;60' keyTimes='0;1'", "values='10;40' keyTimes='0;.5'", "values='10;40' keyTimes='.5;1'", "values='10;40;60' keyTimes='0;.8;.5'",
+        "values='10;40' calcMode='spline'", "values='10;40' calcMode='spline' keySplines='0 0 1 2'", "values=''", ""] {
+        assert_eq!(bar(wrong).left(2.), 0, "{wrong}");
+    }
+}
+
+#[test]
+fn svg_animation_adds_to_the_value_below() {
+    let film = |animations: &str| Film::new(&format!("<rect x='20' width='10' height='20' fill='red'>{animations}</rect>"));
+    assert_eq!(film("<animate attributeName='x' by='20' dur='2s'/>").left(1.), 30);
+    assert_eq!(film("<animate attributeName='x' from='10' by='20' dur='2s'/>").left(1.), 20);
+    assert_eq!(film("<animate attributeName='x' to='40' dur='2s'/>").left(1.), 30);
+    assert_eq!(film("<animate attributeName='x' from='0' to='20' additive='sum' dur='2s'/>").left(1.), 30);
+    // The element that began last applies on top of the others.
+    assert_eq!(film("<animate attributeName='x' by='20' begin='1s' dur='2s'/><set attributeName='x' to='50'/>").left(2.), 60);
+    assert_eq!(film("<set attributeName='x' to='50' begin='1s'/><animate attributeName='x' by='20' dur='4s'/>").left(2.), 50);
+}
+
+#[test]
+fn svg_animation_mixes_colors_lists_and_paths() {
+    let color = |attributes: &str| Film::new(&format!("<rect width='100' height='20' style='fill: blue'><animate attributeName='fill' dur='2s' {attributes}/></rect>"));
+    // An animated value wins over the declarations of the element.
+    assert_eq!([0., 1.].map(|time| color("from='red' to='#0f0'").color(time)), [RED, 0xff808000]);
+    assert_eq!(color("from='rgb(255,0,0)' to='none'").color(0.5), RED);
+    assert_eq!(color("to='red'").color(1.), 0xff800080);
+    let opacity = Film::new("<rect width='100' height='20' fill='red'><animate attributeName='opacity' values='1;0' dur='2s'/></rect>");
+    assert_eq!([0., 1.].map(|time| opacity.color(time) >> 24), [255, 128]);
+    let points = Film::new("<polygon fill='red' points='0,0 10,0 10,20 0,20'><animate attributeName='points' dur='2s' to='40 0 50 0 50 20 40 20'/></polygon>");
+    assert_eq!(points.red(1.), Some((20, 10)));
+    let path = Film::new("<path fill='red'><animate attributeName='d' dur='2s' from='M0 0h10v20h-10z' to='M 40,0 h 30 v 20 h -30 z'/></path>");
+    assert_eq!(path.red(1.), Some((20, 20)));
+    let other = Film::new("<path fill='red'><animate attributeName='d' dur='2s' from='M0 0h10v20h-10z' to='M40 0H70V20H40z'/></path>");
+    assert_eq!([0.5, 1.5].map(|time| other.red(time)), [Some((0, 10)), Some((40, 30))]);
+    let units = Film::bar("<animate attributeName='width' from='0' to='40%' dur='2s'/>");
+    assert_eq!(units.red(1.), Some((0, 20)));
+    let words = Film::bar("<animate attributeName='display' values='inline;none' dur='2s'/>");
+    assert_eq!([0.5, 1.5].map(|time| words.red(time)), [Some((0, 10)), None]);
+    let stop = Film::new("<linearGradient id='g'><stop stop-color='red'><animate attributeName='stop-color' to='blue' dur='2s'/></stop></linearGradient>
+        <rect width='100' height='20' fill='url(#g)'/>");
+    assert_eq!([0., 2., 1.].map(|time| stop.color(time)), [RED, RED, 0xff800080]);
+}
+
+#[test]
+fn svg_animation_transforms() {
+    let film = |own: &str, attributes: &str| Film::new(&format!("<rect width='10' height='20' fill='red' transform='{own}'>
+        <animateTransform attributeName='transform' dur='2s' {attributes}/></rect>"));
+    assert_eq!(film("translate(5)", "type='translate' from='0' to='40'").left(1.), 20);
+    assert_eq!(film("translate(5)", "type='translate' from='0 0' to='40 0' additive='sum'").left(1.), 25);
+    assert_eq!(film("translate(5)", "type='translate' by='40'").left(1.), 25);
+    assert_eq!(film("", "type='scale' from='1' to='3'").red(1.), Some((0, 20)));
+    // A quarter turn about the middle of the picture moves the bar to the right.
+    let turned = Film::new("<rect x='40' y='5' width='10' height='10' fill='red'><animateTransform attributeName='transform' type='rotate' from='0 50 10' to='360 50 10' dur='4s' repeatCount='indefinite'/></rect>");
+    assert_eq!([0., 2., 6.].map(|time| turned.left(time)), [40, 50, 50]);
+    assert_eq!(film("translate(5)", "type='sideways' from='0' to='40'").left(1.), 5);
+    let plain = Film::bar("<animate attributeName='transform' from='translate(0)' to='translate(40)' dur='2s'/>");
+    assert_eq!(plain.left(1.), 0);
+}
+
+#[test]
+fn svg_animation_moves_along_paths() {
+    let film = |attributes: &str, inner: &str| Film::new(&format!("<path id='way' d='M0 0H40V0H80' fill='none'/>
+        <rect x='5' width='10' height='20' fill='red' transform='translate(5)'><animateMotion dur='4s' {attributes}>{inner}</animateMotion></rect>"));
+    assert_eq!([0., 1., 2.].map(|time| film("path='M0 0H40H80'", "").left(time)), [10, 30, 50]);
+    assert_eq!(film("", "<mpath href='#way'/>").left(2.), 50);
+    assert_eq!(film("", "<mpath xlink:href='#way'/>").left(1.), 30);
+    assert_eq!(film("values='0,0;20,0;80,0'", "").left(2.), 50);
+    // Vertices are equally far apart in time without the constant pace.
+    assert_eq!(film("values='0,0;20,0;80,0' calcMode='linear'", "").left(2.), 30);
+    assert_eq!(film("path='M0 0H20H80' calcMode='linear'", "").left(2.), 30);
+    assert_eq!(film("path='M0 0H80' calcMode='linear' keyPoints='0;1;.5' keyTimes='0;.5;1'", "").left(2.), 90);
+    assert_eq!(film("from='0,0' to='40,0'", "").left(2.), 30);
+    assert_eq!(film("by='40,0'", "").left(2.), 30);
+    assert_eq!(film("", "<mpath href='#missing'/>").left(2.), 10);
+    // Along a line that goes down, the bar lies on its side.
+    let turned = Film::new("<rect x='0' y='-60' width='20' height='10' fill='red'><animateMotion dur='4s' rotate='auto' path='M0 0V10'/></rect>");
+    assert_eq!(turned.red(2.), Some((50, 10)));
+}
+
+#[test]
+fn svg_animation_targets() {
+    let named = Film::new("<rect id='bar' width='10' height='20' fill='red'/><set href='#bar' attributeName='x' to='40'/>");
+    assert_eq!(named.left(0.), 40);
+    let missing = Film::new("<g><rect width='10' height='20' fill='red'><set href='#nothing' attributeName='x' to='40'/></rect></g>");
+    assert_eq!(missing.left(0.), 0);
+    // Both the definition and its copies move.
+    let copied = Film::new("<defs><rect id='bar' width='10' height='20' fill='red'><set attributeName='width' to='30'/></rect></defs><use href='#bar' x='40'/>");
+    assert_eq!(copied.red(0.), Some((40, 30)));
+    let inherited = Film::new("<g fill='blue'><animate attributeName='fill' values='red' dur='1s'/><rect width='10' height='20'/></g>");
+    assert_eq!((inherited.red(0.5), inherited.red(1.5)), (Some((0, 10)), None));
+    let gone = Film::bar("<discard begin='1s'/>");
+    assert_eq!((gone.red(0.5), gone.red(1.)), (Some((0, 10)), None));
+}
+
+#[test]
+fn svg_animation_tells_when_it_changes_next() {
+    let next = |body: &str, time: f64| { let film = Film::bar(body); film.at(time); film.next() };
+    assert_eq!(next("", 0.), None);
+    let slide = "<animate attributeName='x' from='0' to='40' begin='1s' dur='2s'/>";
+    assert_eq!([0., 1.5, 3.].map(|time| next(slide, time)), [Some(1.), Some(1.5), None]);
+    let steps = "<animate attributeName='x' values='0;20;40;60' calcMode='discrete' dur='4s' repeatCount='indefinite'/>";
+    assert_eq!([0., 1.5, 3.2, 4.1].map(|time| next(steps, time)), [Some(1.), Some(2.), Some(4.), Some(5.)]);
+    assert_eq!(next("<set attributeName='x' to='40'/>", 1.), None);
+    assert_eq!(next("<set attributeName='x' to='40' dur='3s'/>", 1.), Some(3.));
+}
+
+#[test]
+fn svg_animation_work_is_bounded() {
+    let endless = Film::bar("<set id='a' attributeName='x' to='1' dur='.001s' begin='0s;b.end'/><set id='b' attributeName='x' to='2' dur='.001s' begin='a.end'/>");
+    let playhead = |time| Some(animation::Playhead { timeline: &endless.1, time });
+    let draw = |time| rasterize(endless.0.as_bytes(), Target { playhead: playhead(time), ..Target::default() }, None, &|| Ok(()));
+    assert!(draw(10.).is_ok());
+    assert!(draw(1e6).err().unwrap().contains("interval limit"));
+}

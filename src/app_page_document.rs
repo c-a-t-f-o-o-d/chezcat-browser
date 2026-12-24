@@ -18,6 +18,7 @@ pub(crate) struct PageDocument {
     pub(super) viewport_cascade: Option<super::page_presentation::CachedViewportCascade>,
     pub(super) svg: super::inline_svg::WorkerSvg,
     pub(super) script_report: Option<std::sync::Arc<str>>,
+    pub(super) motion: super::page_motion::PageMotion,
 }
 
 impl PageDocument {
@@ -27,7 +28,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), script_report: None }
+        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), script_report: None, motion: Default::default() }
     }
 
     pub(crate) fn turn(&mut self) -> PageTurn<'_> {

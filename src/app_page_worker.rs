@@ -54,6 +54,8 @@ pub(crate) enum Command<C> {
     // Explicit visual input on a stopped page. This has its own paint
     // cancellation token and never changes the document's stopped token.
     PaintStopped(Origin),
+    /// Paint only the moving pictures of the last frame again.
+    Animate(Origin, Box<super::page_motion::Request>),
     SelectHistory(Origin, Traversal),
     ScriptHistory(Origin, i32, i32),
     TraverseSameDocument(Origin, Traversal, i32),
@@ -122,7 +124,7 @@ impl<C> Command<C> {
         match self {
             Install { .. } => "send Install", FinishLoading(_) => "send FinishLoading",
             Timer(_) => "send Timer", Startup(_) => "send Startup", Visibility(..) => "send Visibility", Present(_) => "send Present",
-            PaintStopped(_) => "send PaintStopped",
+            PaintStopped(_) => "send PaintStopped", Animate(..) => "send Animate",
             BeforeUnload(..) => "send BeforeUnload",
             ValidateBeforeUnloadHistory(..) => "send ValidateBeforeUnloadHistory",
             ScriptHistory(..) => "send ScriptHistory", SelectHistory(..) => "send SelectHistory", TraverseSameDocument(..) => "send Traverse",
@@ -151,7 +153,7 @@ impl Completion {
             Visibility => "recv Visibility",
             BeforeUnload(..) => "recv BeforeUnload",
             BeforeUnloadHistory(_) => "recv BeforeUnloadHistory",
-            ScriptHistory(_) => "recv ScriptHistory", Presented { .. } => "recv Presented", HistorySelection(_) => "recv Selection",
+            ScriptHistory(_) => "recv ScriptHistory", Presented { .. } => "recv Presented", Moved(_) => "recv Moved", HistorySelection(_) => "recv Selection",
             HistoryTraversed(_) => "recv Traverse", HistoryFragment(_) => "recv Fragment",
             InitialFragment(_) => "recv InitialFragment", FocusedFragment(_) => "recv FocusFragment",
             NavigationPending(..) => "recv NavigationPending", NavigationAdmitted(_) => "recv NavigationAdmitted",
@@ -233,6 +235,7 @@ pub(crate) enum Completion {
     BeforeUnload(Result<bool, String>, Option<HistoryPresentation>),
     BeforeUnloadHistory(Option<TraversalTarget>),
     Presented { projected: bool },
+    Moved(super::page_motion::Moved),
     HistorySelection(Option<TraversalTarget>),
     ScriptHistory(ScriptHistoryResult),
     HistoryTraversed(Option<HistoryCommit>),
@@ -552,7 +555,7 @@ impl PageWorkers {
                 // A report walks the JavaScript heap. Only purely visual turns
                 // can reuse it. Invalidate even for commands that may fail,
                 // be interrupted or dispatch events without painting.
-                let visual_only = matches!(&command, Command::Present(_) | Command::PaintStopped(_))
+                let visual_only = matches!(&command, Command::Present(_) | Command::PaintStopped(_) | Command::Animate(..))
                     || matches!(&command, Command::NativeInput(_, input) if input.is_hover());
                 if !visual_only {
                     if let Some((_, doc)) = live.as_mut() { doc.script_report = None; }
@@ -574,7 +577,7 @@ impl PageWorkers {
                     })
                 } else { false };
                 let needs_presentation = !obsolete_hover && !observation && valid_basis && !preflight && !matches!(&command,
-                    Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
+                    Command::Animate(..) | Command::Resource(..) | Command::CollectRequests(_) | Command::SelectHistory(..)
                     | Command::ValidateBeforeUnloadHistory(..) | Command::BeginNavigation(..) | Command::CancelNavigation(_));
                 let key_for_text = match &command {
                     Command::NativeInput(_, input) => input.key_down_for_text(),
@@ -821,7 +824,9 @@ impl<C, P> PageWorker<C, P> {
         let previous = self.obsolete_paints.fetch_max(through, Ordering::AcqRel);
         self.interrupt_turn() || (self.busy() && previous < through)
     }
-    pub(crate) fn busy(&self) -> bool { self.outstanding != 0 || self.deferred_resume.is_some() }
+    pub(crate) fn busy(&self) -> bool { self.busy_besides(0) }
+    /// Whether it has more to do than a number of commands that nothing waits for.
+    pub(super) fn busy_besides(&self, idle: usize) -> bool { self.outstanding > idle || self.deferred_resume.is_some() }
     pub(super) fn outstanding(&self) -> usize { self.outstanding }
     pub(crate) fn active_origin(&self) -> Option<Origin> {
         self.active.as_ref().map(|(origin, _)| *origin)
@@ -885,7 +890,7 @@ impl<C, P> PageWorker<C, P> {
             }
             Command::FinishLoading(origin) | Command::Timer(origin) | Command::Startup(origin)
             | Command::Visibility(origin, _) | Command::CollectRequests(origin)
-            | Command::Present(origin) | Command::PaintStopped(origin) | Command::BeforeUnload(origin, _)
+            | Command::Present(origin) | Command::PaintStopped(origin) | Command::Animate(origin, _) | Command::BeforeUnload(origin, _)
             | Command::ValidateBeforeUnloadHistory(origin, _)
             | Command::NetworkResult(origin, _) | Command::FetchBodyReadResult(origin, _)
             | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
@@ -1197,6 +1202,7 @@ fn run<C>(
             Ok(Completion::BeforeUnload(result, view))
         }
         Command::Present(_) | Command::PaintStopped(_) => Ok(Completion::Presented { projected: false }),
+        Command::Animate(_, request) => Ok(Completion::Moved(doc.move_pictures(*request, signal))),
         #[cfg(test)]
         Command::ObserveDocument(_, read) => {
             read(doc);

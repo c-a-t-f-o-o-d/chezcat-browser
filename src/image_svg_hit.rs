@@ -3,6 +3,7 @@
 //! https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty
 use super::*;
 use crate::css::PointerEvents;
+use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -28,19 +29,42 @@ pub(crate) struct DrawnSource {
     pub(crate) elements: Vec<DrawnElement>,
     /// Link elements with their addresses.
     pub(crate) links: Vec<(usize, String)>,
+    /// Whether it has animation elements.
+    pub(crate) moves: bool,
 }
 
 /// A source at the size that layout gave it.
 pub(crate) struct Drawing {
     source: Arc<DrawnSource>,
     size: (usize, usize),
+    /// When its document time began.
+    started: Instant,
     /// None if the drawing exceeds the limits above.
     targets: OnceLock<Option<Targets>>,
 }
 
 impl Drawing {
-    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize)) -> Self {
-        Self { source, size, targets: OnceLock::new() }
+    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), started: Instant) -> Self {
+        Self { source, size, started, targets: OnceLock::new() }
+    }
+
+    pub(crate) fn moves(&self) -> bool { self.source.moves }
+
+    /// Whether two drawings have the same frames.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.size == other.size && self.started == other.started && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
+    }
+
+    pub(crate) fn started(&self) -> Instant { self.started }
+
+    /// The pixels at a document time in seconds. The timeline belongs to this
+    /// drawing and keeps its place between calls.
+    pub(crate) fn frame(&self, time: f64, timeline: &RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
+        let playhead = Some(animation::Playhead { timeline, time });
+        match rasterize(self.source.text.as_bytes(), Target { used: Some(self.size), playhead, ..Target::default() }, Some(&self.source.geometry), check)? {
+            SvgRaster::Painted(bitmap) => Ok(bitmap),
+            SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
+        }
     }
 
     /// Whether this drawing answers for a source at a size.

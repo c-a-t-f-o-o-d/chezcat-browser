@@ -153,7 +153,7 @@ impl App {
 
     /// Says that the displayed page is not complete, and which limit cut it.
     pub(super) fn page_limit_notice(&self) -> Option<String> {
-        let page = if self.native_page_active() { &self.native_page_frame()?.viewport } else { &self.page };
+        let page = if self.native_page_active() { &*self.native_page_frame()?.viewport } else { &self.page };
         page.reached_limit.get()
             .map(|reached| {
                 let effect = if reached.limit.leaves_content_out() { "is not shown" } else { "may be misplaced" };

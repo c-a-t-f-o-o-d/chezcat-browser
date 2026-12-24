@@ -15,6 +15,8 @@ pub(super) struct Source {
     viewport: Option<(usize, usize)>,
     /// Layout draws a MathML root. Its pixels stay valid for the same picture.
     formula: Option<std::sync::Arc<crate::mathml::Picture>>,
+    /// The begin of the document time, which outlives changes of the content.
+    started: std::time::Instant,
 }
 
 // Count each admitted source once per traversal. Previously every SVG root
@@ -28,7 +30,7 @@ struct SourceBudget {
 
 impl SourceBudget {
     fn admit(&mut self, content: &DrawnSource, limit: usize) -> Option<usize> {
-        let DrawnSource { text, geometry, elements, links } = content;
+        let DrawnSource { text, geometry, elements, links, moves: _ } = content;
         let mut bytes = text.capacity().checked_add(std::mem::size_of::<Source>())?
             .checked_add(elements.capacity().checked_mul(std::mem::size_of::<DrawnElement>())?)?
             .checked_add(links.iter().try_fold(0usize, |sum, (_, address)| sum.checked_add(address.capacity())?.checked_add(32))?)?
@@ -185,9 +187,28 @@ fn references(tag: &str, attrs: &[crate::html::Attribute], style: &crate::image:
     Ok(())
 }
 
+/// Elements that an animation needs in the drawing: a path, or what one of
+/// its values names.
+fn animated_references(attrs: &[crate::html::Attribute], out: &mut Vec<String>) -> Result<(), String> {
+    let mut push = |id: &str| -> Result<(), String> {
+        out.try_reserve(1).map_err(|_| "Inline SVG reference reservation failed.")?;
+        out.push(id.to_owned());
+        Ok(())
+    };
+    let link = |name: &crate::html::AttributeName| name.html_is("href") || name.matches(Some("http://www.w3.org/1999/xlink"), "href");
+    let links = attrs.iter().any(|a| a.name.html_is("attributeName") && a.value.trim().ends_with("href"));
+    for attr in attrs {
+        for id in crate::svg_reference::local_urls(&attr.value) { push(id)?; }
+        let value = matches!(attr.name.qualified.as_str(), "values" | "from" | "to");
+        if link(&attr.name) || links && value {
+            for id in attr.value.split(';').filter_map(|part| crate::svg_reference::fragment(part.trim())).filter(|id| !id.is_empty()) { push(id)?; }
+        }
+    }
+    Ok(())
+}
 
 fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties, targets: &mut Targets<'a>, files: &mut Files, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<DrawnSource, String> {
-    let mut writer = Writer { doc, computed, interrupt, files, foreign: Vec::new(), out: String::new(), geometry: Vec::new(), elements: Vec::new(), links: Vec::new(), geometry_bytes: 0,
+    let mut writer = Writer { doc, computed, interrupt, files, foreign: Vec::new(), out: String::new(), geometry: Vec::new(), elements: Vec::new(), links: Vec::new(), moves: false, geometry_bytes: 0,
         backing_seen: Default::default(), defined: Default::default(), wanted: Vec::new() };
     writer.subtree(root)?;
     // Copy only the definitions this island needs, after its own content, so
@@ -240,7 +261,7 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
         append(&mut writer.out, "\"></defs>")?;
     }
     if reopened { append(&mut writer.out, "</svg>")?; }
-    Ok(DrawnSource { text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links })
+    Ok(DrawnSource { text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links, moves: writer.moves })
 }
 
 #[cfg(test)]
@@ -278,6 +299,7 @@ struct Writer<'a> {
     geometry: Vec<crate::image::SvgStyle>,
     elements: Vec<DrawnElement>,
     links: Vec<(usize, String)>,
+    moves: bool,
     geometry_bytes: usize,
     backing_seen: std::collections::HashSet<usize>,
     defined: std::collections::HashSet<String>,
@@ -449,20 +471,28 @@ impl Writer<'_> {
                         link = Some(self.links.len() - 1);
                     }
                     self.record(value, id, link)?;
+                    // Animation elements are read for their attributes.
+                    let moves = crate::image::svg_animates(tag);
+                    self.moves |= moves;
                     if drawn { references(tag, attrs, value, &mut self.wanted)?; }
+                    else if moves || tag == "mpath" { animated_references(attrs, &mut self.wanted)?; }
                     if let Some(id) = doc.attr(id, "id") { self.define(id)?; }
                     append(&mut self.out, "<")?;
                     append(&mut self.out, tag)?;
                     let mut kept = 0usize;
-                    if let Some(address) = address(tag, attrs).filter(|_| drawn) {
-                        let address = self.reference(tag, address, id)?;
+                    if let Some(address) = address(tag, attrs).filter(|_| drawn || moves || tag == "mpath") {
+                        // Other files are never requested for an animation.
+                        let address = if drawn { self.reference(tag, address, id)? }
+                            else { crate::svg_reference::fragment(address).map_or("", |_| address).to_owned() };
                         append(&mut self.out, " href=\"")?;
                         escaped(&mut self.out, &address)?;
                         append(&mut self.out, "\"")?;
                         kept = 1;
                     }
                     for attr in attrs {
-                        let Some(key) = render_attribute(attr).filter(|key| drawn || *key == "id") else { continue };
+                        // Their fill attribute is not a paint.
+                        let key = if moves && attr.name.html_is("fill") { Some("fill") } else { render_attribute(attr) };
+                        let Some(key) = key.filter(|key| drawn || moves || *key == "id") else { continue };
                         // The renderer reads at most this many per element.
                         kept += 1;
                         if kept > 64 { break; }
@@ -473,7 +503,7 @@ impl Writer<'_> {
                         append(&mut self.out, "\"")?;
                     }
                     append(&mut self.out, ">")?;
-                    if !drawn {
+                    if !drawn && tag != "animateMotion" {
                         // Preserve IDs and matching geometry indices in the image tree.
                         // Descriptions, styles and scripts stay in the DOM.
                         append(&mut self.out, "</")?;
@@ -640,10 +670,10 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, images: &mut 
                 continue;
             };
             let formula = page.formulas.get(&node);
-            // The button is the target of its icon.
-            if formula.is_none() && matches!(item, layout::PaintItem::Image { .. }) {
+            // The button is the target of its icon, which only moves.
+            if formula.is_none() && (matches!(item, layout::PaintItem::Image { .. }) || source.content.moves) {
                 if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target)) {
-                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target)));
+                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target, source.started)));
                 }
                 drawings.extend(source.drawing.clone().map(|drawing| (node, drawing)));
             }
@@ -839,6 +869,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                                 }
                             }
                         }
+                        let at = old.as_ref().map_or_else(std::time::Instant::now, |old| old.started);
                         sources.insert(
                             id,
                             Source {
@@ -847,6 +878,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                                 intrinsic,
                                 viewport,
                                 formula: None,
+                                started: at,
                             },
                         );
                     }
@@ -862,7 +894,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                 // Layout supplies the picture. This entry only owns its pixels.
                 let source = previous.remove(&id).filter(|source| source.formula.is_some()).unwrap_or_else(|| {
                     images.remove(&id);
-                    Source { content: Default::default(), drawing: None, intrinsic: None, viewport: None, formula: None }
+                    Source { content: Default::default(), drawing: None, intrinsic: None, viewport: None, formula: None, started }
                 });
                 if sources.try_reserve(1).is_err() {
                     images.remove(&id);

@@ -43,6 +43,7 @@ messages!(COMMANDS, command, Command<()>,
     Command::ValidateBeforeUnloadHistory(..) => "ValidateBeforeUnloadHistory" [],
     Command::Present(_) => "Present" [],
     Command::PaintStopped(_) => "PaintStopped" [],
+    Command::Animate(..) => "Animate" [],
     Command::SelectHistory(..) => "SelectHistory" [],
     Command::ScriptHistory(..) => "ScriptHistory" [],
     Command::TraverseSameDocument(..) => "TraverseSameDocument" [],
@@ -79,6 +80,7 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::BeforeUnload(..) => "BeforeUnload" [],
     Completion::BeforeUnloadHistory(_) => "BeforeUnloadHistory" [],
     Completion::Presented { .. } => "Presented" [],
+    Completion::Moved(_) => "Moved" [],
     Completion::HistorySelection(_) => "HistorySelection" [],
     Completion::ScriptHistory(_) => "ScriptHistory" [],
     Completion::HistoryTraversed(_) => "HistoryTraversed" [],
@@ -114,7 +116,7 @@ fn messages_that_are_not_plain_data_are_known() {
     let origin = Origin { tab, document: 1, generation: 1 };
     assert_eq!(command(&Command::BeforeUnload(origin, ExecutionInterrupt::new())), ("BeforeUnload", &[Interrupt][..]));
     assert_eq!(completion(&Completion::Retired), ("Retired", &[][..]));
-    assert_eq!((COMMANDS.len(), COMPLETIONS.len()), (35, 30));
+    assert_eq!((COMMANDS.len(), COMPLETIONS.len()), (36, 31));
     for list in [COMMANDS, COMPLETIONS] {
         let names: std::collections::BTreeSet<_> = list.iter().map(|(name, _)| name).collect();
         assert_eq!(names.len(), list.len(), "a message is listed twice");
