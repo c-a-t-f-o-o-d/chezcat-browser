@@ -37,7 +37,7 @@ pub(super) fn name(index: usize) -> &'static str {
     PROPERTIES[index].0
 }
 pub(super) fn inherited(key: &str) -> bool {
-    matches!(key, "color" | "fill" | "stroke" | "marker" | "marker-start" | "marker-mid" | "marker-end" | "color-interpolation-filters") || index(key).is_some_and(|index| PROPERTIES[index].1)
+    matches!(key, "color" | "fill" | "stroke" | "marker" | "marker-start" | "marker-mid" | "marker-end" | "color-interpolation-filters" | "image-rendering") || index(key).is_some_and(|index| PROPERTIES[index].1)
 }
 
 fn function(text: &str) -> bool {
