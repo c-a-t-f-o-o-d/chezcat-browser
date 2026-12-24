@@ -245,13 +245,22 @@ impl Tokenizer {
     fn suspend<'a>(&mut self, input: &'a str) -> Result<Token<'a>, String> {
         if !self.in_token && !self.run.is_empty() { return Ok(Token::Characters(self.run.take(input)?)); }
         self.run.own(input)?;
-        let consumed = self.position;
+        Ok(Token::Suspended(self.leave()))
+    }
+
+    /// Let go of the input, which nothing refers to any more. Returns how many
+    /// bytes of it are consumed.
+    pub(super) fn leave(&mut self) -> usize {
+        debug_assert!(self.run.start == self.run.end);
+        let consumed = std::mem::take(&mut self.position);
         self.base += consumed;
         self.inspected = self.inspected.saturating_sub(consumed);
         self.next_check = self.next_check.saturating_sub(consumed);
-        self.position = 0;
-        Ok(Token::Suspended(consumed))
+        consumed
     }
+
+    /// The end of the last token in the input that is presented.
+    pub(super) fn position(&self) -> usize { self.position }
 
     /// Record an error at the current position when a test asks for them.
     pub(super) fn error(&mut self, code: &'static str) -> Result<(), String> {
@@ -393,7 +402,7 @@ impl Tokenizer {
         let tag = std::mem::take(&mut self.tag);
         Ok(Some(Token::Tag(Tag { name: tag.name, id, href, attrs: tag.attrs, closing: tag.closing,
             self_closing: tag.self_closing,
-            duplicate_attributes: tag.duplicates })))
+            duplicate_attributes: tag.duplicates, end: None })))
     }
 
     fn emit_comment<'a>(&mut self, input: &'a str) -> Result<Option<Token<'a>>, String> {

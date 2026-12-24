@@ -1,11 +1,11 @@
 //! The described interfaces over document handles, and the answers that the
 //! binding functions take from them. Register a new interface in INTERFACES.
 use super::*;
-use crate::interface_description::{Assignment, Conversion, Entry, Exposure, Interface, Kind, Member, Place, Registry, Step, Style, Type};
+use crate::interface_description::{Assignment, Conversion, Entry, Exposure, Interface, Kind, Member, Place, Presence, Registry, Signature, Step, Style, Type};
 use crate::javascript::ScriptedOperation;
 use std::sync::LazyLock;
 
-static INTERFACES: &[&Interface<Handles>] = &[&script_element_attribute_methods::ELEMENT];
+static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT];
 
 /// Interfaces whose objects are handles to nodes and other native objects.
 pub(super) struct Handles;
@@ -62,6 +62,7 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
     if member.place != Place::Prototype || member.symbol.is_some() { return Some("this place"); }
     match member.kind {
         Kind::Constant(_) => Some("constants"),
+        Kind::Operation { signatures: [Signature { arguments: [only], .. }], .. } if only.presence == Presence::Variadic && only.ty == Type::DomString => None,
         Kind::Operation { signatures: [signature], .. } if signature.variadic().is_none() =>
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
@@ -117,7 +118,7 @@ pub(super) fn describes(interface: &str, name: &str) -> bool {
 
 impl Described {
     fn new(entry: &'static Entry<Handles>, behavior: Behavior, setter: bool) -> Self {
-        let longest = match entry.member.kind { Kind::Operation { signatures: [signature], .. } => signature.arguments.len(), _ => 0 };
+        let longest = match entry.member.kind { Kind::Operation { signatures: [signature], .. } if signature.variadic().is_none() => signature.arguments.len(), _ => 0 };
         let conversions = (0..=longest).map(|count| entry.member.conversions(count).iter()
             .filter(|conversion| matches!(conversion.step, Step::String(_))).map(|conversion| (conversion.index, true)).collect()).collect();
         Self { entry, behavior, setter, conversions }
@@ -129,6 +130,11 @@ impl Described {
 
     /// The length of a method. An accessor has none of its own.
     pub(super) fn length(&self) -> Option<usize> { matches!(self.entry.member.kind, Kind::Operation { .. }).then(|| self.required()) }
+
+    /// Whether every argument is converted to a string.
+    pub(super) fn variadic(&self) -> bool {
+        matches!(self.entry.member.kind, Kind::Operation { signatures: [signature], .. } if signature.variadic().is_some())
+    }
 
     pub(super) fn conversions(&self, count: usize) -> &[(usize, bool)] { &self.conversions[count.min(self.conversions.len() - 1)] }
 

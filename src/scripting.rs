@@ -26,6 +26,8 @@ include!("scripting_modules_window.rs");
 include!("scripting_modules_network.rs");
 include!("scripting_modules_bindings.rs");
 pub(crate) use script_interface_tables::installation as described_installation;
+#[path = "script_document_write.rs"]
+mod script_document_write;
 
 #[cfg(all(test, windows))]
 pub(crate) static TEST_LOG_OBSERVER: std::sync::Mutex<Option<fn(&str)>> = std::sync::Mutex::new(None);
@@ -357,15 +359,6 @@ impl StartupStep {
 /// Observers hear of this many parsed nodes at a time.
 const PARSER_RECORDS: usize = 4096;
 
-/// What startup still has to do for the markup after a script.
-#[derive(Default)]
-struct UnparsedRest {
-    /// The parsed title, until its element is in the document.
-    title: Option<String>,
-    placed: HashSet<usize>,
-    handlers_full: bool,
-}
-
 struct StartupBudget {
     deadline: Instant,
     steps: usize,
@@ -397,6 +390,7 @@ struct State {
     cookies: std::sync::Arc<crate::cookies::Session>,
     cookie_context_generation: u64,
     dom: DomState,
+    writing: script_document_write::Writing,
     dynamic: DynamicState,
     stylesheets: StylesheetState,
     images: ImagesState,
@@ -520,6 +514,7 @@ impl State {
             cookies: std::sync::Arc::new(crate::cookies::Session::default()),
             cookie_context_generation: 0,
             dom: DomState::default(),
+            writing: script_document_write::Writing::default(),
             dynamic: DynamicState::default(),
             stylesheets: StylesheetState::default(),
             images: ImagesState::default(),
@@ -2000,6 +1995,10 @@ impl Page {
                 if !doc.nodes.connected(node) || !html_script_element(doc, node) {
                     continue;
                 }
+                if doc.nodes.cut_script() == Some(node) {
+                    Bridge { doc, forms, state: &mut self.state }.never_start(node);
+                    continue;
+                }
                 let type_work = doc.attr(node, "type").map_or(0, str::len);
                 if let Err(error) = self.state.work(type_work.saturating_add(doc.nodes[node].children.len())) {
                     self.state.error("Parser script preparation scan", &error);
@@ -2028,15 +2027,14 @@ impl Page {
         // come before it. The loader needed the whole tree, and so did the
         // preparation above.
         let first = sequence.iter().map_while(|step| step.parser_node(sources)).next();
-        let mut unparsed = None;
         if let Some(first) = first.filter(|&node| doc.nodes.logs_script(node)) {
             doc.nodes.rewind_to_script(first);
             self.state.dom_committed();
             self.state.dirty = true;
             self.state.layout_changed();
-            let mut rest = UnparsedRest::default();
+            let mut rest = script_document_write::Unparsed::default();
             if matches!(self.state.title_element(doc), Ok(None)) { rest.title = Some(std::mem::take(&mut doc.title)); }
-            unparsed = Some(rest);
+            self.state.writing.rest = Some(Box::new(rest));
         }
         let mut next = Some(0);
         while let Some(node) = next {
@@ -2076,30 +2074,46 @@ impl Page {
         // A repeated module URL shares the first element's completion, even
         // when the parser rejected the module or evaluation exhausted a limit.
         let mut module_results = std::collections::HashMap::<&str, bool>::new();
-        'steps: for step in sequence.into_iter().chain(inline_error_steps) {
+        let mut steps: VecDeque<StartupStep> = sequence.into_iter().chain(inline_error_steps).collect();
+        'steps: while let Some(mut step) = steps.pop_front() {
             if self.execution_interrupted() {
                 break;
             }
+            if step.parser_node(sources).is_some_and(|node| self.state.writing.dropped(node)) { continue; }
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
             let Some((mut host_copy, mut host_work)) = self.begin_startup_job(&budget) else { break };
-            if let Some(rest) = &mut unparsed {
-                let script = step.parser_node(sources).filter(|_| self.state.ready == "loading");
-                let mut records = self.continue_document(doc, policy, script, rest).into_iter();
-                if script.is_none() { unparsed = None; }
-                // Observers get the records in parts, each in a job of its own.
-                while records.len() > 0 {
-                    let mut bridge = Bridge { doc, forms, state: &mut self.state };
-                    if let Err(error) = self.runtime.queue_parser_changes(records.by_ref().take(PARSER_RECORDS), &mut bridge) {
-                        self.state.error("Parser mutation records", &error);
-                        break;
-                    }
-                    self.microtask_checkpoint(doc, forms);
+            if self.state.writing.took_over() && self.state.writing.rest.is_some() {
+                // The parser tells which script comes next.
+                steps.push_front(step);
+                step = loop {
+                    let observed = self.runtime.observes_children();
+                    let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
+                    self.install_added_handlers(doc);
+                    if !self.deliver_parser_records(doc, forms, part.records, &mut budget, &mut host_copy, &mut host_work) { break 'steps; }
+                    let parsing = steps.iter().position(|step| matches!(step, StartupStep::Interactive)).unwrap_or(steps.len());
+                    let Some(node) = part.script else {
+                        // The other scripts are not part of the document.
+                        self.state.writing.rest = None;
+                        steps.drain(..parsing);
+                        let Some(step) = steps.pop_front() else { break 'steps };
+                        break step;
+                    };
+                    let known = steps.iter().take(parsing).position(|step| step.parser_node(sources) == Some(node));
+                    if let Some(step) = known.and_then(|at| steps.remove(at)) { break step; }
+                    if !self.state.writing.wrote_script(node) { continue; }
+                    self.run_written_script(doc, forms, node);
+                    self.install_added_handlers(doc);
                     self.charge_startup_job(&mut budget, host_copy, host_work);
                     if self.execution_interrupted() { break 'steps; }
                     let Some(next) = self.begin_startup_job(&budget) else { break 'steps };
                     (host_copy, host_work) = next;
-                }
+                };
+            } else if self.state.writing.rest.is_some() {
+                let script = step.parser_node(sources).filter(|_| self.state.ready == "loading");
+                let records = self.continue_document(doc, script);
+                if script.is_none() { self.state.writing.rest = None; }
+                if !self.deliver_parser_records(doc, forms, records, &mut budget, &mut host_copy, &mut host_work) { break; }
             }
             // Result and readiness listeners share the startup allowance.
             match step {
@@ -2135,7 +2149,7 @@ impl Page {
                             (host_copy, host_work) = next;
                         }
                         let event = if loaded { "load" } else { "error" };
-                        self.dispatch_to(doc, forms, node_handle(source.node), event, false, false);
+                        self.dispatch_parser_event(doc, forms, source.node, event);
                     }
                 }
                 StartupStep::ExternalError { node, meta_referrer_policy } => {
@@ -2143,7 +2157,7 @@ impl Page {
                         apply_parser_snapshot(doc, meta_referrer_policy);
                         self.state.parser_referrer_cursor = ordered_parser_steps.then_some(node);
                     }
-                    self.dispatch_to(doc, forms, node_handle(node), "error", false, false);
+                    self.dispatch_parser_event(doc, forms, node, "error");
                 }
                 StartupStep::Interactive => {
                     apply_parser_snapshot(doc, final_meta_referrer_policy);
@@ -2151,16 +2165,30 @@ impl Page {
                 }
             }
             self.state.parser_referrer_cursor = None;
+            self.install_added_handlers(doc);
             self.charge_startup_job(&mut budget, host_copy, host_work);
         }
         // The markup is complete, so a script that stops the startup does not
         // cut the document short. Nor does a navigation, which gives this
         // document back when it fails.
-        if let Some(mut rest) = unparsed {
+        if self.state.writing.rest.is_some() {
             let signal = self.state.execution_interrupt.clone();
             if signal.is_some() { self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new()); }
             self.begin_job();
-            let records = self.continue_document(doc, policy, None, &mut rest);
+            let mut records = Vec::new();
+            if self.state.writing.took_over() {
+                let observed = self.runtime.observes_children();
+                loop {
+                    let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
+                    records.extend(part.records);
+                    let Some(script) = part.script else { break };
+                    Bridge { doc, forms, state: &mut self.state }.never_start(script);
+                }
+                self.install_added_handlers(doc);
+            } else {
+                records = self.continue_document(doc, None);
+            }
+            self.state.writing.rest = None;
             // The next job calls the observers.
             let queued = self.runtime.queue_parser_changes(records.into_iter(), &mut Bridge { doc, forms, state: &mut self.state });
             if let Err(error) = queued { self.state.error("Parser mutation records", &error); }
@@ -2206,36 +2234,43 @@ impl Page {
         }
     }
 
+    /// Report the outcome of a script. The parser can still be waiting for it.
+    fn dispatch_parser_event(&mut self, doc: &mut Document, forms: &mut Forms, script: usize, event: &str) {
+        let point = (self.state.ready == "loading").then_some(script);
+        let writing = self.state.writing.enter(point);
+        self.dispatch_to(doc, forms, node_handle(script), event, false, false);
+        self.state.writing.leave(writing);
+    }
+
+    /// Observers get the records in parts, each in a job of its own. False
+    /// ends the startup.
+    fn deliver_parser_records(&mut self, doc: &mut Document, forms: &mut Forms, records: Vec<NativeChildListChange>,
+        budget: &mut StartupBudget, host_copy: &mut usize, host_work: &mut usize) -> bool {
+        let mut records = records.into_iter();
+        while records.len() > 0 {
+            let mut bridge = Bridge { doc, forms, state: &mut self.state };
+            if let Err(error) = self.runtime.queue_parser_changes(records.by_ref().take(PARSER_RECORDS), &mut bridge) {
+                self.state.error("Parser mutation records", &error);
+                return true;
+            }
+            self.microtask_checkpoint(doc, forms);
+            self.charge_startup_job(budget, *host_copy, *host_work);
+            if self.execution_interrupted() { return false; }
+            let Some(next) = self.begin_startup_job(budget) else { return false };
+            (*host_copy, *host_work) = next;
+        }
+        true
+    }
+
     /// Put the parsed nodes up to the end tag of a script in place, or all
     /// that are left. Returns the changes that observers have to hear of.
-    fn continue_document(&mut self, doc: &mut Document, policy: &crate::csp::PolicySet, script: Option<usize>, rest: &mut UnparsedRest) -> Vec<NativeChildListChange> {
+    fn continue_document(&mut self, doc: &mut Document, script: Option<usize>) -> Vec<NativeChildListChange> {
         let state = &mut self.state;
-        let (mut added, mut moves) = (Vec::new(), Vec::new());
+        let mut moves = Vec::new();
         let observed = self.runtime.observes_children();
-        let subtree = |nodes: &crate::html::NodeStore, root: usize| {
-            let mut all = vec![root];
-            let mut at = 0;
-            while let Some(&node) = all.get(at) { all.extend(&nodes[node].children); at += 1; }
-            all
-        };
         let changed = doc.nodes.replay_to_script(script, &mut |nodes, played| {
-            let moved = match played {
-                crate::html::Played::Move(moved) => moved,
-                crate::html::Played::Attribute(node, name) => { added.push((node, Some(name))); return; }
-            };
-            if observed { moves.push(moved); }
-            if let Some(from) = moved.from.filter(|_| !state.ranges.is_empty()) {
-                state.ranges_remove(from.parent, from.position, 1, &subtree(nodes, moved.node));
-            }
-            let Some(to) = moved.to else { return };
-            state.ranges_insert(to.parent, to.position, 1);
-            if moved.from.is_none() && rest.placed.insert(moved.node) { added.push((moved.node, None)); }
-            // A script may have taken the parent out of the document.
-            let detached = state.detached_nodes.contains(&to.parent);
-            if detached == state.detached_nodes.contains(&moved.node) { return; }
-            for node in subtree(nodes, moved.node) {
-                if detached { state.detached_nodes.insert(node); } else { state.detached_nodes.remove(&node); }
-            }
+            let moved = state.follow_parser(nodes, played);
+            if observed { moves.extend(moved); }
         });
         if !changed { return Vec::new(); }
         state.dom_committed();
@@ -2243,35 +2278,14 @@ impl Page {
         state.layout_changed();
         // The window shows the parsed title with its element, unless a script
         // made a title before it.
-        match state.title_element(doc) {
-            Ok(Some(title)) if !rest.placed.contains(&title) => rest.title = None,
-            Ok(None) if script.is_some() => {}
-            _ => if let Some(title) = rest.title.take().filter(|_| doc.title.is_empty()) { doc.title = title; },
-        }
-        for (node, only) in added {
-            if rest.handlers_full { break; }
-            if let Err(error) = self.state.work(1) {
-                self.state.error("inline handler scan", &error);
-                break;
-            }
-            let apart = doc.nodes.ancestors(node).skip(1).any(|ancestor| doc.inert_children(ancestor));
-            if apart || doc.nodes.connected(node) && !doc.active(node) { continue; }
-            rest.handlers_full = !self.install_content_handlers(doc, policy, node, only.as_deref());
-        }
-        let handle = |node: usize| if node == 0 { DOCUMENT } else { node_handle(node) };
-        let mut records = Vec::new();
-        for moved in moves {
-            // The contents of a template are another tree.
-            if doc.nodes.ancestors(moved.node).skip(1).any(|ancestor| doc.parked_template(ancestor)) { continue; }
-            for (place, added) in [(moved.from, false), (moved.to, true)] {
-                let Some(place) = place else { continue };
-                let nodes = vec![handle(moved.node)];
-                let (added, removed) = if added { (nodes, Vec::new()) } else { (Vec::new(), nodes) };
-                records.push(NativeChildListChange { target: handle(place.parent), added, removed,
-                    previous: place.previous.map(handle), next: place.next.map(handle) });
-            }
-        }
-        records
+        let title = match state.title_element(doc) {
+            Ok(Some(title)) if !state.parser_placed(title) => { state.take_parsed_title(); None }
+            Ok(None) if script.is_some() => None,
+            _ => state.take_parsed_title().filter(|_| doc.title.is_empty()),
+        };
+        if let Some(title) = title { doc.title = title; }
+        self.install_added_handlers(doc);
+        script_document_write::parser_records(doc, moves)
     }
 
     /// Compile the event handler attributes of an element that the parser
@@ -4608,6 +4622,8 @@ impl Host for Bridge<'_> {
         self.prepare_connected_dynamic_script(node)
     }
 
+    fn parse_written_markup(&mut self, observed: bool) -> Option<crate::javascript::WrittenMarkup> { self.parse_written_text(observed) }
+
     fn finish_inline_classic(&mut self, node: usize, previous: Option<usize>, error: Option<&str>) {
         self.state.current_script = previous;
         if let Some(error) = error {
@@ -6372,6 +6388,7 @@ impl Host for Bridge<'_> {
     }
 
     fn variadic_string_arguments(&self, object:u32, method:&str) -> bool {
+        if let Some(described) = script_interface_tables::operation(method) { return described.variadic(); }
         let method=script_class_list::operation(method).unwrap_or(method);
         self.class_list_receiver(object) && matches!(method,"add"|"remove")
     }

@@ -9,6 +9,7 @@ use super::node_store::{Moved, NodeStore};
 use super::{Attribute, NodeKind};
 use crate::dom_string::DomString;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A parent and the child in front of which a node goes.
 type Spot = (u32, Option<u32>);
@@ -34,10 +35,15 @@ pub(crate) struct ConstructionLog {
     done: usize,
     /// Where the log has the end tag of a script.
     scripts: HashMap<usize, usize>,
+    /// The source of the document, for a script that writes into it.
+    source: Option<Arc<str>>,
 }
 
 /// What the parser did, for those that follow the document.
+#[derive(Debug)]
 pub(crate) enum Played {
+    /// A node that did not exist before.
+    New(usize),
     Move(Moved),
     /// An element got this attribute from a repeated tag.
     Attribute(usize, String),
@@ -91,6 +97,16 @@ impl NodeStore {
     pub(crate) fn logs_script(&self, script: usize) -> bool {
         self.log.as_ref().is_some_and(|log| log.scripts.contains_key(&script))
     }
+
+    /// Keep the source for as long as there is a log.
+    pub(super) fn log_source(&mut self, source: &str) {
+        if let Some(log) = &mut self.log { log.source = Some(source.into()); }
+    }
+
+    /// End the log at the present state of the document. The nodes after it
+    /// stay without a parent. Returns the source, which has to be parsed again
+    /// from here on.
+    pub(crate) fn end_log(&mut self) -> Option<Arc<str>> { self.log.take()?.source }
 
     /// Take back what the parser did after the end tag of this script. This is
     /// for a document that nothing but the parser has changed.

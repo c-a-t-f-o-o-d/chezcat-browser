@@ -10,6 +10,9 @@ use tokenizer::{Token, Tokenizer};
 mod body;
 #[path = "html_tree_formatting.rs"]
 mod formatting;
+#[path = "html_live_parser.rs"]
+mod live;
+pub(crate) use live::LiveParser;
 #[path = "html_tree_modes.rs"]
 mod modes;
 #[path = "html_tree_nodes.rs"]
@@ -95,12 +98,20 @@ struct Builder<'a> {
     structured: bool,
     /// Write down the changes after the first script.
     log_scripts: bool,
+    /// Stop at the end tag of a script, and at which script it stopped.
+    pauses: bool,
+    paused: Option<usize>,
+    /// The distance from a position in the present input to the same position
+    /// in the source of the document.
+    shift: Option<isize>,
+    /// The elements that an earlier parse made, by the end of their tags.
+    known: live::Known,
 }
 
 /// Build a tree and report which node is the document type.
 pub(super) fn build(input: &str, options: Options<'_>) -> Result<(Document, Option<usize>), String> {
     let mut builder = Builder::new(options)?;
-    builder.run(input)?;
+    builder.run(input, true)?;
     builder.finish()
 }
 
@@ -109,8 +120,10 @@ pub(super) fn build(input: &str, options: Options<'_>) -> Result<(Document, Opti
 pub(super) fn build_document(input: &str, options: Options<'_>) -> Result<Document, String> {
     let mut builder = Builder::new(options)?;
     builder.log_scripts = builder.options.scripting;
-    builder.run(input)?;
-    Ok(builder.finish()?.0)
+    builder.run(input, true)?;
+    let mut document = builder.finish()?.0;
+    document.nodes.log_source(input);
+    Ok(document)
 }
 
 /// Build body content without implied elements, or a document when the markup
@@ -120,7 +133,7 @@ pub(super) fn build_plain(input: &str) -> Result<Document, String> {
     let mut builder = Builder::new(options(Some(FragmentContext { mode: DocumentMode::Quirks, ..FragmentContext::html("body") })))?;
     builder.plain = true;
     builder.doc = Tree::new("#document", DocumentMode::Quirks)?;
-    builder.run(input)?;
+    builder.run(input, true)?;
     Ok(if builder.structured { build(input, options(None))? } else { builder.finish()? }.0)
 }
 
@@ -130,7 +143,7 @@ pub(super) fn build_with_errors(input: &str, options: Options<'_>)
 {
     let mut builder = Builder::new(options)?;
     builder.tokenizer.record_errors();
-    builder.run(input)?;
+    builder.run(input, true)?;
     let errors = builder.tokenizer.errors().to_vec();
     Ok((builder.finish()?.0, errors))
 }
@@ -208,6 +221,10 @@ impl<'a> Builder<'a> {
             plain: false,
             structured: false,
             log_scripts: false,
+            pauses: false,
+            paused: None,
+            shift: None,
+            known: live::Known::default(),
         };
         let Some(context) = context else { return Ok(builder) };
         let state = match context.html_name() {
@@ -226,14 +243,17 @@ impl<'a> Builder<'a> {
         Ok(builder)
     }
 
-    fn run(&mut self, input: &str) -> Result<(), String> {
+    /// Process the input to its end or to a pause. Returns how many bytes are
+    /// consumed. More input can follow unless this is the `last`.
+    fn run(&mut self, input: &str, last: bool) -> Result<usize, String> {
         let check = self.options.check;
         for count in 0usize.. {
             if self.structured { break; }
+            if self.paused.is_some() { return Ok(self.tokenizer.leave()); }
             if count % 16 == 0 { check()?; }
             let foreign = !self.stack.is_empty() && self.adjusted_namespace() != Namespace::Html;
-            let more = match self.tokenizer.next(input, true, foreign, Some(check)) {
-                Ok(Token::Suspended(_)) => unreachable!("The complete input was presented."),
+            let more = match self.tokenizer.next(input, last, foreign, Some(check)) {
+                Ok(Token::Suspended(consumed)) => return Ok(consumed),
                 Ok(token) => self.token(token),
                 Err(error) => Err(error),
             };
@@ -245,7 +265,7 @@ impl<'a> Builder<'a> {
                 Err(error) => return Err(error),
             }
         }
-        Ok(())
+        Ok(input.len())
     }
 
     /// Process one token. The end of the input returns false.
@@ -260,7 +280,10 @@ impl<'a> Builder<'a> {
                 self.characters(text)?;
             }
             Token::Tag(tag) if tag.closing => self.end_tag(tag)?,
-            Token::Tag(tag) => self.start_tag(tag)?,
+            Token::Tag(mut tag) => {
+                tag.end = self.shift.and_then(|shift| self.tokenizer.position().checked_add_signed(shift));
+                self.start_tag(tag)?;
+            }
             Token::Comment(data) => { let data = tokenizer::owned(data)?; self.markup(NodeKind::Comment(data.into()))?; }
             Token::Instruction { target, data } => self.markup(NodeKind::ProcessingInstruction { target, data: data.into() })?,
             Token::Doctype(token) => self.doctype(token)?,
@@ -391,8 +414,15 @@ impl<'a> Builder<'a> {
     }
 
     fn allocate(&mut self, kind: NodeKind, namespace: Namespace) -> Result<usize, String> {
-        if self.doc.nodes.len() >= self.options.nodes { return self.node_limit(); }
-        self.doc.create(kind, namespace)
+        // Text of the source is as before. The rest is new to the document.
+        let new = self.shift.is_none() || matches!(kind, NodeKind::Element { .. });
+        let node = match self.known.spare() {
+            Some(node) => { self.doc.renew(node, kind, namespace); node }
+            None if self.doc.nodes.len() >= self.options.nodes => return self.node_limit(),
+            None => self.doc.create(kind, namespace)?,
+        };
+        if new { self.doc.report_new(node)?; }
+        Ok(node)
     }
 
     fn push_open(&mut self, node: usize) -> Result<(), String> {
@@ -402,7 +432,6 @@ impl<'a> Builder<'a> {
     }
 
     fn create(&mut self, tag: &mut Tag, namespace: Namespace, place: Place) -> Result<usize, String> {
-        if self.doc.nodes.len() >= self.options.nodes { return self.node_limit(); }
         let unsafe_nonce = tag.duplicate_attributes && matches!(tag.name.as_str(), "script" | "style" | "link");
         let kind = if namespace == Namespace::Html {
             let mut attrs = Vec::new();
@@ -410,7 +439,11 @@ impl<'a> Builder<'a> {
             attrs.extend(tag.attrs.drain(..).map(|(name, value)| Attribute::unqualified(name, value)));
             NodeKind::Element { tag: tokenizer::copy(&tag.name)?, expanded_name: Vec::new(), id: tag.id.take(), href: tag.href.take(), attrs }
         } else { foreign_content::element(tag, namespace)? };
-        let node = self.allocate(kind, namespace)?;
+        let node = match self.known.take(&self.doc, tag.end, &kind, namespace) {
+            Some(node) => node,
+            None => self.allocate(kind, namespace)?,
+        };
+        self.known.note(tag.end, node)?;
         self.doc.insert(node, place)?;
         if unsafe_nonce { self.doc.mark_unsafe_nonce(node)?; }
         if self.options.details && !self.named_details && namespace == Namespace::Html && self.doc.is_details(node) {
@@ -566,8 +599,15 @@ impl<'a> Builder<'a> {
     /// The parser reached the end tag of an element. If it is a script, the
     /// script runs with the document as it is now.
     fn end_script(&mut self, node: usize) -> Result<(), String> {
-        if !self.log_scripts || foreign_content::resource_name(&self.doc.nodes[node]) != "script" { return Ok(()); }
+        if !self.log_scripts && !self.pauses || foreign_content::resource_name(&self.doc.nodes[node]) != "script" { return Ok(()); }
+        if self.pauses { self.paused = Some(node); return Ok(()); }
         self.doc.log_script(node)
+    }
+
+    /// The input ended inside this element. If it is a script, it never runs.
+    fn cut_script(&mut self) {
+        let node = self.current();
+        if self.options.context.is_none() && self.html(node) == "script" { self.doc.cut_script(node); }
     }
 
     // Characters

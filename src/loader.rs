@@ -177,7 +177,7 @@ pub struct ScriptLabel {
 }
 
 impl ScriptLabel {
-    fn parser_inline(text: String) -> Self {
+    pub(crate) fn parser_inline(text: String) -> Self {
         Self { text, error_visibility: crate::javascript::ClassicErrorVisibility::Report, network: false, module: false, meta_referrer_policy: None }
     }
 
@@ -1379,7 +1379,7 @@ fn load_critical_resources(
                     .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
             }) {
             "CSS"
-        } else if tag == "script" && !script_inert[node] {
+        } else if tag == "script" && !script_inert[node] && loaded.document.nodes.cut_script() != Some(node) {
             "SCRIPT"
         } else {
             continue;
@@ -5399,6 +5399,25 @@ throw new Error('hidden detail');
         assert!(loaded.scripts.windows(2).all(|scripts|scripts[0].node<scripts[1].node));
         let mut doc=loaded.document;let mut forms=crate::forms::Forms::new(&doc);let mut page=crate::scripting::Page::new();
         let result=page.start(&mut doc,&mut forms,&loaded.scripts);assert_eq!(result.errors,0,"{}",page.report());assert_eq!(doc.title,"6000");
+    }
+
+    #[test]
+    fn scripts_from_files_write_and_an_unfinished_script_is_not_loaded() {
+        let folder = Folder::new();
+        folder.file("write.js", "document.write('<i id=w>' + document.currentScript.id + '</i>');");
+        folder.file("late.js", "document.write('late'); trace += 'L';");
+        folder.file("cut.js", "trace += 'C';");
+        let location = folder.page("<!doctype html><body><script>var trace='';</script><script id=s src=write.js onload=\"document.write('<u>loaded</u>');trace+='E'\"></script>\
+<script>trace+=document.body.lastElementChild.previousSibling.textContent;</script><script defer src=late.js></script><p>end</p><script src=cut.js>trace+='c'");
+        let loaded = local(&location).unwrap();
+        assert_eq!(loaded.scripts.len(), 4, "{:?}", loaded.events);
+        let (mut doc, scripts) = (loaded.document, loaded.scripts);
+        let mut forms = crate::forms::Forms::new(&doc);
+        let mut page = crate::scripting::Page::new();
+        let result = page.start(&mut doc, &mut forms, &scripts);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        let check = "if(trace!=='EloadedL'||document.getElementById('w').textContent!=='s'||document.body.textContent.indexOf('late')>=0)throw trace+' '+document.body.textContent;";
+        assert_eq!(page.console_eval(&mut doc, &mut forms, check).errors, 0, "{}", page.report());
     }
 
     #[test]

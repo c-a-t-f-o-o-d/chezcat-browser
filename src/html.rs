@@ -21,7 +21,7 @@ mod tokenizer;
 mod node_ids;
 #[path = "html_node_store.rs"]
 mod node_store;
-pub(crate) use node_store::{Backing, Charge, NodeStore};
+pub(crate) use node_store::{Backing, Charge, Moved, NodeStore};
 #[path = "html_construction_log.rs"]
 mod construction_log;
 pub(crate) use construction_log::Played;
@@ -96,7 +96,7 @@ mod doctype;
 mod details_groups;
 #[path = "html_tree_builder.rs"]
 mod tree_builder;
-pub(crate) use tree_builder::FragmentContext;
+pub(crate) use tree_builder::{FragmentContext, LiveParser};
 #[cfg(test)]
 #[path = "html_document_structure_tests.rs"]
 mod document_structure_tests;
@@ -745,13 +745,15 @@ struct Tag {
     closing: bool,
     self_closing: bool,
     duplicate_attributes: bool,
+    /// Where the tag ends in the source of the document, if it is all there.
+    end: Option<usize>,
 }
 
 impl Tag {
     /// A start tag that the tree builder implies.
     fn bare(name: &str) -> Self {
         Self { name: name.into(), id: None, href: None, attrs: Vec::new(), closing: false, self_closing: false,
-            duplicate_attributes: false }
+            duplicate_attributes: false, end: None }
     }
 }
 

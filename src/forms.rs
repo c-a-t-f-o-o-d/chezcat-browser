@@ -814,8 +814,7 @@ impl Forms {
                 }
             }
         }
-        let mut total = 0usize;
-        let mut option_total = 0usize;
+        let mut totals = (0usize, 0usize);
         for node in 0..doc.nodes.len() {
             let Some(kind) = kind(doc, node) else {
                 continue;
@@ -839,115 +838,139 @@ impl Forms {
                 }
                 p
             };
-            let disabled = disabled(doc, node, &parents);
-            let initial = if kind == Kind::TextArea {
-                let (text, limited) = textarea_initial(doc, node);
-                result.limited |= limited;
-                text
-            } else if kind == Kind::Select {
-                String::new()
-            } else {
-                doc.attr(node, "value")
-                    .unwrap_or(if matches!(kind, Kind::Checkbox | Kind::Radio) {
-                        "on"
-                    } else {
-                        ""
-                    })
-                    .to_owned()
-            };
-            let name = doc.attr(node, "name").unwrap_or("");
-            total = total
-                .saturating_add(initial.len())
-                .saturating_add(name.len());
-            if initial.encode_utf16().count() > MAX_VALUE_UNITS
-                || name.len() > MAX_QUERY
-                || total > MAX_TOTAL_VALUE_BYTES
-            {
-                result.limited = true;
-            }
-            let mut units = 0;
-            let initial: String = initial
-                .chars()
-                .take_while(|ch| {
-                    units += ch.len_utf16();
-                    units <= MAX_VALUE_UNITS
-                })
-                .collect();
-            let text_state = TextInputState::from_document(doc, node);
-            let mut value = Editor::default();
-            if kind == Kind::Text {
-                value.chars.extend(initial.chars());
-                value.cursor=value.chars.len(); value.anchor=value.cursor;
-                text_state.sanitize(&mut value);
-            } else if tag(doc,node) == "button" && doc.nodes[node].namespace == crate::html::Namespace::Html {
-                // BUTTON uses raw content-attribute value mode; its caption is
-                // separate DOM text, and form submission retains CR/LF.
-                value.chars = initial.chars().collect();
-                value.cursor = value.chars.len();
-                value.anchor = value.cursor;
-            } else {
-                set_form_value(&mut value, &initial, kind);
-            }
-            let checked = doc.attr(node, "checked").is_some();
-            let select = if kind == Kind::Select {
-                let (state, limited, bytes) = select_state(doc, node);
-                total = total.saturating_add(bytes);
-                option_total = option_total.saturating_add(state.options.len());
-                if limited || total > MAX_TOTAL_VALUE_BYTES || option_total > MAX_TOTAL_OPTIONS {
-                    result.limited = true;
-                    None
-                } else {
-                    Some(state)
-                }
-            } else {
-                None
-            };
-            let password = kind == Kind::Text && doc.attr(node,"type").is_some_and(|value| value.eq_ignore_ascii_case("password"));
-            let mut control = Control {
-                owner,
-                group_root: 0,
-                kind: if kind == Kind::Select && select.is_none() {
-                    Kind::Unsupported
-                } else {
-                    kind
-                },
-                value,
-                password,
-                text_state,
-                dirty_value: false, last_value_change_user: false,
-                name: name.chars().take(MAX_QUERY).collect(),
-                caption: if matches!(kind, Kind::Select | Kind::Text | Kind::Hidden | Kind::Checkbox | Kind::Radio) {
-                    String::new()
-                } else {
-                    caption(doc, node, kind)
-                },
-                disabled,
-                readonly: doc.attr(node, "readonly").is_some(),
-                required: doc.attr(node, "required").is_some(),
-                checked,
-                indeterminate: false, dirty_checked: false,
-                max_length: if kind==Kind::TextArea{textarea_max_length(doc.attr(node,"maxlength"))}else if kind==Kind::Text{input_max_length(doc.attr(node,"maxlength"))}else{doc.attr(node,"maxlength").and_then(|value|value.parse().ok()).unwrap_or(MAX_VALUE_UNITS).min(MAX_VALUE_UNITS)},
-                tab_index: doc
-                    .attr(node, "tabindex")
-                    .and_then(parse_tab_index)
-                    .unwrap_or(0),
-                select,
-                button_element: doc.nodes[node].namespace == crate::html::Namespace::Html && tag(doc,node) == "button",
-                initial,
-                initially_checked: checked,
-                image_point: (0, 0),
-            };
-            if let Some(state) = &control.select {
-                control.set_selection(state.selected);
-            } else if kind == Kind::Select {
-                control.caption = "select exceeds limits".into();
-            }
-            result.controls.insert(node, control);
-            if kind == Kind::Radio && checked {
-                result.check_radio(node);
-            }
+            result.add_control(doc, node, kind, owner, &parents, &mut totals);
         }
         result
+    }
+
+    /// Add the controls among these elements, which the parser just finished
+    /// in the document. `form` finds the form with an id.
+    pub(crate) fn add_parsed(&mut self, doc: &Document, nodes: &[usize], mut form: impl FnMut(&str) -> Option<usize>) {
+        let mut totals = (0usize, 0usize);
+        for &node in nodes {
+            let Some(kind) = kind(doc, node).filter(|_| !self.controls.contains_key(&node)) else { continue };
+            let inactive = doc.nodes.ancestors(node).any(|at| matches!(tag(doc, at), "head" | "script" | "style" | "template" | "iframe" | "object" | "datalist")
+                || doc.scripting_enabled && tag(doc, at) == "noscript");
+            if inactive { continue; }
+            if self.controls.len() == MAX_CONTROLS { self.limited = true; break; }
+            let owner = match doc.attr(node, "form") {
+                Some(id) => form(id).filter(|&id| tag(doc, id) == "form"),
+                None => doc.nodes.ancestors(node).skip(1).find(|&at| tag(doc, at) == "form"),
+            };
+            self.add_control(doc, node, kind, owner, doc.nodes.parents(), &mut totals);
+        }
+    }
+
+    /// `totals` has the bytes of all values and the number of all options.
+    fn add_control(&mut self, doc: &Document, node: usize, kind: Kind, owner: Option<usize>, parents: &[Option<usize>], (total, option_total): &mut (usize, usize)) {
+        let result = self;
+        let disabled = disabled(doc, node, parents);
+        let initial = if kind == Kind::TextArea {
+            let (text, limited) = textarea_initial(doc, node);
+            result.limited |= limited;
+            text
+        } else if kind == Kind::Select {
+            String::new()
+        } else {
+            doc.attr(node, "value")
+                .unwrap_or(if matches!(kind, Kind::Checkbox | Kind::Radio) {
+                    "on"
+                } else {
+                    ""
+                })
+                .to_owned()
+        };
+        let name = doc.attr(node, "name").unwrap_or("");
+        *total = total
+            .saturating_add(initial.len())
+            .saturating_add(name.len());
+        if initial.encode_utf16().count() > MAX_VALUE_UNITS
+            || name.len() > MAX_QUERY
+            || *total > MAX_TOTAL_VALUE_BYTES
+        {
+            result.limited = true;
+        }
+        let mut units = 0;
+        let initial: String = initial
+            .chars()
+            .take_while(|ch| {
+                units += ch.len_utf16();
+                units <= MAX_VALUE_UNITS
+            })
+            .collect();
+        let text_state = TextInputState::from_document(doc, node);
+        let mut value = Editor::default();
+        if kind == Kind::Text {
+            value.chars.extend(initial.chars());
+            value.cursor=value.chars.len(); value.anchor=value.cursor;
+            text_state.sanitize(&mut value);
+        } else if tag(doc,node) == "button" && doc.nodes[node].namespace == crate::html::Namespace::Html {
+            // BUTTON uses raw content-attribute value mode; its caption is
+            // separate DOM text, and form submission retains CR/LF.
+            value.chars = initial.chars().collect();
+            value.cursor = value.chars.len();
+            value.anchor = value.cursor;
+        } else {
+            set_form_value(&mut value, &initial, kind);
+        }
+        let checked = doc.attr(node, "checked").is_some();
+        let select = if kind == Kind::Select {
+            let (state, limited, bytes) = select_state(doc, node);
+            *total = total.saturating_add(bytes);
+            *option_total = option_total.saturating_add(state.options.len());
+            if limited || *total > MAX_TOTAL_VALUE_BYTES || *option_total > MAX_TOTAL_OPTIONS {
+                result.limited = true;
+                None
+            } else {
+                Some(state)
+            }
+        } else {
+            None
+        };
+        let password = kind == Kind::Text && doc.attr(node,"type").is_some_and(|value| value.eq_ignore_ascii_case("password"));
+        let mut control = Control {
+            owner,
+            group_root: 0,
+            kind: if kind == Kind::Select && select.is_none() {
+                Kind::Unsupported
+            } else {
+                kind
+            },
+            value,
+            password,
+            text_state,
+            dirty_value: false, last_value_change_user: false,
+            name: name.chars().take(MAX_QUERY).collect(),
+            caption: if matches!(kind, Kind::Select | Kind::Text | Kind::Hidden | Kind::Checkbox | Kind::Radio) {
+                String::new()
+            } else {
+                caption(doc, node, kind)
+            },
+            disabled,
+            readonly: doc.attr(node, "readonly").is_some(),
+            required: doc.attr(node, "required").is_some(),
+            checked,
+            indeterminate: false, dirty_checked: false,
+            max_length: if kind==Kind::TextArea{textarea_max_length(doc.attr(node,"maxlength"))}else if kind==Kind::Text{input_max_length(doc.attr(node,"maxlength"))}else{doc.attr(node,"maxlength").and_then(|value|value.parse().ok()).unwrap_or(MAX_VALUE_UNITS).min(MAX_VALUE_UNITS)},
+            tab_index: doc
+                .attr(node, "tabindex")
+                .and_then(parse_tab_index)
+                .unwrap_or(0),
+            select,
+            button_element: doc.nodes[node].namespace == crate::html::Namespace::Html && tag(doc,node) == "button",
+            initial,
+            initially_checked: checked,
+            image_point: (0, 0),
+        };
+        if let Some(state) = &control.select {
+            control.set_selection(state.selected);
+        } else if kind == Kind::Select {
+            control.caption = "select exceeds limits".into();
+        }
+        result.controls.insert(node, control);
+        if kind == Kind::Radio && checked {
+            result.check_radio(node);
+        }
     }
 
     /// Native selection cannot choose a disabled option. Scripted selectedIndex

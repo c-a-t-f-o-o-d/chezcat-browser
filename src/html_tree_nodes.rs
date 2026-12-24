@@ -3,7 +3,7 @@
 //! Only this file changes parsed nodes, through the operations of the node
 //! store. The tree construction rules read them through a shared reference.
 use super::*;
-use crate::html::construction_log::ConstructionLog;
+use crate::html::construction_log::{ConstructionLog, Played};
 
 /// A parent and the child in front of which a node goes, or its last place.
 pub(super) type Place = (usize, Option<usize>);
@@ -15,6 +15,8 @@ pub(super) struct Tree {
     body_names: Option<HashSet<String>>,
     /// Steps spent on moves and searches, which can repeat for one input byte.
     work: usize,
+    /// What changed, for a document that scripts already see.
+    events: Option<Vec<Played>>,
 }
 
 impl std::ops::Deref for Tree {
@@ -26,10 +28,28 @@ impl Tree {
     /// A tree that holds only its root record.
     pub(super) fn new(root: &str, mode: DocumentMode) -> Result<Self, String> {
         let document = empty_document(root, mode)?;
-        Ok(Self { document, root_names: None, body_names: None, work: 0 })
+        Ok(Self { document, root_names: None, body_names: None, work: 0, events: None })
     }
 
     pub(super) fn into_document(self) -> Document { self.document }
+
+    /// Report changes from here on instead of writing them down.
+    pub(super) fn report(&mut self) { self.events = Some(Vec::new()); }
+
+    pub(super) fn take_events(&mut self) -> Vec<Played> { self.events.as_mut().map(std::mem::take).unwrap_or_default() }
+
+    /// Work on this document, or give it back. Scripts may have changed it.
+    pub(super) fn exchange(&mut self, document: &mut Document) {
+        std::mem::swap(&mut self.document, document);
+        (self.root_names, self.body_names) = (None, None);
+    }
+
+    fn event(&mut self, event: Played) -> Result<bool, String> {
+        let Some(events) = &mut self.events else { return Ok(false) };
+        events.try_reserve(1).map_err(|_| "Cannot reserve HTML parser changes.")?;
+        events.push(event);
+        Ok(true)
+    }
 
     // Document metadata
 
@@ -75,8 +95,21 @@ impl Tree {
         self.document.nodes.log.get_or_insert_default().script(node)
     }
 
+    /// The script that the input ended in.
+    pub(super) fn cut_script(&mut self, node: usize) { self.document.nodes.cut = Some(node); }
+
     /// Create a node that is not in the tree yet.
-    pub(super) fn create(&mut self, kind: NodeKind, namespace: Namespace) -> Result<usize, String> { self.document.nodes.create(kind, namespace) }
+    pub(super) fn create(&mut self, kind: NodeKind, namespace: Namespace) -> Result<usize, String> {
+        self.document.nodes.create(kind, namespace)
+    }
+
+    /// Use the record of a node that was never in the document for another.
+    pub(super) fn renew(&mut self, node: usize, kind: NodeKind, namespace: Namespace) {
+        self.document.nonce_unsafe_nodes.remove(&node);
+        self.document.nodes.swap_record(node, &mut Node { kind, namespace, children: Vec::new() });
+    }
+
+    pub(super) fn report_new(&mut self, node: usize) -> Result<(), String> { self.event(Played::New(node)).map(|_| ()) }
 
     /// Put a node into the tree. It leaves its old place.
     pub(super) fn insert(&mut self, node: usize, (parent, before): Place) -> Result<(), String> {
@@ -84,6 +117,7 @@ impl Tree {
             let (nodes, mut charge) = self.store();
             nodes.insert(node, parent, before, &mut charge)?
         };
+        if self.event(Played::Move(moved))? { return Ok(()); }
         self.log(|log| log.moved(moved))
     }
 
@@ -93,12 +127,17 @@ impl Tree {
             let (nodes, mut charge) = self.store();
             nodes.remove(node, &mut charge)?
         };
+        if self.event(Played::Move(moved))? { return Ok(()); }
         self.log(|log| log.moved(moved))
     }
 
     /// Move all children of `from` to the empty node `to`.
     pub(super) fn move_children(&mut self, from: usize, to: usize, check: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
         check()?;
+        if self.events.is_some() {
+            while let Some(&child) = self.document.nodes[from].children.first() { self.insert(child, (to, None))?; }
+            return Ok(());
+        }
         {
             let (nodes, mut charge) = self.store();
             nodes.move_children(from, to, &mut charge)?;
@@ -116,6 +155,8 @@ impl Tree {
         };
         let Some(previous) = at.checked_sub(1).map(|at| nodes[parent].children[at]) else { return Ok(false) };
         let NodeKind::Text(known) = &nodes[previous].kind else { return Ok(false) };
+        // A script can write characters that the parser cannot continue.
+        if known.raw_units().is_some() { return Ok(false); }
         let length = known.as_str().len();
         nodes.append_text(previous, text)?;
         self.log(|log| log.text(previous, length))?;
@@ -145,6 +186,7 @@ impl Tree {
             if known.contains(&key) { continue; }
             known.try_reserve(1).map_err(|_| "Cannot grow structural attribute index.")?;
             known.insert(tokenizer::copy(&key)?);
+            if let Some(events) = &mut self.events { events.push(Played::Attribute(node, tokenizer::copy(&key)?)); }
             let (id, href) = (if key == "id" { tag.id.take() } else { None }, if key == "href" { tag.href.take() } else { None });
             self.document.nodes.add_attribute(node, Attribute::unqualified(key, value), id, href)?;
             added += 1;
@@ -166,6 +208,7 @@ impl Tree {
     pub(super) fn settle(&mut self, ordered: bool, doctype: &mut Option<usize>, check: &dyn Fn() -> Result<(), String>) -> Result<bool, String> {
         let Document { nodes, nonce_unsafe_nodes: flags, .. } = &mut self.document;
         let mut renumbered = false;
+        let mut cut = nodes.cut;
         let fits = nodes.settle(ordered, MAX_DEPTH, check, |numbers, count| {
             renumbered = true;
             if !flags.is_empty() {
@@ -175,10 +218,12 @@ impl Tree {
                 *flags = kept;
             }
             *doctype = doctype.map(|node| numbers[node]);
+            cut = cut.map(|node| numbers[node]).filter(|&node| node < count);
             Ok(())
         })?;
         // The log has the old numbers.
         if renumbered { nodes.log = None; }
+        nodes.cut = cut;
         Ok(fits)
     }
 }
@@ -232,7 +277,7 @@ fn empty_document(root: &str, mode: DocumentMode) -> Result<Document, String> {
 impl Tree {
     /// Continue construction of a finished tree.
     pub(super) fn reopen(document: Document) -> Self {
-        Self { document, root_names: None, body_names: None, work: 0 }
+        Self { document, root_names: None, body_names: None, work: 0, events: None }
     }
 
     /// Finish without the nodes that were added since there were `count`.
