@@ -9,6 +9,8 @@ pub(super) enum Anchor {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Baseline {
+    /// Alphabetic in horizontal text and central in vertical text.
+    Auto,
     Alphabetic,
     Middle,
     Central,
@@ -26,6 +28,33 @@ pub(super) enum Shift {
     Length(f64),
 }
 
+/// Where lines run. Sideways text turns every character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Flow {
+    Horizontal,
+    Vertical,
+    SidewaysRight,
+    /// Turned to the left, from the bottom to the top.
+    SidewaysLeft,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Orientation {
+    /// Upright in scripts that are written downward, and turned in others.
+    Mixed,
+    Upright,
+    Sideways,
+}
+/// The effect of an element on the order of its characters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Order {
+    Normal,
+    Embed,
+    Isolate,
+    Override,
+    IsolateOverride,
+    Plaintext,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextStyle {
     pub(super) families: Vec<String>,
@@ -36,9 +65,11 @@ pub(super) struct TextStyle {
     pub(super) word: f64,
     pub(super) dominant: Baseline,
     pub(super) preserve: bool,
-    pub(super) vertical: bool,
+    pub(super) flow: Flow,
+    pub(super) orientation: Orientation,
     pub(super) rtl: bool,
     // These do not inherit. Layout combines them along the element tree.
+    pub(super) order: Order,
     pub(super) alignment: Option<Baseline>,
     pub(super) shift: Shift,
     pub(super) underline: bool,
@@ -54,10 +85,12 @@ impl Default for TextStyle {
             anchor: Anchor::Start,
             letter: 0.,
             word: 0.,
-            dominant: Baseline::Alphabetic,
+            dominant: Baseline::Auto,
             preserve: false,
-            vertical: false,
+            flow: Flow::Horizontal,
+            orientation: Orientation::Mixed,
             rtl: false,
+            order: Order::Normal,
             alignment: None,
             shift: Shift::None,
             underline: false,
@@ -88,10 +121,11 @@ impl TextStyle {
     /// Start an element from its parent's values.
     pub(super) fn child(text: &Arc<Self>) -> Arc<Self> {
         let initial = Self::default();
-        if text.alignment.is_none() && text.shift == Shift::None && !(text.underline || text.overline || text.through) {
+        if text.order == Order::Normal && text.alignment.is_none() && text.shift == Shift::None && !(text.underline || text.overline || text.through) {
             return text.clone();
         }
         Arc::new(Self {
+            order: initial.order,
             alignment: initial.alignment,
             shift: initial.shift,
             underline: false,
@@ -115,7 +149,9 @@ impl TextStyle {
             "word-spacing" => self.word = from.word,
             "dominant-baseline" => self.dominant = from.dominant,
             "white-space" | "xml:space" => self.preserve = from.preserve,
-            "writing-mode" => self.vertical = from.vertical,
+            "writing-mode" => self.flow = from.flow,
+            "text-orientation" | "glyph-orientation-vertical" => self.orientation = from.orientation,
+            "unicode-bidi" => self.order = from.order,
             "direction" => self.rtl = from.rtl,
             "alignment-baseline" => self.alignment = from.alignment,
             "baseline-shift" => self.shift = from.shift,
@@ -132,7 +168,8 @@ fn property(key: &str) -> bool {
     matches!(
         key,
         "font-family" | "font-weight" | "font-style" | "font" | "text-anchor" | "letter-spacing" | "word-spacing"
-            | "dominant-baseline" | "white-space" | "xml:space" | "writing-mode" | "direction" | "alignment-baseline"
+            | "dominant-baseline" | "white-space" | "xml:space" | "writing-mode" | "text-orientation"
+            | "glyph-orientation-vertical" | "unicode-bidi" | "direction" | "alignment-baseline"
             | "baseline-shift" | "text-decoration" | "text-decoration-line"
     )
 }
@@ -259,7 +296,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, key: &str, value: &str) -
 
 fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult<bool> {
     let lower = value.to_ascii_lowercase();
-    let inherits = !matches!(key, "alignment-baseline" | "baseline-shift" | "text-decoration" | "text-decoration-line");
+    let inherits = !matches!(key, "unicode-bidi" | "alignment-baseline" | "baseline-shift" | "text-decoration" | "text-decoration-line");
     match lower.as_str() {
         "inherit" | "unset" | "revert" if lower == "inherit" || inherits => {
             Arc::make_mut(&mut style.text).copy(&parent.text, key);
@@ -287,7 +324,8 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
     };
     let baseline = |text: &str| {
         Some(match text {
-            "alphabetic" | "auto" | "baseline" | "use-script" | "no-change" | "reset-size" => Baseline::Alphabetic,
+            "auto" | "use-script" | "no-change" | "reset-size" => Baseline::Auto,
+            "alphabetic" | "baseline" => Baseline::Alphabetic,
             "middle" => Baseline::Middle,
             "central" => Baseline::Central,
             "hanging" => Baseline::Hanging,
@@ -339,9 +377,32 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
             "preserve" => Some(true),
             _ => None,
         }),
-        "writing-mode" => assign!(vertical, match lower.as_str() {
-            "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" => Some(false),
-            "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr" | "tb" | "tb-rl" => Some(true),
+        "writing-mode" => assign!(flow, match lower.as_str() {
+            "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" => Some(Flow::Horizontal),
+            "vertical-rl" | "vertical-lr" | "tb" | "tb-rl" => Some(Flow::Vertical),
+            "sideways-rl" => Some(Flow::SidewaysRight),
+            "sideways-lr" => Some(Flow::SidewaysLeft),
+            _ => None,
+        }),
+        "text-orientation" => assign!(orientation, match lower.as_str() {
+            "mixed" => Some(Orientation::Mixed),
+            "upright" => Some(Orientation::Upright),
+            "sideways" | "sideways-right" => Some(Orientation::Sideways),
+            _ => None,
+        }),
+        "glyph-orientation-vertical" => assign!(orientation, match lower.as_str() {
+            "auto" => Some(Orientation::Mixed),
+            "0" | "0deg" => Some(Orientation::Upright),
+            "90" | "90deg" => Some(Orientation::Sideways),
+            _ => None,
+        }),
+        "unicode-bidi" => assign!(order, match lower.as_str() {
+            "normal" => Some(Order::Normal),
+            "embed" => Some(Order::Embed),
+            "isolate" => Some(Order::Isolate),
+            "bidi-override" => Some(Order::Override),
+            "isolate-override" => Some(Order::IsolateOverride),
+            "plaintext" => Some(Order::Plaintext),
             _ => None,
         }),
         "direction" => assign!(rtl, match lower.as_str() {

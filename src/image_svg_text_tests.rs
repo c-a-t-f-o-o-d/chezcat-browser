@@ -11,8 +11,11 @@ thread_local! {
     pub(super) static BOOK: RefCell<Option<crate::fonts::Book>> = const { RefCell::new(None) };
 }
 
-fn decode(body: &str) -> ImageResult<Bitmap> {
-    let font = Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap());
+fn decode(body: &str) -> ImageResult<Bitmap> { decode_mapping(&[], body) }
+
+/// With glyphs of the font for further characters.
+fn decode_mapping(more: &[(u32, u32)], body: &str) -> ImageResult<Bitmap> {
+    let font = Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font_mapping(more)).unwrap());
     let mut book = crate::fonts::Book::empty();
     book.add("Fixture".into(), 400, false, font.clone()).unwrap();
     book.add("serif".into(), 400, false, font).unwrap();
@@ -219,14 +222,7 @@ fn svg_text_missing_glyphs_do_not_refuse_the_image() {
 }
 
 #[test]
-fn svg_text_unsupported_layout_stays_explicit() {
-    for (body, message) in [
-        ("<text writing-mode='vertical-rl'>V</text>", "writing mode"),
-        ("<text>\u{5d0}</text>", "right-to-left"),
-    ] {
-        let error = decode(body).unwrap_err();
-        assert!(error.contains(message), "{error}");
-    }
+fn svg_text_directions_without_text_do_not_matter() {
     // Text properties outside rendered text do not matter.
     image("<g direction='rtl' writing-mode='vertical-rl'><rect width='4' height='4'/></g>");
 }
@@ -305,4 +301,102 @@ fn svg_text_paths_keep_the_surrounding_text_flow() {
     let after = image(&format!("{LINE}<text font-size='50'><textPath href='#p'>V</textPath>V</text>"));
     // Following text continues at the end of the path.
     assert!(turned(&after, (300., 60.), 0., 50.));
+}
+
+/// Hebrew letters as V, A and o with a mark, Arabic letters whose forms are
+/// V, a symbol and o, brackets as A and V, and an ideograph as V.
+const LETTERS: &[(u32, u32)] = &[(0x28, 2), (0x29, 3), (0x5b8, 5), (0x5d0, 3), (0x5d1, 2), (0x5d2, 4), (0x627, 4), (0x628, 2), (0x644, 2), (0x4e2d, 3),
+    (0xfe90, 4), (0xfe91, 3), (0xfe92, 7), (0xfefb, 3)];
+
+#[track_caller]
+fn letters(body: &str, origins: &[(f64, f64)]) -> Bitmap {
+    let image = decode_mapping(LETTERS, body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    assert!(has(&image, origins, 100.), "{body}");
+    image
+}
+
+#[test]
+fn svg_text_runs_from_right_to_left() {
+    letters("<text x='50' y='100'>\u{5d0}\u{5d0}</text>", &[(50., 100.), (118., 100.)]);
+    // The first letter is on the right. A and V kern by their places.
+    letters("<text x='50' y='100'>\u{5d0}\u{5d1}</text>", &[(110., 100.)]);
+    // Words in both directions, with o advancing 60.
+    letters("<text x='50' y='100'>V\u{5d0}\u{5d2}V</text>", &[(50., 100.), (178., 100.), (246., 100.)]);
+    letters("<text x='350' y='100' direction='rtl'>V\u{5d2}\u{5d0}</text>", &[(282., 100.), (154., 100.)]);
+    // The bracket mirrors into the A of the other one.
+    letters("<text x='50' y='100'>\u{5d1}(\u{5d1}</text>", &[(110., 100.)]);
+    letters("<text x='50' y='100'>\u{5d1}\u{5d2}</text><text x='200' y='100'>V\u{200f}\u{ad}\u{200b}V</text>", &[(200., 100.), (268., 100.)]);
+}
+
+#[test]
+fn svg_text_anchors_and_places_right_to_left_text() {
+    for (anchor, x) in [("start", 64.), ("middle", 132.), ("end", 200.)] {
+        letters(&format!("<text x='200' y='100' direction='rtl' text-anchor='{anchor}'>\u{5d0}\u{5d0}</text>"), &[(x, 100.), (x + 68., 100.)]);
+    }
+    // Every absolute position has the right edge of its letter.
+    letters("<text x='300 150' y='90 190' direction='rtl'>\u{5d0}\u{5d0}</text>", &[(232., 90.), (82., 190.)]);
+    // A list belongs to the letters in reading order.
+    letters("<text x='50' y='100' dy='0 50'>\u{5d0}\u{5d0}</text>", &[(118., 100.), (50., 150.)]);
+    letters("<text x='50' y='100' textLength='236'>\u{5d0}\u{5d0}</text>", &[(50., 100.), (218., 100.)]);
+    letters("<text x='50' y='100'><tspan textLength='236'>\u{5d0}\u{5d0}</tspan>V</text>", &[(50., 100.), (218., 100.), (286., 100.)]);
+    let line = letters("<text x='50' y='100' text-decoration='underline'>\u{5d0} \u{5d0}</text>", &[(50., 100.), (148., 100.)]);
+    assert!((50..216).all(|x| pixel(&line, f64::from(x) + 0.5, 113.) == BLACK));
+    assert_eq!((pixel(&line, 47., 113.), pixel(&line, 219., 113.)), (0, 0));
+}
+
+#[test]
+fn svg_text_elements_change_the_order() {
+    letters("<text x='50' y='100' unicode-bidi='bidi-override' direction='rtl' text-anchor='end'>VA</text>", &[(110., 100.)]);
+    letters("<text x='50' y='100'>\u{5d2}<tspan style='unicode-bidi:bidi-override;direction:ltr'>\u{5d0}\u{5d1}</tspan></text>", &[(50., 100.)]);
+    // An isolate leaves the letters around it in their order.
+    letters("<text x='50' y='100'>V<tspan unicode-bidi='isolate' direction='rtl'>\u{5d2}o</tspan>V</text>", &[(50., 100.), (238., 100.)]);
+    letters("<text x='50' y='100' unicode-bidi='plaintext'>\u{5d2}V</text>", &[(50., 100.)]);
+}
+
+#[test]
+fn svg_text_joins_letters_and_places_their_marks() {
+    letters("<text x='50' y='100'>\u{628}\u{628}\u{628}</text>", &[(180., 100.)]);
+    letters("<text x='50' y='100'>\u{628}<tspan fill='red'>\u{628}</tspan></text>", &[(110., 100.)]);
+    letters("<text x='50' y='100'>\u{644}\u{627}V</text>", &[(50., 100.), (118., 100.)]);
+    // Without the common picture both letters remain.
+    let apart: Vec<(u32, u32)> = LETTERS.iter().copied().filter(|pair| pair.0 != 0xfefb).chain([(0xfedf, 3), (0xfe8e, 4)]).collect();
+    assert!(is_v(&decode_mapping(&apart, "<text x='50' y='100'>\u{644}\u{627}</text>").unwrap(), 110., 100., 100.));
+    // The mark has its middle over the middle of its letter, and no width.
+    let marked = letters("<text x='50' y='100'>\u{5d0}\u{5b8}\u{5d0}\u{5b8}</text>", &[(50., 100.), (118., 100.)]);
+    for x in [84., 152.] {
+        assert_eq!((pixel(&marked, x, 18.) >> 24, pixel(&marked, x - 9., 18.), pixel(&marked, x + 8., 18.)), (255, 0, 0), "{x}");
+    }
+    // Absolute positions of a mark do not take it from its letter.
+    letters("<text x='50 300 200' y='100' direction='rtl' text-anchor='end'>\u{5d0}\u{5b8}\u{5d0}</text>", &[(50., 100.), (200., 100.)]);
+}
+
+#[test]
+fn svg_text_runs_downward() {
+    // Upright glyphs stand in the middle of the line, one em apart.
+    let up = 10. + 100. * 0.9 / 1.1;
+    let two = [(166., up), (166., up + 100.)];
+    letters("<text x='200' y='10' writing-mode='vertical-rl'>\u{4e2d}\u{4e2d}</text>", &two);
+    letters("<text x='200' y='10' style='writing-mode:tb;text-orientation:upright'>VV</text>", &two);
+    letters("<text x='200' y='10' writing-mode='vertical-lr' glyph-orientation-vertical='0'>V\u{5d0}</text>", &two);
+    letters("<text x='200' y='110' writing-mode='vertical-rl' text-anchor='middle'>\u{4e2d}\u{4e2d}</text>", &two);
+    letters("<text x='100 250' y='10 60' writing-mode='vertical-rl'>\u{4e2d}\u{4e2d}</text>", &[(66., up), (216., up + 50.)]);
+    letters("<text x='200' y='10' dx='0 40' writing-mode='vertical-rl'>\u{4e2d}\u{4e2d}</text>", &[(166., up), (206., up + 100.)]);
+    // Other letters turn. Their middle is on the line.
+    let turn = |body: &str, places: &[(f64, f64)], degrees: f64| {
+        let image = decode_mapping(LETTERS, body).unwrap();
+        assert!(places.iter().all(|&place| turned(&image, place, degrees, 100.)), "{body}");
+        image
+    };
+    turn("<text x='200' y='10' writing-mode='vertical-rl'>VV</text>", &[(165., 10.), (165., 78.)], 90.);
+    turn("<text x='200' y='10' writing-mode='vertical-rl' text-orientation='sideways'>\u{4e2d}V</text>", &[(165., 10.), (165., 78.)], 90.);
+    turn("<text x='200' y='10' writing-mode='vertical-rl' textLength='186'>VV</text>", &[(165., 10.), (165., 128.)], 90.);
+    turn("<text x='200' y='10' writing-mode='vertical-rl' dominant-baseline='alphabetic'>V</text>", &[(200., 10.)], 90.);
+    turn("<text x='200' y='10' writing-mode='sideways-rl'>VV</text>", &[(200., 10.), (200., 78.)], 90.);
+    turn("<text x='200' y='190' letter-spacing='10' writing-mode='sideways-lr'>VV</text>", &[(200., 190.), (200., 112.)], -90.);
+    // A right-to-left word runs upward, and its line has no gap.
+    let line = turn("<text x='200' y='10' writing-mode='vertical-rl' text-decoration='underline'>\u{5d2}\u{5d0}</text>", &[(165., 10.)], 90.);
+    assert!((11..137).all(|y| pixel(&line, 151., f64::from(y) + 0.5) == BLACK));
+    // Paths keep horizontal text.
+    let path = letters("<path id='p' d='M50 100H390' fill='none'/><text writing-mode='vertical-rl'><textPath href='#p'>V</textPath></text>", &[(50., 100.)]);
+    assert_eq!(pixel(&path, 300., 100.), 0);
 }

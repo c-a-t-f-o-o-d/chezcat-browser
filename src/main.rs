@@ -5,6 +5,7 @@
 mod app;
 mod audio;
 mod audio_output;
+mod bidi;
 mod blocking;
 mod build_identity;
 mod canvas_2d_bitmap;
@@ -81,6 +82,7 @@ mod script_request_core;
 mod search;
 mod svg_reference;
 mod text;
+mod text_joining;
 mod text_codec;
 mod themes;
 mod theme_art;

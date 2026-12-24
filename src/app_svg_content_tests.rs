@@ -179,7 +179,25 @@ fn svg_content_style_sheets_inside_markup_apply_and_never_draw() {
 }
 
 #[test]
-fn svg_content_unsupported_text_does_not_hide_the_drawing() {
+fn svg_content_text_follows_the_directions_of_the_page() {
+    let area = |css: &str, text: &str| ink(&open(css, &format!("<svg id=icon width=200 height=160>{text}</svg>"))).unwrap_or_else(|| panic!("{css} {text}"));
+    for text in ["\u{5d0}\u{5d1}\u{5d2}", "\u{628}\u{644}\u{627}\u{645}", "Hill"] {
+        let label = format!("<text class=label x=100 y=40 font-size=20>{text}</text>");
+        let (left, right) = (area("", &label), area("svg{direction:rtl}", &label));
+        assert!(left[0] >= 98 && right[2] <= 102 && left[2] - left[0] >= 15, "{text} {left:?} {right:?}");
+        assert!((left[2] - left[0]).abs_diff(right[2] - right[0]) <= 1, "{text} {left:?} {right:?}");
+        // A turned line is as long as the line and has its middle at the position.
+        let down = area(".label{writing-mode:vertical-rl;text-orientation:sideways}", &label);
+        assert!((down[3] - down[1]).abs_diff(left[2] - left[0]) <= 1 && down[1] >= 38 && down[0] < 100 && down[2] > 100, "{text} {down:?}");
+    }
+    let upright = area(".label{writing-mode:vertical-rl;text-orientation:upright}", "<text class=label x=100 y=40 font-size=20>HHHH</text>");
+    assert!(upright[3] - upright[1] >= 70 && upright[2] - upright[0] <= 20, "{upright:?}");
+    let list = |css: &str| area(css, "<text x=20 y=40 font-size=20><tspan class=word>i</tspan><tspan class=word>\u{5d0}</tspan></text>");
+    assert_eq!(list(".word{unicode-bidi:isolate}"), list(""));
+}
+
+#[test]
+fn svg_content_text_keeps_the_drawing_behind_it() {
     for text in ["<text y=15>\u{5d0}</text>", "<text style='writing-mode:vertical-rl'>V</text>", "<g opacity=.5><text>\u{627}</text></g>"] {
         let app = open("", &icon(&format!("<rect width=40 height=20 fill='#ff0000'/>{text}")));
         assert_eq!(at(&app, 30, 10), RED, "{text}");
