@@ -85,7 +85,7 @@ pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
                     || tag == "button" && !attrs.iter().any(|a| matches!(a.name.qualified.as_str(),
                         "name" | "value" | "form" | "command" | "commandfor" | "popovertarget" | "popovertargetaction"))
                     || crate::html::valid_custom_element_name(tag),
-                Namespace::Svg => crate::html::svg_dom_transfer(entry),
+                Namespace::Svg | Namespace::Other => crate::html::foreign_data(entry),
                 _ => false,
             }
         }
@@ -103,7 +103,7 @@ pub(crate) fn button_caption_work(doc: &Document, node: usize) -> Result<(usize,
     let value = doc.attr(node,"value").map_or(0,str::len);
     let work = doc.nodes.len().saturating_add(nodes.saturating_mul(4)).saturating_add(attrs.saturating_mul(16))
         .saturating_add(256 * 4).saturating_add(name).saturating_add(value.saturating_mul(2));
-    let copy = doc.nodes.len().saturating_add(nodes.saturating_mul(std::mem::size_of::<(usize,usize)>()))
+    let copy = doc.nodes.len().saturating_add(nodes.saturating_mul(std::mem::size_of::<(usize,usize,bool)>()))
         .saturating_add(256 * 4).saturating_add(name).saturating_add(value.saturating_mul(5));
     Ok((work,copy))
 }
@@ -129,18 +129,21 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
     seen.try_reserve(doc.nodes.len()).map_err(|_| "BUTTON caption topology reservation failed.")?;
     seen.resize(doc.nodes.len(),false);
     seen[root] = true;
-    stack.push((root,1usize));
+    stack.push((root,1usize,true));
     let mut queued = 1usize;
     let mut raw_chars = 0usize;
     let mut pending_space = false;
     let mut caption = String::new();
     caption.try_reserve(256 * 4).map_err(|_| "BUTTON caption reservation failed.")?;
-    while let Some((node,depth)) = stack.pop() {
+    while let Some((node,depth,visible)) = stack.pop() {
         if depth > 128 { return Err("BUTTON caption depth limit reached; no control was admitted.".into()); }
         if node != root && !button_caption_node(doc,node) {
             return Err("BUTTON captions require passive text, wrappers or inline shapes; unsupported descendants cannot be admitted.".into());
         }
-        if let NodeKind::Text(text) | NodeKind::Cdata(text) = &doc.nodes[node].kind {
+        // An SVG label describes the graphic. It is not a visible caption.
+        let visible = visible && !(doc.nodes[node].namespace == crate::html::Namespace::Svg
+            && matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "title"));
+        if let (true, NodeKind::Text(text) | NodeKind::Cdata(text)) = (visible, &doc.nodes[node].kind) {
             for ch in text.chars().take(256 - raw_chars) {
                 raw_chars += 1;
                 if ch.is_ascii_whitespace() { pending_space = !caption.is_empty(); }
@@ -158,7 +161,7 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
                 return Err("BUTTON caption topology or walk limit reached; no control was admitted.".into());
             }
             seen[child] = true; queued += 1;
-            stack.push((child,depth + 1));
+            stack.push((child,depth + 1,visible));
         }
     }
     Ok(caption)

@@ -2030,8 +2030,8 @@ fn absent_attribute_removal_preserves_lookup_limits_and_foreign_boundaries() {
     bridge.state.limits.host.string_bytes = 2;
     assert!(bridge.call(node_handle(node), "removeAttribute", std::slice::from_ref(&missing)).is_err());
     bridge.state.limits.host.string_bytes = limit;
-    assert!(bridge.call(node_handle(foreign), "removeAttribute", std::slice::from_ref(&missing)).is_err());
-    assert!(bridge.call(node_handle(foreign), "removeAttributeNS", &[Value::Null, missing.clone()]).is_err());
+    assert!(matches!(bridge.call(node_handle(foreign), "removeAttribute", std::slice::from_ref(&missing)), Ok(Value::Undefined)));
+    assert!(matches!(bridge.call(node_handle(foreign), "removeAttributeNS", &[Value::Null, missing.clone()]), Ok(Value::Undefined)));
     assert!(matches!(bridge.call(node_handle(node), "removeAttribute", &[missing]), Ok(Value::Undefined)));
     assert_eq!(bridge.doc.attr(node,"title"), Some("keep"));
     assert_eq!(bridge.state.dom_commits, commits);
@@ -4540,14 +4540,27 @@ if(copy===svg||copy.namespaceURI!==uri||copy.getAttribute('style')!==svg.getAttr
 "#]);
     assert_eq!(result.errors, 0, "{}", page.report());
     for markup in [
-        "<svg><foreignObject><div></div></foreignObject></svg>",
         "<svg><path onclick='trigger()'/></svg>",
         "<svg aria-hidden='true' data-href='/ordinary' onclick='trigger()'></svg>",
+        "<svg><defs><mask onclick='trigger()'></mask></defs></svg>",
+        "<svg><defs><clipPath onclick='trigger()'></clipPath></defs></svg>",
+    ] {
+        // Template content is inert. Only its connection needs safe SVG.
+        let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML=\"{markup}\";var root=held.content.firstChild,app=document.getElementById('app');"));
+        assert_eq!(result.errors, 0, "{markup}");
+        let (nodes, commits, retained) = (doc.nodes.len(), page.state.dom_commits, page.state.retained);
+        let result = page.console_eval(&mut doc, &mut forms, "app.appendChild(held.content);");
+        assert_eq!(result.errors, 1, "{markup}");
+        assert_eq!((doc.nodes.len(), page.state.dom_commits, page.state.retained), (nodes, commits, retained), "{markup}");
+        let result = page.console_eval(&mut doc, &mut forms, "if(app.firstChild!==null||held.content.firstChild!==root||root.isConnected)throw 'refused connection moved content';");
+        assert_eq!(result.errors, 0, "{markup}: {}", page.report());
+    }
+    // Content without drawing support and outside addresses are plain data.
+    for markup in [
+        "<svg><foreignObject><div></div></foreignObject></svg>",
         "<svg role='img' href='/guard'></svg>",
         "<svg aria-hidden='true' xlink:href='/guard'></svg>",
-        "<svg><defs><mask onclick='trigger()'></mask></defs></svg>",
         "<svg><defs><mask href='/guard'></mask></defs></svg>",
-        "<svg><defs><clipPath onclick='trigger()'></clipPath></defs></svg>",
         "<svg><defs><linearGradient href='/guard'></linearGradient></defs></svg>",
         "<svg><filter><feImage href='/guard'/></filter></svg>",
         "<svg><path fill='url(/guard#foreign)'/></svg>",
@@ -4562,15 +4575,11 @@ if(copy===svg||copy.namespaceURI!==uri||copy.getAttribute('style')!==svg.getAttr
         "<svg><use href='#local' overflow='visible' marker-start='url(#marker)'/></svg>",
         "<svg><image href='/guard'/></svg>",
     ] {
-        // Template content is inert. Only its connection needs safe SVG.
-        let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML=\"{markup}\";var root=held.content.firstChild,app=document.getElementById('app');"));
-        assert_eq!(result.errors, 0, "{markup}");
-        let (nodes, commits, retained) = (doc.nodes.len(), page.state.dom_commits, page.state.retained);
-        let result = page.console_eval(&mut doc, &mut forms, "app.appendChild(held.content);");
-        assert_eq!(result.errors, 1, "{markup}");
-        assert_eq!((doc.nodes.len(), page.state.dom_commits, page.state.retained), (nodes, commits, retained), "{markup}");
-        let result = page.console_eval(&mut doc, &mut forms, "if(app.firstChild!==null||held.content.firstChild!==root||root.isConnected)throw 'refused connection moved content';");
+        let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML=\"{markup}\";var root=held.content.firstChild,app=document.getElementById('app'),text=held.innerHTML;app.appendChild(held.content);if(app.firstChild!==root||!root.isConnected||root.ownerDocument!==document||held.content.firstChild!==null||app.innerHTML!==text)throw 'connected data';app.removeChild(root);"));
         assert_eq!(result.errors, 0, "{markup}: {}", page.report());
+        let (images, sources, other) = page.take_image_changes();
+        assert!(images.is_empty() && sources.is_empty() && other.is_empty(), "{markup}");
+        assert!(page.take_dynamic_stylesheets().is_empty() && !page.has_navigation_request(), "{markup}");
     }
     for (markup, tree) in [("<svg><g></svg>x", "<svg><g></g></svg>x"), ("<svg><g/>x", "<svg><g></g>x</svg>")] {
         let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML='{markup}';if(held.innerHTML!=='{tree}')throw held.innerHTML;"));

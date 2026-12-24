@@ -43,7 +43,7 @@ fn custom_html_attributes_keep_native_guards_and_failure_atomicity(){
     {let e=&mut forms.controls.get_mut(&neighbor).unwrap().value;e.cursor=5;e.anchor=2;e.offset=1;}
     let e=&forms.controls[&neighbor];let editor=(e.value.text(),e.value.cursor,e.value.anchor,e.value.offset,e.dirty_value,e.owner);
     let snapshot=format!("{:?}",doc.nodes);let retained=page.state.retained;let limit=page.state.retained_limit;let commits=page.state.dom_commits;
-    for (node,name) in [(target,"src"),(target,"onclick"),(target,"is"),(target,"http-equiv"),(target,"accept-charset"),(vector,"panel-mode")]{
+    for (node,name) in [(target,"src"),(target,"onclick"),(target,"is"),(target,"http-equiv"),(target,"accept-charset"),(vector,"onclick")]{
         let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
         assert!(bridge.public_attribute(node,AttributeName::unqualified(name.into()),Some("refused".into())).is_err(),"{name}");
         assert_eq!(format!("{:?}",bridge.doc.nodes),snapshot);assert_eq!(bridge.state.retained,retained);assert_eq!(bridge.state.dom_commits,commits);
@@ -56,7 +56,7 @@ fn custom_html_attributes_keep_native_guards_and_failure_atomicity(){
     page.state.copy_work=0;
     assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.public_attribute(target,AttributeName::unqualified("panel-extra".into()),Some("new".into())).is_err());
     assert_eq!(format!("{:?}",doc.nodes),snapshot);assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom_commits,commits);
-    page.begin_job();run(&mut doc,&mut forms,&mut page,"document.getElementById('target').setAttribute('panel-mode','recovered');");
+    page.begin_job();run(&mut doc,&mut forms,&mut page,"document.getElementById('target').setAttribute('panel-mode','recovered');var vector=document.getElementById('vector');vector.setAttribute('panel-mode','drawing');if(vector.getAttribute('panel-mode')!=='drawing')throw 'custom data of a drawing';");
     let e=&forms.controls[&neighbor];assert_eq!((e.value.text(),e.value.cursor,e.value.anchor,e.value.offset,e.dirty_value,e.owner),editor);
     assert_eq!(forms.text_default_value(neighbor).unwrap(),"original");assert_eq!(doc.attr(target,"panel-mode"),Some("recovered"));
 }

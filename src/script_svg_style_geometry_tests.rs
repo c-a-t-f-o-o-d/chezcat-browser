@@ -26,13 +26,16 @@ Object.defineProperty(svg,'style',{value:'author',writable:true,configurable:tru
         )
         .unwrap()
         .to_owned();
-    let denied = page.console_eval(
+    let outside = page.console_eval(
         &mut doc,
         &mut forms,
         "svg.setAttribute('fill','url(https://unrequested.invalid/image)');",
     );
+    assert_eq!(outside.errors, 0, "{}", page.report());
+    let (images, sources, other) = page.take_image_changes();
+    assert!(images.is_empty() && sources.is_empty() && other.is_empty());
+    let denied = page.console_eval(&mut doc, &mut forms, "svg.setAttribute('onclick','bad()');");
     assert_eq!(denied.errors, 1, "{}", page.report());
-    assert!(page.report().contains("passive"), "{}", page.report());
     assert_eq!(
         page.console_eval(
             &mut doc,

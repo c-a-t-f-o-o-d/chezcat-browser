@@ -165,8 +165,7 @@ if(a.getAttribute('href')!=='initial.html'||a.getAttribute('download')!=='origin
         "other.setAttribute('href','other.html');",
         "other.setAttribute('download','other.bin');",
         "resource.setAttribute('src','replacement.js');",
-        "foreign.setAttribute('href','foreign-replacement.html');",
-        "foreign.setAttribute('download','foreign-replacement.bin');",
+        "foreign.setAttribute('onclick','replacement()');",
     ] {
         let outcome = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(outcome.errors, 1, "Rejected job: {source}\n{}", page.report());
@@ -186,7 +185,7 @@ if(a.getAttribute('href')!=='initial.html'||a.getAttribute('download')!=='origin
             "if(a.getAttributeNode('href')!==originalHref||originalHref.value!=='initial.html'||originalHref.ownerElement!==a||unsupportedIncoming.ownerElement!==null)throw 'rejected job changed Attr identity';");
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
-    assert_eq!(refused, 5);
+    assert_eq!(refused, 4);
     // NamedNodeMap mutation is supported. Preserve the original refusal jobs
     // above and independently verify successful attachment and replacement.
     let outcome = page.console_eval(&mut doc, &mut forms, r#"
@@ -204,6 +203,9 @@ if(a.getAttributeNS('urn:anchor-metadata','href')!=='metadata-href'||a.getAttrib
     assert!(!page.has_navigation_request());
     assert!(page.take_dynamic_scripts().is_empty());
     assert!(page.take_dynamic_stylesheets().is_empty());
+    let outcome=page.console_eval(&mut doc,&mut forms,"foreign.setAttribute('href','foreign-replacement.html');foreign.setAttribute('download','foreign-replacement.bin');if(foreign.getAttribute('href')!=='foreign-replacement.html'||foreign.getAttribute('download')!=='foreign-replacement.bin'||a.getAttribute('href')!=='initial.html')throw 'link data of a drawing';");
+    assert_eq!(outcome.errors,0,"{}",page.report());
+    assert!(!page.has_navigation_request());
     let outcome=page.console_eval(&mut doc,&mut forms,"var sheetHref=sheet.getAttributeNode('href');sheet.setAttribute('href','replacement.css');if(sheet.getAttributeNode('href')!==sheetHref||sheetHref.value!=='replacement.css'||sheetHref.ownerElement!==sheet)throw 'stylesheet Attr identity';");
     assert_eq!(outcome.errors,0,"{}",page.report());
     let request=page.state.stylesheets.pending.front().unwrap();

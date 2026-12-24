@@ -1,81 +1,46 @@
 //! Namespace-preserving passive SVG edges and shared transfer admission.
 use super::*;
+
+pub(super) use crate::html::{foreign_data, writable_foreign_attribute};
+
+/// The name that decides how a change of the tree treats an element. The title
+/// of a drawing is ordinary text, unlike the title of the page.
+pub(super) fn change_name(doc: &Document, node: usize) -> &str {
+    let name = tag(doc, node);
+    if name == "title" && doc.nodes[node].namespace != crate::html::Namespace::Html { "" } else { name }
+}
+
 impl Bridge<'_> {
-    fn svg_node_facts(&self, object: u32) -> Option<(crate::html::Namespace, &str, bool)> {
-        if let Some(source) = self.inert_import_source(object) {
-            return Some(match source {
-                script_inert_documents::ImportSource::Parsed { node, .. } => match &node.kind {
-                    NodeKind::Element { tag, .. } => (node.namespace, tag.as_str(), false),
-                    NodeKind::Text(text) | NodeKind::Cdata(text) => (
-                        crate::html::Namespace::None,
-                        "",
-                        text.chars()
-                            .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')),
-                    ),
-                    _ => (crate::html::Namespace::None, "", true),
-                },
-                script_inert_documents::ImportSource::Element(tag) => {
-                    (crate::html::Namespace::Html, tag, false)
-                }
-                script_inert_documents::ImportSource::Text(text) => (
-                    crate::html::Namespace::None,
-                    "",
-                    text.chars()
-                        .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')),
-                ),
-                _ => (crate::html::Namespace::None, "", true),
-            });
-        }
-        let index = node_index(object)?;
-        let node = self.doc.nodes.get(index)?;
+    fn svg_node_facts(&self, object: u32) -> Option<(crate::html::Namespace, &str)> {
+        let node = if let Some(source) = self.inert_import_source(object) {
+            match source {
+                script_inert_documents::ImportSource::Parsed { node, .. } => node,
+                script_inert_documents::ImportSource::Element(tag) => return Some((crate::html::Namespace::Html, tag)),
+                _ => return Some((crate::html::Namespace::None, "")),
+            }
+        } else {
+            self.doc.nodes.get(node_index(object)?)?
+        };
         Some(match &node.kind {
-            NodeKind::Element { tag, .. } => (node.namespace, tag.as_str(), false),
-            NodeKind::Text(text) | NodeKind::Cdata(text) => (
-                crate::html::Namespace::None,
-                "",
-                text.chars()
-                    .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')),
-            ),
-            _ => (crate::html::Namespace::None, "", true),
+            NodeKind::Element { tag, .. } => (node.namespace, tag.as_str()),
+            _ => (crate::html::Namespace::None, ""),
         })
     }
     pub(super) fn validate_svg_edge(&mut self, parent: u32, child: u32) -> Result<(), String> {
         self.state.work(1)?;self.validate_svg_activation_edge(parent,child)
     }
     pub(super) fn validate_svg_activation_edge(&self,parent:u32,child:u32)->Result<(),String>{
-        let (pns, ptag, _) = self
+        let (pns, _) = self
             .svg_node_facts(parent)
             .ok_or("SVG parent identity is unavailable.")?;
-        let (cns, ctag, whitespace) = self
+        let (cns, ctag) = self
             .svg_node_facts(child)
             .ok_or("SVG child identity is unavailable.")?;
-        // Graphics without drawing support are ordinary DOM data. An SVG that
-        // contains them stays unpainted, wherever a script moves them.
-        let unpainted = |namespace, name: &str| namespace == crate::html::Namespace::Svg && !crate::html::svg_dom_name(name);
-        if unpainted(pns, ptag) || unpainted(cns, ctag) {
-            return Ok(());
-        }
-        if pns == crate::html::Namespace::Svg {
-            if cns == crate::html::Namespace::None && whitespace {
-                return Ok(());
-            }
-            if cns != crate::html::Namespace::Svg || !crate::html::svg_dom_name(ctag) {
-                return Err(
-                    "SVG containers accept supported SVG shapes and whitespace/comments only."
-                        .into(),
-                );
-            }
-            let valid = match ptag {
-                "linearGradient" | "radialGradient" => ctag == "stop",
-                "svg" | "g" | "defs" | "mask" | "clipPath" | "symbol" => true,
-                _ => false,
-            };
-            if !valid {
-                return Err(
-                    "SVG leaf or definition child shape is outside the supported hierarchy.".into(),
-                );
-            }
-        } else if cns == crate::html::Namespace::Svg {
+        // Like the page parser, an SVG element accepts any child. What has no
+        // drawing support is ordinary data and stays unpainted.
+        let unpainted = cns == crate::html::Namespace::Svg && !crate::html::svg_dom_name(ctag);
+        if unpainted || matches!(pns, crate::html::Namespace::Svg | crate::html::Namespace::Other) { return Ok(()); }
+        if cns == crate::html::Namespace::Svg {
             let fragment =
                 self.fragment_receiver(parent) || self.inert_node_type(parent) == Some(11);
             if !fragment && (pns != crate::html::Namespace::Html || ctag != "svg") {
@@ -102,8 +67,7 @@ impl Bridge<'_> {
             // Unsupported graphics are inert data. They stay unpainted wherever
             // they go, so only active content prevents moving them.
             let NodeKind::Element { tag, attrs, .. } = &self.doc.nodes[node].kind else { return Ok(()); };
-            if tag != "script" && !attrs.iter().any(|attr| attr.name.qualified.as_str().get(..2)
-                .is_some_and(|start| start.eq_ignore_ascii_case("on"))) { return Ok(()); }
+            if tag != "script" && !attrs.iter().any(|attr| crate::html::handler_name(&attr.name)) { return Ok(()); }
             return Err("SVG transfer requires supported passive namespace/attributes and local references.".into());
         }
         if let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind {

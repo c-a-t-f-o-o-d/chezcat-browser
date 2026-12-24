@@ -167,8 +167,8 @@ impl Bridge<'_> {
                     let mut metadata = 0usize;
                     if let NodeKind::Element { tag, href, attrs, .. } = &node.kind {
                         if attrs.iter().any(|attr|!script_attr::materializable_value(attr,node.namespace,tag)){return Err("Native import of unpaired attribute values requires its DOMString consumer integration.".into());}
-                        let svg=node.namespace==crate::html::Namespace::Svg;
-                        if svg{if !crate::html::svg_dom_transfer(node){return Err("SVG import requires supported passive shapes/attributes and local references.".into());}for attr in attrs{if attr.name.html_is("style"){validate_style(&attr.value,self.state.limits.host.string_bytes)?;}}}
+                        let foreign=svg_dom::foreign_data(node);
+                        if foreign{for attr in attrs{if attr.name.html_is("style"){validate_style(&attr.value,self.state.limits.host.string_bytes)?;}}}
                         // Copy a source only as inert data under its picture.
                         // Connecting a source still requires resource admission.
                         let picture_source = tag == "source" && count == 0 && parent.is_some_and(|id: usize| {
@@ -176,7 +176,7 @@ impl Bridge<'_> {
                             parent.namespace == crate::html::Namespace::Html
                                 && matches!(&parent.kind, NodeKind::Element { tag, .. } if tag == "picture")
                         });
-                        if !svg&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
+                        if !foreign&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
                             return Err("Import supports ordinary HTML containers and inert data nodes.".into());
                         }
                         if tag == "img" && (count != 0 || attrs.iter().any(|attr|
@@ -184,7 +184,7 @@ impl Bridge<'_> {
                             return Err("Image import requires a plain childless image without srcset selection.".into());
                         }
                         if tag=="style"&&self.template_import_children(handle).unwrap().iter().take(count).any(|&child|!matches!(self.inert_node_type(child),Some(3|4))){return Err("Imported STYLE requires plain direct text children.".into());}
-                        if !svg&&attrs.iter().any(|attr| !attr.name.namespace.is_empty()&&!attr.name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/")
+                        if !foreign&&attrs.iter().any(|attr| !attr.name.namespace.is_empty()&&!attr.name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/")
                             || script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")) {
                             return Err("Import cannot transfer active handlers or unsupported namespaced attributes.".into());
                         }
@@ -328,8 +328,8 @@ impl Bridge<'_> {
                 let text_input = tag == "input" && self.native_text_input(source) && forms::fragment_text_input(self.doc,source) && item.children.is_empty() && self.doc.attr(source,"form").is_none();
                 let radio = tag == "input" && self.owned_native_radio(source);
                 let checkbox = tag == "input" && self.owned_native_checkbox(source) && self.doc.attr(source,"form").is_none();
-                let svg=item.namespace==crate::html::Namespace::Svg;
-                if !svg&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())
+                let foreign=item.namespace==crate::html::Namespace::Svg||svg_dom::foreign_data(item);
+                if !foreign&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())
                     || attrs.iter().any(|attr| attr.name.namespace.is_empty()
                         && (script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")))) {
                     return Err("Cloning this element or its native state is not implemented.".into());
@@ -558,9 +558,8 @@ impl Bridge<'_> {
             self.state.work(1+node.children.len())?;
             if let NodeKind::Element{tag:name,attrs,href,..}=&node.kind{
                 self.state.work(attrs.len())?;
-                let svg=node.namespace==crate::html::Namespace::Svg;
-                if svg&&!crate::html::svg_dom_transfer(&node){return Err("Contextual SVG requires supported passive shapes/attributes and local references.".into());}
-                if !svg&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button")))
+                let foreign=svg_dom::foreign_data(&node);
+                if !foreign&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button")))
                     ||attrs.iter().any(|attr|script_element_properties::event_handler_content_attribute(name,&attr.name)||attr.name.html_is("is")){
                     return Err("Contextual fragment native controls, resources or active elements are not implemented.".into());
                 }

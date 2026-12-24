@@ -630,7 +630,7 @@ impl Bridge<'_> {
 
     pub(super) fn attr_element_node(&mut self, object: u32) -> Result<usize, String> {
         let node = self.node(object)?;
-        if !matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) {
+        if !matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg | crate::html::Namespace::Other) {
             return Err("Attr namespace provenance for foreign parser contexts is unavailable.".into());
         }
         Ok(node)
@@ -814,8 +814,8 @@ impl Bridge<'_> {
     fn public_attribute_prepared(&mut self,node:usize,name:AttributeName,value:Option<String>,input:InputPreparation)->Result<(),String>{
         if component_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name){return self.attribute_named_prepared(node,name,value,input);}
         if passive_classname_attribute(self.doc.nodes[node].namespace,&name)||passive_focus_attribute(self.doc.nodes[node].namespace,&name)||self.html_passive_name_attribute(node,&name){return self.attribute_named_prepared(node,name,value,input);}
-        if self.doc.nodes[node].namespace==crate::html::Namespace::Svg{
-            if let Some(value)=value.as_deref(){self.state.work(name.bytes().saturating_add(value.len()))?;if !crate::html::svg_dom_attribute(tag(self.doc,node),&name,value) && !name.html_is("slot"){return Err("SVG attribute is outside the supported passive/local-reference policy; no attribute was changed.".into());}if name.namespace.is_empty()&&name.qualified=="style"{validate_style(value,self.state.limits.host.string_bytes)?;}}
+        if self.doc.nodes[node].namespace==crate::html::Namespace::Svg||crate::html::is_mathml(&self.doc.nodes[node]){
+            if let Some(value)=value.as_deref(){self.state.work(name.bytes().saturating_add(value.len()))?;if !svg_dom::writable_foreign_attribute(tag(self.doc,node),&name){return Err("This attribute of an SVG or MathML element is not implemented; no attribute was changed.".into());}if name.namespace.is_empty()&&name.qualified=="style"{validate_style(value,self.state.limits.host.string_bytes)?;}}
             return self.attribute_named_prepared(node,name,value,input);
         }
 

@@ -140,7 +140,7 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    /// The parser context for markup that an HTML element of the page receives.
+    /// The parser context for markup that an element of the page receives.
     pub(super) fn html_fragment_context(&mut self,node:usize)->Result<crate::html::FragmentContext<'_>,String>{
         let mut in_form=false;
         let mut ancestor=Some(node);
@@ -149,7 +149,7 @@ impl Bridge<'_> {
             if crate::html::html_name(&self.doc.nodes[at])=="form"{in_form=true;break;}
             ancestor=self.doc.nodes.parent(at);
         }
-        Ok(crate::html::FragmentContext{mode:self.doc.mode,in_form,..crate::html::FragmentContext::html(tag(self.doc,node))})
+        Ok(crate::html::FragmentContext{name:tag(self.doc,node),namespace:self.doc.nodes[node].namespace,encoding:self.doc.attr(node,"encoding"),mode:self.doc.mode,in_form})
     }
 
     // Observation and native commit must predict the same actual parsed tree.
@@ -210,7 +210,9 @@ impl Bridge<'_> {
 
     fn set_inner_html_source(&mut self,node:usize,source:crate::dom_string::DomStringRef<'_>)->Result<(),String>{
         self.state.rebuild(self.doc)?;
-        if self.doc.nodes[node].namespace != crate::html::Namespace::Html { return Err("innerHTML replacement requires known HTML namespace provenance.".into()); }
+        if !matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[node]) {
+            return Err("innerHTML replacement requires an HTML, SVG or MathML element.".into());
+        }
         if matches!(tag(self.doc, node), "script" | "style") { return Err("innerHTML replacement of script/style resource contexts is not implemented.".into()); }
         if self.owned_native_textarea(node)||self.title_receiver(node_handle(node)){
             let parsed=match source{
@@ -273,27 +275,6 @@ impl Bridge<'_> {
         for local in 0..staged.nodes.len() {
             self.state.work(1 + staged.nodes[local].children.len())?;
             for &child in &staged.nodes[local].children {
-                let parent_item = &staged.nodes[local];
-                let child_item = &staged.nodes[child];
-                if parent_item.namespace == crate::html::Namespace::Svg {
-                    let NodeKind::Element { tag: parent_tag, .. } = &parent_item.kind else { return Err("SVG fragment parent is not an element.".into()); };
-                    let allowed = match &child_item.kind {
-                        NodeKind::Element { tag: child_tag, .. } => child_item.namespace == crate::html::Namespace::Svg
-                            && crate::html::svg_dom_name(child_tag)
-                            && match parent_tag.as_str() {
-                                "linearGradient" | "radialGradient" => child_tag == "stop",
-                                "svg" | "g" | "defs" | "mask" | "clipPath" | "symbol" => true,
-                                _ => false,
-                            },
-                        NodeKind::Text(text) | NodeKind::Cdata(text) => text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{c}')),
-                        NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
-                        _ => false,
-                    };
-                    if !allowed { return Err("SVG fragment child hierarchy is unavailable.".into()); }
-                } else if child_item.namespace == crate::html::Namespace::Svg
-                    && !matches!(&child_item.kind, NodeKind::Element { tag, .. } if tag == "svg") {
-                    return Err("Only an SVG root may enter HTML fragment flow.".into());
-                }
                 depth[child] = depth[local] + 1;
                 if depth[child].saturating_add(parent_depth) > 128 { return Err("DOM tree depth limit reached during HTML replacement.".into()); }
             }
@@ -305,12 +286,13 @@ impl Bridge<'_> {
             if let NodeKind::Element { tag: name, attrs, .. } = &item.kind {
                 let href = match &item.kind { NodeKind::Element {href, ..} => href.as_ref().map_or(0, String::len), _ => 0 };
                 bytes = bytes.checked_add(name.len()).and_then(|bytes| bytes.checked_add(href)).ok_or("HTML fragment retained size overflow.")?;
-                if item.namespace != crate::html::Namespace::Html
-                    && !crate::html::svg_dom_transfer(item)
+                let foreign = svg_dom::foreign_data(item);
+                if item.namespace != crate::html::Namespace::Html && !foreign
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
                     || name == "style" && (connected || depth[local] != 1)
-                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "title" | "template" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
+                    || name == "title" && !foreign
+                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "template" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
                 // Detached style blocks are ordinary created nodes until a tree
@@ -456,3 +438,7 @@ mod svg_html_serialization_tests;
 #[cfg(test)]
 #[path="script_template_html_serialization_tests.rs"]
 mod template_html_serialization_tests;
+
+#[cfg(test)]
+#[path = "script_foreign_markup_tests.rs"]
+mod foreign_markup_tests;
