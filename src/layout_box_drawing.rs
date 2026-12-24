@@ -205,6 +205,9 @@ impl Engine<'_> {
             .collect();
         order.sort_unstable_by_key(|(drawing, _)| drawing.first);
         let total = self.item_count();
+        // The canvas background is there before layout starts.
+        debug_assert!(self.layout.items.iter().skip(usize::from(self.canvas_background.is_some())).all(|item|
+            matches!(item, PaintItem::Text(_) | PaintItem::Control(_) | PaintItem::Image { .. })));
         let mut content = std::mem::take(&mut self.layout.items).into_iter();
         let mut items = Vec::with_capacity(total);
         for (drawing, record) in order {

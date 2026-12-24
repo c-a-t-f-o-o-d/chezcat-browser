@@ -333,6 +333,53 @@ impl Engine<'_> {
         if let Some(line)=last_empty_line { self.flow.last_empty_line=Some(line); }
         outer_height
     }
+
+    pub(super) fn resize_box(&mut self, node: usize, height: i32, depth: usize) {
+        let Some(id) = self.boxes.detach(node) else {
+            return;
+        };
+        // The context lays out the box's content, so it is out of the tree
+        // meanwhile.
+        let record = self.boxes.record_mut(id);
+        let mut formatting = record.formatting.take();
+        record.height = height.clamp(0, MAX_HEIGHT);
+        let BoxRecord { x: left, y: top, width: content_width, height: content_height, padding, border, .. } = *record;
+        if depth < MAX_DEPTH {
+            if let Some(formatting) = &mut formatting {
+                match formatting {
+                    FormattingContext::Flex(group) => {
+                        let (left, top) = (left + border[3] + padding[3], top + border[0] + padding[0]);
+                        // Grid rows are sized after their items were laid out, and
+                        // nothing repeats those items.
+                        let outer = self.columns_final;
+                        self.columns_final |= self.parents[node]
+                            .is_some_and(|parent| self.styles[parent].display == Display::Grid);
+                        // Columns that need other item widths would overlap when
+                        // the items cannot be repeated; keep the measured lines.
+                        let measured = (self.columns_final && group.wraps_columns && !group.lines_kept)
+                            .then(|| (group.lines.clone(), std::mem::take(&mut self.flex_stale)));
+                        self.position_flex(group, left, top, content_width, Some(content_height), depth + 1);
+                        if let Some((lines, stale)) = measured {
+                            if self.flex_stale && group.lines != lines && group.lines.len() >= lines.len() {
+                                #[cfg(test)]
+                                flex_column_wrap_tests::probe::repeat_denied();
+                                (group.lines, group.lines_kept) = (lines, true);
+                                self.position_flex(group, left, top, content_width, Some(content_height), depth + 1);
+                            }
+                            self.flex_stale = stale;
+                        }
+                        self.columns_final = outer;
+                    }
+                    FormattingContext::Grid(group) => {
+                        self.position_grid(group, node, Some(content_height), depth + 1);
+                        self.grid_budget.incomplete |= !group.complete;
+                    }
+                }
+            }
+        }
+        self.boxes.record_mut(id).formatting = formatting;
+        self.boxes.attach(node, id);
+    }
 }
 
 #[cfg(test)]
