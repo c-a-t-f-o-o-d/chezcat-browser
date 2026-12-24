@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 #[path="css_stylesheet_cache.rs"]
 mod stylesheet_cache;
+#[path="css_typed_values.rs"]
+mod typed_values;
 #[path="css_shared_styles.rs"]
 mod shared_styles;
 #[path="css_rule_candidates.rs"]
@@ -903,6 +905,8 @@ struct Rule {
     layer: usize,
     selectors: Vec<Selector>,
     declarations: Vec<Declaration>,
+    /// The typed value of each declaration, once the sheet is prepared.
+    typed: Vec<typed_values::Typed>,
 }
 
 pub fn compute(doc: &Document, external: &HashMap<usize, String>) -> Vec<Style> {
@@ -1733,6 +1737,26 @@ fn compute_cascade(
             }
             if matches!(declaration.name.as_str(), "position" | "direction") { continue; }
             if let Some(meter) = meter.as_deref_mut() { meter.source(declaration.name.len().saturating_add(declaration.value.len()))?; }
+            let typed = if priority.1 { None } else { rules[priority.3].typed.get(priority.4) };
+            if let Some(typed) = typed {
+                if typed.apply(&mut style, &parent, declaration.stylesheet) {
+                    match typed {
+                        typed_values::Typed::AlignItems(value) => sheet_align_items = *value,
+                        typed_values::Typed::AlignSelf(value) => sheet_align_self = *value,
+                        typed_values::Typed::Background(_) => {
+                            sheet_background_clip = style.background_clip;
+                            sheet_background_origin = style.background_origin;
+                        }
+                        _ => {}
+                    }
+                    if custom_properties::flex_alignment_property(&declaration.name) && meter.is_none() {
+                        if let Some(meter) = transform_meter.as_deref_mut() {
+                            meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
+                        }
+                    }
+                    continue;
+                }
+            }
             if radius::property(&declaration.name) { has_radius = true; continue; }
             if declaration.name == "place-items" {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
@@ -1767,7 +1791,9 @@ fn compute_cascade(
                 continue;
             }
             if declaration.name == "font-size" {
-                let apply=|budget:&mut custom_properties::Budget| custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut font_known,parent_font_known,root_font_known,environment);
+                let apply=|budget:&mut custom_properties::Budget| if let Some(typed_values::Typed::FontSize(size)) = typed {
+                    (style.font_size, font_known) = size.computed(&parent, style.root_font_size, budget, parent_font_known, root_font_known, environment);
+                } else { custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut font_known,parent_font_known,root_font_known,environment) };
                 if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,apply)?;}
                 else if let Some(meter)=transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
@@ -1786,6 +1812,10 @@ fn compute_cascade(
             }
             if declaration.name == "opacity" {
                 let mut apply_opacity = |budget: &mut custom_properties::Budget| {
+                    if let Some(typed_values::Typed::Opacity(value)) = typed {
+                        (style.opacity, opacity_known, sheet_opacity) = (*value, true, (*value, true));
+                        return;
+                    }
                     opacity::apply(&mut style,declaration,priority.1,&mut sheet_opacity,
                         (parent.opacity,parent_opacity_known),&mut opacity_known,&variables[index],budget)
                 };
@@ -1846,6 +1876,9 @@ fn compute_cascade(
                         letter_spacing::apply(&mut style,&parent,declaration,priority.1,&mut sheet_letter_spacing,&variables[index],budget,has_element_parent)
                     } else if spacing_property {
                         word_spacing::apply(&mut style,&parent,declaration,priority.1,&mut sheet_word_spacing,&variables[index],budget,has_element_parent)
+                    } else if let Some(typed_values::Typed::LineHeight(value)) = typed {
+                        (style.line_height, style.line_height_known, sheet_line_height) = (*value, true, (*value, true));
+                        Ok(true)
                     } else if leading_property {
                         line_height::apply_known(&mut style, &parent, declaration, priority.1,
                             &mut sheet_line_height, &variables[index], budget)
@@ -2414,7 +2447,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
                 };
                 if !selectors.is_empty() && !declarations.is_empty() {
                     if rules.try_reserve(1).is_err() {allocation_failed=true;return false;}
-                    rules.push(Rule{layer,selectors,declarations});
+                    rules.push(Rule{layer,selectors,declarations,typed:Vec::new()});
                 }
             }
         }
@@ -4842,7 +4875,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         return;
     }
     match declaration.name.as_str() {
-        "display" => {if let Some(parsed)=display_value(&value){style.display=parsed;style.display_alias=match value.as_str(){"list-item"=>Some("list-item"),"table-caption"=>Some("table-caption"),"table-header-group"=>Some("table-header-group"),"table-footer-group"=>Some("table-footer-group"),_=>None};}},
+        "display" => {if let Some(parsed)=display_value(&value){style.display=parsed;style.display_alias=typed_values::display_alias(&value);}},
         "overflow" | "overflow-x" | "overflow-y" => { overflow::apply(style, parent, &declaration.name, &value); }
         "inset" => {
             if let Some(values) = inset_values(&value) {

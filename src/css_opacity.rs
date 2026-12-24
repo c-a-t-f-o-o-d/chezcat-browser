@@ -89,6 +89,14 @@ pub(super) fn valid_declaration(source: &str) -> bool {
     value(source).is_some()
 }
 
+/// A number or percentage, without anything that depends on the element.
+pub(super) fn literal(source: &str) -> Option<f64> {
+    match value(source)? {
+        Value::Number(number) => Some(number.clamp(0.0, 1.0)),
+        _ => None,
+    }
+}
+
 fn budgeted_value(source: &str, budget: &mut custom_properties::Budget) -> Option<Value> {
     let source = source.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000c}'));
     if source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) {

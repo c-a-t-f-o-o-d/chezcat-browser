@@ -83,6 +83,46 @@ fn style_and_layout_30000() { style_and_layout(30_000); }
 #[test]
 fn style_and_layout_100000() { style_and_layout(100_000); }
 
+/// The attribute has no effect, but it keeps equal elements from sharing a style.
+fn distinct(elements: usize, extra_style: &str) -> String {
+    let mut page = format!("<!doctype html><title>Cards</title><style>{extra_style}</style><body>");
+    for card in 0..elements / 3 {
+        page.push_str(&format!("<div class=card align=x><p class=name align=x>Card {card}</p><p class=note align=x>text</p></div>"));
+    }
+    page
+}
+
+fn cascade_time(name: &str, page: &str) {
+    let doc = load(page);
+    let sheets = HashMap::new();
+    median(name, || {
+        let start = Instant::now();
+        std::hint::black_box(prepare_viewport_cascade(&doc, 1_000, 700, 1.0, &sheets, None, None, None).unwrap());
+        milliseconds(start)
+    });
+}
+
+#[test]
+fn style_of_distinct_elements() {
+    cascade_time("cascade_distinct_30000", &distinct(30_000, "body{margin:0;font:14px/1.4 sans-serif;color:#222}\
+        .card{display:flex;flex-direction:column;box-sizing:border-box;width:240px;margin:0 8px 8px 0;padding:12px 16px;border:1px solid #ddd;\
+        border-radius:6px;background:#fff;box-shadow:0 1px 2px #0002;transition:box-shadow .2s;cursor:pointer;overflow:hidden;position:relative}\
+        .name{margin:0;font-size:16px;font-weight:600;line-height:20px;color:#124;text-decoration:none;white-space:nowrap;text-overflow:ellipsis}\
+        .note{margin:4px 0 0;color:#667;font-size:12px;text-align:left;max-width:100%;min-width:0;flex:1;opacity:.9;z-index:1}"));
+}
+
+#[test]
+fn style_of_single_declarations() {
+    cascade_time("declaration_none", &distinct(30_000, "p{}"));
+    for declaration in ["cursor:pointer", "--own:1px", "color:#124", "background:#fff", "background-color:#fff", "display:flex", "width:240px",
+        "margin:0 8px", "margin-left:8px", "padding:4px", "border:1px solid #ddd", "border-bottom:1px solid #ddd", "border-radius:6px",
+        "font-size:16px", "font-family:Arial,sans-serif", "font-weight:600", "font:14px sans-serif", "line-height:20px", "text-align:left",
+        "white-space:nowrap", "text-decoration:none", "opacity:.9", "z-index:1", "overflow:hidden", "position:relative", "top:4px", "flex:1",
+        "align-items:center", "justify-content:center", "gap:8px", "visibility:visible", "letter-spacing:1px", "transform:none", "object-fit:cover"] {
+        cascade_time(&format!("declaration_{}", declaration.replace(' ', "_")), &distinct(30_000, &format!(".card,.name,.note{{{declaration}}}")));
+    }
+}
+
 fn paint_and_pointer(elements: usize) {
     let path = std::env::temp_dir().join(format!("chezcat-baseline-{}-{elements}.html", std::process::id()));
     std::fs::write(&path, rows(elements, ".row:hover{background:#fed}")).unwrap();

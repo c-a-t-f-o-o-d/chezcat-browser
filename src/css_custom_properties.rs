@@ -341,7 +341,7 @@ pub(super) fn border_property(name:&str)->bool {
         "border-top-style"|"border-right-style"|"border-bottom-style"|"border-left-style"|
         "border-top-color"|"border-right-color"|"border-bottom-color"|"border-left-color")
 }
-fn box_property(name:&str)->bool {
+pub(super) fn box_property(name:&str)->bool {
     layout_property(name) || box_spacing::property(name) || scroll_margin::property(name) || scroll_padding::property(name) || border_property(name) || inset_property(name) || image_placement::property(name)
         || matches!(name,"background-color"|"background"|"color"|"font-size"|"list-style-type")
 }

@@ -2,6 +2,7 @@
 //! https://www.w3.org/TR/css-backgrounds-3/#background
 use super::*;
 
+#[derive(Clone, Debug)]
 pub(super) struct Background {
     color: Option<u32>,
     current_color: bool,
@@ -11,6 +12,11 @@ pub(super) struct Background {
     size: BackgroundSize,
     origin: BackgroundOrigin,
     clip: BackgroundClip,
+}
+
+impl Background {
+    /// The color is the foreground of the element that uses this value.
+    pub(super) fn follows_color(&self) -> bool { self.current_color }
 }
 
 // Keep URL strings, escapes and function arguments intact. Only top-level
