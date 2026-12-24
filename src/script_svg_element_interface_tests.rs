@@ -59,7 +59,7 @@ fn fixture_with_page(mut page:Page)->(Document,Forms,Page) {
     }
     assert_eq!(
         doc.nodes[id(&doc, "unknown")].namespace,
-        crate::html::Namespace::UnknownForeign
+        crate::html::Namespace::Other
     );
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);

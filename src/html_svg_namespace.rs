@@ -5,45 +5,11 @@ use super::{AttributeNamespace, Namespace, Node, NodeKind, Tag};
 pub(super) struct Island {
     // Nodes stay unknown until the outer SVG end tag has been consumed.
     pub(super) root: Option<usize>,
-    // The first still-open HTML ancestor whose insertion mode is unsupported.
-    pub(super) blocked_depth: Option<usize>,
-}
-
-pub(super) fn flow_context(name: &str) -> bool {
-    matches!(name, "html" | "body" | "main" | "article" | "section" | "aside" | "nav" |
-        "header" | "footer" | "figure" | "figcaption" | "div" | "span" | "p" |
-        "search" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" |
-        "a" | "form" | "button" | "label" | "ul" | "ol" | "li" | "template")
-        || super::valid_custom_element_name(name)
-}
-
-// Only the initial document can recognize this text-only metadata. Keep it
-// separate from transferable shapes and the checked fragment vocabulary.
-pub(super) fn title_start(tag: &Tag) -> bool {
-    tag.name == "title" && tag.clean_syntax && !tag.duplicate_attributes
-        && tag.attrs.iter().all(|(name, _)| name == "id")
-}
-
-pub(super) fn title_content(text: &str, closing: &str) -> bool {
-    // Validate the original spelling before decoding character references.
-    // A literal opening bracket could introduce nested markup.
-    !text.contains('<') && closing.strip_suffix('>').is_some_and(|end| {
-        end.trim_end_matches([' ', '\t', '\n', '\r', '\u{c}']).eq_ignore_ascii_case("</title")
-    })
 }
 
 pub(super) fn shape_element(name: &str) -> bool {
     matches!(name, "svg" | "defs" | "g" | "mask" | "clippath" | "lineargradient" | "radialgradient" | "stop" | "symbol" | "use"
         | "circle" | "ellipse" | "line" | "path" | "polygon" | "polyline" | "rect")
-}
-
-pub(super) fn supported_tag(tag: &Tag) -> bool {
-    // A balanced SVG shape belongs to the SVG namespace even when an
-    // attribute has no rendering support. Do not use the fragment transfer
-    // allowlist as evidence about the initial document's namespace.
-    tag.clean_syntax && shape_element(&tag.name)
-        && (!matches!(tag.name.as_str(),"use"|"lineargradient"|"radialgradient")
-            || tag.attrs.iter().all(|(key,value)|!matches!(key.as_str(),"href"|"xlink:href")||crate::svg_reference::fragment(value).is_some()))
 }
 
 fn passive_presentation_attribute(name:&str)->bool{
@@ -96,6 +62,7 @@ pub(super) fn dom_attribute(tag:&str,name:&super::AttributeName,value:&str)->boo
     if !dom_name(tag){return false;}
     if let Some(namespace)=name.namespace.first(){return match namespace.uri.scalar().unwrap_or(""){
         "http://www.w3.org/1999/xlink"=>namespace.local=="href"&&matches!(namespace.prefix.as_deref(),None|Some("xlink"))&&matches!(tag,"use"|"linearGradient"|"radialGradient")&&crate::svg_reference::fragment(value).is_some(),
+        "http://www.w3.org/XML/1998/namespace"=>namespace.local=="space"&&namespace.prefix.as_deref()==Some("xml")&&matches!(value,"default"|"preserve"),
         "http://www.w3.org/2000/xmlns/"=>(namespace.local=="xmlns"&&namespace.prefix.is_none()&&value=="http://www.w3.org/2000/svg")||(namespace.local=="xlink"&&namespace.prefix.as_deref()==Some("xmlns")&&value=="http://www.w3.org/1999/xlink"),
         _=>false,
     };}
@@ -221,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn svg_namespace_form_accepts_only_balanced_inline_shapes() {
+    fn svg_namespace_form_keeps_every_inline_shape() {
         let doc = parse("<form id=scope><button><search-icon><svg id=icon viewBox='0 0 24 24'>\
             <path id='shape' d='M0 0H8V8Z'/></svg></search-icon></button><input id=query></form>");
         for id in ["scope", "query"] {
@@ -236,7 +203,7 @@ mod tests {
             "<form><svg id=root><use href='/outside'/></svg></form>",
             "<form><svg id=root><g><path></g></svg></form>",
         ] {
-            assert_eq!(node(&parse(markup), "root").namespace, Namespace::UnknownForeign, "{markup}");
+            assert_eq!(node(&parse(markup), "root").namespace, Namespace::Svg, "{markup}");
         }
     }
 
@@ -260,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn svg_namespace_title_does_not_admit_markup_or_expand_checked_fragments() {
+    fn svg_namespace_title_markup_keeps_the_page_title_and_checked_fragments() {
         for bad in [
             "<title><b>Nested</b></title>",
             "<title><script>bad()</script></title>",
@@ -272,8 +239,8 @@ mod tests {
         ] {
             let doc = parse(&format!("<svg id=root><rect id='shape'/>{bad}</svg><title>Page</title>"));
             assert_eq!(doc.title, "Page", "{bad}");
-            assert_eq!(node(&doc, "root").namespace, Namespace::UnknownForeign, "{bad}");
-            assert_eq!(node(&doc, "shape").namespace, Namespace::UnknownForeign, "{bad}");
+            assert_eq!(node(&doc, "root").namespace, Namespace::Svg, "{bad}");
+            assert_eq!(node(&doc, "shape").namespace, Namespace::Svg, "{bad}");
         }
         let titled = "<svg id=root><title>Label</title><path d='M0 0'/></svg>";
         assert!(parse_fragment(titled, "template", true).is_err());
@@ -281,20 +248,22 @@ mod tests {
     }
 
     #[test]
-    fn svg_namespace_uncertain_content_cannot_publish_an_earlier_valid_prefix() {
+    fn svg_namespace_does_not_depend_on_later_content() {
         for bad in ["<foreignObject></foreignObject>", "<use href='/guard'></use>", "<use xlink:href='/guard'></use>", "<linearGradient href='/guard'></linearGradient>", "<script></script>", "<math></math>",
             "<g><circle></g>",
             "<g id='a'id='b'></g>", "<g//>", "<g></g/>", "</missing>", "<![CDATA[x]]>"] {
             let doc = parse(&format!("<body><svg id=root><circle id='first'/>{bad}</svg><p id=next></p></body>"));
-            assert_eq!(node(&doc, "root").namespace, Namespace::UnknownForeign, "{bad}");
-            assert_eq!(node(&doc, "first").namespace, Namespace::UnknownForeign, "{bad}");
+            assert_eq!(node(&doc, "root").namespace, Namespace::Svg, "{bad}");
+            assert_eq!(node(&doc, "first").namespace, Namespace::Svg, "{bad}");
             assert_eq!(node(&doc, "next").namespace, Namespace::Html, "{bad}");
         }
         for markup in ["<svg id=root><g/>", "<svg id=root><g", "<svg id=root><circle id=unquoted/></svg>",
                        "<select><svg id=root></svg></select>", "<select><template><svg id=root></svg></template></select>",
-                       "<math><svg id=root></svg></math>"] {
-            assert_eq!(node(&parse(markup), "root").namespace, Namespace::UnknownForeign, "{markup}");
+                       "<math><mi><svg id=root></svg></mi></math>", "<math><annotation-xml><svg id=root></svg></annotation-xml></math>"] {
+            assert_eq!(node(&parse(markup), "root").namespace, Namespace::Svg, "{markup}");
         }
+        // Outside an integration point this is a MathML element named svg.
+        assert_eq!(node(&parse("<math><svg id=root></svg></math>"), "root").namespace, Namespace::Other);
         let literal = "<template><svg id=root></svg></template>";
         let doc = parse(&format!("<iframe id=frame>{literal}</iframe>"));
         let [child] = node(&doc, "frame").children.as_slice() else { panic!("iframe fallback must be a single Text node") };
@@ -314,20 +283,20 @@ mod tests {
             let NodeKind::Element{attrs,..}=&node(&doc,"root").kind else{unreachable!()};assert!(attrs.iter().any(|attr|attr.name.html_is("viewBox")));
         }
         for payload in ["<script></script>","<foreignObject></foreignObject>","<use href='/unrequested'></use>","<g><rect></g>"] {
-            let doc=parse(&format!("<body><template><svg id=root><rect id=shape></rect>{payload}</svg></template></body>"));assert_eq!(node(&doc,"root").namespace,Namespace::UnknownForeign,"{payload}");assert_eq!(node(&doc,"shape").namespace,Namespace::UnknownForeign,"{payload}");
+            let doc=parse(&format!("<body><template><svg id=root><rect id=shape></rect>{payload}</svg></template></body>"));assert_eq!(node(&doc,"root").namespace,Namespace::Svg,"{payload}");assert_eq!(node(&doc,"shape").namespace,Namespace::Svg,"{payload}");
         }
     }
 
     #[test]
-    fn svg_namespace_node_and_stack_limits_preserve_unknown_prefix_and_fragment_refusal() {
+    fn svg_namespace_node_and_stack_limits_preserve_prefix_and_fragment_refusal() {
         let depth = format!("<svg id=root>{}{}", "<g>".repeat(MAX_DEPTH), "</g>".repeat(MAX_DEPTH));
         let doc = parse(&depth);
         assert_eq!(doc.nodes.len(), MAX_DEPTH);
-        assert_eq!(node(&doc, "root").namespace, Namespace::UnknownForeign);
+        assert_eq!(node(&doc, "root").namespace, Namespace::Svg);
         let many = format!("<svg id=root>{}</svg>", "<circle/>".repeat(MAX_NODES));
         let doc = parse(&many);
         assert_eq!(doc.nodes.len(), MAX_NODES);
-        assert!(doc.nodes[1..].iter().all(|n| n.namespace == Namespace::UnknownForeign));
+        assert!(doc.nodes[1..].iter().all(|n| n.namespace == Namespace::Svg));
         assert!(parse_fragment("<svg><circle/></svg>", "div", true).is_err());
         assert!(parse_fragment("<circle/>", "svg", false).is_err());
     }

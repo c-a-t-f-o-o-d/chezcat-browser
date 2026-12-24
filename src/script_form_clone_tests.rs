@@ -73,11 +73,12 @@ fn form_clone_radio_group_uses_cloned_form_before_connection() {
 #[test]
 fn form_clone_unsupported_descendants_and_limits_publish_nothing() {
     let (mut d, mut f, mut p) = fixture("<html><body><form id=blocked><input type=checkbox checked><input type=file></form><form id=good><input type=checkbox checked></form><input id=explicit type=checkbox form=good><svg><form id=foreign></form></svg></body></html>");
-    for source in ["document.getElementById('blocked').cloneNode(true)","document.getElementById('explicit').cloneNode()","document.getElementById('foreign').cloneNode()"] {
+    for source in ["document.getElementById('blocked').cloneNode(true)","document.getElementById('explicit').cloneNode()"] {
         let before=snapshot(&d,&f,&p);
         assert_eq!(p.console_eval(&mut d,&mut f,source).errors,1,"{source}\n{}",p.report());
         assert_eq!(snapshot(&d,&f,&p),before);
     }
+    eval(&mut d,&mut f,&mut p,"var foreign=document.getElementById('foreign'),made=foreign.cloneNode();if(made===foreign||made.namespaceURI!=='http://www.w3.org/2000/svg'||made.localName!=='form'||made instanceof HTMLFormElement)throw 'an SVG element named form';");
     let limit=p.state.node_limit; p.state.node_limit=d.nodes.len()+1;
     let before=snapshot(&d,&f,&p);
     assert_eq!(p.console_eval(&mut d,&mut f,"document.getElementById('good').cloneNode(true)").errors,1,"{}",p.report());

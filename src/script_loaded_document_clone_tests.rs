@@ -190,6 +190,10 @@ same(item.querySelectorAll('video,canvas').length,2,'media elements');}same(agai
 #[test]
 fn loaded_document_clone_refuses_unknown_namespaces_without_a_partial_copy() {
     let (mut doc, mut forms, mut page) = load("<!doctype html><html><body><p>x</p><math><mi>y</mi></math></body></html>");
+    // The HTML parser proves every document namespace, so mark this one by hand.
+    for node in &mut doc.nodes {
+        if node.namespace == crate::html::Namespace::Other { node.namespace = crate::html::Namespace::UnknownForeign; }
+    }
     let before = (page.state.dom_commits, doc.nodes.len());
     run_in(&mut doc, &mut forms, &mut page, "fails(function(){document.cloneNode(true);},'NotSupportedError','unknown namespace');same(document.cloneNode(false).contentType,'text/html','metadata copy');same(document.querySelector('p').textContent,'x','source kept');");
     assert_eq!((page.state.dom_commits, doc.nodes.len()), before);

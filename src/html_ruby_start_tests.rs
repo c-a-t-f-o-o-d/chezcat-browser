@@ -294,17 +294,18 @@ fn ruby_start_recovery_remains_cancelable_and_does_not_keep_state_after_refusal(
 }
 
 #[test]
-fn ruby_starts_preserve_unknown_foreign_uncertain_and_flat_subset_behavior() {
-    for foreign in ["svg", "math"] {
+fn ruby_starts_keep_foreign_names_resume_in_html_and_leave_the_flat_subset() {
+    for (foreign, namespace) in [("svg", Namespace::Svg), ("math", Namespace::Other)] {
         for doc in documents(&format!("<ruby id=host><{foreign}><rt id=old>A<rb id=new>B")) {
-            assert_eq!(doc.nodes[id(&doc, "old")].namespace, Namespace::UnknownForeign);
-            assert_eq!(doc.nodes[id(&doc, "new")].namespace, Namespace::UnknownForeign);
+            assert_eq!(doc.nodes[id(&doc, "old")].namespace, namespace);
+            assert_eq!(doc.nodes[id(&doc, "new")].namespace, namespace);
             assert_eq!(children(&doc, id(&doc, "old")), ["#A", "rb"]);
         }
     }
     for doc in documents("<div><svg><span></div><ruby id=host><rt id=old>A<rb id=new>B") {
-        assert_eq!(doc.nodes[id(&doc, "host")].namespace, Namespace::UnknownForeign);
-        assert_eq!(children(&doc, id(&doc, "old")), ["#A", "rb"]);
+        assert_eq!(doc.nodes[id(&doc, "host")].namespace, Namespace::Html);
+        assert_eq!(children(&doc, id(&doc, "old")), ["#A"]);
+        assert_eq!(children(&doc, id(&doc, "host")), ["rt", "rb"]);
     }
     let doc = parse("<ruby id=host><rt>A<rb>B");
     assert_eq!(tree(&doc, id(&doc, "host")), "<ruby><rt>A<rb>B</rb></rt></ruby>");

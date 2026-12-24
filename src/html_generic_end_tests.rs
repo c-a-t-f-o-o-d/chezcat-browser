@@ -215,23 +215,23 @@ fn generic_end_native_identity_keeps_ascii_case_attributes_and_namespace_rules()
 }
 
 #[test]
-fn generic_end_preserves_current_foreign_exact_name_fallback() {
-    let source = "<div id=host><math><span>A<section>B</span>C</section></math><span>D<section>E</span>F</section>G</span>H";
+fn generic_end_closes_the_matching_foreign_element() {
+    let source = "<div id=host><math><mrow>A<section>B</mrow>C</section></math><span>D<section>E</span>F</section>G</span>H";
     for doc in documents(source).into_iter().chain([parse(source)]) {
         let math = element(&doc, "math");
-        assert_eq!(contents(&doc, math), "<span>A<section>B</section></span>C");
-        assert_eq!(doc.nodes[doc.nodes[math].children[0]].namespace, Namespace::UnknownForeign);
-        assert_eq!(tree(&doc, id(&doc, "host")), "<div><math><span>A<section>B</section></span>C</math><span>D<section>EF</section>G</span>H</div>");
+        assert_eq!(contents(&doc, math), "<mrow>A<section>B</section></mrow>C");
+        assert_eq!(doc.nodes[doc.nodes[math].children[0]].namespace, Namespace::Other);
+        assert_eq!(tree(&doc, id(&doc, "host")), "<div><math><mrow>A<section>B</section></mrow>C</math><span>D<section>EF</section>G</span>H</div>");
     }
 }
 
 #[test]
-fn generic_end_preserves_uncertain_foreign_escape_fallback() {
+fn generic_end_leaves_foreign_content_through_an_html_ancestor() {
     let source = "<div id=host><span id=outer><math><section>A</span><span id=uncertain>B<section>C</span>D";
     for doc in documents(source).into_iter().chain([parse(source)]) {
         assert_eq!(doc.nodes[id(&doc, "outer")].namespace, Namespace::Html);
-        assert_eq!(doc.nodes[id(&doc, "uncertain")].namespace, Namespace::UnknownForeign);
-        assert_eq!(tree(&doc, id(&doc, "host")), "<div><span><math><section>A</section></math></span><span>B<section>C</section></span>D</div>");
+        assert_eq!(doc.nodes[id(&doc, "uncertain")].namespace, Namespace::Html);
+        assert_eq!(tree(&doc, id(&doc, "host")), "<div><span><math><section>A</section></math></span><span>B<section>CD</section></span></div>");
     }
 }
 

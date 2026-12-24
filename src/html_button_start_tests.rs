@@ -156,12 +156,12 @@ fn button_start_uses_complete_folded_tokens_duplicate_attributes_and_nonvoid_sla
 }
 
 #[test]
-fn button_start_preserves_native_foreign_current_fallback_without_new_integration_claims() {
+fn button_start_in_mathml_has_no_html_button_scope() {
     let source = "<div id=host><math><button id=foreign>A<button id=nested>B</button>C</button></math><button>D<button>E";
     for doc in documents(source) {
         assert_eq!(tree(&doc, id(&doc, "host")), "<div><math><button>A<button>B</button>C</button></math><button>D</button><button>E</button></div>");
-        assert_eq!(doc.nodes[id(&doc, "foreign")].namespace, Namespace::UnknownForeign);
-        assert_eq!(doc.nodes[id(&doc, "nested")].namespace, Namespace::UnknownForeign);
+        assert_eq!(doc.nodes[id(&doc, "foreign")].namespace, Namespace::Other);
+        assert_eq!(doc.nodes[id(&doc, "nested")].namespace, Namespace::Other);
         assert_eq!(parent(&doc, id(&doc, "nested")), id(&doc, "foreign"));
     }
 }

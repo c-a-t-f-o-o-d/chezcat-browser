@@ -192,14 +192,14 @@ fn ordinary_end_native_identity_is_independent_of_case_xmlns_and_attributes() {
 }
 
 #[test]
-fn ordinary_end_helper_keeps_conservative_foreign_ancestor_and_context_boundaries() {
+fn ordinary_end_helper_passes_plain_foreign_ancestors_and_keeps_context_boundaries() {
     for namespace in [Namespace::Html, Namespace::Svg, Namespace::UnknownForeign, Namespace::Other, Namespace::None] {
         let mut doc = parse_fragment("<section id=outer><span id=middle><span id=current>", "div", true).unwrap();
         let outer = id(&doc, "outer"); let middle = id(&doc, "middle"); let current = id(&doc, "current");
         doc.nodes[middle].namespace = namespace;
         let original = vec![0, outer, middle, current]; let mut stack = original.clone();
         assert!(close_scoped_end(&mut stack, &doc, "section"));
-        assert_eq!(stack, if namespace == Namespace::Html { vec![0] } else { original });
+        assert_eq!(stack, if matches!(namespace, Namespace::Html | Namespace::Svg | Namespace::Other) { vec![0] } else { original });
     }
     for context in ["div", "section", "article", "main", "ul", "ol", "dl", "pre", "blockquote"] {
         let doc = parse_fragment("", context, true).unwrap();
@@ -208,13 +208,13 @@ fn ordinary_end_helper_keeps_conservative_foreign_ancestor_and_context_boundarie
 }
 
 #[test]
-fn ordinary_end_preserves_foreign_current_exact_name_fallback() {
+fn ordinary_end_matches_foreign_names_and_listing_leaves_the_subtree() {
     let source = "<div id=host><math><section>A</section><button>B</button><select>C</select><listing>D</listing></math><section>E<object>F</section>G</object>H";
     for doc in documents(source).into_iter().chain([parse(source)]) {
         let math = element(&doc, "math");
-        assert_eq!(contents(&doc, math), "<section>A</section><button>B</button><select>C</select><listing>D</listing>");
-        assert!(doc.nodes[math].children.iter().all(|&n| doc.nodes[n].namespace == Namespace::UnknownForeign));
-        assert_eq!(tree(&doc, id(&doc, "host")), "<div><math><section>A</section><button>B</button><select>C</select><listing>D</listing></math><section>E<object>FG</object>H</section></div>");
+        assert_eq!(contents(&doc, math), "<section>A</section><button>B</button><select>C</select>");
+        assert!(doc.nodes[math].children.iter().all(|&n| doc.nodes[n].namespace == Namespace::Other));
+        assert_eq!(tree(&doc, id(&doc, "host")), "<div><math><section>A</section><button>B</button><select>C</select></math><listing>D</listing><section>E<object>FG</object>H</section></div>");
     }
 }
 

@@ -124,12 +124,11 @@ fn fragment_legacy_void_retains_existing_loaded_and_inert_head_behavior() {
         assert_eq!(contents(&doc, element(&doc, "body")), "<span>U</span>");
         empty_html(&doc, id(&doc, "a"), "basefont"); empty_html(&doc, id(&doc, "b"), "bgsound");
     }
-    // The flat parser's current foreign fallback must not inherit a new
-    // shared void classification from this checked native HTML slice.
+    // MathML elements with these names are not void.
     let foreign = parse("<math><basefont id=a>A<bgsound id=b>B");
     assert_eq!(contents(&foreign, 0), "<math><basefont>A<bgsound>B</bgsound></basefont></math>");
-    assert_eq!(foreign.nodes[id(&foreign, "a")].namespace, Namespace::UnknownForeign);
-    assert_eq!(foreign.nodes[id(&foreign, "b")].namespace, Namespace::UnknownForeign);
+    assert_eq!(foreign.nodes[id(&foreign, "a")].namespace, Namespace::Other);
+    assert_eq!(foreign.nodes[id(&foreign, "b")].namespace, Namespace::Other);
 }
 
 #[test]
