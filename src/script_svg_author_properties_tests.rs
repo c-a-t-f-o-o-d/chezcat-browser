@@ -41,7 +41,7 @@ if(observer.takeRecords().length||shape.getAttribute('fill')!=='red'||shape.id!=
     );
     assert_eq!(out.errors, 0, "{}", page.report());
     assert_eq!(page.state.dom_commits, commits.map(|n|n+1));
-    run(&mut doc,&mut forms,&mut page,"var caught=false;try{document.getElementById('mount').appendChild(template.content);}catch(e){caught=e instanceof DOMException&&e.name==='NotSupportedError';}if(!caught||root.parentNode!==template.content||shape.ownerDocument!==owner||observer.takeRecords().length||document.getElementById('mount').childNodes.length)throw 'native activation remains refused';shape.bindingValue='blue';document.getElementById('mount').appendChild(template.content);if(hits!==3||shape.getAttribute('fill')!=='blue'||shape.ownerDocument!==document)throw 'safe activation recovers with same author binding';");
+    run(&mut doc,&mut forms,&mut page,"document.getElementById('mount').appendChild(template.content);if(root.parentNode!==document.getElementById('mount')||shape.getAttribute('fill')!=='url(https://external-svg-properties.test/paint.svg#p)'||shape.ownerDocument!==document)throw 'an outside address is plain data';shape.bindingValue='blue';if(hits!==3||shape.getAttribute('fill')!=='blue')throw 'connection keeps the author binding';");
     assert!(!page.has_navigation_request());assert!(page.take_dynamic_scripts().is_empty()&&page.take_dynamic_stylesheets().is_empty());let(a,b,c)=page.take_image_changes();assert!(a.is_empty()&&b.is_empty()&&c.is_empty());
 }
 #[test]

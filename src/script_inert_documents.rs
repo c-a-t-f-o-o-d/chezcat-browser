@@ -579,11 +579,9 @@ impl Bridge<'_> {
         if count == 0 { return Ok(Value::Host(source)); }
         self.state.work(count)?;
         self.mutation_ancestors(parent)?;
-        if self.doc.nodes[parent].namespace != crate::html::Namespace::Html
-            && !self.fragment_receiver(node_handle(parent))
-            || matches!(tag(self.doc, parent), "script" | "link")
+        if self.doc.nodes[parent].namespace == crate::html::Namespace::UnknownForeign || matches!(tag(self.doc, parent), "script" | "link")
         {
-            return Err("Inert fragment insertion requires an ordinary HTML or fragment destination.".into());
+            return Err("Inert fragment insertion requires an ordinary element or fragment destination.".into());
         }
         let mut depth = 0;
         let mut ancestor = Some(parent);
@@ -2081,9 +2079,7 @@ fn inert_attributes(node: &Node, tag: &str, attrs: &[crate::html::Attribute]) ->
 fn template_node_can_park(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction{..} => true,
-        // Only the checked template parser feeds this reservation path.
-        // It publishes SVG provenance after validating the entire island.
-        NodeKind::Element { tag,attrs,.. } if node.namespace == crate::html::Namespace::Svg => attrs.iter().all(|attr|script_attr::materializable_value(attr,node.namespace,tag))&&crate::html::svg_dom_transfer(node),
+        NodeKind::Element { tag,attrs,.. } if node.namespace != crate::html::Namespace::Html => attrs.iter().all(|attr|script_attr::materializable_value(attr,node.namespace,tag))&&svg_dom::foreign_data(node),
         NodeKind::Element { tag, attrs, .. } => {
             node.namespace == crate::html::Namespace::Html
                 && (matches!(tag.as_str(),"area"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)

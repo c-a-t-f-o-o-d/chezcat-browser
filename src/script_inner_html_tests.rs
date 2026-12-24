@@ -11,7 +11,7 @@ fn run(markup: &str, source: &str) -> (Document, Forms, Page, Outcome) {
 }
 
 #[test]
-fn inner_html_passive_svg_island_preserves_namespace_and_refuses_external_resources() {
+fn inner_html_passive_svg_island_preserves_namespace_and_refuses_active_content() {
     let (mut doc, mut forms, mut page, outcome) = run("<div id=mount><b id=old>old</b></div>", r##"
 var mount=document.getElementById('mount'),old=mount.firstChild;
 mount.innerHTML='<svg id="icon" viewBox="0 0 10 10"><path id="shape" d="M0 0 L10 10"></path></svg>';
@@ -21,12 +21,12 @@ if(icon.namespaceURI!=='http://www.w3.org/2000/svg'||shape.namespaceURI!==icon.n
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let before = format!("{:?}", doc.nodes);
     let refused = page.console_eval(&mut doc, &mut forms,
-        "document.getElementById('mount').innerHTML='<svg><use href=\"https://unrequested.test/icon.svg#x\"></use></svg>';" );
+        "document.getElementById('mount').innerHTML='<svg><use onclick=\"bad()\"></use></svg>';" );
     assert_eq!(refused.errors, 1, "{}", page.report());
     assert_eq!(format!("{:?}", doc.nodes), before);
     page.begin_job();
     let refused = page.console_eval(&mut doc, &mut forms,
-        "document.getElementById('mount').innerHTML='<svg><path><rect/></path></svg>';" );
+        "document.getElementById('mount').innerHTML='<svg><path><script></script></path></svg>';" );
     assert_eq!(refused.errors, 1, "{}", page.report());
     assert_eq!(format!("{:?}", doc.nodes), before);
 }
@@ -301,7 +301,7 @@ var root=document.getElementById('root');
     let root=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("root")).unwrap();
     let children=doc.nodes[root].children.clone();
     let deep="<div>".repeat(200);
-    for source in ["<b>x</b><template>x</template>","<svg><foreignObject></foreignObject></svg>","<math></math>",&deep] {
+    for source in ["<b>x</b><template>x</template>","<svg><script></script></svg>","<math onclick=x></math>",&deep] {
         let nodes=doc.nodes.len();
         assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.set_inner_html(root,source).is_err(),"{source}");
         assert_eq!((doc.nodes.len(),&doc.nodes[root].children),(nodes,&children),"{source}");
@@ -414,7 +414,7 @@ fn inner_html_rejection_keeps_tree_forms_resources_and_retained_storage() {
     let before = bridge.doc.nodes.len();
     let children = bridge.doc.nodes[root].children.clone();
     // Radio groups still need separate native admission and rollback semantics.
-    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<div id=f>collision</div>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<p onclick='x()'>handler</p>","<div><svg><foreignObject></foreignObject></svg></div>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
+    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<div id=f>collision</div>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<p onclick='x()'>handler</p>","<div><svg><foreignObject onclick=x></foreignObject></svg></div>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
         assert!(bridge.set_inner_html(root, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), before, "{source}");
         assert_eq!(bridge.doc.nodes[root].children, children, "{source}");

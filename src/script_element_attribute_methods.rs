@@ -115,7 +115,7 @@ impl Bridge<'_> {
         if self.inert_node_type(object) == Some(1) { return self.remove_inert_attribute(object, &args[0]); }
         let (node, slot, qualified) = self.qualified_attribute(object, &args[0])?;
         // Only a known namespace proves that the attribute is absent.
-        if self.doc.nodes[node].namespace.element_uri().is_some() { return self.remove_attribute_at(node, slot); }
+        if self.doc.nodes[node].namespace != crate::html::Namespace::UnknownForeign { return self.remove_attribute_at(node, slot); }
         let name = match slot {
             Some(slot) => self.copy_attribute_name(node, slot)?,
             None => crate::html::AttributeName::unqualified_dom(qualified),

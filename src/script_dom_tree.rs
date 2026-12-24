@@ -665,7 +665,7 @@ impl Bridge<'_> {
         if property == "getBoundingClientRect" { return Ok(Some(self.class_list_element_receiver(object))); }
         if property == "attributes" {
             if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return Ok(Some(false)); }
-            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) { return Err("Attribute map requires known namespace provenance.".into()); }
+            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other) { return Err("Attribute map requires known namespace provenance.".into()); }
             return Ok(Some(true));
         }
         if matches!(property,"localName"|"prefix"|"namespaceURI") {
@@ -848,7 +848,7 @@ impl Bridge<'_> {
         }
         if property == "attributes" {
             if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return Ok(Some(Value::Undefined)); }
-            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) { return Err("Attribute map requires known namespace provenance.".into()); }
+            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other) { return Err("Attribute map requires known namespace provenance.".into()); }
             return Ok(Some(Value::Host(script_named_map::handle(object))));
         }
         if matches!(property,"localName"|"prefix"|"namespaceURI") {
@@ -1059,7 +1059,7 @@ impl Bridge<'_> {
                 || tag(self.doc, index) == "script"
                     && !self.dom_script(index) && retry_script != Some(index)
                 || matches!(
-                    tag(self.doc, index),
+                    svg_dom::change_name(self.doc, index),
                     "title"
                         | "style"
                         | "iframe"
@@ -1141,7 +1141,7 @@ impl Bridge<'_> {
                 }
             }
             if !self.doc.nodes[node].children.is_empty() { self.own_template_children(node)?; }
-            let name = tag(self.doc, node);
+            let name = svg_dom::change_name(self.doc, node);
             if self.native_button(node) || self.fresh_button(node) {
                 self.state.work(self.doc.nodes.len())?;
                 let (work,copy) = forms::button_caption_work(self.doc,node)?;

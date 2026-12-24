@@ -37,7 +37,7 @@ impl Bridge<'_>{
     if self.forms.controls.contains_key(&index)||matches!(&item.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"html"|"head"|"body"|"title"|"base"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source") || tag=="optgroup" && item.namespace!=crate::html::Namespace::Html){
      return Err(failure("Adopting native structural, resource or control state requires its dedicated lifecycle hooks."));
     }
-    if item.namespace==crate::html::Namespace::Svg&&!crate::html::svg_dom_transfer(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
+    if item.namespace==crate::html::Namespace::Svg&&!svg_dom::foreign_data(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
     if let Some(id)=self.doc.attr(index,"id").filter(|id|!id.is_empty()){if self.forms.controls.keys().any(|&control|self.doc.attr(control,"form")==Some(id)){return Err(failure("Adopting an id used by a native form association requires form ownership integration."));}}
     let actual=self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});if actual!=expected{return Err(failure("Native adoption parent changed."));}
     self.doc.dom_children(index).len()
