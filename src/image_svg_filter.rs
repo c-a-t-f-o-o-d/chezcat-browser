@@ -235,6 +235,9 @@ enum Kind {
     Convolve(Kernel),
     Light(Lighting),
     Shadow { offset: Point, deviation: Point, color: Color },
+    /// An element that draws a primitive's picture, and its area.
+    Picture(usize, Region),
+    Layer(Vec<u32>),
 }
 
 struct Primitive {
@@ -414,6 +417,13 @@ impl Renderer<'_> {
         let outer = (std::mem::replace(&mut self.width, width), std::mem::replace(&mut self.height, height));
         let mut layer = self.layer()?;
         self.body(index, style, placed, &mut layer, size)?;
+        for primitive in graphs.iter_mut().flatten() {
+            if let Kind::Picture(at, region) = primitive.kind {
+                let mut picture = self.layer()?;
+                self.reference(at, region, placed, &mut picture)?;
+                primitive.kind = Kind::Layer(picture);
+            }
+        }
         let mut canvas = Canvas { width, height, work: &mut self.work };
         let mut image = canvas.from_layer(&layer)?;
         for graph in graphs {
@@ -425,6 +435,23 @@ impl Renderer<'_> {
         self.place(&layer, area, (!upright).then_some(to_canvas), style, pixels)?;
         self.work.layers -= layer.len();
         Ok(true)
+    }
+
+    /// Draw what an feImage element refers to.
+    fn reference(&mut self, index: usize, region: Region, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
+        let node = &self.nodes[index];
+        let href = node.attr("href").or_else(|| node.attr("xlink:href")).unwrap_or("");
+        let style = self.styles[index].clone();
+        let Some(id) = crate::svg_reference::fragment(href) else {
+            return self.place_picture(index, &style, region, matrix, pixels);
+        };
+        // Elements are drawn as a use element without a position does it.
+        let target = self.ids.get(id).copied().filter(|at| !self.active.contains(at) && !self.active.contains(&index));
+        let Some(target) = target else { return Ok(()) };
+        self.active.push(index);
+        self.element(target, &style, matrix, pixels, Some(UseSize::default()))?;
+        self.active.pop();
+        Ok(())
     }
 
     /// Composite the filtered canvas onto the destination.
@@ -629,11 +656,8 @@ impl Renderer<'_> {
                     }
                 }
                 "feImage" => {
-                    if node.attr("href").or_else(|| node.attr("xlink:href")).is_some_and(|href| href.starts_with('#') || href.starts_with("data:")) {
-                        return Err("SVG feImage is not implemented.".into());
-                    }
                     inputs.clear();
-                    Kind::Empty
+                    Kind::Picture(child, [0.; 4])
                 }
                 // Unknown primitives behave like a missing image.
                 _ => Kind::Empty,
@@ -660,6 +684,9 @@ impl Renderer<'_> {
             let mut kind = kind;
             if let Kind::Turbulence(Turbulence { stitch: Some(tile), .. }) = &mut kind {
                 *tile = own;
+            }
+            if let Kind::Picture(_, area) = &mut kind {
+                *area = own;
             }
             if let Some(name) = node.attr("result") {
                 names.insert(name.trim(), out.len());
@@ -872,7 +899,13 @@ fn evaluate(canvas: &mut Canvas<'_, '_>, graph: Vec<Primitive>, source: Image, o
         };
         let first = primitive.inputs.first().copied().unwrap_or(Input::Empty);
         let mut out = match primitive.kind {
-            Kind::Empty => canvas.blank(area, linear)?,
+            Kind::Empty | Kind::Picture(..) => canvas.blank(area, linear)?,
+            Kind::Layer(layer) => {
+                let mut image = canvas.from_layer(&layer)?;
+                canvas.work.layers -= layer.len();
+                canvas.convert(&mut image, linear)?;
+                image
+            }
             Kind::Flood(color) => {
                 let mut out = canvas.blank(area, linear)?;
                 canvas.generate(&mut out, 1, |_, _| color)?;

@@ -101,7 +101,7 @@ impl Entities {
                 return Err("SVG entity nesting limit or cycle reached.".into());
             }
             self.expanded += value.len();
-            if self.expanded > MAX_SOURCE {
+            if self.expanded > MAX_EXPANDED {
                 return Err("SVG entity expansion limit reached (1 MiB).".into());
             }
             work.tick(value.len() + 1)?;

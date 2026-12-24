@@ -415,6 +415,7 @@ fn svg_filter_work_stays_bounded() {
     let img = super::decode(format!("<svg xmlns='http://www.w3.org/2000/svg' width='1440' height='800'><filter id='f' color-interpolation-filters='sRGB' filterUnits='userSpaceOnUse' x='0' y='0' width='1440' height='800'>{shadow}</filter>{cards}</svg>").as_bytes(), &|| Ok(())).unwrap();
     assert_eq!(pixel(&img, 700, 400), RED);
     assert!(pixel(&img, 700, 785) >> 24 > 0);
-    // Missing pictures are transparent, embedded ones are refused.
-    assert!(decode(&format!("<filter id='f'><feImage href='#x'/></filter>{}", SQUARE.replace("/>", " filter='url(#f)'/>"))).is_err());
+    // A missing picture is transparent.
+    let img = image(&format!("<filter id='f'><feImage href='#x'/></filter>{}", SQUARE.replace("/>", " filter='url(#f)'/>")));
+    assert!(img.pixels.iter().all(|&color| color == 0));
 }
