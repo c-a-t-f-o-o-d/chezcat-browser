@@ -79,6 +79,11 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
     }
 }
 
+/// HTML, SVG and MathML elements have the class list and the box methods.
+fn class_namespace(node: &crate::html::Node) -> bool {
+    matches!(node.namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) || crate::html::is_mathml(node)
+}
+
 impl Bridge<'_> {
     pub(super) fn html_class_element(&self,node:usize)->bool {
         self.doc.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html&&matches!(entry.kind,NodeKind::Element{..}))
@@ -95,7 +100,7 @@ impl Bridge<'_> {
     pub(super) fn class_list_element_receiver(&self, object: u32) -> bool {
         self.attr_element_receiver(object)
             && node_index(object)
-                .is_some_and(|node| matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg))
+                .is_some_and(|node| class_namespace(&self.doc.nodes[node]))
     }
     pub(super) fn class_list_receiver(&self, object: u32) -> bool {
         element(object).is_some_and(|element| (self.class_list_element_receiver(element)||self.inert_class_element_receiver(element)) && match attribute(object){Some("sandbox")=>self.iframe_element_receiver(element),Some("for")=>self.html_output_receiver(element),Some("rel")=>self.area_rel_receiver(element)||self.form_rel_receiver(element)||self.link_rel_receiver(element),Some("class")=>true,_=>false})
@@ -106,7 +111,7 @@ impl Bridge<'_> {
     fn class_list_node(&mut self, object: u32) -> Result<usize, String> {
         let element = element(object).ok_or("Invalid class token list.")?;
         let node = self.node(element)?;
-        if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) {
+        if !class_namespace(&self.doc.nodes[node]) {
             return Err("Class token list requires known attribute namespace provenance.".into());
         }
         if !self.class_list_receiver(object){return Err("Invalid attribute token list receiver.".into());}

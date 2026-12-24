@@ -141,3 +141,107 @@ fn mathml_page_formula_boxes_follow_style_rules_and_the_window() {
     let space = area(&app, 0xff0000).unwrap();
     assert_eq!(space[2] - space[0] + 1, 30, "the space follows the new window");
 }
+
+/// A page file with scripts, opened like any other page.
+fn open_file(name: &str, body: &str) -> App {
+    let path = std::env::temp_dir().join(format!("chezcat-mathml-{name}-{}.html", std::process::id()));
+    std::fs::write(&path, format!("<!doctype html><style>body{{margin:0}}mspace{{height:20px}}</style>{body}")).unwrap();
+    let mut app = App::new();
+    app.resize(400, 300);
+    app.set_javascript_enabled(true);
+    app.open(&path);
+    let _ = std::fs::remove_file(&path);
+    assert!(!app.failed, "{}", app.status);
+    clean(&app);
+    app
+}
+fn clean(app: &App) {
+    let report = app.scripting.as_ref().unwrap().report();
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{report}");
+}
+fn eval(app: &mut App, source: &str) {
+    let result = app.scripting.as_mut().unwrap().console_eval(&mut app.document, &mut app.forms, source);
+    assert_eq!(result.errors, 0, "{source}\n{}", app.scripting.as_ref().unwrap().report());
+    app.reflow_preserving_drag();
+}
+/// Red pixels of the formula that the current layout holds.
+fn red(app: &App) -> usize {
+    let picture = app.page.formulas[&node(app, "m")].paint(&|| true).unwrap();
+    picture.pixels.iter().filter(|pixel| **pixel == 0xffff0000).count()
+}
+/// Compare the box that a script reads with left, top, width and height
+/// relative to the formula.
+const PLACE: &str = "function place(id,want){var m=document.getElementById('m').getBoundingClientRect(),r=document.getElementById(id).getBoundingClientRect(),
+got=[r.left-m.left,r.top-m.top,r.width,r.height].join();if(got!==want)throw new Error(id+' '+got+' not '+want);}";
+
+#[test]
+fn mathml_page_scripts_measure_every_element() {
+    let source = "<div id=before style='height:30px'></div><math id=m display=block style='width:300px'><mrow id=row><mspace id=a width=20px /><mspace id=b width=30px style='margin:0 5px;padding:2px;border:1px solid' /></mrow><mspace id=c width=40px style='height:10px' /></math>
+<div style='height:900px'></div>";
+    let mut app = open_file("measure", source);
+    // Boxes with a height from a rule hang below the baseline. The box of b is
+    // 6 wider and higher and has a margin of 5 on both sides.
+    let check = format!("{PLACE}var x=a0();function a0(){{var m=document.getElementById('m').getBoundingClientRect(),r=document.getElementById('a').getBoundingClientRect();return r.left-m.left;}}
+place('row',[x,0,66,26].join());place('a',[x,3,20,20].join());place('b',[x+25,0,36,26].join());place('c',[x+66,3,40,10].join());
+var b=document.getElementById('b');if([b.clientWidth,b.clientHeight,b.clientLeft,b.clientTop].join()!=='34,24,1,1')throw new Error('client');
+if(document.getElementById('m').getBoundingClientRect().top!==30-window.scrollY)throw new Error('top');");
+    eval(&mut app, &check);
+    app.scroll_by(20);
+    eval(&mut app, &check);
+}
+
+#[test]
+fn mathml_page_scripts_measure_tables_and_left_out_elements() {
+    let cell = |id: &str, more: &str| format!("<mtd id={id} {more} style='padding:0'><mspace width=20px /></mtd>");
+    let table = format!("<math id=m><mtable id=t style='border-spacing:4px'><mtr id=r>{}{}</mtr><mtr>{}</mtr></mtable></math>", cell("a", "rowspan=2"), cell("b", ""), cell("c", ""));
+    let mut app = open_file("table", &table);
+    eval(&mut app, &format!("{PLACE}place('t','0,0,52,52');place('r','4,4,44,20');place('a','4,4,20,44');place('b','28,4,20,20');place('c','28,28,20,20');"));
+    let scripts = "<math id=m><mmultiscripts><mspace width=20px /><mspace id=s width=20px /><none id=n /><mprescripts id=p /></mmultiscripts><semantics><mspace width=5px /><annotation id=x>AA</annotation></semantics></math>";
+    let mut app = open_file("missing", scripts);
+    eval(&mut app, "['p','x'].forEach(function(id){var r=document.getElementById(id).getBoundingClientRect();if(r.width!==0||r.height!==0)throw new Error(id+' '+r.width);});
+var s=document.getElementById('s').getBoundingClientRect(),n=document.getElementById('n').getBoundingClientRect();if(s.width!==20||n.width!==0||n.left<20)throw new Error('scripts '+n.left);");
+}
+
+#[test]
+fn mathml_page_boxes_keep_their_size_under_zoom_and_direction() {
+    let source = "<math id=m dir=rtl><mspace id=a width=20px /><mspace id=b width=30px /></math>";
+    let mut app = open_file("zoom", source);
+    let check = format!("{PLACE}place('a','30,0,20,20');place('b','0,0,30,20');");
+    eval(&mut app, &check);
+    app.set_zoom(2.0);
+    eval(&mut app, &check);
+    // A transform of the formula moves its elements as well.
+    eval(&mut app, "document.getElementById('m').setAttribute('style','display:block;transform:translate(50px,10px)')");
+    eval(&mut app, &check);
+}
+
+#[test]
+fn mathml_page_pointer_meets_the_innermost_element() {
+    let source = "<style>#a:hover{background:#ff0000}#n{pointer-events:none}#h{visibility:hidden}</style>
+<math id=m><mrow id=row><mspace id=a width=20px /><mspace id=n width=20px /><mspace id=h width=20px /></mrow><mfrac id=f><mspace id=u width=20px /><mspace id=d width=20px /></mfrac></math>";
+    let mut app = open_file("pointer", source);
+    let at = |app: &App, id: &str| {
+        let rect = app.page.border_rects[node(app, id)].unwrap();
+        (rect.x + rect.width / 2, rect.y + rect.height / 2)
+    };
+    for (id, hit) in [("a", "a"), ("n", "row"), ("h", "row"), ("u", "u"), ("d", "d")] {
+        let (x, y) = at(&app, id);
+        assert_eq!(app.page.element_node_at(x, y), Some(node(&app, hit)), "{id}");
+    }
+    let (x, y) = at(&app, "a");
+    app.pointer_move(x, y + app.content_top(), false);
+    app.reflow_preserving_drag();
+    assert_eq!(red(&app), 400, "the hover rule of one element");
+    // A link around the formula stays a link.
+    let app = open("", "<a href='#x'><math><mspace id=a width=20px height=20px /></math></a>");
+    let (x, y) = at(&app, "a");
+    assert_eq!(app.page.element_node_at(x, y), Some(node(&app, "a")));
+    assert!(app.page.link_node_at(x, y).is_some());
+}
+
+#[test]
+fn mathml_page_elements_have_a_class_list() {
+    let mut app = open_file("class", "<style>.on{background:#ff0000}</style><math id=m><mspace id=a width=20px /></math>");
+    eval(&mut app, "var a=document.getElementById('a');a.classList.add('on','x');a.classList.remove('x');if(a.getAttribute('class')!=='on'||!a.classList.contains('on'))throw new Error('class');");
+    assert_eq!(red(&app), 400);
+}

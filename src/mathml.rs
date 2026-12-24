@@ -80,6 +80,22 @@ pub(crate) struct Picture {
     marks: Vec<Mark>,
     /// Characters of the formula in document order, for find and selection.
     pub(crate) words: Vec<Word>,
+    /// The boxes of all elements that have one, each before the boxes in it.
+    pub(crate) parts: Vec<Part>,
+}
+
+/// The border box of one element, from the top left corner of the picture.
+#[derive(Clone, Debug)]
+pub(crate) struct Part {
+    pub(crate) node: usize,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) border: [f64; 4],
+    pub(crate) padding: [f64; 4],
+    /// Whether the pointer can meet it.
+    target: bool,
 }
 
 /// The original text of one token and its line box inside of the picture.
@@ -102,6 +118,8 @@ enum Ink {
     Rule { width: f64, height: f64 },
     /// The place of a token. It paints nothing.
     Token { node: usize, width: f64, line: [f64; 2] },
+    /// The border box of an element. It paints nothing either.
+    Part(Box<Part>),
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +130,7 @@ impl Mark {
     fn extent(&self) -> (f64, f64) {
         match &self.ink {
             Ink::Rule { width, .. } | Ink::Token { width, .. } => (self.x, self.x + width),
+            Ink::Part(_) => (f64::INFINITY, f64::NEG_INFINITY),
             Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or((self.x, self.x), |edges| {
                 let (a, b) = (self.x + edges[0] * size[0], self.x + edges[2] * size[0]);
                 (a.min(b), a.max(b))
@@ -142,6 +161,13 @@ impl PartialEq for Picture {
 fn snapped(start: f64, size: f64) -> (f64, f64) { (start.round(), if size > 0.0 { size.round().max(1.0) } else { 0.0 }) }
 
 impl Picture {
+    /// The innermost element at a pixel of the picture.
+    pub(crate) fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+        self.parts.iter().rev().find(|part| part.target && x >= part.x && y >= part.y && x < part.x + part.width && y < part.y + part.height)
+            .map(|part| part.node)
+    }
+
     pub(crate) fn paint(&self, active: &dyn Fn() -> bool) -> Result<Bitmap, String> {
         let (width, height) = (self.width.max(0) as usize, self.height.max(0) as usize);
         let count = width.checked_mul(height).filter(|count| *count <= MAX_PIXELS).ok_or("Formula exceeds the image allowance.")?;
@@ -153,7 +179,7 @@ impl Picture {
             if !active() { return Err("Formula painting cancelled.".into()); }
             let y = mark.y + f64::from(self.ascent);
             match &mark.ink {
-                Ink::Token { .. } => {}
+                Ink::Token { .. } | Ink::Part(_) => {}
                 Ink::Rule { width, height } => rule(&mut bitmap, mark.x, y, *width, *height, mark.color),
                 Ink::Glyph { font, glyph, size, tie } => {
                     let y = y + tie.map_or(0.0, |tie| (y + tie).round() - (y + tie));
@@ -238,6 +264,7 @@ impl Frame {
             match &mut mark.ink {
                 Ink::Glyph { size, .. } => size[0] = -size[0],
                 Ink::Rule { width, .. } | Ink::Token { width, .. } => mark.x -= *width,
+                Ink::Part(part) => mark.x -= part.width,
             }
         }
     }
@@ -309,10 +336,17 @@ pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: 
     let side = |value: f64| if value.is_finite() { (value.clamp(0.0, MAX_SIDE) - ROUNDING).ceil().max(0.0) } else { 0.0 };
     let (ascent, descent) = (side(frame.ascent.max(frame.above())), side(frame.descent.max(frame.below())));
     let shift = (-left).max(0.0).ceil();
-    let (mut tokens, mut marks): (Vec<_>, Vec<_>) = frame.marks.into_iter().partition(|mark| matches!(mark.ink, Ink::Token { .. }));
-    for mark in tokens.iter_mut().chain(&mut marks) { mark.x += shift; }
+    let (mut tokens, mut marks, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+    for mut mark in frame.marks {
+        mark.x += shift;
+        match mark.ink {
+            Ink::Part(part) => parts.push(Part { x: mark.x, y: mark.y + ascent, ..*part }),
+            Ink::Token { .. } => tokens.push(mark),
+            _ => marks.push(mark),
+        }
+    }
     let words = formula.words(root, &tokens, ascent);
-    Picture { words, width: side(right + shift) as i32, height: (ascent + descent) as i32, ascent: ascent as i32, marks }
+    Picture { words, parts, width: side(right + shift) as i32, height: (ascent + descent) as i32, ascent: ascent as i32, marks }
 }
 
 impl<'a> Formula<'a> {
@@ -459,12 +493,17 @@ impl<'a> Formula<'a> {
     fn boxed(&self, node: usize, mut content: Frame) -> Frame {
         let style = self.style(node);
         let [margin, border, padding] = self.edges(style);
-        if style.background.is_none() && [margin, border, padding].iter().flatten().all(|edge| *edge == 0.0) { return content; }
+        if style.background.is_none() && [margin, border, padding].iter().flatten().all(|edge| *edge == 0.0) {
+            let part = self.part(node, border, padding, content.width, content.ascent, content.descent);
+            content.marks.insert(0, part);
+            return content;
+        }
         let inner: [f64; 4] = std::array::from_fn(|side| border[side] + padding[side]);
         let (italic, accent) = (content.italic, content.accent.map(|at| at + inner[3] + margin[3]));
         let width = content.width + inner[1] + inner[3];
         let (ascent, descent) = (content.ascent + inner[0], content.descent + inner[2]);
         let mut decoration = self.decoration(style, border, width, ascent, descent);
+        decoration.marks.insert(0, self.part(node, border, padding, width, ascent, descent));
         content.ascent = ascent;
         content.descent = descent;
         // A border is ink. Padding and a background are not.
@@ -482,6 +521,14 @@ impl<'a> Formula<'a> {
         content.italic = italic;
         content.accent = accent;
         content
+    }
+
+    /// The place of a border box around the baseline.
+    fn part(&self, node: usize, border: [f64; 4], padding: [f64; 4], width: f64, ascent: f64, descent: f64) -> Mark {
+        let style = self.style(node);
+        let part = Part { node, x: 0.0, y: 0.0, width, height: ascent + descent, border, padding,
+            target: style.visible && style.pointer_events != crate::css::PointerEvents::None };
+        Mark { ink: Ink::Part(Box::new(part)), x: 0.0, y: -ascent, color: 0 }
     }
 
     /// Background and borders of a border box around the baseline.
