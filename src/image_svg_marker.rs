@@ -121,7 +121,7 @@ impl Renderer<'_> {
         Ok(vertices.list)
     }
 
-    pub(super) fn markers(&mut self, index: usize, style: &Style, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
+    pub(super) fn markers(&mut self, index: usize, style: &Style, matrix: Matrix, bounds: Bounds, pixels: &mut [u32]) -> ImageResult<()> {
         if !matches!(self.nodes[index].name.as_str(), "path" | "line" | "polyline" | "polygon") {
             return Ok(());
         }
@@ -139,6 +139,7 @@ impl Renderer<'_> {
         // Each instance may use the author path limit again. The shared work
         // allowance still bounds repeated markers.
         let segments = self.work.segments;
+        self.enter_context(style, matrix, bounds)?;
         for (at, vertex) in vertices.into_iter().enumerate() {
             self.work.tick(1)?;
             self.work.segments = segments;
@@ -146,6 +147,7 @@ impl Renderer<'_> {
             if let Some(marker) = middle.filter(|_| at > 0 && at < last) { self.marker(marker, vertex, false, style.width, matrix, pixels)?; }
             if let Some(marker) = end.filter(|_| at == last) { self.marker(marker, vertex, false, style.width, matrix, pixels)?; }
         }
+        self.contexts.pop();
         Ok(())
     }
 
@@ -216,7 +218,7 @@ impl Renderer<'_> {
         let backdrop = copied(pixels, area, self.width)?;
         self.work.tick(area.area() / 4 + 1)?;
         let mut region = backdrop.clone();
-        let outer = self.enter(area.width(), area.height());
+        let outer = self.enter(area.width(), area.height(), move_to)?;
         let port = move_to.multiply(port)?;
         for child in children {
             self.element(child, style, port.multiply(fit)?, &mut region, None)?;

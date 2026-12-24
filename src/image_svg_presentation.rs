@@ -174,7 +174,8 @@ pub(super) fn paint(text: &str) -> ImageResult<Option<Paint>> {
     Ok(match text.to_ascii_lowercase().as_str() {
         "none" => Some(Paint::None),
         "currentcolor" => Some(Paint::Current),
-        "context-fill" | "context-stroke" => return Err("SVG context paint is not implemented.".into()),
+        "context-fill" => Some(Paint::Context(false)),
+        "context-stroke" => Some(Paint::Context(true)),
         _ => color(text)?.map(Paint::Solid),
     })
 }

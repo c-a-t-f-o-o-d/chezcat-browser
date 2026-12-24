@@ -41,6 +41,8 @@ mod marker;
 mod text;
 #[path="image_svg_text_style.rs"]
 mod text_style;
+#[path="image_svg_text_path.rs"]
+mod text_path;
 #[path="image_svg_geometry.rs"]
 mod geometry;
 #[path = "image_svg_blend.rs"]
@@ -405,6 +407,8 @@ enum Paint {
     Solid(u32),
     Current,
     Server(Arc<str>, Fallback),
+    /// The fill, or the stroke, of the element that instantiates this one.
+    Context(bool),
 }
 #[derive(Clone, Copy)]
 enum Cap {
@@ -1815,6 +1819,16 @@ struct Viewport {
     clip: Option<Clip>,
 }
 
+/// A paint of another element with everything that it depends on.
+#[derive(Clone)]
+struct ContextPaint {
+    paint: Paint,
+    color: u32,
+    /// User space to the first canvas.
+    matrix: Matrix,
+    bounds: Bounds,
+}
+
 struct Renderer<'a> {
     nodes: Vec<Node>,
     geometry: Option<Vec<&'a ComputedValues>>,
@@ -1828,6 +1842,12 @@ struct Renderer<'a> {
     /// Page pixels to the canvas, and the page size of the document.
     root: (Matrix, Point),
     active: Vec<usize>,
+    /// The first canvas to the current one.
+    origin: Matrix,
+    /// Whether any element refers to the paint of its context.
+    contextual: bool,
+    /// Fill and stroke of each marker host and reused element.
+    contexts: Vec<[Option<ContextPaint>; 2]>,
     /// Decoded pictures by element, and their total pixels.
     pictures: HashMap<usize, picture::Cached>,
     cached: usize,
@@ -2317,7 +2337,7 @@ impl Renderer<'_> {
         let style = self.styles[index].clone();
         // Only pixels that the target painted need the mask.
         let target = self.work.damage;
-        let outer = self.enter(self.width, self.height);
+        let outer = self.enter(self.width, self.height, Matrix::ID)?;
         self.work.scissor = target;
         let mut layer = self.layer()?;
         // A mask uses styles inherited from its original tree; the mask root's
@@ -2352,6 +2372,21 @@ impl Renderer<'_> {
             origin.and_then(|parent|self.geometry.as_ref().map(|values|values[parent])))
     }
 
+    /// Make the paints of an element available to what it instantiates.
+    fn enter_context(&mut self, style: &Style, matrix: Matrix, bounds: Bounds) -> ImageResult<()> {
+        let inverse = self.origin.inverse();
+        let resolve = |paint: &Paint| -> ImageResult<Option<ContextPaint>> {
+            Ok(match (paint, inverse) {
+                (Paint::Context(stroke), _) => self.contexts.last().and_then(|context| context[usize::from(*stroke)].clone()),
+                (paint, Some(inverse)) => Some(ContextPaint { paint: paint.clone(), color: style.color, matrix: inverse.multiply(matrix)?, bounds }),
+                _ => None,
+            })
+        };
+        let context = [resolve(style.available(&style.fill))?, resolve(style.available(&style.stroke))?];
+        self.contexts.push(context);
+        Ok(())
+    }
+
     fn brush(
         &mut self,
         paint: &Paint,
@@ -2364,6 +2399,13 @@ impl Renderer<'_> {
             Paint::Unavailable => return Err("SVG computed paint is unavailable.".into()),
             Paint::Solid(color) => return Ok(Some(Brush::Solid(*color))),
             Paint::Current => return Ok(Some(Brush::Solid(current))),
+            Paint::Context(stroke) => {
+                let Some(context) = self.contexts.last().and_then(|context| context[usize::from(*stroke)].clone()) else {
+                    return Ok(None);
+                };
+                let matrix = self.origin.multiply(context.matrix)?;
+                return self.brush(&context.paint, context.color, matrix, context.bounds);
+            }
             Paint::Server(id, fallback) => {
                 let target = self.ids.get(id.as_ref()).copied().filter(|&at| {
                     matches!(self.nodes[at].name.as_str(), "linearGradient" | "radialGradient" | "pattern")
@@ -2588,7 +2630,7 @@ impl Renderer<'_> {
     ) -> ImageResult<()> {
         for layer in style.paint_order {
             if layer == presentation::Layer::Markers {
-                self.markers(index, style, matrix, pixels)?;
+                self.markers(index, style, matrix, bounds, pixels)?;
             } else if layer == presentation::Layer::Fill {
                 if let Some(brush) = self.brush(style.available(&style.fill), style.color, matrix, bounds)? {
                     fill(path, matrix, even_odd, &brush, style.fill_alpha,
@@ -2657,7 +2699,12 @@ impl Renderer<'_> {
             | "symbol" => {}
             "use" => {
                 if let Some(instance) = self.local_use(index, style)?.filter(|i| !self.active.contains(&i.target)) {
+                    // Only paint servers need the box of the reused content.
+                    let server = [&style.fill, &style.stroke].iter().any(|paint| matches!(paint, Paint::Server(..)));
+                    let bounds = if self.contextual && server { self.object_bounds(index, style, matrix, size)? } else { None };
+                    self.enter_context(style, matrix, bounds.unwrap_or(Bounds { left: 0., top: 0., right: 0., bottom: 0. }))?;
                     self.element(instance.target, style, matrix.multiply(instance.translation)?, pixels, Some(instance.size))?;
+                    self.contexts.pop();
                 }
             }
             "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => {
@@ -2956,6 +3003,9 @@ fn rasterize(
         viewport,
         root: (outer, size),
         active: Vec::new(),
+        origin: Matrix::ID,
+        contextual: false,
+        contexts: Vec::new(),
         pictures: HashMap::new(),
         cached: 0,
         depth: target.depth,
@@ -2969,6 +3019,7 @@ fn rasterize(
         } else {
             renderer.style(index, &parent)?
         };
+        renderer.contextual |= [&style.fill, &style.stroke].iter().any(|paint| matches!(paint, Paint::Context(_)));
         renderer.styles[index] = style.clone();
         for &child in renderer.nodes[index].children.iter().rev() {
             stack.push((child, style.clone()));
@@ -3215,7 +3266,6 @@ mod tests {
             vec![0xff000000; 4]
         );
         reject("<foreignObject/>", "static");
-        reject("<text><textPath href='#x'>word</textPath></text>", "textPath");
         reject("<rect filter='url(https://example.invalid/f.svg#x)'/>", "local");
         reject("<rect width='3'height='4'/>", "whitespace");
         reject("<rect width='3' width='4'/>", "Duplicate");

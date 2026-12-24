@@ -1,5 +1,6 @@
 //! Horizontal left-to-right SVG text from the engine's own font outlines.
 //! https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm
+use super::text_path::Track;
 use super::text_style::{Anchor, Baseline, Shift};
 use super::*;
 use crate::fonts::{Book, Face};
@@ -13,8 +14,8 @@ pub(super) struct Layout {
     pub(super) cells: Path,
 }
 
-struct Span {
-    style: Style,
+pub(super) struct Span {
+    pub(super) style: Style,
     /// Downward offset from the text position to the alphabetic baseline.
     offset: f64,
     underline: bool,
@@ -22,17 +23,19 @@ struct Span {
     through: bool,
 }
 
-struct Character {
-    span: usize,
+pub(super) struct Character {
+    pub(super) span: usize,
     face: Option<Arc<Face>>,
     glyph: u16,
     /// Collapsible white space at the end of the text is removed.
     space: bool,
-    x: f64,
-    y: f64,
-    advance: f64,
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) advance: f64,
     stretch: f64,
-    rotate: f64,
+    pub(super) rotate: f64,
+    /// Past the end of a path.
+    pub(super) hidden: bool,
     absolute: (Option<f64>, Option<f64>),
 }
 
@@ -103,14 +106,18 @@ impl Renderer<'_> {
         // Glyph outlines have their own bounds. They use the shared work
         // allowance but not the author path segment count.
         let segments = self.work.segments;
-        let mut build = Build { book, spans: Vec::new(), characters: Vec::new(), lists: Vec::new(), outlines: HashMap::new() };
-        self.collect(&mut build, index, style, (0., [false; 3]))?;
+        let mut build = Build { book, spans: Vec::new(), characters: Vec::new(), lists: Vec::new(), tracks: Vec::new(), outlines: HashMap::new() };
+        self.collect(&mut build, index, style, matrix, (0., [false; 3]))?;
         while build.characters.last().is_some_and(|last| last.space && !build.spans[last.span].style.text.preserve) {
             build.characters.pop();
         }
         for lists in &mut build.lists {
             lists.range.end = lists.range.end.min(build.characters.len());
             lists.range.start = lists.range.start.min(lists.range.end);
+        }
+        for track in &mut build.tracks {
+            track.range.end = track.range.end.min(build.characters.len());
+            track.range.start = track.range.start.min(track.range.end);
         }
         self.work.tick(build.characters.len().saturating_mul(4 + build.lists.len()))?;
         build.position();
@@ -121,7 +128,7 @@ impl Renderer<'_> {
 
     /// Append an element's characters. `inherited` carries the accumulated
     /// baseline offset and decorations of the enclosing text elements.
-    fn collect(&mut self, build: &mut Build, index: usize, style: &Style, inherited: (f64, [bool; 3])) -> ImageResult<()> {
+    fn collect(&mut self, build: &mut Build, index: usize, style: &Style, matrix: Matrix, inherited: (f64, [bool; 3])) -> ImageResult<()> {
         self.work.tick(1)?;
         let text = &style.text;
         if text.vertical {
@@ -150,8 +157,10 @@ impl Renderer<'_> {
         let lines = [underline || text.underline, overline || text.overline, through || text.through];
         let span = build.spans.len();
         build.spans.push(Span { style: style.clone(), offset: shift + align * size, underline: lines[0], overline: lines[1], through: lines[2] });
+        let segments = self.work.segments;
         let node = &self.nodes[index];
-        let lists = if matches!(node.name.as_str(), "text" | "tspan") {
+        let node_name = node.name.clone();
+        let lists = if matches!(node_name.as_str(), "text" | "tspan") {
             let (width, height) = self.viewport;
             let rotate = node.attr("rotate").unwrap_or("").split(|c: char| c == ',' || c.is_ascii_whitespace())
                 .filter(|word| !word.is_empty()).take(MAX_CHARACTERS)
@@ -186,10 +195,22 @@ impl Renderer<'_> {
                 "tspan" | "a" => {
                     let style = self.style(child, style)?;
                     if style.display {
-                        self.collect(build, child, &style, (shift, lines))?;
+                        self.collect(build, child, &style, matrix, (shift, lines))?;
                     }
                 }
-                "textPath" => return Err("SVG textPath is not implemented.".into()),
+                "textPath" => {
+                    let style = self.style(child, style)?;
+                    // Only a direct child of the text element starts a path.
+                    if !style.display || node_name != "text" {
+                        continue;
+                    }
+                    let Some(mut track) = self.track(child, &style, matrix)? else { continue };
+                    self.work.segments = segments;
+                    let start = build.characters.len();
+                    self.collect(build, child, &style, matrix, (shift, lines))?;
+                    track.range = start..build.characters.len();
+                    build.tracks.push(track);
+                }
                 _ => {}
             }
         }
@@ -205,6 +226,7 @@ struct Build {
     spans: Vec<Span>,
     characters: Vec<Character>,
     lists: Vec<Lists>,
+    tracks: Vec<Track>,
     outlines: Outlines,
 }
 
@@ -254,14 +276,14 @@ impl Build {
                 advance += text.word;
             }
             self.characters.push(Character {
-                span, face, glyph, space, x: 0., y: 0., advance, stretch: 1., rotate: 0., absolute: (None, None),
+                span, face, glyph, space, x: 0., y: 0., advance, stretch: 1., rotate: 0., hidden: false, absolute: (None, None),
             });
         }
         Ok(())
     }
 
     fn position(&mut self) {
-        let Self { spans, characters, lists, .. } = self;
+        let Self { spans, characters, lists, tracks, .. } = self;
         // Natural advances with kerning inside one face and size.
         let mut pen = 0.;
         for at in 0..characters.len() {
@@ -289,6 +311,14 @@ impl Build {
                 if let Some(dx) = list.dx.get(offset) { relative[at].0 = *dx; }
                 if let Some(dy) = list.dy.get(offset) { relative[at].1 = *dy; }
                 if let Some(angle) = list.rotate.get(offset).or(list.rotate.last()) { character.rotate = *angle; }
+            }
+        }
+        for track in tracks.iter().filter(|track| !track.range.is_empty()) {
+            // Text on a path starts its own chunk, and so does text after it.
+            characters[track.range.start].absolute = (Some(0.), Some(0.));
+            if let Some(after) = characters.get_mut(track.range.end) {
+                let end = track.end();
+                after.absolute = (after.absolute.0.or(Some(end.0)), after.absolute.1.or(Some(end.1)));
             }
         }
         let mut shift = (0., 0.);
@@ -359,6 +389,9 @@ impl Build {
             }
             start = end;
         }
+        for track in tracks.iter() {
+            track.follow(spans, characters);
+        }
     }
 
     fn outline(&mut self, matrix: Matrix, work: &mut Work<'_>, segments: usize) -> ImageResult<Layout> {
@@ -375,6 +408,9 @@ impl Build {
             for (at, character) in characters.iter().enumerate().take(end).skip(start) {
                 work.tick(16)?;
                 work.segments = segments;
+                if character.hidden {
+                    continue;
+                }
                 let (sin, cos) = character.rotate.to_radians().sin_cos();
                 let place = |x: f64, y: f64| {
                     let y = y + offset;
@@ -390,9 +426,9 @@ impl Build {
                 }
                 // Join upright neighbors so that a line has no seams.
                 let run = |at: usize| {
-                    characters[at + 1..end].iter().take_while(|next| next.absolute == (None, None) && next.rotate == 0. && next.y == character.y).count() + at
+                    characters[at + 1..end].iter().take_while(|next| !next.hidden && next.absolute == (None, None) && next.rotate == 0. && next.y == character.y).count() + at
                 };
-                let joined = at > start && character.rotate == 0. && character.absolute == (None, None)
+                let joined = at > start && !characters[at - 1].hidden && character.rotate == 0. && character.absolute == (None, None)
                     && characters[at - 1].rotate == 0. && characters[at - 1].y == character.y;
                 let lines = &self.spans[span];
                 if (lines.underline || lines.overline || lines.through) && !joined {

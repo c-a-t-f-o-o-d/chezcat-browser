@@ -153,7 +153,7 @@ fn svg_presentation_invalid_values_keep_the_previous_value() {
         assert!(!matches!(super::presentation::paint(text), Ok(None)), "{text}");
     }
     // Valid but unavailable features stay explicit.
-    for (attrs, message) in [("filter='url(https://unrequested.invalid/a#b)'", "local"), ("fill='context-fill'", "context paint")] {
+    for (attrs, message) in [("filter='url(https://unrequested.invalid/a#b)'", "local"), ("fill='lab(50% 0 0)'", "Unsupported SVG color")] {
         let source = format!("<svg width='4' height='4'><rect width='4' height='4' {attrs}/></svg>");
         let error = super::decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains(message), "{error}");
