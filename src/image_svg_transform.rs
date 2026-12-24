@@ -12,7 +12,7 @@ pub(super) struct Transform {
 
 type Fonts = (f64, f64);
 
-fn angle(text: &str) -> Option<f64> {
+pub(super) fn angle(text: &str) -> Option<f64> {
     let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let value = presentation::number(number).ok()??;
     Some(match text[number.len()..].to_ascii_lowercase().as_str() {
@@ -26,7 +26,7 @@ fn angle(text: &str) -> Option<f64> {
 }
 
 /// A CSS length. Only zero may omit its unit.
-fn distance(text: &str, reference: f64, fonts: Fonts) -> ImageResult<Option<f64>> {
+pub(super) fn distance(text: &str, reference: f64, fonts: Fonts) -> ImageResult<Option<f64>> {
     let value = presentation::length(text, reference, fonts)?;
     let bare = text.ends_with(|c: char| c.is_ascii_digit() || c == '.');
     Ok(value.filter(|value| !bare || *value == 0.))
