@@ -26,7 +26,7 @@ var marker={},abrupt={toString:function(){throw marker;}};try{s.paddingTop=abrup
 #[test]
 fn css_box_spacing_mutation_real_source_budget_refusal_other_guards_and_recovery(){let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
 for copies in [false,true]{p.begin_job();let value="20px";if copies{p.state.copy_work=0}else{p.state.host_work=value.len()*4};let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.set_style(n,"padding-top",value,"").is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);}
-p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};for value in ["bad;value","url(unavailable)","\u{b}"]{assert!(b.set_style(n,"margin-left",value,"").is_err(),"{value}");}assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));drop(b);
+p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};for value in ["bad;value","url(unavailable)","\u{b}"]{assert!(b.set_style(n,"margin-left",value,"").is_ok(),"{value}");}assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));drop(b);
 run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.marginLeft='-30px';s.marginLeft='nonsense';if(s.marginLeft!=='-30px')throw 'fresh invalid recovery';s.setProperty('padding-top','20px','important');if(s.paddingTop!=='20px'||s.getPropertyPriority('padding-top')!=='important')throw 'valid write recovery';");}
 
 

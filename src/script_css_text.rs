@@ -1,34 +1,57 @@
 //! Native whole declaration serialization and atomic attribute replacement.
 use super::*;
+
+/// These shorthands also set properties that the bridge does not list, so a
+/// block keeps each one as a single declaration instead of expanding it.
+fn whole_shorthand(item: &str) -> Option<(&'static str, &str)> {
+    let (key, raw) = script_inline_style::declaration(item)?;
+    ["background", "font", "text-decoration"].into_iter()
+        .find(|name| key.eq_ignore_ascii_case(name)).map(|name| (name, raw))
+}
+
 impl Bridge<'_> {
+    fn css_text_declarations(&mut self, source: &str) -> Result<Vec<(String, String, bool)>, String> {
+        let mut result = Vec::new();
+        let (mut start, mut offset) = (0, 0);
+        let plain = |state: &mut State, text: &str, result: &mut Vec<(String, String, bool)>| -> Result<(), String> {
+            let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+            result.extend(crate::css::inline_text_declarations(text, script_inline_style::PROPERTIES, &mut meter)?);
+            Ok(())
+        };
+        for item in crate::css::declaration_items(source) {
+            let begin = offset;
+            offset = (offset + item.len() + 1).min(source.len());
+            let Some((name, raw)) = whole_shorthand(item) else { continue; };
+            plain(self.state, &source[start..begin], &mut result)?;
+            start = offset;
+            self.state.work(raw.len())?;
+            self.state.copies(raw.len())?;
+            let clean = crate::css::without_comments(raw);
+            let (value, important) = crate::css::declaration_priority(&clean);
+            let value = value.trim();
+            if value.is_empty() || name == "font" && !script_inline_style::font_shorthand_valid(value, self.state)? { continue; }
+            result.push((name.to_owned(), value.to_owned(), important));
+        }
+        plain(self.state, &source[start..], &mut result)?;
+        Ok(result)
+    }
     fn css_text_block(&mut self, source: &str, cssom: bool) -> Result<String, String> {
         if source.len() > self.state.limits.host.string_bytes {
             return Err("Inline CSS exceeds the string limit.".into());
         }
         self.state.work(1 + source.len().saturating_mul(16))?;
         self.state.copies(source.len().saturating_mul(64))?;
-        let declarations = {
-            let mut meter =
-                crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
-            crate::css::inline_text_declarations(
-                source,
-                script_inline_style::PROPERTIES,
-                &mut meter,
-            )?
-        };
+        let declarations = self.css_text_declarations(source)?;
         let mut winners: Vec<(String, String, bool)> = Vec::new();
         winners
             .try_reserve_exact(declarations.len())
             .map_err(|_| "Cannot reserve CSSOM declaration winners.")?;
         for (name, raw, important) in declarations {
-            validate_css_value(&name, &raw, self.state.limits.host.string_bytes)?;
+            if validate_css_value(&name, &raw, self.state.limits.host.string_bytes).is_err() { continue; }
             let value = if matches!(name.as_str(), "transform" | "translate") {
                 match if name == "translate" { script_transform::normalize_property(&raw, self.state, &name)? } else { script_transform::normalize(&raw, self.state)? } {
                     Ok(value) => value,
-                    Err(crate::css::TransformSyntax::Invalid) => continue,
-                    Err(crate::css::TransformSyntax::Unsupported) => {
-                        return Err("Whole CSS text contains an unsupported transform.".into())
-                    }
+                    Err(_) => continue,
                 }
             } else if name=="z-index"{let Some(value)=crate::css::z_index::specified(&raw)else{continue;};value
             } else if name=="order"{let Some(value)=script_inline_style::normalize_order(&raw,self.state)?else{continue;};value

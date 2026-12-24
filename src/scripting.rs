@@ -4279,7 +4279,13 @@ impl Bridge<'_> {
             };
             normalized_order.as_str()
         } else { value };
-        validate_css_value(name, value, self.state.limits.host.string_bytes)?;
+        // CSSOM ignores a value that the property does not accept.
+        // https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty
+        if value.len() <= self.state.limits.host.string_bytes {
+            if validate_css_value(name, value, self.state.limits.host.string_bytes).is_err() { return Ok(()); }
+        } else {
+            return Err(format!("Inline style exceeds {} KiB.", self.state.limits.host.string_bytes / 1024));
+        }
 
         if script_inline_style::finite_value_property(name) && !value.is_empty()
             && !script_inline_style::finite_value_valid(name, value, self.state)? {
@@ -4306,8 +4312,7 @@ impl Bridge<'_> {
             } else {
                 match script_transform::normalize_property(value, self.state, name)? {
                     Ok(value) => value,
-                    Err(crate::css::TransformSyntax::Invalid) => return Ok(()),
-                    Err(crate::css::TransformSyntax::Unsupported) => return Err("This transform exceeds the supported translation grammar.".into()),
+                    Err(_) => return Ok(()),
                 }
             };
             specified.as_str()
@@ -9696,7 +9701,7 @@ impl Host for Bridge<'_> {
             return Ok(value);
         }
         match property {
-            "tagName" | "nodeName" => self.string(&dom_tree::element_node_name(self.doc, node)),
+            "tagName" | "nodeName" => self.element_name_get(node, property),
             "nodeType" => Ok(Value::Number(1.0)),
             "isConnected" => Ok(Value::Bool(self.doc.active(node))),
             "parentElement" => self.element_parent(node, false),
@@ -10355,6 +10360,9 @@ impl Host for Bridge<'_> {
                 _ => Err("Unknown child Location ancestorOrigins operation.".into()),
             };
         }
+        // The getter reads the node. A form control with this name only
+        // replaces the property on the form itself.
+        if method == "\0Node.get.baseURI" { return self.node_base_uri_get(object); }
         if matches!(method, "\0Node.get.nodeType" | "\0Node.get.nodeName") {
             return self.get(object, &method["\0Node.get.".len()..]);
         }
@@ -11410,6 +11418,16 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     if name.starts_with("--") && !crate::css::inline_custom_value(value) {
         return Err("The custom property exceeds the supported inline value syntax.".into());
     }
+    if name == "background" {
+        // Styles read the whole shorthand and ignore one that is not valid,
+        // as they do for the same text in markup.
+        if value.len() > string_limit || value.contains('\\')
+            || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace())
+            || !script_inline_style::one_value(value) {
+            return Err("Background shorthand is not a single value.".into());
+        }
+        return Ok(());
+    }
     if name == "background-image" {
         // Reuse the genuine single-image parser. Shared declaration boundaries
         // preserve semicolons and bangs inside URL payloads. Escaped mutation
@@ -11460,62 +11478,13 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     }
     Ok(())
 }
+/// A style attribute is ordinary text. The attribute keeps it as written, and
+/// CSS leaves out each declaration that it does not support.
+/// https://drafts.csswg.org/css-style-attr/#syntax
 fn validate_style(style: &str, string_limit: usize) -> Result<(), String> {
-    let mut items = crate::css::declaration_items(style);
-    for item in items.by_ref().filter(|item| !item.trim().is_empty()) {
-        // The CSS declaration parser discards a malformed item and resumes at
-        // the next semicolon. Keep validating every declaration it can apply.
-        let Some((name, value)) = item.split_once(':') else { continue };
-        // Reuse the native declaration scanner for comment-bearing names.
-        // Values keep their existing priority and safety validation below.
-        let (name, value) = if name.contains("/*") {
-            script_inline_style::declaration(item)
-                .ok_or("Style declaration needs a supported property name and colon.")?
-        } else { (name, value) };
-        let raw_name = name;
-        let name = if crate::css::computed_custom_property_name(raw_name.trim()) {
-            raw_name.trim().to_owned()
-        } else if ["white-space", "white-space-collapse", "text-wrap-mode", "tab-size"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)){crate::css::easing_trim(raw_name).to_ascii_lowercase()} else if crate::css::easing_trim(raw_name).eq_ignore_ascii_case("animation-timing-function") {
-            "animation-timing-function".to_owned()
-        } else if ["justify-items", "justify-self"].iter().any(|name|crate::css::easing_trim(raw_name).eq_ignore_ascii_case(name)) {
-            crate::css::easing_trim(raw_name).to_ascii_lowercase()
-        } else if name.trim().eq_ignore_ascii_case("transform") || name.trim().eq_ignore_ascii_case("opacity") {
-            name.trim().to_ascii_lowercase()
-        } else {
-            let raw = name.trim();
-            // Raw CSS names use ASCII case, independently of host member aliases.
-            // Compare borrowed bytes, retaining the existing name allocation/bound.
-            let name = if raw.len() <= 64 {
-                match script_inline_style::PROPERTIES.binary_search_by(|property|
-                    property.bytes().cmp(raw.bytes().map(|byte| byte.to_ascii_lowercase()))) {
-                    Ok(index) => script_inline_style::PROPERTIES[index].to_owned(),
-                    Err(_) => css_name(raw)?,
-                }
-            } else { css_name(raw)? };
-            if crate::css::whitespace_component_property(&name){return Err("Raw whitespace component names require CSS whitespace boundaries.".into());}
-            if name == "animation-timing-function" {
-                return Err("Raw easing declarations require the CSS animation-timing-function property name.".into());
-            }
-            name
-        };
-        // Priority is separate grammar. Keep the ordinary value guard on
-        // everything before a genuine trailing priority marker.
-        let (value, original_priority) = crate::css::declaration_priority(value);
-        let clean;
-        let value = if value.contains("/*") {
-            // Normalize only the bounded value slice, retaining existing priority.
-            if value.len() > string_limit || name.starts_with("--") && value.len() > 2_048
-                || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace() || ch == '\\') {
-                return Err("Raw style comment values exceed existing bounds or contain unsupported controls/escapes.".into());
-            }
-            clean = crate::css::without_comments(value);
-            clean.as_str()
-        } else { value };
-        // A second marker remains value syntax and must fail the existing guard.
-        let value = if original_priority { value } else { crate::css::declaration_priority(value).0 };
-        validate_css_value(&name, value, string_limit)?;
+    if style.len() > string_limit {
+        return Err(format!("Inline style exceeds {} KiB.", string_limit / 1024));
     }
-    if !items.complete() { return Err("Inline style has an unterminated string or function.".into()); }
     Ok(())
 }
 
@@ -12844,10 +12813,8 @@ if(p.style.getPropertyValue('font')!=='italic 700 20px/1.5 "Page Face", sans-ser
         );
         assert_eq!(outcome.errors, 0, "{}", page.report());
         let style = doc.attr(id(&doc, "p"), "style").unwrap();
-        assert!(
-            style.contains("font-family:") && style.contains("font:italic 700 20px/1.5"),
-            "{style}"
-        );
+        // The shorthand also sets the family, so it replaces the earlier one.
+        assert_eq!(style, "font:italic 700 20px/1.5 \"Page Face\", sans-serif;");
     }
 
     #[test]
@@ -14521,7 +14488,8 @@ window.addEventListener('load',()=>{order+='-load';});"#],
                 "var box=document.getElementById('input');if(box.value!=='keep'||box.form!==document.getElementById('f'))throw 'refused mutation changed control';box.setAttribute('value','changed');document.getElementById('first').setAttribute('class','ready');document.getElementById('out').textContent=box.value;",
             ],
         );
-        assert_eq!(result.errors, 5, "{}", page.report());
+        assert_eq!(result.errors, 4, "{}", page.report());
+        assert_eq!(doc.attr(id(&doc, "first"), "style"), Some("background:url(https://example.test/);"));
         assert_eq!(
             forms.controls[&id(&doc, "input")].owner,
             Some(id(&doc, "f"))

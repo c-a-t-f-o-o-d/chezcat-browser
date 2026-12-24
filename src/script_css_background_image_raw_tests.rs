@@ -34,11 +34,14 @@ fn css_background_image_raw_typed_and_whole_block_refusals_stay_atomic_then_reco
  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
  let before=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;
  for bad in ["nonsense","url()","url(a.ppm),url(b.ppm)","linear-gradient(red,blue)"] {
-  for source in [format!("document.getElementById('target').style.backgroundImage={:?};",bad),format!("document.getElementById('target').style.cssText={:?};",format!("background-image:{bad}"))] {
-   let outcome=p.console_eval(&mut d,&mut f,&source);
-   assert_eq!(outcome.errors,1,"Expected native refusal for {source}: {}",p.report());
-   assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
-  }
+  let source=format!("document.getElementById('target').style.backgroundImage={bad:?};");
+  let outcome=p.console_eval(&mut d,&mut f,&source);
+  assert_eq!(outcome.errors,0,"An unsupported image is ignored for {source}: {}",p.report());
+  assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+ }
+ for bad in ["nonsense","url()","url(a.ppm),url(b.ppm)","linear-gradient(red,blue)"] {
+  run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').style.cssText={:?};",format!("color:red;background-image:{bad}")));
+  assert_eq!(d.attr(n,"style"),Some("color: red;"),"{bad}");
  }
  run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.backgroundImage='url(New.PPM)';if(s.backgroundImage!=='url(New.PPM)')throw 'fresh image recovery';");
 }

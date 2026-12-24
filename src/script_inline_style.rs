@@ -269,6 +269,34 @@ pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
     Some((&item[..end], value))
 }
 
+/// Whether the text can be the value of one declaration: brackets and quotes
+/// are closed, and no semicolon, brace or exclamation mark stands outside them.
+/// https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value
+pub(super) fn one_value(value: &str) -> bool {
+    let mut items = crate::css::declaration_items(value);
+    if items.next().is_none_or(|item| item.len() != value.len()) || items.next().is_some() || !items.complete() {
+        return false;
+    }
+    !loose_exclamation(value) && !value.contains(['{', '}'])
+}
+
+fn loose_exclamation(value: &str) -> bool {
+    let (mut quote, mut depth, mut escaped) = (None, 0usize, false);
+    for ch in value.chars() {
+        if escaped { escaped = false; continue; }
+        match (quote, ch) {
+            (_, '\\') => escaped = true,
+            (Some(open), _) => if ch == open { quote = None; },
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            (None, '!') if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
     matches!(name, "overflow-wrap" | "word-wrap") || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
@@ -303,6 +331,11 @@ fn raw_winner_with_priority<'a>(style: &'a str, name: &str, state: &mut State) -
         let (specified, priority) = if name == "animation-timing-function" || crate::css::whitespace_component_property(name) || crate::css::grid_alignment_property(name) { crate::css::easing_priority(value) } else { crate::css::declaration_priority(value) };
         if important && !priority {
             continue;
+        }
+        // A value cannot hold a second priority or other loose exclamation mark.
+        if specified.contains('!') {
+            state.work(specified.len())?;
+            if loose_exclamation(specified) { continue; }
         }
         if name == "background-image" {
             let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
@@ -635,6 +668,11 @@ fn important_font_reset(existing: &str, name: &str, state: &mut State) -> Result
 
 /// Replace the represented font shorthand as one atomic declaration update.
 /// A shorthand assignment resets the component values and their priorities.
+pub(super) fn font_shorthand_valid(value: &str, state: &mut State) -> Result<bool, String> {
+    let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
+    Ok(crate::css::specified_font_component(value, "font-style", &mut meter)?.is_some())
+}
+
 fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
     let clean;
     let parsed = if value.contains("/*") {
@@ -644,12 +682,7 @@ fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: us
         clean.as_str()
     } else { value };
     let components = ["font-style", "font-weight", "font-size", "line-height", "font-family"];
-    {
-        let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
-        if crate::css::specified_font_component(parsed, components[0], &mut meter)?.is_none() {
-            return Ok(None);
-        }
-    }
+    if !font_shorthand_valid(parsed, state)? { return Ok(None); }
     let important = priority.eq_ignore_ascii_case("important");
     if let Some((_, raw)) = raw_winner(existing, "font", state)? {
         let prior_clean;
@@ -770,7 +803,16 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
         explicit_side |= sides.iter().any(|side| same_name(key, side));
         if logical.iter().any(|logical| same_name(key, logical)) { last_logical = Some(index); }
     }
-    if value.is_empty() && !present { return Ok(None); }
+    if value.is_empty() {
+        if !present { return Ok(None); }
+        // An invalid declaration is not in the block, so it is not removed.
+        let mut valid = raw_winner(existing, name, state)?.is_some();
+        for side in sides {
+            if valid { break; }
+            valid = raw_winner(existing, side, state)?.is_some();
+        }
+        if !valid { return Ok(None); }
+    }
     let important = priority.eq_ignore_ascii_case("important");
     if !value.is_empty() && !explicit_side {
         if let Some((index, raw)) = raw_winner(existing, name, state)? {
@@ -1460,13 +1502,11 @@ for(var receiver of [document,document.createTextNode('x'),native,Object.create(
 }
 "#);
         assert_eq!(setup.errors, 0, "{}", page.report());
-        for refused in [
-            "p.style='background-image:url(a),url(b)';",
-            "Object.defineProperty(p,'onclick',{value:17});",
-        ] {
-            let outcome = page.console_eval(&mut doc, &mut forms, refused);
-            assert_eq!(outcome.errors, 1, "{refused}: {}", page.report());
-        }
+        let outcome = page.console_eval(&mut doc, &mut forms,
+            "p.style='color:red;background-image:url(a),url(b)';if(p.getAttribute('style')!=='color: red;')throw 'unsupported images are left out';p.setAttribute('style',keep);");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let outcome = page.console_eval(&mut doc, &mut forms, "Object.defineProperty(p,'onclick',{value:17});");
+        assert_eq!(outcome.errors, 1, "{}", page.report());
         let outcome = page.console_eval(&mut doc, &mut forms, r#"
 var owner=Object.getOwnPropertyDescriptor(Node.prototype,'ownerDocument').get;
 Object.defineProperty(p,'ownerDocument',{configurable:true,get:function(){return null;}});
@@ -1619,7 +1659,7 @@ if(added.indexOf('0')!==-1||empty[0]!=='color')throw 'new index must wait for ne
                 "document.getElementById('tile').style.setProperty('--Tone','url(unavailable)');"
             )
             .errors,
-            1
+            0
         );
         let mut bridge = Bridge {
             doc: &mut doc,
@@ -1656,6 +1696,10 @@ mod grid_alignment_tests;
 #[cfg(test)]
 #[path = "script_css_extra_arguments_tests.rs"]
 mod css_extra_tests;
+
+#[cfg(test)]
+#[path = "script_css_mutation_tests.rs"]
+mod css_mutation_tests;
 
 #[cfg(test)]
 #[path = "script_css_invalid_priority_tests.rs"]

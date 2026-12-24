@@ -30,9 +30,10 @@ style.setProperty('white-space','pre-wrap','important');if(target.getAttribute('
 if(style.removeProperty('WHITE-SPACE')!=='pre-wrap'||style.whiteSpace!==''||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'removal inheritance';
 style.whiteSpace='normal';style.whiteSpace='';if(style.whiteSpace!==''||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'empty removal';
 "#);
- let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
+ let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
  for source in ["\u{2003}white-space:pre","white-space\u{00a0}:pre","whiteSpace:pre","white-space:pre!\u{00a0}important","white-space:pre!important\u{2003}"] {
-  p.begin_job();let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.public_attribute(n,crate::html::AttributeName::unqualified("style".into()),Some(source.to_owned())).is_err(),"raw attribute {source:?}");assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
+  run(&mut d,&mut f,&mut p,&format!("target.setAttribute('style','white-space:nowrap;{source}');if(style.whiteSpace!=='nowrap'||saved.textWrapMode!=='nowrap'||style.length!==1)throw 'attribute boundary';"));
+  assert_eq!(d.attr(n,"style"),Some(format!("white-space:nowrap;{source}").as_str()));
  }
 
 }
@@ -56,7 +57,7 @@ fn inline_white_space_css_boundaries_real_refusals_preserve_dom_and_recover(){
  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
  for kind in 0..3 {
   p.begin_job();let commits=p.state.dom_commits;if kind==0{p.state.host_work=0}else if kind==1{p.state.copy_work=0};
-  let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let value=if kind==2{"pre\u{000b}"}else{"preserve nowrap"};assert!(b.set_style(n,"white-space",value,"").is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
+  let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let value=if kind==2{"pre\u{000b}"}else{"preserve nowrap"};assert_eq!(b.set_style(n,"white-space",value,"").is_ok(),kind==2);assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);
  }
  run(&mut d,&mut f,&mut p,"target.style.whiteSpace='pre-wrap';if(getComputedStyle(target).whiteSpaceCollapse!=='preserve'||getComputedStyle(target).textWrapMode!=='wrap')throw 'fresh job recovery';");
 }

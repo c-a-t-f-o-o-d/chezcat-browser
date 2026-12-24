@@ -33,8 +33,13 @@ var raw='width:9px!important;color:blue!important';host.innerHTML='<span style="
 }
 #[test]
 fn css_raw_priority_malformed_markers_value_guards_and_resource_refusal_remain_atomic(){
- let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var t=document.getElementById('target');t.setAttribute('style','width:7px!important');if(t.style.width!=='7px'||t.style.getPropertyPriority('width')!=='important')throw 'raw guard positive';");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;
- for value in ["width:9px!important trailing","width:9px!important!important","width:9px;color:url(never)","width:9\\70x!important","width:\0!important"]{let operation=format!("t.setAttribute('style',{value:?});");let out=p.console_eval(&mut d,&mut f,&operation);assert_eq!(out.errors,1,"{operation}\n{}",p.report());assert!(p.runtime.invocation_failed_fatally());assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);}
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var t=document.getElementById('target');t.setAttribute('style','width:7px!important');if(t.style.width!=='7px'||t.style.getPropertyPriority('width')!=='important')throw 'raw guard positive';");let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
+ for (value,expected) in [("width:9px!important trailing",Some("")),("width:9px!important!important",Some("")),("width:9px;color:url(never)",Some("9px")),("width:9\\70x!important",None),("width:\0!important",Some(""))]{
+  // The attribute keeps its text and CSS leaves the invalid declaration out.
+  let operation=format!("t.setAttribute('style',{value:?});");let out=p.console_eval(&mut d,&mut f,&operation);assert_eq!(out.errors,0,"{operation}\n{}",p.report());assert_eq!(d.attr(n,"style"),Some(value));
+  if let Some(expected)=expected{run(&mut d,&mut f,&mut p,&format!("if(t.style.width!=={expected:?})throw 'kept declarations '+t.style.width;"));}
+ }
+ run(&mut d,&mut f,&mut p,&format!("t.setAttribute('style',{before:?});"));let commits=p.state.dom_commits;
  for copies in [false,true]{p.begin_job();if copies{p.state.copy_work=0}else{p.state.host_work=0}let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.public_attribute(n,crate::html::AttributeName::unqualified("style".into()),Some("width:9px!important".into())).is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);}
  run(&mut d,&mut f,&mut p,"t.setAttribute('style','width:11px!important');if(t.style.width!=='11px'||t.style.getPropertyPriority('width')!=='important')throw 'raw priority funded recovery';");
 }

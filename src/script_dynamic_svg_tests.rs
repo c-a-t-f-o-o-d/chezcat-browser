@@ -155,15 +155,7 @@ document.getElementById('target').appendChild(svg);g.removeChild(path);if(path.i
 fn dynamic_svg_import_revalidates_inert_style_before_main_publication() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc,&mut forms,&mut page,"var seed=document.createElement('template');seed.innerHTML='<svg style=\"color:url(/guard)\"><rect width=\"2\" height=\"3\"/></svg>';var inert=seed.content.firstChild;");
-    let nodes = doc.nodes.len();
-    let commits = page.state.dom_commits;
-    let retained = page.state.retained;
-    let failed = page.console_eval(&mut doc, &mut forms, "document.importNode(inert,true);");
-    assert_eq!(failed.errors, 1);
-    assert_eq!(doc.nodes.len(), nodes);
-    assert_eq!(page.state.dom_commits, commits);
-    assert_eq!(page.state.retained, retained);
-    run(&mut doc,&mut forms,&mut page,"inert.removeAttribute('style');var copy=document.importNode(inert,true);document.getElementById('target').appendChild(copy);if(!copy.isConnected||copy.namespaceURI!=='http://www.w3.org/2000/svg')throw 'guarded import recovery';");
+    run(&mut doc,&mut forms,&mut page,"var copy=document.importNode(inert,true);document.getElementById('target').appendChild(copy);if(!copy.isConnected||copy===inert||copy.namespaceURI!=='http://www.w3.org/2000/svg'||copy.getAttribute('style')!=='color:url(/guard)'||copy.style.color!==''||copy.style.length!==0)throw 'import keeps style text that has no valid declaration';");
     assert!(page.take_dynamic_scripts().is_empty());
     assert!(page.take_dynamic_stylesheets().is_empty());
     let (a, b, c) = page.take_image_changes();

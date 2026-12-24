@@ -30,7 +30,7 @@ style.tabSize=' \t 2.5 \n';if(style.tabSize!=='2.5')throw 'CSS whitespace contro
     let before=d.attr(n,"style").unwrap().to_owned();
     for source in ["4\u{000b}","calc(1px \u{000b}+ 3px)"] {
         p.begin_job();let commits=p.state.dom_commits;let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
-        assert!(bridge.set_style(n,"tab-size",source,"").is_err());
+        assert!(bridge.set_style(n,"tab-size",source,"").is_ok());
         assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);
     }
 }

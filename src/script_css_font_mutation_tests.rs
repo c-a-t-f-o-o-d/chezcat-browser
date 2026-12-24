@@ -26,7 +26,7 @@ var marker={},abrupt={toString:function(){throw marker;}};try{s.fontWeight=abrup
 #[test]
 fn css_font_mutation_real_source_budget_refusal_other_guards_and_recovery(){let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
 for copies in [false,true]{p.begin_job();let value="20px";if copies{p.state.copy_work=0}else{p.state.host_work=value.len()*4};let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.set_style(n,"font-size",value,"").is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);}
-p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};for value in ["bad;value","url(unavailable)","\u{b}"]{assert!(b.set_style(n,"font-style",value,"").is_err(),"{value}");}assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));drop(b);
+p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};for value in ["bad;value","url(unavailable)","\u{b}"]{assert!(b.set_style(n,"font-style",value,"").is_ok(),"{value}");}assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));drop(b);
 run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.fontWeight='700';s.fontWeight='1001';if(s.fontWeight!=='700')throw 'fresh invalid recovery';s.setProperty('font-family',\"'Recovered Face',serif\",'important');if(s.fontFamily!==\"'Recovered Face',serif\"||s.getPropertyPriority('font-family')!=='important')throw 'valid write recovery';");}
 
 #[test]
@@ -194,9 +194,7 @@ fn css_font_readback_inventory_and_malformed_mutation_guards_preserve_source_and
     let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
     assert_eq!(b.inline_names(n).unwrap_err(),"Indexed inline CSS does not support the full font shorthand expansion.");
     assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);drop(b);
-    let result=p.console_eval(&mut d,&mut f,"t.setAttribute('style','font-weight:300;font:var(--broken !important');");
-    assert_eq!(result.errors,1);assert!(p.report().contains("Inline style has an unterminated string or function."));
-    assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+    run(&mut d,&mut f,&mut p,&format!("t.setAttribute('style','font-weight:300;font:var(--broken !important');if(s.fontWeight!=='300'||s.fontSize!=='')throw 'an unclosed function is not a font';t.setAttribute('style',{before:?});if(o.takeRecords().length!==2)throw 'stored attribute text is observed';"));
     run(&mut d,&mut f,&mut p,"if(s.fontWeight!=='700'||s.fontSize!=='24px'||s.getPropertyPriority('font-weight')!==''||o.takeRecords().length)throw 'guard recovery must preserve live readback and observers';");
 }
 

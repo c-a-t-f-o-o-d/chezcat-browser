@@ -47,7 +47,7 @@ fn wrap_cssom_original_invalid_mutations_and_alias_conversion(){
  if(t.getAttribute('style')!==a||o.takeRecords().length)throw 'invalid mutation';
  "#);
  for script in ["s.overflowWrap='anywhere!bad';","s.setProperty('word-wrap','anywhere!bad','important');"] {
-  assert_eq!(p.console_eval(&mut d,&mut f,script).errors,1);
+  run(&mut d,&mut f,&mut p,script);
  }
  run(&mut d,&mut f,&mut p,r#"
  if(t.getAttribute('style')!==a||o.takeRecords().length)throw 'forbidden syntax mutation';

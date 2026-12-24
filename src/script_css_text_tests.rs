@@ -98,11 +98,13 @@ if(node.getAttribute('style').indexOf('0.1234564')<0||style.animationTimingFunct
 obs.takeRecords();var before=node.getAttribute('style');
 "#,
     );
-    let refused = p.console_eval(
-        &mut d,
-        &mut f,
-        "style.cssText='width:30px;background-image:url(a),url(b);color:red;';",
-    );
-    assert_eq!(refused.errors, 1);
-    run(&mut d,&mut f,&mut p,"if(node.getAttribute('style')!==before||obs.takeRecords().length)throw 'unsupported resources partially replaced block';");
+    run(&mut d,&mut f,&mut p,"style.cssText='width:30px;background-image:url(a),url(b);color:red;';if(node.getAttribute('style')!=='width: 30px; color: red;'||obs.takeRecords().length!==1)throw 'an unsupported declaration is left out of the new block';");
+    // A shorthand that also sets unlisted properties stays one declaration.
+    run(&mut d,&mut f,&mut p,r#"
+style.cssText='BACKGROUND:url(Kept.PPM) no-repeat;font:italic 12px/2 serif;text-decoration/**/:underline;font:nonsense;color:red';
+if(style.cssText!=='background: url(Kept.PPM) no-repeat; font: italic 12px/2 serif; text-decoration: underline; color: red;'||node.getAttribute('style')!==style.cssText)throw 'whole shorthands '+style.cssText;
+style.cssText+='background:none !important;background:red';
+if(style.cssText!=='font: italic 12px/2 serif; text-decoration: underline; color: red; background: none !important;')throw 'last important shorthand '+style.cssText;
+style.cssText='background:red;background-color:blue;background:url(a';if(style.cssText!=='background: red; background-color: blue;')throw 'invalid shorthand '+style.cssText;
+"#);
 }

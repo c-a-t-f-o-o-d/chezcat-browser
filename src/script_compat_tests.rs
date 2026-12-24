@@ -2840,7 +2840,11 @@ fn attr_detach_retains_exact_value_bytes_and_budget_failures_publish_no_partial_
     assert_eq!(bridge.state.attributes[script_attr::index(attr).unwrap()].value, "original");
     bridge.set(attr, "value", Value::String("longer-value".into())).unwrap();
     assert_eq!(bridge.state.retained, before - "title".len() - "original".len() + "longer-value".len());
-    for invalid in [768 + 1, NODE_BASE - 1, script_attr::ATTR_BASE + 1, script_attr::ATTR_BASE + 65_535] {
+    // This number belongs to the performance entries and names no entry.
+    assert!(matches!(bridge.get(NODE_BASE - 1, "value"), Ok(Value::Undefined)));
+    assert!(!matches!(bridge.has(NODE_BASE - 1, "value"), Ok(true)));
+    assert!(bridge.set(NODE_BASE - 1, "value", Value::String("x".into())).is_err());
+    for invalid in [768 + 1, script_attr::ATTR_BASE - 1, script_attr::ATTR_BASE + 1, script_attr::ATTR_BASE + 65_535] {
         assert!(bridge.get(invalid, "value").is_err());
         assert!(bridge.has(invalid, "value").is_err());
         assert!(!bridge.readonly_property(invalid, "name"));
@@ -3104,7 +3108,7 @@ document.title='empty-read-ok';
 }
 
 #[test]
-fn empty_element_expandos_round_trip_and_style_writes_remain_rejected() {
+fn empty_element_and_style_expandos_round_trip_without_native_effects() {
     let (doc, _, expando_page, outcome) = page(
         "<p id=p style='color:blue'>Text</p>",
         &[r#"var p=document.getElementById('p');p['']=1;
@@ -3117,11 +3121,10 @@ if(!delete p['']||'' in p||p['']!==undefined)throw 'empty deletion';document.tit
         let (doc, _, page, outcome) = page(
             "<p id=p style='color:blue'>Text</p>",
             &["var p=document.getElementById('p');", source,
-              "if(p['']!==undefined||p.style['']!==undefined||p.textContent!=='Text'||p.getAttribute('style')!=='color:blue')throw 'partial effect';document.title='empty-write-rejected';"],
+              "if(p['']!==undefined||p.style['']!=='red'||!('' in p.style)||p.style.length!==1||p.textContent!=='Text'||p.getAttribute('style')!=='color:blue')throw 'an empty name is an ordinary property';if(!delete p.style['']||'' in p.style)throw 'empty style deletion';document.title='empty-write-kept';"],
         );
-        assert_eq!(outcome.errors, 1, "{}", page.report());
-        assert_eq!(doc.title, "empty-write-rejected");
-        assert!(page.report().contains("not writable") || page.report().contains("not supported"));
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        assert_eq!(doc.title, "empty-write-kept");
     }
 }
 
@@ -4127,19 +4130,19 @@ fn dom_tree_rejections_preserve_existing_controls_resources_and_parent_links() {
         &[
             "var root=document.getElementById('root'),child=document.getElementById('child'),outside=document.getElementById('outside');child.appendChild(root);",
             "root.insertBefore(document.createElement('p'),outside);",
-            "document.body.removeChild(document.getElementById('form'));",
+            "var form=document.getElementById('form'),query=document.getElementById('query');if(document.body.removeChild(form)!==form||form.parentNode!==null||query.form!==form||query.isConnected||query.value!=='original')throw 'form removal';document.body.appendChild(form);if(!query.isConnected||query.form!==form)throw 'form return';",
             "var createdArea=document.createElement('textarea');document.body.appendChild(createdArea);if(!createdArea.isConnected||createdArea.value!==''||createdArea.defaultValue!==''||createdArea.form!==null)throw 'native textarea creation';",
             "document.body.appendChild(document.getElementById('image'));",
             "var text=document.createTextNode('safe');text.appendChild(document.createElement('span'));",
             "if(root.parentNode!==document.body||child.parentNode!==root||root.textContent!=='old'||outside.parentNode!==document.body||document.getElementById('query').value!=='original'||document.images.length!==1||text.data!=='safe')throw 'partial mutation';document.title='mutation limits recovered';",
         ],
     );
-    assert_eq!(outcome.errors, 5, "{}", page.report());
+    assert_eq!(outcome.errors, 4, "{}", page.report());
     assert_eq!(doc.title, "mutation limits recovered");
     assert_eq!(forms.controls.len(), 2);
     assert!(page.report().contains("HierarchyRequestError"));
     assert!(page.report().contains("NotFoundError"));
-    assert!(page.report().contains("loaded resources"));
+    assert!(page.report().contains("Dynamic image source updates"));
 }
 
 #[test]
@@ -4511,11 +4514,10 @@ var blocked=document.createElement('template');blocked.innerHTML='<svg style="co
 var donor=blocked.content,unsafe=donor.firstChild,owner=unsafe.ownerDocument,mount=document.getElementById('mount'),view=mount.childNodes;
 "#]);
     assert_eq!(outcome.errors,0,"{}",page.report());
-    let nodes=doc.nodes.len();let generation=page.state.dom_commits;let retained=page.state.retained;
-    let failed=page.console_eval(&mut doc,&mut forms,"mount.appendChild(donor);");
-    assert_eq!(failed.errors,1,"{}",page.report());assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.state.dom_commits,generation);assert_eq!(page.state.retained,retained);
+    let connected=page.console_eval(&mut doc,&mut forms,"mount.appendChild(donor);");
+    assert_eq!(connected.errors,0,"{}",page.report());
     assert!(page.take_dynamic_scripts().is_empty());assert!(page.take_dynamic_stylesheets().is_empty());let(added,removed,changed)=page.take_image_changes();assert!(added.is_empty()&&removed.is_empty()&&changed.is_empty());
-    let recovered=page.console_eval(&mut doc,&mut forms,"if(donor.firstChild!==unsafe||unsafe.ownerDocument!==owner||unsafe.isConnected||mount.childNodes!==view||view.length!==1||view[0]!==svg||unsafe.getAttribute('style')!=='color:url(/guard)')throw 'SVG style refusal leaked';unsafe.removeAttribute('style');mount.appendChild(donor);if(!unsafe.isConnected||unsafe.ownerDocument!==document||donor.childNodes.length!==0||view.length!==2)throw 'SVG style safe recovery';");
+    let recovered=page.console_eval(&mut doc,&mut forms,"if(owner===document||!unsafe.isConnected||unsafe.ownerDocument!==document||donor.childNodes.length!==0||mount.childNodes!==view||view.length!==2||view[1]!==unsafe||unsafe.getAttribute('style')!=='color:url(/guard)')throw 'SVG style text moves with its element';");
     assert_eq!(recovered.errors,0,"{}",page.report());
 }
 

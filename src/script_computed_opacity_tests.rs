@@ -141,16 +141,16 @@ fn opacity_inline_url_refusals_preserve_existing_style_and_native_neighbor() {
     let before = page.dom_commit_generation();
     for source in [
         "root.style.opacity='url(/unused-opacity)';",
-        "root.setAttribute('style','color:blue;opacity:url(/unused-opacity)');",
         "root.style.setProperty('opacity','var(--a, URL(/unused-opacity))');",
     ] {
-        assert_eq!(page.console_eval(&mut doc,&mut forms,source).errors, 1, "{source}");
+        run(&mut doc,&mut forms,&mut page,source);
         assert_eq!(page.dom_commit_generation(), before);
         run(&mut doc,&mut forms,&mut page,r#"
 if(root.getAttribute('style')!=='color:red;opacity:25%' || root.style.opacity!=='0.25' ||
    getComputedStyle(root).opacity!=='0.25')throw 'refused value changed state';
 "#);
     }
+    run(&mut doc,&mut forms,&mut page,"root.setAttribute('style','color:blue;opacity:url(/unused-opacity)');if(root.getAttribute('style')!=='color:blue;opacity:url(/unused-opacity)'||root.style.opacity!==''||root.style.color!=='blue')throw 'attribute text keeps only valid declarations active';");
 }
 
 #[test]

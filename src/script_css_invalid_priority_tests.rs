@@ -30,5 +30,5 @@ s.setProperty('--Tone','','urgent');if(s.getPropertyValue('--Tone')!==''||observ
 #[test]
 fn css_invalid_priority_preserves_real_refusal_and_recovery(){let(mut d,mut f,mut p)=fixture();let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();
 for copies in [false,true]{p.begin_job();let commits=p.state.dom_commits;if copies{p.state.copy_work=0}else{p.state.host_work=0};let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.set_style(n,"width","10px","").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(bridge.state.dom_commits,commits);}
-p.begin_job();let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.set_style(n,"opacity","bad;value","").is_err());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));
+p.begin_job();let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(bridge.set_style(n,"opacity","bad;value","").is_ok());assert_eq!(bridge.doc.attr(n,"style"),Some(before.as_str()));
 run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.setProperty('width','10px','important');if(s.width!=='10px'||s.getPropertyPriority('width')!=='important')throw 'valid write recovery';");}

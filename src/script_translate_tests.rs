@@ -158,16 +158,12 @@ if(target.getAttribute('style')!==raw)throw 'undefined DOMString must be ignored
     ] {
         let source = format!("var caught=false,finished=false,after=false;try{{{operation}}}catch(e){{caught=true;}}finally{{finished=true;}}after=true;");
         let outcome = page.console_eval(&mut doc, &mut forms, &source);
-        assert_eq!(outcome.errors, 1, "{operation}\n{}", page.report());
-        assert!(
-            page.runtime.invocation_failed_fatally(),
-            "Capability refusal must remain fatal"
-        );
+        assert_eq!(outcome.errors, 0, "{operation}\n{}", page.report());
         assert_eq!(doc.attr(target, "style"), Some(raw.as_str()));
         assert_eq!(page.dom_commit_generation(), commits);
         kept(&doc, &forms, &mut page);
         run(&mut doc, &mut forms, &mut page,
-            "if(caught||finished||after||style.transform!=='translate(7px, 9px)')throw 'unsupported value escaped refusal or damaged next job';");
+            "if(caught||!finished||!after||style.transform!=='translate(7px, 9px)')throw 'an unsupported value is ignored and the script goes on';");
     }
 }
 
@@ -342,7 +338,7 @@ if(s.getPropertyValue('translate')!=='4px 5px'||getComputedStyle(target).transfo
 if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'native style ownership';
 "#);
     let denied=page.console_eval(&mut doc,&mut forms,"target.style.translate='12px 3px 1px';");
-    assert_eq!(denied.errors,1,"nonzero z must preserve the existing fatal host refusal");
+    assert_eq!(denied.errors,0,"a nonzero z is not supported and is ignored");
     run(&mut doc,&mut forms,&mut page,"if(target.style.translate!=='4px 5px')throw 'unsupported z changed prior declaration';");
     kept(&doc,&forms,&mut page);
 }
@@ -353,8 +349,8 @@ fn individual_translate_whole_style_atomic_refusal_budget_and_percentage_transfo
     let (mut doc,mut forms,mut page)=fixture();
     run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.cssText='translate:25% 50%;transform:translate(10%,20%)';if(getComputedStyle(target).translate!=='25% 50%'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 10, 10.4)')throw 'separate percentage readback';var r=target.getBoundingClientRect();if(r.x!==75||Math.abs(r.y-66.4)>0.001)throw 'percentage visual composition';");
     let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();let commits=page.dom_commit_generation();
-    let result=page.console_eval(&mut doc,&mut forms,"target.style.cssText='color:blue;translate:4px 5px 1px';");
-    assert_eq!(result.errors,1);assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
+    run(&mut doc,&mut forms,&mut page,"var kept=target.getAttribute('style');target.style.cssText='color:blue;translate:4px 5px 1px';if(target.getAttribute('style')!=='color: blue;')throw 'the unsupported declaration is left out';target.setAttribute('style',kept);");
+    assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits.map(|count| count+2));
     run(&mut doc,&mut forms,&mut page,"if(getComputedStyle(target).translate!=='25% 50%')throw 'whole style refusal recovery';");
     for copies in [false,true] {
         page.begin_job();let commits=page.dom_commit_generation();
@@ -398,13 +394,12 @@ fn calculated_translate_atomic_refusal_prepaid_budgets_and_job_recovery() {
     run(&mut doc,&mut forms,&mut page,"var target=document.getElementById('target');target.style.cssText='color:red;translate:calc(5% + 10px) calc(2em - 4px);transform:translate(calc(25% + 10px),calc(50% - 5px))';if(getComputedStyle(target).translate!=='calc(5% + 10px) 28px')throw 'calculated computed values';");
     let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();
     for source in [
-        "target.style.cssText='color:blue;translate:calc(1vmin + 2px)'",
         "target.style.translate='1px 2px calc(0px)'",
         "target.style.transform='translate(calc(2px / 0))'",
     ] {
         let commits=page.dom_commit_generation();
         let result=page.console_eval(&mut doc,&mut forms,source);
-        assert_eq!(result.errors,1);assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));
+        assert_eq!(result.errors,0,"{source}");assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));
         assert_eq!(page.dom_commit_generation(),commits);
         run(&mut doc,&mut forms,&mut page,"if(getComputedStyle(target).translate!=='calc(5% + 10px) 28px')throw 'calculated refusal changed state';");
     }
@@ -468,7 +463,7 @@ fn zero_z_translate_native_underflow_refusal_atomicity_and_job_recovery() {
         let commits=page.dom_commit_generation();
         let source=format!("target.style.transform='{value}';");
         let denied=page.console_eval(&mut doc,&mut forms,&source);
-        assert_eq!(denied.errors,1,"nonzero Z must retain the host capability refusal");
+        assert_eq!(denied.errors,0,"a nonzero Z is not supported and is ignored");
         assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
         run(&mut doc,&mut forms,&mut page,"if(target.style.transform!=='translateZ(0px) translate(10px, 20px)'||getComputedStyle(target).transform!=='matrix(1, 0, 0, 1, 10, 20)')throw 'zero-Z refusal recovery';");
     }
@@ -510,7 +505,7 @@ if(target.getAttributeNode('style')!==attr||attr.ownerElement!==target)throw 'ph
     for value in ["translateZ(1e-999Q)","translate3d(1in,2mm,-1e-999cm)","translate(calc(10001mm))"] {
         let commits=page.dom_commit_generation();
         let denied=page.console_eval(&mut doc,&mut forms,&format!("target.style.transform='{value}';"));
-        assert_eq!(denied.errors,1,"physical capability refusal must remain atomic");
+        assert_eq!(denied.errors,0,"an unsupported physical value is ignored");
         assert_eq!(doc.attr(target,"style"),Some(raw.as_str()));assert_eq!(page.dom_commit_generation(),commits);
         run(&mut doc,&mut forms,&mut page,"if(target.style.transform!=='translate3d(12px, -12px, 0px)')throw 'physical refusal recovery';");
     }

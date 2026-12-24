@@ -73,10 +73,8 @@ if(!caught||el.getAttribute('style')!==raw||document.getElementById('neighbor').
 
 #[test]
 fn inline_easing_existing_policy_refusals_leave_actual_page_attributes_unchanged() {
-    // Host capability refusals are escaped faults, not catchable author throws.
-    // Keep these normal Page entry witnesses separate from CSS invalid-value
-    // no-ops and genuine catchable DOMString author exceptions above.
-    // Embedded priority is rejected by the existing CSSOM early no-op guard.
+    // CSSOM ignores each value that does not parse for the property. The
+    // script goes on, and the attribute keeps its text.
     let (mut doc,mut forms,mut page)=fixture();
     let node=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("tile")).unwrap();
     let raw=doc.attr(node,"style").unwrap().to_owned();let commits=page.state.dom_commits;
@@ -88,7 +86,7 @@ fn inline_easing_existing_policy_refusals_leave_actual_page_attributes_unchanged
         let raw = doc.attr(node, "style").unwrap().to_owned();
         let commits = page.state.dom_commits;
         let outcome = page.console_eval(&mut doc, &mut forms, &format!("document.getElementById('tile').style.animationTimingFunction={bad:?};"));
-        assert_eq!(outcome.errors, 1, "{bad}: {}", page.report());
+        assert_eq!(outcome.errors, 0, "{bad}: {}", page.report());
         assert_eq!(doc.attr(node, "style"), Some(raw.as_str()));
         assert_eq!(page.state.dom_commits, commits);
     }
@@ -127,10 +125,9 @@ if(vt.getAttribute('style')!==old||vt.style.animationTimingFunction!=='ease-in')
     let vt = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("vt")).unwrap();
     let raw = doc.attr(vt, "style").unwrap().to_owned();
     let commits = page.state.dom_commits;
-    // Vertical tab also hits the established generic control-character policy.
-    // Its escaped fault is distinct from the invalid-but-safe NBSP CSS value.
+    // A vertical tab is not CSS white space, so this value is invalid too.
     let refused = page.console_eval(&mut doc, &mut forms, "vt.style.animationTimingFunction='linear\\u000b';");
-    assert_eq!(refused.errors, 1, "{}", page.report());
+    assert_eq!(refused.errors, 0, "{}", page.report());
     assert_eq!(doc.attr(vt, "style"), Some(raw.as_str()));
     assert_eq!(page.state.dom_commits, commits);
     let same = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("same")).unwrap();
@@ -151,10 +148,10 @@ if(vt.getAttribute('style')!==old||vt.style.animationTimingFunction!=='ease-in')
     assert!(!noop.layout_changed);
     assert_eq!(doc.attr(same, "style"), Some(raw.as_str()));
     assert_eq!(page.state.dom_commits, commits);
-    let refused = page.console_eval(&mut doc, &mut forms, "same.setAttribute('style','animationTimingFunction:linear; color:blue');");
-    assert_eq!(refused.errors, 1);
-    assert_eq!(doc.attr(same, "style"), Some(raw.as_str()));
-    assert_eq!(page.state.dom_commits, commits);
+    // The attribute keeps its text. An IDL name is not a CSS property name.
+    let stored = page.console_eval(&mut doc, &mut forms, "same.setAttribute('style','animationTimingFunction:linear; color:blue');if(same.style.length!==1||same.style.animationTimingFunction!==''||same.style.color!=='blue')throw 'an unknown name is left out';");
+    assert_eq!(stored.errors, 0, "{}", page.report());
+    assert_eq!(doc.attr(same, "style"), Some("animationTimingFunction:linear; color:blue"));
 }
 
 #[test]
