@@ -154,6 +154,17 @@ fn svg_content_page_rules_move_and_blend_elements() {
 }
 
 #[test]
+fn svg_content_context_paint_and_text_paths_reach_other_islands() {
+    let shared = "<svg width=0 height=0><path id=curve d='M20 60H190'/><marker id=dot markerUnits=userSpaceOnUse markerWidth=10 markerHeight=10 refX=5 refY=5>\
+        <rect width=10 height=10 style='fill:context-stroke'/></marker></svg>";
+    let app = open(".line{stroke:#ff0000;marker-end:url(#dot)}", &format!("{shared}{}", icon("<path class=line d='M10 10H30'/>")));
+    assert_eq!(at(&app, 28, 7), RED);
+    let label = "<svg id=icon width=200 height=80><text font-size=20 fill='#ff0000'><textPath href='#curve' startOffset='50%'>Hill</textPath></text></svg>";
+    let area = ink(&open("", &format!("{shared}{label}"))).unwrap();
+    assert!(area[0] >= 104 && area[2] < 160 && area[1] >= 40 && area[3] <= 66, "{area:?}");
+}
+
+#[test]
 fn svg_content_root_transform_applies_once() {
     let app = open("svg{transform:translateX(20px)}", &icon("<rect width=20 height=20 fill='#ff0000'/>"));
     assert_eq!((at(&app, 10, 10), at(&app, 30, 10)), (RED, 0));
@@ -169,7 +180,7 @@ fn svg_content_style_sheets_inside_markup_apply_and_never_draw() {
 
 #[test]
 fn svg_content_unsupported_text_does_not_hide_the_drawing() {
-    for text in ["<text y=15>\u{5d0}</text>", "<text style='writing-mode:vertical-rl'>V</text>", "<g opacity=.5><text><textPath href='#p'>V</textPath></text></g>"] {
+    for text in ["<text y=15>\u{5d0}</text>", "<text style='writing-mode:vertical-rl'>V</text>", "<g opacity=.5><text>\u{627}</text></g>"] {
         let app = open("", &icon(&format!("<rect width=40 height=20 fill='#ff0000'/>{text}")));
         assert_eq!(at(&app, 30, 10), RED, "{text}");
     }

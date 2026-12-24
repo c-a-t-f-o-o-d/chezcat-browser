@@ -126,7 +126,7 @@ impl Renderer<'_> {
         };
         let raster = Matrix([columns / width, 0., 0., rows / height, 0., 0.]).multiply(inner)?;
         // The tile is a separate canvas. Its edges clip the content.
-        let outer = (self.enter(columns as usize, rows as usize), std::mem::replace(&mut self.viewport, viewport));
+        let outer = (self.enter(columns as usize, rows as usize, Matrix::ID)?, std::mem::replace(&mut self.viewport, viewport));
         let mut pixels = self.layer()?;
         self.active.push(content);
         let style = self.styles[content].clone();

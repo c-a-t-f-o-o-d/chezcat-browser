@@ -426,7 +426,7 @@ impl Renderer<'_> {
         let shift = Matrix([1., 0., 0., 1., -(area[0] as f64), -(area[1] as f64)]);
         let placed = shift.multiply(space.matrix)?;
         let content = if index == 0 { shift.multiply(to_canvas)?.multiply(content)? } else { placed };
-        let outer = self.enter(width, height);
+        let outer = self.enter(width, height, shift.multiply(to_canvas)?)?;
         let mut layer = self.layer()?;
         self.body(index, style, content, &mut layer, size)?;
         for primitive in graphs.iter_mut().flatten() {

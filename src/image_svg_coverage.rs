@@ -474,20 +474,24 @@ pub(super) struct Outer {
     height: usize,
     scissor: Rect,
     damage: Rect,
+    origin: Matrix,
 }
 
 impl Renderer<'_> {
-    /// Continue on another canvas, which starts without damage.
-    pub(super) fn enter(&mut self, width: usize, height: usize) -> Outer {
-        let outer = Outer { width: self.width, height: self.height, scissor: self.work.scissor, damage: self.work.damage };
+    /// Continue on another canvas, which starts without damage. `place` maps
+    /// the current canvas to it.
+    pub(super) fn enter(&mut self, width: usize, height: usize, place: Matrix) -> ImageResult<Outer> {
+        let origin = place.multiply(self.origin)?;
+        let outer = Outer { origin: std::mem::replace(&mut self.origin, origin), width: self.width, height: self.height, scissor: self.work.scissor, damage: self.work.damage };
         (self.width, self.height) = (width, height);
         (self.work.scissor, self.work.damage) = (Rect::sized(width, height), Rect::default());
-        outer
+        Ok(outer)
     }
     /// Return to the outer canvas and report the damage of the nested one.
     pub(super) fn leave(&mut self, outer: Outer) -> Rect {
         (self.width, self.height) = (outer.width, outer.height);
         self.work.scissor = outer.scissor;
+        self.origin = outer.origin;
         std::mem::replace(&mut self.work.damage, outer.damage)
     }
 
@@ -540,8 +544,9 @@ impl Renderer<'_> {
             return Ok(());
         }
         let (left, top) = (area.left as f64, area.top as f64);
-        let matrix = Matrix([1., 0., 0., 1., -left, -top]).multiply(matrix)?;
-        let outer = self.enter(area.width(), area.height());
+        let place = Matrix([1., 0., 0., 1., -left, -top]);
+        let matrix = place.multiply(matrix)?;
+        let outer = self.enter(area.width(), area.height(), place)?;
         let mut layer = self.layer()?;
         self.body(index, style, matrix, &mut layer, size)?;
         if let Some(clip) = &mut clip {

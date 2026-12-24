@@ -221,7 +221,6 @@ fn svg_text_missing_glyphs_do_not_refuse_the_image() {
 #[test]
 fn svg_text_unsupported_layout_stays_explicit() {
     for (body, message) in [
-        ("<text><textPath href='#p'>V</textPath></text>", "textPath"),
         ("<text writing-mode='vertical-rl'>V</text>", "writing mode"),
         ("<text>\u{5d0}</text>", "right-to-left"),
     ] {
@@ -230,4 +229,80 @@ fn svg_text_unsupported_layout_stays_explicit() {
     }
     // Text properties outside rendered text do not matter.
     image("<g direction='rtl' writing-mode='vertical-rl'><rect width='4' height='4'/></g>");
+}
+
+/// Whether paint covers the glyph point at (dx, dy) em of a V whose origin
+/// lies at a point with the given direction.
+fn turned(image: &Bitmap, origin: (f64, f64), degrees: f64, size: f64) -> bool {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let at = |dx: f64, dy: f64| {
+        let (x, y) = (dx * size, -dy * size);
+        pixel(image, origin.0 + x * cos - y * sin, origin.1 + x * sin + y * cos) >> 24
+    };
+    at(0.06, 0.65) == 255 && at(0.34, 0.6) == 0 && at(-0.06, 0.6) == 0 && at(0.09, 0.76) == 0
+}
+const LINE: &str = "<path id='p' d='M100 60H300' fill='none'/>";
+
+#[test]
+fn svg_text_paths_place_glyphs_along_the_curve() {
+    let small = "font-size='50'";
+    let along = |path: &str, attrs: &str| image(&format!("{path}<text {small}><textPath href='#p' {attrs}>V</textPath></text>"));
+    assert!(turned(&along(LINE, ""), (100., 60.), 0., 50.));
+    // Offsets are lengths, percentages of the path, or shares of pathLength.
+    assert!(turned(&along(LINE, "startOffset='30'"), (130., 60.), 0., 50.));
+    assert!(turned(&along(LINE, "startOffset='50%'"), (200., 60.), 0., 50.));
+    assert!(turned(&along(&LINE.replace("id=", "pathLength='10' id="), "startOffset='5'"), (200., 60.), 0., 50.));
+    // V advances 34 units, and anchors work around the offset.
+    assert!(turned(&along(LINE, "startOffset='50%' text-anchor='middle'"), (183., 60.), 0., 50.));
+    assert!(turned(&along(LINE, "startOffset='100%' text-anchor='end'"), (266., 60.), 0., 50.));
+    // The path turns the glyphs. Its own transform applies too.
+    let down = "<path id='p' d='M200 20V180'/>".replace("<path", "<path fill='none'");
+    assert!(turned(&along(&down, "startOffset='20'"), (200., 40.), 90., 50.));
+    assert!(turned(&along("<path id='p' transform='translate(100 60)' fill='none' d='M0 0H200'/>", ""), (100., 60.), 0., 50.));
+    // The right side runs backwards under the path.
+    assert!(turned(&along(LINE, "side='right'"), (300., 60.), 180., 50.));
+    let own = image(&format!("<text {small}><textPath path='M50 80H200' href='#missing'>V</textPath></text>"));
+    assert!(turned(&own, (50., 80.), 0., 50.));
+}
+
+#[test]
+fn svg_text_paths_hide_glyphs_past_the_ends() {
+    let count = |img: &Bitmap| img.pixels.iter().filter(|&&p| p >> 24 > 0).count();
+    let short = image("<path id='p' d='M100 60H150' fill='none'/><text font-size='50'><textPath href='#p'>VVVV</textPath></text>");
+    let one = image("<text x='100' y='60' font-size='50'>V</text>");
+    // Only the first glyph has its middle on the path.
+    assert_eq!(count(&short), count(&one));
+    let before = image(&format!("{LINE}<text font-size='50'><textPath href='#p' startOffset='-40'>VV</textPath></text>"));
+    assert!(turned(&before, (94., 60.), 0., 50.));
+    assert_eq!(count(&before), count(&one));
+    for body in ["<text><textPath href='#none'>V</textPath></text>", "<text><textPath>V</textPath></text>",
+        "<path id='p' d='M9 9'/><text><textPath href='#p'>V</textPath></text>", "<g id='p'/><text><textPath href='#p'>V</textPath></text>",
+        "<text><textPath href='https://unrequested.invalid/a.svg#p'>V</textPath></text>"] {
+        assert_eq!(count(&image(body)), 0, "{body}");
+    }
+}
+
+#[test]
+fn svg_text_paths_wrap_closed_shapes() {
+    // A square of 400 units that starts at its top left corner.
+    let square = "<rect id='p' x='100' y='50' width='100' height='100' fill='none'/>";
+    let along = |attrs: &str| image(&format!("{square}<text font-size='20'><textPath href='#p' {attrs}>V</textPath></text>"));
+    assert!(turned(&along("startOffset='25%'"), (200., 50.), 90., 20.));
+    assert!(turned(&along("startOffset='110'"), (200., 60.), 90., 20.));
+    // The middle of the text sits on the start corner of the closed path.
+    let centered = along("startOffset='410' text-anchor='middle' font-size='50'");
+    assert!(turned(&centered, (93., 50.), 0., 50.));
+}
+
+#[test]
+fn svg_text_paths_keep_the_surrounding_text_flow() {
+    let img = image(&format!("{LINE}<text x='10' y='180' font-size='50'>V<textPath href='#p'>V<tspan dy='20' fill='red'>V</tspan></textPath></text>"));
+    assert!(turned(&img, (10., 180.), 0., 50.));
+    assert!(turned(&img, (100., 60.), 0., 50.));
+    // An offset moves the rest of the text away from the path.
+    assert!(turned(&img, (134., 80.), 0., 50.));
+    assert_eq!(pixel(&img, 134. + 3., 80. - 32.), RED);
+    let after = image(&format!("{LINE}<text font-size='50'><textPath href='#p'>V</textPath>V</text>"));
+    // Following text continues at the end of the path.
+    assert!(turned(&after, (300., 60.), 0., 50.));
 }
