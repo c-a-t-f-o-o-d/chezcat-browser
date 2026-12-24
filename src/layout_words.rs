@@ -1,0 +1,251 @@
+//! Widths of words, spaces and tabs, and how far a word can be broken.
+use super::*;
+
+impl Engine<'_> {
+    pub(super) fn text_width(&self, text: &str, style: &Style) -> i32 {
+        self.font_spec(style).map_or_else(
+            || {
+                (text.chars().count().min(MAX_HEIGHT as usize) as i32)
+                    .saturating_mul(GLYPH_ADVANCE * self.scale(style))
+            },
+            |font| font.measure(text),
+        )
+    }
+
+    pub(super) fn space_width(&self, style: &Style) -> i32 {
+        self.text_width(" ", style).max(1)
+    }
+
+    pub(super) fn letter_spacing(&self, style: &Style) -> i32 {
+        if style.letter_spacing == Length::Px(0.0) { 0 } else { self.length(style.letter_spacing, 0, style).unwrap_or(0) }
+    }
+
+    pub(super) fn letter_edge(&self, character: Option<char>, style: &Style) -> Option<i32> {
+        character.filter(|&c| crate::text::letter_unit(c)).map(|_| self.letter_spacing(style))
+    }
+
+    pub(super) fn previous_letter_spacing(&self) -> Option<i32> {
+        let mut previous = self.flow.atoms.last().copied()?;
+        if matches!(self.atoms[previous].kind, AtomKind::Text(run) if self.leaves.runs[run].text.is_empty()) {
+            previous = self.flow.empty_inline_predecessor?;
+        }
+        let AtomKind::Text(run) = self.atoms[previous].kind else { return None; };
+        let run = &self.leaves.runs[run];
+        self.letter_edge(run.text.chars().next_back(), &self.styles[run.node])
+    }
+
+    pub(super) fn letter_boundary(&self, text: &str, style: &Style) -> i32 {
+        letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(text.chars().next(), style))
+    }
+
+    pub(super) fn spaced_shape(&self, text: &str, style: &Style, word: i32) -> Option<Shape> {
+        let letter = self.letter_spacing(style);
+        self.font_spec(style).map(|font| font.shape(text).with_word_spacing(word))
+            .or_else(|| (word != 0 || letter != 0).then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic)))
+            .map(|shape| shape.with_letter_spacing(letter))
+    }
+
+    pub(super) fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {
+        if style.word_spacing == Length::Px(0.0) { return 0; }
+        let preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+        // Collapsed U0020 gaps are handled separately. Other retained word
+        // separators belong to their text run in every whitespace mode.
+        if text.chars().any(|c| crate::text::is_word_separator(c) && (c != ' ' || preserved)) {
+            self.length(style.word_spacing, 0, style).unwrap_or(0)
+        } else { 0 }
+    }
+
+    pub(super) fn collapsed_space_width(&self, style: &Style) -> i32 {
+        let width = self.text_width(" ", style);
+        // Preserve the base metric floor, and never add spacing to a
+        // zero-advance separator. Word glyphs and tab stops retain their metrics.
+        let extra = if width > 0 { self.length(style.word_spacing, 0, style).unwrap_or(0) } else { 0 };
+        width.max(1).saturating_add(extra).clamp(-MAX_HEIGHT, MAX_HEIGHT)
+    }
+
+    pub(super) fn tab_space_width(&self, node: usize, style: &Style) -> i32 {
+        if !matches!(style.tab_size, TabSize::Spaces(_)) { return 0; }
+        // The numeric multiplier belongs to this text, while its space metric
+        // comes from the nearest block container. Reuse the bounded native
+        // ancestry once per text consumer, never once per tab.
+        let mut ancestor = Some(node);
+        for _ in 0..MAX_DEPTH {
+            let Some(index) = ancestor else { break; };
+            let Some(owner) = self.styles.get(index) else { break; };
+            let item = self.parents[index].and_then(|parent| self.styles.get(parent))
+                .is_some_and(|parent| parent.display.flex_container() || parent.display == Display::Grid);
+            // Intrinsic measurement precedes the temporary used-display
+            // override for positioned/flex items. Grid items likewise own a
+            // block container even when their authored display is inline.
+            let blockified = item || matches!(owner.position, Position::Absolute | Position::Fixed);
+            if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. })
+                && owner.display != Display::None
+                && (owner.display != Display::Inline || blockified) {
+                return self.space_width(owner);
+            }
+            ancestor = self.parents[index];
+        }
+        self.space_width(style)
+    }
+
+    pub(super) fn tab_interval(&self, style: &Style, tab_space: i32) -> i32 {
+        match style.tab_size {
+            TabSize::Spaces(count) => (count * tab_space as f32).round().clamp(0.0, MAX_HEIGHT as f32) as i32,
+            TabSize::Length(length) => self.length(length, 0, style).unwrap_or(0).max(0),
+        }
+    }
+
+    pub(super) fn tab_metrics(&self, style: &Style, tab_space: i32) -> TabStop {
+        let interval = self.tab_interval(style, tab_space);
+        TabStop { interval, zero_width: if interval == 0 { 0 } else { self.text_width("0", style) } }
+    }
+
+    pub(super) fn tab_advance(&self, offset: i32, style: &Style, tab_space: i32) -> i32 {
+        self.tab_metrics(style, tab_space).advance(offset)
+    }
+
+    pub(super) fn ascii_unit_minimum(&self, text: &str, style: &Style) -> i32 {
+        let font = self.font_spec(style);
+        let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
+        text.char_indices().map(|(i, character)| font.as_ref().map_or_else(
+            || advance.saturating_add(if advance > 0 && crate::text::is_word_separator(character) { spacing } else { 0 }),
+            |font| font.measure_word_spaced(&text[i..i + character.len_utf8()], spacing))).max().unwrap_or(0).clamp(0, MAX_WIDTH)
+    }
+
+    // Only ordinary, edge-free inline boxes may join this bounded preview.
+    // Unsupported formatting keeps the existing placement path.
+    pub(super) fn word_preview_whitespace(&self, mode: WhiteSpace) -> bool {
+        match self.styles[self.current_node].white_space {
+            WhiteSpace::Normal | WhiteSpace::PreLine => matches!(mode, WhiteSpace::Normal | WhiteSpace::PreLine),
+            WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => matches!(mode, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces),
+            _ => false,
+        }
+    }
+
+    pub(super) fn word_preview_inline(&self, node: usize) -> bool {
+        let style = &self.styles[node];
+        matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
+            && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && !self.closed_details.contains_key(&node)
+            && !style.display.block_level() && !style.display.atomic_inline()
+            && self.word_preview_whitespace(style.white_space)
+            && {
+                let available = (self.flow.right - self.flow.left).max(1);
+                let padding = self.edges(style.padding, available, style, false);
+                let margin = self.edges(style.margin, available, style, true);
+                let border = self.border(style, available);
+                [padding[1], padding[3], margin[1], margin[3], border[1], border[3]]
+                    .iter().all(|edge| *edge == 0)
+            }
+    }
+
+    pub(super) fn preview_ascii_fragment(&self, text: &str, style: &Style, width: &mut i32,
+        previous_letter: &mut Option<i32>, remaining: &mut usize) -> Option<()> {
+        if text.len() > *remaining { return None; }
+        *remaining -= text.len();
+        // Match actual storage runs, including native pen restarts and the
+        // letter boundary between runs. No combined string or DOM text copy.
+        for chunk in word_storage_chunks(text) {
+            if self.finished() { return None; }
+            let letter = self.letter_edge(chunk.chars().next(), style);
+            let spacing = self.preserved_word_spacing(chunk, style);
+            let shaped = self.spaced_shape(chunk, style, spacing);
+            let advance = shaped.as_ref().map_or_else(
+                || (chunk.chars().count() as i32).saturating_mul(self.space_width(style)), Shape::width);
+            *width = width.saturating_add(letter_average(*previous_letter, letter))
+                .saturating_add(advance);
+            *previous_letter = self.letter_edge(chunk.chars().next_back(), style);
+        }
+        Some(())
+    }
+
+    /// At an existing collapsed-space opportunity, measure the supported word
+    /// across text nodes before choosing its line. Emergency wrapping remains
+    /// a separate policy. The sibling index avoids rescanning a wide parent's
+    /// prefix for every text node.
+    pub(super) fn fragmented_ascii_word_width(&self, word: &str, style: &Style) -> Option<i32> {
+        if self.next_siblings.is_empty() { return None; }
+        let mut width = 0;
+        let mut letter = None;
+        let mut remaining = crate::text::MAX_SHAPED_CHARACTERS;
+        self.preview_ascii_fragment(word, style, &mut width, &mut letter, &mut remaining)?;
+        self.fragmented_ascii_word_suffix_width(width, letter, remaining)
+    }
+
+    // Continue from the actual current-fragment pen width. Preserved text may
+    // include spaces/tabs before that fragment; never reshape or copy them.
+    pub(super) fn fragmented_ascii_word_suffix_width(&self, mut width: i32, mut letter: Option<i32>,
+        mut remaining: usize) -> Option<i32> {
+        if self.next_siblings.is_empty() { return None; }
+        let mut node = self.current_node;
+        let mut depth = 0usize;
+        let mut ancestor = node;
+        while let Some(parent) = self.parents[ancestor] {
+            depth += 1;
+            if depth > MAX_DEPTH { return None; }
+            ancestor = parent;
+        }
+        let mut enter = false;
+        // Reuse the traversal and shaping ceilings. A refused/cancelled preview
+        // never fabricates a completed suffix or changes the normal fallback.
+        for _ in self.visits..MAX_VISITS {
+            if self.finished() || depth > MAX_DEPTH { return None; }
+            if enter {
+                let next_style = &self.styles[node];
+                match &self.doc.nodes[node].kind {
+                    NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                        if !self.word_preview_whitespace(next_style.white_space) { return None; }
+                        let length = text.char_indices().take_while(|(index, character)| {
+                            *index <= remaining && collapsed_word_character(*character)
+                        }).map(|(index, character)| index + character.len_utf8()).last().unwrap_or(0);
+                        self.preview_ascii_fragment(&text[..length], next_style,
+                            &mut width, &mut letter, &mut remaining)?;
+                        if length < text.len() {
+                            let delimiter = text.as_bytes()[length];
+                            return (matches!(delimiter, b' ' | b'\t' | b'\r' | b'\n')
+                                || delimiter == 0x0c && matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine))
+                                .then_some(width);
+                        }
+                    }
+                    NodeKind::Element { tag, .. } => {
+                        let skip = next_style.display == Display::None
+                            || forms::kind(self.doc, node) == Some(Kind::Hidden)
+                            || matches!(next_style.position, Position::Absolute | Position::Fixed)
+                            || matches!(tag.as_str(), "head" | "title" | "script" | "style" | "link"
+                                | "meta" | "base" | "template" | "iframe" | "object" | "datalist")
+                            || (tag == "noscript" && self.doc.scripting_enabled);
+                        if !skip {
+                            if tag == "br" || next_style.display.block_level()
+                                || next_style.display.atomic_inline() || self.replaced_image(node)
+                                || self.video(node) || self.canvas(node) || self.vector(node)
+                                || forms::kind(self.doc, node).is_some() { return Some(width); }
+                            if !self.word_preview_inline(node) { return None; }
+                            if let Some(&child) = self.layout_children(node).first() {
+                                node = child;
+                                depth += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let next = self.next_siblings[node];
+            if next != usize::MAX {
+                node = next;
+                enter = true;
+            } else {
+                let Some(parent) = self.parents[node] else { return Some(width); };
+                if self.styles[parent].display.block_level() || self.styles[parent].display.atomic_inline() {
+                    return Some(width);
+                }
+                if !self.word_preview_inline(parent) { return None; }
+                node = parent;
+                depth = depth.saturating_sub(1);
+                enter = false;
+            }
+        }
+        None
+    }
+}
