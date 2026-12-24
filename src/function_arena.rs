@@ -1,5 +1,11 @@
 //! Stable function IDs with explicit occupancy and pre-reserved retirement.
-use super::{Fault, Function, Runtime};
+use super::{script_heap::Entry, Fault, Function, Runtime};
+use std::mem::size_of;
+
+/// What the tables and the free list take for one function.
+const FUNCTION_SLOT_BYTES: usize = size_of::<Entry<Function>>() + size_of::<Entry<usize>>()
+    + size_of::<Entry<Option<usize>>>() + size_of::<Entry<Option<String>>>() + size_of::<usize>();
+const ENVIRONMENT_SLOT_BYTES: usize = size_of::<Entry<Option<super::Environment>>>() + size_of::<usize>();
 
 #[derive(Default)]
 pub(super) struct Arena {
@@ -42,10 +48,11 @@ impl Runtime {
 
     #[cfg(test)]
     pub(super) fn retained_arena_bytes(&self) -> usize {
-        fn bytes<T>(values: &Vec<T>) -> usize { values.capacity() * std::mem::size_of::<T>() }
-        self.programs.iter().map(|program|program.retained_bytes.get()).sum::<usize>() + bytes(&self.programs) + bytes(&self.functions) + bytes(&self.function_properties) + bytes(&self.function_realms)
-            + bytes(&self.function_initial_names) + bytes(&self.function_arena.free)
-            + bytes(&self.environments) + bytes(&self.free_environments) + bytes(&self.deferred_native_methods)
+        fn bytes<T>(values: &Vec<T>) -> usize { values.capacity() * size_of::<T>() }
+        fn table<T: super::script_heap::Vacant>(slots: &super::script_heap::Slots<T>) -> usize { bytes(slots.storage()) }
+        self.programs.iter().map(|program|program.retained_bytes.get()).sum::<usize>() + bytes(&self.programs) + table(&self.functions) + table(&self.function_properties) + table(&self.function_realms)
+            + table(&self.function_initial_names) + bytes(&self.function_arena.free)
+            + table(&self.environments) + bytes(&self.free_environments) + bytes(&self.deferred_native_methods)
             + bytes(&self.deferred_host_attributes)
     }
 
@@ -61,25 +68,23 @@ impl Runtime {
         if !self.function_arena.free.is_empty() { return Ok(()); }
         let available = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
         let before = self.functions.capacity();
-        let slot = std::mem::size_of::<Function>() + 2 * std::mem::size_of::<usize>()
-            + std::mem::size_of::<Option<usize>>() + std::mem::size_of::<Option<String>>();
         let capacity = if self.functions.len() < before { before } else {
-            let growth = before.max(4).min(available / slot);
+            let growth = before.max(4).min(available / FUNCTION_SLOT_BYTES);
             if growth == 0 { return Err(Fault::new("Retained value arena storage exhausted.")); }
             before.checked_add(growth).ok_or_else(|| Fault::new("Function arena capacity overflow."))?
         };
-        let functions = super::limits::prepare_retained_capacity(&self.functions, capacity, available)?;
-        let properties = super::limits::prepare_retained_capacity(&self.function_properties, capacity, available - functions.added)?;
-        let realms = super::limits::prepare_retained_capacity(&self.function_realms, capacity, available - functions.added - properties.added)?;
-        let names = super::limits::prepare_retained_capacity(&self.function_initial_names, capacity, available - functions.added - properties.added - realms.added)?;
+        let functions = super::limits::prepare_retained_capacity(self.functions.storage(), capacity, available)?;
+        let properties = super::limits::prepare_retained_capacity(self.function_properties.storage(), capacity, available - functions.added)?;
+        let realms = super::limits::prepare_retained_capacity(self.function_realms.storage(), capacity, available - functions.added - properties.added)?;
+        let names = super::limits::prepare_retained_capacity(self.function_initial_names.storage(), capacity, available - functions.added - properties.added - realms.added)?;
         let used = functions.added + properties.added + realms.added + names.added;
         let free = super::limits::prepare_retained_capacity(&self.function_arena.free, functions.capacity, available - used)?;
         let used = used + free.added;
         if used != 0 { self.work(self.functions.len().saturating_mul(5))?; }
-        functions.commit(&mut self.functions);
-        properties.commit(&mut self.function_properties);
-        realms.commit(&mut self.function_realms);
-        names.commit(&mut self.function_initial_names);
+        functions.commit(self.functions.storage_mut());
+        properties.commit(self.function_properties.storage_mut());
+        realms.commit(self.function_realms.storage_mut());
+        names.commit(self.function_initial_names.storage_mut());
         free.commit(&mut self.function_arena.free);
         self.value_bytes += used;
         Ok(())
@@ -90,18 +95,17 @@ impl Runtime {
         if self.environment_count_refused() { return Err(self.environment_limit_fault("Environment", self.limits.capacity.environments)); }
         let available = self.limits.heap.retained_values.saturating_sub(self.value_bytes);
         let before = self.environments.capacity();
-        let slot = std::mem::size_of::<Option<super::Environment>>() + std::mem::size_of::<usize>();
         let capacity = if self.environments.len() < before { before } else {
-            let growth = before.max(4).min(available / slot);
+            let growth = before.max(4).min(available / ENVIRONMENT_SLOT_BYTES);
             if growth == 0 { return Err(Fault::new("Retained value arena storage exhausted.")); }
             before.checked_add(growth).ok_or_else(|| Fault::new("Environment arena capacity overflow."))?
         };
-        let environments = super::limits::prepare_retained_capacity(&self.environments, capacity, available)?;
+        let environments = super::limits::prepare_retained_capacity(self.environments.storage(), capacity, available)?;
         // The permanent main global (ID zero) is never a reusable slot.
         let free = super::limits::prepare_retained_capacity(&self.free_environments, environments.capacity.saturating_sub(1), available - environments.added)?;
         let used = environments.added + free.added;
         if used != 0 { self.work(self.environments.len().saturating_mul(2))?; }
-        environments.commit(&mut self.environments);
+        environments.commit(self.environments.storage_mut());
         free.commit(&mut self.free_environments);
         self.value_bytes += used;
         Ok(())
@@ -125,35 +129,36 @@ impl Runtime {
         matches!(self.functions.get(id), Some(function) if !matches!(function, Function::Vacant))
     }
 
+    /// The handle that the next function gets.
     pub(super) fn next_function_slot(&self) -> Result<usize, Fault> {
         if let Some(&id) = self.function_arena.free.last() {
             if matches!(self.functions.get(id), Some(Function::Vacant)) { return Ok(id); }
-        } else if !self.function_count_refused(1) && self.functions.len() < usize::MAX { return Ok(self.functions.len()); }
+        } else if !self.function_count_refused(1) { return Ok(self.functions.next_handle()); }
         Err(Fault::new("Invalid bounded function-slot reservation."))
     }
 
     pub(super) fn insert_function_slot(&mut self, function: Function) -> Result<Allocation, Fault> {
         if matches!(function, Function::Vacant) { return Err(Fault::new("Cannot allocate a vacant function.")); }
         if self.function_count_refused(1) { return Err(self.function_limit_fault("function-slot")); }
-        let id = self.next_function_slot()?;
-        let appended = id == self.functions.len();
+        let next = self.next_function_slot()?;
+        let reused = self.function_arena.free.last().is_some();
         let realm = match &function { Function::Bound(bound) => self.function_realms[bound.target], _ => self.active_realm };
-        if id == self.functions.len() {
+        // The tables change together, so one handle fits them all.
+        let id = if let Some(id) = self.function_arena.free.pop() {
+            self.functions[id] = function;
+            self.function_realms[id] = realm;
+            id
+        } else {
             self.prepare_function_slot_storage()?;
-            self.functions.push(function);
             self.function_properties.push(usize::MAX);
             self.function_realms.push(realm);
             self.function_initial_names.push(None);
-        } else {
-            self.function_arena.free.pop();
-            self.functions[id] = function;
-            self.function_properties[id] = usize::MAX;
-            self.function_realms[id] = realm;
-            self.function_initial_names[id] = None;
-        }
+            self.functions.push(function)
+        };
+        debug_assert_eq!(id, next);
         self.function_arena.occupied += 1;
         self.function_arena.allocations = self.function_arena.allocations.saturating_add(1);
-        Ok(Allocation { id, appended })
+        Ok(Allocation { id, appended: !reused })
     }
 
     pub(super) fn rollback_unpublished_function(&mut self, allocation: Allocation) -> Result<(), Fault> {
@@ -191,28 +196,32 @@ impl Runtime {
         if !self.function_is_occupied(id) || self.exported_function_roots.contains(&id) {
             return Err(Fault::new("Cannot retire an invalid or exported function slot."));
         }
-        let truncate = appended_rollback && id + 1 == self.functions.len();
-        if !truncate { self.reserve_function_retirements(1)?; }
-        self.vacate_function_slot_prepared(id, truncate, refund_script);
+        self.reserve_function_retirements(1)?;
+        self.vacate_function_slot_prepared(id, appended_rollback, refund_script);
         Ok(())
     }
 
     // Caller has validated the complete transaction, refunds and export pins,
     // and reserved every free ID. This commit path cannot allocate or fail.
-    pub(super) fn vacate_function_slot_prepared(&mut self, id: usize, truncate: bool, refund_script: bool) {
+    pub(super) fn vacate_function_slot_prepared(&mut self, id: usize, remove: bool, refund_script: bool) {
         if refund_script {
             if let Function::Script { lexical_this: Some(value), .. } = &self.functions[id] { self.value_bytes -= value.bytes(); }
         }
         if let Some(name) = self.function_initial_names[id].take() { self.value_bytes -= name.len(); }
-        self.functions[id] = Function::Vacant;
-        self.function_properties[id] = usize::MAX;
-        self.function_realms[id] = None;
         self.object_assigned_closures.remove(&id);
         self.scope_assigned_closures.remove(&id);
         self.function_arena.occupied -= 1;
-        if truncate {
-            self.functions.pop(); self.function_properties.pop(); self.function_realms.pop(); self.function_initial_names.pop();
-        } else { self.function_arena.free.push(id); }
+        if remove && self.functions.remove_last(id) {
+            self.function_properties.remove_last(id);
+            self.function_realms.remove_last(id);
+            self.function_initial_names.remove_last(id);
+            return;
+        }
+        self.function_properties.retire(id);
+        self.function_realms.retire(id);
+        self.function_initial_names.retire(id);
+        // Without a generation left the slot is not used again.
+        if let Some(next) = self.functions.retire(id) { self.function_arena.free.push(next); }
     }
 }
 
@@ -264,14 +273,13 @@ mod tests {
         runtime.limits.heap.retained_values = runtime.value_bytes + std::mem::size_of::<Function>();
         assert!(runtime.insert_function_slot(Function::Native(Builtin::IsNaN)).unwrap_err().display().contains("arena storage exhausted"));
         assert_eq!(snapshot(&runtime), before);
-        runtime.limits.heap.retained_values = runtime.value_bytes + std::mem::size_of::<Function>() + 2 * std::mem::size_of::<usize>()
-            + std::mem::size_of::<Option<usize>>() + std::mem::size_of::<Option<String>>();
+        runtime.limits.heap.retained_values = runtime.value_bytes + super::FUNCTION_SLOT_BYTES;
         let slot = runtime.insert_function_slot(Function::Native(Builtin::IsNaN)).unwrap();
         let retained = runtime.value_bytes;
         runtime.vacate_function_slot(slot.id, false, false).unwrap();
         runtime.limits.heap.retained_values = retained;
         let reused = runtime.insert_function_slot(Function::Native(Builtin::IsNaN)).unwrap();
-        assert_eq!(reused.id, slot.id);
+        assert!(reuses_slot(reused.id, slot.id));
         assert_eq!(runtime.value_bytes, retained);
         aligned(&runtime);
     }
@@ -286,12 +294,12 @@ mod tests {
         runtime.limits.heap.retained_values = runtime.value_bytes + std::mem::size_of::<Option<Environment>>();
         assert!(runtime.new_environment(0, false).unwrap_err().display().contains("arena storage exhausted"));
         assert_eq!((runtime.environments.len(), runtime.environments.capacity(), runtime.free_environments.capacity(), runtime.value_bytes), before);
-        runtime.limits.heap.retained_values = runtime.value_bytes + std::mem::size_of::<Option<Environment>>() + std::mem::size_of::<usize>();
+        runtime.limits.heap.retained_values = runtime.value_bytes + super::ENVIRONMENT_SLOT_BYTES;
         let id = runtime.new_environment(0, false).unwrap();
         let retained = runtime.value_bytes;
         runtime.release_environment(id);
         runtime.limits.heap.retained_values = retained;
-        assert_eq!(runtime.new_environment(0, false).unwrap(), id);
+        assert!(reuses_slot(runtime.new_environment(0, false).unwrap(), id));
         assert_eq!(runtime.value_bytes, retained);
     }
 
@@ -321,7 +329,9 @@ mod tests {
             let before = (runtime.functions.len(), runtime.function_properties[higher], runtime.function_realms[higher]);
             let function = if constructor { runtime.define_host_constructor("Ctor", 7, "construct").unwrap() }
                 else { runtime.host_method(7, "checked").unwrap() };
-            assert!(matches!(function, Value::Function(found) if found == id));
+            let Value::Function(found) = function else { unreachable!() };
+            assert!(reuses_slot(found, id));
+            let id = found;
             assert_eq!((runtime.functions.len(), runtime.function_properties[higher], runtime.function_realms[higher]), before);
             if constructor {
                 assert!(matches!(runtime.execute("new Ctor();", &mut Native).unwrap(), Value::Host(7)));
@@ -343,7 +353,9 @@ mod tests {
         let higher = higher.unwrap();
         let before = runtime.functions.len();
         let bound = runtime.bind_function(higher, &[Value::Null], &mut Native).unwrap();
-        assert!(matches!(bound, Value::Function(found) if found == id));
+        let Value::Function(found) = bound else { unreachable!() };
+        assert!(reuses_slot(found, id));
+        let id = found;
         assert_eq!(runtime.functions.len(), before);
         assert_eq!(runtime.function_realms[id], runtime.function_realms[higher]);
         assert_eq!(runtime.invoke(bound, &[], Value::Undefined, &mut Native).unwrap().to_number(), 17.0);
@@ -359,10 +371,12 @@ mod tests {
         assert_eq!((runtime.functions.len(), runtime.function_arena.occupied, runtime.function_properties[higher]), before);
         assert!(!runtime.function_is_occupied(id));
         assert!(!runtime.exported_function_roots.contains(&id));
-        assert!(runtime.function_initial_names[id].is_none());
-        assert_eq!(runtime.function_properties[id], usize::MAX);
-        assert_eq!(runtime.next_function_slot().unwrap(), id);
-        assert!(matches!(runtime.native_function(Builtin::IsNaN, "isNaN").unwrap(), Value::Function(found) if found == id));
+        let next = runtime.next_function_slot().unwrap();
+        assert!(reuses_slot(next, id));
+        assert!(!runtime.function_is_occupied(next) && !runtime.exported_function_roots.contains(&next));
+        assert!(runtime.function_initial_names[next].is_none());
+        assert_eq!(runtime.function_properties[next], usize::MAX);
+        assert!(matches!(runtime.native_function(Builtin::IsNaN, "isNaN").unwrap(), Value::Function(found) if found == next));
         assert_eq!(runtime.execute("top();", &mut Native).unwrap().to_number(), 17.0);
         aligned(&runtime);
     }
@@ -383,7 +397,9 @@ mod tests {
             assert!(runtime.make_function(&program, template, 0, &Value::String("retain".into())).is_err());
             assert_eq!((runtime.functions.len(), runtime.function_arena.occupied, runtime.function_arena.script_created), (before.0, before.1, before.2));
             assert_eq!(runtime.value_bytes, before.3);
-            assert_eq!(runtime.next_function_slot().unwrap(), expected);
+            let next = runtime.next_function_slot().unwrap();
+            assert!(reuses_slot(next, expected));
+            let expected = next;
             if shape != 0 { assert!(matches!(runtime.functions[expected], Function::Vacant)); }
             aligned(&runtime);
             runtime.limits.heap.objects = object_cap;
@@ -438,7 +454,7 @@ mod tests {
         runtime.retire_proven_inactive_candidate(id).unwrap();
         assert_eq!(runtime.function_arena.occupied, MAX_FUNCTIONS - 1);
         assert_eq!(runtime.functions.len(), MAX_FUNCTIONS);
-        assert!(matches!(runtime.native_function(Builtin::IsNaN, "replacement").unwrap(), Value::Function(found) if found == id));
+        assert!(matches!(runtime.native_function(Builtin::IsNaN, "replacement").unwrap(), Value::Function(found) if reuses_slot(found, id)));
         assert_eq!(runtime.function_arena.script_created, created);
         let before = (runtime.objects.len(), runtime.job_usage(), runtime.job_deadline);
         assert!(runtime.native_function(Builtin::IsNaN, "overflow").unwrap_err().message.contains("Function limit reached (1024)"));
@@ -466,6 +482,7 @@ mod tests {
         runtime.limits.heap.objects = runtime.objects.len() + 2;
         assert!(runtime.allocate_intrinsic_realm().is_err());
         assert!(runtime.intrinsic_realms.is_empty());
+        let id = runtime.functions.handle_at(super::super::script_heap::slot(id));
         assert!(matches!(runtime.functions[id], Function::Native(_)));
         assert_eq!(runtime.function_realms[id], None);
         assert_eq!((runtime.functions.len(), runtime.function_properties[higher], runtime.function_realms[higher]), before);

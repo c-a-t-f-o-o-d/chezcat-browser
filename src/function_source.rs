@@ -198,7 +198,7 @@ if(String(f)!=='symbol-string'||(''+f)!=='symbol-default'||Function.prototype.to
             assert_eq!(runtime.functions.len(), runtime.function_properties.len());
             assert_eq!(runtime.functions.len(), runtime.function_realms.len());
             assert_eq!(runtime.functions.len(), runtime.function_initial_names.len());
-            if result.is_ok() { assert_eq!(runtime.function_initial_names.last().unwrap().as_deref(), Some("originalName")); }
+            if result.is_ok() { assert_eq!(runtime.function_initial_names.iter().last().unwrap().as_deref(), Some("originalName")); }
             runtime.begin_job();
             assert_eq!(runtime.execute("6*7;", &mut NoHost::default()).unwrap().to_number(), 42.0);
         }

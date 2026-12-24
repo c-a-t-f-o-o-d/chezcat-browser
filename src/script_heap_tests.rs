@@ -1,4 +1,4 @@
-use super::script_heap::{FreeSlots, ObjectHeap};
+use super::script_heap::{slot, FreeSlots, ObjectHeap, Slots, STALE_USE_IS_REPORTED};
 use super::*;
 
 struct NoHost;
@@ -36,6 +36,103 @@ impl Runtime {
     }
 }
 
+/// Do something with a stale handle as a page does, where it is reported and
+/// does not stop the test.
+fn reported<T>(action: impl FnOnce() -> T) -> T {
+    STALE_USE_IS_REPORTED.set(true);
+    let result = action();
+    STALE_USE_IS_REPORTED.set(false);
+    result
+}
+
+#[test]
+fn an_old_object_handle_never_reaches_the_next_object() {
+    let mut runtime = with_freed_slots();
+    let Value::Object(old) = runtime.execute("({secret:1});", &mut NoHost).unwrap() else { panic!("no object") };
+    runtime.exported_object_roots.clear();
+    runtime.collect_in_test().unwrap();
+    let mut next = old;
+    while slot(next) != slot(old) || next == old { next = runtime.new_object(None).unwrap(); }
+    runtime.set_property(next, "other".into(), Value::Number(2.0)).unwrap();
+    assert!(runtime.objects.get(old).is_none() && runtime.object(old).is_err());
+    assert!(!runtime.objects.had_stale_use());
+    reported(|| {
+        assert!(runtime.objects[old].properties.is_empty());
+        runtime.objects[old].length = Some(7);
+    });
+    assert_eq!((runtime.objects[next].properties.len(), runtime.objects[next].length), (1, None));
+    assert!(runtime.objects.had_stale_use());
+}
+
+#[test]
+fn an_old_function_handle_never_reaches_the_next_function() {
+    let mut runtime = Runtime::for_test();
+    let first = runtime.insert_function_slot(Function::Native(Builtin::IsNaN)).unwrap();
+    runtime.function_properties[first.id] = 0;
+    runtime.rollback_unpublished_function(first).unwrap();
+    let second = runtime.insert_function_slot(Function::Native(Builtin::IsFinite)).unwrap();
+    let (old, next) = (first.id, second.id);
+    assert!(slot(old) == slot(next) && old != next);
+    assert!(runtime.functions.get(old).is_none() && !runtime.function_is_occupied(old) && runtime.function_is_occupied(next));
+    reported(|| {
+        assert!(matches!(runtime.functions[old], Function::Vacant));
+        assert_eq!((runtime.function_properties[old], runtime.function_realms[old]), (usize::MAX, None));
+        runtime.functions[old] = Function::Native(Builtin::IsNaN);
+    });
+    assert!(matches!(runtime.functions[next], Function::Native(Builtin::IsFinite)));
+    assert!(runtime.check_handles().is_err());
+}
+
+#[test]
+fn an_old_scope_handle_never_reaches_the_next_scope() {
+    let mut runtime = Runtime::for_test();
+    let old = runtime.new_environment(0, false).unwrap();
+    runtime.put_binding(old, "secret".into(), Some(Value::Number(1.0)), Declaration::Let, false).unwrap();
+    runtime.release_environment(old);
+    let next = runtime.new_environment(0, false).unwrap();
+    assert!(slot(old) == slot(next) && old != next);
+    assert!(runtime.environments.get(old).is_none() && runtime.environments.get(next).is_some());
+    reported(|| {
+        assert!(runtime.environment(old).bindings.is_empty() && runtime.environment(old).parent.is_none());
+        runtime.environment_mut(old).captured = false;
+    });
+    assert!(runtime.environment(next).bindings.is_empty());
+    assert!(runtime.check_handles().is_err());
+}
+
+#[test]
+fn use_of_an_old_handle_ends_the_script_with_a_fault() {
+    let mut runtime = Runtime::for_test();
+    let Value::Object(old) = runtime.execute("({});", &mut NoHost).unwrap() else { panic!("no object") };
+    runtime.exported_object_roots.clear();
+    runtime.begin_job();
+    runtime.collect_in_test().unwrap();
+    // The script holds a value that it must not have. It cannot catch the fault.
+    runtime.put_binding(0, "lost".into(), Some(Value::Object(old)), Declaration::Var, true).unwrap();
+    let error = reported(|| runtime.execute("var after=0;try{lost.x;for(var i=0;i<1000;i++);}catch(e){}after=1;", &mut NoHost)).unwrap_err();
+    assert!(error.contains("already freed") || error.contains("Invalid object handle"), "{error}");
+    let error = reported(|| {
+        let _ = runtime.objects[old].extensible;
+        runtime.begin_job();
+        runtime.execute("1;", &mut NoHost)
+    }).unwrap_err();
+    assert!(error.contains("already freed"), "{error}");
+}
+
+#[test]
+fn a_slot_without_generations_left_is_not_used_again() {
+    let mut slots: Slots<&str> = Slots::default();
+    let first = slots.push("first");
+    let last = slots.exhaust_for_test(first);
+    assert_eq!(slots.retire(last), None);
+    assert!(slots.get(last).is_none());
+    let next = slots.push("next");
+    assert!(slot(next) == 1 && slots.get(next) == Some(&"next"));
+    // Removing it would leave no generation for the slot after it.
+    let end = slots.exhaust_for_test(next);
+    assert!(!slots.remove_last(end) && slots.len() == 2);
+}
+
 /// What the accounting says against what the objects hold.
 fn property_drift(runtime: &Runtime) -> isize {
     let held: usize = runtime.objects.iter().map(|object| object.properties.len() + object.symbol_properties.len()).sum();
@@ -55,28 +152,35 @@ fn slots_are_reused_and_given_back() {
     // Both a reused and an added slot are given back.
     let before = heap.checkpoint();
     assert!(!heap.created_since(&before));
-    assert_eq!(heap.insert(Object { length: Some(1), ..Object::blank() }, &mut free), second);
-    assert!(heap.is_newest(second) && !heap.is_newest(third));
+    let reused = heap.insert(Object { length: Some(1), ..Object::blank() }, &mut free);
+    assert!(slot(reused) == slot(second) && reused != second && heap.get(second).is_none());
+    assert!(heap.is_newest(reused) && !heap.is_newest(third));
     let fourth = heap.insert(Object::blank(), &mut free);
-    assert_eq!((fourth, free.len()), (3, 0));
+    assert_eq!((slot(fourth), free.len()), (3, 0));
     let inner = heap.checkpoint();
-    assert_eq!(heap.insert(Object::blank(), &mut free), 4);
+    let undone = heap.insert(Object::blank(), &mut free);
+    assert_eq!(slot(undone), 4);
     heap.roll_back(&inner, &mut free);
     assert_eq!((heap.len(), free.len()), (4, 0));
+    // A slot that is added again does not take back an old handle.
+    let again = heap.insert(Object::blank(), &mut free);
+    assert!(slot(again) == 4 && again != undone && heap.get(undone).is_none());
+    heap.roll_back(&inner, &mut free);
     assert!(heap.created_since(&before));
     heap.roll_back(&before, &mut free);
     assert_eq!((heap.len(), free.len()), (3, 1));
-    assert!(heap.get(second).is_none() && heap.get(third).is_some());
+    assert!(heap.get(second).is_none() && heap.get(reused).is_none() && heap.get(third).is_some());
     // The last slot is removed if it was added, and freed if it was reused.
     heap.discard(third, &mut free);
     assert_eq!((heap.len(), free.len()), (2, 1));
-    assert_eq!(heap.insert(Object::blank(), &mut free), second);
-    heap.discard(second, &mut free);
+    let last = heap.insert(Object::blank(), &mut free);
+    assert!(slot(last) == slot(second) && last != second && last != reused);
+    heap.discard(last, &mut free);
     assert_eq!((heap.len(), free.len()), (2, 1));
 }
 
 #[test]
-fn a_slot_number_left_behind_is_not_used() {
+fn a_handle_left_behind_in_the_free_list_is_not_used() {
     let mut heap = ObjectHeap::default();
     let mut free = FreeSlots::default();
     heap.insert(Object::blank(), &mut free);

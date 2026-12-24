@@ -233,9 +233,10 @@ fn scope_collection_keeps_foreign_realm_globals_and_clears_reused_slot_provenanc
     runtime.collect_function_candidates_at_entry().unwrap();
     assert!(!runtime.function_is_occupied(child));
     assert!(!runtime.scope_assigned_closures.contains(&child));
-    assert!(matches!(runtime.native_function(Builtin::IsNaN, "replacement").unwrap(), Value::Function(id) if id == child));
-    assert_eq!(runtime.function_realms[child], None);
-    assert!(!runtime.scope_assigned_closures.contains(&child));
+    let Value::Function(found) = runtime.native_function(Builtin::IsNaN, "replacement").unwrap() else { unreachable!() };
+    assert!(reuses_slot(found, child));
+    assert_eq!(runtime.function_realms[found], None);
+    assert!(!runtime.scope_assigned_closures.contains(&child) && !runtime.scope_assigned_closures.contains(&found));
 }
 
 #[test]

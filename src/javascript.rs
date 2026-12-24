@@ -271,6 +271,8 @@ mod function_reachability;
 #[path = "script_heap.rs"]
 mod script_heap;
 #[cfg(test)]
+use script_heap::reuses_slot;
+#[cfg(test)]
 #[path = "script_heap_tests.rs"]
 mod script_heap_tests;
 #[cfg(test)]
@@ -5595,15 +5597,15 @@ enum LoopIterator {
 /// the execution allowance. Eval requires an explicit host policy and shares
 /// these budgets. The Function constructor uses the same host compilation gate.
 pub struct Runtime {
-    environments: Vec<Option<Environment>>,
+    environments: script_heap::Slots<Option<Environment>>,
     free_environments: Vec<usize>,
     var_scope_cache: [Option<VarScopeCacheEntry>; 4],
-    functions: Vec<Function>,
+    functions: script_heap::Slots<Function>,
     function_arena: function_arena::Arena,
     /// Ordinary own properties and [[Prototype]] of each callable identity.
-    function_properties: Vec<usize>,
-    function_realms: Vec<Option<usize>>,
-    function_initial_names: Vec<Option<String>>,
+    function_properties: script_heap::Slots<usize>,
+    function_realms: script_heap::Slots<Option<usize>>,
+    function_initial_names: script_heap::Slots<Option<String>>,
     programs: Vec<Rc<Program>>,
     objects: script_heap::ObjectHeap,
     free_objects: script_heap::FreeSlots,
@@ -5786,7 +5788,7 @@ impl Runtime {
 
     fn with_intrinsic_startup(limits: limits::Limits, defer_families: bool) -> Self {
         let mut runtime = Self {
-            environments: vec![Some(Environment {
+            environments: script_heap::Slots::with_global(Environment {
                 next_order: 0,
                 captured: true,
                 arguments: None,
@@ -5795,14 +5797,14 @@ impl Runtime {
                 function_scope: true,
                 catch_parameter: None,
                 bindings: BTreeMap::new(),
-            })],
+            }),
             free_environments: Vec::new(),
             var_scope_cache: [const { None }; 4],
-            functions: Vec::new(),
+            functions: Default::default(),
             function_arena: function_arena::Arena::default(),
-            function_properties: Vec::new(),
-            function_realms: Vec::new(),
-            function_initial_names: Vec::new(),
+            function_properties: Default::default(),
+            function_realms: Default::default(),
+            function_initial_names: Default::default(),
             programs: Vec::new(),
             objects: Default::default(),
             free_objects: Default::default(),
@@ -6272,7 +6274,8 @@ impl Runtime {
         filename: Option<&str>, host: &mut dyn Host,
     ) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
-        let result = self.execute_source_body(source, goal, visibility, filename, host);
+        let result = self.execute_source_body(source, goal, visibility, filename, host)
+            .and_then(|value| self.check_handles().map(|()| value));
         self.record_entry_result(false, &result);
         let result = match result {
             Err(error) if visibility != ClassicErrorVisibility::DiagnosticOnly && error.exception.is_some() => {
@@ -7170,6 +7173,7 @@ impl Runtime {
     }
 
     fn finish_invocation(&mut self, result: Result<Value, Fault>, host: &mut dyn Host) -> Result<Value, String> {
+        let result = result.and_then(|value| self.check_handles().map(|()| value));
         self.complete_invocation(&result, host);
         result.map_err(|error| self.display_fault(error))
     }
@@ -7335,8 +7339,19 @@ impl Runtime {
         self.steps -= 1;
         Ok(())
     }
+    /// A handle that outlived what it named never reaches anything else. The
+    /// document cannot go on without the lost object, so its script ends.
+    fn check_handles(&self) -> Result<(), Fault> {
+        if self.objects.had_stale_use() || self.functions.had_stale_use() || self.environments.had_stale_use()
+            || self.function_properties.had_stale_use() || self.function_realms.had_stale_use() || self.function_initial_names.had_stale_use() {
+            return Err(Fault::new("Script used an object that was already freed."));
+        }
+        Ok(())
+    }
+
     fn check_execution_time(&mut self) -> Result<(), Fault> {
         check_interrupt(self.execution_interrupt.as_ref())?;
+        self.check_handles()?;
         if Instant::now() >= self.job_deadline {
             self.steps = 0;
             if self.using_load_deadline {
@@ -7410,9 +7425,7 @@ impl Runtime {
                 return Err(self.environment_limit_fault("Environment", self.limits.capacity.environments));
             }
             self.prepare_environment_slot_storage()?;
-            let id = self.environments.len();
-            self.environments.push(env);
-            Ok(id)
+            Ok(self.environments.push(env))
         }
     }
     fn put_binding(
@@ -8202,14 +8215,14 @@ impl Runtime {
     }
 
     fn discard_environment(&mut self, id: usize) {
-        if let Some(environment) = self.environments[id].take() {
+        if let Some(environment) = self.environments.get_mut(id).and_then(Option::take) {
             self.bindings -= environment.bindings.len();
             self.value_bytes -= environment.arguments.as_ref().map_or(0, arguments::Pending::bytes);
             self.value_bytes -= environment.invocation.as_ref().map_or(0, derived_context::Data::bytes);
             self.value_bytes -= environment.bindings.values()
                 .filter_map(|binding| binding.value.as_ref())
                 .map(Value::bytes).sum::<usize>();
-            self.free_environments.push(id);
+            if let Some(next) = self.environments.retire(id) { self.free_environments.push(next); }
         }
     }
 
@@ -8217,7 +8230,7 @@ impl Runtime {
     // and mapped arguments have already pinned every environment they need.
     // Cleanup invokes no page code, refunds no job work and also runs on errors.
     fn release_environment(&mut self, id: usize) {
-        if id != 0 && self.environments[id].as_ref().is_some_and(|env| !env.captured) {
+        if id != 0 && self.environments.get(id).and_then(Option::as_ref).is_some_and(|env| !env.captured) {
             self.discard_environment(id);
         }
     }
@@ -8247,17 +8260,19 @@ impl Runtime {
         });
         while let Some(mut env) = roots.pop() {
             loop {
-                if live[env] {
+                let mark = &mut live[script_heap::slot(env)];
+                if *mark {
                     break;
                 }
-                live[env] = true;
+                *mark = true;
                 let Some(parent) = self.environment(env).parent else {
                     break;
                 };
                 env = parent;
             }
         }
-        for (id, used) in live.into_iter().enumerate() {
+        for (slot, used) in live.into_iter().enumerate() {
+            let id = self.environments.handle_at(slot);
             if used {
                 self.environment_mut(id).captured = true;
             } else {
@@ -15738,7 +15753,7 @@ caught;
         assert_eq!(runtime.get_property(id, "0").unwrap().to_text(), "updated");
         runtime.disconnect_arguments(id).unwrap();
         runtime.collect_environments();
-        assert!(runtime.environments[environment].is_none());
+        assert!(runtime.environments.get(environment).is_none());
         assert_eq!(runtime.get_property(id, "0").unwrap().to_text(), "updated");
     }
 

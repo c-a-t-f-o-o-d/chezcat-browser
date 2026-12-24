@@ -61,6 +61,7 @@ fn scope_candidate_comparison_keeps_permanent_exports_and_new_identity_after_reu
     runtime.object_assigned_closures.insert(id);
     runtime.retire_proven_inactive_candidate(id).unwrap();
     assert!(!runtime.scope_assigned_closures.contains(&id));
-    assert!(matches!(runtime.native_function(Builtin::IsNaN, "replacement").unwrap(), Value::Function(found) if found == id));
-    assert!(!runtime.scope_assigned_closures.contains(&id));
+    let Value::Function(found) = runtime.native_function(Builtin::IsNaN, "replacement").unwrap() else { unreachable!() };
+    assert!(reuses_slot(found, id));
+    assert!(!runtime.scope_assigned_closures.contains(&id) && !runtime.scope_assigned_closures.contains(&found));
 }

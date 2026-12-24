@@ -8,7 +8,7 @@ impl Runtime {
         let mut kinds = [0usize; 5];
         let mut main = [0usize; 5];
         let mut templates = BTreeMap::new();
-        for (index, function) in self.functions.iter().enumerate().take(self.limits.capacity.functions) {
+        for (index, function) in self.functions.handles().take(self.limits.capacity.functions) {
             let kind = match function {
                 Function::Vacant => continue,
                 Function::Native(_) => 0,

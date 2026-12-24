@@ -99,7 +99,7 @@ fn weak_set_membership_tracks_liveness_after_map_values_are_traced() {
     assert_eq!(runtime.collection_entries, before - 2);
     assert_eq!((slots(&runtime, kept), slots(&runtime, gone)), (1, 0));
     let replacement = runtime.native_function(Builtin::IsNaN, "replacement").unwrap();
-    assert!(matches!(replacement, Value::Function(id) if id == temp));
+    assert!(matches!(replacement, Value::Function(id) if reuses_slot(id, temp)));
     runtime.define_global("replacement", replacement).unwrap();
     assert_eq!(runtime.execute("kept.has(map.get(key)) && !kept.has(replacement);",
         &mut NoHost).unwrap().to_text(), "true");
@@ -123,7 +123,7 @@ holder.key=function(){return 11;};map.set(holder.key,'original payload');0;
     assert_eq!(runtime.collection_entries, 0);
     assert!(runtime.value_bytes <= retained - "original payload".len());
     let replacement = runtime.native_function(Builtin::IsNaN, "replacement").unwrap();
-    assert!(matches!(replacement, Value::Function(id) if id == key), "actual arena reuse");
+    assert!(matches!(replacement, Value::Function(id) if reuses_slot(id, key)), "actual arena reuse");
     runtime.define_global("replacement", replacement).unwrap();
     assert_eq!(runtime.execute("!map.has(replacement)&&map.get(replacement)===undefined;", &mut NoHost).unwrap().to_text(), "true");
 
@@ -248,7 +248,7 @@ fn weak_map_gc_preflight_failures_are_atomic_and_spend_existing_allowance() {
 fn weak_map_get_or_insert_dead_key_sweep_precedes_actual_function_slot_reuse(){
     let mut r=Runtime::new();r.execute("var wm=new WeakMap(),holder={};holder.key=function(){return 11;};wm.getOrInsert(holder.key,'original payload');0;",&mut NoHost).unwrap();
     let Value::Object(map)=r.binding_value(r.global_environment,"wm").unwrap() else{panic!("map")};let Value::Object(holder)=r.binding_value(r.global_environment,"holder").unwrap() else{panic!("holder")};let Value::Function(key)=r.own_property(holder,"key").unwrap() else{panic!("key")};
-    r.execute("holder.key=null;0;",&mut NoHost).unwrap();r.retire_proven_inactive_candidate(key).unwrap();assert_eq!(r.objects[map].collection.as_ref().unwrap().weak_slot_count(),0);let replacement=r.native_function(Builtin::IsNaN,"replacement").unwrap();assert!(matches!(replacement,Value::Function(id) if id==key));r.define_global("replacement",replacement).unwrap();
+    r.execute("holder.key=null;0;",&mut NoHost).unwrap();r.retire_proven_inactive_candidate(key).unwrap();assert_eq!(r.objects[map].collection.as_ref().unwrap().weak_slot_count(),0);let replacement=r.native_function(Builtin::IsNaN,"replacement").unwrap();assert!(matches!(replacement,Value::Function(id) if reuses_slot(id,key)));r.define_global("replacement",replacement).unwrap();
     r.execute("if(wm.has(replacement)||wm.get(replacement)!==undefined)throw 'reused key';var live={};var value=wm.getOrInsertComputed(live,function(){return function(){return 7;};});value=null;0;",&mut NoHost).unwrap();
     assert_eq!(r.execute("wm.get(live)();",&mut NoHost).unwrap().to_number(),7.0);assert!(r.transient_registration_is_empty());
 }

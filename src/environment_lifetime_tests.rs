@@ -83,7 +83,7 @@ fn assert_accounting(runtime: &Runtime) {
     assert_eq!(runtime.bindings, runtime.environments.iter().flatten().map(|e| e.bindings.len()).sum::<usize>());
     let free: HashSet<_> = runtime.free_environments.iter().copied().collect();
     assert_eq!(free.len(), runtime.free_environments.len(), "duplicate free slot");
-    for (id, env) in runtime.environments.iter().enumerate() {
+    for (id, env) in runtime.environments.handles() {
         assert_eq!(free.contains(&id), env.is_none(), "slot {id}");
         if let Some(env) = env {
             if let Some(parent) = env.parent {

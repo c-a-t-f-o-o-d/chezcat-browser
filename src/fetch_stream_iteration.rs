@@ -303,7 +303,8 @@ impl Runtime {
     }
 
     pub(in super::super) fn retire_pending_stream_iterations(&mut self) {
-        for iterator in 0..self.objects.len() {
+        for slot in 0..self.objects.len() {
+            let iterator = self.objects.handle_at(slot);
             self.retire_transform_stream(iterator);
             self.retire_writable_sink(iterator);
             if let Some(Handle::ScriptStream { reader, .. }) = self.body_handle(iterator) {
