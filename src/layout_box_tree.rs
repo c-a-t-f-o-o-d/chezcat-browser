@@ -1,0 +1,202 @@
+//! The boxes that layout produces. A box has its own identity, a kind, a place
+//! in the tree and, if one made it, an element. Boxes are numbered in the
+//! order in which they are finished, so every box follows its descendants,
+//! and laying something out again discards the boxes from a number on.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct BoxId(usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoxKind {
+    Block,
+    Flex,
+    Grid,
+    Table,
+    TableCell,
+    /// A row has no element when consecutive cells made it.
+    TableRow,
+}
+
+impl BoxKind {
+    pub(super) fn of(display: Display) -> Self {
+        match display {
+            Display::Flex | Display::InlineFlex => Self::Flex,
+            Display::Grid => Self::Grid,
+            Display::Table => Self::Table,
+            _ => Self::Block,
+        }
+    }
+}
+
+/// Position and size of a finished box, and the drawing items it made.
+#[derive(Default)]
+pub(super) struct BoxRecord {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) natural_height: i32,
+    pub(super) definite_height: bool,
+    pub(super) first_empty_baseline: Option<i32>, // Relative to this box's border top.
+    pub(super) last_empty_baseline: Option<i32>,
+    pub(super) padding: [i32; 4],
+    pub(super) border: [i32; 4],
+    pub(super) background: Option<usize>,
+    pub(super) background_image: Option<usize>,
+    pub(super) borders: [Option<usize>; 4],
+    pub(super) hit_box: Option<usize>,
+    pub(super) formatting: Option<FormattingContext>,
+}
+
+impl BoxRecord {
+    pub(super) fn grid_complete(&self) -> bool {
+        !matches!(&self.formatting, Some(FormattingContext::Grid(group)) if !group.complete)
+    }
+}
+
+pub(super) struct LayoutBox {
+    pub(super) kind: BoxKind,
+    pub(super) node: Option<usize>,
+    pub(super) parent: Option<BoxId>,
+    pub(super) children: Vec<BoxId>,
+    pub(super) record: BoxRecord,
+}
+
+pub(super) struct BoxTree {
+    boxes: Vec<LayoutBox>,
+    /// Boxes without a parent so far, in ascending order.
+    roots: Vec<BoxId>,
+    /// The principal box of each node. Rows are left out, because sizes and
+    /// containing blocks that are looked up by node never come from a row.
+    principal: Vec<Option<BoxId>>,
+}
+
+impl BoxTree {
+    pub(super) fn new(nodes: usize) -> Self {
+        Self { boxes: Vec::new(), roots: Vec::new(), principal: vec![None; nodes] }
+    }
+
+    /// The number of finished boxes, which the next box will have.
+    pub(super) fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    /// Finish a box. It becomes the parent of every box without one that was
+    /// finished since `start`.
+    pub(super) fn push(&mut self, kind: BoxKind, node: Option<usize>, start: usize, record: BoxRecord) -> BoxId {
+        let id = BoxId(self.boxes.len());
+        let first = self.roots.partition_point(|root| root.0 < start);
+        let children = self.roots.split_off(first);
+        for &child in &children {
+            self.boxes[child.0].parent = Some(id);
+            // A cell is laid out as a block. Its row makes it a cell.
+            if kind == BoxKind::TableRow {
+                self.boxes[child.0].kind = BoxKind::TableCell;
+            }
+        }
+        self.boxes.push(LayoutBox { kind, node, parent: None, children, record });
+        self.roots.push(id);
+        if let Some(node) = node.filter(|_| kind != BoxKind::TableRow) {
+            debug_assert!(self.principal[node].is_none(), "node {node} already has a box");
+            self.principal[node] = Some(id);
+        }
+        id
+    }
+
+    /// Give the boxes without a parent that were finished since `start` to a
+    /// box that was finished before them.
+    pub(super) fn adopt(&mut self, parent: BoxId, start: usize) {
+        debug_assert!(parent.0 < start);
+        let first = self.roots.partition_point(|root| root.0 < start);
+        for child in self.roots.split_off(first) {
+            self.boxes[child.0].parent = Some(parent);
+            self.boxes[parent.0].children.push(child);
+        }
+    }
+
+    /// Discard every box finished since there were `len`.
+    pub(super) fn truncate(&mut self, len: usize) {
+        for (index, discarded) in self.boxes.drain(len..).enumerate() {
+            if let Some(node) = discarded.node {
+                if self.principal[node] == Some(BoxId(len + index)) {
+                    self.principal[node] = None;
+                }
+            }
+        }
+        self.roots.truncate(self.roots.partition_point(|root| root.0 < len));
+    }
+
+    pub(super) fn principal(&self, node: usize) -> Option<BoxId> {
+        self.principal.get(node).copied().flatten()
+    }
+
+    pub(super) fn get(&self, node: usize) -> Option<&BoxRecord> {
+        self.principal(node).map(|id| &self.boxes[id.0].record)
+    }
+
+    /// Hide a box from lookups by node while it is being changed.
+    pub(super) fn detach(&mut self, node: usize) -> Option<BoxId> {
+        self.principal[node].take()
+    }
+
+    pub(super) fn attach(&mut self, node: usize, id: BoxId) {
+        self.principal[node] = Some(id);
+    }
+
+    pub(super) fn record_mut(&mut self, id: BoxId) -> &mut BoxRecord {
+        &mut self.boxes[id.0].record
+    }
+
+    /// Principal boxes in the order of their nodes.
+    pub(super) fn by_node(&self) -> impl Iterator<Item = (usize, &BoxRecord)> {
+        self.principal.iter().enumerate()
+            .filter_map(|(node, id)| id.map(|id| (node, &self.boxes[id.0].record)))
+    }
+
+    pub(super) fn all(&self) -> &[LayoutBox] {
+        &self.boxes
+    }
+
+    pub(super) fn range_mut(&mut self, range: std::ops::Range<usize>) -> impl Iterator<Item = &mut BoxRecord> {
+        self.boxes[range].iter_mut().map(|item| &mut item.record)
+    }
+
+    /// The node of a box, or of the nearest box around it that has one.
+    pub(super) fn owner(&self, index: usize) -> Option<usize> {
+        let mut item = &self.boxes[index];
+        while item.node.is_none() {
+            item = &self.boxes[item.parent?.0];
+        }
+        item.node
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The boxes of the last finished layout, for tests of the tree.
+    pub(super) static FINISHED: std::cell::RefCell<Vec<FinishedBox>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(super) struct FinishedBox {
+    pub(super) kind: BoxKind,
+    pub(super) node: Option<usize>,
+    pub(super) parent: Option<usize>,
+    pub(super) children: Vec<usize>,
+    pub(super) bounds: [i32; 4],
+}
+
+#[cfg(test)]
+impl BoxTree {
+    pub(super) fn publish(&self) {
+        FINISHED.set(self.boxes.iter().map(|item| FinishedBox {
+            kind: item.kind,
+            node: item.node,
+            parent: item.parent.map(|id| id.0),
+            children: item.children.iter().map(|id| id.0).collect(),
+            bounds: [item.record.x, item.record.y, item.record.width, item.record.height],
+        }).collect());
+    }
+}
