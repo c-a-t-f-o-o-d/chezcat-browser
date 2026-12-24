@@ -7,10 +7,10 @@ fn styles(css: &str, body: &str) -> (Document, Vec<Style>) {
     let styles = compute(&doc, &HashMap::new());
     (doc, styles)
 }
-fn at<'a>(doc: &Document, styles: &'a [Style], name: &str) -> &'a Style {
-    &styles[(0..doc.nodes.len())
+fn at<'a, S: std::borrow::Borrow<Style>>(doc: &Document, styles: &'a [S], name: &str) -> &'a Style {
+    styles[(0..doc.nodes.len())
         .find(|&node| doc.attr(node, "id") == Some(name))
-        .unwrap()]
+        .unwrap()].borrow()
 }
 fn factor(style: &Style, expected: f32) {
     assert!(

@@ -100,7 +100,9 @@ struct Snapshot {
     opacities: HashMap<usize, Option<f64>>,
     touch_actions: HashMap<usize, Option<TouchAction>>,
     font_sizes: HashMap<usize, Option<f32>>,
+    /// One entry per distinct result, and the entry of each element.
     presentation:Vec<ComputedPresentation>,
+    slots:Vec<usize>,
     svg_geometry:HashMap<usize,Option<crate::image::SvgStyle>>,
 }
 impl ComputedProperties {
@@ -123,6 +125,7 @@ impl ComputedProperties {
         touch_actions: HashMap<usize, Option<TouchAction>>,
         font_sizes: HashMap<usize, Option<f32>>,
         presentation:Vec<ComputedPresentation>,
+        slots:Vec<usize>,
         svg_geometry:HashMap<usize,Option<crate::image::SvgStyle>>,
     ) -> Self {
         Self(Arc::new(Snapshot {
@@ -139,6 +142,7 @@ impl ComputedProperties {
             touch_actions,
             font_sizes,
             presentation,
+            slots,
             svg_geometry,
         }))
     }
@@ -236,11 +240,11 @@ impl ComputedProperties {
     pub(crate) fn has_transform_geometry(&self) -> bool {
         self.0.has_transform_geometry
     }
-    pub(crate) fn has_presentation(&self)->bool{self.0.presentation.len()==self.0.eligible.len()}
+    pub(crate) fn has_presentation(&self)->bool{self.0.slots.len()==self.0.eligible.len()}
     pub(crate) fn read_presentation(&self,node:usize)->Result<Option<ComputedPresentation>,ComputedStyleUnavailable>{
         if !*self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?{return Ok(None);}
         if !self.0.complete{return Err(ComputedStyleUnavailable);}
-        self.0.presentation.get(node).cloned().map(Some).ok_or(ComputedStyleUnavailable)
+        self.0.slots.get(node).and_then(|&slot|self.0.presentation.get(slot)).cloned().map(Some).ok_or(ComputedStyleUnavailable)
     }
     pub(crate) fn canvas_foreground(&self, node: usize) -> Result<Option<u32>, ComputedStyleUnavailable> {
         if !self.0.complete { return Err(ComputedStyleUnavailable); }
@@ -273,7 +277,8 @@ impl ComputedProperties {
 
 pub(crate) struct CascadeOutput {
     pub has_hover:bool,
-    pub styles: Vec<Style>,
+    /// Elements with the same result share one style.
+    pub styles: Vec<Arc<Style>>,
     pub computed_properties: ComputedProperties,
     pub stylesheet_cache: Option<StylesheetCache>,
 }

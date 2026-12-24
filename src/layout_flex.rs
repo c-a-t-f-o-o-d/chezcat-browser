@@ -7,7 +7,7 @@ impl Engine<'_> {
     /// to CSS min/max-content using the renderer's fonts and supported boxes.
     /// The block style that carries an item's assigned sizes into its layout.
     #[inline(never)]
-    pub(super) fn flex_item_style(&self, old: &Style, item: &FlexItem, width: i32, height: Option<i32>, assigned: Option<i32>) -> std::rc::Rc<Style> {
+    pub(super) fn flex_item_style(&self, old: &Style, item: &FlexItem, width: i32, height: Option<i32>, assigned: Option<i32>) -> std::sync::Arc<Style> {
         let mut used = old.clone();
         used.margin = [Length::Px(0.0); 4];
         used.width = Length::Px(item.width as f32 / self.zoom);
@@ -42,7 +42,7 @@ impl Engine<'_> {
         if matches!(used.display, Display::Inline | Display::InlineBlock | Display::InlineFlex) {
             used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
         }
-        std::rc::Rc::new(used)
+        std::sync::Arc::new(used)
     }
 
     /// The nodes that can hold output of `roots`, and the cost of laying them
@@ -514,7 +514,7 @@ impl Engine<'_> {
         let basis = (!measuring).then_some(width);
         let mut group = FlexGroup {
             context: self.inline_context,
-            style: std::rc::Rc::new(style.clone()),
+            style: std::sync::Arc::new(style.clone()),
             items: Vec::new(),
             lines: Vec::new(),
             wraps_columns: !row && style.flex_wrap,
@@ -552,7 +552,7 @@ impl Engine<'_> {
                 }
             }
             let mut child_style = if anonymous {
-                std::rc::Rc::new(Style::inherited(style))
+                std::sync::Arc::new(Style::inherited(style))
             } else {
                 self.styles[child].clone()
             };
@@ -570,14 +570,14 @@ impl Engine<'_> {
                 };
                 if child_style.width == Length::Auto {
                     if let Some(value) = hint("width") {
-                        std::rc::Rc::make_mut(&mut child_style).width = value;
+                        std::sync::Arc::make_mut(&mut child_style).width = value;
                     }
                 }
                 if child_style.height == Length::Auto
                     || (height.is_none() && child_style.height.has_percentage())
                 {
                     if let Some(value) = hint("height") {
-                        std::rc::Rc::make_mut(&mut child_style).height = value;
+                        std::sync::Arc::make_mut(&mut child_style).height = value;
                     }
                 }
             }

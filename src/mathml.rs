@@ -19,7 +19,6 @@ use crate::html::{Document, Namespace, NodeKind};
 use crate::image::Bitmap;
 use font::{Constant, MathFont, Shape};
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 const NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
@@ -284,7 +283,7 @@ struct Operator {
 
 struct Formula<'a> {
     doc: &'a Document,
-    styles: &'a [Rc<Style>],
+    styles: &'a [Arc<Style>],
     fonts: &'a Book,
     zoom: f64,
     cores: HashMap<usize, Option<usize>>,
@@ -294,7 +293,7 @@ struct Formula<'a> {
     nesting: usize,
 }
 
-pub(crate) fn layout(doc: &Document, styles: &[Rc<Style>], fonts: &Book, zoom: f32, root: usize) -> Picture {
+pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: f32, root: usize) -> Picture {
     let mut formula = Formula { doc, styles, fonts, zoom: f64::from(zoom), cores: HashMap::new(), blanks: HashMap::new(),
         operators: HashMap::new(), marks: 0, nesting: 0 };
     let frame = formula.content(root, Stretch::None);

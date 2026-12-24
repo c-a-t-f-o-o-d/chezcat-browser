@@ -142,7 +142,7 @@ impl Engine<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn table_cell_style(&self, original: &Style, padding: [i32; 4], border: [i32; 4], width: i32) -> std::rc::Rc<Style> {
+    pub(super) fn table_cell_style(&self, original: &Style, padding: [i32; 4], border: [i32; 4], width: i32) -> std::sync::Arc<Style> {
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let mut used = original.clone();
         used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
@@ -167,7 +167,7 @@ impl Engine<'_> {
             .max_height
             .and_then(|n| self.dimension(n, None, original, vertical))
             .map(|n| Length::Px(n as f32 / self.zoom));
-        std::rc::Rc::new(used)
+        std::sync::Arc::new(used)
     }
 
     /// A separate-border table subset: shared non-spanning columns, intrinsic

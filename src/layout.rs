@@ -265,7 +265,7 @@ struct Span {
 
 struct FlexItem {
     nodes: Vec<usize>,
-    style: std::rc::Rc<Style>,
+    style: std::sync::Arc<Style>,
     margin: [i32; 4],
     edges: [i32; 2], // Horizontal and vertical padding + borders.
     intrinsic: Intrinsic,
@@ -289,7 +289,7 @@ struct FlexItem {
 
 struct FlexGroup {
     context: Option<usize>,
-    style: std::rc::Rc<Style>,
+    style: std::sync::Arc<Style>,
     items: Vec<FlexItem>,
     lines: Vec<std::ops::Range<usize>>,
     // This container or a nested flex item wraps columns, so a height assigned
@@ -1491,7 +1491,7 @@ struct Engine<'a> {
     interrupt: Option<&'a crate::javascript::ExecutionInterrupt>,
     fonts: &'a Book,
     doc: &'a Document,
-    styles: Vec<std::rc::Rc<Style>>,
+    styles: Vec<std::sync::Arc<Style>>,
     item_order: item_order::ItemOrder,
     closed_details: HashMap<usize, Option<usize>>,
     canvas_background:Option<usize>,
@@ -1751,7 +1751,7 @@ pub(crate) fn build_worker_viewport_with_style(
             doc, styles, Some(checked), Some(environment), &mut meter, cache,
         )?
     };
-    let inspected = inspected_node.and_then(|node| cascade.styles.get(node)).cloned();
+    let inspected = inspected_node.and_then(|node| cascade.styles.get(node)).map(|style| Style::clone(style));
     let prepared = CascadedViewport { doc, width, height, zoom, cascade, budget: None };
     format_viewport(prepared, image_sizes, fonts, Some(interrupt)).map(|layout| (layout, inspected))
 }
@@ -1926,14 +1926,11 @@ fn format_viewport(
     // Recursive walks retain small shared handles rather than copying an entire
     // Style into every native stack frame. Used-style overrides remain distinct.
     let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, budget.as_deref_mut())?;
-    let mut shared_styles = Vec::new();
-    shared_styles.try_reserve_exact(styles.len()).map_err(|_| "Layout style storage allocation failed".to_owned())?;
-    shared_styles.extend(styles.into_iter().map(std::rc::Rc::new));
     let mut engine = Engine {
         interrupt,
         fonts,
         doc,
-        styles: shared_styles,
+        styles,
         item_order,
         closed_details,
         canvas_background:root_background.map(|(node,_)|node),
@@ -2480,7 +2477,7 @@ impl<'a> Engine<'a> {
             let previous_label = self.active_label;
             let separator = self.pending_separator;
             self.active_label = label;
-            self.styles[node] = std::rc::Rc::new(used);
+            self.styles[node] = std::sync::Arc::new(used);
             self.separate("\n");
             self.walk(node, link, depth);
             self.finish_line(false, 0);
@@ -3298,7 +3295,7 @@ impl<'a> Engine<'a> {
     }
 
     #[inline(never)]
-    fn inline_block_style(&self, style: &Style, padding: [i32; 4], border: [i32; 4], width: i32, containing_height: Option<i32>) -> std::rc::Rc<Style> {
+    fn inline_block_style(&self, style: &Style, padding: [i32; 4], border: [i32; 4], width: i32, containing_height: Option<i32>) -> std::sync::Arc<Style> {
         let mut used = style.clone();
         used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
         used.width = Length::Px(width as f32 / self.zoom);
@@ -3322,7 +3319,7 @@ impl<'a> Engine<'a> {
             .max_height
             .and_then(|n| self.dimension(n, containing_height, style, vertical))
             .map(|n| Length::Px(n as f32 / self.zoom));
-        std::rc::Rc::new(used)
+        std::sync::Arc::new(used)
     }
 
 
