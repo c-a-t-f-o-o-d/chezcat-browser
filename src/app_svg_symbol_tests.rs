@@ -108,6 +108,6 @@ fn svg_symbol_island_ids_stay_preferred_and_shared_sprites_stay_bounded() {
     assert_eq!(center(&app, "a"), 0xffa01020, "{}", app.status);
     assert_eq!(center(&app, "b"), 0xff123456, "{}", app.status);
     // Only the referenced definition is carried into another island.
-    let source = &app.inline_svg_sources[&node(&app, "b")].text;
+    let source = &app.inline_svg_sources[&node(&app, "b")].content.text;
     assert!(source.contains("id=\"fixed\"") && !source.contains("id=\"dot\""), "{source}");
 }

@@ -480,6 +480,27 @@ struct HitRegion {
     height: i32,
     link: Option<usize>,
     control: Option<usize>,
+    /// Where the content of an inline SVG starts.
+    drawing: Option<(i32, i32)>,
+    /// False if only the content of the drawing can be hit.
+    own: bool,
+}
+
+impl HitRegion {
+    fn shift(&mut self, dx: i32, dy: i32) {
+        self.x = self.x.saturating_add(dx);
+        self.y = self.y.saturating_add(dy);
+        if let Some((x, y)) = &mut self.drawing {
+            (*x, *y) = (x.saturating_add(dx), y.saturating_add(dy));
+        }
+    }
+}
+
+/// The answer for one point. The element and its link can be inside a drawing.
+struct PointHit<'a> {
+    region: &'a HitRegion,
+    node: usize,
+    link: Option<(usize, &'a str)>,
 }
 
 const HIT_CHUNK_SIZE: usize = 64;
@@ -610,6 +631,8 @@ pub struct ViewportLayout {
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
     raw_hits: Vec<HitRegion>,
+    /// Pointer targets inside each painted inline SVG.
+    pub(crate) drawings: HashMap<usize, std::sync::Arc<crate::image::Drawing>>,
     hit_clips: Vec<Option<ClipRect>>,
     hit_chunks: Vec<HitChunk>,
     paint_chunks: Vec<PaintChunk>,
@@ -730,18 +753,27 @@ impl ViewportLayout {
     }
     /// Walk paint-order chunks backward. A chunk with fixed content is always
     /// scanned because scrolling translates those hits after these bounds form.
-    fn hit_at(&self, x: i32, y: i32) -> Option<&HitRegion> {
+    fn hit_at(&self, x: i32, y: i32) -> Option<PointHit<'_>> {
         for (hits, bounds) in self.hits.chunks(HIT_CHUNK_SIZE)
             .zip(&self.hit_chunks).rev()
         {
             if !bounds.can_contain(x, y) {
                 continue;
             }
-            if let Some(hit) = hits.iter().rev().find(|hit|
+            for hit in hits.iter().rev().filter(|hit|
                 x >= hit.x && x < hit.x.saturating_add(hit.width)
                 && y >= hit.y && y < hit.y.saturating_add(hit.height))
             {
-                return Some(hit);
+                let inside = hit.drawing.zip(self.drawings.get(&hit.node))
+                    .and_then(|((left, top), drawing)| drawing.at(x.saturating_sub(left), y.saturating_sub(top)));
+                let link = || hit.link.and_then(|index|
+                    Some((*self.target_nodes.get(index)?, self.targets.get(index)?.as_str())));
+                if let Some((node, inner)) = inside {
+                    return Some(PointHit { region: hit, node, link: inner.or_else(link) });
+                }
+                if hit.own {
+                    return Some(PointHit { region: hit, node: hit.node, link: link() });
+                }
             }
         }
         None
@@ -751,8 +783,7 @@ impl ViewportLayout {
         self.hit_at(x,y).and_then(|h|(h.node!=0).then_some(h.node))
     }
     pub fn link_node_at(&self, x: i32, y: i32) -> Option<usize> {
-        self.hit_at(x, y).and_then(|hit| hit.link)
-            .and_then(|index| self.target_nodes.get(index)).copied()
+        self.hit_at(x, y).and_then(|hit| hit.link).map(|(node, _)| node)
     }
     /// Fixed content uses the same document-coordinate interface as ordinary
     /// content. Translate only its geometry when the viewport scroll changes;
@@ -792,7 +823,7 @@ impl ViewportLayout {
             self.anchors[index].1 += delta;
         }
         for &index in &self.fixed.hits {
-            self.hits[index].y += delta;
+            self.hits[index].shift(0, delta);
         }
     }
 
@@ -849,9 +880,9 @@ impl ViewportLayout {
             self.hits = self.raw_hits.clone();
         }
         for (index, source) in self.raw_hits.iter_mut().enumerate() {
-            if !self.fixed_hits[index] { source.x = source.x.saturating_add(delta); }
+            if !self.fixed_hits[index] { source.shift(delta, 0); }
             let hit = &mut self.hits[index];
-            hit.x = source.x; hit.y = source.y;
+            hit.x = source.x; hit.y = source.y; hit.drawing = source.drawing;
             hit.width = source.width; hit.height = source.height;
             if let Some(clip) = self.hit_clips[index] {
                 let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
@@ -882,7 +913,8 @@ impl ViewportLayout {
     /// wheel tick for a panel behind it. Only measured forward ranges
     /// with an actual client box can consume movement.
     pub(crate) fn nested_scrollports_at(&self, doc: &Document, x: i32, y: i32, horizontal: bool) -> Vec<usize> {
-        let Some(mut node) = self.element_node_at(x, y) else { return Vec::new(); };
+        // The content of a drawing has no boxes, so start at the drawing.
+        let Some(mut node) = self.hit_at(x, y).map(|hit| hit.region.node).filter(|&node| node != 0) else { return Vec::new(); };
         let mut panels = Vec::new();
         for _ in 0..MAX_DEPTH {
             if node >= doc.nodes.len() { break; }
@@ -1167,7 +1199,7 @@ impl ViewportLayout {
         self.hits.clear();
         for (index, source) in self.raw_hits.iter_mut().enumerate() {
             if !self.fixed_hits[index] && descendants.get(source.node).copied().unwrap_or(false) {
-                if horizontal { source.x = source.x.saturating_add(delta); } else { source.y = source.y.saturating_add(delta); }
+                if horizontal { source.shift(delta, 0); } else { source.shift(0, delta); }
             }
             let mut hit = source.clone();
             if let Some(clip) = self.hit_clips[index] {
@@ -1232,12 +1264,11 @@ impl ViewportLayout {
 
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn control_at(&self, x: i32, y: i32) -> Option<usize> {
-        self.hit_at(x, y).and_then(|hit| hit.control)
+        self.hit_at(x, y).and_then(|hit| hit.region.control)
     }
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn link_at(&self, x: i32, y: i32) -> Option<&str> {
-        self.hit_at(x, y).and_then(|hit| hit.link)
-            .and_then(|index| self.targets.get(index)).map(String::as_str)
+        self.hit_at(x, y).and_then(|hit| hit.link).map(|(_, address)| address)
     }
 }
 
@@ -1753,7 +1784,7 @@ fn format_viewport(
             meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<OffsetParent>()))?;
         }
     }
-    let root_hit_node=doc.nodes.first().and_then(|root|root.children.iter().copied().find(|&node|doc.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,NodeKind::Element{tag,..}if tag=="html"))&&styles.get(node).is_some_and(|s|s.display!=Display::None&&s.visible&&s.pointer_events)));
+    let root_hit_node=doc.nodes.first().and_then(|root|root.children.iter().copied().find(|&node|doc.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,NodeKind::Element{tag,..}if tag=="html"))&&styles.get(node).is_some_and(|s|s.display!=Display::None&&s.visible&&s.pointer_events!=css::PointerEvents::None)));
     let mut page = ViewportLayout {
         unpainted_backgrounds:Vec::new(),
         has_hover_styles:has_hover,
@@ -1777,6 +1808,7 @@ fn format_viewport(
         target_nodes: Vec::new(),
         hits: Vec::new(),
         raw_hits: Vec::new(),
+        drawings: HashMap::new(),
         hit_clips: Vec::new(),
         hit_chunks: Vec::new(),
         paint_chunks: Vec::new(),
@@ -2764,7 +2796,13 @@ impl<'a> Engine<'a> {
         self.layout.hit_clips.clear();
         for (index, item) in self.layout.items.iter().enumerate() {
             let owner=self.paint_owner(item);
-            if owner!=0&&!self.styles.get(owner).is_some_and(|s|s.visible&&s.pointer_events){continue;}
+            let own = owner == 0 || self.styles.get(owner).is_some_and(|s| s.visible && s.pointer_events != css::PointerEvents::None);
+            // The content of a drawing can be hit when the drawing itself cannot.
+            let drawing = match item {
+                PaintItem::Image { node, x, y, .. } if self.inline_svg(*node) => Some((*x, *y)),
+                _ => None,
+            };
+            if !own && drawing.is_none() { continue; }
             let (mut hit, fixed) = match item {
                 PaintItem::Rect {node,x,y,width,height,..}
                 | PaintItem::RoundedRect {node,x,y,width,height,..}
@@ -2777,6 +2815,8 @@ impl<'a> Engine<'a> {
                         height: *height,
                         link: None,
                         control: None,
+                        drawing,
+                        own,
                     },
                     self.layout.fixed_items[index],
                 ),
@@ -2801,6 +2841,8 @@ impl<'a> Engine<'a> {
                             height: a.height,
                             link: a.link,
                             control: a.control,
+                            drawing,
+                            own,
                         },
                         atom_fixed[atom],
                     )
@@ -2819,6 +2861,8 @@ impl<'a> Engine<'a> {
                             height: a.height,
                             link: a.link,
                             control: a.control,
+                            drawing,
+                            own,
                         },
                         atom_fixed[*atom],
                     )
@@ -2840,6 +2884,8 @@ impl<'a> Engine<'a> {
                         height: *height,
                         link: *link,
                         control: *control,
+                        drawing,
+                        own,
                     },
                     self.layout.fixed_items[index],
                 ),

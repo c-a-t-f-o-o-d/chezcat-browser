@@ -1075,7 +1075,7 @@ impl ViewportRequest {
                 };
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
-        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &viewport, interrupt)).unwrap_or_default();
+        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, interrupt)).unwrap_or_default();
         let eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;

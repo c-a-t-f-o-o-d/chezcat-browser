@@ -600,7 +600,7 @@ pub struct Style {
     /// Computed physical axes; scrollbars and scroll APIs are separate.
     pub overflow: Overflow,
     pub visible:bool,
-    pub pointer_events:bool,
+    pub(crate) pointer_events:PointerEvents,
     pub(crate) z_index:Option<std::sync::Arc<z_index::Value>>,
     pub(crate) order: order::Value,
     /// Physical offsets: top, right, bottom, left.
@@ -703,7 +703,7 @@ impl Default for Style {
             transform: Transform::None,
             translate: Transform::None,
             overflow: Overflow::default(),
-            visible:true,pointer_events:true,z_index:None,
+            visible:true,pointer_events:PointerEvents::Auto,z_index:None,
             order: order::Value::default(),
             inset: [Length::Auto; 4],
             color: INITIAL_COLOR,
@@ -1665,7 +1665,8 @@ fn compute_cascade(
         let mut sheet_letter_spacing = (style.letter_spacing, style.letter_spacing_known);
         let mut sheet_z_index=None;
         let mut sheet_order=order::Value::default();
-        let mut sheet_interaction=[parent.visible,parent.pointer_events,hidden_until_found];
+        interaction_style::presentation(&mut style,&parent,doc,index);
+        let mut sheet_interaction=([parent.visible,hidden_until_found],style.pointer_events);
         let mut sheet_grid_alignment = (style.justify_items, style.justify_self);
         let mut sheet_align_items = style.align_items;
         let mut sheet_align_self = style.align_self;
@@ -6536,6 +6537,7 @@ mod structural;
 
 #[path="css_interaction_style.rs"]
 mod interaction_style;
+pub(crate) use interaction_style::PointerEvents;
 
 #[path="css_z_index.rs"]
 pub(crate) mod z_index;

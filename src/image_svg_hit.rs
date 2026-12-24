@@ -1,0 +1,325 @@
+//! Pointer targets of a drawing, from the outlines, transforms and clips that
+//! the painter uses. They are collected when a pointer first meets the drawing.
+//! https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty
+use super::*;
+use crate::css::PointerEvents;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Edges of all outlines and clips that one drawing keeps for its targets.
+const MAX_EDGES: usize = MAX_SEGMENTS;
+/// Time to collect the targets. The pointer waits for the first answer.
+const PATIENCE: Duration = Duration::from_millis(500);
+
+/// The page element behind one element of the source, in source order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DrawnElement {
+    pub(crate) node: usize,
+    pub(crate) events: PointerEvents,
+    /// The innermost link around it, as an index into the links of the source.
+    pub(crate) link: Option<usize>,
+}
+
+/// Everything that decides the content of a drawing.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct DrawnSource {
+    pub(crate) text: String,
+    pub(crate) geometry: Vec<ComputedValues>,
+    pub(crate) elements: Vec<DrawnElement>,
+    /// Link elements with their addresses.
+    pub(crate) links: Vec<(usize, String)>,
+}
+
+/// A source at the size that layout gave it.
+pub(crate) struct Drawing {
+    source: Arc<DrawnSource>,
+    size: (usize, usize),
+    /// None if the drawing exceeds the limits above.
+    targets: OnceLock<Option<Targets>>,
+}
+
+impl Drawing {
+    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize)) -> Self {
+        Self { source, size, targets: OnceLock::new() }
+    }
+
+    /// Whether this drawing answers for a source at a size.
+    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, size: (usize, usize)) -> bool {
+        Arc::ptr_eq(&self.source, source) && self.size == size
+    }
+
+    /// The page element that is hit at a pixel of the drawing, and the link
+    /// element around it with its address.
+    pub(crate) fn at(&self, x: i32, y: i32) -> Option<(usize, Option<(usize, &str)>)> {
+        let targets = self.targets.get_or_init(|| {
+            let started = Instant::now();
+            let check = || if started.elapsed() > PATIENCE { Err("SVG pointer target time limit reached.".into()) } else { Ok(()) };
+            collect(&self.source, self.size, &check).ok()
+        });
+        let element = &self.source.elements[targets.as_ref()?.at((f64::from(x) + 0.5, f64::from(y) + 0.5))?];
+        let link = element.link.map(|link| &self.source.links[link]);
+        Some((element.node, link.map(|(node, address)| (*node, address.as_str()))))
+    }
+}
+
+struct Shape {
+    /// The index of its element in the source.
+    element: usize,
+    silhouette: Clip,
+    /// The innermost clip around it.
+    clip: Option<usize>,
+}
+
+/// Shapes in paint order. Each clip names the clip around it.
+#[derive(Default)]
+struct Targets {
+    shapes: Vec<Shape>,
+    clips: Vec<(Clip, Option<usize>)>,
+    edges: usize,
+}
+
+impl Targets {
+    fn at(&self, point: Point) -> Option<usize> {
+        self.shapes.iter().rev().find(|shape| {
+            shape.silhouette.contains(point)
+                && std::iter::successors(shape.clip, |&at| self.clips[at].1).all(|at| self.clips[at].0.contains(point))
+        }).map(|shape| shape.element)
+    }
+
+    fn keep(&mut self, silhouette: &Clip) -> ImageResult<()> {
+        self.edges += silhouette.edges();
+        if self.edges > MAX_EDGES { Err("SVG pointer target limit reached.".into()) } else { Ok(()) }
+    }
+
+    fn clip(&mut self, clip: Clip, around: Option<usize>) -> ImageResult<Option<usize>> {
+        self.keep(&clip)?;
+        self.clips.push((clip, around));
+        Ok(Some(self.clips.len() - 1))
+    }
+
+    fn shape(&mut self, element: usize, silhouette: Clip, clip: Option<usize>) -> ImageResult<()> {
+        self.keep(&silhouette)?;
+        self.shapes.push(Shape { element, silhouette, clip });
+        Ok(())
+    }
+}
+
+fn collect(source: &DrawnSource, size: (usize, usize), check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
+    let target = Target { used: Some(size), ..Target::default() };
+    let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
+        Prepared::Ready(renderer, matrix) => (*renderer, matrix),
+        // A document without a scale draws nothing.
+        Prepared::Done(_) => return Ok(Targets::default()),
+    };
+    // Characters have no record of their own.
+    let mut next = 0;
+    let elements: Vec<usize> = renderer.nodes.iter().map(|node| {
+        next += usize::from(node.name != "#text");
+        next - 1
+    }).collect();
+    if next != source.elements.len() {
+        return Err("SVG elements do not match the source tree.".into());
+    }
+    let mut collector = Collector { renderer: &mut renderer, source, elements, targets: Targets::default() };
+    let first = Context { events: source.elements[0].events, instance: None, clip: None };
+    collector.element(0, &Style::default(), matrix, None, first)?;
+    check()?;
+    Ok(collector.targets)
+}
+
+/// What the surroundings of an element decide for it.
+#[derive(Clone, Copy)]
+struct Context {
+    events: PointerEvents,
+    /// The outermost `use` element. Its content is not in the page tree, so
+    /// events that hit it go to the `use` element.
+    instance: Option<usize>,
+    clip: Option<usize>,
+}
+
+struct Collector<'a, 'b> {
+    renderer: &'a mut Renderer<'b>,
+    source: &'a DrawnSource,
+    /// The record of each node.
+    elements: Vec<usize>,
+    targets: Targets,
+}
+
+impl Collector<'_, '_> {
+    /// The value of an element inside a context. Reused content inherits from
+    /// the `use` element, so a value equal to that of the original parent is
+    /// taken from the context.
+    fn events(&self, index: usize, context: PointerEvents) -> PointerEvents {
+        let own = |index: usize| self.source.elements[self.elements[index]].events;
+        match self.renderer.nodes[index].parent {
+            Some(parent) if own(parent) == own(index) => context,
+            _ => own(index),
+        }
+    }
+
+    fn element(&mut self, index: usize, parent: &Style, matrix: Matrix, size: Option<UseSize>, mut context: Context) -> ImageResult<()> {
+        let renderer = &mut *self.renderer;
+        if renderer.active.len() >= MAX_DEPTH || renderer.active.contains(&index) {
+            return Err("SVG rendering/reference nesting limit or cycle reached.".into());
+        }
+        renderer.work.tick(1)?;
+        if index != 0 && (document::inert(&renderer.nodes[index].name) || !document::admitted(&renderer.nodes[index])) {
+            return Ok(());
+        }
+        let style = renderer.style(index, parent)?;
+        let instance = size.is_some() && renderer.nodes[index].name == "symbol";
+        if !(style.display || instance) {
+            return Ok(());
+        }
+        let matrix = if index == 0 {
+            matrix
+        } else {
+            matrix.multiply(renderer.placement(index, &style, matrix, &mut Vec::new(), size)?)?
+        };
+        renderer.active.push(index);
+        if let Some(id) = &style.clip {
+            let bounds = renderer.object_bounds(index, &style, matrix, size)?;
+            if let Some(clip) = renderer.clip_reference(id, bounds, matrix)? {
+                context.clip = self.targets.clip(clip, context.clip)?;
+            }
+        }
+        context.events = self.events(index, context.events);
+        self.body(index, &style, matrix, size, context)?;
+        self.renderer.active.pop();
+        Ok(())
+    }
+
+    fn children(&mut self, index: usize, style: &Style, matrix: Matrix, context: Context) -> ImageResult<()> {
+        for child in self.renderer.nodes[index].children.clone() {
+            self.element(child, style, matrix, None, context)?;
+        }
+        Ok(())
+    }
+
+    fn shape(&mut self, index: usize, path: &Path, matrix: Matrix, even_odd: bool, context: Context) -> ImageResult<()> {
+        let silhouette = Clip::geometry(path, matrix, even_odd, &mut self.renderer.work)?;
+        let (width, height) = (self.renderer.width as f64, self.renderer.height as f64);
+        // Nothing outside of the drawing can be hit.
+        if silhouette.bounds().is_none_or(|b| b.right <= 0. || b.bottom <= 0. || b.left >= width || b.top >= height) {
+            return Ok(());
+        }
+        self.targets.shape(context.instance.unwrap_or(self.elements[index]), silhouette, context.clip)
+    }
+
+    fn area(&mut self, index: usize, [x, y, w, h]: [f64; 4], matrix: Matrix, context: Context) -> ImageResult<()> {
+        let path = vec![Contour { points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed: true }];
+        self.shape(index, &path, matrix, false, context)
+    }
+
+    fn body(&mut self, index: usize, style: &Style, matrix: Matrix, size: Option<UseSize>, context: Context) -> ImageResult<()> {
+        let name = self.renderer.nodes[index].name.clone();
+        if context.events == PointerEvents::BoundingBox && index != 0 && name != "symbol" {
+            // The content of a container paints above its box.
+            if let Some(b) = self.renderer.object_bounds(index, style, matrix, size)? {
+                self.area(index, [b.left, b.top, b.right - b.left, b.bottom - b.top], matrix, context)?;
+            }
+        }
+        if self.renderer.viewport_element(index, size) {
+            let Some(inner) = self.renderer.nested_viewport(index, style, matrix, size.unwrap_or_default())? else {
+                return Ok(());
+            };
+            let mut context = context;
+            if let Some(clip) = inner.clip {
+                context.clip = self.targets.clip(clip, context.clip)?;
+            }
+            let outer = std::mem::replace(&mut self.renderer.viewport, inner.size);
+            self.children(index, style, inner.matrix, context)?;
+            self.renderer.viewport = outer;
+            return Ok(());
+        }
+        match name.as_str() {
+            "svg" | "g" | "a" => self.children(index, style, matrix, context),
+            "switch" => match self.renderer.selected(index) {
+                Some(child) => self.element(child, style, matrix, None, context),
+                None => Ok(()),
+            },
+            "use" => {
+                let Some(instance) = self.renderer.local_use(index, style)?.filter(|i| !self.renderer.active.contains(&i.target)) else {
+                    return Ok(());
+                };
+                let context = Context { instance: context.instance.or(Some(self.elements[index])), ..context };
+                self.element(instance.target, style, matrix.multiply(instance.translation)?, Some(instance.size), context)
+            }
+            "rect" | "circle" | "ellipse" | "line" | "polygon" | "polyline" | "path" => {
+                let (fill, stroke) = areas(context.events, style);
+                if !fill && !stroke {
+                    return Ok(());
+                }
+                let renderer = &mut *self.renderer;
+                let path = shape(&renderer.nodes[index], style, matrix, renderer.viewport, &mut renderer.work)?;
+                if fill {
+                    self.shape(index, &path, matrix, style.even_odd, context)?;
+                }
+                if stroke {
+                    if let Some((outline, matrix)) = self.renderer.outline(index, &path, style, matrix)? {
+                        self.shape(index, &outline, matrix, false, context)?;
+                    }
+                }
+                Ok(())
+            }
+            "image" => {
+                // A picture has no fill or stroke. Only visibility matters.
+                let hidden = !style.visible && !matches!(context.events,
+                    PointerEvents::Painted | PointerEvents::Fill | PointerEvents::Stroke | PointerEvents::All);
+                if hidden || matches!(context.events, PointerEvents::None | PointerEvents::BoundingBox) {
+                    return Ok(());
+                }
+                match self.renderer.picture_area(index, style)? {
+                    Some(area) => self.area(index, area, matrix, context),
+                    None => Ok(()),
+                }
+            }
+            "text" => self.text(index, style, matrix, context),
+            _ => Ok(()),
+        }
+    }
+
+    /// Text is hit in its character cells, not only on the glyphs.
+    fn text(&mut self, index: usize, style: &Style, matrix: Matrix, context: Context) -> ImageResult<()> {
+        let layout = self.renderer.text(index, style, matrix)?;
+        let events: Vec<PointerEvents> = layout.spans.iter().map(|(element, _)| {
+            // The nearest value of its own, up to the text element.
+            let mut at = *element;
+            while at != index {
+                let Some(parent) = self.renderer.nodes[at].parent else { break };
+                if self.source.elements[self.elements[at]].events != self.source.elements[self.elements[parent]].events {
+                    return self.source.elements[self.elements[at]].events;
+                }
+                at = parent;
+            }
+            context.events
+        }).collect();
+        let mut cells = layout.cells.into_iter().zip(layout.owners).peekable();
+        while let Some((cell, span)) = cells.next() {
+            let mut path = vec![cell];
+            while let Some((cell, _)) = cells.next_if(|(_, owner)| *owner == span) {
+                path.push(cell);
+            }
+            let (element, style) = &layout.spans[span];
+            if areas(events[span], style) != (false, false) {
+                self.shape(*element, &path, matrix, false, context)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the interior and the perimeter of a shape can be hit.
+fn areas(events: PointerEvents, style: &Style) -> (bool, bool) {
+    use PointerEvents::*;
+    let painted = |paint: &Paint| !matches!(style.available(paint), Paint::None);
+    let (fill, stroke) = match events {
+        Auto | VisiblePainted | Painted => (painted(&style.fill), painted(&style.stroke)),
+        VisibleFill | Fill => (true, false),
+        VisibleStroke | Stroke => (false, true),
+        Visible | All => (true, true),
+        BoundingBox | None => (false, false),
+    };
+    let shown = style.visible || matches!(events, Painted | Fill | Stroke | All);
+    (shown && fill, shown && stroke && style.width > 0.)
+}

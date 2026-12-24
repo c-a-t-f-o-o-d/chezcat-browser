@@ -753,7 +753,7 @@ impl InputState {
             }
             PageInput::ContextLink{generation,node,href}=>{
                 if current(doc,generation) && !doc.scripting.as_ref().is_some_and(|p|p.has_navigation_request())
-                    && super::anchor::connected_anchor(&doc.document,node) && doc.document.attr(node,"href")==Some(href.as_str()){
+                    && super::anchor::connected_anchor(&doc.document,node) && super::anchor::address(&doc.document,node)==Some(href.as_str()){
                     result.effect=Some(Effect::ContextLink{href,download:doc.document.attr(node,"download").map(str::to_owned)});
                 }
             }
@@ -1027,7 +1027,7 @@ impl InputState {
                     {
                         return result;
                     }
-                    let Some(href) = doc.document.attr(node, "href") else {
+                    let Some(href) = super::anchor::address(&doc.document, node) else {
                         return result;
                     };
                     self.anchor = Some((
@@ -1191,7 +1191,7 @@ impl InputState {
                 };
                 if button != input.button
                     || !super::anchor::connected_anchor(&doc.document, node)
-                    || doc.document.attr(node, "href") != Some(&*href)
+                    || super::anchor::address(&doc.document, node) != Some(&*href)
                     || doc.document.attr(node, "download") != download.as_deref()
                     || doc
                         .scripting
@@ -1209,7 +1209,7 @@ impl InputState {
                     }
                 }
                 if super::anchor::connected_anchor(&doc.document, node) {
-                    if let Some(href) = doc.document.attr(node, "href") {
+                    if let Some(href) = super::anchor::address(&doc.document, node) {
                         result.effect = Some(Effect::Anchor {
                             href: href.to_owned(),
                             download: doc.document.attr(node, "download").map(str::to_owned),
