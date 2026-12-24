@@ -1392,16 +1392,18 @@ mod tests {
         else { unreachable!() };
         let writer = runtime.sink(written).writer.unwrap();
         let limits = runtime.limits.heap.objects;
+        runtime.fill_object_slots(2);
         let first = runtime.objects.len();
-        runtime.limits.heap.objects = first + 2;
         assert!(runtime.writable_write(writer, written, &Value::Number(1.0), &mut NoHost).is_err());
         assert!(runtime.sink(written).queue.is_empty());
         assert!(runtime.sink(written).state == State::Errored);
         assert_eq!(runtime.objects.len(), first + 2);
-        assert!(runtime.objects[first].promise.is_none());
+        assert!(runtime.objects.get(first).is_none(), "the request is freed");
+        assert_eq!(runtime.free_objects.len(), 1);
         assert!(matches!(runtime.binding_value(runtime.global_environment, "marker").unwrap(), Value::Object(id) if id == first + 1));
         let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
-        runtime.limits.heap.objects = before.0 + 1;
+        // The freed slot has room for one object.
+        runtime.limits.heap.objects = before.0;
         assert!(runtime.writable_close(closed, &mut NoHost).is_err());
         assert!(runtime.sink(closed).close.is_none());
         assert!(runtime.sink(closed).state == State::Errored);

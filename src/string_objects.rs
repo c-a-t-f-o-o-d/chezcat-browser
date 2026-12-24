@@ -319,7 +319,12 @@ if(log!=='string:3')throw 'primitive inherited setter';
         for source in [
             "let b=new String('x');try{for(var i=0;i<5000;i++)new String('x');}catch(e){throw 'caught';}finally{throw 'finally';}",
         ] {
-            let error=Runtime::for_test().execute(source,&mut NoHost).unwrap_err();
+            // The boxes are never freed. The collections that look for room at
+            // the limit need more steps than the small test budget has.
+            let mut runtime=Runtime::for_test();
+            runtime.limits.steps=5_000_000;
+            runtime.begin_job();
+            let error=runtime.execute(source,&mut NoHost).unwrap_err();
             let diagnostic=error.lines().next().unwrap();
             assert!(!diagnostic.contains("caught")&&!diagnostic.contains("finally"), "{error}");
             assert!(error.contains("Object identity limit"), "{error}");

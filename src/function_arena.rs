@@ -377,9 +377,9 @@ mod tests {
             let program = runtime.register_program("(()=>this);", false).unwrap();
             let StmtKind::Expr(expression) = program.stmts[program.body[0]].kind else { unreachable!() };
             let ExprKind::Function(template) = program.exprs[expression].kind else { unreachable!() };
-            let before = (runtime.functions.len(), runtime.function_arena.occupied, runtime.function_arena.script_created, runtime.value_bytes);
             let object_cap = runtime.limits.heap.objects;
-            runtime.limits.heap.objects = runtime.objects.len();
+            runtime.fill_object_slots(0);
+            let before = (runtime.functions.len(), runtime.function_arena.occupied, runtime.function_arena.script_created, runtime.value_bytes);
             assert!(runtime.make_function(&program, template, 0, &Value::String("retain".into())).is_err());
             assert_eq!((runtime.functions.len(), runtime.function_arena.occupied, runtime.function_arena.script_created), (before.0, before.1, before.2));
             assert_eq!(runtime.value_bytes, before.3);

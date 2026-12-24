@@ -512,8 +512,8 @@ var choice=item(5);switch(choice){case (cleanup(),choice):if(choice.read()!==5)t
             }
             let name = &runtime.objects[runtime.function_properties[function]].properties["name"].value;
             match name {
-                super::super::StoredValue::Value(Value::String(name)) if name == "target" => assert_eq!(runtime.transient_roots.inhibited, 0),
-                super::super::StoredValue::Value(Value::String(name)) if matches!(name.as_str(), "firstGetter" | "secondGetter" | "guarded") => assert!(runtime.transient_roots.inhibited > 0),
+                super::super::StoredValue::Value(Value::String(name)) if matches!(name.as_str(), "target" | "mapped") => assert_eq!(runtime.transient_roots.inhibited, 0, "{name}"),
+                super::super::StoredValue::Value(Value::String(name)) if matches!(name.as_str(), "firstGetter" | "secondGetter") => assert!(runtime.transient_roots.inhibited > 0, "{name}"),
                 _ => {}
             }
         }
@@ -529,7 +529,7 @@ if(target.call(receiver,function(){return 17;},{n:23})!==7)throw 'call';
 if(target.bind(receiver,function(){return 17;},{n:23})()!==7)throw 'bound';
 if(Function.prototype.call.call(target,receiver,function(){return 17;},{n:23})!==7)throw 'borrowed call';
 if(eval("'use strict';target.call(receiver,function(){return 17;},{n:23});")!==7)throw 'eval';
-[1].map(function guarded(){return this;},receiver);
+[1].map(function mapped(){return this;},receiver);
 'ok';
 "#, &mut EvalHost).unwrap().to_text(), "ok");
         assert!(runtime.transient_registration_is_empty());

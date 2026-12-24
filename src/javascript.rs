@@ -4091,12 +4091,23 @@ impl Parser {
         }
     }
 
+    // Blocks and if statements nest most. They stay out of the function below,
+    // whose native frame has room for every other kind of statement.
     fn statement_inner(&mut self, id: StmtId) -> Result<StmtKind, Fault> {
+        if self.is("{") {
+            return Ok(StmtKind::Block(self.block_body()?));
+        }
+        if self.eat("if") {
+            return self.if_statement(id);
+        }
+        self.other_statement(id)
+    }
+
+    #[inline(never)]
+    fn other_statement(&mut self, id: StmtId) -> Result<StmtKind, Fault> {
         let at = self.at();
         let kind = if self.eat(";") {
             StmtKind::Empty
-        } else if self.is("{") {
-            StmtKind::Block(self.block_body()?)
         } else if self.is("let") || self.is("const") || self.is("var") {
             let kind = self.declaration(false)?;
             self.semi()?;
@@ -4117,8 +4128,6 @@ impl Parser {
             let name = self.name()?;
             let function = self.function_with_super(None, at, kind, false, false)?;
             StmtKind::Function(name, function)
-        } else if self.eat("if") {
-            self.if_statement(id)?
         } else if self.eat("while") {
             self.need("(")?;
             let condition = self.expression()?;
@@ -4528,7 +4537,20 @@ impl Parser {
             let kind = self.class_expression(at, false)?;
             return self.expr(kind, at);
         }
-        let kind = match self.token().kind.clone() {
+        // Expressions that nest stay out of the larger native frame below.
+        let kind = if self.is("[") {
+            self.array_literal()?
+        } else if self.is("{") {
+            self.object_literal()?
+        } else {
+            self.primary_token(at)?
+        };
+        self.expr(kind, at)
+    }
+
+    #[inline(never)]
+    fn primary_token(&mut self, at: usize) -> Result<ExprKind, Fault> {
+        Ok(match self.token().kind.clone() {
             TokenKind::Number(value) => {
                 self.strict_number_literal()?;
                 self.current += 1;
@@ -4579,15 +4601,12 @@ impl Parser {
                     }
                 }
             }
-            TokenKind::Punct("{") => self.object_literal()?,
-            TokenKind::Punct("[") => self.array_literal()?,
             _ => {
                 return Err(self.error(
                     "Expected an expression. This JavaScript subset does not support this syntax.",
                 ))
             }
-        };
-        self.expr(kind, at)
+        })
     }
     fn object_literal(&mut self) -> Result<ExprKind, Fault> {
         use object_literals::{Kind, Member};
@@ -15810,7 +15829,7 @@ caught;
         assert!(runtime.copy_bytes < work);
         assert!(runtime.steps < steps);
         let oversized = format!("[{}]", vec!["{}"; MAX_OBJECTS].join(","));
-        let error = runtime.json_parse(&[Value::String(oversized)]).unwrap_err();
+        let error = runtime.hold_new_objects(|runtime| runtime.json_parse(&[Value::String(oversized)])).unwrap_err();
         assert!(error.display().contains("Object identity limit"));
         assert_eq!(
             (
@@ -17014,8 +17033,11 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
     fn object_arenas_and_retained_properties_have_hard_document_caps() {
         let (mut runtime, _) = test_runtime();
         for _ in runtime.objects.len()..MAX_OBJECTS {
-            runtime.new_object(None).unwrap();
+            let id = runtime.new_object(None).unwrap();
+            runtime.pin_exported_value(&Value::Object(id));
         }
+        runtime.fill_object_slots(0);
+        assert_eq!(runtime.limits.heap.objects, MAX_OBJECTS);
         assert!(runtime
             .new_object(None)
             .unwrap_err()

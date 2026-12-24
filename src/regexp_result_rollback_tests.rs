@@ -20,9 +20,9 @@ fn regexp_result_rollback_input_and_final_groups_store_preserve_outer_refund(){
 }
 #[test]
 fn regexp_result_rollback_named_dictionary_object_prefix_and_final_store(){
- for stage in ["object","namedProperty","finalStore"]{let(mut r,id)=setup(true);let baseline=counts(&r);let limits=r.limits;
+ for stage in ["object","namedProperty","finalStore"]{let(mut r,id)=setup(true);let limits=r.limits;r.fill_object_slots(100);let baseline=counts(&r);
  match stage{"object"=>r.limits.heap.objects=r.objects.len()+1,"namedProperty"=>r.limits.heap.properties=r.properties+6,_=>r.limits.heap.properties=r.properties+7}
- for _ in 0..16{reset(&mut r,id);let error=r.regexp_method(id,"exec",&[Value::String("ab".into())],&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains(if stage=="object"{"Object identity limit"}else{"Object property limit reached"}),"{}",error.message);assert_eq!(counts(&r),baseline);index(&mut r,id,2.0);clean(&r);}
+ for _ in 0..16{reset(&mut r,id);let error=r.hold_new_objects(|r|r.regexp_method(id,"exec",&[Value::String("ab".into())],&mut NoHost)).unwrap_err();assert!(error.exception.is_none()&&error.message.contains(if stage=="object"{"Object identity limit"}else{"Object property limit reached"}),"{}",error.message);assert_eq!(counts(&r),baseline);index(&mut r,id,2.0);clean(&r);}
  r.limits=limits;reset(&mut r,id);r.execute("var m=re.exec('ab');if(m.groups.a!=='a'||m.groups.b!=='b'||Object.getPrototypeOf(m.groups)!==null||Object.keys(m.groups).join()!=='a,b'||re.lastIndex!==2)throw 'named result recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }

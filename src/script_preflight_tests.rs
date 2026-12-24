@@ -142,7 +142,7 @@ function descend(n){
  if(n===1){
   var value=Math.abs(-7);
   try{ConstructOnly();}catch(e){
-   if(e.name!=='TypeError'||!(e instanceof TypeError))throw 'class callable error';
+   if(e.name!=='TypeError'||e.constructor!==TypeError)throw 'class callable error';
    caught++;
   }
   return value;

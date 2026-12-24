@@ -73,9 +73,9 @@ fn regexp_match_indices_actual_native_exec_realm_for_all_arrays(){
 #[test]
 fn regexp_match_indices_late_refusal_rolls_back_and_recovers(){
  for stage in ["indices","pair","dictionary","outerStore"]{
- let mut r=runtime();let Value::Object(id)=r.execute("var re=/(?<x>a)/dg;re;",&mut NoHost).unwrap()else{panic!("regexp")};r.begin_job();let baseline=counts(&r);let limits=r.limits;
+ let mut r=runtime();let Value::Object(id)=r.execute("var re=/(?<x>a)/dg;re;",&mut NoHost).unwrap()else{panic!("regexp")};r.begin_job();let limits=r.limits;r.fill_object_slots(100);let baseline=counts(&r);
  match stage{"indices"=>r.limits.heap.objects=r.objects.len()+2,"pair"=>r.limits.heap.objects=r.objects.len()+3,"dictionary"=>r.limits.heap.objects=r.objects.len()+5,_=>r.limits.heap.properties=r.properties+14}
- for _ in 0..16{r.begin_job();r.set_property(id,"lastIndex".into(),Value::Number(0.0)).unwrap();let copies=r.copy_bytes;let error=r.regexp_method(id,"exec",&[Value::String("a".into())],&mut NoHost).unwrap_err();assert!(error.exception.is_none()&&error.message.contains(if stage=="outerStore"{"Object property limit reached"}else{"Object identity limit"}),"{stage}: {}",error.message);assert_eq!(counts(&r),baseline,"{stage}");assert!(r.copy_bytes<copies);assert!(matches!(r.get_property(id,"lastIndex").unwrap(),Value::Number(n) if n==1.0));clean(&r);}
+ for _ in 0..16{r.begin_job();r.set_property(id,"lastIndex".into(),Value::Number(0.0)).unwrap();let copies=r.copy_bytes;let error=r.hold_new_objects(|r|r.regexp_method(id,"exec",&[Value::String("a".into())],&mut NoHost)).unwrap_err();assert!(error.exception.is_none()&&error.message.contains(if stage=="outerStore"{"Object property limit reached"}else{"Object identity limit"}),"{stage}: {}",error.message);assert_eq!(counts(&r),baseline,"{stage}");assert!(r.copy_bytes<copies);assert!(matches!(r.get_property(id,"lastIndex").unwrap(),Value::Number(n) if n==1.0));clean(&r);}
  r.limits=limits;r.begin_job();r.execute("re.lastIndex=0;var m=re.exec('a');if(m.indices.groups.x!==m.indices[1]||m.indices[1].join()!=='0,1'||re.lastIndex!==1)throw 'indices refusal recovery';",&mut NoHost).unwrap();clean(&r);
  }
 }

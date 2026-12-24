@@ -20,6 +20,22 @@ fn with_freed_slots() -> Runtime {
     runtime
 }
 
+impl Runtime {
+    /// Free what nothing refers to, use up the freed slots, and leave room for
+    /// `spare` more objects. A collection then finds nothing, so a test can
+    /// reach the refusal of an object that does not fit.
+    pub(super) fn fill_object_slots(&mut self, spare: usize) {
+        let steps = self.steps;
+        self.collect_in_test().unwrap();
+        while !self.free_objects.is_empty() {
+            let id = self.new_object(None).unwrap();
+            self.pin_exported_value(&Value::Object(id));
+        }
+        self.steps = steps;
+        self.limits.heap.objects = self.objects.len() + spare;
+    }
+}
+
 /// What the accounting says against what the objects hold.
 fn property_drift(runtime: &Runtime) -> isize {
     let held: usize = runtime.objects.iter().map(|object| object.properties.len() + object.symbol_properties.len()).sum();
