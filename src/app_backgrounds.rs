@@ -103,7 +103,7 @@ impl App {
             }
         }
         if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
-        let changed = files.is_some_and(|files| self.sync_svg_sprites(files));
+        let changed = files.is_some_and(|files| self.sync_svg_resources(files));
         self.acknowledge_native_backgrounds();
         if changed { self.request_native_presentation(); }
     }

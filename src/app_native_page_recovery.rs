@@ -498,6 +498,8 @@ mod tests {
                             Err(error) => panic!("{error}"),
                         }
                     };
+                    // Windows passes the listener's mode on to the connection.
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     let mut headers = BufReader::new(&mut stream);
                     let mut line = String::new();
