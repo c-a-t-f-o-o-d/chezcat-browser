@@ -236,9 +236,7 @@ fn rest_parameters_keep_argument_and_object_arena_limits() {
         .unwrap();
     // Leave exactly one arena slot. The first rest array fits; the second
     // reaches the existing object cap without first exhausting scope bindings.
-    while runtime.objects.len() + 1 < super::MAX_OBJECTS {
-        runtime.new_object(None).unwrap();
-    }
+    runtime.fill_object_slots(1);
     runtime.begin_job();
     let error = runtime
         .execute(

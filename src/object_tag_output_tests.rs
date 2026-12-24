@@ -52,7 +52,7 @@ fn object_tag_output_public_method_checks_retained_workspace_and_recovers(){
 
 #[test]
 fn object_tag_output_getter_publication_is_not_refunded_on_output_refusal(){
-    fn prepared()->Runtime {let mut r=Runtime::for_test();r.execute("var published,o={};Object.defineProperty(o,Symbol.toStringTag,{configurable:true,get:function(){published={kept:'persist'};return 'abc';}});Object.prototype.toString.call({});",&mut NoHost).unwrap();r}
+    fn prepared()->Runtime {let mut r=Runtime::for_test();r.execute("var published,o={};Object.defineProperty(o,Symbol.toStringTag,{configurable:true,get:function(){published={kept:'persist'};return 'abc';}});Object.prototype.toString.call({});",&mut NoHost).unwrap();r.collect_in_test().unwrap();r}
     let mut reference=prepared();let o=reference.binding_value(reference.global_environment,"o").unwrap();reference.get_symbol_property(o,reference.symbol_to_string_tag.unwrap(),&mut NoHost).unwrap();let occupied=reference.value_bytes;
     let mut r=prepared();let o=r.binding_value(r.global_environment,"o").unwrap();let before=r.value_bytes;let heap=r.limits.heap;assert!(occupied>before);
     r.limits.heap.retained_values=occupied;r.begin_job();let fault=r.object_method("toString",o,&[],&mut NoHost).unwrap_err();assert!(fault.message.contains("Object tag formatting workspace limit"),"{}",fault.message);assert_eq!(r.value_bytes,occupied);assert!(r.transient_registration_is_empty());

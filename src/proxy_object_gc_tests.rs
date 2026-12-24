@@ -143,7 +143,11 @@ fn proxy_gc_allocation_guards_do_not_coerce_endpoints_or_publish_failed_records(
         rejected.push(runtime.own_property(array, &index.to_string()).unwrap());
     }
     let existing = runtime.new_ordinary_proxy(&target, &handler).unwrap();
+    runtime.pin_exported_value(&existing);
     rejected.push(existing);
+    let objects = runtime.limits.heap.objects;
+    runtime.fill_object_slots(0);
+    runtime.limits.heap.objects = objects;
     let before = (
         runtime.objects.len(),
         runtime.functions.len(),

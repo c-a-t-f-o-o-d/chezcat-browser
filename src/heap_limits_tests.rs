@@ -147,7 +147,7 @@ fn heap_payload_and_object_limits_remain_finite_and_do_not_reserve_storage() {
     assert_eq!((runtime.properties, runtime.value_bytes), before);
     runtime.set_property(id, "a".into(), Value::String("".into())).unwrap();
     assert_eq!(runtime.value_bytes, before.1 - 3);
-    runtime.limits.heap.objects = runtime.objects.len();
+    runtime.fill_object_slots(0);
     let count = runtime.objects.len();
     assert!(runtime.new_object(None).unwrap_err().message.contains("Object identity limit reached"));
     assert_eq!(runtime.objects.len(), count);

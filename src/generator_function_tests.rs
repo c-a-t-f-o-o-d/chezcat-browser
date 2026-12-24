@@ -867,7 +867,7 @@ var trash={};for(var i=0;i<900;i++)trash.fn=function(){return i;};trash=null;
     runtime.begin_job();
     assert_eq!(runtime.execute("paused.next().value;", &mut host).unwrap().to_number(), 35.0);
     let object_limit = runtime.limits.heap.objects;
-    runtime.limits.heap.objects = runtime.objects.len();
+    runtime.fill_object_slots(0);
     let failure = runtime.execute("paused.next();", &mut host).unwrap_err();
     assert!(failure.contains("Object identity limit"), "{failure}");
     runtime.limits.heap.objects = object_limit;

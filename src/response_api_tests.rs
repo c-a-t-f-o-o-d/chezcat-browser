@@ -163,8 +163,8 @@ FormData;
 response;
 "#, &mut NoHost).unwrap();
     let limit = runtime.limits.heap.objects;
+    runtime.fill_object_slots(1);
     let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
-    runtime.limits.heap.objects = before.0 + 1;
     for _ in 0..2 {
         runtime.begin_job();
         assert!(runtime.response_builtin(

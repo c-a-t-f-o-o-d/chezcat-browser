@@ -253,6 +253,8 @@ mod tests {
         let Value::Function(target)=function else {panic!("original target")};
         runtime.define_global("candidate",Value::String("y".repeat(30000))).unwrap();
         let payload=Value::String("x".repeat(12000));
+        // The limit below starts a collection, which must find nothing.
+        runtime.collect_in_test().unwrap();
         let before=runtime.value_bytes-runtime.retained_arena_bytes();
         let limit=runtime.limits.heap.retained_values;
         runtime.limits.heap.retained_values=runtime.value_bytes+40000;

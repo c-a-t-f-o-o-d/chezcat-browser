@@ -1236,7 +1236,8 @@ mod tests {
         else { unreachable!() };
         let reads = runtime.programmable_source(stream).reads.clone();
         let limit = runtime.limits.heap.objects;
-        runtime.limits.heap.objects = runtime.objects.len() + 1;
+        // Closing frees the source object, which makes room for one result.
+        runtime.fill_object_slots(0);
         assert!(runtime.finish_programmable_stream(stream, None, &mut NoHost).is_err());
         assert!(matches!(runtime.programmable_source(stream).status, Status::Closed));
         assert!(runtime.programmable_source(stream).reads.is_empty());

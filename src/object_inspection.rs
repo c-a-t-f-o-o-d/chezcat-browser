@@ -459,15 +459,14 @@ d[s].value,typeof d.answer.get].join('|');
         assert!(error.exception.is_none());
         assert!(error.message.contains("Execution step limit"));
         runtime.begin_job();
-        while runtime.objects.len() < super::super::MAX_OBJECTS - 1 {
-            runtime.new_object(None).unwrap();
-        }
+        runtime.pin_exported_value(&Value::Object(object));
+        runtime.fill_object_slots(1);
         let error = runtime
-            .object_inspection(
+            .hold_new_objects(|runtime| runtime.object_inspection(
                 "getOwnPropertyDescriptors",
                 &Value::Object(object),
                 &mut NoHost,
-            )
+            ))
             .unwrap_err();
         assert!(error.exception.is_none());
         assert!(error.message.contains("Object identity limit"));
