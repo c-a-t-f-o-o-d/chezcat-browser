@@ -30,11 +30,11 @@ impl Page {
                 self.state.error("Focus transition", &error);
                 break;
             }
-            if !self.state.tree.active.get(node).copied().unwrap_or(false) {
+            if !doc.active(node) {
                 continue;
             }
             let related = related
-                .filter(|&node| self.state.tree.active.get(node).copied().unwrap_or(false))
+                .filter(|&node| doc.active(node))
                 .map(node_handle);
             let (_, complete) = self.dispatch_composed_status(
                 doc,

@@ -38,7 +38,7 @@ fn arena(doc: &Document, page: &Page) -> ArenaSnapshot {
         created: s.dom.created.len(),
         detached: s.detached_nodes.len(),
         parent_slots: doc.nodes.parents().len(),
-        active_slots: s.tree.active.len(),
+        active_slots: (0..doc.nodes.len()).filter(|&node| doc.active(node)).count(),
         attribute_handles: s.attributes.len(),
         retained_bytes: s.retained,
         dom_commits: s.dom_commits,

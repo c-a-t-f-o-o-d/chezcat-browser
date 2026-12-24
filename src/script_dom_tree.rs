@@ -111,196 +111,6 @@ fn boolean_script_attribute(name: &str) -> bool {
     matches!(name, "async" | "defer" | "nomodule")
 }
 
-impl State {
-    fn id_storage_available(&self, states:usize) -> Result<usize, String> {
-        self.tree_replacement_available()?.checked_sub(states)
-            .ok_or("DOM retained ID index replacement allowance exhausted.".into())
-    }
-
-    fn push_document_id(&mut self, ids: &mut Vec<(usize, usize)>, node: usize, order: usize, states:usize) -> Result<(), String> {
-        let old = ids.capacity().checked_mul(size_of::<(usize, usize)>()).ok_or("DOM ID index backing overflow.")?;
-        let available = self.id_storage_available(states)?.checked_sub(old).ok_or("DOM retained ID index allowance exhausted.")?;
-        let (growth, _) = retained_storage::grow(ids, 1, available)?;
-        self.work(1)?;
-        let records = 1usize.checked_add(if growth.is_some(){ids.len()}else{0}).ok_or("DOM ID index movement overflow.")?;
-        self.copies(records.checked_mul(size_of::<(usize, usize)>()).ok_or("DOM ID index copy overflow.")?)?;
-        if let Some(mut next) = growth {next.append(ids);*ids=next;}
-        ids.push((node,order));
-        Ok(())
-    }
-
-    fn index_id_text<'a>(&mut self, doc: &'a Document, node: usize) -> Result<Option<&'a str>,String> {
-        let fields=match &doc.nodes.get(node).ok_or("DOM ID index owner disappeared.")?.kind {
-            NodeKind::Element{attrs,..}=>attrs.len(), _=>0,
-        };
-        self.work(fields.saturating_add(1))?;
-        Ok(doc.attr(node,"id"))
-    }
-
-    fn compare_document_ids(&mut self, doc: &Document, a: (usize,usize), b: (usize,usize)) -> Result<std::cmp::Ordering,String> {
-        let left=self.index_id_text(doc,a.0)?.ok_or("DOM ID index owner lost its ID.")?;
-        let right=self.index_id_text(doc,b.0)?.ok_or("DOM ID index owner lost its ID.")?;
-        self.work(left.len().min(right.len()).saturating_add(1))?;
-        Ok(left.cmp(right).then(a.1.cmp(&b.1)))
-    }
-
-    fn sift_document_ids(&mut self, doc: &Document, ids: &mut [(usize,usize)], mut root: usize) -> Result<(),String> {
-        while let Some(left)=root.checked_mul(2).and_then(|value|value.checked_add(1)).filter(|&child|child<ids.len()) {
-            let mut child=left;
-            if left+1<ids.len() && self.compare_document_ids(doc,ids[left],ids[left+1])?.is_lt() {child+=1;}
-            if !self.compare_document_ids(doc,ids[root],ids[child])?.is_lt() {break;}
-            self.copies(3*size_of::<(usize,usize)>())?;
-            ids.swap(root,child);root=child;
-        }
-        Ok(())
-    }
-
-    fn sort_document_ids(&mut self, doc: &Document, ids: &mut Vec<(usize,usize)>) -> Result<(),String> {
-        // Fallible in-place heap sort: every comparison and move is admitted,
-        // and failure only changes this unpublished replacement index.
-        for root in (0..ids.len()/2).rev() {self.sift_document_ids(doc,ids,root)?;}
-        for end in (1..ids.len()).rev() {
-            self.copies(3*size_of::<(usize,usize)>())?;
-            ids.swap(0,end);self.sift_document_ids(doc,&mut ids[..end],0)?;
-        }
-        let mut kept=0;
-        for read in 0..ids.len() {
-            self.work(1)?;
-            if kept!=0 {
-                let a=self.index_id_text(doc,ids[kept-1].0)?.ok_or("DOM ID index owner lost its ID.")?;
-                let b=self.index_id_text(doc,ids[read].0)?.ok_or("DOM ID index owner lost its ID.")?;
-                self.work(a.len().min(b.len()).saturating_add(1))?;
-                if a==b {continue;}
-            }
-            if kept!=read {self.copies(size_of::<(usize,usize)>())?;ids[kept]=ids[read];}
-            kept+=1;
-        }
-        ids.truncate(kept);
-        Ok(())
-    }
-
-    pub(super) fn document_id(&mut self, doc: &Document, id: &str) -> Result<Option<usize>,String> {
-        let(mut low,mut high)=(0,self.tree.ids.len());
-        while low<high {
-            let middle=low+(high-low)/2;
-            let node=self.tree.ids[middle].0;
-            let candidate=self.index_id_text(doc,node)?.ok_or("DOM ID index owner lost its ID.")?;
-            self.work(candidate.len().min(id.len()).saturating_add(1))?;
-            match candidate.cmp(id) {
-                std::cmp::Ordering::Less=>low=middle+1,
-                std::cmp::Ordering::Greater=>high=middle,
-                std::cmp::Ordering::Equal=>return Ok(Some(node)),
-            }
-        }
-        Ok(None)
-    }
-
-    pub(super) fn rebuild_dom_tree(&mut self, doc: &Document) -> Result<(), String> {
-        self.ensure_node_sets(doc.nodes.len())?;
-        if !self.dirty {
-            return Ok(());
-        }
-        let retained_on_entry=self.retained;
-        let mut stack=std::mem::take(&mut self.tree_stack);
-        stack.clear();
-        let result=self.rebuild_dom_tree_with_stack(doc,&mut stack);
-        stack.clear();
-        if result.is_err() && self.retained>retained_on_entry && self.retained>self.retained_limit {
-            // No author callback runs during a rebuild. Speculative replacement
-            // credit cannot survive a failed publication as an overdrawn cache.
-            let bytes=stack.capacity()*size_of::<tree_order::Visit>();
-            let Some(retained)=self.retained.checked_sub(bytes) else {
-                self.tree_stack=stack;
-                return Err("DOM traversal retained accounting underflow.".into());
-            };
-            self.retained=retained;stack=Vec::new();
-        }
-        self.tree_stack=stack;
-        result
-    }
-
-    fn rebuild_dom_tree_with_stack(&mut self,doc:&Document,stack:&mut Vec<tree_order::Visit>)->Result<(),String> {
-        // Active lookup deliberately excludes inert subtrees.
-        self.work(doc.nodes.len())?;
-        let active=self.prepare_active(doc.nodes.len())?;
-        let state_bytes=active.capacity();
-        let mut tree = Tree {
-            active,
-            ..Tree::default()
-        };
-        let mut visited = 0usize;
-        if !doc.nodes.is_empty() {
-            // Leave one current root order slot before optional scratch growth.
-            self.reserve_tree_stack(stack,1,state_bytes.checked_add(size_of::<usize>()).ok_or("DOM root traversal backing overflow.")?)?;
-            stack.push((0,None,false));
-        }
-        while let Some((node, parent, inert)) = stack.pop() {
-            self.work(1)?;
-            visited += 1;
-            if node >= doc.nodes.len() || visited > doc.nodes.len() || doc.nodes.parent(node) != parent {
-                return Err("DOM tree has an invalid child or repeated parent.".into());
-            }
-            let name = tag(doc, node);
-            let inert_children = doc.inert_children(node);
-            // The embedding element belongs to this document. Indexing it
-            // leaves its fallback subtree inert and never creates a child window.
-            if !inert && (!inert_children || exposes_query_host(name, doc.nodes[node].namespace)) {
-                tree.active[node] = true;
-                let has_id=self.index_id_text(doc,node)?.is_some_and(|id| !id.is_empty() && id.len() <= self.limits.host.string_bytes);
-                let id_min=if has_id {(tree.ids.len()+1).saturating_sub(tree.ids.capacity())*size_of::<(usize,usize)>()}else{0};
-                let other=state_bytes.checked_add(tree.ids.capacity()*size_of::<(usize,usize)>()).and_then(|bytes|bytes.checked_add(id_min))
-                    .ok_or("DOM order/ID joint backing overflow.")?;
-                self.push_tree_order(&mut tree.order,node,other)?;
-                // Legacy embedding trees can have a direct body without an
-                // html root. Normal HTML trees require an immediate HTML child.
-                if tree.body.is_none() && (name=="body" && parent==Some(0) || matches!(name,"body"|"frameset") && parent==tree.document_element && parent.is_some_and(|p|tag(doc,p)=="html" && doc.nodes[p].namespace==crate::html::Namespace::Html) && doc.nodes[node].namespace==crate::html::Namespace::Html) {
-                    tree.body = Some(node);
-                }
-                if name=="title" && doc.nodes[node].namespace==crate::html::Namespace::Html && tree.title.is_none() {tree.title=Some(node);}
-                if name == "head" && tree.head.is_none() {
-                    tree.head = Some(node);
-                }
-                if parent == Some(0)
-                    && tree.document_element.is_none()
-                    && matches!(doc.nodes[node].kind, NodeKind::Element { .. })
-                {
-                    tree.document_element = Some(node);
-                }
-                if has_id {
-                    // The index reads document-owned text; it retains no ID copy.
-                    let other=state_bytes.checked_add(tree.order.capacity()*size_of::<usize>()).ok_or("DOM order/ID backing overflow.")?;
-                    self.push_document_id(&mut tree.ids, node, tree.order.len() - 1, other)?;
-                }
-            }
-            let other=state_bytes.checked_add(tree.order.capacity()*size_of::<usize>())
-                .and_then(|bytes|bytes.checked_add(tree.ids.capacity()*size_of::<(usize,usize)>())).ok_or("DOM traversal metadata overflow.")?;
-            self.reserve_tree_stack(stack,doc.nodes[node].children.len(),other)?;
-            stack.extend(
-                doc.nodes[node]
-                    .children
-                    .iter()
-                    .rev()
-                    .map(|&child| (child, Some(node), inert || inert_children)),
-            );
-        }
-        self.sort_document_ids(doc, &mut tree.ids)?;
-        let old_ids = self.tree.ids.capacity() * size_of::<(usize, usize)>();
-        let new_ids = tree.ids.capacity() * size_of::<(usize, usize)>();
-        self.retained = self.retained.checked_sub(old_ids).and_then(|bytes|bytes.checked_sub(self.node_state_bytes()))
-            .and_then(|bytes|bytes.checked_sub(self.order_bytes()))
-            .and_then(|bytes|bytes.checked_add(new_ids)).and_then(|bytes|bytes.checked_add(state_bytes))
-            .and_then(|bytes|bytes.checked_add(tree.order.capacity()*size_of::<usize>()))
-            .ok_or("DOM ID index retained accounting overflow.")?;
-        self.tree = tree;
-        self.dirty = false;
-        if doc.native_hover.get().is_some_and(|node|!doc.nodes.connected(node)){doc.native_hover.set(None);self.layout_changed();}
-        if doc.native_focus.get().is_some_and(|node|!doc.nodes.connected(node)){
-            doc.native_focus.set(None);self.dom.native_focus_removed=true;self.layout_changed();
-        }
-        Ok(())
-    }
-}
-
 impl Page {
     pub fn take_focus_request(&mut self) -> Option<usize> {
         self.state.dom.pending_focus.take()
@@ -321,7 +131,7 @@ impl Bridge<'_> {
 
     pub(super) fn accessible_iframe_text(&self, node: usize) -> bool {
         self.doc.nodes.parent(node).is_some_and(|parent|
-            self.state.tree.active.get(parent) == Some(&true) && self.iframe_raw_text_child(parent) == Some(node))
+            self.doc.active(parent) && self.iframe_raw_text_child(parent) == Some(node))
     }
 
     // Only publish the represented raw Text child or the empty child list.
@@ -512,7 +322,7 @@ impl Bridge<'_> {
         if node == 0 || node >= self.doc.nodes.len() || self.inert_adopted_node(node_handle(node)) {
             return false;
         }
-        if self.state.tree.active.get(node).copied().unwrap_or(false)
+        if self.doc.active(node)
                 || self.state.detached_nodes.contains(&node)
                 || self.state.detached_images.contains(&node)
                 || self.state.dom.created.contains(&node) { return true; }
@@ -525,24 +335,6 @@ impl Bridge<'_> {
                     || self.doc.scripting_enabled && tag(self.doc,parent)=="noscript"
                         && self.doc.nodes[parent].namespace==crate::html::Namespace::Html)) {
             return true;
-        }
-        if !self.state.dirty || !self.doc.nodes.connected(node) { return false; }
-        // Mutation commits current parents/connection state before rebuilding
-        // lookup caches. A reinserted parsed subtree remains a genuine Node in
-        // that interval; prove its actual non-inert ancestry without changing
-        // state or accepting an arbitrary in-range handle.
-        let mut current = node;
-        for _ in 0..self.doc.nodes.len() {
-            if current == 0 { return true; }
-            let name = tag(self.doc, current);
-            if self.doc.inert_children(current)
-                && (current != node || !exposes_query_host(name, self.doc.nodes[current].namespace)) {
-                return false;
-            }
-            let Some(parent) = self.doc.nodes.parent(current) else { return false; };
-            let Some(parent_node) = self.doc.nodes.get(parent) else { return false; };
-            if !parent_node.children.contains(&current) { return false; }
-            current = parent;
         }
         false
     }
@@ -1084,7 +876,7 @@ impl Bridge<'_> {
             if !self.doc.nodes.connected(node) { return Ok(Some(Value::Number(0.0))); }
             if matches!(property,"scrollWidth"|"scrollHeight") {
                 if let Some(geometry)=&mut self.state.geometry {
-                    let root=self.state.tree.document_element==Some(node);
+                    let root=self.doc.root_element()==Some(node);
                     return geometry.read(self.doc,self.forms,node,root,property,&mut self.state.host_work,&mut self.state.copy_work).map(|value|Some(Value::Number(value)));
                 }
             }
@@ -1677,46 +1469,6 @@ impl Bridge<'_> {
         Ok(Value::Host(outgoing))
     }
 
-    // An anonymous visible leaf can use already-paid order capacity. Retain
-    // the normal rebuild for moves, indexed IDs, inert parents, and subtrees.
-    fn leaf_append_order_slot(&mut self, parent: usize, child: usize, required_copy: usize) -> Result<Option<usize>, String> {
-        let tree = &self.state.tree;
-        if self.state.dirty || tree.order.len() == tree.order.capacity()
-            || !tree.active[parent] || !self.doc.nodes.connected(parent) || self.doc.nodes.connected(child)
-            || self.doc.nodes.parent(child).is_some() || !self.doc.nodes[child].children.is_empty() || parent == 0 {
-            return Ok(None);
-        }
-        let child_name = tag(self.doc, child);
-        if self.doc.inert_children(parent) || matches!(child_name, "body" | "head")
-            || (inert_dom_tag(child_name, self.doc.scripting_enabled)
-                && !exposes_inert_host(child_name, self.doc.nodes[child].namespace)) {
-            return Ok(None);
-        }
-        let anchor = match self.doc.nodes[parent].children.last() {
-            Some(&last) if tree.active[last] && self.doc.nodes[last].children.is_empty() => last,
-            None => parent,
-            _ => return Ok(None),
-        };
-        let fields = match &self.doc.nodes[child].kind {
-            NodeKind::Element { attrs, .. } => attrs.len(),
-            _ => 0,
-        };
-        let worst_work = tree.order.len().saturating_add(tree.ids.len()).saturating_add(fields).saturating_add(1);
-        if worst_work > self.state.host_work { return Ok(None); }
-        if self.state.index_id_text(self.doc, child)?.is_some_and(|id| !id.is_empty()) { return Ok(None); }
-        let order = &self.state.tree.order;
-        let suffix = order.iter().rev().position(|&node| node == anchor);
-        let length = order.len();
-        self.state.work(suffix.map_or(length, |n| n + 1))?;
-        let Some(suffix) = suffix else { return Ok(None); };
-        let ids = if suffix == 0 { 0 } else { self.state.tree.ids.len() };
-        let copy = suffix.saturating_add(ids).saturating_add(1).saturating_mul(size_of::<usize>());
-        if copy > self.state.copy_work.saturating_sub(required_copy) { return Ok(None); }
-        self.state.work(ids)?;
-        self.state.copies(copy)?;
-        Ok(Some(length - suffix))
-    }
-
     fn prepare_caption_child_edit(&mut self, owner: usize, parent: usize, child: usize,
         reference: Option<usize>, remove: bool, descendants: &[usize]) -> Result<Option<CaptionReplacement>, String> {
         let current = &self.doc.nodes[parent].children;
@@ -1887,9 +1639,6 @@ impl Bridge<'_> {
             self.state.work(old_parent.map_or(0,|source|self.doc.nodes[source].children.len()))?;
             old_parent.and_then(|source|self.doc.nodes[source].children.iter().position(|&node|node==child))
         };
-        let order_slot = if method == "appendChild" {
-            self.leaf_append_order_slot(parent, child, copied)?
-        } else { None };
         let closed = if method != "removeChild" {
             self.details_insertion_closures(parent, &[child], &descendants, &[])?
         } else { Vec::new() };
@@ -1954,18 +1703,7 @@ impl Bridge<'_> {
         if connected {
             self.apply_referrer_meta_change(referrer_policy);
         }
-        if let Some(at) = order_slot.filter(|_| !self.state.dirty) {
-            let tree = &mut self.state.tree;
-            if at != tree.order.len() {
-                for (_, ordinal) in &mut tree.ids {
-                    if *ordinal >= at { *ordinal += 1; }
-                }
-            }
-            tree.order.insert(at, child);
-            tree.active[child] = true;
-        } else {
-            self.state.dirty = true;
-        }
+        self.state.dirty = true;
         if was_connected || connected {
             self.state.layout_changed();
         }
@@ -2241,7 +1979,7 @@ impl Bridge<'_> {
                     self.state.dom.pending_focus = None;
                     self.state.dom.pending_blur = Some(node);
                 }
-            } else if self.state.tree.active[node]
+            } else if self.doc.active(node)
                 && self
                     .forms
                     .controls
@@ -2262,8 +2000,9 @@ impl Bridge<'_> {
         if name.is_empty() {
             return Ok(Value::Undefined);
         }
-        for position in 0..self.state.tree.order.len() {
-            let node = self.state.tree.order[position];
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = self.doc.next_active(node);
             self.state.work(1)?;
             if tag(self.doc, node) != "form" {
                 continue;
@@ -2289,8 +2028,9 @@ impl Bridge<'_> {
             return Ok(Value::Undefined);
         }
         let mut found = None;
-        for position in 0..self.state.tree.order.len() {
-            let node = self.state.tree.order[position];
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = self.doc.next_active(node);
             self.state.work(1)?;
             let Some(control) = self.forms.controls.get(&node) else {
                 continue;
@@ -2523,9 +2263,9 @@ document.title='conversions-ok';
         page.state.node_limit=old_nodes;let old_retained=page.state.retained_limit;page.state.retained_limit=retained+2;
         let result=page.console_eval(&mut doc,&mut forms,"document.createElementNS(ns,'div');");assert_eq!(result.errors,1);assert_eq!(doc.nodes.len(),before);assert_eq!(page.state.retained,retained);
         page.state.retained_limit=old_retained;
-        let old_states=page.state.node_state_bytes();let old_core=doc.nodes.capacity();
+        let old_states=doc.nodes.fact_bytes();let old_core=doc.nodes.capacity();
         let source=format!("var name='{}';var element=document.createElementNS(ns,name);if(element.localName!==name)throw 'name truncated';", "n".repeat(512));
-        let result=page.console_eval(&mut doc,&mut forms,&source);assert_eq!(result.errors,0,"{}",page.report());assert_eq!(doc.nodes.len(),before+1);assert_eq!(page.state.retained,retained+512+page.state.node_state_bytes()-old_states+(doc.nodes.capacity()-old_core)*size_of::<Node>());assert!(!page.has_host_tasks());
+        let result=page.console_eval(&mut doc,&mut forms,&source);assert_eq!(result.errors,0,"{}",page.report());assert_eq!(doc.nodes.len(),before+1);assert_eq!(page.state.retained,retained+512+doc.nodes.fact_bytes()-old_states+(doc.nodes.capacity()-old_core)*size_of::<Node>());assert!(!page.has_host_tasks());
     }
 }
 

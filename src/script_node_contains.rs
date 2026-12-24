@@ -109,11 +109,6 @@ impl Bridge<'_> {
                 if parent.is_some() {
                     return Err("Main Document cannot have a Node.contains parent.".into());
                 }
-                // rebuild_dom_tree starts at (0, None) and rejects every
-                // repeated connected visit. Guarded tree transactions retain
-                // that root invariant and publish parent/child changes before
-                // marking the cache dirty. Reaching it needs no global scan;
-                // every traversed edge and the full path were checked above.
                 return Ok((0, found));
             }
             let Some(parent) = parent else {

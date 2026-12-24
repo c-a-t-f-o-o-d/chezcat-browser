@@ -1117,7 +1117,8 @@ fn browser_timer_arguments_stay_charged_during_native_callback_growth_and_releas
     let before=page.state.retained;
     let payload=page.state.timer_bytes;
     let limit=page.state.retained_limit;
-    page.state.retained_limit=before+8000;
+    // Room for a title once the payload is released, but not before.
+    page.state.retained_limit=before+8500;
     let out=page.poll_timer_at(&mut doc,&mut forms,Instant::now()+Duration::from_secs(1)).unwrap();
     assert_eq!(out.errors,1,"{}",page.report());
     assert_eq!(doc.title,"waiting");

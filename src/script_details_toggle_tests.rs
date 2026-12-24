@@ -638,7 +638,7 @@ fn details_detached_toggle_rebuilds_the_destination_after_fragment_transfer() {
     page.clear_details_toggles();
     run(&mut doc, &mut forms, &mut page, "free.open=true; closed.open=true; dest.appendChild(batch);");
     let first = page.state.details_toggles.0.front().unwrap().node;
-    assert!(page.state.dirty && doc.nodes.connected(first) && !page.state.tree.active[first]);
+    assert!(doc.nodes.connected(first) && doc.active(first));
     assert_eq!(doc.title, "ready");
     for title in ["ready:free:closed>open", "ready:free:closed>open:closed:closed>closed"] {
         let event = page.poll_timer(&mut doc, &mut forms).expect("transferred toggle");

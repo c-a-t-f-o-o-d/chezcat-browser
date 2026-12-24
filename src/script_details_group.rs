@@ -13,7 +13,7 @@ pub(super) struct PreparedClosure {
 impl Bridge<'_> {
     pub(super) fn native_details_target(&self, node: usize) -> bool {
         self.doc.is_details(node) && self.dom_accessible(node)
-            && (self.state.tree.active.get(node) == Some(&true) || self.state.detached_nodes.contains(&node))
+            && (self.doc.active(node) || self.state.detached_nodes.contains(&node))
     }
 
     pub(super) fn details_group_followup_observation(
@@ -80,14 +80,15 @@ impl Bridge<'_> {
         }
         let group = if adding_open { self.doc.dom_attr(node, "name") } else { value };
         let Some(group) = group.filter(|name| !name.is_empty()) else { return Ok(None) };
-        if self.state.tree.active.get(node) != Some(&true) {
+        if !self.doc.active(node) {
             let root = self.state.native_dom_tree_root(self.doc, node)?;
             let member = script_details_insert::first_detached_details_peer(self.doc, self.state, root, node, group)?;
             return Ok(member.map(|peer| if adding_open { peer } else { node }));
         }
-        for index in 0..self.state.tree.order.len() {
+        let mut next = Some(0);
+        while let Some(candidate) = next {
+            next = self.doc.next_active(candidate);
             self.state.work(1)?;
-            let candidate = self.state.tree.order[index];
             if self.doc.details_open_group_member(candidate, node, group, |work| self.state.work(work))? {
                 script_text_content::deadline(self.state)?;
                 return Ok(Some(if adding_open { candidate } else { node }));

@@ -99,7 +99,7 @@ fn element_siblings_precharge_full_vector_and_refuse_malformed_parent_identity()
     {let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let error=bridge.element_sibling(node_handle(a),true).unwrap_err();assert!(error.contains("Repeated"),"{error}");}
     doc.nodes[parent].children.pop();
     let saved=doc.nodes.parent(a);doc.nodes.set_wrong_parent(a,Some(a));
-    {let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let error=bridge.element_sibling(node_handle(a),true).unwrap_err();assert!(error.contains("Cyclic"),"{error}");}
+    {let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let error=bridge.element_sibling(node_handle(a),true).unwrap_err();assert!(error.contains("inert or unavailable"),"{error}");}
     doc.nodes.set_wrong_parent(a,saved);
     run(&mut doc,&mut forms,&mut page,"var a=document.getElementById('a'),b=document.getElementById('b');if(a.nextElementSibling!==b)throw 'sibling identity recovery';");
 }

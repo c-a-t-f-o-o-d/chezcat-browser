@@ -5,13 +5,14 @@
 //! operation keeps the parents and positions in step with the child lists, so
 //! they are never out of date and no change visits a whole subtree. Whether a
 //! node is connected, and which of two nodes comes first, follow from them.
+//! The index of element ids is kept in step in the same way.
 //!
 //! The first group of operations checks its arguments and charges its work to
 //! the caller. The second group is for script code that has already admitted
 //! all work and storage of a larger change, and cannot fail.
+use super::node_ids::Ids;
 use super::{Attribute, Node, NodeKind, Namespace};
-use crate::dom_string::DomString;
-#[cfg(test)]
+use crate::dom_string::{DomString, DomStringRef};
 use std::cmp::Ordering;
 use std::mem::{replace, size_of, take};
 use std::ops::Deref;
@@ -32,6 +33,7 @@ pub struct NodeStore {
 struct Facts {
     parents: Vec<Option<usize>>,
     positions: Vec<usize>,
+    ids: Ids,
 }
 
 /// The position record of a node without a parent.
@@ -58,6 +60,7 @@ impl Facts {
                 if self.parents.get(child) == Some(&None) { self.set(child, parent, position); }
             }
         }
+        self.ids.fill(nodes);
     }
 }
 
@@ -67,6 +70,7 @@ pub(crate) struct Backing {
     pub(crate) nodes: Option<Vec<Node>>,
     pub(crate) parents: Option<Vec<Option<usize>>>,
     pub(crate) positions: Option<Vec<usize>>,
+    pub(crate) id_links: Option<Vec<[u32; 2]>>,
 }
 
 /// One place in a child list.
@@ -131,8 +135,21 @@ impl NodeStore {
     fn update(&mut self) {}
 
     pub(crate) fn fact_bytes(&self) -> usize {
-        self.facts.parents.capacity() * size_of::<Option<usize>>() + self.facts.positions.capacity() * size_of::<usize>()
+        self.facts.parents.capacity() * size_of::<Option<usize>>() + self.facts.positions.capacity() * size_of::<usize>() + self.facts.ids.bytes()
     }
+
+    /// Start to index element ids, for a document of up to `limit` nodes.
+    pub(crate) fn index_ids(&mut self, limit: usize) -> Result<(), String> {
+        self.update();
+        self.facts.ids = Ids::new(&self.nodes, limit)?;
+        Ok(())
+    }
+
+    /// The storage of the id index that grows with the node list, if any.
+    pub(crate) fn id_links(&self) -> Option<&Vec<[u32; 2]>> { Some(&self.facts().ids).filter(|ids| ids.built()).map(|ids| &ids.links) }
+
+    /// All nodes with this id, in no particular order, and maybe others.
+    pub(crate) fn id_candidates(&self, id: DomStringRef) -> impl Iterator<Item = usize> + '_ { self.facts().ids.candidates(id) }
 
     /// The parent of every node.
     #[inline]
@@ -169,7 +186,6 @@ impl NodeStore {
 
     /// Which of two nodes of one tree comes first. A parent comes before its
     /// children. Nodes of different trees have no order.
-    #[cfg(test)]
     pub(crate) fn compare(&self, one: usize, two: usize, charge: Charge) -> Result<Option<Ordering>, String> {
         let mut paths = [Vec::new(), Vec::new()];
         for (path, node) in paths.iter_mut().zip([one, two]) {
@@ -307,6 +323,7 @@ impl NodeStore {
             }
         }
         self.truncate(visited);
+        self.facts.ids.fill(&self.nodes);
         Ok(true)
     }
 }
@@ -320,6 +337,7 @@ impl NodeStore {
         grow(&mut self.nodes, backing.nodes);
         grow(&mut self.facts.parents, backing.parents);
         grow(&mut self.facts.positions, backing.positions);
+        grow(&mut self.facts.ids.links, backing.id_links);
     }
 
     pub(crate) fn grow_children(&mut self, parent: usize, next: Option<Vec<usize>>) {
@@ -330,8 +348,10 @@ impl NodeStore {
     #[inline]
     pub(crate) fn add(&mut self, kind: NodeKind, namespace: Namespace) -> usize {
         self.update();
-        self.nodes.push(Node { kind, namespace, children: Vec::new() });
+        let node = Node { kind, namespace, children: Vec::new() };
         self.facts.push();
+        self.facts.ids.push(&node);
+        self.nodes.push(node);
         self.nodes.len() - 1
     }
 
@@ -342,6 +362,7 @@ impl NodeStore {
         for &child in &record.children { self.take_out(child); }
         for (position, &child) in record.children.iter().enumerate() { self.facts.set(child, node, position); }
         std::mem::swap(&mut self.nodes[node], record);
+        self.id_changed(node);
     }
 
     /// Put a node in front of a child of `parent`, or after its last child.
@@ -420,9 +441,18 @@ impl NodeStore {
         self.nodes.truncate(count);
         self.facts.parents.truncate(count);
         self.facts.positions.truncate(count);
+        self.facts.ids.truncate(count);
     }
 
     // Changes of one node
+
+    /// Enter the node in the index again after its `id` attribute changed.
+    #[inline]
+    fn id_changed(&mut self, node: usize) {
+        self.update();
+        self.facts.ids.leave(node);
+        self.facts.ids.join(node, &self.nodes[node]);
+    }
 
     fn attributes(&mut self, node: usize) -> Option<&mut Vec<Attribute>> {
         match &mut self.nodes[node].kind { NodeKind::Element { attrs, .. } => Some(attrs), _ => None }
@@ -435,7 +465,9 @@ impl NodeStore {
         attrs.try_reserve(1).map_err(|_| "Cannot reserve additional structural attributes.")?;
         if id.is_some() { *known_id = id; }
         if href.is_some() { *known_href = href; }
+        let is_id = attribute.name.html_is("id");
         attrs.push(attribute);
+        if is_id { self.id_changed(node); }
         Ok(())
     }
 
@@ -447,18 +479,26 @@ impl NodeStore {
     /// return the old value. Without a slot the attribute is added.
     pub(crate) fn set_attribute(&mut self, element: usize, slot: Option<usize>, attribute: Attribute) -> Option<DomString> {
         let attributes = self.attributes(element)?;
-        match slot {
+        let is_id = slot.map_or(&attribute, |slot| &attributes[slot]).name.html_is("id");
+        let old = match slot {
             Some(slot) => Some(replace(&mut attributes[slot].value, attribute.value)),
             None => { attributes.push(attribute); None }
-        }
+        };
+        if is_id { self.id_changed(element); }
+        old
     }
 
     /// Give an attribute another prefix, as an attribute node with one does.
     pub(crate) fn rename_attribute(&mut self, element: usize, slot: usize, name: super::AttributeName) {
         if let Some(attributes) = self.attributes(element) { attributes[slot].name = name; }
+        self.id_changed(element);
     }
 
-    pub(crate) fn take_attribute(&mut self, element: usize, slot: usize) -> Option<Attribute> { Some(self.attributes(element)?.remove(slot)) }
+    pub(crate) fn take_attribute(&mut self, element: usize, slot: usize) -> Option<Attribute> {
+        let attribute = self.attributes(element)?.remove(slot);
+        if attribute.name.html_is("id") { self.id_changed(element); }
+        Some(attribute)
+    }
 
     /// Remove an HTML attribute and return it.
     pub(crate) fn remove_attribute(&mut self, node: usize, name: &str) -> Option<Attribute> {

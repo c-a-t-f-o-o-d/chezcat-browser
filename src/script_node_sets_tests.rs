@@ -22,7 +22,7 @@ fn node_identity_joint_exact_six_bitmap_growth_preserves_old_flags_and_publishes
     assert_eq!(bridge.state.retained,before);assert!(bridge.state.dom.created.contains(&255));assert!(bridge.state.detached_nodes.contains(&255));
     bridge.state.retained_limit+=1;bridge.state.copy_work=0;
     assert!(bridge.create_dom_node(NodeKind::DocumentFragment).is_err());assert_eq!(stores(bridge.state),[4*size_of::<u64>();6]);
-    bridge.state.copy_work=size_of::<Node>()+1+size_of::<Option<usize>>()+size_of::<usize>()+6*5*size_of::<u64>();
+    bridge.state.copy_work=size_of::<Node>()+size_of::<[u32;2]>()+size_of::<Option<usize>>()+size_of::<usize>()+6*5*size_of::<u64>();
     let Value::Host(created)=bridge.create_dom_node(NodeKind::DocumentFragment).unwrap()else{panic!("real Fragment")};
     assert_eq!(created,node_handle(256));assert_eq!(held,node_handle(255));assert_eq!(bridge.state.copy_work,0);
     assert_eq!(stores(bridge.state),[5*size_of::<u64>();6]);assert_eq!(bridge.state.retained,before+needed);
@@ -31,7 +31,7 @@ fn node_identity_joint_exact_six_bitmap_growth_preserves_old_flags_and_publishes
 #[test]
 fn node_identity_loaded_detach_reuses_paid_domain_at_full_retained_allowance(){
     let(mut doc,mut forms,mut page)=page(0);let node=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{tag,..}if tag=="p")).unwrap();
-    let before=page.state.retained;let stores_before=stores(&page.state);assert_eq!(before,document_bytes(&doc)+page.state.tree_storage_bytes());
+    let before=page.state.retained;let stores_before=stores(&page.state);assert_eq!(before,document_bytes(&doc)+page.state.node_sets_storage_bytes());
     page.state.retained_limit=before;
     let result=page.console_eval(&mut doc,&mut forms,"document.body.removeChild(document.body.firstChild);");
     assert_eq!(result.errors,0,"{}",page.report());assert_eq!(page.state.retained,before);assert_eq!(stores(&page.state),stores_before);

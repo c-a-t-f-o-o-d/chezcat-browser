@@ -124,7 +124,7 @@ impl State {
         let mut closed = doc.initial_details_closed.iter().copied().peekable();
         for (node, entry) in doc.nodes.iter().enumerate() {
             let closed_by_group = closed.next_if_eq(&node).is_some();
-            if !doc.is_details(node) || !self.tree.active[node] {
+            if !doc.is_details(node) || !doc.active(node) {
                 continue;
             }
             let NodeKind::Element { attrs, .. } = &entry.kind else { unreachable!() };
@@ -149,7 +149,7 @@ impl State {
         let mut closed = doc.initial_details_closed.iter().copied().peekable();
         for node in 0..doc.nodes.len() {
             let closed_by_group = closed.next_if_eq(&node).is_some();
-            if !self.tree.active[node] || !doc.is_details(node) {
+            if !doc.active(node) || !doc.is_details(node) {
                 continue;
             }
             let open = doc.dom_attr(node, "open").is_some();

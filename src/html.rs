@@ -17,9 +17,11 @@ mod named_references;
 mod data_characters;
 #[path = "html_tokenizer.rs"]
 mod tokenizer;
+#[path = "html_node_ids.rs"]
+mod node_ids;
 #[path = "html_node_store.rs"]
 mod node_store;
-pub(crate) use node_store::{Backing, NodeStore};
+pub(crate) use node_store::{Backing, Charge, NodeStore};
 
 #[cfg(test)]
 #[path = "html_script_data_tests.rs"]

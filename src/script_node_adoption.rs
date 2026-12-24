@@ -92,7 +92,7 @@ impl Bridge<'_>{
    let connected=self.doc.nodes.connected(node_index(source).unwrap());
    self.doc.nodes.take_out(node_index(source).unwrap());
    if document!=DOCUMENT{self.state.inert_documents.adopted.commit(growth);for(handle,record)in records{self.state.inert_documents.adopted.insert(handle,record);}}
-   for index in indices{self.state.tree.active[index]=false;if document==DOCUMENT{self.state.detached_nodes.insert(index);}else{self.state.detached_nodes.remove(&index);}}
+   for index in indices{if document==DOCUMENT{self.state.detached_nodes.insert(index);}else{self.state.detached_nodes.remove(&index);}}
    self.state.dirty=true;if connected{self.state.layout_changed();}
   }else{
    if let Some(parent)=tree.parent{self.state.ranges_remove_inert(parent,slot.unwrap(),1);self.state.inert_documents.node_mut(parent).unwrap().children.remove(slot.unwrap());self.sync_document_children(parent);}

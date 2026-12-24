@@ -57,10 +57,10 @@ fn browser_attribute_wide_qname_refund_funds_exact_native_identity_transfer() {
 #[test]
 fn browser_attribute_fragment_retains_decoded_capacity_and_clone_pays_only_compact_copy() {
     let(mut doc,mut forms,mut page)=page("<html><body><div></div></body></html>");let mount=element(&doc,"div");let before=page.state.retained;
-    let old_nodes=doc.nodes.capacity();let old_states=page.state.node_state_bytes();
+    let old_nodes=doc.nodes.capacity();let old_states=doc.nodes.fact_bytes();
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};bridge.set(node_handle(mount),"innerHTML",Value::String("<span data-key='a&amp;b'></span>".into())).unwrap();let node=element(bridge.doc,"span");
     let attr=attribute(bridge.doc,node,"data-key");assert_eq!(attr.value.as_str(),"a&b");let NodeKind::Element{attrs,..}=&bridge.doc.nodes[node].kind else{unreachable!()};
-    assert_eq!(bridge.state.retained-before,attrs.capacity()*size_of::<crate::html::Attribute>()+attr.name.owned_bytes()+attr.value.capacity()+"span".len()+child_link_bytes(&bridge.doc.nodes[mount].children)+(bridge.doc.nodes.capacity()-old_nodes)*size_of::<Node>()+bridge.state.node_state_bytes()-old_states);
+    assert_eq!(bridge.state.retained-before,attrs.capacity()*size_of::<crate::html::Attribute>()+attr.name.owned_bytes()+attr.value.capacity()+"span".len()+child_link_bytes(&bridge.doc.nodes[mount].children)+(bridge.doc.nodes.capacity()-old_nodes)*size_of::<Node>()+bridge.doc.nodes.fact_bytes()-old_states);
     // Retain the decoded fragment's exact accounting check above, then give
     // the original clone-compaction boundary an explicit spare-capacity source.
     bridge.public_attribute(node,crate::html::AttributeName::unqualified("data-key".into()),Some(reserved("a&b",64))).unwrap();

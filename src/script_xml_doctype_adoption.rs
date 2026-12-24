@@ -85,7 +85,6 @@ impl Bridge<'_>{
   let arena=&mut self.state.inert_documents;
   if let Some(index)=plan.native{
    arena.adopted.commit(growth);arena.adopted.insert(plan.handle,InertNode{kind:Kind::Parsed{source:ParsedSource::Loaded(index),initial_template:None},owner,parent:Some(owner),children:Vec::new()});
-   self.state.tree.active[index]=false;
   }else{
    let node=arena.node_mut(plan.handle).unwrap();node.owner=owner;node.parent=Some(owner);
   }

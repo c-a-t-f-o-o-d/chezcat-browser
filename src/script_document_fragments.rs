@@ -104,7 +104,7 @@ impl Bridge<'_> {
                     // their separate ownership and retirement rules.
                     if !fragment || all || node != root || !self.dom_stylesheet(node)
                         || !self.state.dom.created.contains(&node) || self.doc.nodes.connected(node)
-                        || !self.doc.nodes.connected(parent) || !self.state.tree.active[parent]
+                        || !self.doc.nodes.connected(parent) || !self.doc.active(parent)
                         || self.doc.nodes[parent].namespace != crate::html::Namespace::Html
                         || !self.doc.attr(node,"rel").is_some_and(|rel| rel.split_ascii_whitespace()
                             .any(|word| word.eq_ignore_ascii_case("stylesheet"))) {

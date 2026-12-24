@@ -73,6 +73,20 @@ p.addEventListener('click',function(e){log+='b';if(e.composedPath()[1]!==p)throw
 }
 
 #[test]
+fn native_anchor_in_inline_svg_gets_the_same_trusted_click(){
+    for cancel in [false,true] {
+        let mut doc=crate::html::parse("<!doctype html><html><body><svg id=drawing><a id=link href='/next'><circle id=dot r=5></circle></a></svg></body></html>");
+        doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::for_test();assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
+        evaluate(&mut page,&mut doc,&mut forms,&format!("var log='',a=document.getElementById('link'),svg=document.getElementById('drawing');a.addEventListener('click',function(e){{if(!e.isTrusted||!(e instanceof MouseEvent)||e.target!==a||e.clientX!==12.5||e.composedPath()[1]!==svg)throw 'fields';log+='a';if({cancel})e.preventDefault();}});svg.addEventListener('click',function(e){{if(e.defaultPrevented!=={cancel})throw 'cancelled';log+='s';}});"));
+        let find=|doc:&Document,id:&str|(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some(id)).unwrap();
+        let(link,dot)=(find(&doc,"link"),find(&doc,"dot"));assert_eq!(doc.nodes[link].namespace,crate::html::Namespace::Svg);
+        let outcome=fire(&mut page,&mut doc,&mut forms,link,0);assert_eq!((outcome.errors,outcome.prevented),(0,cancel),"{}",page.report());
+        evaluate(&mut page,&mut doc,&mut forms,"if(log!=='as')throw log;");
+        assert!(fire(&mut page,&mut doc,&mut forms,dot,0).prevented,"a shape is no anchor");
+    }
+}
+
+#[test]
 fn native_anchor_invalid_foreign_nonfinite_and_exhausted_path_fail_closed(){
     let(mut doc,mut forms,mut page,node)=fixture("document.getElementById('link').onclick=function(){document.title='FORBIDDEN';};");
     for bad in [AnchorMouseInput{button:2,..input(0)},AnchorMouseInput{client_x:f64::NAN,..input(0)},AnchorMouseInput{screen_y:f64::INFINITY,..input(0)}]{page.begin_job();let outcome=page.anchor_mouse(&mut doc,&mut forms,node,bad);assert!(outcome.prevented);assert_eq!(outcome.errors,1);}

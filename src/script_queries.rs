@@ -285,13 +285,15 @@ impl Bridge<'_> {
     fn query_candidates_with_storage(&mut self,root:usize,available:usize)->Result<Vec<usize>,String> {
         self.state.rebuild(self.doc)?;
         let mut candidates=Vec::new();
-        let mut current=self.doc.nodes[root].children.first().copied();
+        // The nodes below a root that is itself reachable are all reachable,
+        // except where a host keeps its children apart.
+        let reachable=self.state.detached_nodes.contains(&root)||self.doc.active(root)&&!self.doc.inert_children(root);
+        let mut current=self.doc.nodes[root].children.first().copied().filter(|_|reachable);
         while let Some(node)=current {
             self.state.work(1)?;
             let name=tag(self.doc,node);
             let inert=self.doc.inert_children(node);
-            let visible=(!inert||dom_tree::exposes_query_host(name,self.doc.nodes[node].namespace))
-                &&(self.state.tree.active.get(node).copied().unwrap_or(false)||self.state.detached_nodes.contains(&node));
+            let visible=!inert||dom_tree::exposes_query_host(name,self.doc.nodes[node].namespace);
             if visible&&matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){self.query_push(&mut candidates,node,available)?;}
             if visible&&!inert {
                 if let Some(&child)=self.doc.nodes[node].children.first(){current=Some(child);continue;}
@@ -339,7 +341,7 @@ impl Bridge<'_> {
                 self.state.work(id.len())?;
                 if id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
                     let mut candidates = Vec::new();
-                    if let Some(node) = self.state.document_id(self.doc, id)? {
+                    if let Some(node) = self.state.document_id(self.doc, crate::dom_string::DomStringRef::Scalar(id))? {
                         self.query_push(&mut candidates, node, available)?;
                     }
                     return Ok(candidates);

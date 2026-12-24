@@ -52,36 +52,31 @@ impl Bridge<'_> {
                 return Ok(forms::SelectFormPlan::default());
             }
         }
-        let mut created_inputs = Vec::new();
-        let mut created_buttons = Vec::new();
-        self.state.work(self.doc.nodes.len())?;
-        created_inputs.try_reserve(self.doc.nodes.len().min(forms::MAX_CONTROLS)).map_err(|_| "Created INPUT plan reservation failed.")?;
-        created_buttons.try_reserve(self.doc.nodes.len().min(forms::MAX_CONTROLS)).map_err(|_| "Created BUTTON plan reservation failed.")?;
-        for node in 0..self.doc.nodes.len() {
-            let button = self.fresh_button(node);
-            if !self.fresh_text_input(node) && !self.detached_file_input(node) && !button { continue; }
-            let mut ancestor = Some(node);
-            for _ in 0..128 {
-                let Some(index) = ancestor else { break; };
-                self.state.work(1)?;
-                if overrides.iter().any(|(root, _)| *root == index) {
-                    if created_inputs.len().saturating_add(created_buttons.len()) >= forms::MAX_CONTROLS { return Err("Native form control limit reached before created control insertion.".into()); }
-                    if button {created_buttons.push(node);} else {created_inputs.push(node);}
-                    break;
-                }
-                ancestor = self.doc.nodes.parent(index);
-            }
+        // Only controls in the subtrees that get a new parent can change their
+        // form owner. The plan expects them in ascending order.
+        let mut moved = Vec::new();
+        let mut stack: Vec<_> = overrides.iter().map(|&(root, _)| (root, 1usize)).collect();
+        while let Some((node, level)) = stack.pop() {
+            let Some(record) = self.doc.nodes.get(node) else { continue };
+            self.state.work(1)?;
+            let created = self.fresh_text_input(node) || self.detached_file_input(node) || self.fresh_button(node);
+            if created || self.forms.controls.contains_key(&node) { moved.push(node); }
+            // The same bound as every other walk between a control and its form.
+            if level < 128 { stack.extend(record.children.iter().map(|&child| (child, level + 1))); }
         }
-        let mut affected = Vec::new();
-        affected.try_reserve(self.forms.controls.len()).map_err(|_| "Select affected-control reservation failed.")?;
-        for (&node, control) in &self.forms.controls {
-            if !matches!(control.kind,Kind::Select|Kind::Hidden|Kind::Text) && !self.native_button(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.created_file_input(node) { continue; }
-            let mut ancestor = Some(node);
-            for _ in 0..128 {
-                let Some(index) = ancestor else { break; };
-                self.state.work(1)?;
-                if overrides.iter().any(|(root, _)| *root == index) { affected.push(node); break; }
-                ancestor = self.doc.nodes.parent(index);
+        moved.sort_unstable();
+        moved.dedup();
+        let (mut created_inputs, mut created_buttons, mut affected) = (Vec::new(), Vec::new(), Vec::new());
+        for node in moved {
+            let button = self.fresh_button(node);
+            if button || self.fresh_text_input(node) || self.detached_file_input(node) {
+                if created_inputs.len().saturating_add(created_buttons.len()) >= forms::MAX_CONTROLS { return Err("Native form control limit reached before created control insertion.".into()); }
+                if button { created_buttons.push(node); } else { created_inputs.push(node); }
+            }
+            if self.forms.controls.get(&node).is_some_and(|control| matches!(control.kind, Kind::Select | Kind::Hidden | Kind::Text))
+                || self.native_button(node) || self.owned_native_checkbox(node) || self.owned_native_radio(node)
+                || self.owned_native_textarea(node) || self.created_file_input(node) && self.forms.controls.contains_key(&node) {
+                affected.push(node);
             }
         }
         let new_control = fragment.is_some_and(|(doc, _)| (1..doc.nodes.len()).any(|node|
@@ -91,7 +86,7 @@ impl Bridge<'_> {
         }
         let extra = fragment.map_or(0, |(doc, _)| doc.nodes.len().saturating_sub(1));
         if fragment.is_some_and(|(_, base)| base != self.doc.nodes.len()) { return Err("Select fragment identity base changed.".into()); }
-        self.state.work(self.doc.nodes.len().saturating_add(extra).saturating_add(self.forms.controls.len()))?;
+        self.state.work(extra.saturating_add(self.forms.controls.len()))?;
         if !created_inputs.is_empty() {
             self.state.work(self.forms.default_scan_work())?;
             let mut copy = 0usize;
@@ -128,19 +123,24 @@ impl Bridge<'_> {
             }
             self.forms.add_created_buttons(self.doc,&created_buttons,&mut plan)?;
         }
-        let mut parents = Vec::new();
-        parents.try_reserve(self.doc.nodes.len().saturating_add(extra)).map_err(|_| "Select parent projection reservation failed.")?;
-        parents.extend(self.doc.nodes.parents().iter().copied());
-        parents.resize(self.doc.nodes.len() + extra, None);
+        // Parents as they will be once the change is made.
+        let mut fragment_parents = vec![None; extra];
         if let Some((doc, base)) = fragment {
             for local in 1..doc.nodes.len() {
-                for &child in &doc.nodes[local].children { parents[base + child - 1] = Some(base + local - 1); }
+                for &child in &doc.nodes[local].children { fragment_parents[child - 1] = Some(base + local - 1); }
             }
         }
-        for &(node, parent) in overrides {
-            if node >= parents.len() || parent.is_some_and(|node| node >= parents.len()) { return Err("Select parent projection is invalid.".into()); }
-            parents[node] = parent;
+        let count = self.doc.nodes.len() + extra;
+        if overrides.iter().any(|&(node, parent)| node >= count || parent.is_some_and(|parent| parent >= count)) {
+            return Err("Select parent projection is invalid.".into());
         }
+        let first_new = self.doc.nodes.len();
+        let store = &self.doc.nodes;
+        let parent_of = |node: usize| match overrides.iter().rev().find(|&&(moved, _)| moved == node) {
+            Some(&(_, parent)) => parent,
+            None if node >= first_new => fragment_parents[node - first_new],
+            None => store.parent(node),
+        };
         let mut selects = Vec::new();
         selects.try_reserve(self.forms.controls.len().saturating_add(plan.additions.len())).map_err(|_| "Select owner plan reservation failed.")?;
         selects.extend(affected);
@@ -167,7 +167,7 @@ impl Bridge<'_> {
                 root = index;
                 self.state.work(1)?;
                 depth += 1;
-                if depth > 128 || index >= parents.len() { return Err("Select projected ancestry limit reached.".into()); }
+                if depth > 128 || index >= count { return Err("Select projected ancestry limit reached.".into()); }
                 if input && index != 0 {
                     let (doc, local) = view.source(index);
                     if doc.nodes[local].namespace != crate::html::Namespace::Html
@@ -197,15 +197,15 @@ impl Bridge<'_> {
                         if current == legend && legend.is_some() { inside_legend = true; break; }
                         if current == Some(index) || current.is_none() { break; }
                         self.state.work(1)?;
-                        current = parents[current.unwrap()];
+                        current = parent_of(current.unwrap());
                     }
                     disabled |= !inside_legend;
                 }
                 if index == 0 { connected = true; break; }
-                ancestor = parents[index];
+                ancestor = parent_of(index);
             }
             let owner = if let Some(id) = view.attr(node, "form") {
-                if connected { self.state.document_id(self.doc, id)?.filter(|&owner| tag(self.doc, owner) == "form") } else { None }
+                if connected { self.state.document_id(self.doc, crate::dom_string::DomStringRef::Scalar(id))?.filter(|&owner| tag(self.doc, owner) == "form") } else { None }
             } else { nearest_form };
             plan.metadata.push((node, owner, disabled, root));
         }

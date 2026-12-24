@@ -15,7 +15,7 @@ pub(in crate::scripting) struct TemplateContentsAdoption {
 impl Bridge<'_> {
     pub(in crate::scripting) fn template_import_backing(&self)->usize {
         self.state.inert_documents.backing_bytes()+self.doc.nodes.capacity()*size_of::<Node>()+self.doc.nodes.fact_bytes()
-            +self.state.node_state_bytes()+self.state.node_sets_storage_bytes()
+            +self.state.node_sets_storage_bytes()
     }
     pub(in crate::scripting) fn template_import_checkpoint(&self) -> TemplateImportCheckpoint {
         let arena = &self.state.inert_documents;
@@ -44,7 +44,6 @@ impl Bridge<'_> {
             .retain_entries(|_, &value| value < first);
         self.doc.nodes.truncate(checkpoint.nodes);
         self.doc.ordinary_templates.retain(|&node| node < checkpoint.nodes);
-        self.state.tree.active.truncate(checkpoint.nodes);
         // Payload disappears; all acquired inert/native backing remains paid.
         self.state.retained = checkpoint.retained + (self.template_import_backing() - checkpoint.backing);
     }

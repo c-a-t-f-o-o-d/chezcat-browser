@@ -1,5 +1,6 @@
 //! Original checked-topology, traversal storage and live compaction controls.
 use super::*;
+use crate::dom_string::DomStringRef;
 fn page(markup:&str)->(Document,Forms,Page) {
     let mut doc=crate::html::parse(markup);doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);let mut page=Page::with_limits(crate::javascript::limits::BROWSER);
@@ -65,7 +66,7 @@ fn document_id_selector_limits_single_result_work_and_scratch() {
     }
     markup.push_str("</body></html>");
     let (mut doc, mut forms, mut page) = page(&markup);
-    let tail = page.state.document_id(&doc, "row-5999").unwrap().unwrap();
+    let tail = page.state.document_id(&doc,DomStringRef::Scalar("row-5999")).unwrap().unwrap();
     let before = page.state.retained;
     page.begin_job();
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };

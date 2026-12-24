@@ -62,7 +62,7 @@ impl Bridge<'_> {
             self.state.work(1)?;
             return Ok(Value::Number(0.0));
         }
-        let is_root = self.state.tree.document_element == Some(node);
+        let is_root = self.doc.root_element() == Some(node);
         let geometry = self
             .state
             .geometry
@@ -159,7 +159,7 @@ impl Bridge<'_> {
             self.state.work(1)?;
             return Ok(Value::Undefined);
         }
-        let root = self.state.tree.document_element
+        let root = self.doc.root_element()
             .ok_or("scrollIntoView requires a document element.")?;
         let geometry = self.state.geometry.as_mut()
             .ok_or("scrollIntoView requires the document renderer.")?;
@@ -207,7 +207,7 @@ impl Bridge<'_> {
         if smooth {
             self.state.rebuild(self.doc)?;
             let node = self.dom_node(object)?;
-            if self.state.tree.document_element != Some(node) {
+            if self.doc.root_element() != Some(node) {
                 return Err("Smooth nested scroll methods are not supported.".into());
             }
             let geometry = self.state.geometry.as_mut()
@@ -246,7 +246,7 @@ impl Bridge<'_> {
         fields: Option<&[(&str, Value)]>,
     ) -> Result<Value, String> {
         self.state.rebuild(self.doc)?;
-        let root = self.state.tree.document_element
+        let root = self.doc.root_element()
             .ok_or("Window scrolling requires a document element.")?;
         self.element_scroll_method(node_handle(root), method, args, fields)
     }
@@ -255,7 +255,7 @@ impl Bridge<'_> {
 impl Bridge<'_> {
     pub(super) fn window_viewport_property(&mut self, property: &str) -> Result<Value, String> {
         self.state.rebuild(self.doc)?;
-        let root = self.state.tree.document_element
+        let root = self.doc.root_element()
             .ok_or("Window viewport geometry requires a document element.")?;
         let value = match property {
             "scrollX" | "pageXOffset" => self.element_scroll_offset(node_handle(root), Axis::X, None)?,
