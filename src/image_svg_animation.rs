@@ -439,6 +439,8 @@ pub(crate) struct Timeline {
     held: usize,
     /// When one of the pictures in the last frame changes.
     turn: Option<f64>,
+    /// Boxes of foreign elements and the pixels that were laid out for them.
+    foreign: Option<(Vec<Slot>, Insets)>,
 }
 
 /// A picture that stays decoded between frames.
@@ -492,7 +494,7 @@ impl Timeline {
             let (value, pinned) = priority::winner(blocks.chain(&inline), key);
             (value.filter(|value| !value.contains("var(")).map(str::to_owned), pinned)
         }).collect();
-        Self { schedule, tracks, parts, bases, pictures: HashMap::new(), held: 0, turn: None }
+        Self { schedule, tracks, parts, bases, pictures: HashMap::new(), held: 0, turn: None, foreign: None }
     }
 
     /// Change the attributes to those of a document time.
@@ -597,6 +599,15 @@ impl Playhead<'_> {
             let old = timeline.pictures.insert(index, Held { key, source: source.clone(), pixels, inner: None });
             timeline.held = timeline.held + pixels - old.map_or(0, |old| old.pixels);
         }
+    }
+
+    /// The pixels of foreign elements while their boxes stay the same.
+    pub(super) fn foreign(self, slots: &[Slot]) -> Option<Insets> {
+        self.timeline.borrow().as_ref()?.foreign.as_ref().filter(|(old, _)| old == slots).map(|(_, insets)| insets.clone())
+    }
+
+    pub(super) fn keep_foreign(self, slots: Vec<Slot>, insets: &Insets) {
+        if let Some(timeline) = self.timeline.borrow_mut().as_mut() { timeline.foreign = Some((slots, insets.clone())); }
     }
 
     /// Draw a document inside of this one, at the same time.

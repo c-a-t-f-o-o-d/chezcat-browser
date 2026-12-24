@@ -4,6 +4,10 @@ use super::super::document_paint::DocumentPainter;
 use super::*;
 use crate::image::{Inset, Insets};
 
+#[path = "app_svg_foreign_file.rs"]
+mod file;
+pub(crate) use file::file_insets;
+
 /// Pixels of all foreign content of one drawing.
 const MAX_PIXELS: usize = 8_000_000;
 
@@ -35,9 +39,10 @@ pub(super) fn contents(document: &Document, content: &DrawnSource, root: usize) 
     found
 }
 
-/// Paint the foreign content of one drawing. Drawings inside come first.
+/// Paint the foreign content of one drawing, which knows the place of each
+/// element in its source. Drawings inside come first.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint(contents: &mut [layout::ForeignContent], elements: &[DrawnElement], around: Surroundings<'_>, images: &mut Images,
+pub(super) fn paint(contents: &mut [layout::ForeignContent], place: &dyn Fn(usize) -> Option<usize>, around: Surroundings<'_>, images: &mut Images,
     sources: &mut HashMap<usize, Source>, status: &mut String, started: std::time::Instant,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> (Insets, bool) {
     let mut insets = Insets::new();
@@ -46,7 +51,7 @@ pub(super) fn paint(contents: &mut [layout::ForeignContent], elements: &[DrawnEl
     for content in contents {
         let (width, height) = (content.area.right - content.area.left, content.area.bottom - content.area.top);
         if width <= 0 || height <= 0 { continue; }
-        let Some(element) = elements.iter().position(|element| element.node == content.node) else { continue };
+        let Some(element) = place(content.node) else { continue };
         success &= refresh_viewports(&mut content.page, around, images, sources, status, started, interrupt);
         let rest = left.checked_sub(width as usize * height as usize);
         let bitmap = rest.and_then(|_| pixels(content, around, images, interrupt));

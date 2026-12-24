@@ -111,7 +111,7 @@ fn svg_document_switch_selects_the_first_supported_child() {
     let pick = |children: &str| row(&image(&format!("<switch>{children}</switch>")), 5);
     assert_eq!(pick(&format!("<title>t</title>{LEFT}{RIGHT}")), span(0, 10));
     assert_eq!(pick(&format!("<foreignObject width='20' height='10' requiredExtensions='urn:private'/>{RIGHT}")), span(10, 20));
-    assert_eq!(pick(&format!("<foreignObject width='20' height='10'><p xmlns='http://www.w3.org/1999/xhtml'>label</p></foreignObject>{RIGHT}")), span(10, 20));
+    assert_eq!(pick(&format!("<foreignObject width='20' height='10'><p xmlns='http://www.w3.org/1999/xhtml' style='margin:0;width:7px;height:10px;background:red'/></foreignObject>{RIGHT}")), span(0, 7));
     let language = |value: &str| pick(&format!("<g systemLanguage='{value}'>{LEFT}</g>{RIGHT}"));
     assert_eq!([language("de"), language("de, en-GB"), language("EN"), language("")], [span(10, 20), span(0, 10), span(0, 10), span(10, 20)]);
     assert_eq!(pick("<g systemLanguage='fr'/>"), []);
@@ -120,7 +120,7 @@ fn svg_document_switch_selects_the_first_supported_child() {
     assert_eq!(row(&alone, 5), span(10, 20));
     let boxed = image("<linearGradient id='g'><stop offset='.5' stop-color='red'/><stop offset='.5' stop-color='blue'/></linearGradient><clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='.5' height='1'/></clipPath><g clip-path='url(#c)'><switch><rect width='20' height='10' fill='red'/><rect width='4' height='10'/></switch></g>");
     assert_eq!(row(&boxed, 5), span(0, 10));
-    assert!(error(&wrap("<foreignObject width='20' height='10'/>")).contains("foreignObject"));
+    assert_eq!(row(&image("<foreignObject width='20' height='10'/>"), 5), []);
 }
 
 #[test]

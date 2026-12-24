@@ -258,7 +258,10 @@ struct Open<'a> {
 
 /// Build the element tree. Inline fragments come from an HTML tree that has
 /// already assigned namespaces, so only documents resolve them here.
-pub(super) fn parse_xml(text: &str, document: bool, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
+pub(super) fn parse_xml(text: &str, document: bool, work: &mut Work<'_>) -> ImageResult<Vec<Node>> { read_xml(text, document, None, work) }
+
+/// Also copy a document with the elements of other namespaces.
+pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign::Tree>, work: &mut Work<'_>) -> ImageResult<Vec<Node>> {
     let text = text.trim_start_matches('\u{feff}');
     let bytes = text.as_bytes();
     let mut nodes = Vec::<Node>::new();
@@ -275,6 +278,7 @@ pub(super) fn parse_xml(text: &str, document: bool, work: &mut Work<'_>) -> Imag
             let end = at + text[at..].find('<').unwrap_or(bytes.len() - at);
             if let Some(open) = stack.last() {
                 let content = entities.text(&text[at..end], work)?;
+                if let Some(tree) = tree.as_deref_mut() { tree.text(&content)?; }
                 if let Some(parent) = open.node {
                     append_text(&mut nodes, parent, &content)?;
                 }
@@ -295,6 +299,7 @@ pub(super) fn parse_xml(text: &str, document: bool, work: &mut Work<'_>) -> Imag
         if text[at..].starts_with("<![CDATA[") {
             let end = text[at + 9..].find("]]>").ok_or("Unterminated SVG CDATA.")?;
             let open = stack.last().ok_or("SVG CDATA needs a containing element.")?;
+            if let Some(tree) = tree.as_deref_mut() { tree.text(&text[at + 9..at + 9 + end])?; }
             if let Some(parent) = open.node {
                 append_text(&mut nodes, parent, &text[at + 9..at + 9 + end])?;
             }
@@ -408,6 +413,7 @@ pub(super) fn parse_xml(text: &str, document: bool, work: &mut Work<'_>) -> Imag
                 return Err("Mismatched SVG XML closing tag.".into());
             }
             scopes.truncate(open.scopes);
+            if let Some(tree) = tree.as_deref_mut() { tree.close(); }
             continue;
         }
         if stack.len() >= MAX_DEPTH {
@@ -436,6 +442,10 @@ pub(super) fn parse_xml(text: &str, document: bool, work: &mut Work<'_>) -> Imag
             drawn &= own == Some(SVG_NAMESPACE);
             if stack.is_empty() && !drawn {
                 return Err("Unsupported SVG namespace.".into());
+            }
+            if let Some(tree) = tree.as_deref_mut() {
+                tree.open(local, own, &attrs, &namespace, drawn)?;
+                if self_closing { tree.close(); }
             }
         }
         let node = if drawn {

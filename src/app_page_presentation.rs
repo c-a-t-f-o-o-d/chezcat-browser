@@ -1,6 +1,7 @@
 //! Document-owner rendering. The shell supplies its viewport and admitted paint
 //! resources. The live document, forms and canvas pixels stay on their owning thread.
 use super::document_paint::DocumentPainter;
+pub(crate) use super::inline_svg::file_insets;
 use super::page_document::PageDocument;
 use super::*;
 use crate::javascript::ExecutionInterrupt;

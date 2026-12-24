@@ -10,6 +10,7 @@ use crate::image::{Drawing, DrawnElement, DrawnSource};
 #[path = "app_svg_foreign.rs"]
 mod foreign;
 pub(super) use foreign::Surroundings;
+pub(crate) use foreign::file_insets;
 
 pub(super) struct Source {
     content: std::sync::Arc<DrawnSource>,
@@ -680,7 +681,7 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
                 continue;
             };
             let insets = page.foreign.get_mut(&node).map_or_else(Default::default, |contents| {
-                let (insets, painted) = foreign::paint(contents, &content.elements, around, images, sources, status, started, interrupt);
+                let (insets, painted) = foreign::paint(contents, &|node| content.elements.iter().position(|element| element.node == node), around, images, sources, status, started, interrupt);
                 success &= painted;
                 insets
             });
@@ -770,6 +771,14 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
 #[allow(clippy::too_many_arguments)]
 pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>,
     images: &mut Images, sources: &mut HashMap<usize, Source>, files: &mut Files, status: &mut String, started: std::time::Instant,
+    interrupt: Option<&crate::javascript::ExecutionInterrupt>, layout: Option<&mut Option<css::CascadeOutput>>) -> bool {
+    refresh_sources_in(vec![0], document, forms, styles, cache, images, sources, files, status, started, interrupt, layout)
+}
+
+/// Read the drawings in parts of a document.
+#[allow(clippy::too_many_arguments)]
+fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>,
+    images: &mut Images, sources: &mut HashMap<usize, Source>, files: &mut Files, status: &mut String, started: std::time::Instant,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>, mut layout: Option<&mut Option<css::CascadeOutput>>) -> bool {
         let mut success=true;
         let mut previous = std::mem::take(sources);
@@ -778,15 +787,6 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
         let mut targets = Targets::default();
         let mut computed = layout.as_deref().and_then(Option::as_ref)
             .map(|cascade| Ok(cascade.computed_properties.clone()));
-        let mut stack = Vec::new();
-        if stack.try_reserve(1).is_err() {
-            for id in previous.keys() {
-                images.remove(id);
-            }
-            *status = "Inline SVG traversal reservation failed.".into();
-            return false;
-        }
-        stack.push(0);
         let mut visited = 0usize;
         while let Some(id) = stack.pop() {
             if interrupt.is_some_and(|signal| signal.is_cancelled()) { return false; }

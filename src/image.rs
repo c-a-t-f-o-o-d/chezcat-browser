@@ -28,7 +28,7 @@ pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
 pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, Film, Timeline as SvgTimeline};
 pub(crate) use svg::Sprite as SvgSprite;
-pub(crate) use svg::{decode_with_insets, slots as svg_slots, Inset, Insets, Placed, Slot};
+pub(crate) use svg::{decode_with_insets, slots as svg_slots, Inset, Insets, Placed, Place, Slot};
 pub(crate) use svg::{data_moves as svg_data_moves, LoadedPicture as SvgPicture};
 #[path = "image_tiff.rs"]
 mod tiff;

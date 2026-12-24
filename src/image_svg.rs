@@ -16,7 +16,7 @@ mod length;
 mod presentation;
 #[path="image_svg_xml.rs"]
 mod xml;
-use xml::parse_xml;
+use xml::{parse_xml, read_xml};
 pub(super) use xml::looks_like;
 #[path="image_svg_selector.rs"]
 mod selector;
@@ -36,7 +36,7 @@ use coverage::{clip_pixels, copied, fill, linear_light, mask_pixels, restore_out
 mod picture;
 #[path="image_svg_foreign.rs"]
 mod foreign;
-pub(crate) use foreign::{decode as decode_with_insets, slots, Inset, Insets, Placed, Slot};
+pub(crate) use foreign::{decode as decode_with_insets, slots, Inset, Insets, Place, Placed, Slot};
 #[path="image_svg_document.rs"]
 mod document;
 pub(crate) use document::content;
@@ -1953,7 +1953,7 @@ struct Renderer<'a> {
     /// What the animation elements change.
     frame: animation::Frame,
     /// The content of foreign elements, and the element of each node.
-    insets: Option<(&'a Insets, Vec<usize>)>,
+    insets: Option<(std::borrow::Cow<'a, Insets>, Vec<usize>)>,
 }
 
 impl Renderer<'_> {
@@ -2786,10 +2786,7 @@ impl Renderer<'_> {
             "image" => {
                 self.picture(index, style, matrix, pixels)?;
             }
-            "foreignObject" if self.geometry.is_some() => self.foreign(index, style, matrix, pixels)?,
-            "foreignObject" => {
-                return Err("SVG element \"foreignObject\" is not implemented in static image documents.".into())
-            }
+            "foreignObject" => self.foreign(index, style, matrix, pixels)?,
             "text" => {
                 let layout = self.text(index, style, matrix)?;
                 // Paint servers use the box of the complete text element.
@@ -2980,6 +2977,7 @@ fn rasterize(
     pixels.resize(count, 0);
     renderer.work.scissor = Rect::sized(width, height);
     let initial = Style { window: Some(renderer.root.1), ..Style::default() };
+    if geometry.is_none() { renderer.lay_out_file(data, target.used, &initial, matrix)?; }
     renderer.element(0, &initial, matrix, &mut pixels, None)?;
     check()?;
     Ok(SvgRaster::Painted(Bitmap {
@@ -3123,7 +3121,7 @@ fn prepare<'a>(
         }
     }
     let mut renderer = Renderer {
-        insets: target.insets.filter(|insets| !insets.is_empty()).map(|insets| (insets, foreign::numbered(&nodes))),
+        insets: target.insets.filter(|insets| !insets.is_empty()).map(|insets| (std::borrow::Cow::Borrowed(insets), foreign::numbered(&nodes))),
         styles: vec![Style::default(); nodes.len()],
         nodes,
         geometry,
@@ -3393,7 +3391,6 @@ mod tests {
             super::super::decode(source.as_bytes()).unwrap().pixels,
             vec![0xff000000; 4]
         );
-        reject("<foreignObject/>", "static");
         reject("<rect width='3'height='4'/>", "whitespace");
         reject("<rect width='3' width='4'/>", "Duplicate");
         reject("<title>&unknown;</title>", "character references");

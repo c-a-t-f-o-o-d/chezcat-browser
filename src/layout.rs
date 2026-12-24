@@ -105,7 +105,7 @@ mod grid_tracks;
 mod grid_track_tests;
 #[path = "layout_foreign.rs"]
 mod foreign;
-pub(crate) use foreign::ForeignContent;
+pub(crate) use foreign::{file_contents, ForeignContent};
 #[path = "layout_order.rs"]
 mod item_order;
 use grid::GridGroup;
