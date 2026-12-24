@@ -1,7 +1,7 @@
 //! Baselines of the document tree: whether the kept facts about nodes match
 //! the child lists after each kind of change, and the cost of building a tree.
-//! The node store keeps the parent and position of a node, and the script
-//! state keeps the order and the list of detached nodes.
+//! The node store keeps the parent and position of a node and the index of
+//! ids, and the script state keeps the list of detached nodes.
 use super::*;
 
 struct Realm { doc: Document, forms: Forms, page: Page }
@@ -48,9 +48,8 @@ fn derive(doc: &Document) -> Derived {
     derived
 }
 
-/// Every kept fact that differs from the child lists. The order counts
-/// only while the tree is not marked for a rebuild.
-fn differences(doc: &Document, state: &State) -> Vec<String> {
+/// Every fact that differs from what the child lists say.
+fn differences(doc: &Document, state: &mut State) -> Vec<String> {
     let derived = derive(doc);
     let mut found = derived.faults.clone();
     let name = |node: usize| match &doc.nodes[node].kind { NodeKind::Element { tag, .. } => format!("{tag} {node}"), NodeKind::Text(_) => format!("text {node}"), _ => format!("node {node}") };
@@ -66,7 +65,13 @@ fn differences(doc: &Document, state: &State) -> Vec<String> {
             found.push(format!("{}: position {:?}, listed at {}", name(node), doc.nodes.position(node), derived.slots[node]));
         }
     }
-    if !state.dirty && state.tree.order != derived.order { found.push(format!("order {:?}, listed as {:?}", state.tree.order, derived.order)); }
+    let order: Vec<_> = std::iter::successors(Some(0), |&node| doc.next_active(node)).collect();
+    if order != derived.order { found.push(format!("order {order:?}, derived {:?}", derived.order)); }
+    for id in doc.nodes.iter().enumerate().filter_map(|(node, _)| doc.dom_attr(node, "id")).filter(|id| !id.view().is_empty()) {
+        let first = derived.order.iter().copied().find(|&node| doc.dom_attr(node, "id") == Some(id));
+        let known = state.document_id(doc, id.view()).unwrap();
+        if known != first { found.push(format!("id {}: {known:?}, derived {first:?}", id.as_str())); }
+    }
     found
 }
 
@@ -123,25 +128,14 @@ const CHANGES: &[(&str, &str)] = &[
 
 #[test]
 fn tree_facts_are_right_after_each_kind_of_change() {
-    let parsed = Realm::new(crate::javascript::limits::BROWSER);
-    assert_eq!(differences(&parsed.doc, &parsed.page.state), Vec::<String>::new(), "a parsed document");
+    let mut parsed = Realm::new(crate::javascript::limits::BROWSER);
+    assert_eq!(differences(&parsed.doc, &mut parsed.page.state), Vec::<String>::new(), "a parsed document");
     let (mut unsupported, mut reported) = (Vec::new(), Vec::new());
     for &(name, source) in CHANGES {
-        // Once on an up-to-date tree and once on a tree that waits for its rebuild.
-        for stale in [false, true] {
-            let mut realm = Realm::new(crate::javascript::limits::BROWSER);
-            realm.page.state.rebuild_dom_tree(&realm.doc).unwrap();
-            realm.page.state.dirty = stale;
-            let name = format!("{name}{}", if stale { " on a stale tree" } else { "" });
-            if !realm.run(source) { unsupported.push(format!("{name}: {}", realm.last_log().lines().next().unwrap_or_default())); continue; }
-            let marked = if realm.page.state.dirty { "waits for a rebuild" } else { "claims to be current" };
-            let found = differences(&realm.doc, &realm.page.state);
-            if !found.is_empty() { reported.push(format!("{name}, {marked}: {}", found.join("; "))); }
-            realm.page.state.dirty = true;
-            realm.page.state.rebuild_dom_tree(&realm.doc).unwrap();
-            let found = differences(&realm.doc, &realm.page.state);
-            if !found.is_empty() { reported.push(format!("{name}, after a rebuild: {}", found.join("; "))); }
-        }
+        let mut realm = Realm::new(crate::javascript::limits::BROWSER);
+        if !realm.run(source) { unsupported.push(format!("{name}: {}", realm.last_log().lines().next().unwrap_or_default())); continue; }
+        let found = differences(&realm.doc, &mut realm.page.state);
+        if !found.is_empty() { reported.push(format!("{name}: {}", found.join("; "))); }
     }
     println!("changes {}, unsupported runs {}, with differences {}", CHANGES.len(), unsupported.len(), reported.len());
     unsupported.iter().for_each(|line| println!("UNSUPPORTED {line}"));

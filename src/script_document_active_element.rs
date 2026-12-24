@@ -16,8 +16,8 @@ impl Bridge<'_> {
                         .is_some_and(|node| matches!(node.kind, NodeKind::Element { .. }))
             });
             return Ok(focused
-                .or(self.state.tree.body)
-                .or(self.state.tree.document_element)
+                .or(self.doc.body())
+                .or(self.doc.root_element())
                 .map_or(Value::Null, |node| Value::Host(node_handle(node))));
         }
         // Inert documents and the represented read-only blank child have no

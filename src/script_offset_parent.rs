@@ -79,7 +79,7 @@ impl Bridge<'_> {
         if !self.doc.nodes.connected(node) {
             return Ok(offset.empty());
         }
-        if let Some(root) = self.state.tree.document_element {
+        if let Some(root) = self.doc.root_element() {
             if node == root && matches!(offset, Offset::Parent) {
                 return Ok(Value::Null);
             }

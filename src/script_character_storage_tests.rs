@@ -36,7 +36,7 @@ fn character_storage_constructors_admit_capacity_before_identity_and_copy_only_t
         assert!(page.state.dom.created.is_empty());
         page.begin_job();
         page.state.retained_limit += 1;
-        page.state.copy_work = copied + size_of::<Node>()+(nodes+1)+size_of::<Option<usize>>()+size_of::<usize>(); // paid spare slots still need record initialization
+        page.state.copy_work = copied + size_of::<Node>()+(nodes+1)*size_of::<[u32;2]>()+size_of::<Option<usize>>()+size_of::<usize>(); // paid spare slots still need record initialization
         Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }.create_dom_node(kind()).unwrap();
         assert_eq!(page.state.retained, before + cost);
         assert_eq!(page.state.copy_work, 0);
@@ -53,9 +53,9 @@ fn character_storage_baseline_and_shrinking_setters_refund_owned_buffers() {
     doc.nodes[text].kind = NodeKind::Text(wide("x", 64).into());
     doc.nodes[comment].kind = NodeKind::Comment(wide("y", 128).into());
     doc.title = wide("old", 32);
-    let baseline = document_bytes(&doc);
+    let baseline = document_bytes(&doc) - doc.nodes.fact_bytes();
     let (mut doc, mut forms, mut page) = start(doc);
-    let expected=baseline+page.state.tree_storage_bytes();
+    let expected=baseline+doc.nodes.fact_bytes()+page.state.node_sets_storage_bytes();
     assert_eq!(page.state.retained, expected);
     assert_eq!(node_bytes(&doc.nodes[text]), 64);
     assert_eq!(node_bytes(&doc.nodes[comment]), 128);

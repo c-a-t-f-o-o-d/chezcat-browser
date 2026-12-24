@@ -17,7 +17,7 @@ impl Bridge<'_> {
         if property=="innerText" && !self.html_inner_text_receiver(object) {return Ok(None);}
         if object==DOCUMENT && property=="title" {
             self.state.rebuild(self.doc)?;
-            return Ok(self.state.tree.title.map(node_handle));
+            return Ok(self.state.title_element(self.doc)?.map(node_handle));
         }
         if property=="text" && (self.title_receiver(object)||self.option_text_receiver(object)) { return Ok(Some(object)); }
         if self.textarea_default_value_member(object,property){self.validate_textarea_default_value(object).map_err(|(_,s)|s)?;return Ok(Some(object));}

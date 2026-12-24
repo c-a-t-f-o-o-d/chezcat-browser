@@ -143,7 +143,7 @@ fn native_dom_string_unreserved_inert_import_charges_all_owned_code_units_and_pr
     run(&mut doc,&mut forms,&mut page,"var unreserved=owner.createTextNode('\\ud800');");
     page.state.node_limit=limit;
     let Value::Host(source)=page.runtime.execute("unreserved;",&mut Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap() else {panic!("real source")};
-    let backing=|bridge:&Bridge<'_>|bridge.doc.nodes.capacity()*size_of::<Node>()+bridge.state.node_state_bytes()+bridge.state.node_sets_storage_bytes();
+    let backing=|bridge:&Bridge<'_>|bridge.doc.nodes.capacity()*size_of::<Node>()+bridge.doc.nodes.fact_bytes()+bridge.state.node_sets_storage_bytes();
     let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};
     let before=bridge.state.retained;let previous=backing(&bridge);
     let Value::Host(copy)=bridge.import_node(&[Value::Host(source),Value::Bool(true)],None).unwrap() else {panic!("real imported text")};

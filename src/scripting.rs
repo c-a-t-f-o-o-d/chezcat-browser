@@ -229,17 +229,6 @@ struct Event {
     timestamp: f64,
 }
 
-#[derive(Default)]
-struct Tree {
-    active: Vec<bool>,
-    order: Vec<usize>,
-    ids: Vec<(usize, usize)>,
-    body: Option<usize>,
-    head: Option<usize>,
-    title: Option<usize>,
-    document_element: Option<usize>,
-}
-
 /// The App supplies the displayed document's committed location. These values
 /// reflect its existing URL serialization; the content root and HTML base URL
 /// are deliberately not part of this script-visible snapshot.
@@ -453,8 +442,6 @@ struct State {
     validation_report:Option<Option<usize>>,
     #[cfg(test)]
     disable_event_factory: bool,
-    tree: Tree,
-    tree_stack: Vec<tree_order::Visit>,
     dirty: bool,
     // Committed DOM writes, including detached nodes; not native form values,
     // allocations, ordinary JS properties, layout work or resource completion.
@@ -578,8 +565,6 @@ impl State {
             validation_report:None,
             #[cfg(test)]
             disable_event_factory: false,
-            tree: Tree::default(),
-            tree_stack: Vec::new(),
             dirty: true,
             dom_commits: Some(0),
             limits: crate::javascript::limits::BROWSER,
@@ -967,10 +952,6 @@ impl State {
             prefix(label, 512),
             prefix(error, MAX_LOG_LINE - 520)
         ));
-    }
-
-    fn rebuild(&mut self, doc: &Document) -> Result<(), String> {
-        self.rebuild_dom_tree(doc)
     }
 
     fn reserve_dispatch_temporary<T>(&mut self,values:&mut Vec<T>,capacity:usize,other:usize)->Result<(),String> {
@@ -1947,6 +1928,10 @@ impl Page {
                 ..Outcome::default()
             };
         }
+        if let Err(error) = doc.nodes.index_ids(self.state.node_limit) {
+            self.state.error("JavaScript startup", &error);
+            return Outcome { errors: 1, ..Outcome::default() };
+        }
         self.state.retained = document_bytes(doc);
         self.state.retained_limit = self.state.retained.saturating_add(self.state.limits.host.retained_bytes);
         self.state.retained += self.state.stylesheets.source_metadata_bytes();
@@ -1982,8 +1967,9 @@ impl Page {
         // Classify before installing handlers so a listener refusal does not
         // leave later parser nodes with different preparation behavior.
         if doc.kind == crate::html::DocumentKind::Html {
-            for position in 0..self.state.tree.order.len() {
-                let node = self.state.tree.order[position];
+            let mut next = Some(0);
+            while let Some(node) = next {
+                next = doc.next_active(node);
                 if let Err(error) = self.state.work(1) {
                     self.state.error("Parser script preparation scan", &error);
                     break;
@@ -2009,8 +1995,9 @@ impl Page {
         // Compile each attribute as an ordinary function in this small global
         // environment. Legacy implicit form/element name scope is unsupported.
         // Handler compilation invokes no author code and cannot mutate tree order.
-        'handlers: for position in 0..self.state.tree.order.len() {
-            let node=self.state.tree.order[position];
+        let mut next = Some(0);
+        'handlers: while let Some(node) = next {
+            next = doc.next_active(node);
             if let Err(error) = self.state.work(1) {
                 self.state.error("inline handler scan", &error);
                 break;
@@ -2754,7 +2741,7 @@ impl Page {
         if input.down && input.key != "Escape" {
             self.notify_user_activation();
         }
-        let node = input.target.or(self.state.tree.body);
+        let node = input.target.or(doc.body());
         let target = node.map_or(DOCUMENT, node_handle);
         let event = if input.down { "keydown" } else { "keyup" };
         self.state.pending_keyboard = Some(input);
@@ -3081,7 +3068,7 @@ impl Page {
         }
         let node = node_index(target).ok_or("Unknown event target.")?;
         if !(allow_detached && self.state.detached_nodes.contains(&node))
-            && !self.state.tree.active.get(node).copied().unwrap_or(false)
+            && !doc.active(node)
             && !(tag(doc, node) == "script" && self.state.dom.created.contains(&node))
             && !(tag(doc, node) == "img" && self.state.images.entries.contains_key(&node))
         {
@@ -3247,8 +3234,9 @@ impl Bridge<'_> {
     fn image_at(&mut self, index: usize) -> Result<Option<usize>, String> {
         self.state.rebuild(self.doc)?;
         let mut found = 0usize;
-        for position in 0..self.state.tree.order.len() {
-            let node = self.state.tree.order[position];
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = self.doc.next_active(node);
             self.state.work(1)?;
             if tag(self.doc, node) == "img" {
                 if found == index {
@@ -3266,8 +3254,9 @@ impl Bridge<'_> {
             return Ok(None);
         }
         self.state.rebuild(self.doc)?;
-        for position in 0..self.state.tree.order.len() {
-            let node = self.state.tree.order[position];
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = self.doc.next_active(node);
             self.state.work(1)?;
             if tag(self.doc, node) == "img" {
                 if self.collection_element_named_match(node_handle(node),name)? {
@@ -3281,14 +3270,13 @@ impl Bridge<'_> {
     fn image_collection_get(&mut self, property: &str) -> Result<Value, String> {
         self.state.rebuild(self.doc)?;
         if property == "length" {
-            self.state.work(self.state.tree.order.len())?;
-            let length = self
-                .state
-                .tree
-                .order
-                .iter()
-                .filter(|&&node| tag(self.doc, node) == "img")
-                .count();
+            let mut length = 0usize;
+            let mut next = Some(0);
+            while let Some(node) = next {
+                next = self.doc.next_active(node);
+                self.state.work(1)?;
+                length += usize::from(tag(self.doc, node) == "img");
+            }
             return Ok(Value::Number(length as f64));
         }
         let node = if let Some(index) = collection_index(property) {
@@ -3311,7 +3299,7 @@ impl Bridge<'_> {
     fn node(&mut self, handle: u32) -> Result<usize, String> {
         self.state.rebuild(self.doc)?;
         let node = node_index(handle).ok_or("This is not an element handle.")?;
-        if (!self.state.tree.active.get(node).copied().unwrap_or(false)
+        if (!self.doc.active(node)
             && !self.state.detached_images.contains(&node)
             && !self.state.detached_nodes.contains(&node)
             && !self.state.dom.created.contains(&node))
@@ -3603,7 +3591,7 @@ impl Bridge<'_> {
             self.state.dom_committed();
         }
         self.apply_referrer_meta_change(referrer_policy);
-        if repaint_sheet || self.state.tree.active.get(node).copied().unwrap_or(false) {
+        if repaint_sheet || self.doc.active(node) {
             self.state.layout_changed();
         }
         if media_change{self.commit_media_source_change(node)?;}
@@ -3698,7 +3686,7 @@ impl Bridge<'_> {
     fn set_text_content(&mut self, node: usize, text: DomString) -> Result<(), String> {
         if !self.title_receiver(node_handle(node)) {return self.replace_main_text_content(node,text);}
         self.state.rebuild(self.doc)?;
-        if self.state.tree.title!=Some(node) {return self.replace_main_text_content(node,text);}
+        if self.state.title_element(self.doc)?!=Some(node) {return self.replace_main_text_content(node,text);}
         let display=self.normalized_title(&text)?.into_parts().0;
         let old=self.doc.title.capacity().min(self.state.retained);
         let new=display.capacity();
@@ -3816,7 +3804,7 @@ impl Bridge<'_> {
         if let Some(plan) = textarea_default { plan.commit(self.forms); }
         self.state.dirty = true;
         self.state.dom_committed();
-        if self.state.tree.active.get(node).copied().unwrap_or(false) {
+        if self.doc.active(node) {
             self.state.layout_changed();
         }
         Ok(())
@@ -3975,7 +3963,7 @@ impl Bridge<'_> {
         }
         let Some(node)=node_index(target)else{return Ok(false);};
         self.state.rebuild(self.doc)?;
-        Ok(self.state.tree.document_element==Some(node)||self.state.tree.body==Some(node))
+        Ok(self.doc.root_element()==Some(node)||self.doc.body()==Some(node))
     }
 
     fn event_listener(
@@ -9489,7 +9477,7 @@ impl Host for Bridge<'_> {
                 }
                 "title" => {
                     self.state.rebuild(self.doc)?;
-                    if let Some(node)=self.state.tree.title {
+                    if let Some(node)=self.state.title_element(self.doc)? {
                         return self.title_child_text(node_handle(node),true).map(Self::dom_string_owned);
                     }
                     if self.doc.title.len() > self.state.limits.host.string_bytes {
@@ -9501,9 +9489,9 @@ impl Host for Bridge<'_> {
                 "body" | "head" | "documentElement" => {
                     self.state.rebuild(self.doc)?;
                     let node = match property {
-                        "body" => self.state.tree.body,
-                        "head" => self.state.tree.head,
-                        _ => self.state.tree.document_element,
+                        "body" => self.doc.body(),
+                        "head" => self.doc.head(),
+                        _ => self.doc.root_element(),
                     };
                     Ok(node.map_or(Value::Null, |node| Value::Host(node_handle(node))))
                 }
@@ -9544,12 +9532,12 @@ impl Host for Bridge<'_> {
         match property {
             "tagName" | "nodeName" => self.string(&dom_tree::element_node_name(self.doc, node)),
             "nodeType" => Ok(Value::Number(1.0)),
-            "isConnected" => Ok(Value::Bool(self.state.tree.active[node])),
+            "isConnected" => Ok(Value::Bool(self.doc.active(node))),
             "parentElement" => self.element_parent(node, false),
             "parentNode" => self.element_parent(node, true),
             "ownerDocument" => Ok(Value::Host(DOCUMENT)),
             "clientWidth" | "clientHeight" | "clientLeft" | "clientTop" | "offsetWidth" | "offsetHeight" => {
-                let is_root = self.state.tree.document_element == Some(node);
+                let is_root = self.doc.root_element() == Some(node);
                 let offset=matches!(property,"offsetWidth"|"offsetHeight");
                 let value = if offset && !self.doc.nodes.connected(node) {0.0}
                 else if let Some(geometry) = &mut self.state.geometry {
@@ -9976,21 +9964,12 @@ impl Host for Bridge<'_> {
             return Ok(());
         }
         if object == DOCUMENT && property == "title" {
-            // A tree rebuild can refund old index backing. When even all that
-            // credit and the old display buffer cannot fit the incoming value,
-            // refuse before touching the currently charged topology cache.
-            let mut credit=self.doc.title.capacity();
-            if self.state.dirty {
-                credit=credit.saturating_add(self.state.node_state_bytes())
-                    .saturating_add(self.state.order_bytes())
-                    .saturating_add(self.state.tree.ids.capacity().saturating_mul(size_of::<(usize,usize)>()))
-                    .saturating_add(self.state.tree_stack.capacity().saturating_mul(size_of::<tree_order::Visit>()));
-            }
+            let credit=self.doc.title.capacity();
             if value.bytes()>self.state.retained_limit.saturating_sub(self.state.retained.saturating_sub(credit)) {
                 return Err("Document title exceeds the retained text allowance.".into());
             }
             self.state.rebuild(self.doc)?;
-            if let Some(node)=self.state.tree.title {return self.set_title_text(node_handle(node),&value);}
+            if let Some(node)=self.state.title_element(self.doc)? {return self.set_title_text(node_handle(node),&value);}
             let value = self.text(&value)?;
             self.state
                 .replace_storage(self.doc.title.capacity(), value.capacity(), value.len())?;

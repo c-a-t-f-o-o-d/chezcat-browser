@@ -377,7 +377,7 @@ impl Bridge<'_> {
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&old);
         self.commit_main_nodes(node_growth);
         // No fallible operation follows publication of the new child list.
-        for old in old { self.state.detached_nodes.insert(old); self.state.tree.active[old] = false; }
+        for old in old { self.state.detached_nodes.insert(old); }
         self.add_empty_main_nodes(count);
         self.doc.nodes.replace_children(node, children);
         for (offset, mut item) in staged.nodes.into_iter().skip(1).enumerate() {

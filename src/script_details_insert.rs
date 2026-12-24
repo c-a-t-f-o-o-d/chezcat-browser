@@ -220,7 +220,7 @@ impl Bridge<'_> {
     }
 
     fn details_insertion_destination(&self, parent: usize) -> bool {
-        (self.state.tree.active.get(parent) == Some(&true)
+        (self.doc.active(parent)
             || self.state.detached_nodes.contains(&parent) && self.dom_accessible(parent))
             && !self.doc.inert_children(parent)
     }
@@ -243,7 +243,7 @@ impl Bridge<'_> {
 
 impl State {
     fn detached_details_tree(&mut self, doc: &Document, parent: usize) -> Result<Option<usize>, String> {
-        if self.tree.active.get(parent) == Some(&true) {
+        if doc.active(parent) {
             Ok(None)
         } else {
             self.native_dom_tree_root(doc, parent).map(Some)
@@ -301,9 +301,10 @@ fn project_insertion_closures<'a>(
             seed(state, member.node, member.name)?;
         }
     } else {
-        for index in 0..state.tree.order.len() {
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = doc.next_active(node);
             state.work(1)?;
-            let node = state.tree.order[index];
             if let Some(name) = named_open_details(doc, state, node)? {
                 seed(state, node, name)?;
             }

@@ -53,7 +53,7 @@ impl Page {
     }
 
     pub(crate) fn prepare_environment_image(&mut self, doc: &Document, node: usize, source: &str, network_attempt: bool) -> Result<Option<u64>, String> {
-        if !doc.nodes.connected(node) || self.state.tree.active.get(node) != Some(&true) { return Ok(None); }
+        if !doc.active(node) { return Ok(None); }
         if network_attempt && self.state.images.attempts >= MAX_IMAGE_REQUESTS { return Err("Dynamic image attempt limit reached.".into()); }
         let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1))
             .ok_or("Image request generation exhausted.")?;
@@ -73,7 +73,7 @@ impl Page {
     }
 
     pub(crate) fn environment_image_node_active(&self, doc: &Document, node: usize) -> bool {
-        doc.nodes.connected(node) && self.state.tree.active.get(node) == Some(&true)
+        doc.active(node)
     }
 
     pub(crate) fn environment_image_loaded(&self, doc: &Document, node: usize, generation: u64) -> bool {
@@ -184,7 +184,7 @@ impl Bridge<'_> {
             needs_selection |= crate::image_selection::has_srcset_tokens(list);
         }
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html
-            || self.doc.nodes.connected(node) && !self.state.tree.active[node]
+            || self.doc.nodes.connected(node) && !self.doc.active(node)
             || needs_selection {
             return Err("Dynamic image source updates for foreign, srcset or picture selection are not implemented.".into());
         }
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn image_connection_preflight_preserves_tree_on_attempt_failure() {
         let (mut doc, mut forms, mut page, _) = fixture();
-        let body = page.state.tree.body.unwrap();
+        let body = doc.body().unwrap();
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
         let Value::Host(handle) = bridge.create_image(&[]).unwrap() else { unreachable!() };
         let node = node_index(handle).unwrap();
@@ -349,7 +349,9 @@ mod tests {
         bridge.doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign;
         assert!(bridge.image_source_change(node, Some("/forbidden.ppm".into())).is_err());
         bridge.doc.nodes[node].namespace = crate::html::Namespace::Html;
-        bridge.state.tree.active[node] = false;
+        let parent = bridge.doc.nodes.parent(node).unwrap();
+        let NodeKind::Element { tag, .. } = &mut bridge.doc.nodes[parent].kind else { unreachable!() };
+        *tag = "template".into();
         assert!(bridge.image_source_change(node, Some("/forbidden.ppm".into())).is_err());
         assert_eq!(bridge.doc.attr(node, "src"), Some("/one.ppm"));
         assert!(!bridge.state.images.has_changes());

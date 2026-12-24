@@ -35,16 +35,7 @@ impl Bridge<'_>{
   if query.is_empty(){return Ok(Value::Null);}
   if object==DOCUMENT{
    self.state.rebuild(self.doc)?;
-   // Retain the existing logarithmic index for ordinary native queries. Verify
-   // its actual value: a raw-unit projection must not hide a later real match.
-   if let DomStringRef::Scalar(id)=query{if id.len()<=self.state.limits.host.string_bytes{
-    let Some(node)=self.state.document_id(self.doc,id)?else{return Ok(Value::Null);};
-    if self.identifier_matches(node_handle(node),query)?{return Ok(Value::Host(node_handle(node)));}
-   }}
-   // Native order already excludes unsupported parser/lifecycle backings and
-   // disconnected roots. Raw/large queries avoid scalar ID projection aliases.
-   for at in 0..self.state.tree.order.len(){self.state.work(1)?;let index=self.state.tree.order[at];if index==0{continue;}let node=node_handle(index);if self.identifier_matches(node,query)?{return Ok(Value::Host(node));}}
-   return Ok(Value::Null);
+   return Ok(self.state.document_id(self.doc,query)?.map_or(Value::Null,|node|Value::Host(node_handle(node))));
   }
   if self.inert_node_type(object).is_none()&&!self.is_frame_handle(object){self.state.rebuild(self.doc)?;}
   let mut stack=self.equality_children(object)?;stack.reverse();let maximum=self.doc.nodes.len().checked_add(self.inert_node_count()).and_then(|n|n.checked_add(self.state.blank_frame_nodes)).and_then(|n|n.checked_add(1)).ok_or("Identifier traversal bound overflow.")?;let mut visited=0usize;

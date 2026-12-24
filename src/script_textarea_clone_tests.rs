@@ -260,7 +260,7 @@ fn snapshot(doc: &Document, forms: &Forms, page: &Page) -> Snapshot {
     Snapshot {
         nodes: format!("{:?}", doc.nodes),
         parents: doc.nodes.parents().clone(),
-        active: page.state.tree.active.clone(),
+        active: (0..doc.nodes.len()).map(|node| doc.active(node)).collect(),
         connected: doc.nodes.connections(),
         created: page.state.dom.created.iter().collect(),
         detached: page.state.detached_nodes.iter().collect(),

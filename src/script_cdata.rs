@@ -22,7 +22,7 @@ mod storage_tests{
  fn native_cdata_actual_owned_storage_stable_slot_and_inert_capacity_fallback(){
   let mut doc=crate::html::parse("<!doctype html><html><body></body></html>");doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::new();assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
   let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let Value::Host(owner)=bridge.create_xml_document(MAIN_IMPLEMENTATION,&[Value::Null,Value::String(String::new())]).unwrap()else{panic!("real XML")};
-  let backing=|b:&Bridge<'_>|b.doc.nodes.capacity()*size_of::<Node>()+b.state.node_state_bytes()+b.state.node_sets_storage_bytes()+b.state.inert_documents.backing_bytes();
+  let backing=|b:&Bridge<'_>|b.doc.nodes.capacity()*size_of::<Node>()+b.doc.nodes.fact_bytes()+b.state.node_sets_storage_bytes()+b.state.inert_documents.backing_bytes();
   for parked in [true,false]{
    if !parked{bridge.state.node_limit=bridge.doc.nodes.len();}
    let before=(bridge.state.retained,backing(&bridge),bridge.doc.nodes.len());let text=String::from("payload");let payload=text.capacity()+size_of::<Node>()+2*size_of::<usize>();

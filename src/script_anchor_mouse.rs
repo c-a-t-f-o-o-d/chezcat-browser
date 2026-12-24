@@ -32,9 +32,9 @@ impl Page {
             Some("Only primary and middle anchor release input is supported.")
         } else if ![input.client_x,input.client_y,input.screen_x,input.screen_y].iter().all(|value|value.is_finite()) {
             Some("Native anchor mouse coordinates must be finite.")
-        } else if !doc.nodes.get(target).is_some_and(|node|node.namespace==crate::html::Namespace::Html
+        } else if !doc.nodes.get(target).is_some_and(|node|matches!(node.namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg)
             && matches!(&node.kind,NodeKind::Element{tag,..} if tag=="a")) {
-            Some("Native anchor input requires a genuine HTML anchor.")
+            Some("Native anchor input requires a genuine HTML or SVG anchor.")
         } else { None };
         if let Some(error) = invalid {
             self.state.error("Anchor mouse input", error);
@@ -55,7 +55,7 @@ impl Page {
             self.state.error("Anchor mouse input",&error);
             return Outcome { prevented:true,errors:self.state.errors.saturating_sub(before),..Outcome::default() };
         }
-        if !self.state.tree.active.get(target).copied().unwrap_or(false)
+        if !doc.active(target)
             || !doc.nodes.connected(target) {
             self.state.error("Anchor mouse input","The anchor is no longer connected.");
             return Outcome { prevented:true,errors:self.state.errors.saturating_sub(before),..Outcome::default() };

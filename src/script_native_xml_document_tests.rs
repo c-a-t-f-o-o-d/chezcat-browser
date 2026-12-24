@@ -54,7 +54,7 @@ fn html_head_title_element_numeric_limits_and_atomic_display_recovery() {
     assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
     let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};
     bridge.state.rebuild(bridge.doc).unwrap();
-    let title=bridge.state.tree.title.unwrap();
+    let title=bridge.state.title_element(bridge.doc).unwrap().unwrap();
     let old=bridge.doc.nodes[title].children.clone();
     let limit=bridge.state.limits.host.string_bytes;
     bridge.state.limits.host.string_bytes=1;

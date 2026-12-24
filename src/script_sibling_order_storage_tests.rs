@@ -25,11 +25,11 @@ fn sibling_order_detached_deep_clone_queries_use_complete_real_topology_without_
 fn sibling_order_empty_text_replacement_preserves_existing_paid_slot_rows() {
     let(mut doc,mut forms,mut page)=page();
     let source=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{tag,..}if tag=="div")).unwrap();
-    let count=doc.nodes.len();let capacity=doc.nodes.positions().capacity();let bytes=doc.nodes.fact_bytes()+page.state.node_state_bytes();
+    let count=doc.nodes.len();let capacity=doc.nodes.positions().capacity();let bytes=doc.nodes.fact_bytes();
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
     bridge.set_text_content(source,String::new().into()).unwrap();
     assert_eq!(bridge.doc.nodes.len(),count);assert_eq!(bridge.doc.nodes.positions().len(),count);
-    assert_eq!(bridge.doc.nodes.positions().capacity(),capacity);assert_eq!(bridge.doc.nodes.fact_bytes()+bridge.state.node_state_bytes(),bytes);
+    assert_eq!(bridge.doc.nodes.positions().capacity(),capacity);assert_eq!(bridge.doc.nodes.fact_bytes(),bytes);
     assert!(bridge.state.dirty);bridge.state.rebuild(bridge.doc).unwrap();
     assert_eq!(bridge.doc.nodes.positions().len(),count);
 }

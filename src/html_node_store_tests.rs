@@ -18,7 +18,7 @@ impl<'a> IntoIterator for &'a mut NodeStore {
 impl NodeStore {
     pub(super) fn facts(&self) -> &Facts {
         let Some(derived) = &self.written.0 else { return &self.facts };
-        derived.get_or_init(|| { let mut facts = Facts::default(); facts.derive(&self.nodes); facts })
+        derived.get_or_init(|| { let mut facts = Facts { ids: self.facts.ids.clone(), ..Facts::default() }; facts.derive(&self.nodes); facts })
     }
 
     pub(super) fn update(&mut self) { if self.written.0.take().is_some() { self.facts.derive(&self.nodes); } }
@@ -154,7 +154,7 @@ fn operations_of_an_admitted_change_keep_the_facts() {
 fn larger_buffers_keep_nodes_and_facts() {
     let mut store = sample();
     let before = format!("{store:?}");
-    store.grow(Backing { nodes: Some(Vec::with_capacity(40)), parents: Some(Vec::with_capacity(41)), positions: Some(Vec::with_capacity(42)) });
+    store.grow(Backing { nodes: Some(Vec::with_capacity(40)), parents: Some(Vec::with_capacity(41)), positions: Some(Vec::with_capacity(42)), id_links: None });
     assert_eq!(format!("{store:?}"), before);
     assert!(store.capacity() >= 40 && store.fact_bytes() >= 41 * size_of::<Option<usize>>() + 42 * size_of::<usize>());
     check(&store);
@@ -195,6 +195,43 @@ fn random_changes_keep_the_facts_and_the_order() {
         }
     }
     assert!(done > 1_000 && refused > 100, "{done} done, {refused} refused");
+}
+
+#[test]
+fn the_id_index_follows_every_change_of_an_attribute() {
+    fn element(id: Option<&str>) -> NodeKind {
+        let attrs = id.map(|id| Attribute::unqualified("id".into(), id.to_owned())).into_iter().collect();
+        NodeKind::Element { tag: "p".into(), id: None, href: None, attrs, expanded_name: Default::default() }
+    }
+    let names = ["a", "b", "c", "", "long id \u{20ac}"];
+    let mut store = NodeStore::default();
+    for node in 0..12 { store.create(element((node % 2 == 0).then(|| names[node % 5])), Namespace::Html).unwrap(); }
+    // Two lists only, so that different ids meet in one.
+    store.index_ids(8).unwrap();
+    let bytes = store.fact_bytes();
+    let mut seed = 0x2545_f491u32;
+    let mut random = |bound: usize| { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as usize % bound };
+    for step in 0..4_000 {
+        let (node, id) = (random(store.len()), names[random(5)]);
+        let NodeKind::Element { attrs, .. } = &store[node].kind else { unreachable!() };
+        let slot = attrs.iter().position(|attribute| attribute.name.html_is("id"));
+        match random(7) {
+            0 => { store.set_attribute(node, slot, Attribute::unqualified("id".into(), id.to_owned())); }
+            1 => { if let Some(slot) = slot { store.take_attribute(node, slot).unwrap(); } }
+            2 => { store.remove_attribute(node, "id"); }
+            3 => { if slot.is_none() { store.add_attribute(node, Attribute::unqualified("id".into(), id.to_owned()), None, None).unwrap(); } }
+            4 => { store.swap_record(node, &mut Node { kind: element(Some(id)), namespace: Namespace::Html, children: Vec::new() }); }
+            5 => { if store.len() < 20 { store.add(element(Some(id)), Namespace::Html); } }
+            _ => { if store.len() > 8 && step % 5 == 0 { store.truncate(store.len() - 1); } }
+        }
+        for id in names {
+            let has = |node: &usize| super::super::node_ids::id(&store[*node]).is_some_and(|known| known.equals(id));
+            let mut found: Vec<_> = store.id_candidates(DomStringRef::Scalar(id)).filter(has).collect();
+            found.sort_unstable();
+            assert_eq!(found, (0..store.len()).filter(has).collect::<Vec<_>>(), "{id:?} after step {step}");
+        }
+    }
+    assert!(store.fact_bytes() >= bytes);
 }
 
 #[test]

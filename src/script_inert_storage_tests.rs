@@ -20,7 +20,7 @@ fn inert_leaf_identity_joint_storage_copy_refusal_and_paid_native_slot() {
     let Value::Host(owner) = bridge.create_inert_document(&[]).unwrap() else { panic!("owner") };
     let snapshot = |bridge: &Bridge<'_>| (
         bridge.state.retained, bridge.doc.nodes.len(), bridge.doc.nodes.capacity(),
-        bridge.state.inert_documents.backing_bytes(), bridge.doc.nodes.fact_bytes() + bridge.state.node_state_bytes(),
+        bridge.state.inert_documents.backing_bytes(), bridge.doc.nodes.fact_bytes(),
         bridge.state.node_sets_storage_bytes(), bridge.state.inert_documents.entries.len(),
         bridge.state.inert_documents.generated.len(), bridge.state.inert_documents.adopted.len(),
     );
@@ -55,7 +55,7 @@ fn inert_clone_identity_joint_backing_refusal_and_exact_owned_payload() {
     bridge.set_template_html(node_handle(template),"<b>x</b><i>y</i>").unwrap();
     let Value::Host(source)=bridge.template_content(node_handle(template)).unwrap() else {panic!("source")};
     let snapshot=|bridge:&Bridge<'_>| (bridge.state.retained,bridge.doc.nodes.len(),bridge.doc.nodes.capacity(),
-        bridge.state.inert_documents.backing_bytes(),bridge.state.node_state_bytes(),bridge.state.node_sets_storage_bytes(),
+        bridge.state.inert_documents.backing_bytes(),bridge.doc.nodes.fact_bytes(),bridge.state.node_sets_storage_bytes(),
         bridge.state.inert_documents.entries.len(),bridge.state.inert_documents.generated.len(),bridge.state.inert_documents.adopted.len());
     let before=snapshot(&bridge);
     let limit=bridge.state.retained_limit;
