@@ -34,7 +34,7 @@ impl Engine<'_> {
         let decorations = self
             .decorations
             .iter()
-            .fold(0usize, |sum, entry| sum.saturating_add(entry.items.len()));
+            .fold(0usize, |sum, entry| sum.saturating_add(entry.count));
         let edges = self
             .doc
             .nodes
@@ -185,7 +185,7 @@ impl Engine<'_> {
         self.opacity_items = vec![0; items];
         for (index, item) in self.layout.items.iter().enumerate() {
             let owner = match item {
-                PaintItem::Text(run) => self.run_nodes[*run],
+                PaintItem::Text(run) => self.layout.runs[*run].node,
                 PaintItem::Control(control) => self.layout.controls[*control].node,
                 PaintItem::Image { node, .. } | PaintItem::Background { node, .. } => *node,
                 _ => owners[index],

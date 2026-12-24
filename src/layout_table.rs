@@ -305,7 +305,7 @@ impl Engine<'_> {
                         content.end.boxes =
                             content.end.boxes.saturating_sub(1).max(content.start.boxes);
                         if self.anchor_label(node).is_some() {
-                            content.start.anchors += 1;
+                            content.start.leaves.anchors += 1;
                         }
                         self.move_span(content, 0, offset);
                     }

@@ -1,0 +1,867 @@
+//! Inline layout: words, spaces and inline boxes are placed on lines.
+use super::*;
+
+impl Engine<'_> {
+    pub(super) fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
+        let available = (self.flow.right - self.flow.left).max(1);
+        let margin = self.edges(style.margin, available, style, true);
+        let padding = self.edges(style.padding, available, style, false);
+        let border = self.border(style, available);
+        let horizontal = padding[1] + padding[3] + border[1] + border[3];
+        let room = (available - margin[1] - margin[3] - horizontal).max(0);
+        let width = self
+            .dimension(style.width, Some(available), style, horizontal)
+            .unwrap_or_else(|| {
+                // Intrinsic widths are needed only for automatic shrink-to-fit.
+                let intrinsic = self.intrinsic(index, depth);
+                room.max((intrinsic.minimum - horizontal).max(0))
+                    .min((intrinsic.preferred - horizontal).max(0))
+            });
+        let width = self
+            .constrained(
+                width,
+                style.min_width,
+                style.max_width,
+                Some(available),
+                style,
+                horizontal,
+            )
+            .min(MAX_WIDTH);
+        let outer_width = width + horizontal;
+        let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
+            self.flow.pending_space_width
+        } else {
+            0
+        };
+        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
+            && !self.flow.atoms.is_empty()
+            && self.flow.x + gap + margin[3] + outer_width + margin[1] > self.flow.right
+        {
+            self.finish_line(false, 0);
+        } else {
+            self.flow.x += gap;
+        }
+        let x = self.flow.x + margin[3];
+        let y = self.flow.y + margin[0];
+        let minimum_line_height = self.line_metrics(style);
+        let previous = std::mem::replace(
+            &mut self.flow,
+            Flow::new(0, outer_width.max(1), 0, style.align, style.white_space, minimum_line_height),
+        );
+        let previous_context = self.inline_context.replace(index);
+        let separator = self.pending_separator;
+        let start = self.mark();
+        let used = self.inline_block_style(style, padding, border, width, previous.definite_height);
+        self.block(index, &used, link, depth);
+        let height = self.flow.y.max(0);
+        let span = Span {
+            start,
+            end: self.mark(),
+        };
+        // Clamp the selected scroll-container baseline to its border box.
+        let baseline = if style.display==Display::InlineFlex {
+            let synthesized=height.saturating_add(margin[2]);
+            let selected=self.inline_flex_baseline(index,synthesized);
+            if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
+        }
+            else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
+            else if let Some(baseline)=self.boxes.get(index).and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
+            else {self.atoms[start.atoms..span.end.atoms]
+            .iter()
+            .filter(|atom| atom.context == Some(index))
+            .max_by_key(|atom| atom.line)
+            .map_or(height.saturating_add(margin[2]), |atom| atom.y + atom.ascent)};
+        if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
+            first.separator_before = if start.leaves.runs == 0 { "" } else { separator };
+            self.pending_separator = "";
+        } else {
+            self.pending_separator = separator;
+        }
+        self.flow = previous;
+        self.inline_context = previous_context;
+        self.move_span(span, x, y);
+        self.used_margins.insert(index,margin);
+        self.atoms.push(Atom {
+            hanging_barrier_after: false,
+            kind: AtomKind::InlineBlock(span),
+            x,
+            y,
+            width: outer_width,
+            height,
+            ascent: baseline,
+            line: self.line_number,
+            link,
+            control: self.active_label.filter(|_| link.is_none()),
+            context: self.inline_context,
+        });
+        self.flow.atoms.push(self.atoms.len() - 1);
+        if !style.skip_contents && !self.closed_details.contains_key(&index) {
+            self.retain_inline_strut();
+        }
+        self.flow.x = (x + outer_width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        self.flow.ascent = self.flow.ascent.max(baseline + margin[0]);
+        self.flow.descent = self.flow.descent.max(height - baseline + margin[2]);
+        self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
+        self.flow.space_pending = false;
+        // The completed outer atom is independent of its inner flow's lines.
+        // This witnesses outer admission, not complete inner traversal.
+        self.last_inline_unforced = (!style.skip_contents && !self.closed_details.contains_key(&index)
+            && !self.finished()).then_some((index, false));
+    }
+
+    pub(super) fn inline(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
+        self.inline_boxes[index] = true;
+        let parent_white_space = self.flow.white_space;
+        let parent_inline_strut = self.flow.inline_strut;
+        if !style.skip_contents && !self.closed_details.contains_key(&index) {
+            let (ascent, descent) = self.line_metrics(style);
+            self.flow.inline_strut = Some(parent_inline_strut.map_or((ascent, descent),
+                |(a, d)| (a.max(ascent), d.max(descent))));
+        }
+        self.flow.white_space = style.white_space;
+        let available = (self.flow.right - self.flow.left).max(1);
+        let padding = self.edges(style.padding, available, style, false);
+        let margin = self.edges(style.margin, available, style, true);
+        let border = self.border(style, available);
+        let before = self.drawn;
+        let start = self.atoms.len();
+        let start_line = self.flow.completed_lines;
+        let start_y = self.flow.y;
+        let mut strut_only_subtree = true;
+        let mut unforced_subtree = true;
+        if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
+        self.flow.x = self
+            .flow
+            .x
+            .saturating_add(padding[3] + border[3] + margin[3])
+            .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        for &child in self.layout_children(index) {
+            if self.finished() { break; }
+            // Accept only this completed child, never a stale result from an
+            // earlier walk or an unvisited/refused suffix. No extra tree scan.
+            self.last_inline_unforced = None;
+            self.walk(child, link, depth + 1);
+            let unforced = if depth < MAX_DEPTH && child < self.styles.len() {
+                self.doc.nodes.get(child).and_then(|node| match &node.kind {
+                    NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => Some(true),
+                    NodeKind::Text(text) | NodeKind::Cdata(text) if text.is_empty() => Some(true),
+                    NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Element { .. } =>
+                        self.last_inline_unforced.filter(|(node, _)| *node == child)
+                            .map(|(_, strut_only)| strut_only),
+                    _ => None,
+                })
+            } else { None };
+            strut_only_subtree &= unforced == Some(true);
+            unforced_subtree &= unforced.is_some();
+            if self.finished() {
+                break;
+            }
+        }
+        // Newly emitted atoms on the same unsaturated line also retain the
+        // enclosing inline's first-font strut. With a zero block minimum,
+        // exact unforced outcomes exclude invisible zero-height line breaks.
+        // Wrapped or forced subtrees remain outside this bounded witness.
+        let occupied_line = self.flow.completed_lines == start_line && start_line < usize::MAX
+            && self.flow.y == start_y
+            && (self.flow.minimum_line_height > 0 || unforced_subtree) && start_y < MAX_HEIGHT
+            && self.flow.atoms.last().is_some_and(|atom| *atom >= start)
+            && !style.skip_contents && !self.closed_details.contains_key(&index);
+        // Without inline-axis edges, strut-only output adds no atom and an
+        // otherwise empty line remains phantom.
+        if (strut_only_subtree || occupied_line) && !self.finished() {
+            let (ascent, descent) = self.line_metrics(style);
+            self.flow.ascent = self.flow.ascent.max(ascent);
+            self.flow.descent = self.flow.descent.max(descent);
+            self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+            // Inline-axis edges prevent an empty line from being phantom.
+            // An admitted zero-glyph atom gives decorations a real fragment
+            // without adding DOM text, glyph ink or advance of its own.
+            if strut_only_subtree && [padding[1], padding[3], border[1], border[3], margin[1], margin[3]]
+                .iter().any(|edge| *edge != 0)
+            {
+                self.flow.empty_inline_predecessor = self.flow.atoms.last().copied()
+                    .and_then(|index| match self.atoms[index].kind {
+                        AtomKind::Text(run) if self.leaves.runs[run].text.is_empty() =>
+                            self.flow.empty_inline_predecessor,
+                        _ => Some(index),
+                    });
+                self.place_text(String::new(), style, link);
+            }
+        }
+        if padding[1] != 0 || border[1] != 0 { self.hanging_edge_barrier(); }
+        self.flow.x = self
+            .flow
+            .x
+            .saturating_add(padding[1] + border[1] + margin[1])
+            .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        // Final atom positions include descendants of a nested inline. Use
+        // their union for the inline's bounding readback, including wrappers
+        // that contain only child elements and no direct text node.
+        if self.doc.scripting_enabled && start < self.atoms.len() && !self.finished()
+            && self.doc.nodes[index].namespace == crate::html::Namespace::Html
+        {
+            self.text_inline_boxes.push(TextInlineBox {
+                node: index,
+                edges: std::array::from_fn(|i| padding[i] + border[i]),
+            });
+        }
+        if self.decorations.len() < 8_192
+            && (style.background.is_some()
+                || border.iter().any(|width| *width > 0)
+                || ((link.is_some() || self.active_label.is_some())
+                    && padding.iter().any(|n| *n > 0)))
+        {
+            self.decorations.push(Decoration {
+                node: index,
+                radius: 0.0,
+                before,
+                depth,
+                start,
+                end: self.atoms.len(),
+                background: style.background,
+                border,
+                padding,
+                colors: style.border_color.map(|color| color.unwrap_or(style.color)),
+                alpha: style.border_alpha,
+                fragments: Vec::new(),
+                count: 0,
+                context: self.inline_context,
+                link,
+                control: self.active_label.filter(|_| link.is_none()),
+            });
+        }
+        self.flow.white_space = parent_white_space;
+        self.flow.inline_strut = parent_inline_strut;
+        // Suppressed/projected children are not a fully visited subtree proof.
+        self.last_inline_unforced = (unforced_subtree && !style.skip_contents
+            && !self.closed_details.contains_key(&index) && !self.finished())
+            .then_some((index, strut_only_subtree));
+    }
+
+    pub(super) fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
+        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
+            let unforced = self.pre_text(text, style, link);
+            return unforced.then_some(text.is_empty());
+        }
+        let mut strut_only = true;
+        let mut unforced = true;
+        let mut word = String::new();
+        let mut characters = text.chars().peekable();
+        while let Some(character) = characters.next() {
+            if matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(character, '\r' | '\n') {
+                strut_only = false;
+                unforced = false;
+                if character == '\r' && characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                if !word.is_empty() {
+                    self.word(&word, style, link, false);
+                    word.clear();
+                }
+                self.finish_line(true, self.line_height(style));
+                self.separate("\n");
+                if self.finished() { return None; }
+                continue;
+            }
+            if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
+                if !word.is_empty() {
+                    self.word(&word, style, link, false);
+                    word.clear();
+                }
+                if !self.flow.space_pending { self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
+                self.flow.space_pending = true;
+                self.separate(" ");
+                if self.finished() {
+                    return None;
+                }
+            } else {
+                strut_only = false;
+                word.push(character);
+            }
+        }
+        if !word.is_empty() {
+            self.word(&word, style, link, true);
+        }
+        (unforced && !self.finished()).then_some(strut_only)
+    }
+
+    /// Scan admitted word units, including bounded collapsed Latin-1 letters.
+    /// Restart native metrics at real lines/runs; general segmentation stays separate.
+    pub(super) fn emergency_ascii(&mut self, text: &str, style: &Style, link: Option<usize>) {
+        let font = self.font_spec(style);
+        let advance = self.space_width(style);
+        let letter = self.letter_spacing(style);
+        let spacing = self.preserved_word_spacing(text, style);
+        let mut pen = crate::text::Pen::default();
+        let mut chunk = String::new();
+        let mut width = 0i32;
+        for character in text.chars() {
+            if self.finished() { break; }
+            // Storage boundaries preserve the byte ceiling before appending a
+            // complete UTF8 scalar; they do not introduce a line opportunity.
+            if chunk.len() + character.len_utf8() > 4_096 {
+                self.place_text(std::mem::take(&mut chunk), style, link);
+                if self.finished() { break; }
+                pen = crate::text::Pen::default();
+                width = 0;
+            }
+            let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit)
+                && crate::text::letter_unit(character);
+            let unit = advance.saturating_add(if advance > 0 && crate::text::is_word_separator(character) { spacing } else { 0 });
+            let mut trial = pen.clone();
+            let mut next = font.as_ref().map_or_else(
+                || width.saturating_add(unit).saturating_add(if pair { letter } else { 0 }),
+                |font| font.advance_pen_letter_spaced(&mut trial, character, spacing, letter),
+            );
+            let mut encoded = [0; 4];
+            let first = character.encode_utf8(&mut encoded);
+            let edge = self.letter_boundary(if chunk.is_empty() { first } else { &chunk }, style);
+            if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
+                && (!self.flow.atoms.is_empty() || !chunk.is_empty())
+            {
+                if !chunk.is_empty() { self.place_text(std::mem::take(&mut chunk), style, link); }
+                self.finish_line(false, 0);
+                if self.finished() { break; }
+                trial = crate::text::Pen::default();
+                next = font.as_ref().map_or(unit,
+                    |font| font.advance_pen_letter_spaced(&mut trial, character, spacing, letter));
+            }
+            chunk.push(character);
+            pen = trial;
+            width = next;
+            if chunk.len() >= 4_096 {
+                self.place_text(std::mem::take(&mut chunk), style, link);
+                pen = crate::text::Pen::default();
+                width = 0;
+            }
+        }
+        if !chunk.is_empty() && !self.finished() { self.place_text(chunk, style, link); }
+    }
+
+    pub(super) fn word(&mut self, word: &str, style: &Style, link: Option<usize>, at_node_end: bool) {
+        let ascii_word = word.chars().all(collapsed_word_character);
+        // Empty-inline geometry markers do not introduce word boundaries.
+        // Cache their predecessor at emission rather than scanning backward.
+        let previous = self.flow.atoms.last().copied().and_then(|index| {
+            match self.atoms[index].kind {
+                AtomKind::Text(run) if self.leaves.runs[run].text.is_empty() =>
+                    self.flow.empty_inline_predecessor,
+                _ => Some(index),
+            }
+        });
+        let has_wrap_content = previous.is_some() || self.flow.space_pending
+            || self.flow.preserved_break_after;
+        let continues_ascii_word = ascii_word && !self.flow.space_pending
+            && !self.flow.preserved_break_after
+            && previous.is_some_and(|index| match self.atoms[index].kind {
+                AtomKind::Text(run) => self.leaves.runs[run].text.chars().next_back()
+                    .is_some_and(collapsed_word_character),
+                _ => false,
+            });
+        self.flow.preserved_break_after = false;
+        let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(word, style);
+        let shaped = self.spaced_shape(word, style, spacing);
+        let characters: Vec<char> = word.chars().collect();
+        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(self.flow.pending_space_letter);
+        let gap = if space_letter.is_some() {
+            self.flow.pending_space_width.saturating_add(letter_average(self.previous_letter_spacing(), space_letter))
+        } else { 0 };
+        let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(word.chars().next(), style));
+        let word_width = shaped.as_ref().map_or_else(
+            || (characters.len().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
+            Shape::width,
+        );
+        let wrap_width = if at_node_end && ascii_word && self.flow.space_pending
+            && !self.flow.atoms.is_empty()
+            && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) {
+            self.fragmented_ascii_word_width(word, style).unwrap_or(word_width)
+        } else { word_width };
+        if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
+            && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
+            && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(wrap_width) > self.flow.right
+        {
+            self.finish_line(false, 0);
+        } else {
+            self.flow.x = self.flow.x.saturating_add(gap);
+            self.flow.letter_after_space = space_letter;
+        }
+        self.flow.space_pending = false;
+        if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) {
+            self.place_text(word.to_owned(), style, link);
+            return;
+        }
+        if ascii_word {
+            if style.overflow_wrap.enabled(style.white_space) {
+                self.emergency_ascii(word, style, link);
+                return;
+            }
+            // An admitted segment has no internal normal soft wrap.
+            // Keep the byte ceiling and UTF8 boundaries without adding a line.
+            for chunk in word_storage_chunks(word) {
+                if self.finished() { break; }
+                self.place_text(chunk.to_owned(), style, link);
+            }
+            return;
+        }
+        let mut offset = 0;
+        while offset < characters.len() && !self.finished() {
+            let available = self.flow.right - self.flow.x;
+            let count = shaped
+                .as_ref()
+                .map_or_else(
+                    || (available / advance).max(1) as usize,
+                    |shape| shape.fitting_count(offset, available).max(1),
+                )
+                .min(characters.len() - offset);
+            let text: String = characters[offset..offset + count].iter().collect();
+            self.place_text(text, style, link);
+            offset += count;
+            if offset < characters.len() {
+                self.finish_line(false, 0);
+            }
+        }
+    }
+
+    pub(super) fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
+        if text.is_empty() || self.finished() { return !self.finished(); }
+        if self.flow.space_pending {
+            // A collapsed space before preserved content still owns its advance.
+            // A leading forced break trims it; empty text above consumes nothing.
+            if !self.flow.atoms.is_empty() && !text.starts_with(['\r', '\n']) {
+                let space = Some(self.flow.pending_space_letter);
+                self.flow.x = self.flow.x.saturating_add(self.flow.pending_space_width)
+                    .saturating_add(letter_average(self.previous_letter_spacing(), space)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                self.flow.letter_after_space = space;
+            }
+            self.flow.space_pending = false;
+        }
+        let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
+        if !preserved_word_text(text) || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
+            // Keep unsupported Unicode on its existing producer; the admitted
+            // Latin-1 letters and NBSP use bounded word-aware opportunities.
+            self.flow.preserved_break_after = false;
+            return self.unwrapped_pre_text(text, style, link, tab_space);
+        }
+        let font = self.font_spec(style);
+        let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
+        let letter = self.letter_spacing(style);
+        let mut chunk = String::new();
+        let mut pen = crate::text::Pen::default();
+        let mut width = 0i32;
+        let mut boundary = self.flow.preserved_break_after;
+        let flush = |engine: &mut Self, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
+            if !chunk.is_empty() {
+                engine.unwrapped_pre_text(&std::mem::take(chunk), style, link, tab_space);
+            }
+            *pen = crate::text::Pen::default();
+            *width = 0;
+        };
+        let append = |engine: &mut Self, text: &str, chunk: &mut String, pen: &mut crate::text::Pen, width: &mut i32| {
+            for character in text.chars() {
+                if engine.finished() { break; }
+                if chunk.len() + character.len_utf8() > 4_096 {
+                    flush(engine, chunk, pen, width);
+                    if engine.finished() { break; }
+                }
+                let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
+                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| font.advance_pen_letter_spaced(pen, character, spacing, letter));
+                chunk.push(character);
+                if chunk.len() >= 4_096 { flush(engine, chunk, pen, width); }
+            }
+        };
+        let mut offset = 0;
+        let mut unforced = true;
+        while offset < text.len() && !self.finished() {
+            let tail = &text[offset..];
+            match tail.as_bytes()[0] {
+                b'\r' | b'\n' => {
+                    unforced = false;
+                    let bytes = if tail.starts_with("\r\n") { 2 } else { 1 };
+                    flush(self, &mut chunk, &mut pen, &mut width);
+                    self.unwrapped_pre_text(&tail[..bytes], style, link, tab_space);
+                    boundary = false;
+                    offset += bytes;
+                }
+                b'\t' => {
+                    flush(self, &mut chunk, &mut pen, &mut width);
+                    let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
+                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.overflow_wrap.enabled(style.white_space)) && !self.flow.atoms.is_empty()
+                        && self.flow.x.saturating_add(gap) > self.flow.right
+                    { self.finish_line(false, 0); }
+                    self.unwrapped_pre_text("\t", style, link, tab_space);
+                    boundary = true;
+                    offset += 1;
+                }
+                b' ' => {
+                    let mut trial = pen.clone();
+                    let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing).saturating_add(if chunk.chars().next_back().is_some_and(crate::text::letter_unit) { letter } else { 0 }), |font| font.advance_pen_letter_spaced(&mut trial, ' ', spacing, letter));
+                    let edge = self.letter_boundary(if chunk.is_empty() { " " } else { &chunk }, style);
+                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.overflow_wrap.enabled(style.white_space))
+                        && (!self.flow.atoms.is_empty() || !chunk.is_empty())
+                        && self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
+                    {
+                        flush(self, &mut chunk, &mut pen, &mut width);
+                        self.finish_line(false, 0);
+                    }
+                    append(self, " ", &mut chunk, &mut pen, &mut width);
+                    boundary = true;
+                    offset += 1;
+                }
+                _ => {
+                    let bytes = tail.find([' ', '\t', '\r', '\n']).unwrap_or(tail.len());
+                    let word = &tail[..bytes];
+                    if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty()) {
+                        let preview = preserved_spacing_preview(word, font.as_ref(), advance,
+                            pen.clone(), width, chunk.len(),
+                            chunk.chars().next_back().is_some_and(crate::text::letter_unit),
+                            spacing, letter, || !self.finished());
+                        let Some(mut next) = preview else { break; };
+                        if bytes == tail.len() && word.chars().all(collapsed_word_character) {
+                            if let Some(remaining) = crate::text::MAX_SHAPED_CHARACTERS
+                                .checked_sub(chunk.len().saturating_add(word.len())) {
+                                next = self.fragmented_ascii_word_suffix_width(next,
+                                    self.letter_edge(word.chars().next_back(), style), remaining).unwrap_or(next);
+                            }
+                        }
+                        let edge = self.letter_boundary(if chunk.is_empty() { word } else { &chunk }, style);
+                        if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right {
+                            flush(self, &mut chunk, &mut pen, &mut width);
+                            self.finish_line(false, 0);
+                        }
+                    }
+                    if style.overflow_wrap.enabled(style.white_space) && word.chars().all(collapsed_word_character) {
+                        flush(self, &mut chunk, &mut pen, &mut width);
+                        self.flow.preserved_break_after = false;
+                        self.emergency_ascii(word, style, link);
+                    } else { append(self, word, &mut chunk, &mut pen, &mut width); }
+                    boundary = false;
+                    offset += bytes;
+                }
+            }
+        }
+        flush(self, &mut chunk, &mut pen, &mut width);
+        self.flow.preserved_break_after = boundary;
+        self.flow.space_pending = false;
+        unforced && offset == text.len() && !self.finished()
+    }
+
+    pub(super) fn unwrapped_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, tab_space: i32) -> bool {
+        let advance = self.space_width(style);
+        let spacing = self.preserved_word_spacing(text, style);
+        let letter = self.letter_spacing(style);
+        let font = self.font_spec(style);
+        let mut chunk = String::new();
+        let mut chunk_width = 0i32;
+        let mut pen = crate::text::Pen::default();
+        let flush = |engine: &mut Self, chunk: &mut String| {
+            if !chunk.is_empty() {
+                engine.place_text(std::mem::take(chunk), style, link);
+            }
+        };
+        let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
+        let wrap = !text.is_ascii() && !bounded_wrap && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
+        let mut characters = text.chars().peekable();
+        let mut unforced = true;
+        while let Some(character) = characters.next() {
+            if self.finished() {
+                unforced = false;
+                break;
+            }
+            if character == '\n' || character == '\r' {
+                unforced = false;
+                if character == '\r' && characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                flush(self, &mut chunk);
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
+                self.finish_line(true, self.line_height(style));
+                self.separate("\n");
+                continue;
+            }
+            if character == '\t' {
+                flush(self, &mut chunk);
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
+                let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
+                // A tab is a single positioning operation, including fractional
+                // and zero intervals; never expand a large interval into spaces.
+                // A blank atom preserves tab-only line height without painting ink.
+                let run_index = self.leaves.runs.len();
+                let atom_index = self.atoms.len();
+                self.place_text(String::new(), style, link);
+                // The preceding chunk may exhaust a real admission limit.
+                // Never modify a prior atom when this blank run was refused.
+                if self.leaves.runs.len() != run_index + 1 || self.atoms.len() != atom_index + 1 {
+                    unforced = false;
+                    break;
+                }
+                let run = &mut self.leaves.runs[run_index];
+                run.pixel_width = gap;
+                // The empty shape (when a font exists) paints no glyph; the
+                // logical character remains selectable and survives separator
+                // normalization and atomic-inline boundary restoration.
+                run.text.push('\t');
+                self.atoms[atom_index].width = gap;
+                self.flow.x = self.flow.x.saturating_add(gap).min(MAX_HEIGHT);
+                continue;
+            }
+            if bounded_wrap && chunk.len() + character.len_utf8() > 4_096 {
+                flush(self, &mut chunk);
+                if self.finished() { break; }
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
+            }
+            let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
+            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
+                font.advance_pen_letter_spaced(&mut pen, character, spacing, letter)
+            });
+            let edge = if chunk.is_empty() { letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(Some(character), style)) } else { self.letter_boundary(&chunk, style) };
+            if wrap && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right {
+                flush(self, &mut chunk);
+                pen = crate::text::Pen::default();
+                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.advance_pen_letter_spaced(&mut pen, character, spacing, letter));
+                self.finish_line(false, 0);
+            }
+            chunk.push(character);
+            chunk_width = next_width;
+            // Bound a run and prevent quadratic recounting on long preserved lines.
+            if chunk.len() >= 4_096 {
+                flush(self, &mut chunk);
+                chunk_width = 0;
+                pen = crate::text::Pen::default();
+            }
+        }
+        flush(self, &mut chunk);
+        self.flow.space_pending = false;
+        unforced && !self.finished()
+    }
+
+    pub(super) fn add_run(
+        &mut self,
+        text: String,
+        x: i32,
+        y: i32,
+        style: &Style,
+        link: Option<usize>,
+    ) -> Option<usize> {
+        if self.leaves.runs.len() == MAX_RUNS || self.drawn >= MAX_ITEMS {
+            return None;
+        }
+        let scale = self.scale(style);
+        let spacing = self.preserved_word_spacing(&text, style);
+        let shaped = self.spaced_shape(&text, style, spacing);
+        let pixel_width = shaped.as_ref().map_or_else(
+            || {
+                (text.chars().count().min(MAX_HEIGHT as usize) as i32)
+                    .saturating_mul(GLYPH_ADVANCE * scale)
+            },
+            Shape::width,
+        );
+        Some(self.text_leaf(TextRun {
+            node:self.current_node,
+            x,
+            y,
+            text,
+            scale,
+            color: style.color,
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            separator_before: "",
+            link,
+            pixel_width,
+            shaped,
+        }))
+    }
+
+    /// Text under a formula, so that find, selection and copy reach it.
+    pub(super) fn formula_words(&mut self, node: usize, x: i32, y: i32, style: &Style, link: Option<usize>) -> usize {
+        let formula = self.formula(node);
+        let mut count = 0;
+        for word in &formula.words {
+            if self.leaves.runs.len() == MAX_RUNS || self.drawn >= MAX_ITEMS { break; }
+            let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
+            self.text_leaf(TextRun {
+                node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
+                bold: false, italic: false, underline: false,
+                separator_before: "",
+                link, pixel_width: shape.width(), shaped: Some(shape),
+            });
+            count += 1;
+        }
+        count
+    }
+
+    pub(super) fn retain_inline_strut(&mut self) {
+        if self.finished() { return; }
+        if let Some((ascent, descent)) = self.flow.inline_strut {
+            self.flow.ascent = self.flow.ascent.max(ascent);
+            self.flow.descent = self.flow.descent.max(descent);
+            self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+        }
+    }
+
+    pub(super) fn place_text(&mut self, text: String, style: &Style, link: Option<usize>) {
+        let x = self.flow.x.saturating_add(self.letter_boundary(&text, style)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        let Some(run) = self.add_run(text, x, self.flow.y, style, link) else {
+            return;
+        };
+        self.flow.x = x;
+        self.flow.letter_after_space = None;
+        let width = self.leaves.runs[run].width();
+        let ascent = self.leaves.runs[run].ascent();
+        let text_height = self.leaves.runs[run].height();
+        self.atoms.push(Atom {
+            hanging_barrier_after: false,
+            kind: AtomKind::Text(run),
+            x: self.flow.x,
+            y: self.flow.y,
+            width,
+            height: text_height,
+            ascent,
+            line: self.line_number,
+            link,
+            control: self.active_label.filter(|_| link.is_none()),
+            context: self.inline_context,
+        });
+        self.flow.atoms.push(self.atoms.len() - 1);
+        self.retain_inline_strut();
+        self.flow.x = self
+            .flow
+            .x
+            .saturating_add(width)
+            .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        let (first_ascent, first_descent) = self.line_metrics(style);
+        let line_height = first_ascent.saturating_add(first_descent);
+        let (layout_ascent, layout_descent) = if matches!(style.line_height, LineHeight::Normal) {
+            let leading = line_height.saturating_sub(text_height).max(0);
+            (ascent.saturating_add(leading / 2), (text_height - ascent).saturating_add(leading - leading / 2))
+        } else {
+            // Explicit line-height bounds belong to the first font, even when
+            // fallback ink extends beyond them. Atoms retain actual ink metrics.
+            (first_ascent, first_descent)
+        };
+        self.flow.ascent = self.flow.ascent.max(layout_ascent);
+        self.flow.descent = self.flow.descent.max(layout_descent);
+        self.flow.line_height = self.flow.line_height.max(line_height);
+    }
+
+    pub(super) fn hanging_edge_barrier(&mut self) {
+        if let Some(&index) = self.flow.atoms.last() {
+            self.atoms[index].hanging_barrier_after = true;
+        }
+    }
+
+    pub(super) fn trailing_pre_wrap_advance(&self) -> i32 {
+        let mut edge = self.flow.x;
+        let mut hanging = 0i32;
+        for &index in self.flow.atoms.iter().rev() {
+            let atom = &self.atoms[index];
+            if atom.hanging_barrier_after { break; }
+            // Inline padding, borders or other intervening advances prevent
+            // the whitespace from reaching the line edge.
+            if atom.x.saturating_add(atom.width) != edge { break; }
+            let AtomKind::Text(index) = atom.kind else { break; };
+            let run = &self.leaves.runs[index];
+            if self.styles.get(run.node).is_none_or(|style| style.white_space != WhiteSpace::PreWrap) { break; }
+            let prefix = run.text.trim_end_matches([' ', '\t']);
+            if prefix.len() == run.text.len() { break; }
+            let prefix_width = run.character_x(prefix.chars().count());
+            hanging = hanging.saturating_add(atom.width.saturating_sub(prefix_width).max(0)).min(MAX_HEIGHT);
+            if !prefix.is_empty() { break; }
+            edge = atom.x;
+        }
+        hanging
+    }
+
+    pub(super) fn finish_line(&mut self, force: bool, minimum: i32) {
+        if force { self.retain_inline_strut(); }
+        let completed = force || !self.flow.atoms.is_empty();
+        if completed { self.line_completions=self.line_completions.saturating_add(1); }
+        if force && self.flow.atoms.is_empty() {
+            self.flow.last_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
+        } else if completed {
+            self.flow.last_empty_line=None;
+        }
+        if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 && self.flow.first_empty_line.is_none() {
+            self.flow.first_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
+        }
+        if self.flow.atoms.is_empty() {
+            if force {
+                self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
+            }
+        } else {
+            let trailing = self.trailing_pre_wrap_advance();
+            // Before a forced break, only the overflowing part hangs. At
+            // other line endings pre-wrap whitespace hangs unconditionally.
+            let hanging = if force { trailing.min((self.flow.x - self.flow.right).max(0)) } else { trailing };
+            let spare = self.flow.right.saturating_sub(self.flow.x.saturating_sub(hanging)).max(0);
+            let shift = match self.flow.align {
+                Align::Left => 0,
+                Align::Center => spare / 2,
+                Align::Right => spare,
+            };
+            let line_atoms = std::mem::take(&mut self.flow.atoms);
+            for index in line_atoms {
+                let atom = &mut self.atoms[index];
+                let old_x = atom.x;
+                let old_y = atom.y;
+                atom.x = atom.x.saturating_add(shift);
+                atom.y = self.flow.y.saturating_add(self.flow.ascent - atom.ascent);
+                atom.line = self.line_number;
+                match atom.kind {
+                    AtomKind::Text(run) => {
+                        self.leaves.runs[run].x = atom.x;
+                        self.leaves.runs[run].y = atom.y;
+                    }
+                    AtomKind::Image { image, words: (first, count), .. } => {
+                        for run in &mut self.leaves.runs[first..first + count] {
+                            run.x = run.x.saturating_add(atom.x - old_x);
+                            run.y = run.y.saturating_add(atom.y - old_y);
+                        }
+                        (self.leaves.images[image].x, self.leaves.images[image].y) = (atom.x, atom.y);
+                    }
+                    AtomKind::Control(index) => {
+                        self.leaves.controls[index].x = atom.x;
+                        self.leaves.controls[index].y = atom.y;
+                    }
+                    AtomKind::InlineBlock(span) => {
+                        let dx = atom.x - old_x;
+                        let dy = atom.y - old_y;
+                        self.move_span(span, dx, dy);
+                    }
+                }
+            }
+            let height = self
+                .flow
+                .line_height
+                .max(self.flow.ascent + self.flow.descent)
+                .max(minimum);
+            self.flow.y = self.flow.y.saturating_add(height).min(MAX_HEIGHT);
+            self.line_number += 1;
+        }
+        if completed {
+            self.flow.completed_lines = self.flow.completed_lines.saturating_add(1);
+            self.flow.indent_first = force && self.flow.indent_each_line;
+        }
+        self.flow.x = self.flow.line_start();
+        // Every occupied line retains the containing block minimum. Empty
+        // phantom lines still take the no-atoms path above and add no height.
+        self.flow.line_height = self.flow.minimum_line_height;
+        self.flow.ascent = self.flow.minimum_ascent;
+        self.flow.descent = self.flow.minimum_descent;
+        self.flow.empty_inline_predecessor = None;
+        self.flow.letter_after_space = None;
+        self.flow.space_pending = false;
+        self.flow.preserved_break_after = false;
+    }
+
+    pub(super) fn separate(&mut self, separator: &'static str) {
+        if separator == "\n" || self.pending_separator != "\n" {
+            self.pending_separator = separator;
+        }
+    }
+}

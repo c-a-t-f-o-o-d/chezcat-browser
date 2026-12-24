@@ -371,11 +371,11 @@ impl Engine<'_> {
 
     fn grid_span_work(span: Span) -> usize {
         let (a, b) = (span.start, span.end);
-        (b.runs - a.runs)
+        (b.leaves.runs - a.leaves.runs)
             .saturating_add(b.items - a.items)
             .saturating_add(b.atoms - a.atoms)
-            .saturating_add(b.controls - a.controls)
-            .saturating_add(b.anchors - a.anchors)
+            .saturating_add(b.leaves.controls - a.leaves.controls)
+            .saturating_add(b.leaves.anchors - a.leaves.anchors)
             .saturating_add(b.boxes - a.boxes)
             .saturating_add(b.pending - a.pending)
             .saturating_add(b.decorations - a.decorations)
@@ -421,27 +421,18 @@ impl Engine<'_> {
                     + record.border[1]
                     + record.border[3],
             ))
-        } else if let Some(control) = self.layout.controls[span.start.controls..span.end.controls]
+        } else if let Some(control) = self.leaves.controls[span.start.leaves.controls..span.end.leaves.controls]
             .iter()
             .find(|c| c.node == child)
         {
             Some((control.x, control.width))
         } else {
-            self.layout.items[span.start.content..span.end.content]
-                .iter()
-                .find_map(|item| {
-                    if let PaintItem::Image { node, x, width, .. } = item {
-                        if *node == child {
-                            return self.layout.client_boxes[child].map(|client| {
-                                (
-                                    *x - client.padding[3] - client.left,
-                                    *width + client.width + client.left + client.right,
-                                )
-                            });
-                        }
-                    }
-                    None
-                })
+            self.leaves.images[span.start.leaves.images..span.end.leaves.images].iter()
+                .find(|image| image.node == child)
+                .and_then(|image| self.layout.client_boxes[child].map(|client| (
+                    image.x - client.padding[3] - client.left,
+                    image.width + client.width + client.left + client.right,
+                )))
         };
         let Some((actual_left, border_width)) = bounds else {
             // A zero-sized replaced item has no paint box. Other unknown boxes
@@ -603,11 +594,11 @@ impl Engine<'_> {
         }
         let work = group.rows.iter().fold(0usize, |work, row| {
             let (a, b) = (row.span.start, row.span.end);
-            work.saturating_add(b.runs - a.runs)
+            work.saturating_add(b.leaves.runs - a.leaves.runs)
                 .saturating_add(b.items - a.items)
                 .saturating_add(b.atoms - a.atoms)
-                .saturating_add(b.controls - a.controls)
-                .saturating_add(b.anchors - a.anchors)
+                .saturating_add(b.leaves.controls - a.leaves.controls)
+                .saturating_add(b.leaves.anchors - a.leaves.anchors)
                 .saturating_add(b.boxes - a.boxes)
                 .saturating_add(b.pending - a.pending)
                 .saturating_add(b.decorations - a.decorations)

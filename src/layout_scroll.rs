@@ -80,7 +80,7 @@ impl Engine<'_> {
         }
         for (index, atom) in self.atoms.iter().enumerate() {
             if let AtomKind::Text(run) = atom.kind {
-                if let Some(&node) = self.run_nodes.get(run) {
+                if let Some(node) = self.layout.runs.get(run).map(|run| run.node) {
                     self.scroll_contribution(
                         node,
                         ClipRect::new(atom.x, atom.y, atom.width, atom.height),

@@ -79,19 +79,12 @@ impl Engine<'_> {
     /// grid and interruption budgets stay spent.
     pub(super) fn rewind(&mut self, checkpoint: &Checkpoint, nodes: &[usize], group: &mut FlexGroup) {
         let mark = checkpoint.mark;
-        self.layout.runs.truncate(mark.runs);
-        self.run_nodes.truncate(mark.runs);
-        self.layout.items.truncate(mark.content);
-        self.drawn = mark.items - mark.content;
+        self.leaves.truncate(mark.leaves, checkpoint.links);
+        self.drawn = mark.items;
         self.atoms.truncate(mark.atoms);
-        self.layout.controls.truncate(mark.controls);
-        self.layout.anchors.truncate(mark.anchors);
-        self.layout.anchor_nodes.truncate(mark.anchors);
         self.boxes.truncate(mark.boxes);
         self.pending.truncate(mark.pending);
         self.decorations.truncate(mark.decorations);
-        self.layout.targets.truncate(checkpoint.targets);
-        self.layout.target_nodes.truncate(checkpoint.targets);
         self.relatives.truncate(checkpoint.relatives);
         self.text_inline_boxes.truncate(checkpoint.inline_texts);
         self.line_number = checkpoint.line_number;
@@ -775,13 +768,9 @@ impl Engine<'_> {
                     atom.height = content_height;
                     atom.ascent = content_height;
                     match atom.kind {
-                        AtomKind::Image { item: index, .. } => {
-                            if let PaintItem::Image { height, .. } = &mut self.layout.items[index] {
-                                *height = content_height;
-                            }
-                        }
+                        AtomKind::Image { image, .. } => self.leaves.images[image].height = content_height,
                         AtomKind::Control(index) => {
-                            let control = &mut self.layout.controls[index];
+                            let control = &mut self.leaves.controls[index];
                             if let Some(image) = &mut control.image {
                                 image.height = content_height;
                                 control.height = outer_height;

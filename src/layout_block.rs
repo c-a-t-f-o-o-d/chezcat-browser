@@ -280,13 +280,13 @@ impl Engine<'_> {
     /// Give the box its final height and return to the parent flow.
     #[inline(never)]
     fn close_block(&mut self, index: usize, style: &Style, depth: usize, geometry: BlockGeometry, open: OpenBlock, formatting: Option<FormattingContext>) -> i32 {
-        let BlockGeometry { margin, padding, border, width, outer_width, x, y } = geometry;
+        let BlockGeometry { margin, padding, border, width, x, y, .. } = geometry;
         let OpenBlock { top, vertical, reference, specified_height, drawing,
             marker, list, atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
         if let Some(run) = marker {
             if let Some(first) = self.atoms.get(atom_start) {
-                self.layout.runs[run].y = first.y;
+                self.leaves.runs[run].y = first.y;
             }
         }
         if list {
