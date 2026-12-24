@@ -48,7 +48,7 @@ impl Bridge<'_>{
         self.state.work(work)?;script_text_content::deadline(self.state)?;
         self.state.rebuild(self.doc)?;
         let owner=self.node(object)?;let mut root=owner;let mut walked=0usize;
-        while let Some(parent)=self.state.tree.parents[root]{
+        while let Some(parent)=self.doc.nodes.parent(root){
             walked=walked.checked_add(1).filter(|&n|n<=self.doc.nodes.len()).ok_or("Invalid form validation ancestry.")?;
             self.state.work(1)?;root=parent;
         }
@@ -102,7 +102,7 @@ impl Bridge<'_>{
         let form=pending.form;let report=pending.report;let unhandled=pending.unhandled;let valid=pending.snapshot.nodes.is_empty();
         self.validation_dispatch_authority(form).map_err(|(_,e)|e)?;script_text_content::deadline(self.state)?;
         if report{self.state.validation_report=Some(unhandled);if let Some(node)=unhandled{
-            if self.state.dom.connected.get(node).copied().unwrap_or(false)&&self.forms.controls.get(&node).is_some_and(|c|c.focusable()){self.state.dom.pending_focus=Some(node);}
+            if self.doc.nodes.connected(node)&&self.forms.controls.get(&node).is_some_and(|c|c.focusable()){self.state.dom.pending_focus=Some(node);}
         }}
         Ok(valid)
     }

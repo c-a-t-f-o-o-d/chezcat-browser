@@ -86,9 +86,9 @@ impl Bridge<'_> {
         } else {
             let node = self.dom_node(object)?;
             let parent = self
-                .state
-                .tree
-                .parents
+                .doc
+                .nodes
+                .parents()
                 .get(node)
                 .ok_or("Missing slottable parent record.")?;
             if let Some(parent) = parent {

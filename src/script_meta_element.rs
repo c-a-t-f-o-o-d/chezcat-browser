@@ -61,7 +61,7 @@ impl Bridge<'_> {
     pub(super) fn prepare_meta_change(
         &mut self, node: usize, name: &crate::html::AttributeName, value: Option<&DomString>,
     ) -> Result<Option<Policy>, String> {
-        if !*self.state.dom.connected.get(node).ok_or("Missing metadata connection state.")? {
+        if !self.doc.nodes.connected(node) {
             return Ok(None);
         }
         let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else {
@@ -114,7 +114,7 @@ impl Bridge<'_> {
             if index >= cursor {
                 return Ok(false);
             }
-            ancestor = self.state.tree.parents[index];
+            ancestor = self.doc.nodes.parent(index);
         }
         Ok(true)
     }
@@ -128,7 +128,7 @@ impl Bridge<'_> {
     pub(super) fn connected_referrer_self_insertion(
         &mut self, parent: usize, child: usize,
     ) -> Result<bool, String> {
-        Ok(self.state.dom.connected[parent] && tag(self.doc, child) == "meta"
+        Ok(self.doc.nodes.connected(parent) && tag(self.doc, child) == "meta"
             && self.movable_referrer_meta(child)?)
     }
 
@@ -154,7 +154,7 @@ impl Bridge<'_> {
         // environment. Other active metadata still needs document processing.
         Ok(element.namespace == crate::html::Namespace::Html && element.children.is_empty()
             && self.referrer_mutations_ready()
-            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
+            && !self.doc.nodes.connected(node)
             && self.doc.attr(node, "name").is_some_and(|name| name.eq_ignore_ascii_case("viewport"))
             && self.doc.attr(node, "http-equiv").is_none()
             && self.doc.attr(node, "charset").is_none())
@@ -169,7 +169,7 @@ impl Bridge<'_> {
         // Origin-trial tokens are not interpreted by this engine. Admit a fresh
         // element for DOM compatibility without granting any trial capability.
         Ok(element.namespace == crate::html::Namespace::Html && element.children.is_empty()
-            && !self.state.dom.connected.get(node).copied().unwrap_or(true)
+            && !self.doc.nodes.connected(node)
             && self.doc.attr(node, "http-equiv").is_some_and(|value| value.eq_ignore_ascii_case("origin-trial"))
             && self.doc.attr(node, "charset").is_none())
     }

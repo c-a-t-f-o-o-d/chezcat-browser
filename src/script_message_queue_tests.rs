@@ -84,7 +84,8 @@ fn browser_message_active_payload_blocks_callback_growth_then_releases_for_recov
     execute(&mut page,&mut doc,&mut forms,"document.title='waiting';");
     post(&mut page,&mut doc,&mut forms,&Value::String("p".repeat(16000))).unwrap();
     let before=page.state.retained;let limit=page.state.retained_limit;
-    page.state.retained_limit=before+16000+8000;
+    // Room for the recovery and the spare node slots, but not for the payload and a title.
+    page.state.retained_limit=before+16000+8500;
     let result=page.poll_timer_at(&mut doc,&mut forms,Instant::now()+Duration::from_secs(1)).unwrap();
     assert_eq!(result.errors,1,"{}",page.report());assert_eq!(doc.title,"waiting");
     assert!(page.state.message_channels.queue.is_empty());

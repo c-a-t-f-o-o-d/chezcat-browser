@@ -68,7 +68,7 @@ fn main_child_storage_append_exact_and_copy_refusal_keep_parent_and_reuse_paid_s
     bridge.state.copy_work = 0;
     assert!(call(&mut bridge, parent, "appendChild", &[Value::Host(node_handle(child))]).is_err());
     assert_eq!(bridge.doc.nodes[parent].children.capacity(), 0);
-    assert_eq!(bridge.state.tree.parents[child], None);
+    assert_eq!(bridge.doc.nodes.parent(child), None);
     assert_eq!(bridge.state.retained, before);
     bridge.state.copy_work = size_of::<usize>();
     call(&mut bridge, parent, "appendChild", &[Value::Host(node_handle(child))]).unwrap();
@@ -110,8 +110,8 @@ fn main_child_storage_cross_parent_replacement_refunds_both_original_buffers() {
     assert_eq!(bridge.state.retained, final_bytes);
     assert_eq!(bridge.doc.nodes[parent].children, [incoming]);
     assert_eq!(bridge.doc.nodes[source].children.capacity(), 0);
-    assert_eq!(bridge.state.tree.parents[old], None);
-    assert_eq!(bridge.state.tree.parents[incoming], Some(parent));
+    assert_eq!(bridge.doc.nodes.parent(old), None);
+    assert_eq!(bridge.doc.nodes.parent(incoming), Some(parent));
 }
 
 #[test]

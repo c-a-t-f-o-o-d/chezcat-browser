@@ -92,7 +92,7 @@ fn namespace_matches(namespace:NamespaceRef<'_>,query:&Value)->bool{
 fn namespace_bytes(namespace:NamespaceRef<'_>)->usize{match namespace{NamespaceRef::Null=>0,NamespaceRef::Static(s)=>s.len(),NamespaceRef::Owned(s)=>s.logical_bytes()}}
 impl Bridge<'_>{
     fn namespace_parent_element(&self,object:u32)->Option<u32>{
-        let parent=if let Some(node)=self.state.inert_documents.node(object){node.parent}else{let node=node_index(object)?;self.state.tree.parents.get(node).copied().flatten().filter(|&p|p!=0).map(node_handle)}?;
+        let parent=if let Some(node)=self.state.inert_documents.node(object){node.parent}else{let node=node_index(object)?;self.doc.nodes.parent(node).filter(|&p|p!=0).map(node_handle)}?;
         (self.inert_node_type(parent)==Some(1)||node_index(parent).is_some_and(|node|matches!(self.doc.nodes.get(node).map(|n|&n.kind),Some(NodeKind::Element{..})))).then_some(parent)
     }
     fn namespace_start(&self,object:u32)->Result<Option<u32>,String>{

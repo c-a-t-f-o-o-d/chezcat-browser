@@ -60,7 +60,7 @@ fn native_expanded_names_admission_refusal_has_no_record_prefix_and_recovers(){
 fn native_expanded_names_native_payload_and_backing_are_charged_for_prefixed_factories(){
     let(mut doc,mut forms,mut page)=fixture();
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-    let backing=|bridge:&Bridge<'_>|bridge.doc.nodes.capacity()*size_of::<Node>()+bridge.state.node_state_bytes()+bridge.state.node_sets_storage_bytes();
+    let backing=|bridge:&Bridge<'_>|bridge.doc.nodes.capacity()*size_of::<Node>()+bridge.doc.nodes.fact_bytes()+bridge.state.node_state_bytes()+bridge.state.node_sets_storage_bytes();
     for (namespace,name) in [("http://www.w3.org/1999/xhtml","h:div"),("http://www.w3.org/1999/xhtml","h:img"),("http://www.w3.org/2000/svg","s:circle")]{
         let before=bridge.state.retained;let previous=backing(&bridge);
         let Value::Host(handle)=bridge.create_expanded_element(DOCUMENT,&[Value::String(namespace.into()),Value::String(name.into())]).unwrap()else{panic!("real named node")};

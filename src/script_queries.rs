@@ -302,9 +302,8 @@ impl Bridge<'_> {
             current=loop {
                 self.state.work(1)?;
                 if cursor==root{break None;}
-                let Some(parent)=self.state.tree.parents.get(cursor).copied().flatten() else{break None;};
-                let slot=self.state.tree.sibling_slots[cursor];
-                if let Some(&next)=slot.checked_add(1).and_then(|slot|self.doc.nodes[parent].children.get(slot)){break Some(next);}
+                let Some(parent)=self.doc.nodes.parent(cursor) else{break None;};
+                if let Some(next)=self.doc.nodes.next_sibling(cursor){break Some(next);}
                 cursor=parent;
             };
         }
@@ -375,7 +374,7 @@ impl Bridge<'_> {
                 while let Some(node) = current.filter(|&node| node != 0) {
                     self.state.work(1)?;
                     self.query_push(&mut candidates,node,available)?;
-                    current = self.state.tree.parents[node];
+                    current = self.doc.nodes.parent(node);
                 }
                 candidates
             }
@@ -388,7 +387,7 @@ impl Bridge<'_> {
                 .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
                 .map(|control| control.checked)
         };
-        let nodes=crate::css::query_scoped_with_topology(self.doc,source,candidates,Some(&checked),&mut self.state.host_work,&self.state.tree.parents,&self.state.tree.sibling_slots,method!="querySelectorAll",&mut self.state.copy_work,Some(root))?;
+        let nodes=crate::css::query_scoped_with_topology(self.doc,source,candidates,Some(&checked),&mut self.state.host_work,self.doc.nodes.parents(),self.doc.nodes.positions(),method!="querySelectorAll",&mut self.state.copy_work,Some(root))?;
         if method=="querySelectorAll" {
             let nodes=self.compact_query_snapshot(nodes,available)?;
             #[cfg(test)]

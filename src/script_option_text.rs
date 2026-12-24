@@ -26,12 +26,12 @@ impl Bridge<'_>{
   self.state.work(1)?;script_text_content::deadline(self.state)?;
   if self.doc.kind!=crate::html::DocumentKind::Html || self.doc.nodes[node].namespace!=crate::html::Namespace::None
    || !matches!(self.doc.nodes[node].kind,NodeKind::Text(_)) || !self.doc.nodes[node].children.is_empty(){return Ok(None);}
-  let Some(option)=self.state.tree.parents.get(node).copied().flatten()else{return Ok(None);};
+  let Some(option)=self.doc.nodes.parent(node)else{return Ok(None);};
   if self.doc.nodes[option].namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
    || self.doc.nodes[option].children.as_slice()!=[node]{return Ok(None);}
-  let Some(parent)=self.state.tree.parents.get(option).copied().flatten()else{return Ok(None);};
+  let Some(parent)=self.doc.nodes.parent(option)else{return Ok(None);};
   let group=(self.doc.nodes[parent].namespace==crate::html::Namespace::Html && tag(self.doc,parent)=="optgroup").then_some(parent);
-  let select=if let Some(group)=group{let Some(select)=self.state.tree.parents.get(group).copied().flatten()else{return Ok(None);};select}else{parent};
+  let select=if let Some(group)=group{let Some(select)=self.doc.nodes.parent(group)else{return Ok(None);};select}else{parent};
   if self.doc.nodes[select].namespace!=crate::html::Namespace::Html || tag(self.doc,select)!="select"
    || self.doc.attr(select,"multiple").is_some() || self.doc.attr(select,"size").is_some_and(|v|v!="1")
    || self.forms.controls.get(&select).is_none_or(|c|c.kind!=Kind::Select||c.select.is_none()) {return Ok(None);}
@@ -42,7 +42,7 @@ impl Bridge<'_>{
   if owners!=1{return Ok(None);}
   // Bypass only this admitted OPTION/(OPTGROUP)/SELECT path, never an outer control or
   // resource. Detached native selects use the same model and ownership checks.
-  if let Some(parent)=self.state.tree.parents.get(select).copied().flatten(){self.passive_text_mutation_ancestors(parent)?;}
+  if let Some(parent)=self.doc.nodes.parent(select){self.passive_text_mutation_ancestors(parent)?;}
   script_text_content::deadline(self.state)?;Ok(Some(option))
  }
  pub(super) fn prepare_option_content(&mut self,node:usize,text:&DomString)->Result<Option<forms::OptionContentPlan>,String>{

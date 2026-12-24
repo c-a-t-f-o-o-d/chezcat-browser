@@ -64,7 +64,7 @@ impl Bridge<'_> {
             }
             _ => None,
         };
-        let old_parent = self.state.tree.parents[source];
+        let old_parent = self.doc.nodes.parent(source);
         if reference == Some(source) && old_parent == Some(parent)
             && (method == "replaceChild" || method == "insertBefore"
                 && self.connected_referrer_self_insertion(parent, source)?)
@@ -82,7 +82,7 @@ impl Bridge<'_> {
             return Ok(changes);
         }
         if reference == Some(source)
-            || reference.is_some_and(|node| self.state.tree.parents[node] != Some(parent))
+            || reference.is_some_and(|node| self.doc.nodes.parent(node) != Some(parent))
             || method == "removeChild" && old_parent != Some(parent)
             || method == "replaceChild" && reference.is_none()
         {

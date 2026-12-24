@@ -37,7 +37,7 @@ impl Bridge<'_> {
                 return self.forms.controls.get(&index).is_some_and(|control| control.kind == Kind::Select);
             }
             if index == root { break; }
-            current = self.state.tree.parents.get(index).copied().flatten();
+            current = self.doc.nodes.parent(index);
         }
         false
     }
@@ -69,7 +69,7 @@ impl Bridge<'_> {
                     if button {created_buttons.push(node);} else {created_inputs.push(node);}
                     break;
                 }
-                ancestor = self.state.tree.parents.get(index).copied().flatten();
+                ancestor = self.doc.nodes.parent(index);
             }
         }
         let mut affected = Vec::new();
@@ -81,7 +81,7 @@ impl Bridge<'_> {
                 let Some(index) = ancestor else { break; };
                 self.state.work(1)?;
                 if overrides.iter().any(|(root, _)| *root == index) { affected.push(node); break; }
-                ancestor = self.state.tree.parents.get(index).copied().flatten();
+                ancestor = self.doc.nodes.parent(index);
             }
         }
         let new_control = fragment.is_some_and(|(doc, _)| (1..doc.nodes.len()).any(|node|
@@ -130,7 +130,7 @@ impl Bridge<'_> {
         }
         let mut parents = Vec::new();
         parents.try_reserve(self.doc.nodes.len().saturating_add(extra)).map_err(|_| "Select parent projection reservation failed.")?;
-        parents.extend(self.state.tree.parents.iter().copied());
+        parents.extend(self.doc.nodes.parents().iter().copied());
         parents.resize(self.doc.nodes.len() + extra, None);
         if let Some((doc, base)) = fragment {
             for local in 1..doc.nodes.len() {
@@ -279,8 +279,8 @@ impl Bridge<'_> {
         if self.doc.kind != crate::html::DocumentKind::Html || !matches!(method,"appendChild"|"insertBefore"|"removeChild") || parent==child { return Ok(None); }
         let created = |node:usize,name:&str| self.doc.nodes.get(node).is_some_and(|item|
             item.namespace==crate::html::Namespace::Html && tag(self.doc,node)==name)
-            && self.state.dom.created.contains(&node) && self.state.dom.connected.get(node)==Some(&false)
-            && self.state.tree.parents.get(node)==Some(&None) && self.state.detached_nodes.contains(&node);
+            && self.state.dom.created.contains(&node) && !self.doc.nodes.connected(node)
+            && self.doc.nodes.parent(node).is_none() && self.state.detached_nodes.contains(&node);
         // Build only an original detached OPTGROUP from original OPTION leaves.
         // It has no native owner yet; the later SELECT edge stages admission.
         if created(parent,"optgroup") && matches!(method,"appendChild"|"insertBefore") && created(child,"option") {
@@ -288,16 +288,16 @@ impl Bridge<'_> {
             if self.doc.nodes[parent].children.len()>=forms::MAX_SELECT_OPTIONS {return Err("Native OPTGROUP option limit reached before change.".into());}
             for option in self.doc.nodes[parent].children.iter().copied().chain(Some(child)) {
                 if self.doc.nodes[option].namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option"
-                    || !self.state.dom.created.contains(&option) || self.state.dom.connected[option]
+                    || !self.state.dom.created.contains(&option) || self.doc.nodes.connected(option)
                     || self.forms.controls.contains_key(&option) || self.doc.nodes[option].children.len()>1
                     || self.doc.nodes[option].children.iter().any(|&n|self.doc.nodes[n].namespace!=crate::html::Namespace::None
                         || !self.doc.nodes[n].children.is_empty() || !matches!(self.doc.nodes[n].kind,NodeKind::Text(_))
-                        || self.state.tree.parents.get(n)!=Some(&Some(option))) {return Ok(None);}
+                        || self.doc.nodes.parent(n)!=Some(option)) {return Ok(None);}
             }
             script_text_content::deadline(self.state)?;return Ok(Some(forms::SelectFormPlan::default()));
         }
         let select=if tag(self.doc,parent)=="optgroup" && self.doc.nodes[parent].namespace==crate::html::Namespace::Html {
-            match self.state.tree.parents.get(parent).copied().flatten(){Some(owner)=>owner,None=>return Ok(None)}
+            match self.doc.nodes.parent(parent){Some(owner)=>owner,None=>return Ok(None)}
         }else{parent};
         let grouped=select!=parent;
         let existing=self.forms.controls.get(&select).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some());
@@ -305,16 +305,16 @@ impl Bridge<'_> {
         let admission=!existing && !grouped && created(select,"select") && self.doc.nodes[select].children.is_empty();
         // Same-owner reclassification and two-owner transfer use the same
         // checked physical edge. Both genuine native states are staged first.
-        let source=self.state.tree.parents.get(child).copied().flatten();
+        let source=self.doc.nodes.parent(child);
         let reparenting=!removing && existing && source.is_some_and(|source|source!=parent &&
             (source==select || self.doc.nodes.get(source).is_some_and(|n|n.namespace==crate::html::Namespace::Html
-                && tag(self.doc,source)=="optgroup" && self.state.tree.parents.get(source)==Some(&Some(select)))))
+                && tag(self.doc,source)=="optgroup" && self.doc.nodes.parent(source)==Some(select))))
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && tag(self.doc,child)=="option";
-        let moving=!removing && existing && self.state.tree.parents.get(child)==Some(&Some(parent))
+        let moving=!removing && existing && self.doc.nodes.parent(child)==Some(parent)
             && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup");
         let transfer=if !removing && (existing||admission) && !reparenting && self.doc.nodes[child].namespace==crate::html::Namespace::Html && (tag(self.doc,child)=="option" || existing && !grouped && tag(self.doc,child)=="optgroup") {
             source.and_then(|edge|{
-                let owner=if tag(self.doc,edge)=="optgroup"{self.state.tree.parents.get(edge).copied().flatten()?}else{edge};
+                let owner=if tag(self.doc,edge)=="optgroup"{self.doc.nodes.parent(edge)?}else{edge};
                 (owner!=select).then_some((owner,edge))
             })
         }else{None};
@@ -333,7 +333,7 @@ impl Bridge<'_> {
                 || self.doc.nodes[edge].children.iter().filter(|&&n|n==child).count()!=1 || self.doc.nodes[parent].children.contains(&child) {return Ok(None);}
         }
         if removing {
-            if self.state.tree.parents.get(child)!=Some(&Some(parent)) || reference.is_some()
+            if self.doc.nodes.parent(child)!=Some(parent) || reference.is_some()
                 || self.doc.nodes[child].namespace!=crate::html::Namespace::Html || !(tag(self.doc,child)=="option" || !grouped && tag(self.doc,child)=="optgroup") { return Ok(None); }
         } else if !relocating && !created(child,"option") && !(!grouped && created(child,"optgroup")) { return Ok(None); }
         let incoming_options=if let Some((owner,_))=transfer {
@@ -347,7 +347,7 @@ impl Bridge<'_> {
         let destination=owner==select;let before_count=option_count;
         for root in self.doc.nodes[owner].children.iter().copied().chain((destination && !grouped && !removing && !relocating).then_some(child)) {
             self.state.work(1)?;walked+=1;let node=&self.doc.nodes[root];
-            if root!=child && self.state.tree.parents.get(root)!=Some(&Some(owner)) {return Ok(None);}
+            if root!=child && self.doc.nodes.parent(root)!=Some(owner) {return Ok(None);}
             if node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)) {continue;}
             let group=node.namespace==crate::html::Namespace::Html && tag(self.doc,root)=="optgroup";
             if group {
@@ -356,16 +356,16 @@ impl Bridge<'_> {
             let options=if group{node.children.as_slice()}else{std::slice::from_ref(&root)};
             for option in options.iter().copied().chain((destination && grouped && root==parent && !removing && !relocating).then_some(child)) {
                 self.state.work(1)?;walked+=1;
-                if group && !(destination && grouped && option==child && !removing && !relocating) && self.state.tree.parents.get(option)!=Some(&Some(root)){return Ok(None);}
+                if group && !(destination && grouped && option==child && !removing && !relocating) && self.doc.nodes.parent(option)!=Some(root){return Ok(None);}
                 let node=&self.doc.nodes[option];
                 if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
                 option_count=option_count.checked_add(1).ok_or("SELECT option count overflow.")?;
                 if destination && removing && (root==child || grouped && option==child) {removed_options+=1;}
                 if node.namespace!=crate::html::Namespace::Html || tag(self.doc,option)!="option" || node.children.len()>1 {return Ok(None);}
-                if root==child && group && !removing && !relocating && (!self.state.dom.created.contains(&option)||self.state.dom.connected[option]) {return Ok(None);}
+                if root==child && group && !removing && !relocating && (!self.state.dom.created.contains(&option)||self.doc.nodes.connected(option)) {return Ok(None);}
                 if let NodeKind::Element{attrs,..}=&node.kind {for attr in attrs {self.state.work(attr.owned_bytes())?;payload=payload.checked_add(attr.owned_bytes()).ok_or("SELECT attribute scratch overflow.")?;}}
                 for &text in &node.children {let leaf=&self.doc.nodes[text];walked+=1;
-                    if self.state.tree.parents.get(text)!=Some(&Some(option)) || leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
+                    if self.doc.nodes.parent(text)!=Some(option) || leaf.namespace!=crate::html::Namespace::None || !leaf.children.is_empty() || !matches!(leaf.kind,NodeKind::Text(_)){return Ok(None);}
                     if let NodeKind::Text(text)=&leaf.kind {self.state.work(text.used_bytes())?;payload=payload.checked_add(text.capacity()).ok_or("SELECT text scratch overflow.")?;}
                 }
             }

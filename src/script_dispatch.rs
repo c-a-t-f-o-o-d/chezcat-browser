@@ -490,13 +490,13 @@ impl Bridge<'_> {
             if name!="load"{self.state.push_dispatch_temporary(&mut path,WINDOW,name.capacity())?;}
         } else if object!=WINDOW&&self.standalone_target_owner(object).is_none()&&self.abort_signal_owner(object).is_none()&&!self.attr_receiver(object) {
             let node=node_index(object).ok_or("Event target is not a genuine DOM node.")?;
-            let mut parent=self.state.tree.parents[node];
+            let mut parent=self.doc.nodes.parent(node);
             while let Some(node)=parent {
                 self.state.work(1)?;
                 if node!=0{self.state.push_dispatch_temporary(&mut path,node_handle(node),name.capacity())?;}
-                parent=self.state.tree.parents[node];
+                parent=self.doc.nodes.parent(node);
             }
-            if self.state.dom.connected.get(node).copied().unwrap_or(false) {
+            if self.doc.nodes.connected(node) {
                 self.state.push_dispatch_temporary(&mut path,DOCUMENT,name.capacity())?;
                 // Document's own load has a legacy Window target override;
                 // an iframe element's load still reaches Window capture.

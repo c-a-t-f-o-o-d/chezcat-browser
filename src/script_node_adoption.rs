@@ -12,8 +12,8 @@ mod storage_tests{
  }
  #[test]
  fn node_adoption_storage_copy_refusal_and_inert_zero_growth_keep_real_source_then_recover(){
-  let(mut doc,mut forms,mut page)=fixture();let source=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{id:Some(id),..} if id=="source")).unwrap();let mut b=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let Value::Host(target)=b.create_xml_document(MAIN_IMPLEMENTATION,&[Value::Null,Value::String(String::new())]).unwrap()else{panic!("target")};let parent=b.state.tree.parents[source].unwrap();let before=(b.state.retained,b.state.inert_documents.backing_bytes(),b.state.dom_commits,b.doc.nodes[parent].children.clone());let limit=b.state.retained_limit;let copies=b.state.copy_work;
-  for storage in [true,false]{if storage{b.state.retained_limit=b.state.retained;}else{b.state.copy_work=0;}assert!(b.adopt_node(target,&[Value::Host(node_handle(source))]).is_err());assert_eq!((b.state.retained,b.state.inert_documents.backing_bytes(),b.state.dom_commits,b.doc.nodes[parent].children.clone()),before);assert_eq!(b.state.tree.parents[source],Some(parent));assert!(b.dom_accessible(source));b.state.retained_limit=limit;b.state.copy_work=copies;}
+  let(mut doc,mut forms,mut page)=fixture();let source=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{id:Some(id),..} if id=="source")).unwrap();let mut b=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let Value::Host(target)=b.create_xml_document(MAIN_IMPLEMENTATION,&[Value::Null,Value::String(String::new())]).unwrap()else{panic!("target")};let parent=b.doc.nodes.parent(source).unwrap();let before=(b.state.retained,b.state.inert_documents.backing_bytes(),b.state.dom_commits,b.doc.nodes[parent].children.clone());let limit=b.state.retained_limit;let copies=b.state.copy_work;
+  for storage in [true,false]{if storage{b.state.retained_limit=b.state.retained;}else{b.state.copy_work=0;}assert!(b.adopt_node(target,&[Value::Host(node_handle(source))]).is_err());assert_eq!((b.state.retained,b.state.inert_documents.backing_bytes(),b.state.dom_commits,b.doc.nodes[parent].children.clone()),before);assert_eq!(b.doc.nodes.parent(source),Some(parent));assert!(b.dom_accessible(source));b.state.retained_limit=limit;b.state.copy_work=copies;}
   assert!(b.adopt_node(target,&[Value::Host(node_handle(source))]).is_ok());let Value::Host(other)=b.create_xml_document(MAIN_IMPLEMENTATION,&[Value::Null,Value::String(String::new())]).unwrap()else{panic!("other target")};let retained=b.state.retained;b.state.retained_limit=retained;assert!(b.adopt_node(other,&[Value::Host(node_handle(source))]).is_ok());assert_eq!(b.state.retained,retained);assert_eq!(b.state.inert_documents.node(node_handle(source)).unwrap().owner,other);
  }
 }
@@ -21,7 +21,7 @@ impl Bridge<'_>{
  fn adoption_source(&self,source:u32)->Result<(bool,u32,Option<u32>),(&'static str,String)>{
   if let Some(node)=self.state.inert_documents.node(source){return Ok((false,node.owner,node.parent));}
   let index=node_index(source).filter(|&node|self.dom_accessible(node)).ok_or(("NotSupportedError","Adoption of child-frame or unavailable node records is not implemented.".into()))?;
-  Ok((true,DOCUMENT,self.state.tree.parents.get(index).copied().flatten().map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)})))
+  Ok((true,DOCUMENT,self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)})))
  }
  fn adoption_tree(&self,source:u32,document:u32)->Result<Tree,(&'static str,String)>{
   let(native,old_document,parent)=self.adoption_source(source)?;let failure=|message:&str|("NotSupportedError",message.to_owned());
@@ -39,7 +39,7 @@ impl Bridge<'_>{
     }
     if item.namespace==crate::html::Namespace::Svg&&!crate::html::svg_dom_transfer(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
     if let Some(id)=self.doc.attr(index,"id").filter(|id|!id.is_empty()){if self.forms.controls.keys().any(|&control|self.doc.attr(control,"form")==Some(id)){return Err(failure("Adopting an id used by a native form association requires form ownership integration."));}}
-    let actual=self.state.tree.parents.get(index).copied().flatten().map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});if actual!=expected{return Err(failure("Native adoption parent changed."));}
+    let actual=self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});if actual!=expected{return Err(failure("Native adoption parent changed."));}
     self.doc.dom_children(index).len()
    }else{
     let node=self.state.inert_documents.node(handle).filter(|node|node.owner==old_document&&node.parent==expected).ok_or_else(||failure("Inert adoption owner or parent is inconsistent."))?;
@@ -59,7 +59,7 @@ impl Bridge<'_>{
   if *source==DOCUMENT||self.inert_document(*source)||self.active_frame_document(*source){return Err(("NotSupportedError","A Document cannot be adopted.".into()));}
   if self.attr_receiver(*source){return Ok(());}
   let(native,old,parent)=self.adoption_source(*source)?;if old==document&&parent.is_none(){return Ok(());}
-  if native{let mut ancestor=parent;let mut steps=0usize;while let Some(handle)=ancestor{steps+=1;if steps>self.doc.nodes.len(){return Err(("NotSupportedError","Native adoption ancestor topology is inconsistent.".into()));}let index=if handle==DOCUMENT{0}else{node_index(handle).ok_or(("NotSupportedError","Native adoption ancestor is unavailable.".into()))?};let name=tag(self.doc,index);if self.forms.controls.contains_key(&index)||matches!(name,"title"|"script"|"style"|"iframe"|"object"|"select"|"option"|"optgroup"|"textarea"|"video"|"audio"|"source"){return Err(("NotSupportedError","Adopting from a native control or resource subtree requires its content hooks.".into()));}ancestor=self.state.tree.parents.get(index).copied().flatten().map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});}}
+  if native{let mut ancestor=parent;let mut steps=0usize;while let Some(handle)=ancestor{steps+=1;if steps>self.doc.nodes.len(){return Err(("NotSupportedError","Native adoption ancestor topology is inconsistent.".into()));}let index=if handle==DOCUMENT{0}else{node_index(handle).ok_or(("NotSupportedError","Native adoption ancestor is unavailable.".into()))?};let name=tag(self.doc,index);if self.forms.controls.contains_key(&index)||matches!(name,"title"|"script"|"style"|"iframe"|"object"|"select"|"option"|"optgroup"|"textarea"|"video"|"audio"|"source"){return Err(("NotSupportedError","Adopting from a native control or resource subtree requires its content hooks.".into()));}ancestor=self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});}}
   self.adoption_tree(*source,document).map(|_|())
  }
  pub(in crate::scripting) fn adopt_node(&mut self,document:u32,args:&[Value])->Result<Value,String>{
@@ -79,7 +79,7 @@ impl Bridge<'_>{
   if tree.native&&document!=DOCUMENT{
    records.try_reserve_exact(count).map_err(|_|"Cannot reserve native adoption records.")?;
    for &handle in &tree.nodes{let index=node_index(handle).unwrap();let item=&self.doc.nodes[index];let mut children=Vec::new();children.try_reserve_exact(item.children.len()).map_err(|_|"Cannot reserve adopted child links.")?;children.extend(item.children.iter().copied().map(node_handle));payload=payload.checked_add(children.capacity()*size_of::<u32>()).ok_or("Adopted child payload overflow.")?;self.state.copies(children.len().checked_mul(size_of::<u32>()).ok_or("Adopted child copy overflow.")?)?;
-    let kind=if matches!(item.kind,NodeKind::DocumentFragment){Kind::Fragment{template:None}}else{Kind::Parsed{source:ParsedSource::Loaded(index),initial_template:None}};let parent=if handle==source{None}else{self.state.tree.parents[index].map(node_handle)};records.push((handle,InertNode{kind,owner:document,parent,children}));
+    let kind=if matches!(item.kind,NodeKind::DocumentFragment){Kind::Fragment{template:None}}else{Kind::Parsed{source:ParsedSource::Loaded(index),initial_template:None}};let parent=if handle==source{None}else{self.doc.nodes.parent(index).map(node_handle)};records.push((handle,InertNode{kind,owner:document,parent,children}));
    }
   }
   let (growth,added)=if records.is_empty(){(None,0)}else{self.prepare_adopted_index(tree.nodes.iter().copied(),self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(payload).ok_or("Adoption payload allowance exhausted.")?)?};
@@ -88,11 +88,11 @@ impl Bridge<'_>{
   // Every fallible allocation and move is admitted. Publish source removal
   // and owner changes without callbacks between these native record writes.
   if tree.native{
-   if let Some(parent)=tree.parent{let index=if parent==DOCUMENT{0}else{node_index(parent).unwrap()};self.state.ranges_remove(index,slot.unwrap(),1,&indices);self.doc.nodes[index].children.remove(slot.unwrap());}
-   let connected=self.state.dom.connected[node_index(source).unwrap()];
-   self.state.tree.parents[node_index(source).unwrap()]=None;
+   if let Some(parent)=tree.parent{let index=if parent==DOCUMENT{0}else{node_index(parent).unwrap()};self.state.ranges_remove(index,slot.unwrap(),1,&indices);}
+   let connected=self.doc.nodes.connected(node_index(source).unwrap());
+   self.doc.nodes.take_out(node_index(source).unwrap());
    if document!=DOCUMENT{self.state.inert_documents.adopted.commit(growth);for(handle,record)in records{self.state.inert_documents.adopted.insert(handle,record);}}
-   for index in indices{self.state.dom.connected[index]=false;self.state.tree.active[index]=false;if document==DOCUMENT{self.state.detached_nodes.insert(index);}else{self.state.detached_nodes.remove(&index);}}
+   for index in indices{self.state.tree.active[index]=false;if document==DOCUMENT{self.state.detached_nodes.insert(index);}else{self.state.detached_nodes.remove(&index);}}
    self.state.dirty=true;if connected{self.state.layout_changed();}
   }else{
    if let Some(parent)=tree.parent{self.state.ranges_remove_inert(parent,slot.unwrap(),1);self.state.inert_documents.node_mut(parent).unwrap().children.remove(slot.unwrap());self.sync_document_children(parent);}

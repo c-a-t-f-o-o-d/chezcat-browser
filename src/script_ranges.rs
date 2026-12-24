@@ -180,13 +180,7 @@ impl Bridge<'_> {
         if self.inert_node_type(handle).is_some(){self.state.work(1)?;return Ok(self.inert_observation_parent(handle));}
         let node = self.range_node(handle)?;
         self.state.work(1)?;
-        Ok(self
-            .state
-            .tree
-            .parents
-            .get(node)
-            .copied()
-            .flatten()
+        Ok(self.doc.nodes.parent(node)
             .map(|node| {
                 if node == 0 {
                     DOCUMENT
@@ -812,7 +806,7 @@ impl Bridge<'_> {
             let node=self.range_node(record.start.node)?;
             match self.doc.nodes[node].kind {
                 NodeKind::Element{..}=>Some(node),
-                NodeKind::Text(_)|NodeKind::Comment(_)=>self.state.tree.parents[node].filter(|&parent|parent!=0&&matches!(self.doc.nodes[parent].kind,NodeKind::Element{..})),
+                NodeKind::Text(_)|NodeKind::Comment(_)=>self.doc.nodes.parent(node).filter(|&parent|parent!=0&&matches!(self.doc.nodes[parent].kind,NodeKind::Element{..})),
                 _=>None,
             }
         };

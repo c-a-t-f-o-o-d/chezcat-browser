@@ -405,9 +405,7 @@ impl Bridge<'_> {
     }
     pub(super) fn create_image_named(&mut self,args:&[Value],expanded_name:Vec<crate::html::ExpandedElementName>)->Result<Value,String>{
         self.state.rebuild(self.doc)?;
-        if self.doc.nodes.len().saturating_add(self.state.blank_frame_nodes) >= self.state.node_limit {
-            return Err("DOM appended-node limit reached (256 per document).".into());
-        }
+        self.check_node_limit(1)?;
         let mut attrs = Vec::new();
         for (index, name) in ["width", "height"].iter().enumerate() {
             if let Some(value) = args.get(index) {
@@ -426,25 +424,12 @@ impl Bridge<'_> {
         let (node_growth, node_bytes) = self.prepare_main_nodes(1, available)?;
         self.state.replace_storage(0, bytes.checked_add(node_bytes).ok_or("Image node/payload storage overflow.")?, bytes)?;
         self.commit_main_nodes(node_growth);
-        let node = self.doc.nodes.len();
-        self.doc.nodes.push(Node {
-            namespace: crate::html::Namespace::Html,
-            kind: NodeKind::Element {expanded_name,
-                tag: "img".into(),
-                id: None,
-                href: None,
-                attrs,
-            },
-            children: Vec::new(),
-        });
+        let node = self.add_main_node(NodeKind::Element { expanded_name, tag: "img".into(), id: None, href: None, attrs }, crate::html::Namespace::Html);
         self.state.detached_images.insert(node);
         self.state.dom.created.insert(node);
         self.state.detached_nodes.insert(node);
         // Detached elements have no tree parent and never enter document.images,
         // ID lookup, layout traversal or the document resource loader.
-        self.state.tree.active.push(false);
-        self.state.tree.parents.push(None);
-        self.state.dom.connected.push(false);
         Ok(Value::Host(node_handle(node)))
     }
 

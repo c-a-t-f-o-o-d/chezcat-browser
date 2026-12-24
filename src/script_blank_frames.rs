@@ -388,9 +388,7 @@ impl Bridge<'_> {
         if self.state.blank_frames.len().saturating_add(owners.len()) > MAX_BLANK_FRAMES {
             return Err("Blank frame context limit reached (8 retained contexts).".into());
         }
-        if self.doc.nodes.len().saturating_add(self.state.blank_frame_nodes).saturating_add(owners.len() * 4) > self.state.node_limit {
-            return Err("DOM appended-node limit reached (256 shared with child documents).".into());
-        }
+        self.check_node_limit(owners.len() * 4)?;
         let origin = self.state.location.as_ref().map(|view| &view.source)
             .filter(|location| location.url.is_some()).ok_or("Blank frames currently require a committed web origin; local-file contexts remain unavailable.")?;
         let base = self.state.dynamic.base.as_ref().unwrap_or(origin);
@@ -408,7 +406,7 @@ impl Bridge<'_> {
             self.state.work(1)?;
             observable_load |= self.state.listeners.iter().any(|listener|
                 listener.event == "load" && listener.target == node_handle(node) && listener.options.capture);
-            ancestor = self.state.tree.parents[node];
+            ancestor = self.doc.nodes.parent(node);
         }
         observable_load |= self.state.listeners.iter().any(|listener|
             listener.event == "load" && listener.options.capture && matches!(listener.target, WINDOW | DOCUMENT));
@@ -485,14 +483,14 @@ impl Bridge<'_> {
             return Ok(());
         }
         if tag(self.doc,node)=="iframe" && name=="srcdoc" {
-            let connected=self.state.dom.connected.get(node)==Some(&true);
+            let connected=self.doc.nodes.connected(node);
             let created=self.state.dom.created.contains(&node);
             let published=self.state.blank_frames.iter().any(|frame|frame.owner==node);
             if connected || !created || published {
                 return Err(format!("srcdoc navigation is not implemented. Receiver node={node}; connected={connected}; created={created}; retained-context={published}."));
             }
         }
-        if tag(self.doc, node) == "iframe" && self.state.dom.connected.get(node) == Some(&true) {
+        if tag(self.doc, node) == "iframe" && self.doc.nodes.connected(node) {
             return Err(format!("Changing connected blank-frame attribute {name:?} is not implemented."));
         }
         Ok(())
@@ -862,7 +860,7 @@ if(order.join(',')!=='outer-start,inner,outer-end,returned')throw 'nested load o
             assert_eq!(outcome.errors, 1, "{src:?} {sandbox:?}: {}", page.report());
             assert!(page.state.blank_frames.is_empty());
             let owner = page.state.dom.created.iter().find(|&node| tag(&doc, node) == "iframe").unwrap();
-            assert!(!page.state.dom.connected[owner]);
+            assert!(!doc.nodes.connected(owner));
         }
     }
 
@@ -2186,7 +2184,7 @@ document.title='expando-realm-ok';
             assert_eq!(outcome.errors,1,"{}",page.report());
             assert!(page.state.blank_frames.is_empty());
             let f=page.state.dom.created.iter().find(|&node|tag(&doc,node)=="iframe").unwrap();
-            assert!(!page.state.dom.connected[f]);
+            assert!(!doc.nodes.connected(f));
         }
         for write in [
             "f.srcdoc='changed';",

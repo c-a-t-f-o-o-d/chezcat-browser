@@ -1,20 +1,20 @@
 //! The nodes of one document, with the parent and the position of each.
 //!
-//! The operations here keep the child lists and these facts in step, and each
-//! returns a record of what it changed. Whether a node is connected and which
-//! of two nodes comes first follow from the parents and positions, so no
-//! change has to visit a subtree or renumber the document.
+//! Only the operations here change the node list, a child list, or the kind,
+//! text and attributes of a node. Other code reads the nodes as a list. Each
+//! operation keeps the parents and positions in step with the child lists, so
+//! they are never out of date and no change visits a whole subtree. Whether a
+//! node is connected, and which of two nodes comes first, follow from them.
 //!
-//! Most script code still writes the list directly. Such a write only marks
-//! the facts as out of date, and `refresh` derives them again.
+//! The first group of operations checks its arguments and charges its work to
+//! the caller. The second group is for script code that has already admitted
+//! all work and storage of a larger change, and cannot fail.
 use super::{Attribute, Node, NodeKind, Namespace};
 use crate::dom_string::DomString;
+#[cfg(test)]
 use std::cmp::Ordering;
-use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
-/// The parent record of a node that has none.
-const DETACHED: u32 = u32::MAX;
+use std::mem::{replace, size_of, take};
+use std::ops::Deref;
 
 /// Counts steps against the allowance of the caller, who can refuse them.
 pub(crate) type Charge<'a> = &'a mut dyn FnMut(usize) -> Result<(), String>;
@@ -22,21 +22,51 @@ pub(crate) type Charge<'a> = &'a mut dyn FnMut(usize) -> Result<(), String>;
 #[derive(Default)]
 pub struct NodeStore {
     nodes: Vec<Node>,
-    facts: Vec<Fact>,
-    /// A direct write may have changed a child list since the last operation.
-    stale: bool,
+    facts: Facts,
+    #[cfg(test)]
+    written: tests::Written,
 }
 
-struct Fact {
-    parent: u32,
-    /// Where the parent listed the node when it was last looked up. Other
-    /// children can move it, so every use compares it with the list.
-    position: AtomicU32,
+/// For every node its parent, and where the parent lists it.
+#[derive(Default)]
+struct Facts {
+    parents: Vec<Option<usize>>,
+    positions: Vec<usize>,
 }
 
-impl Fact {
+/// The position record of a node without a parent.
+const DETACHED: usize = usize::MAX;
+
+impl Facts {
     #[inline]
-    fn new(parent: u32, position: usize) -> Self { Self { parent, position: AtomicU32::new(position as u32) } }
+    fn push(&mut self) { self.parents.push(None); self.positions.push(DETACHED); }
+
+    #[inline]
+    fn set(&mut self, node: usize, parent: usize, position: usize) { self.parents[node] = Some(parent); self.positions[node] = position; }
+
+    #[inline]
+    fn clear(&mut self, node: usize) { self.parents[node] = None; self.positions[node] = DETACHED; }
+
+    /// Derive all facts from the child lists.
+    fn derive(&mut self, nodes: &[Node]) {
+        self.parents.clear();
+        self.positions.clear();
+        self.parents.resize(nodes.len(), None);
+        self.positions.resize(nodes.len(), DETACHED);
+        for (parent, node) in nodes.iter().enumerate() {
+            for (position, &child) in node.children.iter().enumerate() {
+                if self.parents.get(child) == Some(&None) { self.set(child, parent, position); }
+            }
+        }
+    }
+}
+
+/// Larger buffers for the node list and the facts, or none to keep the old.
+#[derive(Default)]
+pub(crate) struct Backing {
+    pub(crate) nodes: Option<Vec<Node>>,
+    pub(crate) parents: Option<Vec<Option<usize>>>,
+    pub(crate) positions: Option<Vec<usize>>,
 }
 
 /// One place in a child list.
@@ -56,19 +86,19 @@ pub(crate) struct Moved {
     pub(crate) to: Option<Place>,
 }
 
+/// Take over the nodes of a finished tree, in which each has one parent.
 impl From<Vec<Node>> for NodeStore {
-    fn from(nodes: Vec<Node>) -> Self { Self { nodes, facts: Vec::new(), stale: true } }
+    fn from(nodes: Vec<Node>) -> Self {
+        let mut store = Self { nodes, ..Self::default() };
+        store.facts.derive(&store.nodes);
+        store
+    }
 }
 
 impl Deref for NodeStore {
     type Target = Vec<Node>;
     #[inline]
     fn deref(&self) -> &Vec<Node> { &self.nodes }
-}
-
-impl DerefMut for NodeStore {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Vec<Node> { self.stale = true; &mut self.nodes }
 }
 
 impl std::fmt::Debug for NodeStore {
@@ -87,74 +117,46 @@ impl<'a> IntoIterator for &'a NodeStore {
     fn into_iter(self) -> Self::IntoIter { self.nodes.iter() }
 }
 
-impl<'a> IntoIterator for &'a mut NodeStore {
-    type Item = &'a mut Node;
-    type IntoIter = std::slice::IterMut<'a, Node>;
-    fn into_iter(self) -> Self::IntoIter { self.deref_mut().iter_mut() }
-}
-
-// The script code does not use every operation yet.
-#[allow(dead_code)]
+/// Facts
 impl NodeStore {
-    pub(crate) fn fact_bytes(&self) -> usize { self.facts.capacity() * std::mem::size_of::<Fact>() }
+    /// The size of the facts about one node.
+    pub(crate) const FACT_BYTES: usize = size_of::<Option<usize>>() + size_of::<usize>();
 
-    // Facts
-
-    /// Derive the facts from the child lists if a direct write made them stale.
+    #[cfg(not(test))]
     #[inline]
-    pub(crate) fn refresh(&mut self) -> Result<(), String> {
-        if self.stale { self.derive() } else { Ok(()) }
+    fn facts(&self) -> &Facts { &self.facts }
+
+    #[cfg(not(test))]
+    #[inline]
+    fn update(&mut self) {}
+
+    pub(crate) fn fact_bytes(&self) -> usize {
+        self.facts.parents.capacity() * size_of::<Option<usize>>() + self.facts.positions.capacity() * size_of::<usize>()
     }
 
-    fn derive(&mut self) -> Result<(), String> {
-        let count = self.nodes.len();
-        self.facts.clear();
-        self.facts.try_reserve(count).map_err(|_| "Cannot reserve node facts.")?;
-        self.facts.resize_with(count, || Fact::new(DETACHED, 0));
-        for (parent, node) in self.nodes.iter().enumerate() {
-            for (position, &child) in node.children.iter().enumerate() {
-                let fact = self.facts.get_mut(child).filter(|fact| fact.parent == DETACHED).ok_or("The document tree has an invalid child or repeated parent.")?;
-                *fact = Fact::new(parent as u32, position);
-            }
-        }
-        self.stale = false;
-        Ok(())
-    }
+    /// The parent of every node.
+    #[inline]
+    pub(crate) fn parents(&self) -> &Vec<Option<usize>> { &self.facts().parents }
+
+    /// Where the parent of every node lists it. The entry of a node without a
+    /// parent is no position.
+    #[inline]
+    pub(crate) fn positions(&self) -> &Vec<usize> { &self.facts().positions }
 
     #[inline]
-    fn parent_fact(&self, node: usize) -> u32 { self.facts.get(node).map_or(DETACHED, |fact| fact.parent) }
+    pub(crate) fn parent(&self, node: usize) -> Option<usize> { self.parents().get(node).copied().flatten() }
 
     #[inline]
-    pub(crate) fn parent(&self, node: usize) -> Option<usize> {
-        debug_assert!(!self.stale, "a direct write made the node facts stale");
-        Some(self.parent_fact(node)).filter(|&parent| parent != DETACHED).map(|parent| parent as usize)
-    }
-
-    /// Where the parent lists the node.
-    #[inline]
-    pub(crate) fn position(&self, node: usize, charge: Charge) -> Result<Option<usize>, String> {
-        let Some(parent) = self.parent(node) else { return Ok(None) };
-        let children = &self.nodes[parent].children;
-        let fact = &self.facts[node];
-        let known = fact.position.load(Relaxed) as usize;
-        charge(1)?;
-        if children.get(known) == Some(&node) { return Ok(Some(known)); }
-        // Insertions and removals before the node move it by a few places, so
-        // look on both sides of the old one.
-        let start = known.min(children.len());
-        for distance in 0..=start.max(children.len() - start) {
-            if distance % 256 == 0 { charge(children.len().min(256))?; }
-            for at in [start.checked_add(distance), start.checked_sub(distance)].into_iter().flatten() {
-                if children.get(at) == Some(&node) { fact.position.store(at as u32, Relaxed); return Ok(Some(at)); }
-            }
-        }
-        Err("A parent does not list its child.".into())
-    }
+    pub(crate) fn position(&self, node: usize) -> Option<usize> { self.positions().get(node).copied().filter(|&position| position != DETACHED) }
 
     /// The node and its ancestors, from the inside out.
     pub(crate) fn ancestors(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(node), |&node| self.parent(node))
     }
+
+    /// Whether the node belongs to the tree of the document.
+    #[inline]
+    pub(crate) fn connected(&self, node: usize) -> bool { node < self.nodes.len() && self.ancestors(node).any(|node| node == 0) }
 
     /// Whether `node` is `other` or one of its ancestors.
     pub(crate) fn contains(&self, node: usize, other: usize, charge: Charge) -> Result<bool, String> {
@@ -165,11 +167,9 @@ impl NodeStore {
         Ok(false)
     }
 
-    /// Whether the node belongs to the tree of the document.
-    pub(crate) fn connected(&self, node: usize, charge: Charge) -> Result<bool, String> { self.contains(0, node, charge) }
-
     /// Which of two nodes of one tree comes first. A parent comes before its
     /// children. Nodes of different trees have no order.
+    #[cfg(test)]
     pub(crate) fn compare(&self, one: usize, two: usize, charge: Charge) -> Result<Option<Ordering>, String> {
         let mut paths = [Vec::new(), Vec::new()];
         for (path, node) in paths.iter_mut().zip([one, two]) {
@@ -184,7 +184,7 @@ impl NodeStore {
         if one[0] != two[0] { return Ok(None); }
         let shared = one.iter().zip(two).take_while(|(one, two)| one == two).count();
         Ok(Some(match (one.get(shared), two.get(shared)) {
-            (Some(&one), Some(&two)) => self.position(one, charge)?.cmp(&self.position(two, charge)?),
+            (Some(&one), Some(&two)) => self.position(one).cmp(&self.position(two)),
             (one, two) => one.is_some().cmp(&two.is_some()),
         }))
     }
@@ -195,26 +195,30 @@ impl NodeStore {
         Place { parent, position, previous: position.checked_sub(1).map(|at| children[at]), next: children.get(next).copied() }
     }
 
-    // Changes of the tree
+    /// Record the new positions of the children of `parent` from one on.
+    #[inline]
+    fn renumber(&mut self, parent: usize, from: usize) {
+        for (position, &child) in self.nodes[parent].children.iter().enumerate().skip(from) { self.facts.positions[child] = position; }
+    }
+}
 
+/// Checked operations
+impl NodeStore {
     /// Create a node without a parent.
     #[inline]
     pub(crate) fn create(&mut self, kind: NodeKind, namespace: Namespace) -> Result<usize, String> {
-        self.refresh()?;
-        let node = self.nodes.len();
-        if node >= DETACHED as usize { return Err("Cannot number another node.".into()); }
+        self.update();
         self.nodes.try_reserve(1).map_err(|_| "Cannot reserve HTML node.")?;
-        self.facts.try_reserve(1).map_err(|_| "Cannot reserve HTML parent record.")?;
-        self.nodes.push(Node { kind, namespace, children: Vec::new() });
-        self.facts.push(Fact::new(DETACHED, 0));
-        Ok(node)
+        self.facts.parents.try_reserve(1).map_err(|_| "Cannot reserve HTML parent record.")?;
+        self.facts.positions.try_reserve(1).map_err(|_| "Cannot reserve HTML parent record.")?;
+        Ok(self.add(kind, namespace))
     }
 
     /// Put a node in front of a child of `parent`, or after its last child.
     /// The node leaves its old place. Nothing changes on an error.
     #[inline]
     pub(crate) fn insert(&mut self, node: usize, parent: usize, before: Option<usize>, charge: Charge) -> Result<Moved, String> {
-        self.refresh()?;
+        self.update();
         if before.is_some_and(|before| self.parent(before) != Some(parent)) {
             return Err("NotFoundError: The reference node is not a child of this parent.".into());
         }
@@ -222,47 +226,37 @@ impl NodeStore {
         if node == parent || !self.nodes[node].children.is_empty() && self.contains(node, parent, charge)? {
             return Err("HierarchyRequestError: Insertion would create a DOM cycle.".into());
         }
-        let before = if before == Some(node) { self.following(node, charge)? } else { before };
-        let mut at = match before { Some(before) => self.position(before, charge)?.unwrap_or(0), None => self.nodes[parent].children.len() };
-        charge(self.nodes[parent].children.len() - at)?;
+        charge(1 + self.following(before) + self.following(Some(node)))?;
         self.nodes[parent].children.try_reserve(1).map_err(|_| "Cannot reserve HTML child edge.")?;
-        let from = if self.parent_fact(node) == DETACHED { None } else { self.remove(node, charge)?.from };
-        if from.is_some_and(|from| from.parent == parent && from.position < at) { at -= 1; }
-        let to = self.place(parent, at, at);
-        let children = &mut self.nodes[parent].children;
-        if at == children.len() { children.push(node) } else { children.insert(at, node) }
-        self.facts[node] = Fact::new(parent as u32, at);
-        Ok(Moved { node, from, to: Some(to) })
+        Ok(self.place_before(node, parent, before))
     }
 
-    fn following(&self, node: usize, charge: Charge) -> Result<Option<usize>, String> {
-        let Some((parent, at)) = self.parent(node).zip(self.position(node, charge)?) else { return Ok(None) };
-        Ok(self.nodes[parent].children.get(at + 1).copied())
+    /// The number of children from this one to the last of the same parent.
+    #[inline]
+    fn following(&self, child: Option<usize>) -> usize {
+        let Some((parent, at)) = child.and_then(|child| self.parent(child).zip(self.position(child))) else { return 0 };
+        self.nodes[parent].children.len() - at
     }
 
     /// Take a node with its descendants out of its parent.
     #[inline]
     pub(crate) fn remove(&mut self, node: usize, charge: Charge) -> Result<Moved, String> {
-        self.refresh()?;
-        let Some((parent, at)) = self.parent(node).zip(self.position(node, charge)?) else { return Ok(Moved { node, from: None, to: None }) };
-        charge(self.nodes[parent].children.len() - at)?;
-        let from = self.place(parent, at, at + 1);
-        self.nodes[parent].children.remove(at);
-        self.facts[node].parent = DETACHED;
-        Ok(Moved { node, from: Some(from), to: None })
+        self.update();
+        charge(1 + self.following(Some(node)))?;
+        Ok(self.take_out(node))
     }
 
     /// Move all children of `from` to the end of `to`. Returns their first
     /// position there and their number.
-    pub(crate) fn move_children(&mut self, from: usize, to: usize, charge: Charge) -> Result<(usize, usize), String> {
-        self.refresh()?;
+    pub(super) fn move_children(&mut self, from: usize, to: usize, charge: Charge) -> Result<(usize, usize), String> {
+        self.update();
         let (start, count) = (self.nodes[to].children.len(), self.nodes[from].children.len());
         if count == 0 { return Ok((start, 0)); }
         if self.contains(from, to, charge)? { return Err("HierarchyRequestError: Insertion would create a DOM cycle.".into()); }
         charge(count)?;
         self.nodes[to].children.try_reserve(count).map_err(|_| "Cannot reserve HTML child edge.")?;
-        let mut moved = std::mem::take(&mut self.nodes[from].children);
-        for (offset, &child) in moved.iter().enumerate() { self.facts[child] = Fact::new(to as u32, start + offset); }
+        let mut moved = take(&mut self.nodes[from].children);
+        for (offset, &child) in moved.iter().enumerate() { self.facts.set(child, to, start + offset); }
         self.nodes[to].children.append(&mut moved);
         Ok((start, count))
     }
@@ -274,7 +268,7 @@ impl NodeStore {
     pub(super) fn settle(&mut self, ordered: bool, depth: usize, check: &dyn Fn() -> Result<(), String>,
         renumber: impl FnOnce(&[usize], usize) -> Result<(), String>) -> Result<bool, String> {
         const UNSEEN: usize = usize::MAX;
-        self.refresh()?;
+        self.update();
         let count = self.nodes.len();
         let mut numbers = Vec::new();
         numbers.try_reserve_exact(count).map_err(|_| "Cannot verify HTML tree order.")?;
@@ -299,26 +293,138 @@ impl NodeStore {
         let mut outside = visited;
         for number in &mut numbers { if *number == UNSEEN { *number = outside; outside += 1; } }
         renumber(&numbers, visited)?;
-        for (node, fact) in self.nodes.iter_mut().zip(&mut self.facts) {
+        for (node, parent) in self.nodes.iter_mut().zip(&mut self.facts.parents) {
             for child in &mut node.children { *child = numbers[*child]; }
-            if fact.parent != DETACHED { fact.parent = numbers[fact.parent as usize] as u32; }
+            if let Some(parent) = parent { *parent = numbers[*parent]; }
         }
         for at in 0..count {
             while numbers[at] != at {
                 let to = numbers[at];
                 self.nodes.swap(at, to);
-                self.facts.swap(at, to);
+                self.facts.parents.swap(at, to);
+                self.facts.positions.swap(at, to);
                 numbers.swap(at, to);
             }
         }
-        self.nodes.truncate(visited);
-        self.facts.truncate(visited);
+        self.truncate(visited);
         Ok(true)
+    }
+}
+
+/// Operations of an admitted change
+impl NodeStore {
+    /// Use larger buffers that the caller reserved and charged.
+    pub(crate) fn grow(&mut self, backing: Backing) {
+        self.update();
+        fn grow<T>(values: &mut Vec<T>, next: Option<Vec<T>>) { if let Some(mut next) = next { next.append(values); *values = next; } }
+        grow(&mut self.nodes, backing.nodes);
+        grow(&mut self.facts.parents, backing.parents);
+        grow(&mut self.facts.positions, backing.positions);
+    }
+
+    pub(crate) fn grow_children(&mut self, parent: usize, next: Option<Vec<usize>>) {
+        if let Some(mut next) = next { next.append(&mut self.nodes[parent].children); self.nodes[parent].children = next; }
+    }
+
+    /// Create a node without a parent.
+    #[inline]
+    pub(crate) fn add(&mut self, kind: NodeKind, namespace: Namespace) -> usize {
+        self.update();
+        self.nodes.push(Node { kind, namespace, children: Vec::new() });
+        self.facts.push();
+        self.nodes.len() - 1
+    }
+
+    /// Exchange a whole record. Its children change as in `replace_children`.
+    pub(crate) fn swap_record(&mut self, node: usize, record: &mut Node) {
+        self.update();
+        for &child in &self.nodes[node].children { self.facts.clear(child); }
+        for &child in &record.children { self.take_out(child); }
+        for (position, &child) in record.children.iter().enumerate() { self.facts.set(child, node, position); }
+        std::mem::swap(&mut self.nodes[node], record);
+    }
+
+    /// Put a node in front of a child of `parent`, or after its last child.
+    /// The node leaves its old place, and does not contain the new parent.
+    #[inline]
+    pub(crate) fn place_before(&mut self, node: usize, parent: usize, before: Option<usize>) -> Moved {
+        self.update();
+        if before.is_none() && self.facts.parents[node].is_none() {
+            // The usual case in the parser: a new node becomes the last child.
+            let children = &mut self.nodes[parent].children;
+            let to = Place { parent, position: children.len(), previous: children.last().copied(), next: None };
+            children.push(node);
+            self.facts.set(node, parent, to.position);
+            return Moved { node, from: None, to: Some(to) };
+        }
+        // In front of itself means where it is.
+        let next = before.and_then(|before| if before == node { self.next_sibling(node) } else { Some(before) });
+        let from = self.take_out(node).from;
+        let at = next.and_then(|next| self.position(next)).unwrap_or(self.nodes[parent].children.len());
+        let to = self.place(parent, at, at);
+        self.facts.set(node, parent, at);
+        let children = &mut self.nodes[parent].children;
+        if at == children.len() { children.push(node); } else { children.insert(at, node); self.renumber(parent, at + 1); }
+        Moved { node, from, to: Some(to) }
+    }
+
+    pub(crate) fn next_sibling(&self, node: usize) -> Option<usize> {
+        self.nodes[self.parent(node)?].children.get(self.position(node)? + 1).copied()
+    }
+
+    /// Take a node with its descendants out of its parent.
+    #[inline]
+    pub(crate) fn take_out(&mut self, node: usize) -> Moved {
+        self.update();
+        let Some((parent, at)) = self.parent(node).zip(self.position(node)) else { return Moved { node, from: None, to: None } };
+        let from = self.place(parent, at, at + 1);
+        self.nodes[parent].children.remove(at);
+        self.facts.clear(node);
+        self.renumber(parent, at);
+        Moved { node, from: Some(from), to: None }
+    }
+
+    /// Give a node this list of children and return the old one. Nodes that
+    /// are only in the old list lose their parent. New ones leave theirs.
+    pub(crate) fn replace_children(&mut self, parent: usize, children: Vec<usize>) -> Vec<usize> {
+        self.update();
+        let old = take(&mut self.nodes[parent].children);
+        for &child in &old { self.facts.clear(child); }
+        for &child in &children { self.take_out(child); }
+        for (position, &child) in children.iter().enumerate() { self.facts.set(child, parent, position); }
+        self.nodes[parent].children = children;
+        old
+    }
+
+    /// Take all children out. The list keeps its storage.
+    pub(crate) fn clear_children(&mut self, parent: usize) {
+        self.update();
+        for child in self.nodes[parent].children.drain(..) { self.facts.clear(child); }
+    }
+
+    /// Put these nodes in front of a child of `parent`, or
+    /// after its last child. They leave their old places.
+    pub(crate) fn place_all_before(&mut self, nodes: &[usize], parent: usize, before: Option<usize>) {
+        self.update();
+        for &node in nodes { self.take_out(node); }
+        let at = before.and_then(|before| self.position(before)).unwrap_or(self.nodes[parent].children.len());
+        self.nodes[parent].children.splice(at..at, nodes.iter().copied());
+        for &node in nodes { self.facts.parents[node] = Some(parent); }
+        self.renumber(parent, at);
+    }
+
+    /// Drop the last nodes, to which no other node refers.
+    pub(crate) fn truncate(&mut self, count: usize) {
+        self.update();
+        debug_assert!(self.facts.parents.iter().enumerate().all(|(node, parent)| parent.is_none_or(|parent| (parent < count) == (node < count))));
+        self.nodes.truncate(count);
+        self.facts.parents.truncate(count);
+        self.facts.positions.truncate(count);
     }
 
     // Changes of one node
 
-    fn attributes_mut(&mut self, node: usize) -> Option<&mut Vec<Attribute>> {
+    fn attributes(&mut self, node: usize) -> Option<&mut Vec<Attribute>> {
         match &mut self.nodes[node].kind { NodeKind::Element { attrs, .. } => Some(attrs), _ => None }
     }
 
@@ -333,11 +439,36 @@ impl NodeStore {
         Ok(())
     }
 
+    pub(crate) fn grow_attributes(&mut self, element: usize, next: Option<Vec<Attribute>>) {
+        if let (Some(mut next), Some(attributes)) = (next, self.attributes(element)) { next.append(attributes); *attributes = next; }
+    }
+
+    /// Set the value of the attribute at `slot`, which keeps its name, and
+    /// return the old value. Without a slot the attribute is added.
+    pub(crate) fn set_attribute(&mut self, element: usize, slot: Option<usize>, attribute: Attribute) -> Option<DomString> {
+        let attributes = self.attributes(element)?;
+        match slot {
+            Some(slot) => Some(replace(&mut attributes[slot].value, attribute.value)),
+            None => { attributes.push(attribute); None }
+        }
+    }
+
+    /// Give an attribute another prefix, as an attribute node with one does.
+    pub(crate) fn rename_attribute(&mut self, element: usize, slot: usize, name: super::AttributeName) {
+        if let Some(attributes) = self.attributes(element) { attributes[slot].name = name; }
+    }
+
+    pub(crate) fn take_attribute(&mut self, element: usize, slot: usize) -> Option<Attribute> { Some(self.attributes(element)?.remove(slot)) }
+
     /// Remove an HTML attribute and return it.
     pub(crate) fn remove_attribute(&mut self, node: usize, name: &str) -> Option<Attribute> {
-        let attributes = self.attributes_mut(node)?;
-        let at = attributes.iter().position(|attribute| attribute.name.html_is(name))?;
-        Some(attributes.remove(at))
+        let slot = self.attributes(node)?.iter().position(|attribute| attribute.name.html_is(name))?;
+        self.take_attribute(node, slot)
+    }
+
+    /// Keep the parsed form of the `id` attribute in step.
+    pub(crate) fn set_id(&mut self, element: usize, value: Option<String>) {
+        if let NodeKind::Element { id, .. } = &mut self.nodes[element].kind { *id = value; }
     }
 
     /// Add parsed characters to a Text node. False means it is another node.
@@ -351,7 +482,7 @@ impl NodeStore {
     /// Replace the data of a Text, comment or similar node and return the old.
     pub(crate) fn set_text(&mut self, node: usize, text: DomString) -> Option<DomString> {
         match &mut self.nodes[node].kind {
-            NodeKind::Text(data) | NodeKind::Cdata(data) | NodeKind::Comment(data) | NodeKind::ProcessingInstruction { data, .. } => Some(std::mem::replace(data, text)),
+            NodeKind::Text(data) | NodeKind::Cdata(data) | NodeKind::Comment(data) | NodeKind::ProcessingInstruction { data, .. } => Some(replace(data, text)),
             NodeKind::Element { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => None,
         }
     }

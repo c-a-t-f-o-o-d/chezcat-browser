@@ -147,7 +147,7 @@ impl Bridge<'_> {
         while let Some(at)=ancestor{
             self.state.work(1)?;
             if crate::html::html_name(&self.doc.nodes[at])=="form"{in_form=true;break;}
-            ancestor=self.state.tree.parents[at];
+            ancestor=self.doc.nodes.parent(at);
         }
         Ok(crate::html::FragmentContext{mode:self.doc.mode,in_form,..crate::html::FragmentContext::html(tag(self.doc,node))})
     }
@@ -213,7 +213,7 @@ impl Bridge<'_> {
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html { return Err("innerHTML replacement requires known HTML namespace provenance.".into()); }
         if matches!(tag(self.doc, node), "script" | "style") { return Err("innerHTML replacement of script/style resource contexts is not implemented.".into()); }
         if self.owned_native_textarea(node)||self.title_receiver(node_handle(node)){
-            let mut parsed=match source{
+            let parsed=match source{
                 crate::dom_string::DomStringRef::Scalar(source)=>self.parse_native_rcdata_inner_html(node,source)?,
                 crate::dom_string::DomStringRef::Raw(units)=>{
                     if self.owned_native_textarea(node){return Err("Native textarea defaults cannot represent unpaired UTF-16 units.".into());}
@@ -221,17 +221,17 @@ impl Bridge<'_> {
                 },
             };
             let text=if parsed.nodes.len()==1{DomString::new()}else{
-                let NodeKind::Text(text)=parsed.nodes.pop().unwrap().kind else{unreachable!("RCDATA Text checked above")};text
+                let NodeKind::Text(text)=parsed.nodes.into_iter().next_back().unwrap().kind else{unreachable!("RCDATA Text checked above")};text
             };
             return self.set_text_content(node,text);
         }
         let passive_noscript = self.doc.scripting_enabled && self.movable_noscript_host(node)?;
         if passive_noscript {
-            if let Some(parent) = self.state.tree.parents[node] { self.mutation_ancestors(parent)?; }
+            if let Some(parent) = self.doc.nodes.parent(node) { self.mutation_ancestors(parent)?; }
         } else {
             self.mutation_ancestors(node)?;
         }
-        let mut staged=match source{
+        let staged=match source{
             crate::dom_string::DomStringRef::Scalar(source)=>{
                 self.state.work(source.len())?;
                 self.state.copies(source.len().saturating_mul(2))?;
@@ -246,9 +246,9 @@ impl Bridge<'_> {
         };
         self.validate_inner_html_text(&staged)?;
         let count = staged.nodes.len() - 1;
-        if self.doc.nodes.len().checked_add(count).and_then(|n| n.checked_add(self.state.blank_frame_nodes)).is_none_or(|n| n > self.state.node_limit) { return Err("DOM appended-node limit reached during HTML replacement.".into()); }
+        self.check_node_limit(count)?;
         let base = self.doc.nodes.len();
-        let connected = self.state.dom.connected[node];
+        let connected = self.doc.nodes.connected(node);
         let mut old = Vec::new();
         for child in self.doc.nodes[node].children.clone() {
             if !connected && self.created_html_style(child) {
@@ -266,11 +266,10 @@ impl Bridge<'_> {
         let mut scripts = Vec::new();
         let mut images = Vec::new();
         let mut detached_style = false;
-        let mut parents = vec![None; count];
         let mut depth = vec![0usize; staged.nodes.len()];
         let mut parent_depth = 0usize;
         let mut ancestor = Some(node);
-        while let Some(parent) = ancestor { self.state.work(1)?; parent_depth += 1; ancestor = self.state.tree.parents[parent]; }
+        while let Some(parent) = ancestor { self.state.work(1)?; parent_depth += 1; ancestor = self.doc.nodes.parent(parent); }
         for local in 0..staged.nodes.len() {
             self.state.work(1 + staged.nodes[local].children.len())?;
             for &child in &staged.nodes[local].children {
@@ -297,7 +296,6 @@ impl Bridge<'_> {
                 }
                 depth[child] = depth[local] + 1;
                 if depth[child].saturating_add(parent_depth) > 128 { return Err("DOM tree depth limit reached during HTML replacement.".into()); }
-                parents[child - 1] = Some(if local == 0 { node } else { base + local - 1 });
             }
             if local == 0 { continue; }
             let item = &staged.nodes[local];
@@ -379,17 +377,14 @@ impl Bridge<'_> {
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&old);
         self.commit_main_nodes(node_growth);
         // No fallible operation follows publication of the new child list.
-        for &root in &self.doc.nodes[node].children { self.state.tree.parents[root] = None; }
-        for old in old { self.state.detached_nodes.insert(old); self.state.dom.connected[old] = false; self.state.tree.active[old] = false; }
-        self.doc.nodes[node].children = children;
-        for (offset, mut item) in staged.nodes.drain(1..).enumerate() {
+        for old in old { self.state.detached_nodes.insert(old); self.state.tree.active[old] = false; }
+        self.add_empty_main_nodes(count);
+        self.doc.nodes.replace_children(node, children);
+        for (offset, mut item) in staged.nodes.into_iter().skip(1).enumerate() {
             let id = base + offset;
             for child in &mut item.children { *child += base - 1; }
-            self.doc.nodes.push(item);
+            self.doc.nodes.swap_record(id, &mut item);
             self.state.dom.created.insert(id);
-            self.state.dom.connected.push(connected);
-            self.state.tree.parents.push(parents[offset]);
-            self.state.tree.active.push(false);
             if !connected { self.state.detached_nodes.insert(id); }
         }
         self.state.dom.fragment_scripts.extend(scripts);

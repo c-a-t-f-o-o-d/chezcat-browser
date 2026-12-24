@@ -27,8 +27,8 @@ impl Bridge<'_>{
  // Counts inspect connected physical main-tree records without exposing their
  // handles. The caller validates its genuine form and origin before entering.
  pub(in crate::scripting) fn control_form_count_owner(&mut self,control:u32)->Result<Value,String>{self.control_form_owner_with_tree(control,true)}
- pub(in crate::scripting) fn form_count_physical_record(&self,object:u32)->bool{self.inert_node_type(object).is_none()&&node_index(object).is_some_and(|n|n<self.doc.nodes.len()&&self.state.dom.connected.get(n)==Some(&true)&&!self.inert_adopted_node(object))}
- pub(in crate::scripting) fn form_count_parent(&self,object:u32)->Result<Option<u32>,String>{if self.form_count_physical_record(object){Ok(self.state.tree.parents.get(node_index(object).unwrap()).copied().flatten().map(|n|if n==0{DOCUMENT}else{node_handle(n)}))}else{self.whole_text_parent(object)}}
+ pub(in crate::scripting) fn form_count_physical_record(&self,object:u32)->bool{self.inert_node_type(object).is_none()&&node_index(object).is_some_and(|n|n<self.doc.nodes.len()&&self.doc.nodes.connected(n)&&!self.inert_adopted_node(object))}
+ pub(in crate::scripting) fn form_count_parent(&self,object:u32)->Result<Option<u32>,String>{if self.form_count_physical_record(object){Ok(self.doc.nodes.parent(node_index(object).unwrap()).map(|n|if n==0{DOCUMENT}else{node_handle(n)}))}else{self.whole_text_parent(object)}}
  fn control_form_owner_with_tree(&mut self,control:u32,physical:bool)->Result<Value,String>{
   let(_,tag,_)=self.label_element_facts(control).ok_or("Missing label control element.")?;
   self.state.work(tag.len().checked_add(1).ok_or("Label form association work overflow.")?)?;

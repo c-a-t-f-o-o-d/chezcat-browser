@@ -447,7 +447,7 @@ impl Bridge<'_> {
             .ok_or("Attribute retained transfer overflow/underflow.")?;
         if let Err(error)=self.public_dom_attribute(node,write_name,Some(value),InputPreparation::Ready(input)) {self.state.retained=retained_before;return Err(error);}
         if let Some(slot) = slot {
-            let NodeKind::Element { attrs, .. } = &mut self.doc.nodes[node].kind else { unreachable!() };
+            let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
             // Closing this disclosure can shift the slot of its newly set name.
             let slot = if can_close_group {
                 attrs.iter().position(|attr| attr.name.same_expanded_name(&element_name))
@@ -455,7 +455,7 @@ impl Bridge<'_> {
             } else {
                 slot
             };
-            attrs[slot].name = element_name;
+            self.doc.nodes.rename_attribute(node, slot, element_name);
         }
         self.commit_attribute_storage(reservation);
         // A peer closure can remove a preceding entry from the sorted index.
@@ -836,7 +836,7 @@ impl Bridge<'_> {
         if self.stylesheet_attribute_change(node, key, value.as_deref())? { return Ok(()); }
         if self.resource_charset_attribute(node,&name) { return self.attribute_named_prepared(node,name,value,input); }
         if self.supports_script_preparation(node) && matches!(key, "src" | "type" | "charset" | "nonce" | "integrity" | "crossorigin" | "referrerpolicy" | "fetchpriority" | "async" | "defer" | "nomodule" | "language" | "for" | "event") {
-            let queue = key == "src" && value.is_some() && self.state.dom.connected[node];
+            let queue = key == "src" && value.is_some() && self.doc.nodes.connected(node);
             let disable_force_async = key == "async" && value.is_some();
             self.attribute_named_prepared(node, name, value,input)?;
             if disable_force_async { self.state.dom.force_async.remove(&node); }

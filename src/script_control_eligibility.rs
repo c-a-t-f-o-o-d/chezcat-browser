@@ -26,18 +26,18 @@ impl Bridge<'_>{
         self.state.rebuild(self.doc)?;let node=self.node(object)?;
         self.state.work(forms::validation_attribute_work(self.doc,node)?)?;
         let mut remaining=self.state.host_work;
-        let disabled=forms::disabled_with_work(self.doc,node,&self.state.tree.parents,&mut |amount|{
+        let disabled=forms::disabled_with_work(self.doc,node,self.doc.nodes.parents(),&mut |amount|{
             if let Some(next)=remaining.checked_sub(amount){remaining=next;true}else{remaining=0;false}
         });self.state.host_work=remaining;
         let disabled=disabled.ok_or("Candidate disabled ancestry or work allowance is unavailable.")?;
-        let parent=self.state.tree.parents.get(node).copied().flatten();
+        let parent=self.doc.nodes.parent(node);
         let parent_select=parent.is_some_and(|p|self.doc.nodes[p].namespace==crate::html::Namespace::Html&&tag(self.doc,p)=="select");
         let mut ancestor=parent;let mut in_datalist=false;let mut walked=0usize;
         while let Some(current)=ancestor{
             walked=walked.checked_add(1).filter(|&n|n<=self.doc.nodes.len()).ok_or("Invalid candidate ancestry.")?;self.state.work(1)?;
             if self.doc.nodes.get(current).is_none(){return Err("Candidate ancestor is unavailable.".into());}
             if self.doc.nodes[current].namespace==crate::html::Namespace::Html&&tag(self.doc,current)=="datalist"{in_datalist=true;break;}
-            ancestor=self.state.tree.parents.get(current).copied().flatten();
+            ancestor=self.doc.nodes.parent(current);
         }
         script_text_content::deadline(self.state)?;
         Ok(Value::Bool(forms::validation_candidate(self.doc,node,disabled,in_datalist,parent_select)))

@@ -180,7 +180,7 @@ impl Bridge<'_> {
             if roots.contains(&node) {
                 return Ok(Vec::new());
             }
-            ancestor = self.state.tree.parents[node];
+            ancestor = self.doc.nodes.parent(node);
         }
         let live_bytes = root_bytes + candidates.capacity() * size_of::<InsertedDetails<'_>>();
         let mut removed_roots = Vec::new();

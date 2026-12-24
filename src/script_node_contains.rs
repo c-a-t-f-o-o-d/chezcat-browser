@@ -103,7 +103,7 @@ impl Bridge<'_> {
                 return Err("Invalid Node.contains tree index.".into());
             }
             found |= sought == Some(node);
-            let parent = *self.state.tree.parents.get(node)
+            let parent = *self.doc.nodes.parents().get(node)
                 .ok_or("Invalid Node.contains parent index.")?;
             if node == 0 {
                 if parent.is_some() {

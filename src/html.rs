@@ -19,7 +19,7 @@ mod data_characters;
 mod tokenizer;
 #[path = "html_node_store.rs"]
 mod node_store;
-pub(crate) use node_store::NodeStore;
+pub(crate) use node_store::{Backing, NodeStore};
 
 #[cfg(test)]
 #[path = "html_script_data_tests.rs"]
@@ -421,13 +421,8 @@ impl Document {
             let mut name = String::new();
             name.try_reserve_exact("open".len()).map_err(|_| "Cannot reserve details open attribute name.")?;
             name.push_str("open");
-            let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind else { unreachable!() };
-            attrs.try_reserve(1).map_err(|_| "Cannot reserve details open attribute.")?;
-            attrs.push(Attribute::unqualified(name, String::new()));
-            if let Some(peer) = peer {
-                let NodeKind::Element { attrs, .. } = &mut self.nodes[peer].kind else { unreachable!() };
-                attrs.retain(|attr| !attr.name.html_is("open"));
-            }
+            self.nodes.add_attribute(node, Attribute::unqualified(name, String::new()), None, None)?;
+            if let Some(peer) = peer { self.nodes.remove_attribute(peer, "open"); }
         }
         Ok(())
     }
@@ -474,21 +469,13 @@ impl Document {
         if self.is_closed_details(node) {
             self.open_closed_details(node, || Ok(()))
         } else {
-            if self.is_details(node) {
-                if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {
-                    attrs.retain(|attr| !attr.name.html_is("open"));
-                }
-            }
+            if self.is_details(node) { self.nodes.remove_attribute(node, "open"); }
             Ok(())
         }
     }
 
     pub(crate) fn remove_hidden_until_found(&mut self, node: usize) {
-        if self.is_hidden_until_found(node) {
-            if let NodeKind::Element { attrs, .. } = &mut self.nodes[node].kind {
-                attrs.retain(|attr| !attr.name.html_is("hidden"));
-            }
-        }
+        if self.is_hidden_until_found(node) { self.nodes.remove_attribute(node, "hidden"); }
     }
 }
 

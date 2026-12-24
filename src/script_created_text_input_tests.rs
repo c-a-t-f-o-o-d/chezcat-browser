@@ -336,12 +336,10 @@ fn created_text_input_internal_mixed_resource_topology_refuses_before_publicatio
     // This is an internal-topology control, not a claimed reachable JS RED:
     // public append normally admits the input before an aggregate can form.
     doc.nodes[shell].children = vec![input, script];
-    page.state.tree.parents[input] = Some(shell);
-    page.state.tree.parents[script] = Some(shell);
     let before = controls(&forms);
     let children = [host, shell, input, script].map(|node| doc.nodes[node].children.clone());
-    let parents = page.state.tree.parents.clone();
-    let connected = page.state.dom.connected.clone();
+    let parents = doc.nodes.parents().clone();
+    let connected = doc.nodes.connections();
     let retained = page.state.retained;
     for source in ["document.getElementById('host').appendChild(shell);", "document.getElementById('host').replaceChild(shell,document.getElementById('old'));"] {
         let outcome = page.console_eval(&mut doc, &mut forms, source);
@@ -349,8 +347,8 @@ fn created_text_input_internal_mixed_resource_topology_refuses_before_publicatio
         assert_eq!(controls(&forms), before);
         assert!(!forms.controls.contains_key(&input));
         assert_eq!([host, shell, input, script].map(|node| doc.nodes[node].children.clone()), children);
-        assert_eq!(page.state.tree.parents, parents);
-        assert_eq!(page.state.dom.connected, connected);
+        assert_eq!(*doc.nodes.parents(),parents);
+        assert_eq!(doc.nodes.connections(),connected);
         assert_eq!(page.state.retained, retained);
         assert!(page.take_dynamic_scripts().is_empty());
         assert!(page.take_dynamic_stylesheets().is_empty());
@@ -506,7 +504,6 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
             attrs.push(crate::html::Attribute { name: crate::html::AttributeName::unqualified(key.into()), value: text.into() });
         }
         page.state.retained+=attrs.capacity()*size_of::<crate::html::Attribute>()+attrs.iter().map(crate::html::Attribute::owned_bytes).sum::<usize>()-before;
-        page.state.tree.parents[node] = Some(donor);
     }
     let old_links=child_link_bytes(&doc.nodes[donor].children);
     doc.nodes[donor].children = inputs.to_vec();
@@ -515,8 +512,8 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
     page.state.rebuild(&doc).unwrap();
     let original = controls(&forms);
     let children = [donor, host].map(|node| doc.nodes[node].children.clone());
-    let parents = page.state.tree.parents.clone();
-    let connected = page.state.dom.connected.clone();
+    let parents = doc.nodes.parents().clone();
+    let connected = doc.nodes.connections();
     let retained = page.state.retained;
     let commits = page.state.dom_commits;
     let one_native = 2 + 3 + 3 + 3 * std::mem::size_of::<char>();
@@ -532,8 +529,8 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
     bridge.state.retained_limit = retained + 2 * one_native + links - 1;
     assert!(bridge.splice_document_fragment(host, "appendChild", &[Value::Host(node_handle(donor))]).is_err());
     assert_eq!([donor, host].map(|node| bridge.doc.nodes[node].children.clone()), children);
-    assert_eq!(bridge.state.tree.parents, parents);
-    assert_eq!(bridge.state.dom.connected, connected);
+    assert_eq!(*bridge.doc.nodes.parents(),parents);
+    assert_eq!(bridge.doc.nodes.connections(),connected);
     assert_eq!(controls(bridge.forms), original);
     assert_eq!(bridge.state.retained, retained);
     assert_eq!(bridge.state.dom_commits, commits);
@@ -556,8 +553,8 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
         assert_eq!(bridge.forms.text_default_value(node).unwrap(), value);
         assert_eq!(control.owner, Some(id(bridge.doc, "f")));
         assert!(!control.dirty_value);
-        assert!(bridge.state.dom.connected[node]);
-        assert_eq!(bridge.state.tree.parents[node], Some(host));
+        assert!(bridge.doc.nodes.connected(node));
+        assert_eq!(bridge.doc.nodes.parent(node), Some(host));
     }
 }
 

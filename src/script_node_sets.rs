@@ -19,7 +19,7 @@ impl NodeSet {
         let Some(word)=self.words.get_mut(*node/64)else{return false;};let mask=1u64<<(*node%64);
         let removed=*word&mask!=0;*word&=!mask;if removed{self.count-=1;}removed
     }
-    pub(super) fn scan_work(&self)->usize{if self.count==0{0}else{self.words.len()+self.count}}
+    #[cfg(test)]
     pub(super) fn iter(&self)->Iter<'_>{Iter{words:if self.count==0{&[]}else{&self.words},next:0,pending:0,remaining:self.count}}
     fn commit(&mut self,growth:Option<Vec<u64>>,required:usize){
         if let Some(mut next)=growth{next.append(&mut self.words);self.words=next;}
@@ -27,7 +27,9 @@ impl NodeSet {
     }
 }
 impl Extend<usize> for NodeSet {fn extend<T:IntoIterator<Item=usize>>(&mut self,values:T){for value in values{self.insert(value);}}}
+#[cfg(test)]
 pub(super) struct Iter<'a>{words:&'a [u64],next:usize,pending:u64,remaining:usize}
+#[cfg(test)]
 impl Iterator for Iter<'_>{
     type Item=usize;
     fn next(&mut self)->Option<usize>{
@@ -37,6 +39,7 @@ impl Iterator for Iter<'_>{
     }
     fn size_hint(&self)->(usize,Option<usize>){(self.remaining,Some(self.remaining))}
 }
+#[cfg(test)]
 impl ExactSizeIterator for Iter<'_>{}
 #[derive(Default)]
 pub(super) struct Growth {words:[Option<Vec<u64>>;6],required:usize}
@@ -96,12 +99,12 @@ mod tests {
     #[test]
     fn node_identity_bitmap_unit_keeps_word_boundaries_counts_and_empty_scans() {
         let mut set=NodeSet::default();let mut backing=Vec::new();backing.try_reserve_exact(3).unwrap();set.commit(Some(backing),3);
-        assert!(set.is_empty());assert_eq!(set.scan_work(),0);assert_eq!(set.iter().next(),None);
+        assert!(set.is_empty());assert_eq!(set.iter().next(),None);
         for node in [129,0,64,63]{assert!(set.insert(node));assert!(!set.insert(node));}
-        assert_eq!(set.len(),4);assert_eq!(set.iter().collect::<Vec<_>>(),[0,63,64,129]);assert_eq!(set.scan_work(),7);
+        assert_eq!(set.len(),4);assert_eq!(set.iter().collect::<Vec<_>>(),[0,63,64,129]);
         assert!(!set.contains(&128));assert!(!set.contains(&usize::MAX));assert!(!set.remove(&usize::MAX));
         assert!(set.remove(&63));assert!(!set.remove(&63));assert_eq!(set.iter().collect::<Vec<_>>(),[0,64,129]);
         for node in [0,64,129]{assert!(set.remove(&node));}
-        assert_eq!(set.scan_work(),0);assert!(set.is_empty());assert_eq!(set.storage_bytes(),3*size_of::<u64>());
+        assert!(set.is_empty());assert_eq!(set.storage_bytes(),3*size_of::<u64>());
     }
 }

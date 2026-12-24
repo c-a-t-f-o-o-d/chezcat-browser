@@ -25,9 +25,9 @@ fn text_target(document: &Document, name: &str, tag: &str) -> Option<usize> {
 }
 
 fn set_text(document: &mut Document, node: usize, text: &str) -> bool {
-    let NodeKind::Text(value) = &mut document.nodes[node].kind else { return false; };
+    let NodeKind::Text(value) = &document.nodes[node].kind else { return false; };
     if value.render_projection() == text { return false; }
-    *value = text.into();
+    document.nodes.set_text(node, text.into());
     true
 }
 

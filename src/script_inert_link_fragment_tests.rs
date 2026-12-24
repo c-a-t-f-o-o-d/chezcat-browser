@@ -117,8 +117,8 @@ impl Snapshot {
     fn capture(doc: &Document, forms: &Forms, page: &Page) -> Self {
         Self {
             nodes: format!("{:?}", doc.nodes),
-            parents: page.state.tree.parents.clone(),
-            connected: page.state.dom.connected.clone(),
+            parents: doc.nodes.parents().clone(),
+            connected: doc.nodes.connections(),
             created: page.state.dom.created.iter().collect(),
             detached: page.state.detached_nodes.iter().collect(),
             native: forms

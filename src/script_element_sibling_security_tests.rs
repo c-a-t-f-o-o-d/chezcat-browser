@@ -90,7 +90,7 @@ fn element_siblings_precharge_full_vector_and_refuse_malformed_parent_identity()
     page.state.rebuild(&doc).unwrap();
     let snapshot=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
     let mut depth=1;let mut current=a;
-    while let Some(ancestor)=page.state.tree.parents[current] {depth+=1;current=ancestor;}
+    while let Some(ancestor)=doc.nodes.parent(current) {depth+=1;current=ancestor;}
     let allowance=page.state.host_work;page.state.host_work=depth;
     {let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};assert!(bridge.element_sibling(node_handle(a),true).is_err());}
     assert_eq!(format!("{:?}",doc.nodes),snapshot);assert_eq!(page.state.dom_commits,commits);
@@ -98,8 +98,8 @@ fn element_siblings_precharge_full_vector_and_refuse_malformed_parent_identity()
     doc.nodes[parent].children.push(a);
     {let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let error=bridge.element_sibling(node_handle(a),true).unwrap_err();assert!(error.contains("Repeated"),"{error}");}
     doc.nodes[parent].children.pop();
-    let saved=page.state.tree.parents[a];page.state.tree.parents[a]=Some(a);
+    let saved=doc.nodes.parent(a);doc.nodes.set_wrong_parent(a,Some(a));
     {let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let error=bridge.element_sibling(node_handle(a),true).unwrap_err();assert!(error.contains("Cyclic"),"{error}");}
-    page.state.tree.parents[a]=saved;
+    doc.nodes.set_wrong_parent(a,saved);
     run(&mut doc,&mut forms,&mut page,"var a=document.getElementById('a'),b=document.getElementById('b');if(a.nextElementSibling!==b)throw 'sibling identity recovery';");
 }

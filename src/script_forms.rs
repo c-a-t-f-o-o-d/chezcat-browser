@@ -47,7 +47,7 @@ impl Bridge<'_> {
             return Ok(false);
         }
         self.state.rebuild(self.doc)?;
-        if !self.state.dom.connected.get(owner).copied().unwrap_or(false) || self.form_entry_list_active(form)? {
+        if !self.doc.nodes.connected(owner) || self.form_entry_list_active(form)? {
             return Ok(false);
         }
         if self.state.navigation_requests >= 16 {

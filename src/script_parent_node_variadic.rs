@@ -37,7 +37,7 @@ impl Bridge<'_>{
   }
   if self.inert_node_type(*node).is_some(){return Err(("NotSupportedError","Cross-owner replacement adoption is not implemented.".into()));}
   let mut ancestor=node_index(parent);
-  for _ in 0..=self.doc.nodes.len(){let Some(at)=ancestor else{break;};if node_handle(at)==*node{return Err(hierarchy());}ancestor=self.state.tree.parents.get(at).copied().flatten();}
+  for _ in 0..=self.doc.nodes.len(){let Some(at)=ancestor else{break;};if node_handle(at)==*node{return Err(hierarchy());}ancestor=self.doc.nodes.parent(at);}
   self.dom_validate_call(parent,"appendChild",args)
  }
  fn parent_replacement_roots(&mut self,parent:u32,node:u32)->Result<(Vec<u32>,Vec<u32>),String>{
@@ -60,7 +60,7 @@ impl Bridge<'_>{
   self.validate_parent_replace_all(parent,args).map_err(|(_,m)|m)?;self.state.rebuild(self.doc)?;
   let Value::Host(node)=args[0]else{unreachable!()};let (old,roots)=self.parent_replacement_roots(parent,node)?;
   let inert=self.inert_mutation_receiver(parent);let fragment=self.tree_walker_node_type(node)==Some(11);
-  let source=if fragment{Some(node)}else if inert{self.inert_observation_parent(node)}else{self.state.tree.parents[node_index(node).ok_or("Main replacement node index is unavailable.")?].map(node_handle)};
+  let source=if fragment{Some(node)}else if inert{self.inert_observation_parent(node)}else{self.doc.nodes.parent(node_index(node).ok_or("Main replacement node index is unavailable.")?).map(node_handle)};
   let mut changes=Vec::new();changes.try_reserve_exact(2).map_err(|_|"Cannot reserve replacement records.")?;
   if let Some(source)=source.filter(|source|fragment||*source!=parent){
    let(previous,next)=if fragment{(None,None)}else if inert{let c=self.inert_children(source).unwrap();let at=c.iter().position(|h|*h==node).ok_or("Missing replacement source link.")?;(at.checked_sub(1).map(|i|c[i]),c.get(at+1).copied())}else{let c=&self.doc.nodes[node_index(source).ok_or("Main replacement node index is unavailable.")?].children;let at=c.iter().position(|&n|node_handle(n)==node).ok_or("Missing replacement source link.")?;(at.checked_sub(1).map(|i|node_handle(c[i])),c.get(at+1).copied().map(node_handle))};

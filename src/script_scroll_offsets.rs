@@ -58,7 +58,7 @@ impl Bridge<'_> {
         self.validate_scroll_element(object)
             .map_err(|(_, reason)| reason)?;
         let node = self.dom_node(object)?;
-        if !self.state.dom.connected[node] {
+        if !self.doc.nodes.connected(node) {
             self.state.work(1)?;
             return Ok(Value::Number(0.0));
         }
@@ -155,7 +155,7 @@ impl Bridge<'_> {
     ) -> Result<Value, String> {
         let node = self.dom_node(object)?;
         self.state.rebuild(self.doc)?;
-        if !self.state.dom.connected.get(node).copied().unwrap_or(false) {
+        if !self.doc.nodes.connected(node) {
             self.state.work(1)?;
             return Ok(Value::Undefined);
         }
@@ -165,11 +165,11 @@ impl Bridge<'_> {
             .ok_or("scrollIntoView requires the document renderer.")?;
         if smooth {
             geometry.smooth_scroll_into_view(self.doc, self.forms, node, root,
-                &self.state.tree.parents, block, inline, nearest_container,
+                self.doc.nodes.parents(), block, inline, nearest_container,
                 &mut self.state.host_work, &mut self.state.copy_work)?;
         } else {
             geometry.scroll_into_view(self.doc, self.forms, node, root,
-                &self.state.tree.parents, block, inline, nearest_container,
+                self.doc.nodes.parents(), block, inline, nearest_container,
                 &mut self.state.host_work, &mut self.state.copy_work)?;
         }
         Ok(Value::Undefined)

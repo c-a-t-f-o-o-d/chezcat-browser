@@ -95,7 +95,7 @@ impl Bridge<'_> {
         let mut steps = Vec::new();
         for _ in 0..self.doc.nodes.len() {
             self.state.work(1)?;
-            let parent = *self.state.tree.parents.get(node).ok_or("Invalid position node.")?;
+            let parent = *self.doc.nodes.parents().get(node).ok_or("Invalid position node.")?;
             let Some(parent) = parent else {
                 steps.reverse();
                 return Ok(PositionPath { root: if node == 0 { DOCUMENT } else { node_handle(node) }, steps, attribute });

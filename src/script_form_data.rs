@@ -73,7 +73,7 @@ impl Bridge<'_> {
             return Ok(false);
         }
         self.state.rebuild(self.doc)?;
-        if !self.state.dom.connected.get(owner).copied().unwrap_or(false) {
+        if !self.doc.nodes.connected(owner) {
             return Ok(false);
         }
         self.native_node_access(node_handle(owner)).map_err(|(_, error)| error)?;
@@ -103,7 +103,7 @@ impl Bridge<'_> {
             return Err(("InvalidStateError", "The form is already constructing its entry list.".into()));
         }
         let mut root = node;
-        while let Some(parent) = self.state.tree.parents[root] {
+        while let Some(parent) = self.doc.nodes.parent(root) {
             poll_form_data(self.state).map_err(native_error)?;
             self.state.work(1).map_err(native_error)?;
             root = parent;
@@ -128,7 +128,7 @@ impl Bridge<'_> {
                 continue;
             }
             let mut excluded = false;
-            let mut parent = self.state.tree.parents[control];
+            let mut parent = self.doc.nodes.parent(control);
             while let Some(ancestor) = parent {
                 poll_form_data(self.state).map_err(native_error)?;
                 self.state.work(1).map_err(native_error)?;
@@ -136,7 +136,7 @@ impl Bridge<'_> {
                     excluded = true;
                     break;
                 }
-                parent = self.state.tree.parents[ancestor];
+                parent = self.doc.nodes.parent(ancestor);
             }
             if !excluded {
                 order[kept] = control;

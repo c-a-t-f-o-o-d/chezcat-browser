@@ -131,10 +131,7 @@ impl Bridge<'_> {
         arena.template_contents.commit(indexes.contents);
         if let Some((key,value))=document_index{arena.template_documents.insert(key,value);}
         for (key,value) in links {arena.template_contents.insert(key,value);}
-        for _ in 0..parked {
-            self.doc.nodes.push(Node {namespace:crate::html::Namespace::None,kind:NodeKind::DocumentFragment,children:Vec::new()});
-            self.state.tree.parents.push(None);self.state.tree.active.push(false);self.state.dom.connected.push(false);
-        }
+        self.add_empty_main_nodes(parked);
         Ok(Value::Host(handles[0]))
     }
 }

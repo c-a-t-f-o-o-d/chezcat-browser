@@ -9,7 +9,7 @@ impl Bridge<'_>{
  pub(in crate::scripting) fn whole_text_parent(&self,object:u32)->Result<Option<u32>,String>{
   if let Some(node)=self.state.inert_documents.node(object){return Ok(node.parent);}
   let node=node_index(object).filter(|&node|self.dom_accessible(node)).ok_or("Missing wholeText node.")?;
-  Ok(self.state.tree.parents.get(node).copied().flatten().map(|node|if node==0{DOCUMENT}else{node_handle(node)}))
+  Ok(self.doc.nodes.parent(node).map(|node|if node==0{DOCUMENT}else{node_handle(node)}))
  }
  pub(super) fn whole_text_child_count(&self,parent:u32)->Result<usize,String>{
   if let Some(children)=self.inert_children(parent){return Ok(children.len());}

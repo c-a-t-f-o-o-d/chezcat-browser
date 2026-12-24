@@ -123,7 +123,7 @@ impl State {
     pub(super) fn native_dom_tree_root(&mut self, doc: &Document, mut node: usize) -> Result<usize, String> {
         for _ in 0..doc.nodes.len() {
             self.work(1)?;
-            let parent = *self.tree.parents.get(node).ok_or("Invalid Node root index.")?;
+            let parent = *doc.nodes.parents().get(node).ok_or("Invalid Node root index.")?;
             let Some(parent) = parent else {
                 return Ok(node);
             };
@@ -241,21 +241,21 @@ mod tests {
         let commits = page.state.dom_commits;
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
         assert!(bridge.get_root_node(node_handle(bridge.doc.nodes.len() + 4), &[], None).is_err());
-        let old_parent = bridge.state.tree.parents[child];
-        bridge.state.tree.parents[child] = Some(bridge.doc.nodes.len() + 2);
+        let old_parent = bridge.doc.nodes.parent(child);
+        bridge.doc.nodes.set_wrong_parent(child, Some(bridge.doc.nodes.len() + 2));
         assert!(bridge.get_root_node(node_handle(child), &[], None).is_err());
-        bridge.state.tree.parents[child] = Some(child);
+        bridge.doc.nodes.set_wrong_parent(child, Some(child));
         assert!(bridge.get_root_node(node_handle(child), &[], None).is_err());
-        bridge.state.tree.parents[child] = old_parent;
+        bridge.doc.nodes.set_wrong_parent(child, old_parent);
         // A consistent cyclic pair must hit the bounded ancestor walk, rather
         // than recurse or allocate an unbounded visited set.
-        let a_parent = bridge.state.tree.parents[a];
+        let a_parent = bridge.doc.nodes.parent(a);
         let old_children = bridge.doc.nodes[child].children.clone();
-        bridge.state.tree.parents[a] = Some(child);
         bridge.doc.nodes[child].children.push(a);
+        bridge.doc.nodes.set_wrong_parent(a, Some(child));
         assert!(bridge.get_root_node(node_handle(child), &[], None).is_err());
-        bridge.state.tree.parents[a] = a_parent;
         bridge.doc.nodes[child].children = old_children;
+        bridge.doc.nodes.set_wrong_parent(a, a_parent);
         assert_host(root(&mut bridge, node_handle(child), false), DOCUMENT);
         bridge.state.host_work = 0;
         assert!(bridge.get_root_node(node_handle(child), &[], None).is_err());

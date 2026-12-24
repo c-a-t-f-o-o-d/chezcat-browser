@@ -57,12 +57,12 @@ impl Bridge<'_> {
             if !value.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("hidden")) {
                 let from = type_keyword(self.doc.attr(node, "type").unwrap_or("text")).unwrap_or("text");
                 let to = value.as_deref().map_or("missing", |v| type_keyword(v).unwrap_or("other"));
-                let connected = self.state.dom.connected.get(node).copied().unwrap_or(false);
+                let connected = self.doc.nodes.connected(node);
                 let admitted = self.forms.controls.contains_key(&node);
                 return Err(format!("Supported attributes exclude this native INPUT type transition ({from} to {to}, connected={connected}, admitted={admitted}); no input was changed."));
             }
             if self.forms.controls.get(&node).is_none()
-                && (!self.state.dom.created.contains(&node) || self.state.dom.connected[node]) {
+                && (!self.state.dom.created.contains(&node) || self.doc.nodes.connected(node)) {
                 return Err("Hidden type admission requires a fresh detached input; no input was changed.".into());
             }
         } else if !self.hidden_input(node) { return Ok(false); }

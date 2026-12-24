@@ -500,8 +500,8 @@ fn replace_child_work_exhaustion_is_atomic_and_next_job_recovers() {
         if result.is_err() {
             failures+=1;
             assert_eq!((doc.nodes[parent].children.clone(),doc.nodes[source].children.clone()),before);
-            assert_eq!(page.state.tree.parents[old],Some(parent));
-            assert_eq!(page.state.tree.parents[incoming],Some(source));
+            assert_eq!(doc.nodes.parent(old),Some(parent));
+            assert_eq!(doc.nodes.parent(incoming),Some(source));
             assert_eq!(page.state.dom_commits,commits);
             page.begin_job();
             let result=page.console_eval(&mut doc,&mut forms,"document.getElementById('p').replaceChild(document.getElementById('incoming'),document.getElementById('old'));");

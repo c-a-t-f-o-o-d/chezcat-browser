@@ -51,7 +51,6 @@ pub(super) const MAX_DOM_DEPTH: usize = 128;
 #[derive(Default)]
 pub(super) struct DomState {
     pub(super) created: node_sets::NodeSet,
-    pub(super) connected: Vec<bool>,
     pub(super) pending_focus: Option<usize>,
     pub(super) pending_blur: Option<usize>,
     pub(super) native_focus_removed:bool,
@@ -221,31 +220,26 @@ impl State {
     }
 
     fn rebuild_dom_tree_with_stack(&mut self,doc:&Document,stack:&mut Vec<tree_order::Visit>)->Result<(),String> {
-        // Active lookup deliberately excludes inert subtrees; physical parent
-        // links and connection state must still describe created script nodes.
+        // Active lookup deliberately excludes inert subtrees.
         self.work(doc.nodes.len())?;
-        let states=self.prepare_rebuilt_states(doc.nodes.len())?;
-        let state_bytes=states.bytes();
+        let active=self.prepare_active(doc.nodes.len())?;
+        let state_bytes=active.capacity();
         let mut tree = Tree {
-            active: states.active,
-            parents: states.parents,
-            sibling_slots: states.siblings,
+            active,
             ..Tree::default()
         };
-        let mut connected = states.connected;
+        let mut visited = 0usize;
         if !doc.nodes.is_empty() {
             // Leave one current root order slot before optional scratch growth.
             self.reserve_tree_stack(stack,1,state_bytes.checked_add(size_of::<usize>()).ok_or("DOM root traversal backing overflow.")?)?;
-            stack.push((0,None,false,usize::MAX));
+            stack.push((0,None,false));
         }
-        while let Some((node, parent, inert, slot)) = stack.pop() {
+        while let Some((node, parent, inert)) = stack.pop() {
             self.work(1)?;
-            if node >= doc.nodes.len() || connected[node] {
+            visited += 1;
+            if node >= doc.nodes.len() || visited > doc.nodes.len() || doc.nodes.parent(node) != parent {
                 return Err("DOM tree has an invalid child or repeated parent.".into());
             }
-            connected[node] = true;
-            tree.parents[node] = parent;
-            tree.sibling_slots[node] = slot;
             let name = tag(doc, node);
             let inert_children = doc.inert_children(node);
             // The embedding element belongs to this document. Indexing it
@@ -285,28 +279,9 @@ impl State {
                 doc.nodes[node]
                     .children
                     .iter()
-                    .enumerate()
                     .rev()
-                    .map(|(slot, &child)| (child, Some(node), inert || inert_children, slot)),
+                    .map(|&child| (child, Some(node), inert || inert_children)),
             );
-        }
-        // Saved handles and static NodeLists retain detached ordinary subtrees,
-        // whose internal topology is separate from connected document lookup.
-        self.work(self.detached_nodes.scan_work())?;
-        self.work(
-            self.detached_nodes
-                .iter()
-                .map(|node| doc.nodes[node].children.len())
-                .sum(),
-        )?;
-        self.work(self.detached_nodes.scan_work())?;
-        for parent in self.detached_nodes.iter() {
-            for (slot, &child) in doc.nodes[parent].children.iter().enumerate() {
-                if self.detached_nodes.contains(&child) {
-                    tree.parents[child] = Some(parent);
-                    tree.sibling_slots[child] = slot;
-                }
-            }
         }
         self.sort_document_ids(doc, &mut tree.ids)?;
         let old_ids = self.tree.ids.capacity() * size_of::<(usize, usize)>();
@@ -317,10 +292,9 @@ impl State {
             .and_then(|bytes|bytes.checked_add(tree.order.capacity()*size_of::<usize>()))
             .ok_or("DOM ID index retained accounting overflow.")?;
         self.tree = tree;
-        self.dom.connected = connected;
         self.dirty = false;
-        if doc.native_hover.get().is_some_and(|node|!self.dom.connected.get(node).copied().unwrap_or(false)){doc.native_hover.set(None);self.layout_changed();}
-        if doc.native_focus.get().is_some_and(|node|!self.dom.connected.get(node).copied().unwrap_or(false)){
+        if doc.native_hover.get().is_some_and(|node|!doc.nodes.connected(node)){doc.native_hover.set(None);self.layout_changed();}
+        if doc.native_focus.get().is_some_and(|node|!doc.nodes.connected(node)){
             doc.native_focus.set(None);self.dom.native_focus_removed=true;self.layout_changed();
         }
         Ok(())
@@ -346,7 +320,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn accessible_iframe_text(&self, node: usize) -> bool {
-        self.state.tree.parents.get(node).copied().flatten().is_some_and(|parent|
+        self.doc.nodes.parent(node).is_some_and(|parent|
             self.state.tree.active.get(parent) == Some(&true) && self.iframe_raw_text_child(parent) == Some(node))
     }
 
@@ -459,8 +433,8 @@ impl Bridge<'_> {
     }
 
     pub(in crate::scripting) fn element_naming_error(&self, node: usize) -> String {
-        let parent = self.state.tree.parents[node];
-        let grandparent = parent.and_then(|index| self.state.tree.parents[index]);
+        let parent = self.doc.nodes.parent(node);
+        let grandparent = parent.and_then(|index| self.doc.nodes.parent(index));
         let name = |index: Option<usize>| index.filter(|&index| index != 0)
             .map_or("none", |index| prefix(tag(self.doc, index), 48));
         format!(
@@ -479,7 +453,7 @@ impl Bridge<'_> {
         if let Some(value) = self.doc.attr(node, "tabindex").and_then(forms::parse_tab_index) { return Ok(value); }
         if matches!(tag(self.doc, node), "a" | "area" | "button" | "frame" | "iframe" | "input" | "object" | "select" | "textarea") { return Ok(0); }
         if tag(self.doc, node) == "summary" {
-            if let Some(parent) = self.state.tree.parents[node].filter(|&parent| tag(self.doc, parent) == "details") {
+            if let Some(parent) = self.doc.nodes.parent(node).filter(|&parent| tag(self.doc, parent) == "details") {
                 match self.doc.nodes[parent].namespace {
                     crate::html::Namespace::Html => {}
                     // Only the HTML element gives SUMMARY its focusable default.
@@ -511,14 +485,14 @@ impl Bridge<'_> {
             _ => "other",
         };
         format!("Element property {property:?} requires measured offset geometry. Receiver node={node}; class={class}; connected={}; created={}; geometry-attached={}. No coordinate was fabricated.",
-            self.state.dom.connected[node], self.state.dom.created.contains(&node), self.state.geometry.is_some())
+            self.doc.nodes.connected(node), self.state.dom.created.contains(&node), self.state.geometry.is_some())
     }
 
     #[cold]
     #[inline(never)]
     fn unavailable_scroll(&self, node:usize, property:&str) -> String {
         format!("Element property {property:?} requires measured scrolling-area geometry. Receiver node={node}; tag={}; connected={}; created={}; geometry-attached={}. No extent was fabricated.",
-            tag(self.doc,node),self.state.dom.connected[node],self.state.dom.created.contains(&node),self.state.geometry.is_some())
+            tag(self.doc,node),self.doc.nodes.connected(node),self.state.dom.created.contains(&node),self.state.geometry.is_some())
     }
 
     pub(super) fn doctype_receiver(&self,object:u32)->bool{
@@ -545,14 +519,14 @@ impl Bridge<'_> {
         // A raw-text child retains its Text identity when the sheet or script
         // connects. Its containing resource still owns all content mutations.
         if matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_))
-            && self.state.dom.connected.get(node)==Some(&true)
-            && (self.accessible_iframe_text(node) || self.state.tree.parents.get(node).copied().flatten().is_some_and(|parent|
+            && self.doc.nodes.connected(node)
+            && (self.accessible_iframe_text(node) || self.doc.nodes.parent(node).is_some_and(|parent|
                 tag(self.doc,parent)=="script" || self.created_html_style(parent)
                     || self.doc.scripting_enabled && tag(self.doc,parent)=="noscript"
                         && self.doc.nodes[parent].namespace==crate::html::Namespace::Html)) {
             return true;
         }
-        if !self.state.dirty || self.state.dom.connected.get(node) != Some(&true) { return false; }
+        if !self.state.dirty || !self.doc.nodes.connected(node) { return false; }
         // Mutation commits current parents/connection state before rebuilding
         // lookup caches. A reinserted parsed subtree remains a genuine Node in
         // that interval; prove its actual non-inert ancestry without changing
@@ -565,7 +539,7 @@ impl Bridge<'_> {
                 && (current != node || !exposes_query_host(name, self.doc.nodes[current].namespace)) {
                 return false;
             }
-            let Some(parent) = self.state.tree.parents.get(current).copied().flatten() else { return false; };
+            let Some(parent) = self.doc.nodes.parent(current) else { return false; };
             let Some(parent_node) = self.doc.nodes.get(parent) else { return false; };
             if !parent_node.children.contains(&current) { return false; }
             current = parent;
@@ -601,7 +575,7 @@ impl Bridge<'_> {
         self.doc.ordinary_templates.try_reserve(1).map_err(|_| "Cannot reserve template child ownership.")?;
         if !self.doc.nodes[node].children.is_empty() {
             self.template_content(node_handle(node))?;
-            self.doc.nodes[node].children.clear();
+            self.doc.nodes.clear_children(node);
             self.state.dirty = true;
         }
         self.doc.ordinary_templates.insert(node);
@@ -616,7 +590,7 @@ impl Bridge<'_> {
 
     fn inert_created_video(&self, node: usize) -> bool {
         self.state.dom.created.contains(&node)
-            && !self.state.dom.connected.get(node).copied().unwrap_or(false)
+            && !self.doc.nodes.connected(node)
             && self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && self.doc.nodes[node].children.is_empty()
             && self.doc.attr(node, "src").is_none()
@@ -625,7 +599,7 @@ impl Bridge<'_> {
 
     fn movable_idle_bound_video(&self, node: usize) -> bool {
         self.state.dom.created.contains(&node)
-            && self.state.dom.connected.get(node).copied().unwrap_or(false)
+            && self.doc.nodes.connected(node)
             && self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && self.doc.nodes[node].children.is_empty()
             && self.doc.attr(node, "src").is_none()
@@ -815,7 +789,7 @@ impl Bridge<'_> {
             if node_index(incoming) == Some(node) {
                 return Err(("HierarchyRequestError", "Insertion would create a DOM cycle.".into()));
             }
-            ancestor = self.state.tree.parents.get(node).copied().flatten();
+            ancestor = self.doc.nodes.parent(node);
         }
         if let Some(Value::Host(reference)) = reference {
             if node_index(*reference).is_none_or(|child| !self.doc.dom_children(parent).contains(&child)) {
@@ -844,7 +818,7 @@ impl Bridge<'_> {
                 if node == host {
                     return Err(("HierarchyRequestError", "Fragment insertion would create a DOM cycle.".into()));
                 }
-                ancestor = self.state.tree.parents[node];
+                ancestor = self.doc.nodes.parent(node);
             }
         }
         if method == "insertBefore" {
@@ -853,7 +827,7 @@ impl Bridge<'_> {
                 Some(Value::Host(reference)) if *reference == DOCUMENT || self.inert_node_type(*reference).is_some()
                     || node_index(*reference).is_some() => {
                     if !node_index(*reference).is_some_and(|node|
-                        self.dom_accessible(node) && self.state.tree.parents[node] == Some(parent))
+                        self.dom_accessible(node) && self.doc.nodes.parent(node) == Some(parent))
                     {
                         return Err(("NotFoundError", "The reference node is not a child of this parent.".into()));
                     }
@@ -1012,7 +986,7 @@ impl Bridge<'_> {
                     return self.string(name).map(Some);
                 }
                 "ownerDocument" => Value::Host(DOCUMENT),
-                "isConnected" => Value::Bool(self.state.dom.connected[node]),
+                "isConnected" => Value::Bool(self.doc.nodes.connected(node)),
                 "parentNode" => return self.element_parent(node, true).map(Some),
                 "parentElement" => return self.element_parent(node, false).map(Some),
                 "firstChild" | "lastChild" => {
@@ -1034,19 +1008,10 @@ impl Bridge<'_> {
                 }
                 _ => {
                     let mut found = None;
-                    if let Some(parent) = self.state.tree.parents[node] {
+                    if let Some(parent) = self.doc.nodes.parent(node) {
                         let siblings = &self.doc.nodes[parent].children;
                         self.state.work(1)?;
-                        let slot = self.state.tree.sibling_slots.get(node).copied();
-                        let index = if slot.is_some_and(|slot| siblings.get(slot) == Some(&node)) {
-                            slot
-                        } else {
-                            // Checked detached-tree updates can publish a
-                            // parent before the complete index is rebuilt.
-                            self.state.work(siblings.len())?;
-                            siblings.iter().position(|&child| child == node)
-                        };
-                        if let Some(index) = index {
+                        if let Some(index) = self.doc.nodes.position(node) {
                             let forward = property == "nextSibling";
                             let count = if forward { siblings.len() - index - 1 } else { index };
                             for distance in 1..=count {
@@ -1116,7 +1081,7 @@ impl Bridge<'_> {
             }
             // A detached Element has no associated CSS layout box. Connected
             // extents require renderer measurements, never a client-size alias.
-            if !self.state.dom.connected[node] { return Ok(Some(Value::Number(0.0))); }
+            if !self.doc.nodes.connected(node) { return Ok(Some(Value::Number(0.0))); }
             if matches!(property,"scrollWidth"|"scrollHeight") {
                 if let Some(geometry)=&mut self.state.geometry {
                     let root=self.state.tree.document_element==Some(node);
@@ -1197,9 +1162,7 @@ impl Bridge<'_> {
     pub(super) fn create_dom_node(&mut self,kind:NodeKind)->Result<Value,String>{let namespace=if matches!(kind,NodeKind::Element{..}){crate::html::Namespace::Html}else{crate::html::Namespace::None};self.create_dom_node_ns(kind,namespace)}
     pub(super) fn create_dom_node_ns(&mut self, kind: NodeKind,namespace:crate::html::Namespace) -> Result<Value, String> {
         self.state.rebuild(self.doc)?;
-        if self.doc.nodes.len().saturating_add(self.state.blank_frame_nodes) >= self.state.node_limit {
-            return Err("DOM appended-node limit reached (256 per document).".into());
-        }
+        self.check_node_limit(1)?;
         let bytes = match &kind {
             NodeKind::Element {tag,id,href,attrs,expanded_name}=>tag.capacity()+id.as_ref().map_or(0,String::capacity)+href.as_ref().map_or(0,String::capacity)+attrs.capacity()*size_of::<crate::html::Attribute>()+attrs.iter().map(crate::html::Attribute::owned_bytes).sum::<usize>()+crate::html::element_names::owned_bytes(expanded_name),
             NodeKind::Text(text) | NodeKind::Cdata(text) | NodeKind::Comment(text) => text.capacity(),
@@ -1239,16 +1202,9 @@ impl Bridge<'_> {
         if namespace==crate::html::Namespace::Html&&matches!(&kind, NodeKind::Element { tag, .. } if tag == "script") {
             self.state.dom.force_async.insert(node);
         }
-        self.doc.nodes.push(Node {
-            namespace,
-            kind,
-            children: Vec::new(),
-        });
+        self.add_main_node(kind, namespace);
         self.state.dom.created.insert(node);
         self.state.detached_nodes.insert(node);
-        self.state.tree.active.push(false);
-        self.state.tree.parents.push(None);
-        self.state.dom.connected.push(false);
         if let Some(plan) = textarea { plan.commit(self.forms); }
         Ok(Value::Host(handle))
     }
@@ -1328,7 +1284,7 @@ impl Bridge<'_> {
                 return Err("Changing native control contents or inert resource subtrees is not implemented.".into());
             }
             crossed_noscript |= tag(self.doc, index) == "noscript";
-            current = self.state.tree.parents[index];
+            current = self.doc.nodes.parent(index);
         }
         Ok(())
     }
@@ -1404,7 +1360,7 @@ impl Bridge<'_> {
             let owned_select = matches!(name, "select" | "option" | "optgroup") && select_branch;
             let select_hr = name == "hr" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
                 && self.doc.nodes[node].children.is_empty()
-                && self.state.tree.parents[node].is_some_and(|parent|tag(self.doc,parent)=="select"
+                && self.doc.nodes.parent(node).is_some_and(|parent|tag(self.doc,parent)=="select"
                     && self.doc.nodes[parent].namespace==crate::html::Namespace::Html);
             if select_branch && matches!(&self.doc.nodes[node].kind, NodeKind::Element { .. })
                 && !matches!(name, "select" | "option" | "optgroup") && !select_hr {
@@ -1451,7 +1407,7 @@ impl Bridge<'_> {
                         self.doc.attr(node, "hidden").is_some(), self.doc.attr(node, "style").is_some())
                 } else { String::new() };
                 return Err(format!("DOM tree mutation of controls, loaded resources or structural roots is not implemented. Blocked node={node}; tag={:?}; connected={}; created={}.{frame}",
-                    prefix(name, 64), self.state.dom.connected.get(node).copied().unwrap_or(false), self.state.dom.created.contains(&node)));
+                    prefix(name, 64), self.doc.nodes.connected(node), self.state.dom.created.contains(&node)));
             }
             let frame = name == "iframe";
             let image = name == "img";
@@ -1492,7 +1448,7 @@ impl Bridge<'_> {
             if node_index(incoming) == Some(node) || incoming == DOCUMENT && node == 0 {
                 return Err(("HierarchyRequestError", "Replacement would create a DOM cycle.".into()));
             }
-            ancestor = self.state.tree.parents.get(node).copied().flatten();
+            ancestor = self.doc.nodes.parent(node);
         }
         let Value::Host(outgoing) = args[1] else { unreachable!() };
         if node_index(outgoing).is_none_or(|child| !self.doc.nodes[parent].children.contains(&child)) {
@@ -1520,7 +1476,7 @@ impl Bridge<'_> {
         while let Some(index) = ancestor {
             self.state.work(1)?;
             if self.native_button(index) { return Ok(Some(index)); }
-            ancestor = self.state.tree.parents[index];
+            ancestor = self.doc.nodes.parent(index);
         }
         Ok(None)
     }
@@ -1551,7 +1507,7 @@ impl Bridge<'_> {
         let child = self.dom_node(incoming)?;
         if self.fragment_receiver(incoming) {return self.splice_document_fragment(parent,"replaceChild",args);}
         let old = self.dom_node(outgoing)?;
-        let source_parent = self.state.tree.parents[child];
+        let source_parent = self.doc.nodes.parent(child);
         // Project passive caption replacements before changing either tree.
         // Moving between distinct native controls stays outside this path.
         let destination_caption = self.caption_owner_at(Some(parent))?;
@@ -1595,7 +1551,7 @@ impl Bridge<'_> {
         while let Some(node) = ancestor {
             self.state.work(1)?;
             parent_depth += 1;
-            ancestor = self.state.tree.parents[node];
+            ancestor = self.doc.nodes.parent(node);
         }
         if parent_depth.saturating_add(depth) > MAX_DOM_DEPTH { return Err("DOM tree depth limit reached during replacement.".into()); }
         let work = self.doc.nodes[parent].children.len()
@@ -1621,7 +1577,7 @@ impl Bridge<'_> {
             self.state.prepare_range_changes(2,incoming_nodes.len())?;
             let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &[])?;
             let details = self.prepare_details_insertions(closed, 0, 0)?;
-            let connected = self.state.dom.connected[parent];
+            let connected = self.doc.nodes.connected(parent);
             let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
             details.admit(self.state, 0, 0, 0)?;
             self.state.ranges_remove(parent,position,1,&incoming_nodes);
@@ -1665,8 +1621,8 @@ impl Bridge<'_> {
         let mut incoming_set = HashSet::new();
         incoming_set.try_reserve(incoming_nodes.len()).map_err(|_| "DOM replacement topology reservation failed.")?;
         incoming_set.extend(incoming_nodes.iter().copied());
-        let connected = self.state.dom.connected[parent];
-        let changed_layout = connected || self.state.dom.connected[child];
+        let connected = self.doc.nodes.connected(parent);
+        let changed_layout = connected || self.doc.nodes.connected(child);
         if incoming_nodes.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         let sheets=self.prepare_style_transfers(&incoming_nodes,&outgoing_nodes,connected)?;
         let images = self.prepare_image_connections(&incoming_nodes, connected)?;
@@ -1694,18 +1650,14 @@ impl Bridge<'_> {
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
         self.state.ranges_insert(parent,replacement_position,1);
         // No fallible work remains after publishing either parent's new list.
-        if let Some(source) = source_parent.filter(|&source| source != parent) { self.doc.nodes[source].children = source_children; }
-        self.doc.nodes[parent].children = children;
-        self.state.tree.parents[old] = None;
-        self.state.tree.parents[child] = Some(parent);
+        if let Some(source) = source_parent.filter(|&source| source != parent) { self.doc.nodes.replace_children(source, source_children); }
+        self.doc.nodes.replace_children(parent, children);
         for node in outgoing_nodes {
             if !incoming_set.contains(&node) {
-                self.state.dom.connected[node] = false;
                 self.state.detached_nodes.insert(node);
             }
         }
         for &node in &incoming_nodes {
-            self.state.dom.connected[node] = connected;
             if connected { self.state.detached_nodes.remove(&node); }
             else { self.state.detached_nodes.insert(node); }
         }
@@ -1730,8 +1682,8 @@ impl Bridge<'_> {
     fn leaf_append_order_slot(&mut self, parent: usize, child: usize, required_copy: usize) -> Result<Option<usize>, String> {
         let tree = &self.state.tree;
         if self.state.dirty || tree.order.len() == tree.order.capacity()
-            || !tree.active[parent] || !self.state.dom.connected[parent] || self.state.dom.connected[child]
-            || tree.parents[child].is_some() || !self.doc.nodes[child].children.is_empty() || parent == 0 {
+            || !tree.active[parent] || !self.doc.nodes.connected(parent) || self.doc.nodes.connected(child)
+            || self.doc.nodes.parent(child).is_some() || !self.doc.nodes[child].children.is_empty() || parent == 0 {
             return Ok(None);
         }
         let child_name = tag(self.doc, child);
@@ -1817,8 +1769,8 @@ impl Bridge<'_> {
         } else {
             None
         };
-        if reference.is_some_and(|reference| self.state.tree.parents[reference] != Some(parent))
-            || method == "removeChild" && self.state.tree.parents[child] != Some(parent)
+        if reference.is_some_and(|reference| self.doc.nodes.parent(reference) != Some(parent))
+            || method == "removeChild" && self.doc.nodes.parent(child) != Some(parent)
         {
             return Err("NotFoundError: The reference node is not a child of this parent.".into());
         }
@@ -1832,7 +1784,7 @@ impl Bridge<'_> {
                 return Err("HierarchyRequestError: Insertion would create a DOM cycle.".into());
             }
             parent_depth += 1;
-            ancestor = self.state.tree.parents[index];
+            ancestor = self.doc.nodes.parent(index);
         }
         if reference == Some(child) {
             if self.connected_referrer_self_insertion(parent, child)? {
@@ -1842,7 +1794,7 @@ impl Bridge<'_> {
             return Ok(Value::Host(node_handle(child)));
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
-        let old_parent = self.state.tree.parents[child];
+        let old_parent = self.doc.nodes.parent(child);
         let first_select = self.prepare_select_option_change(parent, child, method, reference)?;
         let first_select_edge = first_select.is_some();
         // Construct one original OPTION text leaf before admitting the option.
@@ -1850,8 +1802,8 @@ impl Bridge<'_> {
         let fresh_option_text = matches!(method,"appendChild"|"insertBefore") && reference.is_none()
             && self.doc.kind==crate::html::DocumentKind::Html
             && self.doc.nodes[parent].namespace==crate::html::Namespace::Html && tag(self.doc,parent)=="option"
-            && self.state.dom.created.contains(&parent) && !self.state.dom.connected[parent]
-            && self.state.tree.parents[parent].is_none() && self.state.detached_nodes.contains(&parent)
+            && self.state.dom.created.contains(&parent) && !self.doc.nodes.connected(parent)
+            && self.doc.nodes.parent(parent).is_none() && self.state.detached_nodes.contains(&parent)
             && self.doc.nodes[parent].children.is_empty() && old_parent.is_none() && self.is_native_leaf_text(child)
             && self.inert_node_type(node_handle(parent)).is_none();
         let caption_owner = caption_owner.filter(|_| !first_select_edge && !fresh_option_text);
@@ -1880,8 +1832,8 @@ impl Bridge<'_> {
             nodes.push(child);nodes.extend_from_slice(leaves);
             if group{for &option in leaves{nodes.extend_from_slice(&self.doc.nodes[option].children);}}
             (nodes, if group{3}else if leaves.is_empty(){1}else{2}, None)
-        } else { (if method != "removeChild" && self.state.dom.connected[parent]
-            && self.state.dom.connected[child] {
+        } else { (if method != "removeChild" && self.doc.nodes.connected(parent)
+            && self.doc.nodes.connected(child) {
             self.mutation_subtree_for_connected_move(child)
         } else {
             self.mutation_subtree_with_styles(child)
@@ -1910,8 +1862,8 @@ impl Bridge<'_> {
             self.prepare_caption_child_edit(owner, parent, child, reference, method == "removeChild", &descendants)?
         } else { None };
         let caption_growth = caption.as_ref().map_or(0, |plan| plan.growth);
-        let was_connected = self.state.dom.connected[child];
-        let connected = method != "removeChild" && self.state.dom.connected[parent];
+        let was_connected = self.doc.nodes.connected(child);
+        let connected = method != "removeChild" && self.doc.nodes.connected(parent);
         let sheets=self.prepare_style_transfers(&descendants,&[],connected)?;
         let image_plans = self.prepare_image_connections(&descendants, connected)?;
         let frames = self.prepare_blank_frames(&descendants, connected, parent)?;
@@ -1944,7 +1896,7 @@ impl Bridge<'_> {
         let details = self.prepare_details_insertions(closed, 0, bytes)?;
         let changed_script_children = if connected {
             Some(descendants.as_slice())
-        } else if method == "removeChild" && self.state.dom.connected[parent]
+        } else if method == "removeChild" && self.doc.nodes.connected(parent)
             && self.state.dom.retriable_parser_scripts.contains(&parent)
         {
             // Only the surviving parent gets the children-changed hook.
@@ -1976,34 +1928,13 @@ impl Bridge<'_> {
             });
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
-        if let Some(mut children) = child_growth {
-            children.append(&mut self.doc.nodes[parent].children);
-            self.doc.nodes[parent].children=children;
+        self.doc.nodes.grow_children(parent, child_growth);
+        if method == "removeChild" {
+            self.doc.nodes.take_out(child);
+        } else if let Some(place) = self.doc.nodes.place_before(child, parent, reference).to {
+            self.state.ranges_insert(parent, place.position, 1);
         }
-        if let Some(old_parent) = old_parent {
-            self.doc.nodes[old_parent]
-                .children
-                .retain(|&node| node != child);
-        }
-        if method != "removeChild" {
-            let position = reference
-                .and_then(|reference| {
-                    self.doc.nodes[parent]
-                        .children
-                        .iter()
-                        .position(|&node| node == reference)
-                })
-                .unwrap_or(self.doc.nodes[parent].children.len());
-            self.state.ranges_insert(parent,position,1);
-            self.doc.nodes[parent].children.insert(position, child);
-        }
-        self.state.tree.parents[child] = if method == "removeChild" {
-            None
-        } else {
-            Some(parent)
-        };
         for &node in &descendants {
-            self.state.dom.connected[node] = connected;
             if connected {
                 self.state.detached_nodes.remove(&node);
             } else {
@@ -2032,7 +1963,6 @@ impl Bridge<'_> {
             }
             tree.order.insert(at, child);
             tree.active[child] = true;
-            tree.sibling_slots[child] = self.doc.nodes[parent].children.len() - 1;
         } else {
             self.state.dirty = true;
         }
@@ -2119,23 +2049,18 @@ impl Bridge<'_> {
             node_index(handle)
         };
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&self.doc.nodes[node].children);
-        if let Some(children) = child_growth { self.doc.nodes[node].children = children; }
-        for child in self.doc.nodes[node].children.drain(..) {
-            self.state.detached_nodes.insert(child);
-            self.state.dom.connected[child] = false;
-            self.state.tree.parents[child] = None;
-        }
+        for &child in &self.doc.nodes[node].children { self.state.detached_nodes.insert(child); }
+        self.doc.nodes.clear_children(node);
+        self.doc.nodes.grow_children(node, child_growth);
         if let Some(child) = new_child {
-            self.doc.nodes[node].children.push(child);
-            self.state.tree.parents[child] = Some(node);
-            self.state.dom.connected[child] = self.state.dom.connected[node];
-            if self.state.dom.connected[node] {
+            self.doc.nodes.place_before(child, node, None);
+            if self.doc.nodes.connected(node) {
                 self.state.detached_nodes.remove(&child);
             }
         }
         self.state.dom_committed();
         self.state.dirty = true;
-        if self.state.dom.connected[node] {
+        if self.doc.nodes.connected(node) {
             self.queue_dynamic_script(node)?;
         }
         Ok(())
@@ -2181,7 +2106,7 @@ impl Bridge<'_> {
             }
             self.state.prepare_pi_invalidation()?;
             let renders_text = matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_));
-            let retry_script = self.state.tree.parents[node].filter(|parent| {
+            let retry_script = self.doc.nodes.parent(node).filter(|parent| {
                 renders_text && self.state.dom.retriable_parser_scripts.contains(parent)
             });
             let option = self.option_character_data_owner(node)?;
@@ -2199,19 +2124,14 @@ impl Bridge<'_> {
             self.state.prepare_range_changes(1,0)?;
             self.state.replace_storage(old_bytes, text.capacity(), text.used_bytes())?;
             if let Some((offset,removed,inserted))=splice{self.state.ranges_splice_data(object,offset,removed,inserted);}else{self.state.ranges_replace_data(node);}
-            match &mut self.doc.nodes[node].kind {
-                NodeKind::Text(data) | NodeKind::Cdata(data) | NodeKind::Comment(data) | NodeKind::ProcessingInstruction { data, .. } => {
-                    *data = text;
-                }
-                _ => unreachable!("character data was checked above"),
-            }
+            self.doc.nodes.set_text(node, text).expect("character data was checked above");
             if let Some(plan) = option_content { plan.commit(self.forms); }
             self.state.dom_committed();
             self.state.invalidate_pi_attributes(object);
-            if self.state.dom.connected[node] && renders_text {
+            if self.doc.nodes.connected(node) && renders_text {
                 self.state.layout_changed();
                 if let Some(parent) =
-                    self.state.tree.parents[node].filter(|&parent| self.supports_script_preparation(parent))
+                    self.doc.nodes.parent(node).filter(|&parent| self.supports_script_preparation(parent))
                 {
                     self.queue_dynamic_script(parent)?;
                 }
@@ -2248,7 +2168,7 @@ impl Bridge<'_> {
                 if name == "async" {
                     self.state.dom.force_async.remove(&node);
                 }
-                if name == "src" && self.state.dom.connected[node] {
+                if name == "src" && self.doc.nodes.connected(node) {
                     self.queue_dynamic_script(node)?;
                 }
                 return Ok(true);

@@ -130,8 +130,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn commit_details_group_closure(&mut self, plan: PreparedClosure) {
-        let NodeKind::Element { attrs, .. } = &mut self.doc.nodes[plan.node].kind else { unreachable!() };
-        let removed = attrs.remove(plan.slot).value;
+        let removed = self.doc.nodes.take_attribute(plan.node, plan.slot).expect("The staged owner is an element").value;
         if let Some((position, attr)) = plan.detached {
             self.state.attached_attributes.remove(position);
             self.state.attributes[attr].owner = None;

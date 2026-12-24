@@ -1,7 +1,7 @@
 //! Baselines of the document tree: whether the kept facts about nodes match
 //! the child lists after each kind of change, and the cost of building a tree.
-//! The parent, the connection, the order and the sibling position of a node
-//! are kept beside the tree, and each writer updates them itself.
+//! The node store keeps the parent and position of a node, and the script
+//! state keeps the order and the list of detached nodes.
 use super::*;
 
 struct Realm { doc: Document, forms: Forms, page: Page }
@@ -48,20 +48,22 @@ fn derive(doc: &Document) -> Derived {
     derived
 }
 
-/// Every kept fact that differs from the child lists. The order and the
-/// sibling positions count only while the tree is not marked for a rebuild.
+/// Every kept fact that differs from the child lists. The order counts
+/// only while the tree is not marked for a rebuild.
 fn differences(doc: &Document, state: &State) -> Vec<String> {
     let derived = derive(doc);
     let mut found = derived.faults.clone();
     let name = |node: usize| match &doc.nodes[node].kind { NodeKind::Element { tag, .. } => format!("{tag} {node}"), NodeKind::Text(_) => format!("text {node}"), _ => format!("node {node}") };
     for node in 0..doc.nodes.len() {
-        let parent = state.tree.parents.get(node).copied().flatten();
+        let parent = doc.nodes.parent(node);
         if parent != derived.parents[node] { found.push(format!("{}: parent {parent:?}, listed by {:?}", name(node), derived.parents[node])); }
-        let connected = state.dom.connected.get(node).copied().unwrap_or(false);
+        let connected = doc.nodes.connected(node);
         if connected != derived.connected[node] { found.push(format!("{}: connected {connected}", name(node))); }
-        if state.detached_nodes.contains(&node) == derived.connected[node] { found.push(format!("{}: {}", name(node), if derived.connected[node] { "listed as detached" } else { "not listed as detached" })); }
-        if !state.dirty && derived.parents[node].is_some() && state.tree.sibling_slots.get(node) != Some(&derived.slots[node]) {
-            found.push(format!("{}: position {:?}, listed at {}", name(node), state.tree.sibling_slots.get(node), derived.slots[node]));
+        // A node of another document is neither in this tree nor detached here.
+        let elsewhere = state.inert_documents.owns(node);
+        if !elsewhere && state.detached_nodes.contains(&node) == derived.connected[node] { found.push(format!("{}: {}", name(node), if derived.connected[node] { "listed as detached" } else { "not listed as detached" })); }
+        if derived.parents[node].is_some() && doc.nodes.position(node) != Some(derived.slots[node]) {
+            found.push(format!("{}: position {:?}, listed at {}", name(node), doc.nodes.position(node), derived.slots[node]));
         }
     }
     if !state.dirty && state.tree.order != derived.order { found.push(format!("order {:?}, listed as {:?}", state.tree.order, derived.order)); }
@@ -120,7 +122,7 @@ const CHANGES: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn tree_facts_after_each_kind_of_change_are_reported() {
+fn tree_facts_are_right_after_each_kind_of_change() {
     let parsed = Realm::new(crate::javascript::limits::BROWSER);
     assert_eq!(differences(&parsed.doc, &parsed.page.state), Vec::<String>::new(), "a parsed document");
     let (mut unsupported, mut reported) = (Vec::new(), Vec::new());
@@ -143,7 +145,7 @@ fn tree_facts_after_each_kind_of_change_are_reported() {
     }
     println!("changes {}, unsupported runs {}, with differences {}", CHANGES.len(), unsupported.len(), reported.len());
     unsupported.iter().for_each(|line| println!("UNSUPPORTED {line}"));
-    reported.iter().for_each(|line| println!("DIFFERENCE {line}"));
+    assert_eq!(reported, Vec::<String>::new());
 }
 
 /// Seconds to build trees of three shapes and sizes, and the count at which a

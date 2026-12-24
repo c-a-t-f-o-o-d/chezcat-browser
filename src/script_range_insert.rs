@@ -53,7 +53,7 @@ impl Bridge<'_>{
    }else if passive{
     passive=self.doc.nodes[node].namespace==crate::html::Namespace::None&&self.doc.nodes[node].children.is_empty();
    }
-   if let Some(source)=self.state.tree.parents[node]{self.text_child_mutation_ancestors(source,node)?;}
+   if let Some(source)=self.doc.nodes.parent(node){self.text_child_mutation_ancestors(source,node)?;}
   }else if self.inert_node_type(incoming)==Some(11){
    passive=true;
    let count=self.inert_children(incoming).ok_or("Range insertion inert fragment children are unavailable.")?.len();
