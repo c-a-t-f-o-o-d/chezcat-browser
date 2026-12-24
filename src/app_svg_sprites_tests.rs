@@ -61,7 +61,7 @@ impl Site {
                         if stream.read_exact(&mut byte).is_err() { return; }
                         request.push(byte[0]);
                     }
-                    let path = String::from_utf8_lossy(&request).split_ascii_whitespace().nth(1).unwrap_or("").to_owned();
+                    let path = String::from_utf8_lossy(&request).split_ascii_whitespace().nth(1).unwrap_or("").split('?').next().unwrap().to_owned();
                     seen.lock().unwrap().push(path.clone());
                     if path.starts_with("/held") {
                         let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(8), |open| !*open).unwrap();
@@ -82,7 +82,7 @@ impl Site {
                         "/broken.svg" => "<svg><g></svg>".to_owned(),
                         _ => match pages.get(path.as_str()) {
                             Some(page) => {
-                                if !path.ends_with(".svg") { mime = if path.ends_with(".ppm") { "image/x-portable-pixmap" } else { "text/html; charset=utf-8" }; }
+                                if !path.ends_with(".svg") { mime = if path.ends_with(".css") { "text/css" } else if path.ends_with(".ppm") { "image/x-portable-pixmap" } else { "text/html; charset=utf-8" }; }
                                 if path == "/open.ppm" { more = "Access-Control-Allow-Origin: *\r\n".into(); }
                                 if path == "/strict" { more = "Content-Security-Policy: img-src 'none'\r\n".into(); }
                                 if path == "/sandbox" { more = "Content-Security-Policy: sandbox allow-scripts\r\n".into(); }
@@ -348,7 +348,7 @@ fn svg_files_kept_from_before_obey_newer_rules_and_stopped_ones_stay_stopped() {
     let mut app = App::new();
     site.open(&mut app, "/page", false);
     wait(&mut app, "load", |app| site.count("/icons.svg") > 0 && !app.is_loading());
-    let written = || vec![Wanted::Elements("/icons.svg".into())];
+    let written = || vec![Wanted::Elements { address: "/icons.svg".into(), sheet: None }];
     // An unused file stays, and is drawn again without a request.
     for _ in 0..300 {
         assert!(app.sync_svg_resources(Vec::new()) && app.svg_sprites.available().is_empty());
@@ -362,14 +362,14 @@ fn svg_files_kept_from_before_obey_newer_rules_and_stopped_ones_stay_stopped() {
     let mut app = App::new();
     site.open(&mut app, "/page", false);
     wait(&mut app, "load", |app| site.count("/icons.svg") == 2 && !app.is_loading());
-    app.sync_svg_resources(vec![Wanted::Elements("/held.svg".into())]);
+    app.sync_svg_resources(vec![Wanted::Elements { address: "/held.svg".into(), sheet: None }]);
     wait(&mut app, "request", |_| site.count("/held.svg") == 1);
     assert!(app.is_loading());
     app.cancel_background_requests();
     assert!(!app.is_loading());
     site.release();
     poll(&mut app, 100);
-    assert!(!app.sync_svg_resources(vec![Wanted::Elements("/held.svg".into())]) && app.svg_sprites.available().is_empty());
+    assert!(!app.sync_svg_resources(vec![Wanted::Elements { address: "/held.svg".into(), sheet: None }]) && app.svg_sprites.available().is_empty());
     assert_eq!(site.count("/held.svg"), 1);
 }
 
@@ -484,3 +484,6 @@ fn svg_pictures_of_local_pages_come_from_local_files() {
     assert_eq!(colors(&app, 2), [0xff0000, WHITE]);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[path = "app_svg_references_tests.rs"]
+mod references;

@@ -2336,6 +2336,11 @@ impl Renderer<'_> {
             .copied()
             .filter(|&i| self.nodes[i].name == "mask" && !self.active.contains(&i))
         else {
+            // Another element of a file is a picture of that file, which is not
+            // supported as a mask. Its absence keeps the content visible.
+            if crate::svg_reference::is_outside(id) && self.ids.contains_key(id) {
+                return Ok(());
+            }
             self.work.tick(pixels.len() / 8)?;
             pixels.fill(0); // Invalid mask images are transparent black.
             return Ok(());
@@ -3044,6 +3049,13 @@ fn prepare<'a>(
     for (index, node) in nodes.iter().enumerate() {
         if let Some(id) = node.attr("id").filter(|id| !id.is_empty()) {
             ids.entry(id.to_owned()).or_insert(index);
+        }
+    }
+    // Definitions that only lead from the name of an outside element to it.
+    for node in nodes.iter().filter(|node| node.name == "defs") {
+        let Some(id) = node.attr("id").filter(|id| crate::svg_reference::is_outside(id)) else { continue };
+        if let Some(&at) = node.attr("href").and_then(crate::svg_reference::fragment).and_then(|target| ids.get(target)) {
+            ids.insert(id.to_owned(), at);
         }
     }
     let mut renderer = Renderer {
