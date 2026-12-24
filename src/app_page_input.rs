@@ -749,7 +749,6 @@ impl InputState {
             PageInput::Hover { generation, node } => {
                 if current(doc, generation) && node.is_none_or(|n| doc.document.nodes.get(n).is_some()) {
                     doc.document.native_hover.set(node);
-                    if let Some(page) = &mut doc.scripting { page.invalidate_geometry(); }
                 }
             }
             PageInput::ContextLink{generation,node,href}=>{

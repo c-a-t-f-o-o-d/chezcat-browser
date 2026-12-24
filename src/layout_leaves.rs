@@ -10,13 +10,29 @@ pub(super) struct ImageLeaf {
     pub(super) y: i32,
     pub(super) width: i32,
     pub(super) height: i32,
+    pub(super) padding: [i32; 4],
+    pub(super) border: [i32; 4],
     pub(super) presentation: crate::paint::ImagePresentation,
     pub(super) radius: f32,
 }
 
 impl ImageLeaf {
+    pub(super) fn outer_width(&self) -> i32 {
+        self.width + self.padding[1] + self.padding[3] + self.border[1] + self.border[3]
+    }
+
+    pub(super) fn client_box(&self) -> ClientBox {
+        let Self { padding, border, .. } = *self;
+        ClientBox {
+            width: self.width + padding[3] + padding[1],
+            height: self.height + padding[0] + padding[2],
+            left: border[3], top: border[0], right: border[1], bottom: border[2],
+            padding,
+        }
+    }
+
     fn item(self) -> PaintItem {
-        let Self { node, x, y, width, height, presentation, radius } = self;
+        let Self { node, x, y, width, height, presentation, radius, .. } = self;
         PaintItem::Image { node, x, y, width, height, presentation, radius }
     }
 }

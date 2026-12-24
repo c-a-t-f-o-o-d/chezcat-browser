@@ -28,9 +28,9 @@ impl Geometry {
             return Ok(0.0);
         }
         self.ensure_layout(doc, forms, work, copies)?;
-        let target = self.rects.get(node).copied().flatten();
+        let target = self.nodes.border_rects.get(node).copied().flatten();
         let Some(target) = target else {
-            if !self.offset_unavailable.get(node).copied().unwrap_or(true)
+            if !self.nodes.offset_unavailable.get(node).copied().unwrap_or(true)
                 || self
                     .computed_properties
                     .as_ref()
@@ -40,22 +40,17 @@ impl Geometry {
             }
             return Err("Offset coordinates require an unmeasured first layout box.".into());
         };
-        let origin = match self.offset_parents.get(node).copied() {
+        let origin = match self.nodes.offset_parents.get(node).copied() {
             Some(layout::OffsetParent::None) => 0.0,
             Some(layout::OffsetParent::Element(parent)) => {
                 if parent == node {
                     return Err("Offset coordinates require a genuine ancestor box.".into());
                 }
                 let parent_rect =
-                    self.rects.get(parent).copied().flatten().ok_or(
+                    self.nodes.border_rects.get(parent).copied().flatten().ok_or(
                         "Offset coordinates require the offset parent's first border box.",
                     )?;
-                let parent_client = self
-                    .boxes
-                    .as_ref()
-                    .and_then(|boxes| boxes.get(parent))
-                    .copied()
-                    .flatten()
+                let parent_client = self.client(parent)
                     .ok_or("Offset coordinates require the offset parent's padding edge.")?;
                 // Canonical fixed-family rectangles are viewport-relative;
                 // ordinary rectangles are document-relative. Layout scrolling
@@ -154,7 +149,7 @@ mod tests {
         expect(&mut geometry, &doc, &forms, "absolute", [-9.0, -13.0]);
         expect(&mut geometry, &doc, &forms, "leaf", [7.0, 7.0]);
         assert_eq!(
-            geometry.offset_parents[node(&doc, "leaf")],
+            geometry.nodes.offset_parents[node(&doc, "leaf")],
             layout::OffsetParent::Element(node(&doc, "inner"))
         );
     }
@@ -168,11 +163,11 @@ mod tests {
         expect(&mut geometry, &doc, &forms, "root", [17.0, 11.0]);
         expect(&mut geometry, &doc, &forms, "fixed", [21.0, -15.0]);
         assert_eq!(
-            geometry.offset_parents[node(&doc, "root")],
+            geometry.nodes.offset_parents[node(&doc, "root")],
             layout::OffsetParent::None
         );
         assert_eq!(
-            geometry.offset_parents[node(&doc, "fixed")],
+            geometry.nodes.offset_parents[node(&doc, "fixed")],
             layout::OffsetParent::None
         );
     }
@@ -192,8 +187,8 @@ mod tests {
                 expect(&mut geometry, &doc, &forms, "normal-child", [14.0, 16.0]);
                 expect(&mut geometry, &doc, &forms, "fixed-child", [14.0, 16.0]);
                 expect(&mut geometry, &doc, &forms, "fixed", [20.0, 16.0]);
-                assert!(geometry.rects[node(&doc, "fixed-child")].unwrap().fixed);
-                assert!(!geometry.rects[node(&doc, "normal-child")].unwrap().fixed);
+                assert!(geometry.nodes.border_rects[node(&doc, "fixed-child")].unwrap().fixed);
+                assert!(!geometry.nodes.border_rects[node(&doc, "normal-child")].unwrap().fixed);
             }
         }
     }
@@ -249,10 +244,10 @@ mod tests {
         );
         expect(&mut geometry, &doc, &forms, "before", [12.0, 0.0]);
         let after = node(&doc, "after");
-        assert!(geometry.rects[after].is_none());
-        assert!(geometry.boxes.as_ref().unwrap()[after].is_none());
+        assert!(geometry.nodes.border_rects[after].is_none());
+        assert!(geometry.nodes.client_boxes[after].is_none());
         assert_eq!(
-            geometry.offset_parents[after],
+            geometry.nodes.offset_parents[after],
             layout::OffsetParent::Unavailable
         );
         assert!(coordinate(&mut geometry, &doc, &forms, "after", Axis::X).is_err());

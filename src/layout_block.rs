@@ -257,8 +257,7 @@ impl Engine<'_> {
             self.grid_budget.incomplete |= !group.complete;
             Some(FormattingContext::Grid(group))
         } else if style.display == Display::Table {
-            self.table(index, style, link, depth, width);
-            None
+            Some(FormattingContext::Table(self.table(index, style, link, depth, width)))
         } else {
             // An empty generated block can still establish intrinsic height
             // through percentage padding. Its percentage basis is the host's
@@ -374,6 +373,7 @@ impl Engine<'_> {
                         self.position_grid(group, node, Some(content_height), depth + 1);
                         self.grid_budget.incomplete |= !group.complete;
                     }
+                    FormattingContext::Table(_) => {}
                 }
             }
         }

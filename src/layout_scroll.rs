@@ -5,12 +5,12 @@ use super::*;
 impl Engine<'_> {
     pub(super) fn finish_scroll_heights(&mut self, fixed_boxes: &[bool]) {
         let mut heights: Vec<Option<i32>> = self
-            .layout
+            .geometry
             .client_boxes
             .iter()
             .map(|b| b.map(|b| b.height))
             .collect();
-        let mut widths: Vec<Option<i32>> = self.layout.client_boxes.iter()
+        let mut widths: Vec<Option<i32>> = self.geometry.client_boxes.iter()
             .map(|b| b.map(|b| b.width)).collect();
         let mut viewport = 0;
         let mut viewport_width = 0;
@@ -33,7 +33,7 @@ impl Engine<'_> {
                     .max()
                     .unwrap_or(0),
                 Some(FormattingContext::Grid(group)) => group.track_end,
-                None => b.natural_height,
+                Some(FormattingContext::Table(_)) | None => b.natural_height,
             };
             let natural = b
                 .height
@@ -61,7 +61,7 @@ impl Engine<'_> {
                 &mut viewport_width,
             );
         }
-        for (node, rect) in self.layout.border_rects.iter().enumerate() {
+        for (node, rect) in self.geometry.border_rects.iter().enumerate() {
             let Some(rect) = rect else {
                 continue;
             };
@@ -94,24 +94,24 @@ impl Engine<'_> {
                 }
             }
         }
-        self.layout.scroll_heights = heights;
-        self.layout.scroll_widths = widths;
+        self.geometry.scroll_heights = heights;
+        self.geometry.scroll_widths = widths;
         for (node, style) in self.styles.iter().enumerate() {
             if style.display.flex_container()
                 && style.flex_direction == FlexDirection::ColumnReverse
-                && self.layout.client_boxes[node].is_some()
+                && self.geometry.client_boxes[node].is_some()
             {
-                self.layout.scroll_heights[node] = None;
+                self.geometry.scroll_heights[node] = None;
             }
             if style.display.flex_container()
                 && style.flex_direction == FlexDirection::RowReverse
-                && self.layout.client_boxes[node].is_some()
+                && self.geometry.client_boxes[node].is_some()
             {
-                self.layout.scroll_widths[node] = None;
+                self.geometry.scroll_widths[node] = None;
             }
         }
-        self.layout.viewport_scroll_height = viewport;
-        self.layout.viewport_scroll_width = viewport_width;
+        self.geometry.viewport_scroll_height = viewport;
+        self.geometry.viewport_scroll_width = viewport_width;
         // Viewport overflow propagation is a distinct renderer operation.
         // Decline that root measurement rather than aliasing a clipped extent.
         if let Some(root) = self.doc.nodes.first().and_then(|n| {
@@ -120,16 +120,16 @@ impl Engine<'_> {
                 .copied()
                 .find(|node| matches!(self.doc.nodes[*node].kind, NodeKind::Element { .. }))
         }) {
-            if self.layout.client_boxes[root].is_some() {
+            if self.geometry.client_boxes[root].is_some() {
                 let overflow = self.styles[root].overflow;
-                self.layout.viewport_scroll_unavailable = overflow.clips_x() || overflow.clips_y();
-                if !self.layout.viewport_scroll_unavailable
+                self.geometry.viewport_scroll_unavailable = overflow.clips_x() || overflow.clips_y();
+                if !self.geometry.viewport_scroll_unavailable
                     && self.doc.nodes[root].namespace == crate::html::Namespace::Html
                     && matches!(&self.doc.nodes[root].kind,NodeKind::Element {tag,..} if tag=="html")
                 {
                     if let Some(body)=self.doc.nodes[root].children.iter().copied().find(|node|self.doc.nodes[*node].namespace==crate::html::Namespace::Html && matches!(&self.doc.nodes[*node].kind,NodeKind::Element {tag,..} if tag=="body")){
                         let overflow = self.styles[body].overflow;
-                        self.layout.viewport_scroll_unavailable = self.layout.client_boxes[body].is_some()
+                        self.geometry.viewport_scroll_unavailable = self.geometry.client_boxes[body].is_some()
                             && (overflow.clips_x() || overflow.clips_y());
                     }
                 }
@@ -161,8 +161,8 @@ impl Engine<'_> {
                 }
                 return;
             };
-            if let Some(rect) = self.layout.border_rects[parent] {
-                if let Some(client) = self.layout.client_boxes[parent] {
+            if let Some(rect) = self.geometry.border_rects[parent] {
+                if let Some(client) = self.geometry.client_boxes[parent] {
                     let left = rect.x.saturating_add(client.left);
                     let top = rect.y.saturating_add(client.top);
                     // Content entirely in an unreachable negative region must

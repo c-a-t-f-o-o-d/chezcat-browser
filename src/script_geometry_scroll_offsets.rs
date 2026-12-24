@@ -52,7 +52,7 @@ impl Geometry {
         if is_root {
             return match axis {
                 Axis::X => {
-                    if self.viewport_scroll_unavailable && request.is_some() {
+                    if self.nodes.viewport_scroll_unavailable && request.is_some() {
                         return Err("Horizontal viewport scroll range is not measured.".into());
                     }
                     if let Some(value) = request {
@@ -93,13 +93,8 @@ impl Geometry {
             };
         }
 
-        let client = self
-            .boxes
-            .as_ref()
-            .and_then(|boxes| boxes.get(node))
-            .copied()
-            .flatten();
-        if client.is_none() && !self.offset_unavailable.get(node).copied().unwrap_or(true) {
+        let client = self.client(node);
+        if client.is_none() && !self.nodes.offset_unavailable.get(node).copied().unwrap_or(true) {
             return Ok(0.0);
         }
         let overflow = self
@@ -130,7 +125,7 @@ impl Geometry {
         let Some(client) = client else {
             return Err("Scroll offsets require unmeasured layout fragments.".into());
         };
-        let extent = (if axis == Axis::X { &self.scroll_widths } else { &self.scroll_heights })
+        let extent = (if axis == Axis::X { &self.nodes.scroll_widths } else { &self.nodes.scroll_heights })
             .get(node).copied().flatten()
             .ok_or("Nested scroll range requires measured forward-origin geometry.")?;
         let client_size = if axis == Axis::X { client.width } else { client.height };
@@ -238,10 +233,10 @@ impl Geometry {
         copy_work: &mut usize,
     ) -> Result<(), String> {
         self.bounding_rect(doc, forms, node, host_work, copy_work)?;
-        let measured = if self.visual_rects.is_empty() {
-            self.rects.get(node).copied().flatten().map(|rect| rect.fixed)
+        let measured = if self.nodes.visual_border_rects.is_empty() {
+            self.nodes.border_rects.get(node).copied().flatten().map(|rect| rect.fixed)
         } else {
-            self.visual_rects.get(node).copied().flatten().map(|rect| rect.fixed)
+            self.nodes.visual_border_rects.get(node).copied().flatten().map(|rect| rect.fixed)
         };
         let Some(fixed) = measured else { return Ok(()); };
         if fixed { return Ok(()); }
@@ -311,15 +306,14 @@ impl Geometry {
                 let horizontal = overflow.is_some_and(|value| value.x.scrollable());
                 let vertical = overflow.is_some_and(|value| value.y.scrollable());
                 if horizontal || vertical {
-                    let client = self.boxes.as_ref()
-                        .and_then(|boxes| boxes.get(parent)).copied().flatten()
+                    let client = self.client(parent)
                         .ok_or("Nested scrollIntoView requires a measured client box.")?;
                     let scroll_width = if horizontal {
-                        self.scroll_widths.get(parent).copied().flatten()
+                        self.nodes.scroll_widths.get(parent).copied().flatten()
                             .ok_or("Nested scrollIntoView requires measured forward horizontal range.")?
                     } else { client.width };
                     let scroll_height = if vertical {
-                        self.scroll_heights.get(parent).copied().flatten()
+                        self.nodes.scroll_heights.get(parent).copied().flatten()
                             .ok_or("Nested scrollIntoView requires measured forward vertical range.")?
                     } else { client.height };
                     let move_x = horizontal && scroll_width > client.width;
@@ -395,7 +389,7 @@ impl Geometry {
         if pad_top + pad_bottom >= viewport_height || pad_left + pad_right >= viewport_width {
             return Err("Viewport scrollIntoView requires a positive padded scrollport.".into());
         }
-        if self.viewport_scroll_unavailable {
+        if self.nodes.viewport_scroll_unavailable {
             return Err("Horizontal viewport scroll range is not measured.".into());
         }
         let target_x = self.css_scroll_x() + alignment(inline, x - left_margin - pad_left,
@@ -531,7 +525,7 @@ mod tests {
     fn unmeasured_root_horizontal_range_allows_offset_read_but_refuses_write() {
         let (doc, forms, mut geometry) = fixture("<div style='height:600px'></div>", 1.0);
         geometry.ensure_layout(&doc, &forms, &mut 64_000_000, &mut 64_000_000).unwrap();
-        geometry.viewport_scroll_unavailable = true;
+        std::sync::Arc::make_mut(&mut geometry.nodes).viewport_scroll_unavailable = true;
         assert_eq!(access(&mut geometry, &doc, &forms, "root", Axis::X, None).unwrap(), 0.0);
         let before = (geometry.scroll_x, geometry.pending_scroll_x);
         assert!(access(&mut geometry, &doc, &forms, "root", Axis::X, Some(1.0))
@@ -753,7 +747,7 @@ mod tests {
             for &child in &item.children { parents[child] = Some(parent); }
         }
         geometry.ensure_layout(&doc, &forms, &mut 64_000_000, &mut 64_000_000).unwrap();
-        assert!(geometry.viewport_scroll_width > geometry.width);
+        assert!(geometry.nodes.viewport_scroll_width > geometry.width);
         geometry.scroll_into_view(&doc, &forms, target, root, &parents,
             ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Center, false,
             &mut 64_000_000, &mut 64_000_000).unwrap();

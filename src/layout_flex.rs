@@ -100,7 +100,6 @@ impl Engine<'_> {
             debug_assert!(self.boxes.get(node).is_none());
             self.spans[node] = None;
             self.inline_boxes[node] = false;
-            self.layout.client_boxes[node] = None;
             self.used_margins.remove(&node);
         }
     }

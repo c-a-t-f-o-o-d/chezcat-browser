@@ -2,12 +2,13 @@
 //! Scripts may force synchronous layouts after mutations; repeated reads
 //! reuse measurements. No guessed screen dimensions or external renderer.
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::fonts::Book;
 use crate::forms::{Forms, Kind};
 use crate::html::Document;
-use crate::layout::{self, ClientBox, Layout};
+use crate::layout::{self, ClientBox, Layout, NodeGeometry};
 
 #[path = "script_geometry_scroll_offsets.rs"]
 mod scroll_offsets;
@@ -18,6 +19,9 @@ mod offset_coordinates;
 #[cfg(test)]
 #[path="script_geometry_stylesheet_cache_tests.rs"]
 mod stylesheet_cache_tests;
+#[cfg(test)]
+#[path = "script_geometry_reuse_tests.rs"]
+mod reuse_tests;
 
 fn live_checked(forms: &Forms, node: usize) -> Option<bool> {
     forms.controls.get(&node)
@@ -38,20 +42,16 @@ pub struct Geometry {
     styles: HashMap<usize, String>,
     images: HashMap<usize, (usize, usize)>,
     fonts: Book,
-    boxes: Option<Vec<Option<ClientBox>>>,
+    /// Geometry of the last layout, shared with the page that was laid out.
+    nodes: Arc<NodeGeometry>,
+    /// Whether `nodes` still describes the document as it is.
+    measured: bool,
+    /// The element under the pointer that the retained styles were computed
+    /// for, if they depend on it.
+    hover: Option<Option<usize>>,
     computed_properties: Option<crate::css::ComputedProperties>,
     stylesheet_cache: Option<crate::css::StylesheetCache>,
-    scroll_heights:Vec<Option<i32>>,
-    scroll_widths:Vec<Option<i32>>,
-    viewport_scroll_height:i32,
-    viewport_scroll_width:i32,
-    viewport_scroll_unavailable:bool,
     scene_items: usize,
-    incomplete_grid_nodes: Vec<bool>,
-    rects: Vec<Option<layout::BorderRect>>,
-    visual_rects: Vec<Option<layout::VisualBorderRect>>,
-    visual_unavailable: Vec<bool>,
-    transform_translations: Vec<Option<[f64; 2]>>,
     scroll: i32,
     scroll_x: i32,
     viewport_max_scroll: i32,
@@ -65,8 +65,6 @@ pub struct Geometry {
     nested_scrolls_x: HashMap<usize, i32>,
     pending_nested_scrolls_x: Vec<(usize, i32)>,
     pending_nested_scrolls: Vec<(usize, i32)>,
-    offset_unavailable: Vec<bool>,
-    offset_parents: Vec<layout::OffsetParent>,
     remaining: usize,
     limits:Limits,
 }
@@ -98,20 +96,12 @@ impl Geometry {
             styles: styles.clone(),
             images,
             fonts: fonts.clone(),
-            boxes: None,
+            nodes: Arc::default(),
+            measured: false,
+            hover: None,
             computed_properties: None,
             stylesheet_cache: None,
-            scroll_heights:Vec::new(),
-            scroll_widths:Vec::new(),
-            viewport_scroll_height:0,
-            viewport_scroll_width:0,
-            viewport_scroll_unavailable:false,
             scene_items: 0,
-            incomplete_grid_nodes: Vec::new(),
-            rects: Vec::new(),
-            visual_rects: Vec::new(),
-            visual_unavailable: Vec::new(),
-            transform_translations: Vec::new(),
             scroll: 0,
             scroll_x: 0,
             viewport_max_scroll: 0,
@@ -125,8 +115,6 @@ impl Geometry {
             nested_scrolls_x: HashMap::new(),
             pending_nested_scrolls_x: Vec::new(),
             pending_nested_scrolls: Vec::new(),
-            offset_unavailable: Vec::new(),
-            offset_parents: Vec::new(),
             remaining: Limits::default().layouts_per_job,
             limits:Limits::default(),
         }
@@ -177,7 +165,7 @@ impl Geometry {
         let offsets = if horizontal { &self.nested_scrolls_x } else { &self.nested_scrolls };
         let previous = offsets.get(&node).copied().unwrap_or(0);
         if previous == offset { return; }
-        if self.boxes.is_some() {
+        if self.measured {
             self.shift_nested_rects(doc, node, previous.saturating_sub(offset), horizontal);
         }
         let offsets = if horizontal { &mut self.nested_scrolls_x } else { &mut self.nested_scrolls };
@@ -194,7 +182,7 @@ impl Geometry {
     }
 
     fn update_scroll_range_x(&mut self) {
-        self.viewport_max_scroll_x = self.viewport_scroll_width.saturating_sub(self.width).max(0);
+        self.viewport_max_scroll_x = self.nodes.viewport_scroll_width.saturating_sub(self.width).max(0);
         if self.scroll_x > self.viewport_max_scroll_x {
             self.scroll_x = self.viewport_max_scroll_x;
             self.pending_scroll_x = Some(self.scroll_x);
@@ -226,7 +214,7 @@ impl Geometry {
     }
 
     pub fn invalidate(&mut self) {
-        self.boxes = None;
+        self.measured = false;
         self.computed_properties = None;
     }
 
@@ -262,35 +250,41 @@ impl Geometry {
         layout: &Layout,
     ) {
         self.update(width, height, zoom, images);
+        self.adopt(layout);
+    }
+
+    /// Take over the geometry of a finished layout of this document.
+    fn adopt(&mut self, layout: &Layout) {
         self.update_scroll_range(layout.height);
         self.nested_scrolls = layout.nested_scrolls().clone();
         self.nested_scrolls_x = layout.nested_scrolls_x().clone();
-        self.boxes = Some(layout.client_boxes.clone());
+        self.nodes = layout.shared_geometry();
+        self.measured = true;
+        self.hover = layout.has_hover_styles.then_some(layout.hover_node);
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
-        self.scroll_heights=layout.scroll_heights.clone();
-        self.scroll_widths=layout.scroll_widths.clone();
-        self.viewport_scroll_height=layout.viewport_scroll_height;
-        self.viewport_scroll_width=layout.viewport_scroll_width;
-        self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
-        self.update_scroll_range_x();
         self.scene_items = layout.items.len();
-        self.offset_unavailable = layout.offset_unavailable.clone();
-        self.incomplete_grid_nodes.clone_from(&layout.incomplete_grid_nodes);
-        self.offset_parents.clone_from(&layout.offset_parents);
-        self.rects = layout.border_rects.clone();
-        self.visual_rects.clone_from(&layout.visual_border_rects);
-        // App's retained scene is already translated for paint and pointer hits.
-        // Geometry keeps document-space boxes and applies the viewport offset once.
-        for rect in self.visual_rects.iter_mut().flatten() {
-            if !rect.fixed { rect.x += f64::from(layout.root_scroll_x()); }
+        self.update_scroll_range_x();
+        // The scene on screen is already moved for paint and pointer hits.
+        // Scripts read document-space boxes and apply the viewport offset once.
+        if layout.root_scroll_x() != 0 {
+            Arc::make_mut(&mut self.nodes).shift_visual_rects([f64::from(layout.root_scroll_x()), 0.0], |_| true);
         }
-        self.visual_unavailable.clone_from(&layout.visual_unavailable);
-        self.transform_translations.clone_from(&layout.transform_translations);
+    }
+
+    /// The padding box of a node, if there is a current layout and it has one.
+    fn client(&self, node: usize) -> Option<ClientBox> {
+        self.nodes.client_boxes.get(node).copied().flatten().filter(|_| self.measured)
+    }
+
+    /// The pointer moves without telling scripts. Discard what depends on it.
+    fn follow_pointer(&mut self, doc: &Document) {
+        if self.hover.is_some_and(|node| node != doc.native_hover.get()) { self.invalidate(); }
     }
 
     fn ensure_layout(&mut self, doc: &Document, forms: &Forms, host_work: &mut usize, copy_work: &mut usize) -> Result<(), String> {
-        if self.boxes.is_none() {
+        self.follow_pointer(doc);
+        if !self.measured {
             if self.remaining == 0 {
                 return Err(format!("DOM geometry layout limit reached ({} rebuilds per job).",self.limits.layouts_per_job));
             }
@@ -324,44 +318,13 @@ impl Geometry {
             for (&node, &offset) in &self.nested_scrolls_x {
                 if node < doc.nodes.len() { let _ = layout.set_nested_scroll_x(doc, node, offset); }
             }
-            self.nested_scrolls = layout.nested_scrolls().clone();
-            self.nested_scrolls_x = layout.nested_scrolls_x().clone();
-            let (layout, stylesheet_cache) = layout.into_parts();
             self.remaining -= 1;
-            self.update_scroll_range(layout.height);
-            self.boxes = Some(layout.client_boxes);
-            self.computed_properties = Some(layout.computed_properties);
-            self.stylesheet_cache = stylesheet_cache;
-            self.scroll_heights=layout.scroll_heights;
-            self.scroll_widths=layout.scroll_widths;
-            self.viewport_scroll_height=layout.viewport_scroll_height;
-            self.viewport_scroll_width=layout.viewport_scroll_width;
-            self.viewport_scroll_unavailable=layout.viewport_scroll_unavailable;
-            self.update_scroll_range_x();
-            self.scene_items = layout.items.len();
-            self.offset_unavailable = layout.offset_unavailable;
-            self.incomplete_grid_nodes = layout.incomplete_grid_nodes;
-            self.offset_parents = layout.offset_parents;
-            self.rects = layout.border_rects;
-            self.visual_rects = layout.visual_border_rects;
-            self.visual_unavailable = layout.visual_unavailable;
-            self.transform_translations = layout.transform_translations;
+            self.adopt(&layout);
         }
         Ok(())
     }
 
     fn shift_nested_rects(&mut self, doc: &Document, node: usize, delta: i32, horizontal: bool) {
-        if self.visual_rects.is_empty() {
-            self.visual_rects = self.rects.iter().map(|raw| raw.map(|rect|
-                layout::VisualBorderRect {
-                    x: f64::from(rect.x), y: f64::from(rect.y),
-                    width: f64::from(rect.width), height: f64::from(rect.height),
-                    fixed: rect.fixed,
-                }
-            )).collect();
-            self.visual_unavailable = self.rects.iter().enumerate()
-                .map(|(index, raw)| raw.is_none() && self.offset_unavailable[index]).collect();
-        }
         let mut descendants = vec![false; doc.nodes.len()];
         let mut stack = doc.nodes[node].children.clone();
         while let Some(child) = stack.pop() {
@@ -369,16 +332,8 @@ impl Geometry {
             descendants[child] = true;
             stack.extend_from_slice(&doc.nodes[child].children);
         }
-        for (index, rect) in self.visual_rects.iter_mut().enumerate() {
-            if descendants.get(index).copied().unwrap_or(false) {
-                if let Some(rect) = rect.as_mut() {
-                    if !rect.fixed {
-                        if horizontal { rect.x += f64::from(delta); }
-                        else { rect.y += f64::from(delta); }
-                    }
-                }
-            }
-        }
+        let shift = if horizontal { [f64::from(delta), 0.0] } else { [0.0, f64::from(delta)] };
+        Arc::make_mut(&mut self.nodes).shift_visual_rects(shift, |index| descendants.get(index).copied().unwrap_or(false));
     }
 
     pub(crate) fn computed_snapshot(
@@ -392,6 +347,7 @@ impl Geometry {
     }
     pub(crate) fn presentation_snapshot(&mut self,doc:&Document,forms:&Forms,host_work:&mut usize,copy_work:&mut usize)->Result<&crate::css::ComputedProperties,String>{self.computed_snapshot_with_presentation(doc,forms,host_work,copy_work,true)}
     fn computed_snapshot_with_presentation(&mut self,doc:&Document,forms:&Forms,host_work:&mut usize,copy_work:&mut usize,presentation:bool)->Result<&crate::css::ComputedProperties,String>{
+        self.follow_pointer(doc);
         if self.computed_properties.as_ref().is_none_or(|snapshot|presentation&&!snapshot.has_presentation()) {
             if self.remaining == 0 {
                 return Err(format!("DOM geometry layout limit reached ({} rebuilds per job).", self.limits.layouts_per_job));
@@ -405,6 +361,7 @@ impl Geometry {
             let cascade = crate::css::compute_with_environment_and_properties_budgeted_cached(
                 doc, &self.styles, Some(&checked), Some(environment), &mut budget, self.stylesheet_cache.as_ref(),
             )?;
+            self.hover = cascade.has_hover.then(|| doc.native_hover.get());
             self.computed_properties = Some(cascade.computed_properties);
             self.stylesheet_cache = cascade.stylesheet_cache;
         }
@@ -437,7 +394,7 @@ impl Geometry {
 
     pub(crate) fn offset_parent(&mut self, doc: &Document, forms: &Forms, node: usize, work: &mut usize, copies: &mut usize) -> Result<Option<usize>, String> {
         self.ensure_layout(doc, forms, work, copies)?;
-        match self.offset_parents.get(node) {
+        match self.nodes.offset_parents.get(node) {
             Some(layout::OffsetParent::Element(parent)) => Ok(Some(*parent)),
             Some(layout::OffsetParent::None) => Ok(None),
             _ => Err("offsetParent requires complete box and containing-block information.".into()),
@@ -446,24 +403,24 @@ impl Geometry {
 
     pub fn bounding_rect(&mut self, doc: &Document, forms: &Forms, node: usize, host_work: &mut usize, copy_work: &mut usize) -> Result<[f64; 4], String> {
         self.ensure_layout(doc, forms, host_work, copy_work)?;
-        if !self.visual_rects.is_empty() {
-            if self.visual_unavailable.get(node).copied().unwrap_or(true) {
+        if !self.nodes.visual_border_rects.is_empty() {
+            if self.nodes.visual_unavailable.get(node).copied().unwrap_or(true) {
                 return Err(format!("Visual bounding rectangle requires a measured transform and border box. Receiver node={node}."));
             }
-            if let Some(rect) = self.visual_rects.get(node).copied().flatten() {
+            if let Some(rect) = self.nodes.visual_border_rects.get(node).copied().flatten() {
                 let zoom = f64::from(self.zoom);
                 let y = if rect.fixed { rect.y } else { rect.y - f64::from(self.scroll) };
                 let x = if rect.fixed { rect.x } else { rect.x - f64::from(self.scroll_x) };
                 return Ok([x / zoom, y / zoom, rect.width / zoom, rect.height / zoom]);
             }
             return Ok([0.0; 4]);
-        } else if let Some(rect) = self.rects.get(node).copied().flatten() {
+        } else if let Some(rect) = self.nodes.border_rects.get(node).copied().flatten() {
             let zoom = f64::from(self.zoom);
             let y = if rect.fixed { f64::from(rect.y) } else { f64::from(rect.y) - f64::from(self.scroll) };
             let x = if rect.fixed { f64::from(rect.x) } else { f64::from(rect.x) - f64::from(self.scroll_x) };
             return Ok([x / zoom, y / zoom, f64::from(rect.width) / zoom, f64::from(rect.height) / zoom]);
         }
-        if self.offset_unavailable.get(node).copied().unwrap_or(true) {
+        if self.nodes.offset_unavailable.get(node).copied().unwrap_or(true) {
             return Err(format!("Bounding rectangle requires unmeasured inline, replaced, table-row or unsupported layout fragments. Receiver node={node}."));
         }
         Ok([0.0; 4])
@@ -473,6 +430,7 @@ impl Geometry {
         &mut self, doc: &Document, forms: &Forms, node: usize,
         host_work: &mut usize, copy_work: &mut usize,
     ) -> Result<Option<[f64; 2]>, String> {
+        self.follow_pointer(doc);
         if self.computed_properties.is_none() {
             self.ensure_layout(doc, forms, host_work, copy_work)?;
         }
@@ -489,7 +447,7 @@ impl Geometry {
             _ => return Err("Computed transform unavailable within the CSS cascade limits.".into()),
         }
         self.ensure_layout(doc, forms, host_work, copy_work)?;
-        self.transform_translations.get(node).copied().flatten().map(Some)
+        self.nodes.transform_translations.get(node).copied().flatten().map(Some)
             .ok_or_else(|| "Computed translation requires a measured reference box.".into())
     }
 
@@ -503,10 +461,10 @@ impl Geometry {
             // Use measured viewport extent for the root and the layout's
             // horizontal area for ordinary scrollable or visible boxes.
             if is_root {
-                if self.viewport_scroll_unavailable {
+                if self.nodes.viewport_scroll_unavailable {
                     return Err("Root scroll width requires unsupported viewport overflow propagation.".into());
                 }
-                return Ok((f64::from(self.width.max(self.viewport_scroll_width)) / f64::from(self.zoom)).round());
+                return Ok((f64::from(self.width.max(self.nodes.viewport_scroll_width)) / f64::from(self.zoom)).round());
             }
             let overflow = self.computed_properties.as_ref()
                 .ok_or("Scroll width requires current computed style.")?
@@ -516,11 +474,11 @@ impl Geometry {
             if !overflow.x.scrollable() && overflow.x != crate::css::OverflowValue::Visible {
                 return Err("Scroll width for clipped non-scrolling boxes is unavailable.".into());
             }
-            let width = if let Some(width) = self.scroll_widths.get(node).copied().flatten() {
+            let width = if let Some(width) = self.nodes.scroll_widths.get(node).copied().flatten() {
                 width
-            } else if self.boxes.as_ref().and_then(|boxes| boxes.get(node)).is_some_and(Option::is_some) {
+            } else if self.client(node).is_some() {
                 return Err("Scroll width requires unsupported scrolling-area origin geometry.".into());
-            } else if self.offset_unavailable.get(node).copied().unwrap_or(true) {
+            } else if self.nodes.offset_unavailable.get(node).copied().unwrap_or(true) {
                 return Err("Scroll width requires unmeasured layout fragments.".into());
             } else {
                 0
@@ -528,26 +486,21 @@ impl Geometry {
             return Ok((f64::from(width) / f64::from(self.zoom)).round());
         }
         if property=="scrollHeight" {
-            if is_root &&self.viewport_scroll_unavailable{return Err("Root scroll height requires unsupported viewport overflow propagation.".into());}
-            if self.scroll_heights.get(node).copied().flatten().is_none() && self.boxes.as_ref().and_then(|boxes|boxes.get(node)).is_some_and(Option::is_some) {return Err(format!("Scroll height requires unsupported scrolling-area origin geometry. Receiver node={node}."));}
-            let pixels=if is_root {self.height.max(self.viewport_scroll_height)}
-                else if let Some(height)=self.scroll_heights.get(node).copied().flatten(){height}
-                else if self.offset_unavailable.get(node).copied().unwrap_or(true){return Err(format!("Scroll height requires unmeasured layout fragments. Receiver node={node}."));}
+            if is_root &&self.nodes.viewport_scroll_unavailable{return Err("Root scroll height requires unsupported viewport overflow propagation.".into());}
+            if self.nodes.scroll_heights.get(node).copied().flatten().is_none() && self.client(node).is_some() {return Err(format!("Scroll height requires unsupported scrolling-area origin geometry. Receiver node={node}."));}
+            let pixels=if is_root {self.height.max(self.nodes.viewport_scroll_height)}
+                else if let Some(height)=self.nodes.scroll_heights.get(node).copied().flatten(){height}
+                else if self.nodes.offset_unavailable.get(node).copied().unwrap_or(true){return Err(format!("Scroll height requires unmeasured layout fragments. Receiver node={node}."));}
                 else {0};
             return Ok((f64::from(pixels)/f64::from(self.zoom)).round());
         }
 
-        if self.incomplete_grid_nodes.get(node) == Some(&true) {
+        if self.nodes.incomplete_grid_nodes.get(node) == Some(&true) {
             return Err(format!("Client and offset dimensions require completed grid tracks. Receiver node={node}."));
         }
-        let client = self
-            .boxes
-            .as_ref()
-            .and_then(|boxes| boxes.get(node))
-            .copied()
-            .flatten();
+        let client = self.client(node);
         let Some(client) = client else {
-            if matches!(property,"offsetWidth"|"offsetHeight") && self.offset_unavailable.get(node).copied().unwrap_or(true) {
+            if matches!(property,"offsetWidth"|"offsetHeight") && self.nodes.offset_unavailable.get(node).copied().unwrap_or(true) {
                 return Err(format!("Offset dimension {property} requires unmeasured inline or unsupported layout fragments. Receiver node={node}."));
             }
             return Ok(0.0);
@@ -592,7 +545,7 @@ fn offset_parent_budget_refusal_preserves_the_available_rebuild() {
     };
     for (mut work, mut copies) in [(work_required - 1, bytes_required), (work_required, bytes_required - 1)] {
         assert!(read(&mut geometry, &mut work, &mut copies).is_err());
-        assert!(geometry.boxes.is_none());
+        assert!(!geometry.measured);
         assert_eq!(geometry.remaining, 1);
     }
     let (mut work, mut copies) = (work_required, bytes_required);
@@ -621,8 +574,8 @@ fn translated_geometry_budget_refusal_preserves_the_rebuild_and_scroll_state() {
         let mut geometry = fresh();
         geometry.set_scroll(17);
         assert!(read(&mut geometry, &mut work, &mut copies).is_err());
-        assert!(geometry.boxes.is_none() && geometry.computed_properties.is_none());
-        assert!(geometry.visual_rects.is_empty() && geometry.transform_translations.is_empty());
+        assert!(!geometry.measured && geometry.computed_properties.is_none());
+        assert!(geometry.nodes.visual_border_rects.is_empty() && geometry.nodes.transform_translations.is_empty());
         assert_eq!((geometry.remaining, geometry.scroll, geometry.pending_scroll), (1, 17, None));
         let (mut work, mut copies) = (needed_work, needed_copies);
         assert_eq!(read(&mut geometry, &mut work, &mut copies).unwrap(), [20.0, 20.0, 80.0, 40.0]);
@@ -648,7 +601,7 @@ fn computed_style_geometry_shares_rebuilds_and_only_charges_the_returned_value_o
         geometry.computed_custom_property(&doc, &forms, node, "--token", work, copies)
     };
     assert_eq!(read(&mut geometry, &mut work, &mut copies).unwrap().as_deref(), Some("ready"));
-    assert!(geometry.boxes.is_none());
+    assert!(!geometry.measured);
     assert_eq!(geometry.remaining, 0);
     let (mut lookup, mut exact_copy) = (1, 5);
     assert_eq!(read(&mut geometry, &mut lookup, &mut exact_copy).unwrap().as_deref(), Some("ready"));

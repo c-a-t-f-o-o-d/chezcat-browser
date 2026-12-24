@@ -74,7 +74,6 @@ impl App {
             return false;
         }
         self.document.native_hover.set(next);
-        self.invalidate_script_geometry();
         if !self.page.has_hover_styles {
             return false;
         }
