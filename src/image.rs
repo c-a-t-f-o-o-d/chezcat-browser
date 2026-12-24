@@ -27,6 +27,7 @@ pub(crate) use svg::content as svg_content;
 pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
 pub(crate) use svg::{Drawing, DrawnElement, DrawnSource};
+pub(crate) use svg::Sprite as SvgSprite;
 #[path = "image_tiff.rs"]
 mod tiff;
 #[path = "image_webp.rs"]

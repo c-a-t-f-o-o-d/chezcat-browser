@@ -391,7 +391,7 @@ impl App {
         self.worker=None;self.dynamic_scripts=None;self.dynamic_stylesheets=None;self.dynamic_images=None;
         self.embedded_video_worker=None;self.media_worker=None;self.audio_worker=None;
         self.media=None;self.audio=None;self.embedded_video=None;self.animations.clear();
-        self.pending_images.clear();self.pending_backgrounds.clear();self.background_requests.clear();self.backgrounds.clear();
+        self.pending_images.clear();self.pending_backgrounds.clear();self.background_requests.clear();self.backgrounds.clear();self.svg_sprites=Default::default();
         drop(self);
     }
 }

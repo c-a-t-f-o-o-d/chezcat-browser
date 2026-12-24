@@ -67,6 +67,7 @@ impl App {
             self.cancel_background_image(node);
         }
         self.pending_backgrounds.clear();
+        self.cancel_svg_sprites();
         if let Some(page) = &mut self.scripting {
             page.set_background_pending(false);
         }
@@ -85,6 +86,7 @@ impl App {
         let Some(frame) = self.native_page_frame() else { return; };
         let pending = frame.background_pending;
         let selected = (self.view == View::Page).then(|| selected_backgrounds(&frame.viewport));
+        let files = (self.view == View::Page).then(|| frame.svg_files.clone());
         let inline = (self.view == View::Page).then(|| (frame.inline_images.clone(), frame.inline_notice.clone()));
         self.native_page.background.basis = Some(basis);
         self.native_page.background.seen_pending = pending;
@@ -101,7 +103,9 @@ impl App {
             }
         }
         if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
+        let changed = files.is_some_and(|files| self.sync_svg_sprites(files));
         self.acknowledge_native_backgrounds();
+        if changed { self.request_native_presentation(); }
     }
 
     pub(super) fn pending_native_background_acknowledgement(&self) -> Option<(page_worker::Ticket, bool)> {
@@ -111,7 +115,7 @@ impl App {
         let state = &self.native_page.background;
         let basis = state.basis?;
         let seen = state.seen_pending?;
-        let pending = !self.pending_backgrounds.is_empty();
+        let pending = self.page_images_pending();
         (seen != pending && state.submitted != Some(pending) && self.native_page_origin() == Some(basis.origin))
             .then_some((basis, pending))
     }
@@ -214,8 +218,9 @@ impl App {
                     .push(format!("BACKGROUND IMAGE node {node}: {error}")),
             }
         }
+        let pending = self.page_images_pending();
         if let Some(page) = &mut self.scripting {
-            page.set_background_pending(!self.pending_backgrounds.is_empty());
+            page.set_background_pending(pending);
         }
     }
 
@@ -253,8 +258,9 @@ impl App {
                     .push(format!("BACKGROUND IMAGE node {}: {error}", request.node));
             }
         }
+        let pending = self.page_images_pending();
         if let Some(page) = &mut self.scripting {
-            page.set_background_pending(!self.pending_backgrounds.is_empty());
+            page.set_background_pending(pending);
         }
         if self.view == View::Resources {
             self.refresh_resource_view();

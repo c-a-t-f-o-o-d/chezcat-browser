@@ -58,6 +58,9 @@ pub(crate) use computed_paint::PaintValues;
 #[path="image_svg_hit.rs"]
 mod hit;
 pub(crate) use hit::{Drawing, DrawnElement, DrawnSource};
+#[path = "image_svg_sprite.rs"]
+mod sprite;
+pub(crate) use sprite::Sprite;
 
 const MAX_SOURCE: usize = 8 * 1024 * 1024; // Embedded pictures take most of a large document.
 const MAX_INLINE: usize = 1024 * 1024;
@@ -419,6 +422,10 @@ pub(crate) struct ComputedValues {
     vector_effect: Option<bool>,
     /// Inherited page text values, shared by the complete inline image.
     text: Option<Arc<text_style::TextStyle>>,
+    /// Custom properties for content from another file.
+    variables: Option<stylesheet::Variables>,
+    /// An element from another file, which brings its own declarations.
+    foreign: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct PaintContext { values:Option<Arc<PaintValues>>,known:bool,color:u32,detached:bool }
@@ -439,8 +446,16 @@ impl PaintContext {
     }
 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None } }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false } }
     pub(crate) fn set_window(&mut self, window: Option<Point>) { self.window = window; }
+    /// The record of an element from another file.
+    pub(crate) fn foreign() -> Self { Self { foreign: true, ..Self::new(16., 16.) } }
+    /// Pass custom properties and the window of an element to the content of
+    /// another file that it draws.
+    pub(crate) fn share(&mut self, variables: HashMap<String, String>, window: Option<&Self>) {
+        if let Some(value) = window { self.window = value.window; }
+        if !variables.is_empty() { self.variables = Some(Arc::new(variables)); }
+    }
     /// Forget the window unless a value needs it, so that drawings without
     /// its units stay the same when the window changes.
     pub(crate) fn keep_window<'a>(&mut self, mut attributes: impl Iterator<Item = &'a str>) {
@@ -963,6 +978,9 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     // The page cascade has already substituted custom properties for inline markup.
     if context.is_none() {
         style.variables = stylesheet::variables(&parent.variables, declared_here.clone());
+    }
+    else if let Some(values) = context.and_then(|c| c.variables.as_ref()) {
+        style.variables = values.clone();
     }
     let variables = style.variables.clone();
     let used = |value: &'_ str| -> String {
@@ -1885,7 +1903,8 @@ struct ContextPaint {
 
 struct Renderer<'a> {
     nodes: Vec<Node>,
-    geometry: Option<Vec<&'a ComputedValues>>,
+    /// The page's values of each element. An element from another file has none.
+    geometry: Option<Vec<Option<&'a ComputedValues>>>,
     /// Matching style sheet blocks for each element.
     rules: Vec<Vec<stylesheet::Block>>,
     ids: HashMap<String, usize>,
@@ -2410,8 +2429,8 @@ impl Renderer<'_> {
             + 1;
         self.work.tick(cost.checked_mul(4).ok_or("SVG style work overflow.")?)?;
         let origin=self.nodes[index].parent;
-        computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().map(|values|values[index]),
-            origin.and_then(|parent|self.geometry.as_ref().map(|values|values[parent])))
+        computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().and_then(|values|values[index]),
+            origin.and_then(|parent|self.geometry.as_ref().and_then(|values|values[parent])))
     }
 
     /// Make the paints of an element available to what it instantiates.
@@ -2962,7 +2981,7 @@ fn prepare<'a>(
                 records.push(record.ok_or("SVG computed geometry context does not match the source tree.")?);
             }
             if left.next().is_some() {return Err("SVG computed geometry context does not match the source tree.".into());}
-            Some(records)
+            Some(records.into_iter().map(|record| (!record.foreign).then_some(record)).collect::<Vec<_>>())
         }
         None => None,
     };
@@ -2970,7 +2989,7 @@ fn prepare<'a>(
     let view_box = parse_view_box(root)?;
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
-    let context = geometry.as_ref().map(|values| values[0]);
+    let context = geometry.as_ref().and_then(|values| values[0]);
     let measured = |style: &Style| -> ImageResult<(f64, f64)> {
         if let Some((width, height)) = target.used {
             return Ok((width as f64, height as f64));

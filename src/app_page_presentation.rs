@@ -697,6 +697,7 @@ pub(crate) struct ViewportRequest {
     revision: u64,
     inspected_node: Option<usize>,
     raster: RasterInputs<'static>,
+    svg_files: super::svg_sprites::Available,
     styles: HashMap<usize, String>,
     natural_sizes: HashMap<usize, (usize, usize)>,
     fonts: crate::fonts::Book,
@@ -721,6 +722,8 @@ pub(crate) struct NativePageFrame {
     pub(super) inline_images: Images,
     pub(super) inline_notice: String,
     pub(super) background_pending: Option<bool>,
+    /// The SVG files that the page draws from, as written in it.
+    pub(super) svg_files: Vec<String>,
     pub(super) stylesheet_labels: HashMap<usize, String>,
     pub(super) inspection: Option<inspector::InspectionFrame>,
     pub(crate) script_report: Option<Arc<str>>,
@@ -914,6 +917,7 @@ impl App {
             revision,
             inspected_node,
             raster: RasterInputs::from_app(self).into_owned(),
+            svg_files: self.svg_sprites.available(),
             styles: self.styles.clone(),
             natural_sizes: inline_svg::natural_sizes(
                 &self.images,
@@ -1000,6 +1004,7 @@ impl ViewportRequest {
             page.viewport_cascade.as_ref()?.reuse(&self.cascade_request, key, document)
         });
         let reused_cascade = reusable_cascade.is_some();
+        page.svg.supply(&self.svg_files);
         let mut svg = if alternate.is_none() {
             page.svg.prepare(document, &page.forms, &self.styles, &mut page.stylesheet_cache,
                 &raster.images, &self.natural_sizes, &self.previous_svg, reusable_cascade, reused_cascade, interrupt)
@@ -1050,6 +1055,7 @@ impl ViewportRequest {
                 &page.document, &self.styles, Some(&document_checked), Some(self.environment), &mut budget, page.stylesheet_cache.as_ref(),
             )?.styles.get(node).map(|style| crate::css::Style::clone(style));
         }
+        let svg_files = page.svg.wanted_files();
         let mut scroll_request = None;
         let mut scroll_x_request = None;
         if let Some(realm) = page.scripting.as_mut() {
@@ -1174,6 +1180,7 @@ impl ViewportRequest {
             media_work: scripting.is_some_and(|page| page.has_ready_media_selection() || page.has_media_promise_effects()),
             inline_images,
             inline_notice: svg.map(|turn| turn.notice).unwrap_or_default(),
+            svg_files,
             background_pending: scripting.map(crate::scripting::Page::background_pending),
             stylesheet_labels: self.styles.keys().filter_map(|&node| page.document.attr(node, "href")
                 .map(|href| (node, href.chars().take(160).collect()))).collect(),

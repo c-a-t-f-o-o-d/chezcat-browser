@@ -380,6 +380,7 @@ impl App {
         self.animations.clear();
         self.backgrounds.clear();
         self.background_requests.clear();
+        self.svg_sprites = Default::default();
         self.events.clear();
         self.network = Default::default();
         self.inspector.navigation(&[]);
