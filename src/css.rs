@@ -1920,7 +1920,7 @@ fn compute_cascade(
             let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,font_known&&root_font_known,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
             let geometry=if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else if let Some(meter)=transform_meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else {resolve(&mut variable_budget)};
             svg_geometry.try_reserve(1).map_err(|_|"SVG computed geometry snapshot reservation failed.")?;
-            svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);geometry}));
+            svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);if outer {svg_geometry::page_text(&mut geometry,&parent);}geometry}));
         }
         let viewport_length=|value|sizing_math::resolve_viewport(value,environment);
         style.width=viewport_length(style.width);style.height=viewport_length(style.height);style.min_width=viewport_length(style.min_width);style.min_height=viewport_length(style.min_height);style.max_width=style.max_width.map(viewport_length);style.max_height=style.max_height.map(viewport_length);style.flex_basis=viewport_length(style.flex_basis);style.margin=style.margin.map(viewport_length);style.scroll_margin=style.scroll_margin.map(viewport_length);style.scroll_padding=style.scroll_padding.map(viewport_length);style.padding=style.padding.map(viewport_length);style.gap=style.gap.map(viewport_length);

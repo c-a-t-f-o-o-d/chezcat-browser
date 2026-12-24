@@ -62,7 +62,7 @@ impl PaintValues {
     /// Whether page rules can supply this property. HTML elements only pass
     /// on the inherited ones.
     pub(crate) fn presentation(name: &str, svg: bool) -> bool {
-        presentation::index(name).is_some() && (svg || presentation::inherited(name))
+        presentation::index(name).is_some() && (svg || presentation::inherited(name) && !presentation::page_text(name))
     }
     pub(super) fn declared(&self) -> impl Iterator<Item = (&'static str, Option<&str>)> {
         read(&self.declared)
@@ -83,9 +83,9 @@ impl PaintValues {
             list.capacity() * entry + list.iter().map(|(_, value)| value.as_ref().map_or(0, |value| value.len() + 3 * std::mem::size_of::<usize>())).sum::<usize>()
         }).sum()
     }
-    /// A local paint server with an optional fallback, for passive admission.
-    pub(crate) fn local_server(text: &str) -> bool {
-        matches!(presentation::paint(text), Ok(Some(Paint::Server(..))))
+    /// Local targets named by the presentation values, own or inherited.
+    pub(super) fn targets(&self) -> impl Iterator<Item = &str> {
+        self.declared().chain(self.inherited()).filter_map(|(_, value)| value).flat_map(crate::svg_reference::local_urls)
     }
     fn mark(&mut self, key: &str, own: bool) {
         if let Some(index) = ["color", "fill", "stroke"].iter().position(|name| *name == key) {
@@ -116,7 +116,7 @@ impl PaintValues {
         let text = text.trim();
         let lower = text.to_ascii_lowercase();
         if let Some(index) = presentation::index(key) {
-            let text = if lower.contains("url(") { text } else { lower.as_str() };
+            let text = if lower.contains("url(") || key.starts_with("font") { text } else { lower.as_str() };
             let valid = match presentation::validity(key, text) {
                 presentation::Validity::Valid => true,
                 presentation::Validity::Invalid => false,

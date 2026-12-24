@@ -351,14 +351,20 @@ impl Renderer<'_> {
             if let Step::Reference(id) = step {
                 match self.ids.get(id.as_ref()).copied().filter(|&at| self.nodes[at].name == "filter") {
                     Some(at) => filters.push(at),
-                    // Inline markup does not admit filter elements yet.
-                    None if self.geometry.is_some() => return Err("SVG filter reference is not available.".into()),
                     // One missing filter disables the complete list.
                     None => return Ok(false),
                 }
             }
         }
-        let bounds = self.object_bounds(index, style, matrix, size)?;
+        // The outermost element is a CSS box. Its filter works in page pixels
+        // on the whole viewport and not in the units of its content.
+        let content = matrix;
+        let (matrix, bounds) = if index == 0 {
+            let (left, top, right, bottom) = (0., 0., self.root.1.0, self.root.1.1);
+            (self.root.0, Some(Bounds { left, top, right, bottom }))
+        } else {
+            (matrix, self.object_bounds(index, style, matrix, size)?)
+        };
         let [a, b, c, d, ..] = matrix.0;
         let Some(inverse) = matrix.inverse() else { return Ok(true) };
         // Primitives work along the axes of user space. Rotated and skewed
@@ -419,9 +425,10 @@ impl Renderer<'_> {
         }
         let shift = Matrix([1., 0., 0., 1., -(area[0] as f64), -(area[1] as f64)]);
         let placed = shift.multiply(space.matrix)?;
+        let content = if index == 0 { shift.multiply(to_canvas)?.multiply(content)? } else { placed };
         let outer = self.enter(width, height);
         let mut layer = self.layer()?;
-        self.body(index, style, placed, &mut layer, size)?;
+        self.body(index, style, content, &mut layer, size)?;
         for primitive in graphs.iter_mut().flatten() {
             if let Kind::Picture(at, region) = primitive.kind {
                 let mut picture = self.layer()?;
@@ -436,7 +443,7 @@ impl Renderer<'_> {
         }
         canvas.to_layer(image, &mut layer)?;
         self.work.damage = Rect::sized(width, height);
-        self.effects(index, style, placed, &mut layer, size)?;
+        self.effects(index, style, content, &mut layer, size)?;
         self.leave(outer);
         self.place(&layer, area, (!upright).then_some(to_canvas), style, pixels)?;
         self.work.layers -= layer.len();

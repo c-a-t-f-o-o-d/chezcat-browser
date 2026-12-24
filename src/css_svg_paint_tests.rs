@@ -65,11 +65,10 @@ fn svg_shared_paint_priority_late_color_and_local_gradient_use_real_definitions(
 }
 #[test]
 fn svg_shared_paint_unavailable_winners_refuse_and_later_values_recover() {
-    assert!(
-        render("#shape{fill:url(https://unrequested.invalid/p)}", shape())
-            .unwrap_err()
-            .contains("unavailable")
-    );
+    // External paint servers are never requested and leave their fallback.
+    let external = |fill: &str| render(&format!("#shape{{fill:{fill}}}"), shape()).unwrap().pixels[5 * 20 + 10];
+    assert_eq!(external("url(https://unrequested.invalid/p)"), 0);
+    assert_eq!(external("url(https://unrequested.invalid/p) #a02040"), 0xffa02040);
     assert!(render("#shape{fill:context-fill}", shape())
         .unwrap_err()
         .contains("unavailable"));

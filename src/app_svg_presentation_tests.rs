@@ -92,5 +92,6 @@ fn svg_presentation_local_paint_fallbacks_pass_inline_admission() {
         assert_eq!(at(&app, 20, 10), expected, "{paint}");
     }
     let app = open("", "<svg id=icon width=40 height=20><rect width=40 height=20 fill='url(#none) url(https://unrequested.invalid/p)'/></svg>");
-    assert!(app.status.contains("supported passive names") && app.images.is_empty(), "{}", app.status);
+    // Two references are no paint value, so the initial fill remains.
+    assert_eq!(at(&app, 20, 10), 0xff000000);
 }

@@ -925,13 +925,13 @@ mod tests {
         session.with_active(window, |app| {
             app.scripts_enabled = true;
             let mut outgoing = loaded("outgoing");
-            outgoing.raw.push_str("<svg width='16' height='16' onclick='run()'></svg>");
+            outgoing.raw.push_str("<svg width='16' height='16'><rect width='9' height='9' fill='context-fill'></rect></svg>");
             outgoing.document = crate::html::parse_loaded_document_with_scripting(
                 &outgoing.raw, true, &|| Ok(()),
             ).unwrap();
             assert!(app.finish_navigation(NavigationKind::New, outgoing, false));
             app.test_wait_for_native_page();
-            assert!(app.status.contains("supported passive names"), "{}", app.status);
+            assert!(app.status.contains("computed paint is unavailable"), "{}", app.status);
             let source = app.location.clone();
             let origin = app.native_page_origin().unwrap();
             app.home();
@@ -944,7 +944,7 @@ mod tests {
             let ticket = app.try_native_page_command(Command::Present(origin))
                 .map_err(|(reason, _)| reason).unwrap();
             drive(app, |a| a.native_page.frame.as_ref().is_some_and(|(shown, _)| *shown == ticket));
-            assert!(app.native_page_frame().unwrap().inline_notice.contains("supported passive names"));
+            assert!(app.native_page_frame().unwrap().inline_notice.contains("computed paint is unavailable"));
             assert_eq!(app.location, source);
             assert_eq!(app.address.text(), Location::home().display());
             assert_eq!(app.status, progress);

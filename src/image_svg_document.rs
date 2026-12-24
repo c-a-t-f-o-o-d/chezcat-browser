@@ -16,6 +16,22 @@ pub(super) fn inert(name: &str) -> bool {
     )
 }
 
+/// How inline markup keeps an element: drawn with its content, or only as an
+/// identifier. None are unknown and leave the image with all they contain.
+pub(crate) fn content(name: &str) -> Option<bool> {
+    let drawn = matches!(
+        name,
+        "svg" | "g" | "a" | "defs" | "switch" | "symbol" | "use" | "image" | "clipPath" | "mask" | "pattern" | "marker"
+            | "linearGradient" | "radialGradient" | "stop" | "circle" | "ellipse" | "line" | "path" | "polygon"
+            | "polyline" | "rect" | "text" | "tspan" | "textPath" | "filter" | "feBlend" | "feColorMatrix"
+            | "feComponentTransfer" | "feComposite" | "feConvolveMatrix" | "feDiffuseLighting" | "feDisplacementMap"
+            | "feDistantLight" | "feDropShadow" | "feFlood" | "feFuncA" | "feFuncB" | "feFuncG" | "feFuncR"
+            | "feGaussianBlur" | "feImage" | "feMerge" | "feMergeNode" | "feMorphology" | "feOffset" | "fePointLight"
+            | "feSpecularLighting" | "feSpotLight" | "feTile" | "feTurbulence"
+    );
+    (drawn || inert(name)).then_some(drawn)
+}
+
 /// Conditional processing attributes. No extension is supported, and SVG 2
 /// ignores the older feature strings.
 pub(super) fn admitted(node: &Node) -> bool {
