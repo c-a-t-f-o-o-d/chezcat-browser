@@ -25,6 +25,8 @@ use stylesheet::declarations;
 mod transforms;
 #[path="image_svg_filter.rs"]
 mod filter;
+#[path="image_svg_picture.rs"]
+mod picture;
 #[path="image_svg_document.rs"]
 mod document;
 #[path="image_svg_pattern.rs"]
@@ -44,7 +46,9 @@ use svg_blend::BlendMode;
 mod computed_paint;
 pub(crate) use computed_paint::PaintValues;
 
-const MAX_SOURCE: usize = 1024 * 1024;
+const MAX_SOURCE: usize = 8 * 1024 * 1024; // Embedded pictures take most of a large document.
+const MAX_INLINE: usize = 1024 * 1024;
+const MAX_EXPANDED: usize = 1024 * 1024;
 const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 64;
 const MAX_SEGMENTS: usize = 32_768;
@@ -81,7 +85,17 @@ struct Work<'a> {
     clips: usize,
     layers: usize,
     filtered: usize,
+    /// The remaining work of the document that embeds this one.
+    parent: Option<&'a std::cell::Cell<usize>>,
     check: &'a dyn Fn() -> ImageResult<()>,
+}
+
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        if let Some(parent) = self.parent {
+            parent.set(self.left);
+        }
+    }
 }
 
 impl Work<'_> {
@@ -537,6 +551,8 @@ struct Style {
     transform: transforms::Transform,
     filter: Option<Arc<[filter::Step]>>,
     effects: filter::Properties,
+    /// image-rendering. False keeps the samples of a picture visible.
+    smooth: bool,
     variables: stylesheet::Variables,
     visible: bool,
     display: bool,
@@ -580,6 +596,7 @@ impl Default for Style {
             transform: transforms::Transform::default(),
             filter: None,
             effects: filter::Properties::default(),
+            smooth: true,
             variables: stylesheet::Variables::default(),
             visible: true,
             display: true,
@@ -634,6 +651,7 @@ impl Style {
             "stop-opacity" => self.stop_alpha = from.stop_alpha,
             "transform" | "transform-origin" | "transform-box" => self.transform.copy(&from.transform, key),
             "filter" => self.filter = from.filter.clone(),
+            "image-rendering" => self.smooth = from.smooth,
             "color-interpolation-filters" | "flood-color" | "flood-opacity" | "lighting-color" => self.effects.copy(&from.effects, key),
             _ => {}
         }
@@ -838,6 +856,11 @@ fn style_property(
                 style.stop_current = false;
             }
         }
+        "image-rendering" => assign!(style.smooth, match value.to_ascii_lowercase().as_str() {
+            "auto" | "smooth" | "high-quality" | "optimizequality" => Some(true),
+            "pixelated" | "crisp-edges" | "optimizespeed" => Some(false),
+            _ => None,
+        }),
         "filter" => assign!(style.filter, filter::parse(value, fonts)?),
         "color-interpolation" if matches!(value, "sRGB" | "srgb") => {}
         "mask-composite"
@@ -1989,6 +2012,7 @@ enum Brush {
     Solid(u32),
     Gradient(Gradient),
     Pattern(pattern::Tile),
+    Picture(picture::Picture),
 }
 
 impl Brush {
@@ -1996,6 +2020,7 @@ impl Brush {
         let gradient = match self {
             Self::Solid(value) => return *value,
             Self::Pattern(tile) => return tile.color(point),
+            Self::Picture(picture) => return picture.color(point),
             Self::Gradient(gradient) => gradient,
         };
         let point = gradient.inverse.point(point);
@@ -2113,6 +2138,11 @@ struct Renderer<'a> {
     height: usize,
     viewport: Point,
     active: Vec<usize>,
+    /// Decoded pictures by element, and their total pixels.
+    pictures: HashMap<usize, picture::Cached>,
+    cached: usize,
+    /// How many documents embed this one.
+    depth: usize,
     work: Work<'a>,
 }
 
@@ -2371,6 +2401,11 @@ impl Renderer<'_> {
                     }
                 }
                 Ok(bounds(&cells))
+            }
+            "image" => {
+                let Some([x, y, w, h]) = self.picture_area(index, style)? else { return Ok(None) };
+                let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|point| matrix.point(point));
+                Ok(bounds(&vec![Contour { points: corners.to_vec(), closed: true }]))
             }
             _ => Ok(None),
         }
@@ -2639,7 +2674,8 @@ impl Renderer<'_> {
         let cost = self.nodes[index]
             .attrs
             .iter()
-            .map(|(a,b)|a.len()+b.len())
+            // Styles never read an embedded resource.
+            .map(|(a,b)|a.len()+if a.ends_with("href") {0} else {b.len()})
             .sum::<usize>()
             + self.rules[index].iter().flat_map(|block| block.iter()).map(|d| d.key.len() + d.value.len()).sum::<usize>()
             + 1;
@@ -2968,11 +3004,10 @@ impl Renderer<'_> {
                 }
             }
             "image" => {
-                let href = self.nodes[index].attr("href").or_else(|| self.nodes[index].attr("xlink:href")).unwrap_or("").trim_start();
-                if self.geometry.is_some() || href.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+                if self.geometry.is_some() {
                     return Err("Nested images and external resource fetches in SVG are not implemented.".into());
                 }
-                // An image document never requests external images.
+                self.picture(index, style, matrix, pixels)?;
             }
             "foreignObject" => {
                 return Err("SVG element \"foreignObject\" is not implemented in static image documents.".into())
@@ -3129,33 +3164,49 @@ pub(crate) fn inline_svg_intrinsic(
     geometry: &[ComputedValues],
     check: &dyn Fn() -> ImageResult<()>,
 ) -> ImageResult<SvgRaster> {
-    rasterize(data, None, Some(geometry), check)
+    rasterize(data, Target::default(), Some(geometry), check)
 }
 
 pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Option<&[ComputedValues]>,check:&dyn Fn()->ImageResult<()>)->ImageResult<Bitmap> {
-    match rasterize(data, used, geometry, check)? {
+    match rasterize(data, Target { used, ..Target::default() }, geometry, check)? {
         SvgRaster::Painted(bitmap) => Ok(bitmap),
         SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
     }
 }
 
+/// How a document is drawn.
+#[derive(Clone, Copy, Default)]
+struct Target<'a> {
+    /// The size that layout gave the document.
+    used: Option<(usize, usize)>,
+    /// Device pixels to stretch the document over. The default is its size.
+    canvas: Option<(usize, usize)>,
+    /// How many documents embed this one.
+    depth: usize,
+    /// Return the size only.
+    measure: bool,
+    /// Embedded documents share the work of the document around them.
+    work: Option<&'a std::cell::Cell<usize>>,
+}
+
 fn rasterize(
     data: &[u8],
-    used: Option<(usize, usize)>,
+    target: Target<'_>,
     geometry: Option<&[ComputedValues]>,
     check: &dyn Fn() -> ImageResult<()>,
 ) -> ImageResult<SvgRaster> {
-    if data.len() > MAX_SOURCE {
-        return Err("SVG image source exceeds 1 MiB.".into());
+    if data.len() > if geometry.is_some() { MAX_INLINE } else { MAX_SOURCE } {
+        return Err("SVG image source exceeds its limit (8 MiB, or 1 MiB for inline markup).".into());
     }
     let text = std::str::from_utf8(data).map_err(|_| "SVG images must use UTF-8.")?;
     let mut work = Work {
-        left: MAX_WORK,
+        left: target.work.map_or(MAX_WORK, std::cell::Cell::get),
         since_check: 0,
         segments: 0,
         clips: 0,
         layers: 0,
         filtered: 0,
+        parent: target.work,
         check,
     };
     check()?;
@@ -3189,7 +3240,7 @@ fn rasterize(
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
     let context = geometry.and_then(|values| values.first());
     let measured = |style: &Style| -> ImageResult<(f64, f64)> {
-        if let Some((width, height)) = used {
+        if let Some((width, height)) = target.used {
             return Ok((width as f64, height as f64));
         }
         let explicit = (geometry::resolve(style, "width", fallback.0)?, geometry::resolve(style, "height", fallback.1)?);
@@ -3215,6 +3266,13 @@ fn rasterize(
         check()?;
         return Ok(SvgRaster::Empty(width, height));
     }
+    dimensions(width, height)?;
+    if target.measure {
+        return Ok(SvgRaster::Empty(width, height));
+    }
+    // The canvas can differ from the size that the document lays out in.
+    let size = (width as f64, height as f64);
+    let (width, height) = target.canvas.unwrap_or((width, height));
     let count = dimensions(width, height)?;
     if view_box.is_some() && scalable_view_box.is_none() {
         let mut pixels = reserved(count)?;
@@ -3222,11 +3280,11 @@ fn rasterize(
         check()?;
         return Ok(SvgRaster::Painted(Bitmap { width, height, pixels }));
     }
-    let (view, viewport) = viewbox(root, scalable_view_box, width as f64, height as f64)?;
+    let (view, viewport) = viewbox(root, scalable_view_box, size.0, size.1)?;
     // The outermost element is a CSS box, which transforms about its center.
-    let size = (width as f64, height as f64);
     let fonts = (root_style.font_size, root_style.root_font_size);
     let matrix = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", fonts)?.multiply(view)?;
+    let matrix = Matrix([width as f64 / size.0, 0., 0., height as f64 / size.1, 0., 0.]).multiply(matrix)?;
     let mut ids = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
         if let Some(id) = node.attr("id") {
@@ -3243,6 +3301,9 @@ fn rasterize(
         height,
         viewport,
         active: Vec::new(),
+        pictures: HashMap::new(),
+        cached: 0,
+        depth: target.depth,
         work,
     };
     let mut stack = vec![(0usize, Style::default())];
@@ -3497,7 +3558,6 @@ mod tests {
             vec![0xff000000; 4]
         );
         reject("<foreignObject/>", "static");
-        reject("<image href='data:image/png;base64,'/>", "Nested");
         reject("<text><textPath href='#x'>word</textPath></text>", "textPath");
         reject("<rect filter='url(https://example.invalid/f.svg#x)'/>", "local");
         reject("<rect width='3'height='4'/>", "whitespace");
@@ -3752,6 +3812,7 @@ mod tests {
             clips: 0,
             layers: 0,
             filtered: 0,
+            parent: None,
             check: &|| Ok(()),
         };
         assert!(parse_xml(std::str::from_utf8(source).unwrap(), true, &mut work)
@@ -3785,3 +3846,6 @@ mod stylesheet_tests;
 #[cfg(test)]
 #[path="image_svg_filter_tests.rs"]
 mod filter_tests;
+#[cfg(test)]
+#[path="image_svg_picture_tests.rs"]
+mod picture_tests;
