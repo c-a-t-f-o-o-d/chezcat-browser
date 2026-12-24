@@ -614,7 +614,7 @@ mod tests {
     fn observing_all_pending_methods_once_matches_the_eager_surface_without_repeated_allocations() {
         let mut runtime = Runtime::for_capacity_test();
         let before = runtime.functions.len();
-        let pending: Vec<_> = runtime.objects.iter().enumerate().flat_map(|(owner, object)| {
+        let pending: Vec<_> = runtime.objects.handles().flat_map(|(owner, object)| {
             object.properties.iter().filter_map(move |(name, property)| matches!(property.value, StoredValue::DeferredNative(_))
                 .then(|| (owner, name.as_scalar().expect("native method names are scalar").to_owned())))
         }).collect();

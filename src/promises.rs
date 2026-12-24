@@ -1290,8 +1290,9 @@ impl Runtime {
             data.rejection_source = source;
             data.reported |= source == ClassicErrorVisibility::Muted;
             if !data.handled && !data.reported {
+                let slot = super::script_heap::slot(promise);
                 let first = &mut self.promises.first_diagnostic_rejection;
-                *first = Some(first.map_or(promise, |previous| previous.min(promise)));
+                *first = Some(first.map_or(slot, |previous| previous.min(slot)));
             }
             State::Rejected(value.clone())
         } else {
@@ -2672,7 +2673,8 @@ impl Runtime {
         }
         for index in start..slots {
             self.step()?;
-            let Some(data) = self.objects.get_mut(index).and_then(|object| object.promise.as_mut()) else { continue };
+            let promise = self.objects.handle_at(index);
+            let Some(data) = self.objects.get_mut(promise).and_then(|object| object.promise.as_mut()) else { continue };
             if let State::Rejected(value) = &data.state {
                 if !data.handled && !data.reported {
                     data.reported = true;
@@ -2935,7 +2937,7 @@ mod tests {
         let (first, _) = runtime.new_unpublished_native_promise().unwrap();
         runtime.discard_unpublished_native_promise(&first);
         let (replacement, _) = runtime.new_unpublished_native_promise().unwrap();
-        assert_eq!(first.object, replacement.object);
+        assert!(super::super::reuses_slot(replacement.object, first.object) && runtime.objects.get(first.object).is_none());
         let count = |runtime: &Runtime| {
             let mut visits = 0;
             runtime.visit_environment_root_objects(|object| {
@@ -2948,7 +2950,7 @@ mod tests {
         let before = runtime.root_storage_bytes();
         let capacity = runtime.environment_root_objects.as_ref().unwrap().capacity();
         let mut next = replacement.object;
-        while next / (usize::BITS as usize) < capacity {
+        while super::super::script_heap::slot(next) / (usize::BITS as usize) < capacity {
             next = runtime.new_object(None).unwrap();
         }
         let budget = runtime.limits.heap.retained_values;
@@ -3046,7 +3048,7 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
         runtime.retire_proven_inactive_candidate(id).unwrap();
         let before = (runtime.functions.len(), runtime.function_arena.script_created);
         let closure = runtime.promise_function(Closure::FinallyValue { value: Value::Number(17.0), rejection: None }).unwrap();
-        assert!(matches!(closure, Value::Function(found) if found == id));
+        assert!(matches!(closure, Value::Function(found) if super::super::reuses_slot(found, id) && !runtime.object_assigned_closures.contains(&found)));
         assert!(!runtime.object_assigned_closures.contains(&id));
         assert_eq!((runtime.functions.len(), runtime.function_arena.script_created), before);
         assert_eq!(runtime.invoke(closure, &[], Value::Undefined, &mut NoHost).unwrap().to_number(), 17.0);

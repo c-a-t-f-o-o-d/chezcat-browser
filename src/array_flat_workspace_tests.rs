@@ -145,7 +145,7 @@ fn inspect_flat_roots(runtime: &Runtime, callee: usize, _: &[Value], _: &Value) 
         contains(parent),
         "suspended flatten parent must remain an explicit root"
     );
-    let target=runtime.objects.iter().enumerate().find_map(|(id,object)|{if object.length!=Some(1){return None;}let property=object.properties.get("0")?;matches!(&property.value,super::super::StoredValue::Value(Value::Function(value)) if *value==keep).then_some(id)}).expect("actual partial output array");
+    let target=runtime.objects.handles().find_map(|(id,object)|{if object.length!=Some(1){return None;}let property=object.properties.get("0")?;matches!(&property.value,super::super::StoredValue::Value(Value::Function(value)) if *value==keep).then_some(id)}).expect("actual partial output array");
     assert!(
         contains(target),
         "partial output must remain rooted across callback collection"

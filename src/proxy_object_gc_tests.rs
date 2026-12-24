@@ -344,7 +344,7 @@ fn proxy_gc_weak_value_back_to_key_cycle_does_not_seed_record_or_callbacks() {
     let replacement = runtime
         .native_function(Builtin::IsNaN, "replacement")
         .unwrap();
-    assert!(matches!(replacement,Value::Function(id) if id==callback));
+    assert!(matches!(replacement,Value::Function(id) if reuses_slot(id,callback)));
     assert_eq!((slots(&runtime, map), slots(&runtime, members)), (0, 0));
     assert!(runtime.transient_registration_is_empty());
 }

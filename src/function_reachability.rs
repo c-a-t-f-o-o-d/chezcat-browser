@@ -1,6 +1,6 @@
 //! Checked persistent/transient roots and conservative Script-entry reclamation.
 //! Audited entries may reuse proven dead plain-object slots and candidate functions/environments.
-use super::*;
+use super::{script_heap::{slot, Marks}, *};
 
 #[cfg(test)]
 #[path = "property_key_retention_tests.rs"]
@@ -393,17 +393,18 @@ mod plain_object_retirement_tests {
         }
 
         runtime.collect_plain_object_candidates_at_entry().unwrap();
-        assert_eq!(runtime.new_object(None).unwrap(), dead);
+        let reused = runtime.new_object(None).unwrap();
+        assert!(reuses_slot(reused, dead));
         let steps = runtime.steps;
         runtime.collect_plain_object_candidates_at_entry().unwrap();
         assert_eq!(runtime.steps, steps);
-        assert!(!runtime.objects[dead].retired);
+        assert!(runtime.objects.get(reused).is_some());
 
         while runtime.objects.len() < limit {
             let live = runtime.new_object(None).unwrap();
             runtime.exported_object_roots.insert(live);
         }
-        assert_eq!(runtime.new_object(None).unwrap(), dead);
+        assert!(reuses_slot(runtime.new_object(None).unwrap(), reused));
         assert_eq!(runtime.objects.len(), limit);
     }
 
@@ -479,11 +480,11 @@ mod plain_object_retirement_tests {
 
         assert!(!runtime.objects[live].retired);
         assert!(!runtime.objects[alias].retired);
-        assert!(runtime.objects[dead].retired);
+        assert!(runtime.objects.get(dead).is_none());
         assert_eq!(runtime.properties, before.0 - 1);
         assert_eq!(runtime.value_bytes, before.1 - "payload".len() - "discard".len());
         let reused = runtime.new_object(None).unwrap();
-        assert_eq!(reused, dead);
+        assert!(reuses_slot(reused, dead));
         assert_eq!(runtime.objects[reused].properties.len(), 0);
         assert!(matches!(runtime.get_property(live, "alias").unwrap(), Value::Object(id) if id == alias));
     }
@@ -516,6 +517,10 @@ mod plain_object_retirement_tests {
         let mut runtime = Runtime::for_test();
         let mut host = NoHost;
         runtime.limits.heap.objects = runtime.objects.len() + 192;
+        // Every collection also follows the built-in objects. The budget of
+        // the small test profile does not cover that.
+        runtime.limits.steps = 500_000;
+        runtime.begin_job();
         runtime.execute(r#"
             var total = 0, mapped, unmapped, readMapped;
             function keep(value) {
@@ -558,6 +563,10 @@ mod plain_object_retirement_tests {
         let mut runtime = Runtime::for_test();
         let mut host = NoHost;
         runtime.limits.heap.objects = runtime.objects.len() + 192;
+        // Every collection also follows the built-in objects. The budget of
+        // the small test profile does not cover that.
+        runtime.limits.steps = 500_000;
+        runtime.begin_job();
         runtime.execute(r#"
             var total = 0;
             var liveArray = [{value: 37}, {value: 42}].values();
@@ -603,9 +612,9 @@ mod plain_object_retirement_tests {
         runtime.collect_plain_object_candidates_at_entry().unwrap();
 
         assert_eq!(runtime.value_bytes, before - backing);
-        assert!(runtime.objects[dead].retired);
-        assert!(runtime.objects[dead].iterator.is_none());
-        assert_eq!(runtime.new_object(None).unwrap(), dead);
+        assert!(runtime.objects.get(dead).is_none());
+        let reused = runtime.new_object(None).unwrap();
+        assert!(reuses_slot(reused, dead) && runtime.objects[reused].iterator.is_none());
         let item = runtime.next_native_iterator(live, &mut NoHost).unwrap();
         assert!(matches!(item, Some(Value::StringUnits(units)) if units == [0xd800]));
     }
@@ -681,9 +690,10 @@ mod plain_object_retirement_tests {
 
         let result = runtime.call_value(filter, &arguments, Value::Object(array), &mut host).unwrap();
 
-        assert!(matches!(result, Value::Object(result) if result == dead));
-        assert_eq!(runtime.get_property(dead, "length").unwrap().to_number(), 1.0);
-        let returned = runtime.get_property(dead, "0").unwrap();
+        let Value::Object(result) = result else { panic!("filter result") };
+        assert!(reuses_slot(result, dead));
+        assert_eq!(runtime.get_property(result, "length").unwrap().to_number(), 1.0);
+        let returned = runtime.get_property(result, "0").unwrap();
         assert!(matches!((value, returned), (Value::Object(a), Value::Object(b)) if a == b));
         assert_eq!(lookup(&mut runtime, "flow").to_number(), 1234.0);
         assert!(runtime.transient_registration_is_empty());
@@ -711,12 +721,13 @@ mod plain_object_retirement_tests {
 
         let result = runtime.call_value(next, &[], Value::Object(id), &mut host).unwrap();
 
-        assert!(matches!(result, Value::Object(result) if result == dead));
-        let value = runtime.get_property(dead, "value").unwrap();
+        let Value::Object(result) = result else { panic!("iterator result") };
+        assert!(reuses_slot(result, dead));
+        let value = runtime.get_property(result, "value").unwrap();
         let Value::Object(value) = value else { panic!("getter result"); };
         assert!(matches!(payload, Value::Object(expected) if value == expected));
         assert_eq!(runtime.get_property(value, "value").unwrap().to_number(), 42.0);
-        assert!(matches!(runtime.get_property(dead, "done").unwrap(), Value::Bool(false)));
+        assert!(matches!(runtime.get_property(result, "done").unwrap(), Value::Bool(false)));
         assert!(runtime.transient_registration_is_empty());
     }
 
@@ -736,15 +747,16 @@ mod plain_object_retirement_tests {
 
         let message = error.display();
         assert!(message.contains("Object property limit"), "{message}");
-        assert!(runtime.objects[dead].retired);
+        assert!(runtime.objects.get(dead).is_none());
         assert!(runtime.free_objects.contains(&dead));
         assert_eq!((runtime.properties, runtime.value_bytes), before);
         assert!(runtime.transient_registration_is_empty());
 
         runtime.limits.heap.properties = limit;
         let result = runtime.call_value(next, &[], Value::Object(id), &mut host).unwrap();
-        assert!(matches!(result, Value::Object(result) if result == dead));
-        let value = runtime.get_property(dead, "value").unwrap();
+        let Value::Object(result) = result else { panic!("iterator result") };
+        assert!(reuses_slot(result, dead));
+        let value = runtime.get_property(result, "value").unwrap();
         assert!(matches!(value, Value::StringUnits(units) if units == [0xd800]));
     }
 
@@ -795,11 +807,11 @@ enum ObjectShape { Retired, Ordinary, Arguments, Iterator, Native }
 enum RetirementCandidates { Default, ScopeFunctions, ObjectSlots }
 
 struct Graph {
-    objects: Vec<bool>,
+    objects: Marks,
     object_shapes: Vec<ObjectShape>,
-    functions: Vec<bool>,
+    functions: Marks,
     occupied_functions: Vec<bool>,
-    environments: Vec<bool>,
+    environments: Marks,
     pending: Vec<Edge>,
     // IDs only, reserved before tracing. Weak payloads never become seed roots.
     weak_collections: Vec<usize>,
@@ -828,17 +840,13 @@ impl Meter {
 
 impl Graph {
     fn new(runtime: &Runtime) -> Result<Self, &'static str> {
-        fn bitmap(count: usize) -> Result<Vec<bool>, &'static str> {
-            let mut bits = Vec::new();
-            bits.try_reserve_exact(count).map_err(|_| "Unable to allocate bounded reachability scratch.")?;
-            bits.resize(count, false);
-            Ok(bits)
-        }
+        let scratch = |_| "Unable to allocate bounded reachability scratch.";
         let mut pending = Vec::new();
         pending.try_reserve_exact(runtime.objects.len().saturating_add(runtime.functions.len()).saturating_add(runtime.environments.len()))
             .map_err(|_| "Unable to allocate bounded reachability scratch.")?;
-        let mut occupied_functions = bitmap(runtime.functions.len())?;
-        for (id, function) in runtime.functions.iter().enumerate() { occupied_functions[id] = !matches!(function, Function::Vacant); }
+        let mut occupied_functions = Vec::new();
+        occupied_functions.try_reserve_exact(runtime.functions.len()).map_err(scratch)?;
+        occupied_functions.extend(runtime.functions.iter().map(|function| !matches!(function, Function::Vacant)));
         if runtime.weak_collection_count > runtime.objects.len() { return Err("Invalid weak collection allocation count."); }
         let mut weak_collections = Vec::new();
         let nonempty_weak_collections = runtime.weak_collection_count.min(runtime.collection_entries);
@@ -860,14 +868,20 @@ impl Graph {
             }
             else { ObjectShape::Native }
         }));
-        Ok(Self { objects: bitmap(runtime.objects.len())?, object_shapes, functions: bitmap(runtime.functions.len())?, occupied_functions,
-            environments: bitmap(runtime.environments.len())?, pending, weak_collections, invalid: false, origin: "seed", source: None })
+        Ok(Self { objects: Marks::of_objects(&runtime.objects).map_err(scratch)?, object_shapes, functions: Marks::new(&runtime.functions).map_err(scratch)?, occupied_functions,
+            environments: Marks::new(&runtime.environments).map_err(scratch)?, pending, weak_collections, invalid: false, origin: "seed", source: None })
+    }
+
+    /// Whether a collection may free this object: it was not reached, and it is
+    /// of a kind whose references are all followed.
+    fn object_is_dead(&self, id: usize) -> bool {
+        !self.objects[id] && matches!(self.object_shapes[slot(id)], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator)
     }
 
     fn weak_key_live(&self, key: collections::WeakKey) -> bool {
         match key {
-            collections::WeakKey::Object(id) => self.objects.get(id).copied().unwrap_or(false),
-            collections::WeakKey::Function(id) => self.functions.get(id).copied().unwrap_or(false),
+            collections::WeakKey::Object(id) => self.objects[id],
+            collections::WeakKey::Function(id) => self.functions[id],
             // Native and Symbol identities are not reclaimed by this collector.
             // A missing ES expando is not proof that a native key is dead.
             collections::WeakKey::Host(_) | collections::WeakKey::Symbol(_) => true,
@@ -876,7 +890,7 @@ impl Graph {
 
     fn add(&mut self, edge: Edge) {
         if let Edge::Object(id) = edge {
-            if self.object_shapes.get(id).is_none_or(|shape| *shape == ObjectShape::Retired) {
+            if self.objects.get(id).is_none() || self.object_shapes[slot(id)] == ObjectShape::Retired {
                 if !self.invalid {
                     eprintln!("reachability diagnostic: invalid object id={id}, origin={}, source={:?}", self.origin, self.source);
                 }
@@ -885,19 +899,19 @@ impl Graph {
             }
         }
         if let Edge::Function(id) = edge {
-            if !self.occupied_functions.get(id).copied().unwrap_or(false) {
+            if self.functions.get(id).is_none() || !self.occupied_functions[slot(id)] {
                 eprintln!("reachability diagnostic: invalid function id={id}");
                 self.invalid = true;
                 return;
             }
         }
-        let slot = match edge {
+        let mark = match edge {
             Edge::Object(id) => self.objects.get_mut(id),
             Edge::Function(id) => self.functions.get_mut(id),
             Edge::Environment(id) => self.environments.get_mut(id),
         };
-        let Some(slot) = slot else { self.invalid = true; return; };
-        if !*slot { *slot = true; self.pending.push(edge); }
+        let Some(mark) = mark else { self.invalid = true; return; };
+        if !*mark { *mark = true; self.pending.push(edge); }
     }
 }
 
@@ -996,8 +1010,8 @@ impl Runtime {
             let mut count = 0usize;
             let mut properties = 0usize;
             let mut bytes = weak_refund.1;
-            for (id, object) in self.objects.iter().enumerate() {
-                if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator) { continue; }
+            for (id, object) in self.objects.handles() {
+                if !graph.object_is_dead(id) { continue; }
                 let property_count = object.properties.len().checked_add(object.symbol_properties.len())
                     .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
                 meter.charge(property_count.saturating_mul(2)).map_err(Fault::new)?;
@@ -1030,18 +1044,7 @@ impl Runtime {
             return Err(Fault::new("Execution time limit reached during reachability."));
         }
         self.commit_weak_collection_sweep(&graph, weak_refund);
-        for (id, object) in self.objects.iter_mut().enumerate() {
-            if graph.objects[id] || !matches!(graph.object_shapes[id], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator) { continue; }
-            object.properties = StringProperties::new();
-            object.symbol_properties = BTreeMap::new();
-            object.prototype = None;
-            object.realm = None;
-            object.length = None;
-            object.arguments = None;
-            object.iterator = None;
-            object.retired = true;
-            self.free_objects.push(id);
-        }
+        self.objects.free_all(&mut self.free_objects, |id, _| graph.object_is_dead(id));
         self.properties -= properties;
         self.value_bytes -= bytes - weak_refund.1;
         self.next_object_collection_at_bytes = self.value_bytes.saturating_add(8 * 1024 * 1024);
@@ -1113,7 +1116,7 @@ impl Runtime {
           let mut scope_functions = 0usize;
           let mut bindings = 0usize;
           let mut bytes = weak_refund.1;
-          for (id, function) in self.functions.iter().enumerate() {
+          for (id, function) in self.functions.handles() {
             if matches!(function, Function::Vacant) { continue; }
             if !graph.functions[id] {
                 let Function::Script { lexical_this, .. } = function else { return Err(Fault::new("Unmarked non-Script function in retirement transaction.")); };
@@ -1126,12 +1129,12 @@ impl Runtime {
                     .and_then(|bytes| bytes.checked_add(self.function_initial_names[id].as_ref().map_or(0, String::len)))
                     .ok_or_else(|| Fault::new("Invalid function retirement accounting."))?;
             } else if let Function::Script { environment, .. } = function {
-                if graph.environments.get(*environment).copied() != Some(true) {
+                if !graph.environments[*environment] {
                     return Err(Fault::new("Retained function has an unmarked capture environment."));
                 }
             }
           }
-          for (id, environment) in self.environments.iter().enumerate() {
+          for (id, environment) in self.environments.handles() {
             if graph.environments[id] { continue; }
             if let Some(environment) = environment {
                 meter.charge((environment.bindings.len() + environment.arguments.as_ref().map_or(0, arguments::Pending::reachability_cost)
@@ -1156,10 +1159,12 @@ impl Runtime {
             return Err(Fault::new("Execution time limit reached during reachability."));
         }
         self.commit_weak_collection_sweep(&graph, weak_refund);
-        for id in 0..self.functions.len() {
+        for slot in 0..self.functions.len() {
+            let id = self.functions.handle_at(slot);
             if self.function_is_occupied(id) && !graph.functions[id] { self.vacate_function_slot_prepared(id, false, true); }
         }
-        for id in 0..self.environments.len() {
+        for slot in 0..self.environments.len() {
+            let id = self.environments.handle_at(slot);
             if !graph.environments[id] { self.discard_environment(id); }
         }
         self.function_arena.collections = self.function_arena.collections.saturating_add(1);
@@ -1187,7 +1192,7 @@ impl Runtime {
     pub(super) fn retire_proven_inactive_candidate(&mut self, id: usize) -> Result<(), Fault> {
         let graph = if self.scope_retirement_enabled() { self.mark_scope_candidate_comparison(true) }
             else { self.mark_root_graph(&[], true, true) }.map_err(Fault::new)?;
-        if graph.functions.get(id).copied() != Some(false) { return Err(Fault::new("Candidate remains reachable.")); }
+        if graph.functions.get(id) != Some(false) { return Err(Fault::new("Candidate remains reachable.")); }
         if self.weak_collection_count == 0 { return self.retire_unreachable_script(id); }
         let mut meter = Meter { remaining: Some(self.steps), deadline: self.job_deadline };
         let prepared = self.prepare_weak_collection_sweep(&graph, &mut meter);
@@ -1236,7 +1241,7 @@ impl Runtime {
     pub(crate) fn pin_exported_value(&mut self, value: &Value) {
         match value {
             Value::Function(id) if self.function_is_occupied(*id) => { self.exported_function_roots.insert(*id); }
-            Value::Object(id) if *id < self.objects.len() => { self.exported_object_roots.insert(*id); }
+            Value::Object(id) if self.objects.get(*id).is_some() => { self.exported_object_roots.insert(*id); }
             _ => {}
         }
     }
@@ -1245,7 +1250,7 @@ impl Runtime {
         match self.mark_persistent_functions(&[], true) {
             Ok(graph) => {
                 let allocated = self.functions.iter().filter(|function| matches!(function, Function::Script { .. })).count();
-                let reachable = self.functions.iter().enumerate().filter(|(id, function)| graph.functions[*id] && matches!(function, Function::Script { .. })).count();
+                let reachable = self.functions.handles().filter(|(id, function)| graph.functions[*id] && matches!(function, Function::Script { .. })).count();
                 drop(graph);
                 let graph = match self.mark_root_graph(&[], true, true) {
                     Ok(graph) => graph,
@@ -1370,7 +1375,7 @@ impl Runtime {
         graph.add(Edge::Environment(self.global_environment));
         for realm in &self.intrinsic_realms { graph.add(Edge::Environment(realm.global_environment)); }
         graph.origin = "function seeds";
-        for (id, function) in self.functions.iter().enumerate() {
+        for (id, function) in self.functions.handles() {
             meter.charge(1)?;
             if !matches!(function, Function::Vacant) && (!matches!(function, Function::Script { .. }) || conservative_candidates && !(self.object_assigned_closures.contains(&id)
                 || candidates == RetirementCandidates::ScopeFunctions && self.scope_assigned_closures.contains(&id))) {
@@ -1393,9 +1398,9 @@ impl Runtime {
         // Conservatively preserve all Promise metadata and pending rejection
         // reporting. This is intentionally broader than eventual precise roots.
         graph.origin = "conservative objects";
-        for (id, object) in self.objects.iter().enumerate() {
+        for (id, object) in self.objects.handles() {
             meter.charge(1)?;
-            match graph.object_shapes[id] {
+            match graph.object_shapes[slot(id)] {
                 ObjectShape::Retired => continue,
                 ObjectShape::Ordinary => {
                     if conservative_candidates && keep_array_seeds && object.length.is_some() {
@@ -1496,7 +1501,7 @@ impl Runtime {
                     }
                 }
                 Edge::Object(id) => {
-                    let ordinary = graph.object_shapes[id] == ObjectShape::Ordinary;
+                    let ordinary = graph.object_shapes[slot(id)] == ObjectShape::Ordinary;
                     let mut add = |edge| graph.add(edge);
                     let object = &self.objects[id];
                     let property_steps = (object.properties.len() + object.symbol_properties.len()) * 4;
@@ -1726,10 +1731,10 @@ fn active_mark_audit_covers_forwarders_completions_and_popped_jobs_without_expor
         if name(function) == Some("checkpoint") {
             let phase = runtime.environment(runtime.global_environment).bindings["phase"].value.as_ref().unwrap().to_number() as usize;
             let expected = ["hiddenReturn", "hiddenThrow", "hiddenLoop", "hiddenList", "hiddenSwitch", "hiddenFor"][phase - 1];
-            let id = (0..runtime.functions.len()).rfind(|&id| name(id) == Some(expected)).unwrap();
+            let id = (0..runtime.functions.len()).map(|slot| runtime.functions.handle_at(slot)).rfind(|&id| name(id) == Some(expected)).unwrap();
             assert!(graph.functions[id], "lost pending {expected}");
             COMPLETIONS.fetch_or(1 << (phase - 1), Ordering::Relaxed);
-            let discarded = (0..runtime.functions.len()).find(|&id| name(id) == Some("discarded")).unwrap();
+            let discarded = (0..runtime.functions.len()).map(|slot| runtime.functions.handle_at(slot)).find(|&id| name(id) == Some("discarded")).unwrap();
             assert!(!graph.functions[discarded], "dead constructor/capture cycle became a root");
         }
         for (label, bit) in [("callback", 1), ("reaction", 2), ("thenableMethod", 4)] {
@@ -1818,7 +1823,7 @@ fn replaced_cell_cycles_are_unreachable_without_losing_exported_or_live_state() 
     runtime.execute("escaped=null;slots[0]=current;", &mut NoHost).unwrap();
     let before = (runtime.functions.len(), runtime.objects.len(), runtime.bindings, runtime.value_bytes, runtime.job_usage());
     let graph = runtime.mark_persistent_functions(&[exported, exported_function.clone()], false).unwrap();
-    let scripts = runtime.functions.iter().enumerate().filter(|(id, function)| graph.functions[*id] && matches!(function, Function::Script { .. })).count();
+    let scripts = runtime.functions.handles().filter(|(id, function)| graph.functions[*id] && matches!(function, Function::Script { .. })).count();
     let total = runtime.functions.iter().filter(|function| matches!(function, Function::Script { .. })).count();
     assert!(total >= 134 && scripts < 16, "total={total}; marked={scripts}");
     let Value::Function(id) = exported_function else { panic!("function export") };
@@ -2014,7 +2019,7 @@ fn object_assignment_candidates_preserve_aliases_exports_and_constructor_cycles(
     let graph = runtime.mark_root_graph(&[], true, true).unwrap();
     assert!(candidates.iter().all(|&id| !graph.functions[id]));
     // Automatic prototype.constructor backlinks did not tag the other functions.
-    for (id, function) in runtime.functions.iter().enumerate() {
+    for (id, function) in runtime.functions.handles() {
         if matches!(function, Function::Script { .. }) && !runtime.object_assigned_closures.contains(&id) { assert!(graph.functions[id]); }
     }
 

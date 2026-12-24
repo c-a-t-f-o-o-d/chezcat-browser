@@ -70,7 +70,9 @@ impl Runtime {
     }
 
     pub(super) fn mark_environment_root_object(&mut self, id: usize) {
-        debug_assert!(id < self.objects.len());
+        debug_assert!(self.objects.get(id).is_some());
+        // The index is by slot. Its objects are looked up when it is read.
+        let id = super::script_heap::slot(id);
         let index = id / usize::BITS as usize;
         let Some(words) = &self.environment_root_objects else { return };
         if index >= words.capacity() {
@@ -106,7 +108,7 @@ impl Runtime {
             while mask != 0 {
                 let id = index * usize::BITS as usize + mask.trailing_zeros() as usize;
                 if id >= self.objects.len() { return; }
-                if let Some(object) = self.objects.get(id) { visit(object); }
+                if let Some(object) = self.objects.get(self.objects.handle_at(id)) { visit(object); }
                 mask &= mask - 1;
             }
         }
@@ -193,7 +195,8 @@ impl Runtime {
 
     fn publish_held_objects(&mut self) -> Result<(), Fault> {
         let Some(from) = self.transient_roots.held_from else { return Ok(()) };
-        for id in 0..self.objects.len() {
+        for slot in 0..self.objects.len() {
+            let id = self.objects.handle_at(slot);
             if self.objects.get(id).is_some_and(|object| object.serial >= from) {
                 self.push_transient_root(Edge::Object(id))?;
             }

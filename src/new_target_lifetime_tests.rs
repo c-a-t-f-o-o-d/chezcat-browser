@@ -38,8 +38,8 @@ fn new_target_arrow_is_the_only_remaining_constructor_edge_and_retires_when_drop
     assert!(!runtime.mark_persistent_functions(&[], false).unwrap().functions[target]);
     runtime.function_arena.next_collection_at = 0;
     runtime.collect_function_candidates_at_entry().unwrap();
-    assert!(matches!(runtime.functions[target], Function::Vacant));
-    assert!(matches!(runtime.functions[arrow], Function::Vacant));
+    assert!(!runtime.function_is_occupied(target));
+    assert!(!runtime.function_is_occupied(arrow));
     assert!(runtime.invocation.is_none());
     assert!(runtime.transient_registration_is_empty());
 }
