@@ -29,7 +29,7 @@ impl BoxKind {
     }
 }
 
-/// Position and size of a finished box, and the drawing items it made.
+/// Position and size of a finished box.
 #[derive(Default)]
 pub(super) struct BoxRecord {
     pub(super) x: i32,
@@ -42,16 +42,16 @@ pub(super) struct BoxRecord {
     pub(super) last_empty_baseline: Option<i32>,
     pub(super) padding: [i32; 4],
     pub(super) border: [i32; 4],
-    pub(super) background: Option<usize>,
-    pub(super) background_image: Option<usize>,
-    pub(super) borders: [Option<usize>; 4],
-    pub(super) hit_box: Option<usize>,
     pub(super) formatting: Option<FormattingContext>,
 }
 
 impl BoxRecord {
     pub(super) fn grid_complete(&self) -> bool {
         !matches!(&self.formatting, Some(FormattingContext::Grid(group)) if !group.complete)
+    }
+
+    pub(super) fn outer_height(&self) -> i32 {
+        self.height + self.padding[0] + self.padding[2] + self.border[0] + self.border[2]
     }
 }
 
@@ -61,6 +61,7 @@ pub(super) struct LayoutBox {
     pub(super) parent: Option<BoxId>,
     pub(super) children: Vec<BoxId>,
     pub(super) record: BoxRecord,
+    pub(super) drawing: Drawing,
 }
 
 pub(super) struct BoxTree {
@@ -84,7 +85,7 @@ impl BoxTree {
 
     /// Finish a box. It becomes the parent of every box without one that was
     /// finished since `start`.
-    pub(super) fn push(&mut self, kind: BoxKind, node: Option<usize>, start: usize, record: BoxRecord) -> BoxId {
+    pub(super) fn push(&mut self, kind: BoxKind, node: Option<usize>, start: usize, record: BoxRecord, drawing: Drawing) -> BoxId {
         let id = BoxId(self.boxes.len());
         let first = self.roots.partition_point(|root| root.0 < start);
         let children = self.roots.split_off(first);
@@ -95,7 +96,7 @@ impl BoxTree {
                 self.boxes[child.0].kind = BoxKind::TableCell;
             }
         }
-        self.boxes.push(LayoutBox { kind, node, parent: None, children, record });
+        self.boxes.push(LayoutBox { kind, node, parent: None, children, record, drawing });
         self.roots.push(id);
         if let Some(node) = node.filter(|_| kind != BoxKind::TableRow) {
             debug_assert!(self.principal[node].is_none(), "node {node} already has a box");

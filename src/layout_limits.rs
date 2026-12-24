@@ -66,7 +66,7 @@ impl Engine<'_> {
     pub(super) fn exhausted(&self) -> Option<LayoutLimit> {
         if self.layout.runs.len() >= MAX_RUNS {
             Some(LayoutLimit::TextRuns)
-        } else if self.layout.items.len() >= MAX_ITEMS {
+        } else if self.item_count() >= MAX_ITEMS {
             Some(LayoutLimit::PaintItems)
         } else if self.flow.y >= MAX_HEIGHT {
             Some(LayoutLimit::Height)
