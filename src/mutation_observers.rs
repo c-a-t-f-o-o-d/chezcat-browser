@@ -715,6 +715,10 @@ impl Runtime {
     }
 
     fn build_mutation_records(&mut self, observer: usize) -> Result<Value, Fault> {
+        self.hold_new_objects(|runtime| runtime.build_mutation_records_held(observer))
+    }
+
+    fn build_mutation_records_held(&mut self, observer: usize) -> Result<Value, Fault> {
         let queue = self.take_mutation_queue(observer);
         self.mutations.records.try_reserve(queue.len()).map_err(|_| Fault::new("Cannot reserve MutationRecord identities."))?;
         let array = self.new_object(Some(queue.len()))?;

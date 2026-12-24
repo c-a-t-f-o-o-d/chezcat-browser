@@ -1019,24 +1019,14 @@ impl Runtime {
                     self.finish_transient_inhibition(marker);
                 }
             }
-            let object_count = self.objects.len();
             let object = self.new_object(None)?;
             let before = string_cursor.map(|_| (self.properties, self.value_bytes));
             let writes = self.set_property(object, "value".into(), value.unwrap_or(Value::Undefined))
                 .and_then(|()| self.set_property(object, "done".into(), Value::Bool(!yielded)));
             if let (Err(_), Some((properties, bytes))) = (&writes, before) {
-                // Take the refund snapshot after allocation, since that may
-                // collect objects and the returned slot may have been reused.
-                if object == object_count {
-                    self.objects.pop();
-                } else {
-                    let slot = &mut self.objects[object];
-                    slot.properties = super::StringProperties::new();
-                    slot.prototype = None;
-                    slot.realm = None;
-                    slot.retired = true;
-                    self.free_objects.push(object);
-                }
+                // The refund snapshot is from after the allocation, since that
+                // may collect objects.
+                self.objects.discard(object, &mut self.free_objects);
                 self.properties = properties;
                 self.value_bytes = bytes;
             }

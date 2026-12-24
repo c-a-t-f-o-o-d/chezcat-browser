@@ -664,7 +664,7 @@ impl Runtime {
         let marker = self.root_marker();
         let completion = (|| {
             let (objects, properties, values, binary) = (
-                self.objects.len(),
+                self.objects.checkpoint(),
                 self.properties,
                 self.value_bytes,
                 self.retained_binary,
@@ -693,7 +693,7 @@ impl Runtime {
             // JS identities or properties, and the result roots are admitted.
             if let Err(error) = self.close_buffered_body(owner, closed) {
                 self.discard_unexposed_stream_promise(promise);
-                self.objects.truncate(objects);
+                self.objects.roll_back(&objects, &mut self.free_objects);
                 self.properties -= staged_properties;
                 self.value_bytes -= staged_values;
                 self.retained_binary -= staged_binary;

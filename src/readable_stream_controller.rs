@@ -686,7 +686,7 @@ impl Runtime {
         let marker = self.transient_marker();
         let result = self.stage_stream_values(|runtime, retain| {
             let transform = runtime.programmable_source(stream).transform;
-            let before = (runtime.objects.len(), runtime.properties, runtime.value_bytes);
+            let before = (runtime.objects.checkpoint(), runtime.properties, runtime.value_bytes);
             let (promise, read) = {
                 let promise = runtime.new_stream_reader_promise(false)?;
                 runtime.push_transient_value(&Value::Object(promise))?;
@@ -741,7 +741,7 @@ impl Runtime {
                     }
                     Read::Errored(reason, visibility) => runtime.reject_stream_promise(promise, reason, visibility)?,
                     Read::Chunk(record) => {
-                        let end = runtime.objects.len();
+                        let end = runtime.objects.checkpoint();
                         let staged_properties = runtime.properties - before.1;
                         let staged_bytes = runtime.value_bytes - before.2;
                         let mut observed = false;
@@ -761,11 +761,11 @@ impl Runtime {
                         })();
                         if settlement.is_err() && *retain && !observed {
                             runtime.discard_unexposed_stream_promise(promise);
-                            if runtime.objects.len() == end {
-                                runtime.objects.truncate(before.0);
+                            if !runtime.objects.created_since(&end) {
+                                runtime.objects.roll_back(&before.0, &mut runtime.free_objects);
                             } else {
-                                // Pull may have published later object IDs. Keep
-                                // those stable and refund the two unused payloads.
+                                // Pull may have published later objects. Keep
+                                // those and refund the two unused payloads.
                                 let Value::Object(record) = record else { unreachable!() };
                                 runtime.objects[record].properties = StringProperties::new();
                                 runtime.objects[promise].promise = None;

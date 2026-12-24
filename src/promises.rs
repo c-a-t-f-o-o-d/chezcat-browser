@@ -732,11 +732,7 @@ impl Runtime {
 
     pub(super) fn reclaim_unexposed_stream_promise(&mut self, promise: usize) {
         self.discard_unexposed_stream_promise(promise);
-        if promise + 1 == self.objects.len() {
-            self.objects.pop();
-        } else {
-            self.objects[promise].promise = None;
-        }
+        self.objects.discard(promise, &mut self.free_objects);
         self.value_bytes -= std::mem::size_of::<Data>();
     }
 
@@ -841,9 +837,8 @@ impl Runtime {
 
     pub(super) fn discard_unpublished_native_promise(&mut self, token: &NativePromise) {
         if self.native_promise_pending(token) == Ok(true) {
-            debug_assert_eq!(token.object + 1, self.objects.len());
             self.discard_unexposed_stream_promise(token.object);
-            self.objects.pop();
+            self.objects.discard(token.object, &mut self.free_objects);
             self.value_bytes -= std::mem::size_of::<Data>();
         }
     }
@@ -852,7 +847,7 @@ impl Runtime {
         if self.native_promise_pending(token) != Ok(true) {
             return;
         }
-        if token.object + 1 == self.objects.len() {
+        if self.objects.is_newest(token.object) {
             self.discard_unpublished_native_promise(token);
         } else {
             // A partly prepared result may have left objects after the
@@ -1434,7 +1429,7 @@ impl Runtime {
         let queue = std::mem::take(&mut self.promises.rejection_notifications);
         self.value_bytes -= queue.capacity() * std::mem::size_of::<RejectionNotification>();
         if std::mem::take(&mut self.promises.saw_outstanding_rejection) {
-            for object in &mut self.objects {
+            for object in self.objects.iter_mut() {
                 if let Some(data) = &mut object.promise {
                     data.outstanding_rejection = false;
                 }
@@ -2677,7 +2672,7 @@ impl Runtime {
         }
         for index in start..slots {
             self.step()?;
-            let Some(data) = &mut self.objects[index].promise else { continue };
+            let Some(data) = self.objects.get_mut(index).and_then(|object| object.promise.as_mut()) else { continue };
             if let State::Rejected(value) = &data.state {
                 if !data.handled && !data.reported {
                     data.reported = true;
@@ -2801,7 +2796,7 @@ impl Runtime {
             }
         });
         self.release_empty_microtask_storage();
-        for object in &mut self.objects {
+        for object in self.objects.iter_mut() {
             if let Some(data) = &mut object.promise {
                 self.value_bytes -= data.reaction_storage_bytes();
                 data.reactions = Vec::new();

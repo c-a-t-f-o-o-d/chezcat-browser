@@ -104,7 +104,7 @@ impl Runtime {
         self.ensure_global_intrinsics("Uint8ClampedArray")?;
         // Only fresh objects are created below. All lazy intrinsic setup, conversions and
         // author callbacks precede this transaction. Used work is never refunded.
-        let first = self.objects.len();
+        let checkpoint = self.objects.checkpoint();
         let retained = self.retained_binary;
         let result = (|| {
             let view = self.new_typed(Kind::U8Clamped, length)?;
@@ -114,7 +114,7 @@ impl Runtime {
             Ok(image)
         })();
         if result.is_err() {
-            self.objects.truncate(first);
+            self.objects.roll_back(&checkpoint, &mut self.free_objects);
             self.value_bytes -= self.retained_binary - retained;
             self.retained_binary = retained;
         }

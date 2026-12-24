@@ -203,6 +203,10 @@ impl Runtime {
     }
 
     pub(super) fn ensure_global_intrinsics(&mut self, name: &str) -> Result<(), Fault> {
+        self.hold_new_objects(|runtime| runtime.ensure_global_intrinsics_held(name))
+    }
+
+    fn ensure_global_intrinsics_held(&mut self, name: &str) -> Result<(), Fault> {
         match name {
             "SubmitEvent" => self.ensure_event_constructor("SubmitEvent")?,
             "FormDataEvent" => self.ensure_event_constructor("FormDataEvent")?,
@@ -297,6 +301,10 @@ impl Runtime {
     }
 
     pub(super) fn ensure_window_realm(&mut self,handle:u32,host:&mut dyn Host)->Result<Option<usize>,Fault> {
+        self.hold_new_objects(|runtime| runtime.ensure_window_realm_held(handle, host))
+    }
+
+    fn ensure_window_realm_held(&mut self,handle:u32,host:&mut dyn Host)->Result<Option<usize>,Fault> {
         let caller=self.browser_global.map(|(window,_)|window);
         if caller!=Some(handle) {host.validate_window_access(caller,handle).map_err(Fault::new)?;}
         if let Some(realm) = self.window_realms.get(&handle).copied() {
@@ -387,7 +395,6 @@ impl Runtime {
         self.intrinsic_realms.push(IntrinsicRealm {
             global_environment, roots: Roots::default(), promise_roots: (None, None),
         });
-        let first_object = self.objects.len();
         let result = self.with_intrinsic_realm(Some(id), |runtime| {
             runtime.deferred_intrinsics = startup_deferred_families(deferred);
             runtime.initialize_realm_intrinsics()
@@ -401,9 +408,9 @@ impl Runtime {
             for (function, realm) in self.functions.iter().zip(&mut self.function_realms) {
                 if !matches!(function, Function::Vacant) && *realm == Some(id) { *realm = previous; }
             }
-            // Object identities are append-only. These unexposed bootstrap
-            // objects must not retain a tag that a later realm can reuse.
-            for object in &mut self.objects[first_object..] {
+            // These unexposed bootstrap objects must not retain a tag that a
+            // later realm can reuse.
+            for object in self.objects.iter_mut() {
                 if object.realm == Some(id) { object.realm = previous; }
             }
             return Err(error);

@@ -750,7 +750,7 @@ impl Runtime {
                     runtime.ensure_global_intrinsics("Uint8Array")?;
                 }
                 let (objects, properties, retained, binary) = (
-                    runtime.objects.len(), runtime.properties, runtime.value_bytes, runtime.retained_binary,
+                    runtime.objects.checkpoint(), runtime.properties, runtime.value_bytes, runtime.retained_binary,
                 );
                 let result = match kind {
                     Consumption::Native(kind) => {
@@ -798,7 +798,7 @@ impl Runtime {
                     if let Err(error) = close {
                         // No author can have observed the read output. The close
                         // may have committed Promise state and reaction accounting.
-                        runtime.objects.truncate(objects);
+                        runtime.objects.roll_back(&objects, &mut runtime.free_objects);
                         runtime.properties -= output_properties;
                         runtime.value_bytes -= output_retained;
                         runtime.retained_binary -= output_binary;

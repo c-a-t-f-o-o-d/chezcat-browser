@@ -420,7 +420,7 @@ impl Runtime {
     fn regexp_array_units(&mut self, found: &regexp::Match, input: &[u16], original: impl FnOnce(&mut Self) -> Result<Value, Fault>) -> Result<Value, Fault> {
         // All current native input thunks and result stores run no author
         // code. A refused result must retain neither its array nor dictionary.
-        let checkpoint = (self.objects.len(), self.properties, self.value_bytes);
+        let checkpoint = (self.objects.checkpoint(), self.properties, self.value_bytes);
         let mut rollback_bytes = checkpoint.2;
         let result = (|| {
             let id = self.new_object(Some(found.captures.len()))?;
@@ -449,7 +449,7 @@ impl Runtime {
             Ok(Value::Object(id))
         })();
         if result.is_err() {
-            self.objects.truncate(checkpoint.0);
+            self.objects.roll_back(&checkpoint.0, &mut self.free_objects);
             self.properties = checkpoint.1;
             self.value_bytes = rollback_bytes;
         }

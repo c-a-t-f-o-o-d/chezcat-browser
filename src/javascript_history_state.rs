@@ -782,6 +782,15 @@ impl Runtime {
         &mut self, value: &Value, graph: Option<&StateGraph>, root_port: Option<usize>,
         moved: Vec<Vec<u8>>, ports: &[u32], host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        self.hold_new_objects(|runtime| {
+            runtime.receive_structured_transfers_held(value, graph, root_port, moved, ports, host)
+        })
+    }
+
+    fn receive_structured_transfers_held(
+        &mut self, value: &Value, graph: Option<&StateGraph>, root_port: Option<usize>,
+        moved: Vec<Vec<u8>>, ports: &[u32], host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let mut buffers = Vec::new();
         buffers.try_reserve_exact(moved.len()).map_err(|_| Fault::new("Could not reserve received buffer identities."))?;
         self.charge_history_graph_scratch(buffers.capacity().saturating_mul(size_of::<usize>()))?;
@@ -864,6 +873,7 @@ impl Runtime {
             let roots = runtime.root_marker();
             let mut observed = false;
             let result = (|| {
+                runtime.push_transient_value(value)?;
                 let array = if event == "message" && !ports.is_empty() {
                     Some(runtime.with_frozen_message_ports(ports, |runtime, id| {
                         runtime.push_transient_value(&Value::Object(id))?;
@@ -936,13 +946,13 @@ impl Runtime {
         &mut self, rebuild: impl FnOnce(&mut Self) -> (Result<T, E>, bool),
     ) -> Result<T, E> {
         let checkpoint = (
-            self.objects.len(), self.properties, self.value_bytes,
+            self.objects.checkpoint(), self.properties, self.value_bytes,
             self.collection_entries, self.retained_regexp, self.retained_binary,
         );
         let (rebuilt, keep) = rebuild(self);
         if !keep {
             // The caller only rejects reconstruction before any author can observe the fresh graph.
-            self.objects.truncate(checkpoint.0);
+            self.objects.roll_back(&checkpoint.0, &mut self.free_objects);
             self.properties = checkpoint.1;
             self.value_bytes = checkpoint.2;
             self.collection_entries = checkpoint.3;
@@ -1420,13 +1430,13 @@ impl Runtime {
         &mut self, graph: &StateGraph, buffers: &[usize], ports: &[u32], host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         if !graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::Blob(_))) {
-            return self.reconstruct_history_graph(graph, buffers, ports, host);
+            return self.hold_new_objects(|runtime| runtime.reconstruct_history_graph(graph, buffers, ports, host));
         }
         // All destination allocations share the budget with the input graph,
         // including later nodes and collection entries. Release before dispatch.
         let graph_bytes = graph.payload_bytes();
         self.charge_history_graph_heap(graph_bytes)?;
-        let value = self.reconstruct_history_graph(graph, buffers, ports, host);
+        let value = self.hold_new_objects(|runtime| runtime.reconstruct_history_graph(graph, buffers, ports, host));
         self.value_bytes -= graph_bytes;
         value
     }

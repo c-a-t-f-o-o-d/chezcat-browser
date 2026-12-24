@@ -1060,15 +1060,9 @@ impl Runtime {
             self.buffer_bytes_mut(target)?
                 .copy_within(source_start..source_start + length, target_start);
         } else {
-            // Distinct arena slots cannot alias. Splitting the arena avoids a
+            // Distinct arena slots cannot alias. Borrowing both avoids a
             // second buffer allocation and makes full-size copies linear work.
-            let (target_object, source_object) = if target < source {
-                let (before, after) = self.objects.split_at_mut(source);
-                (&mut before[target], &after[0])
-            } else {
-                let (before, after) = self.objects.split_at_mut(target);
-                (&mut after[0], &before[source])
-            };
+            let (target_object, source_object) = self.objects.pair_mut(target, source);
             let Some(Data::Buffer(Some(target))) = target_object.binary.as_mut() else {
                 return Err(Fault::exception("TypeError", "Invalid binary-copy destination."));
             };
