@@ -67,6 +67,23 @@ impl Default for TextStyle {
     }
 }
 
+impl ComputedValues {
+    /// Text values from the page around the outermost element.
+    pub(crate) fn set_text(&mut self, families: &[String], weight: u16, italic: bool, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
+        self.text = Some(Arc::new(TextStyle { families: families.to_vec(), weight, italic, letter, word, preserve, rtl, ..TextStyle::default() }));
+    }
+    /// Copied definitions keep the page values of their original image.
+    pub(crate) fn share_text(&mut self, parent: Option<&Self>) {
+        self.text = parent.and_then(|parent| parent.text.clone());
+    }
+    pub(super) fn text_record(&self) -> Option<(usize, usize)> {
+        self.text.as_ref().map(|text| {
+            let names = text.families.iter().map(|name| name.capacity() + std::mem::size_of::<String>()).sum::<usize>();
+            (Arc::as_ptr(text) as usize, std::mem::size_of::<TextStyle>() + 2 * std::mem::size_of::<usize>() + names)
+        })
+    }
+}
+
 impl TextStyle {
     /// Start an element from its parent's values.
     pub(super) fn child(text: &Arc<Self>) -> Arc<Self> {

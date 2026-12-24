@@ -23,6 +23,7 @@ mod simple;
 #[path = "image_svg.rs"]
 mod svg;
 pub(crate) use svg::ComputedValues as SvgStyle;
+pub(crate) use svg::content as svg_content;
 pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
 #[path = "image_tiff.rs"]

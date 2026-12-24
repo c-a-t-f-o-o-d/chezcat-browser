@@ -122,10 +122,8 @@ fn svg_geometry_context_uses_typed_values_without_rewriting_source_and_preserves
         "inapplicable width does not refuse path paint"
     );
     let bad=b"<svg width='20' height='10'><rect width='20' height='10' fill='url(https://unrequested.invalid/p)'/></svg>";
-    assert!(
-        decode_context(bad, None, Some(&context), &|| Ok(())).is_err(),
-        "typed geometry cannot bypass local-paint policy"
-    );
+    let unpainted = decode_context(bad, None, Some(&context), &|| Ok(())).unwrap();
+    assert!(unpainted.pixels.iter().all(|p| *p == 0), "typed geometry cannot bypass local-paint policy");
 }
 
 #[test]

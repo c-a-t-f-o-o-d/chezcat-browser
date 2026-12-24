@@ -1,0 +1,176 @@
+//! Inline SVG content as pages use it, through the real App cascade.
+use super::*;
+
+fn open(css: &str, body: &str) -> App {
+    let mut app = App::new();
+    app.resize(400, 300);
+    app.document = crate::html::parse(&format!("<html><head><style>html,body{{margin:0;background:#fff}}{css}</style></head><body>{body}</body></html>"));
+    app.forms = Forms::new(&app.document);
+    app.reflow();
+    app
+}
+fn image<'a>(app: &'a App) -> &'a Bitmap {
+    let node = (0..app.document.nodes.len()).find(|&n| app.document.attr(n, "id") == Some("icon")).unwrap();
+    app.images.get(&node).unwrap_or_else(|| panic!("{}", app.status))
+}
+fn at(app: &App, x: usize, y: usize) -> u32 {
+    let image = image(app);
+    image.pixels[y * image.width + x]
+}
+fn icon(content: &str) -> String {
+    format!("<svg id=icon width=40 height=20>{content}</svg>")
+}
+/// The columns and rows that hold any paint, as left, top, right and bottom.
+fn ink(app: &App) -> Option<[usize; 4]> {
+    let image = image(app);
+    image.pixels.iter().enumerate().filter(|(_, pixel)| **pixel >> 24 > 0).map(|(at, _)| (at % image.width, at / image.width))
+        .fold(None, |found, (x, y)| {
+            let [l, t, r, b] = found.unwrap_or([x, y, x, y]);
+            Some([l.min(x), t.min(y), r.max(x), b.max(y)])
+        })
+}
+const RED: u32 = 0xffff0000;
+const BLUE: u32 = 0xff0000ff;
+
+#[test]
+fn svg_content_that_never_renders_leaves_the_rest_painted() {
+    for extra in [
+        "<rect onclick='run()' data-id=1 aria-hidden=true tabindex=0 role=img unknown=1 class=x width=1 height=1 />",
+        "<unknown><rect width=40 height=20 /></unknown>",
+        "<metadata><rdf:RDF xmlns:rdf='urn:r'><cc:Work rdf:about=''>text</cc:Work></rdf:RDF></metadata>",
+        "<desc>Some words</desc><title>Name</title>",
+        "<sodipodi:namedview pagecolor='#ffffff' inkscape:zoom='1'></sodipodi:namedview>",
+        "<script>var a = 1 < 2;</script><g>loose words</g>",
+        "<animate attributeName=x from=0 to=9 dur=1s />",
+        "<image href='https://unrequested.invalid/a.png' width=40 height=20 />",
+        "<use href='https://unrequested.invalid/a.svg#b'/>",
+        "<rect width=40 height=20 fill='url(https://unrequested.invalid/a.svg#b) none'/>",
+        "<g transform='translate(100)' @click='go' :class='a' x-on:click='b'><rect width=9 height=9 /></g>",
+        "<foreignObject width=40 height=20><div>HTML <svg><rect width=9 height=9 /></svg></div></foreignObject>",
+    ] {
+        let app = open("", &icon(&format!("{extra}<rect x=20 width=20 height=20 fill='#ff0000'/>")));
+        assert_eq!(at(&app, 30, 10), RED, "{extra}");
+        assert_eq!(at(&app, 10, 10), 0, "{extra}");
+        assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
+    }
+}
+
+#[test]
+fn svg_content_text_uses_page_fonts_and_rules() {
+    let label = "<svg id=icon width=200 height=60><text class=label x=100 y=40 fill='#ff0000'>Hill</text></svg>";
+    let plain = open("", label);
+    let first = ink(&plain).expect("text paints");
+    assert!(first[0] >= 99 && first[2] < 140 && first[1] >= 20 && first[3] <= 45, "{first:?}");
+    assert!(image(&plain).pixels.iter().all(|pixel| pixel >> 24 == 0 || pixel & 0xffffff == 0xff0000));
+    let width = |area: [usize; 4]| area[2] - area[0];
+    // The page supplies the size, either on the element or by inheritance.
+    for css in ["body{font-size:32px}", ".label{font-size:32px}", "svg{font:32px serif}", ".label{font-size:2em}"] {
+        let large = ink(&open(css, label)).unwrap();
+        assert!(width(large) > width(first) * 3 / 2, "{css} {large:?}");
+    }
+    for (css, shift) in [(".label{text-anchor:end}", 2), ("body{text-anchor:middle}", 1), ("svg{direction:rtl}", 2)] {
+        let moved = ink(&open(css, label)).unwrap();
+        let expected = first[0] as i32 - shift * width(first) as i32 / 2;
+        assert!((moved[0] as i32 - expected).abs() <= 3, "{css} {moved:?} {first:?}");
+    }
+    let spaced = ink(&open("body{letter-spacing:10px}", label)).unwrap();
+    assert!((28..=32).contains(&(width(spaced) - width(first))), "{spaced:?}");
+    // A heading passes on its weight, and the element's own rule wins.
+    let ink_count = |app: &App| image(app).pixels.iter().map(|pixel| (pixel >> 24) as usize).sum::<usize>();
+    let bold = open("", &format!("<h1 style='font-size:16px'>{label}</h1>"));
+    assert!(ink_count(&bold) > ink_count(&plain));
+    let normal = open(".label{font-weight:400}", &format!("<h1 style='font-size:16px'>{label}</h1>"));
+    assert_eq!(ink_count(&normal), ink_count(&plain));
+}
+
+#[test]
+fn svg_content_spans_and_links_paint_their_text() {
+    let body = "<svg id=icon width=200 height=60><a href='#elsewhere'><text y=40 font-size=20>A<tspan class=b x=100>B</tspan><!-- note -->\
+        <unknown>C</unknown></text></a></svg>";
+    let app = open(".b{fill:#ff0000}", body);
+    let image = image(&app);
+    let red = |x: usize| (0..60).any(|y| image.pixels[y * 200 + x] == RED);
+    let dark = |x: usize| (0..60).any(|y| image.pixels[y * 200 + x] == 0xff000000);
+    assert!((0..20).any(dark) && !(0..90).any(red));
+    assert!((100..120).any(red) && !(90..200).any(dark));
+}
+
+#[test]
+fn svg_content_filters_come_from_markup_and_page_rules() {
+    let shapes = "<filter id=shift><feOffset dx=20 dy=0 /></filter><filter id=flood><feFlood class=flood /></filter>\
+        <rect class=box width=20 height=20 fill='#ff0000'/>";
+    let marked = open("", &icon(&shapes.replace("class=box", "filter='url(#shift)'")));
+    // The region reaches ten percent past the box.
+    assert_eq!((at(&marked, 10, 10), at(&marked, 21, 10)), (0, RED));
+    let ruled = open(".box{filter:url(#flood)}.flood{flood-color:#0000ff}", &icon(shapes));
+    assert_eq!(at(&ruled, 10, 10), BLUE);
+    let turned = open(".box{filter:hue-rotate(0deg) opacity(.5)}", &icon(shapes));
+    assert_eq!(at(&turned, 10, 10) >> 24, 128);
+    // A filter from another island, and a missing one that has no effect.
+    let island = format!("<svg width=0 height=0>{shapes}</svg>{}", icon("<rect class=other width=20 height=20 fill='#ff0000'/>"));
+    assert_eq!(at(&open(".other{filter:url(#flood)}.flood{flood-color:#0000ff}", &island), 10, 10), BLUE);
+    assert_eq!(at(&open(".other{filter:url(#missing)}", &island), 10, 10), RED);
+}
+
+#[test]
+fn svg_content_root_filter_lengths_are_page_pixels() {
+    let body = "<svg id=icon width=40 height=20 viewBox='0 0 400 200'><rect width=100 height=200 fill='#ff0000'/></svg>";
+    let app = open("svg{filter:drop-shadow(20px 0 0 #0000ff)}", body);
+    assert_eq!([5, 15, 25, 35].map(|x| at(&app, x, 10)), [RED, 0, BLUE, 0]);
+}
+
+#[test]
+fn svg_content_patterns_markers_and_pictures_paint() {
+    let pattern = "<pattern id=p width=10 height=10 patternUnits=userSpaceOnUse><rect class=tile width=5 height=10 /></pattern>\
+        <rect class=box width=40 height=20 fill='url(#p)'/>";
+    let app = open(".tile{fill:#ff0000}", &icon(pattern));
+    assert_eq!([2, 7, 22, 27].map(|x| at(&app, x, 10)), [RED, 0, RED, 0]);
+    let marker = "<defs><marker id=m markerUnits=userSpaceOnUse markerWidth=10 markerHeight=10 refX=5 refY=5><rect width=10 height=10 fill='#ff0000'/></marker></defs>\
+        <path class=line d='M10 10H30' stroke='#0000ff'/>";
+    for (css, content) in [("", marker.replace("class=line", "marker-end='url(#m)'")), (".line{marker-end:url(#m)}", marker.to_owned()), ("svg{marker:url(#m)}.line{marker-start:none}", marker.to_owned())] {
+        let app = open(css, &icon(&content));
+        assert_eq!((at(&app, 28, 7), at(&app, 8, 7)), (RED, 0), "{css}");
+    }
+    let picture = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='4' height='4' fill='red'/%3E%3C/svg%3E";
+    let app = open("", &icon(&format!("<image xlink:href=\"{picture}\" x=20 width=20 height=20 />")));
+    assert_eq!((at(&app, 10, 10), at(&app, 30, 10)), (0, RED));
+}
+
+#[test]
+fn svg_content_page_rules_move_and_blend_elements() {
+    let shapes = "<rect width=40 height=20 fill='#ff0000'/><g class=group><rect width=20 height=20 fill='#0000ff'/></g>";
+    let halves = |css: &str| {
+        let app = open(css, &icon(shapes));
+        [at(&app, 10, 10), at(&app, 30, 10)]
+    };
+    assert_eq!(halves(".group{transform:translateX(20px)}"), [RED, BLUE]);
+    assert_eq!(halves(".group{transform:rotate(180deg);transform-origin:20px 10px}"), [RED, BLUE]);
+    assert_eq!(halves(".group{transform:scaleX(-1);transform-origin:right;transform-box:fill-box}"), [RED, BLUE]);
+    assert_eq!(halves(".group{mix-blend-mode:multiply}"), [0xff000000, RED]);
+    // An unsupported value keeps the content where it was.
+    assert_eq!(halves(".group{transform:rotateX(9deg);mix-blend-mode:bogus}"), [BLUE, RED]);
+    let inline = open("", &icon(&shapes.replace("class=group", "style='transform:translateX(20px);isolation:isolate;unknown:1'")));
+    assert_eq!([at(&inline, 10, 10), at(&inline, 30, 10)], [RED, BLUE]);
+}
+
+#[test]
+fn svg_content_root_transform_applies_once() {
+    let app = open("svg{transform:translateX(20px)}", &icon("<rect width=20 height=20 fill='#ff0000'/>"));
+    assert_eq!((at(&app, 10, 10), at(&app, 30, 10)), (RED, 0));
+}
+
+#[test]
+fn svg_content_style_sheets_inside_markup_apply_and_never_draw() {
+    let app = open("", &icon("<defs><style>.a{fill:#ff0000}</style></defs><rect class=a width=40 height=20 />"));
+    assert_eq!(at(&app, 10, 10), RED);
+    let switched = open("", &icon("<switch><foreignObject requiredExtensions='urn:x' width=40 height=20><p>no</p></foreignObject><rect width=40 height=20 fill='#ff0000'/></switch>"));
+    assert_eq!(at(&switched, 10, 10), RED);
+}
+
+#[test]
+fn svg_content_unsupported_text_does_not_hide_the_drawing() {
+    for text in ["<text y=15>\u{5d0}</text>", "<text style='writing-mode:vertical-rl'>V</text>", "<g opacity=.5><text><textPath href='#p'>V</textPath></text></g>"] {
+        let app = open("", &icon(&format!("<rect width=40 height=20 fill='#ff0000'/>{text}")));
+        assert_eq!(at(&app, 30, 10), RED, "{text}");
+    }
+}

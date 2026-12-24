@@ -89,6 +89,16 @@ fn ascent_descent(face: Option<&Arc<Face>>) -> (f64, f64) {
 
 impl Renderer<'_> {
     pub(super) fn text(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Layout> {
+        match self.layout(index, style, matrix) {
+            // One label must not hide the drawing around it in a page.
+            Err(error) if self.geometry.is_some() && error.ends_with("not implemented.") => {
+                Ok(Layout { pieces: Vec::new(), cells: Vec::new() })
+            }
+            layout => layout,
+        }
+    }
+
+    fn layout(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Layout> {
         let book = fonts();
         // Glyph outlines have their own bounds. They use the shared work
         // allowance but not the author path segment count.
@@ -116,9 +126,6 @@ impl Renderer<'_> {
         let text = &style.text;
         if text.vertical {
             return Err("SVG vertical writing mode is not implemented.".into());
-        }
-        if text.rtl {
-            return Err("SVG right-to-left text is not implemented.".into());
         }
         let size = style.font_size;
         let face = build.book.select(&text.families, text.weight, text.italic);
@@ -339,10 +346,13 @@ impl Build {
             let left = chunk.iter().map(|c| c.x.min(c.x + c.advance)).fold(f64::INFINITY, f64::min);
             let right = chunk.iter().map(|c| c.x.max(c.x + c.advance)).fold(f64::NEG_INFINITY, f64::max);
             let origin = chunk[0].x;
-            let shift = match spans[chunk[0].span].style.text.anchor {
-                Anchor::Start => origin - left,
+            let text = &spans[chunk[0].span].style.text;
+            // The start is the right edge in a right-to-left context.
+            let shift = match text.anchor {
                 Anchor::Middle => origin - (left + right) / 2.,
-                Anchor::End => origin - right,
+                Anchor::Start if !text.rtl => origin - left,
+                Anchor::End if text.rtl => origin - left,
+                _ => origin - right,
             };
             for character in chunk {
                 character.x += shift;

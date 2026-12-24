@@ -21,6 +21,7 @@ pub(super) fn compute<'a>(
         return None;
     }
     let mut value = crate::image::SvgStyle::new(font as f64, root as f64);
+    value.share_text(parent);
     if let NodeKind::Element { attrs, .. } = &doc.nodes[node].kind {
         for attr in attrs {
             if !attr.name.namespace.is_empty()
@@ -71,6 +72,22 @@ pub(super) fn compute<'a>(
         value.apply(parent, tag, &d.name, text, true, outer).ok()?;
     }
     Some(value)
+}
+
+/// Text properties that the outermost element inherits from the page.
+pub(super) fn page_text(value: &mut crate::image::SvgStyle, parent: &Style) {
+    let pixels = |length: Length, known: bool| {
+        let value = length.resolve(0., parent.font_size, parent.root_font_size).filter(|_| known);
+        value.map_or(0., f64::from)
+    };
+    value.set_text(
+        &parent.font_families,
+        parent.font_weight,
+        parent.italic,
+        [pixels(parent.letter_spacing, parent.letter_spacing_known), pixels(parent.word_spacing, parent.word_spacing_known)],
+        matches!(parent.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap),
+        parent.spacing_rtl,
+    );
 }
 
 // SVG presentation font size is a zero-specificity author hint, before the
