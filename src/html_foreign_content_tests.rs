@@ -227,9 +227,13 @@ fn foreign_content_limits_and_cancellation_publish_nothing() {
 }
 
 #[test]
-fn foreign_content_fragments_keep_their_existing_admission() {
-    for source in ["<math><mi>x</mi></math>", "<svg><script></script></svg>", "<svg><foreignObject></foreignObject></svg>", "<svg><![CDATA[x]]></svg>"] {
-        assert!(parse_fragment(source, "template", true).is_err(), "{source}");
+fn foreign_content_fragments_use_the_document_rules() {
+    for context in ["template", "div"] {
+        for (source, expected) in [("<math><mi>x</mi></math>", "<math><mi>x</mi></math>"), ("<svg><script></script></svg>", "<svg><script></script></svg>"),
+            ("<svg><foreignObject><p>x</foreignObject></svg>", "<svg><foreignObject><p>x</p></foreignObject></svg>"),
+            ("<svg><![CDATA[<x>]]></svg>", "<svg><x></svg>"), ("<svg><g><p>x", "<svg><g></g></svg><p>x</p>")] {
+            assert_eq!(fragment_shape(source, context), expected, "{source}");
+        }
     }
     let shapes = parse_fragment("<svg viewBox='0 0 1 1'><path d='M0 0'/></svg>", "template", true).unwrap();
     assert!(shapes.nodes[1..].iter().all(|node| node.namespace == Namespace::Svg));

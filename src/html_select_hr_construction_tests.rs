@@ -13,9 +13,9 @@ fn select_hr_construction_checked_actual_select_fragment_keeps_exact_siblings_an
  for scripting in [false,true]{for source in [SOURCE.to_owned(),SOURCE.replace("<hr id=separator>","<hr id=separator data-label='A&amp;B' />")]{let d=parse_fragment(&source,"div",scripting).unwrap();actual_tree(&d);assert_eq!(d.nodes[0].children,vec![node(&d,"menu"),node(&d,"after")]);if source.contains("data-label"){assert_eq!(d.attr(node(&d,"separator"),"data-label"),Some("A&B"));}}}
 }
 #[test]
-fn select_hr_construction_only_actual_select_scope_changes_ends_and_retains_fragment_guards(){
+fn select_hr_construction_only_actual_select_scope_changes_ends_in_documents_and_fragments(){
  let d=parse_loaded_document_with_scripting("<div><optgroup id=g><option id=o>A<hr id=h>B</option></optgroup></div>",true,&||Ok(())).unwrap();assert!(d.nodes[node(&d,"o")].children.contains(&node(&d,"h")));assert_eq!(d.nodes[node(&d,"g")].children,vec![node(&d,"o")]);
- for(source,context)in[("<option>A<hr><option>B","select"),("<option>A<hr>","optgroup"),("A<hr>","option"),("<select><option><b>rich<hr></select>","div"),("<select><option>A<hr><script>bad()</script></select>","div"),("<select><option>A<hr><input></select>","div"),("<select><option>A</hr></select>","div")]{assert!(parse_fragment(source,context,true).is_err(),"{context}: {source}");}
+ for(source,context,expected)in[("<option>A<hr><option>B","select","<option>A<hr></hr></option><option>B</option>"),("<option>A<hr>","optgroup","<option>A<hr></hr></option>"),("A<hr>","option","A<hr></hr>"),("<select><option><b>rich<hr></select>","div","<select><option><b>rich<hr></hr></b></option></select>"),("<select><option>A<hr><script>inert()</script></select>","div","<select><option>A</option><hr></hr><script>inert()</script></select>"),("<select><option>A<hr><input></select>","div","<select><option>A</option><hr></hr></select><input></input>"),("<select><option>A</hr></select>","div","<select><option>A</option></select>")]{assert_eq!(fragment_shape(source,context),expected,"{context}: {source}");}
  let too_many=format!("<select>{}</select>","<hr>".repeat(MAX_NODES));assert!(parse_fragment(&too_many,"div",true).is_err());
 }
 #[test]

@@ -27,14 +27,14 @@ pub(super) enum AlternatePage {
 
 impl AlternatePage {
     pub(super) fn markup(&self, scripting: &str) -> String {
-        self.template(scripting, |parts| parts.iter().map(|text| escape(text)).collect())
+        self.template(scripting, |parts| parts.iter().map(|text| escape(text).replace('\0', "\u{fffd}")).collect())
     }
 
     fn template<'a>(&'a self, scripting: &'a str, mut pre: impl FnMut(&[&'a str]) -> String) -> String {
         match self {
-            Self::Source(raw) => format!("<title>Page source</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Page source</h1><p>Ctrl+U returns to the page. Ctrl+F searches this view.</p><pre>{}</pre></body>", pre(&[raw])),
+            Self::Source(raw) => format!("<title>Page source</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Page source</h1><p>Ctrl+U returns to the page. Ctrl+F searches this view.</p><pre>\n{}</pre></body>", pre(&[raw])),
             Self::Resources { trust, failed, location, origin, events } => format!(
-                "<title>Resource activity</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Resource activity</h1><p>Ctrl+I returns to the page. The document list belongs to the page still displayed.</p><pre>{}</pre><h2>JavaScript</h2><pre>{}</pre><p>Ctrl+J toggles scripting and reloads the page. The first language and DOM subset is limited; unsupported syntax and APIs are reported above.</p></body>",
+                "<title>Resource activity</title><style>body {{ margin: 24px; }} pre {{ font-size: 14px; white-space: pre-wrap; }}</style><body><h1>Resource activity</h1><p>Ctrl+I returns to the page. The document list belongs to the page still displayed.</p><pre>\n{}</pre><h2>JavaScript</h2><pre>\n{}</pre><p>Ctrl+J toggles scripting and reloads the page. The first language and DOM subset is limited; unsupported syntax and APIs are reported above.</p></body>",
                 pre(&["TRUST FILE: ", trust, "\n\nLAST FAILED NAVIGATION: ", failed,
                     "\n\nDOCUMENT: ", location, "\nCONTENT ROOT / ORIGIN: ", origin, "\n\n", events]),
                 pre(&[scripting])),
@@ -69,8 +69,8 @@ impl AlternatePage {
                     part = rest;
                     let text = if after_cr { chunk.strip_prefix('\n').unwrap_or(chunk) } else { chunk };
                     after_cr = chunk.ends_with('\r');
-                    if text.contains('\r') {
-                        literal.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                    if text.contains(['\r', '\0']) {
+                        literal.push_str(&text.replace("\r\n", "\n").replace('\r', "\n").replace('\0', "\u{fffd}"));
                     } else {
                         literal.push_str(text);
                     }

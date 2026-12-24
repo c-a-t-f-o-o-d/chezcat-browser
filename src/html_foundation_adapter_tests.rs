@@ -101,6 +101,15 @@ fn line_and_column(source:&str,offset:usize)->(usize,usize) {
     }
     (line,column)
 }
+fn write_errors(output:&mut String,source:&str,errors:&[tokenizer::ParseError]) {
+    output.push_str(",\"errors\":[");
+    for (index,error) in errors.iter().enumerate() {
+        let (line,column)=line_and_column(source,error.offset);
+        if index>0 {output.push(',');}
+        write!(output,"{{\"code\":\"{}\",\"line\":{line},\"col\":{column}}}",error.code).unwrap();
+    }
+    output.push_str("]}");
+}
 /// Tokens and parse errors of one initial state. Pauses at every boundary and
 /// a run without error recording must produce the same stream.
 fn tokens(source:&str,state:&str,last_start:&str)->Result<(&'static str,String),String> {
@@ -146,13 +155,8 @@ fn tokens(source:&str,state:&str,last_start:&str)->Result<(&'static str,String),
         }
         output.push(']');
     }
-    output.push_str("],\"errors\":[");
-    for (index,error) in whole.1.iter().enumerate() {
-        let (line,column)=line_and_column(source,error.offset);
-        if index>0 {output.push(',');}
-        write!(&mut output,"{{\"code\":\"{}\",\"line\":{line},\"col\":{column}}}",error.code).unwrap();
-    }
-    output.push_str("]}");
+    output.push(']');
+    write_errors(&mut output,source,&whole.1);
     Ok(("tokens",output))
 }
 fn evaluate(lines:&[&str])->Result<(&'static str,String),String> {
@@ -160,7 +164,7 @@ fn evaluate(lines:&[&str])->Result<(&'static str,String),String> {
     let kind=lines[1];let entry=lines[2];let scripting=match lines[3] {"on"=>true,"off"=>false,_=>return Err("Invalid scripting mode.".into())};
     let namespace=decode(lines[4])?;let context=decode(lines[5])?;let source=decode(lines[6])?;
     if kind=="capabilities" {
-        return Ok(("capabilities",format!("{{\"tree\":true,\"page\":true,\"tokenizer\":true,\"diagnostics\":false,\"script_integration\":false,\"foreign_fragment\":false,\"document_node_guard\":{MAX_LOADED_DOCUMENT_NODES},\"fragment_node_guard\":{MAX_NODES},\"open_element_guard\":{MAX_DEPTH}}}")));
+        return Ok(("capabilities",format!("{{\"tree\":true,\"page\":true,\"tokenizer\":true,\"diagnostics\":true,\"script_integration\":false,\"foreign_fragment\":true,\"document_node_guard\":{MAX_LOADED_DOCUMENT_NODES},\"fragment_node_guard\":{MAX_NODES},\"open_element_guard\":{MAX_DEPTH}}}")));
     }
     if kind=="tokenizer" {return tokens(&source,&namespace,&context);}
     if kind=="page" {
@@ -174,28 +178,37 @@ fn evaluate(lines:&[&str])->Result<(&'static str,String),String> {
         return if result.errors==0 {Ok(("page",doc.title))}else{Ok(("fail",page.report()))};
     }
     if kind!="tree" {return Err("Unknown native adapter kind.".into());}
-    let parsed=match entry {
-        "document"=>parse_internal(&source,None,scripting,Some(LoadedTree {nodes:MAX_LOADED_DOCUMENT_NODES,check_cancel:&||Ok(())}),None),
-        "fragment"=>{
-            if namespace!="http://www.w3.org/1999/xhtml" {return Ok(("harness_blocked","F01/F07: non-HTML fragment context entry is unavailable.".into()));}
-            match parse_fragment(&source,&context,scripting) {
-                Err(error) if error=="HTML fragment parsing for this element context is not implemented."=>return Ok(("harness_blocked",format!("F07: {error}"))),
-                result=>result,
-            }
-        },
+    let context=match entry {
+        "document"=>None,
+        "fragment"=>Some(FragmentContext {name:&context,namespace:match namespace.as_str() {
+            "http://www.w3.org/1999/xhtml"=>Namespace::Html,
+            "http://www.w3.org/2000/svg"=>Namespace::Svg,
+            "http://www.w3.org/1998/Math/MathML"=>Namespace::Other,
+            _=>return Err("Unknown fragment context namespace.".into()),
+        },..FragmentContext::html(&context)}),
         _=>return Err("Unknown native parser entry.".into()),
     };
-    match parsed {
-        Ok(doc)=>Ok(match dump(&doc) {Ok(tree)=>("tree",tree),Err(error) if error.starts_with("F01:")=>("harness_blocked",error),Err(error)=>("fail",format!("malformed native tree: {error}"))}),
-        Err(error)=>Ok(("fail",error)),
-    }
+    let nodes=if context.is_some() {MAX_NODES} else {MAX_LOADED_DOCUMENT_NODES};
+    let options=||tree_builder::Options {context,scripting,nodes,strict:true,details:context.is_none(),check:&||Ok(())};
+    let (doc,errors)=match tree_builder::build_with_errors(&source,options()) {Ok(parsed)=>parsed,Err(error)=>return Ok(("fail",error))};
+    let tree=match dump(&doc) {
+        Ok(tree)=>tree,
+        Err(error) if error.starts_with("F01:")=>return Ok(("harness_blocked",error)),
+        Err(error)=>return Ok(("fail",format!("malformed native tree: {error}"))),
+    };
+    // Production never records errors, so its tree has to be the same.
+    if dump(&tree_builder::build(&source,options())?.0)?!=tree {return Ok(("fail","error recording changed the tree".into()));}
+    let mut output=String::from("{\"tree\":");
+    json_text(&mut output,&tree);
+    write_errors(&mut output,&source,&errors);
+    Ok(("tree",output))
 }
 
 fn reply(raw: &str) -> String {
     let lines: Vec<_> = raw.strip_suffix('\n').unwrap_or(raw).split('\n').collect();
     let (status, value) = evaluate(&lines)
         .unwrap_or_else(|error| ("harness_blocked", format!("adapter_request: {error}")));
-    let diagnostics=if status=="tokens" {"diagnostics-supported"} else {"diagnostics-unavailable"};
+    let diagnostics=if matches!(status,"tokens"|"tree") {"diagnostics-supported"} else {"diagnostics-unavailable"};
     format!("CHEZCAT-NATIVE-PARSER-1\n{status}\n{diagnostics}\n{}\n", encode(&value))
 }
 
@@ -221,11 +234,11 @@ fn native_parser_data_adapter() -> Result<(), String> {
     }
     let request = format!("CHEZCAT-NATIVE-PARSER-1\ntree\nfragment\noff\n{}\n{}\n{}\n",
         encode("http://www.w3.org/1999/xhtml"), encode("div"), encode("<b a='x'>A&amp;B</b>"));
-    let expected = "| <b>\n|   a=\"x\"\n|   \"A&B\"\n";
+    let expected = r#"{"tree":"| <b>\u000a|   a=\u0022x\u0022\u000a|   \u0022A&B\u0022\u000a","errors":[]}"#;
     let result = reply(&request);
     let lines: Vec<_> = result.lines().collect();
     assert_eq!(lines.len(), 4);
-    assert_eq!(&lines[..3], &["CHEZCAT-NATIVE-PARSER-1", "tree", "diagnostics-unavailable"]);
+    assert_eq!(&lines[..3], &["CHEZCAT-NATIVE-PARSER-1", "tree", "diagnostics-supported"]);
     assert_eq!(decode(lines[3])?, expected);
     let request = format!("CHEZCAT-NATIVE-PARSER-1\ntokenizer\ndocument\noff\n{}\n{}\n{}\n",
         encode("RCDATA state"), encode("title"), encode("A\r\n&amp\0</TITLE x>"));

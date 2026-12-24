@@ -99,7 +99,7 @@ impl Tokenizer {
                 Some(byte) if space(byte) => { self.name_tag(input)?; self.bump(bytes); self.go(BeforeAttributeName) }
                 Some(b'/') => { self.name_tag(input)?; self.position += 1; self.go(SelfClosing) }
                 Some(b'>') => { self.name_tag(input)?; self.emit_tag(input) }
-                Some(0) => { self.tag.clean = false; self.replace_null(input)?; Ok(None) }
+                Some(0) => { self.replace_null(input)?; Ok(None) }
                 Some(_) => { self.collect(input, check, |byte| space(byte) || matches!(byte, b'/' | b'>'))?; Ok(None) }
             },
             BeforeAttributeName => match current {
@@ -108,7 +108,7 @@ impl Tokenizer {
                 Some(byte) => {
                     self.commit_attribute(input)?;
                     if byte == b'=' {
-                        self.tag_error("unexpected-equals-sign-before-attribute-name")?;
+                        self.error("unexpected-equals-sign-before-attribute-name")?;
                         self.append(input)?;
                     }
                     self.go(AttributeName)
@@ -118,9 +118,9 @@ impl Tokenizer {
                 None | Some(b'/' | b'>') => { self.name_attribute(input)?; self.go(AfterAttributeName) }
                 Some(byte) if space(byte) => { self.name_attribute(input)?; self.go(AfterAttributeName) }
                 Some(b'=') => { self.name_attribute(input)?; self.position += 1; self.go(BeforeAttributeValue) }
-                Some(0) => { self.tag.clean = false; self.replace_null(input)?; Ok(None) }
+                Some(0) => { self.replace_null(input)?; Ok(None) }
                 Some(b'"' | b'\'' | b'<') => {
-                    self.tag_error("unexpected-character-in-attribute-name")?;
+                    self.error("unexpected-character-in-attribute-name")?;
                     self.append(input)?;
                     Ok(None)
                 }
@@ -140,14 +140,14 @@ impl Tokenizer {
             BeforeAttributeValue => match current {
                 Some(byte) if space(byte) => { self.bump(bytes); Ok(None) }
                 Some(quote @ (b'"' | b'\'')) => { self.position += 1; self.go(AttributeQuoted(quote)) }
-                Some(b'>') => { self.tag_error("missing-attribute-value")?; self.emit_tag(input) }
+                Some(b'>') => { self.error("missing-attribute-value")?; self.emit_tag(input) }
                 _ => self.go(AttributeUnquoted),
             },
             AttributeQuoted(quote) => match current {
                 None => { self.error("eof-in-tag")?; Ok(self.abandon()) }
                 Some(byte) if byte == quote => { self.position += 1; self.go(AfterAttributeQuoted) }
                 Some(b'&') => self.reference(self.state),
-                Some(0) => { self.tag.clean = false; self.replace_null(input)?; Ok(None) }
+                Some(0) => { self.replace_null(input)?; Ok(None) }
                 Some(_) => { self.collect(input, check, |byte| byte == quote || byte == b'&')?; Ok(None) }
             },
             AttributeUnquoted => match current {
@@ -155,9 +155,9 @@ impl Tokenizer {
                 Some(byte) if space(byte) => { self.bump(bytes); self.go(BeforeAttributeName) }
                 Some(b'&') => self.reference(self.state),
                 Some(b'>') => self.emit_tag(input),
-                Some(0) => { self.tag.clean = false; self.replace_null(input)?; Ok(None) }
+                Some(0) => { self.replace_null(input)?; Ok(None) }
                 Some(b'"' | b'\'' | b'<' | b'=' | b'`') => {
-                    self.tag_error("unexpected-character-in-unquoted-attribute-value")?;
+                    self.error("unexpected-character-in-unquoted-attribute-value")?;
                     self.append(input)?;
                     Ok(None)
                 }
@@ -172,12 +172,12 @@ impl Tokenizer {
                 Some(byte) if space(byte) => { self.bump(bytes); self.go(BeforeAttributeName) }
                 Some(b'/') => { self.position += 1; self.go(SelfClosing) }
                 Some(b'>') => self.emit_tag(input),
-                Some(_) => { self.tag_error("missing-whitespace-between-attributes")?; self.go(BeforeAttributeName) }
+                Some(_) => { self.error("missing-whitespace-between-attributes")?; self.go(BeforeAttributeName) }
             },
             SelfClosing => match current {
                 None => { self.error("eof-in-tag")?; Ok(self.abandon()) }
                 Some(b'>') => { self.tag.self_closing = true; self.emit_tag(input) }
-                Some(_) => { self.tag_error("unexpected-solidus-in-tag")?; self.go(BeforeAttributeName) }
+                Some(_) => { self.error("unexpected-solidus-in-tag")?; self.go(BeforeAttributeName) }
             },
 
             // End tags inside RCDATA, RAWTEXT and script data
@@ -296,7 +296,6 @@ impl Tokenizer {
             MarkupDeclaration => {
                 if foreign && rest.starts_with(b"[CDATA[") {
                     self.position += 7;
-                    self.entered_cdata = true;
                     return self.go(Cdata);
                 }
                 if incomplete(rest, last, &[b"--", b"doctype", b"[CDATA["]) { return self.suspend(input).map(Some); }

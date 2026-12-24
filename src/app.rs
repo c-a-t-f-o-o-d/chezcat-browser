@@ -8002,6 +8002,9 @@ mod loaded_document_clone_tests;
 #[path="app_foreign_content_tests.rs"]
 mod foreign_content_tests;
 #[cfg(test)]
+#[path="app_html_tree_tests.rs"]
+mod html_tree_tests;
+#[cfg(test)]
 #[path="app_html_tokenizer_tests.rs"]
 mod html_tokenizer_tests;
 

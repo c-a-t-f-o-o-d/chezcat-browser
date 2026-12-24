@@ -1241,9 +1241,6 @@ impl Bridge<'_> {
             if local == 0 { continue; }
             payload = payload.saturating_add(node_bytes(node));
             if let NodeKind::Element { tag, href, attrs, .. } = &node.kind {
-                if !matches!(node.namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) {
-                    return Err("Template fragment parsing of foreign markup is unavailable.".into());
-                }
                 self.state.work(attrs.len())?;
                 payload = payload.saturating_add(tag.len()).saturating_add(href.as_ref().map_or(0, String::len));
             }

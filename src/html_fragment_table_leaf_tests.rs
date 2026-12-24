@@ -110,33 +110,49 @@ fn fragment_table_leaves_keep_each_supported_flow_parent_and_table_separate() {
 }
 
 #[test]
-fn fragment_table_leaves_require_clean_start_end_and_explicit_close() {
-    for source in ["<table>", "<table> ", "<table><!--closed-->", "<table><!--</table>",
-        "<table>\n<?p unfinished", "<table><!doctype unfinished", "<table/>", "<table/></table>",
-        "<table / ></table>", "</table>", "<table> </tabl", "<table> </table", "<table> </table x>",
-        "<table><!--m--></table/>", "<table> </table/ >", "<table> </div></table>",
-        "<table> </table></table>", "<p><table> </table></p>", "<b><table> </table></b>",
-        "<select><table> </table></select>", "<table><table></table></table>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+fn fragment_table_leaves_close_at_the_next_table_the_end_tag_or_the_input_end() {
+    for (source, expected) in [("<table>", "<table></table>"), ("<table> ", "<table> </table>"),
+        ("<table><!--closed-->", "<table><!--closed--></table>"), ("<table><!--</table>", "<table><!--</table>--></table>"),
+        ("<table>\n<?p unfinished", "<table>\n</table>"), ("<table><!doctype unfinished", "<table></table>"),
+        ("<table/>", "<table></table>"), ("<table/></table>", "<table></table>"), ("<table / ></table>", "<table></table>"),
+        ("</table>", ""), ("<table> </tabl", "<table> </table>"), ("<table> </table", "<table> </table>"),
+        ("<table> </table x>", "<table> </table>"), ("<table><!--m--></table/>", "<table><!--m--></table>"),
+        ("<table> </table/ >", "<table> </table>"), ("<table> </div></table>", "<table> </table>"),
+        ("<table> </table></table>", "<table> </table>"), ("<p><table> </table></p>", "<p></p><table> </table><p></p>"),
+        ("<b><table> </table></b>", "<b><table> </table></b>"), ("<select><table> </table></select>", "<select><table> </table></select>"),
+        ("<table><table></table></table>", "<table></table><table></table>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
-    for context in ["p", "span", "b", "select", "template", "table", "tbody", "tr", "td", "svg"] {
-        assert!(parse_fragment("<table> <!--m--></table>", context, true).is_err(), "{context}");
+    for context in ["p", "span", "b", "select", "template", "td", "svg"] {
+        assert_eq!(fragment_shape("<table> <!--m--></table>", context), "<table> <!--m--></table>", "{context}");
     }
-    assert!(parse_fragment("<svg><table> </table></svg>", "template", true).is_err());
+    // A table context ignores a nested table's tags and keeps its content.
+    for context in ["table", "tbody", "tr"] {
+        assert_eq!(fragment_shape("<table> <!--m--></table>", context), " <!--m-->", "{context}");
+    }
+    assert_eq!(fragment_shape("<svg><table> </table></svg>", "template"), "<svg></svg><table> </table>");
 }
 
 #[test]
-fn fragment_table_leaves_refuse_non_whitespace_and_all_element_child_recovery() {
-    for content in ["x", " x ", "\u{b}", "\u{a0}", "&#160;", "&#0;", "&lt;", "&unknown;",
-        "<3>", "<", "<<", "<tr><td>x</td></tr>", "<col>", "<caption>x</caption>",
-        "<b>x</b>", "<input type=hidden>", "<img src=unrequested>", "<form></form>",
-        "<script>unexecuted()</script>", "<style>p{color:red}</style>", "<link href=unrequested>",
-        "<template></template>"] {
-        assert!(parse_fragment(&format!("<table> \n{content}</table>"), "div", true).is_err(), "{content:?}");
+fn fragment_table_content_stays_or_moves_in_front_by_its_kind() {
+    // Text with anything but whitespace moves as a whole.
+    for (content, text) in [("x", "x"), (" x ", " x "), ("\u{b}", "\u{b}"), ("\u{a0}", "\u{a0}"), ("&#160;", "\u{a0}"),
+        ("&#0;", "\u{fffd}"), ("&lt;", "<"), ("&unknown;", "&unknown;"), ("<3>", "<3>"), ("<", "<"), ("<<", "<<")] {
+        assert_eq!(fragment_shape(&format!("<table> \n{content}</table>"), "div"), format!(" \n{text}<table></table>"), "{content:?}");
+    }
+    for (content, before) in [("<b>x</b>", "<b>x</b>"), ("<img src=unrequested>", "<img></img>"), ("<link href=unrequested>", "<link></link>"),
+        ("<input>", "<input></input>"), ("<input type=text>", "<input></input>")] {
+        assert_eq!(fragment_shape(&format!("<table> \n{content}</table>"), "div"), format!("{before}<table> \n</table>"), "{content:?}");
+    }
+    for (content, kept) in [("<tr><td>x</td></tr>", "<tbody><tr><td>x</td></tr></tbody>"), ("<col>", "<colgroup><col></col></colgroup>"),
+        ("<caption>x</caption>", "<caption>x</caption>"), ("<input type=hidden>", "<input></input>"), ("<form></form>", "<form></form>"),
+        ("<script>unexecuted()</script>", "<script>unexecuted()</script>"), ("<style>p{color:red}</style>", "<style>p{color:red}</style>"),
+        ("<template></template>", "<template></template>")] {
+        assert_eq!(fragment_shape(&format!("<table> \n{content}</table>"), "div"), format!("<table> \n{kept}</table>"), "{content:?}");
     }
     let nulls = parse_fragment("<table><!--m-->\0</table>", "div", true).unwrap();
     assert_eq!(nulls.nodes[table(&nulls)].children.len(), 1);
-    assert!(parse_fragment("<table>\0x</table>", "div", true).is_err());
+    assert_eq!(fragment_shape("<table>\0x</table>", "div"), "x<table></table>");
 }
 
 #[test]
@@ -173,7 +189,7 @@ fn fragment_table_leaves_use_exact_shared_node_capacity_and_ignored_token_costs(
     let full = format!("<table>{}</table>", "<!---->".repeat(MAX_NODES - 2));
     assert_eq!(parse_fragment(&full, "div", false).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}<!---->"), "div", false).unwrap_err().contains("node limit"));
-    assert!(parse_fragment(&format!("{}<table> </table>", "<div>".repeat(MAX_DEPTH - 1)), "div", false).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{}<table> </table>", "<div>".repeat(MAX_DEPTH - 1)), "div", false).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -193,9 +209,11 @@ fn fragment_table_leaves_cancel_long_scans_without_prefix_publication_and_recove
 }
 
 #[test]
-fn fragment_table_leaves_later_refusals_return_no_tree_then_fresh_parse_succeeds() {
-    for suffix in ["<svg></svg>", "<table><tr></tr></table>", "<select><input></select>", "<textarea/>"] {
-        assert!(parse_fragment(&format!("<span>prefix</span><table> <!--m--></table>{suffix}"), "div", true).is_err());
+fn fragment_table_leaves_are_kept_when_other_content_follows() {
+    for (suffix, expected) in [("<svg></svg>", "<svg></svg>"), ("<table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"),
+        ("<select><input></select>", "<select></select><input></input>"), ("<textarea/>", "<textarea></textarea>")] {
+        assert_eq!(fragment_shape(&format!("<span>prefix</span><table> <!--m--></table>{suffix}"), "div"),
+            format!("<span>prefix</span><table> <!--m--></table>{expected}"));
         let document = parse_fragment("<span>prefix</span><table> <!--m--></table><span>after</span>", "div", true).unwrap();
         assert_eq!(document.nodes[0].children.len(), 3);
         assert_eq!(document.nodes[table(&document)].children.len(), 2);
@@ -203,7 +221,7 @@ fn fragment_table_leaves_later_refusals_return_no_tree_then_fresh_parse_succeeds
 }
 
 #[test]
-fn fragment_table_leaves_full_document_table_modes_remain_independent() {
+fn fragment_table_leaves_match_full_document_table_modes() {
     let source = "<!doctype html><div id=root><table> \n<!--m--><tr><td>x</td></tr></table>tail</div>";
     for document in [parse_loaded_document(source, &|| Ok(())).unwrap(), parse_inert_html(source, 40, &|| Ok(())).unwrap().0] {
         assert_eq!(document.mode, DocumentMode::NoQuirks);
@@ -217,7 +235,8 @@ fn fragment_table_leaves_full_document_table_modes_remain_independent() {
         assert_eq!(name(&document, row), "tr");
         assert_eq!(name(&document, document.nodes[row].children[0]), "td");
     }
-    assert!(parse_fragment("<table> \n<!--m--><tr><td>x</td></tr></table>", "div", true).is_err());
+    assert_eq!(fragment_shape("<table> \n<!--m--><tr><td>x</td></tr></table>", "div"),
+        "<table> \n<!--m--><tbody><tr><td>x</td></tr></tbody></table>");
 }
 
 #[test]

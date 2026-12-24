@@ -58,28 +58,34 @@ fn select_fragment_contexts_are_explicit_and_never_use_an_escapable_markup_wrapp
     let option = parse_fragment("A&amp;B\r\nC", "option", true).unwrap();
     assert_eq!(option.nodes[0].children.len(), 1);
     assert_eq!(all_text(&option), "A&B\nC");
-    for (source, context) in [("<b>x</b>", "select"), ("<select><option>x", "select"),
-        ("</select><div>escape</div>", "select"), ("<optgroup><option>x", "optgroup"),
-        ("</optgroup><option>x", "optgroup"), ("<b>rich</b>", "option"), ("</option>escape", "option")] {
-        assert!(parse_fragment(source, context, true).is_err(), "{context}: {source}");
+    // The context itself never closes, and a nested select start is ignored.
+    for (source, context, expected) in [("<b>x</b>", "select", "<b>x</b>"), ("<select><option>x", "select", "<option>x</option>"),
+        ("</select><div>kept</div>", "select", "<div>kept</div>"), ("<input>", "select", ""),
+        ("<optgroup><option>x", "optgroup", "<optgroup><option>x</option></optgroup>"),
+        ("</optgroup><option>x", "optgroup", "<option>x</option>"), ("<b>rich</b>", "option", "<b>rich</b>"), ("</option>kept", "option", "kept")] {
+        assert_eq!(fragment_shape(source, context), expected, "{context}: {source}");
     }
 }
 
 #[test]
-fn select_fragment_nonconventional_recovery_resources_and_existing_bounds_still_refuse() {
+fn select_fragment_rich_content_nesting_and_misplaced_ends_follow_the_body_rules() {
     let siblings = parse_fragment("<select><option>x</select><table></table>", "div", true).unwrap();
     let children = &siblings.nodes[0].children;
     assert_eq!(children.len(), 2);
     assert_eq!(node_tag(&siblings, children[0]), "select");
     assert_eq!(node_tag(&siblings, children[1]), "table");
     assert!(siblings.nodes[children[1]].children.is_empty());
-    for source in ["<option>orphan</option>", "<optgroup><option>orphan</optgroup>",
-        "<select><option>outer<select><option>inner</select></select>",
-        "<select><div>rich descendant</div></select>", "<select><option><b>rich</b></option></select>",
-        "<select><script>injected()</script></select>", "<select><input value=x></select>",
-        "<select><option>x</div>", "<select><optgroup></option></select>",
-        "<select><option>x</select><table><tr></tr></table>", "<select></select><svg></svg>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+    for (source, expected) in [("<option>orphan</option>", "<option>orphan</option>"),
+        ("<optgroup><option>orphan</optgroup>", "<optgroup><option>orphan</option></optgroup>"),
+        ("<select><option>outer<select><option>inner</select></select>", "<select><option>outer</option></select><option>inner</option>"),
+        ("<select><div>rich descendant</div></select>", "<select><div>rich descendant</div></select>"),
+        ("<select><option><b>rich</b></option></select>", "<select><option><b>rich</b></option></select>"),
+        ("<select><script>inert()</script></select>", "<select><script>inert()</script></select>"),
+        ("<select><input value=x></select>", "<select></select><input></input>"),
+        ("<select><option>x</div>", "<select><option>x</option></select>"), ("<select><optgroup></option></select>", "<select><optgroup></optgroup></select>"),
+        ("<select><option>x</select><table><tr></tr></table>", "<select><option>x</option></select><table><tbody><tr></tr></tbody></table>"),
+        ("<select></select><svg></svg>", "<select></select><svg></svg>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     assert!(parse_fragment(&format!("<select>{}</select>", "<option>x".repeat(MAX_NODES)), "div", true).is_err());
     assert!(parse_fragment(&format!("{}<select><option>x", "<div>".repeat(MAX_DEPTH - 2)), "div", true).is_err());
@@ -87,6 +93,6 @@ fn select_fragment_nonconventional_recovery_resources_and_existing_bounds_still_
     assert_eq!(template.nodes[0].children.len(), 1);
     assert_eq!(node_tag(&template, template.nodes[0].children[0]), "select");
     for context in ["table", "tr", "svg"] {
-        assert!(parse_fragment("<select><option>x</option></select>", context, true).is_err());
+        assert_eq!(fragment_shape("<select><option>x</option></select>", context), "<select><option>x</option></select>");
     }
 }

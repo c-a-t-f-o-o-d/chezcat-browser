@@ -167,15 +167,12 @@ fn button_start_in_mathml_has_no_html_button_scope() {
 }
 
 #[test]
-fn button_start_keeps_supported_fragment_roots_and_the_existing_button_context_refusal() {
-    for context in ["div", "p", "h1", "template"] {
+fn button_start_uses_the_same_rule_for_every_fragment_context() {
+    for context in ["div", "p", "h1", "template", "button"] {
         let doc = parse_fragment("<button>A<button>B", context, true).unwrap();
         assert_eq!(doc.nodes[0].namespace, Namespace::None); assert_eq!(doc.nodes[0].children.len(), 2);
         assert_eq!(contents(&doc, 0), "<button>A</button><button>B</button>");
     }
-    // The public checked parser currently does not admit BUTTON as a context.
-    // This increment must not bypass that boundary to fabricate a positive.
-    assert!(parse_fragment("<button>A<button>B", "button", true).unwrap_err().contains("element context"));
 }
 
 #[test]
@@ -188,7 +185,7 @@ fn button_start_counts_reconstructed_nodes_against_actual_inert_admission() {
     assert!(parse_inert_html(copied, 10, &|| Ok(())).unwrap_err().contains("node limit"));
     let full = "<button>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-    assert!(parse_fragment(&format!("{full}<button>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{full}<button>"), "div", true).unwrap_err().contains("node limit"));
 }
 
 #[test]
@@ -198,7 +195,7 @@ fn button_start_performs_target_closure_before_depth_admission() {
     assert_eq!(doc.nodes.len(), 131);
     assert_eq!(parent(&doc, id(&doc, "old")), parent(&doc, id(&doc, "new")));
     let rejected = format!("{}<button><span>", "<div>".repeat(126));
-    assert!(parse_fragment(&rejected, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&rejected, "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -214,19 +211,22 @@ fn button_start_cancellation_discards_prefix_and_a_fresh_load_recovers() {
 }
 
 #[test]
-fn button_start_preserves_literal_text_modes_and_existing_checked_refusals() {
+fn button_start_preserves_literal_text_modes_and_select_and_table_placement() {
     let source = "<button>A&amp;<button>B";
     for context in ["title", "textarea", "style", "script", "iframe", "plaintext"] {
         let doc = parse_fragment(source, context, true).unwrap(); assert_eq!(doc.nodes.len(), 2);
         assert_eq!(contents(&doc, 0), if matches!(context, "title" | "textarea") { "<button>A&<button>B" } else { source });
     }
-    for source in ["<select><button>A<button>B</select>", "<table><button>A</table>"] {
-        assert!(parse_fragment(source, "div", true).is_err());
+    for (source, expected) in [("<select><button>A<button>B</select>", "<select><button>A</button><button>B</button></select>"),
+        ("<table><button>A</table>", "<button>A</button><table></table>")] {
+        assert_eq!(fragment_shape(source, "div"), expected);
     }
     assert_eq!(contents(&parse_fragment("<button>A<button>B\0", "div", true).unwrap(), 0), "<button>A</button><button>B</button>");
-    assert!(parse_fragment("<button><svg><g><button></button></g></svg>", "template", true).is_err());
-    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
-        assert!(parse_fragment(&format!("<button>A<button>B{suffix}"), "div", true).is_err());
+    // A foreign button is not an open HTML button.
+    assert_eq!(fragment_shape("<button><svg><g><button></button></g></svg>", "template"), "<button><svg><g><button></button></g></svg></button>");
+    for (suffix, expected) in [("<table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"), ("<svg></svg>", "<svg></svg>"),
+        ("<select><input></select>", "<select></select><input></input>")] {
+        assert_eq!(fragment_shape(&format!("<button>A<button>B{suffix}"), "div"), format!("<button>A</button><button>B{expected}</button>"));
         assert_eq!(contents(&parse_fragment("<button>A<button>B", "div", true).unwrap(), 0), "<button>A</button><button>B</button>");
     }
 }

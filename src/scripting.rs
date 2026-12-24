@@ -16855,3 +16855,7 @@ mod css_raw_name_trivia_tests;
 #[cfg(test)]
 #[path = "script_css_raw_priority_tests.rs"]
 mod css_raw_priority_tests;
+
+#[cfg(test)]
+#[path="script_html_tree_tests.rs"]
+mod html_tree_tests;

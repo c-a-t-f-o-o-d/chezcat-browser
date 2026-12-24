@@ -162,17 +162,17 @@ fn bogus_comment_loaded_and_inert_preprocessing_replaces_nulls_without_decoding_
 }
 
 #[test]
-fn bogus_comment_fragment_nulls_are_replaced_and_later_unsupported_markup_guards_remain() {
+fn bogus_comment_fragment_nulls_are_replaced_and_later_markup_keeps_its_own_rules() {
     for (source, expected) in [("<!bad\0>", "bad\u{fffd}"), ("</\0bad>", "\u{fffd}bad"),
         ("<![CDATA[\0]]>", "[CDATA[\u{fffd}]]"), ("<!--\0-->", "\u{fffd}")] {
         assert_eq!(comments(&parse_fragment(source, "div", true).unwrap()), [expected], "{source:?}");
     }
-    for source in [
-        "<!marker><table><tr><td>x</td></tr></table>",
-        "<!marker><svg><rect/></svg>",
-        "<!marker><plaintext>rest",
+    for (source, expected) in [
+        ("<!marker><table><tr><td>x</td></tr></table>", "<!--marker--><table><tbody><tr><td>x</td></tr></tbody></table>"),
+        ("<!marker><svg><rect/></svg>", "<!--marker--><svg><rect></rect></svg>"),
+        ("<!marker><plaintext>rest</plaintext>", "<!--marker--><plaintext>rest</plaintext></plaintext>"),
     ] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source:?}");
+        assert_eq!(fragment_shape(source, "div"), expected, "{source:?}");
     }
     assert_eq!(comments(&parse_fragment("<!recovered>", "div", true).unwrap()), ["recovered"]);
 }
@@ -278,7 +278,7 @@ fn bogus_comment_foreign_cdata_is_text_and_fragments_keep_their_boundaries() {
             assert_eq!(children(&document, element(&document, "p")), ["text tail"]);
         }
     }
-    assert!(parse_fragment("<svg><![CDATA[x]]></svg>", "template", true).is_err());
+    assert_eq!(fragment_shape("<svg><![CDATA[x]]></svg>", "template"), "<svg>x</svg>");
     assert_eq!(comments(&parse_fragment("<![CDATA[recovered]]>", "div", true).unwrap()), ["[CDATA[recovered]]"]);
 }
 

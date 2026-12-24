@@ -251,9 +251,9 @@ fn scoped_end_retains_real_node_depth_and_formatting_capacity_limits() {
     }
     let full = "<h2></h1>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-    assert!(parse_fragment(&format!("{full}<h2>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{full}<h2>"), "div", true).unwrap_err().contains("node limit"));
     let deep = format!("{}<h2>A</h1>", "<span>".repeat(MAX_DEPTH));
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -269,13 +269,12 @@ fn scoped_end_cancellation_discards_the_prefix_and_allows_a_fresh_parse() {
 }
 
 #[test]
-fn scoped_end_checked_table_select_and_strict_svg_validation_still_precede_dispatch() {
+fn scoped_end_without_an_open_element_is_ignored_in_table_select_and_foreign_content() {
     for end in ["li", "dd", "dt", "h1", "h2", "h3", "h4", "h5", "h6"] {
-        assert!(parse_fragment(&format!("<table></{end}></table>"), "div", true).is_err());
-        assert!(parse_fragment(&format!("<select></{end}></select>"), "div", true).is_err());
-        for source in [format!("<svg><g></{end}></g></svg>"), format!("<svg></{end}></svg>")] {
-            assert!(parse_fragment(&source, "template", true).unwrap_err().contains("Template SVG requires matching end tags"), "{source}");
-        }
+        assert_eq!(fragment_shape(&format!("<table></{end}></table>"), "div"), "<table></table>");
+        assert_eq!(fragment_shape(&format!("<select></{end}></select>"), "div"), "<select></select>");
+        assert_eq!(fragment_shape(&format!("<svg><g></{end}></g></svg>"), "template"), "<svg><g></g></svg>");
+        assert_eq!(fragment_shape(&format!("<svg></{end}></svg>"), "template"), "<svg></svg>");
         let doc = parse_fragment(&format!("<svg><g></g></svg></{end}>"), "template", true).unwrap();
         assert_eq!(contents(&doc, 0), "<svg><g></g></svg>");
         assert_eq!(doc.nodes.len(), 3);
@@ -283,15 +282,16 @@ fn scoped_end_checked_table_select_and_strict_svg_validation_still_precede_dispa
 }
 
 #[test]
-fn scoped_end_keeps_text_contexts_later_refusals_and_document_mode() {
+fn scoped_end_keeps_text_contexts_later_content_and_document_mode() {
     let source = "</li></dd></dt></h6>&amp;";
     for context in ["title", "textarea", "style", "script", "iframe", "plaintext"] {
         let doc = parse_fragment(source, context, true).unwrap();
         assert_eq!(doc.nodes.len(), 2);
         assert_eq!(contents(&doc, 0), if matches!(context, "title" | "textarea") { "</li></dd></dt></h6>&" } else { source });
     }
-    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
-        assert!(parse_fragment(&format!("<h2>A</h1>B{suffix}"), "div", true).is_err(), "{suffix:?}");
+    for (suffix, expected) in [("<table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"), ("<svg></svg>", "<svg></svg>"),
+        ("<select><input></select>", "<select></select><input></input>")] {
+        assert_eq!(fragment_shape(&format!("<h2>A</h1>B{suffix}"), "div"), format!("<h2>A</h2>B{expected}"), "{suffix:?}");
         let fresh = parse_fragment("<h2>A</h1>B", "div", true).unwrap();
         assert_eq!(contents(&fresh, 0), "<h2>A</h2>B");
     }

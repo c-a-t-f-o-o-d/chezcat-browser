@@ -179,10 +179,11 @@ fn xmp_start_requires_a_complete_exact_start_token_and_handles_raw_eof() {
 }
 
 #[test]
-fn xmp_start_preserves_checked_refusals_and_text_only_contexts() {
+fn xmp_start_closes_a_paragraph_in_fragments_and_text_only_contexts_keep_it_literal() {
     for context in ["div", "p", "template"] {
         for scripting in [false, true] {
-            assert!(parse_fragment("<p>A<xmp>B</xmp>", context, scripting).unwrap_err().contains("structural"));
+            let doc = parse_fragment("<p>A<xmp>B<i></xmp>C", context, scripting).unwrap();
+            assert_eq!(contents(&doc, 0), "<p>A</p><xmp>B<i></xmp>C");
             let doc = parse_fragment("<p>A<xmp>B</xmp>", "xmp", scripting).unwrap();
             assert_eq!(contents(&doc, 0), "<p>A<xmp>B</xmp>");
             assert_eq!(doc.nodes.len(), 2);
@@ -198,7 +199,7 @@ fn xmp_start_preserves_checked_refusals_and_text_only_contexts() {
 #[test]
 fn xmp_start_keeps_foreign_names_and_resumes_in_html() {
     let flat = parse("<div id=host><p>A<xmp>B</xmp>C");
-    assert_eq!(contents(&flat, id(&flat, "host")), "<p>A<xmp>B</xmp>C</p>");
+    assert_eq!(contents(&flat, id(&flat, "host")), "<p>A</p><xmp>B</xmp>C");
     for (foreign, namespace) in [("svg", Namespace::Svg), ("math", Namespace::Other)] {
         for doc in documents(&format!("<{foreign}><xmp id=subject>\nA</xmp></{foreign}>")) {
             assert_eq!(doc.nodes[id(&doc, "subject")].namespace, namespace);

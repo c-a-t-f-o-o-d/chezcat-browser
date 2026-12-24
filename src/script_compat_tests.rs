@@ -1043,6 +1043,10 @@ var separate=document.implementation.createHTMLDocument('other'), separateTempla
 separateTemplate.innerHTML='<i>owned</i>';
 if(separateTemplate.innerHTML!=='<i>owned</i>'||separateTemplate.content.ownerDocument===inner.ownerDocument||
     separateTemplate.content.firstChild.textContent!=='owned')throw 'inert factory-created template';
+template.innerHTML='<table><tr><td>cell<math><mi>x';
+if(template.innerHTML!=='<table><tbody><tr><td>cell<math><mi>x</mi></math></td></tr></tbody></table>'||
+    inner.firstChild.firstChild.firstChild.firstChild.lastChild.namespaceURI!=='http://www.w3.org/1998/Math/MathML')throw 'table and foreign template content';
+template.innerHTML=savedMarkup;savedFirst=inner.firstChild;
 document.title='verified-template-inner-html';
 "##]);
     assert_eq!(outcome.errors, 0, "{}", page.report());
@@ -1050,7 +1054,7 @@ document.title='verified-template-inner-html';
     assert!(!page.has_host_tasks());
     let before = page.state.retained;
     let live_nodes = doc.nodes.len();
-    let refused = page.console_eval(&mut doc, &mut forms, "template.innerHTML='<table><tr><td>unsupported structure';");
+    let refused = page.console_eval(&mut doc, &mut forms, "template.innerHTML='<table><tr><td>'+'<div>'.repeat(200);");
     assert_eq!(refused.errors, 1);
     assert_eq!(page.state.retained, before);
     assert_eq!(doc.nodes.len(), live_nodes);
@@ -4516,7 +4520,7 @@ var donor=blocked.content,unsafe=donor.firstChild,owner=unsafe.ownerDocument,mou
 }
 
 #[test]
-fn template_svg_keeps_checked_inert_namespaces_and_rolls_back_unsafe_markup() {
+fn template_svg_keeps_inert_namespaces_and_refuses_unsafe_connection() {
     let (mut doc, mut forms, mut page, result) = page("<html><body><main id=app></main></body></html>", &[r#"
 var template=document.createElement('template'), uri='http://www.w3.org/2000/svg';
 template.innerHTML='<fixture-atlas><svg xmlns="http://www.w3.org/2000/svg" style="display: none; width: 24px" aria-hidden="true" role="img" focusable="false" viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet" data-href="/ordinary"><defs><g id="mark"><path d="M1 2 L3 4" pathLength="20"/></g><g id="next"><rect x="1" y="2" width="3" height="4"/></g></defs></svg><span id="tail"></span></fixture-atlas>';
@@ -4535,7 +4539,6 @@ if(copy===svg||copy.namespaceURI!==uri||copy.getAttribute('style')!==svg.getAttr
     throw 'retained SVG serialization or clone';
 "#]);
     assert_eq!(result.errors, 0, "{}", page.report());
-    let retained = page.state.retained;
     for markup in [
         "<svg><foreignObject><div></div></foreignObject></svg>",
         "<svg><path onclick='trigger()'/></svg>",
@@ -4558,14 +4561,22 @@ if(copy===svg||copy.namespaceURI!==uri||copy.getAttribute('style')!==svg.getAttr
         "<svg><use href='#local' stroke-linecap='round' filter='url(/guard#filter)'/></svg>",
         "<svg><use href='#local' overflow='visible' marker-start='url(#marker)'/></svg>",
         "<svg><image href='/guard'/></svg>",
-        "<svg><g></svg>",
-        "<svg><g/>",
     ] {
-        let result = page.console_eval(&mut doc, &mut forms, &format!("template.innerHTML=\"{markup}\";"));
+        // Template content is inert. Only its connection needs safe SVG.
+        let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML=\"{markup}\";var root=held.content.firstChild,app=document.getElementById('app');"));
+        assert_eq!(result.errors, 0, "{markup}");
+        let (nodes, commits, retained) = (doc.nodes.len(), page.state.dom_commits, page.state.retained);
+        let result = page.console_eval(&mut doc, &mut forms, "app.appendChild(held.content);");
         assert_eq!(result.errors, 1, "{markup}");
-        assert_eq!(page.state.retained, retained, "{markup}");
+        assert_eq!((doc.nodes.len(), page.state.dom_commits, page.state.retained), (nodes, commits, retained), "{markup}");
+        let result = page.console_eval(&mut doc, &mut forms, "if(app.firstChild!==null||held.content.firstChild!==root||root.isConnected)throw 'refused connection moved content';");
+        assert_eq!(result.errors, 0, "{markup}: {}", page.report());
     }
-    let result = page.console_eval(&mut doc, &mut forms, "if(template.content!==content||content.firstChild!==host||path.parentNode!==mark||path.ownerDocument!==owner)throw 'rollback';");
+    for (markup, tree) in [("<svg><g></svg>x", "<svg><g></g></svg>x"), ("<svg><g/>x", "<svg><g></g>x</svg>")] {
+        let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML='{markup}';if(held.innerHTML!=='{tree}')throw held.innerHTML;"));
+        assert_eq!(result.errors, 0, "{markup}: {}", page.report());
+    }
+    let result = page.console_eval(&mut doc, &mut forms, "if(template.content!==content||content.firstChild!==host||path.parentNode!==mark||path.ownerDocument!==owner)throw 'original content';");
     assert_eq!(result.errors, 0, "{}", page.report());
 }
 

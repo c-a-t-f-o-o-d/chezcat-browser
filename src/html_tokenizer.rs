@@ -5,7 +5,7 @@
 //! as they are consumed, so offsets always name source positions. A caller may
 //! end the input at any character. The tokenizer then reports how much it has
 //! consumed and continues when the remaining text is presented again.
-use super::{doctype, named_references, svg_namespace, Tag, RAW_TEXT_CHECK_BYTES};
+use super::{doctype, named_references, Tag, RAW_TEXT_CHECK_BYTES};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -156,7 +156,6 @@ struct PendingTag {
     name: String,
     closing: bool,
     self_closing: bool,
-    clean: bool,
     duplicates: bool,
     attrs: Vec<(String, String)>,
     seen: HashSet<String>,
@@ -186,7 +185,6 @@ pub(super) struct Tokenizer {
     doctype: doctype::Token,
     target: String,
     last_start: String,
-    entered_cdata: bool,
     errors: Option<Vec<ParseError>>,
     /// Input before this position has been checked for invalid characters.
     inspected: usize,
@@ -197,7 +195,7 @@ impl Tokenizer {
         Self { state: State::Data, text: State::Rawtext, after: State::Data, position: 0, base: 0,
             skip_line_feed: false, next_check: CHECK_BYTES, run: Run::default(), in_token: false,
             held: String::new(), number: 0, tag: PendingTag::default(), doctype: doctype::Token::default(),
-            target: String::new(), last_start: String::new(), entered_cdata: false, errors: None, inspected: 0 }
+            target: String::new(), last_start: String::new(), errors: None, inspected: 0 }
     }
 
     /// Start in the state that a tree builder or fragment context selects.
@@ -210,14 +208,6 @@ impl Tokenizer {
     pub(super) fn errors(&self) -> &[ParseError] { self.errors.as_deref().unwrap_or(&[]) }
     #[cfg(test)]
     pub(super) fn set_last_start_tag(&mut self, name: &str) { self.last_start = name.to_owned(); }
-
-    /// The name of a tag that the end of input left unfinished.
-    pub(super) fn unfinished_tag(&self) -> Option<&str> {
-        (self.in_token && !self.tag.name.is_empty()).then_some(self.tag.name.as_str())
-    }
-
-    /// Whether a CDATA section was opened since the last call.
-    pub(super) fn take_cdata(&mut self) -> bool { std::mem::take(&mut self.entered_cdata) }
 
     /// Read one token. `last` tells whether the input ends the stream and
     /// `foreign` whether the adjusted current node is outside HTML.
@@ -263,18 +253,13 @@ impl Tokenizer {
         Ok(Token::Suspended(consumed))
     }
 
-    fn error(&mut self, code: &'static str) -> Result<(), String> {
+    /// Record an error at the current position when a test asks for them.
+    pub(super) fn error(&mut self, code: &'static str) -> Result<(), String> {
         let offset = self.base + self.position;
         let Some(errors) = &mut self.errors else { return Ok(()) };
         errors.try_reserve(1).map_err(|_| "Cannot reserve an HTML parse error.")?;
         errors.push(ParseError { code, offset });
         Ok(())
-    }
-
-    /// An error that also makes a tag unsuitable for strict consumers.
-    fn tag_error(&mut self, code: &'static str) -> Result<(), String> {
-        self.tag.clean = false;
-        self.error(code)
     }
 
     /// Report input characters that HTML allows but calls errors.
@@ -346,18 +331,16 @@ impl Tokenizer {
 
     fn open_tag(&mut self, closing: bool) {
         self.in_token = true;
-        self.tag = PendingTag { closing, clean: true, ..PendingTag::default() };
+        self.tag = PendingTag { closing, ..PendingTag::default() };
     }
 
     fn name_tag(&mut self, input: &str) -> Result<(), String> {
-        self.tag.clean &= !self.run.view(input).contains('\x0b');
         self.tag.name = self.run.string(input)?;
         self.tag.name.make_ascii_lowercase();
         Ok(())
     }
 
     fn name_attribute(&mut self, input: &str) -> Result<(), String> {
-        self.tag.clean &= !self.run.view(input).contains('\x0b');
         let mut name = self.run.string(input)?;
         name.make_ascii_lowercase();
         let duplicate = if self.tag.attrs.len() < INDEXED_ATTRIBUTES {
@@ -380,7 +363,6 @@ impl Tokenizer {
     /// Finish the attribute whose value is in the run.
     fn commit_attribute(&mut self, input: &str) -> Result<(), String> {
         let Some((name, duplicate)) = self.tag.attribute.take() else { return Ok(()) };
-        self.tag.clean &= !self.run.view(input).contains('\x0b');
         if duplicate { self.run.clear(); return Ok(()); }
         let value = self.run.string(input)?;
         self.tag.attrs.try_reserve(1).map_err(|_| "Cannot reserve HTML token attributes.")?;
@@ -410,7 +392,7 @@ impl Tokenizer {
         self.in_token = false;
         let tag = std::mem::take(&mut self.tag);
         Ok(Some(Token::Tag(Tag { name: tag.name, id, href, attrs: tag.attrs, closing: tag.closing,
-            self_closing: tag.self_closing, clean_syntax: tag.clean && !tag.duplicates,
+            self_closing: tag.self_closing,
             duplicate_attributes: tag.duplicates })))
     }
 
@@ -443,11 +425,6 @@ fn incomplete(rest: &[u8], last: bool, words: &[&[u8]]) -> bool {
 
 fn starts(rest: &[u8], word: &[u8]) -> bool {
     rest.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word))
-}
-
-/// Elements whose syntax the tree builder admits only without recovery.
-pub(super) fn strict(name: &str, checked: bool) -> bool {
-    svg_namespace::shape_element(name) || !checked && name == "title" || checked && matches!(name, "table" | "textarea")
 }
 
 #[cfg(test)]

@@ -179,19 +179,19 @@ fn scope_document(boundary: &str, namespace: Namespace) -> (Document, usize, usi
 #[test]
 fn paragraph_button_scope_uses_all_html_boundaries_and_checks_the_target_first() {
     for boundary in ["applet", "caption", "html", "table", "td", "th", "marquee", "object", "select", "template", "button"] {
-        let (doc, target, barrier, current) = scope_document(boundary, Namespace::Html);
+        let (mut doc, target, barrier, current) = scope_document(boundary, Namespace::Html);
         let mut stack = vec![0, target, barrier, current];
-        close_implied(&mut stack, &doc, "address");
+        stack = tree_builder::open_after_tag(&mut doc, &stack, "address", false);
         assert_eq!(stack, [0, target, barrier, current], "{boundary}");
         // The nearest real paragraph is found before the older boundary.
         let mut stack = vec![0, barrier, target, current];
-        close_implied(&mut stack, &doc, "address");
+        stack = tree_builder::open_after_tag(&mut doc, &stack, "address", false);
         assert_eq!(stack, [0, barrier], "{boundary}");
     }
     for ordinary in ["span", "div", "mi", "foreignObject"] {
-        let (doc, target, middle, current) = scope_document(ordinary, Namespace::Html);
+        let (mut doc, target, middle, current) = scope_document(ordinary, Namespace::Html);
         let mut stack = vec![0, target, middle, current];
-        close_implied(&mut stack, &doc, "address");
+        stack = tree_builder::open_after_tag(&mut doc, &stack, "address", false);
         assert_eq!(stack, [0], "ordinary HTML name {ordinary}");
     }
 }
@@ -202,17 +202,17 @@ fn paragraph_button_scope_passes_plain_foreign_nodes_and_stops_at_boundaries() {
         ("mrow", Namespace::Other, true), ("mi", Namespace::Other, false), ("g", Namespace::UnknownForeign, false)] {
         let (mut doc, target, barrier, current) = scope_document(name, namespace);
         let mut stack = vec![0, target, barrier, current];
-        close_implied(&mut stack, &doc, "address");
+        stack = tree_builder::open_after_tag(&mut doc, &stack, "address", false);
         assert_eq!(stack, if closes { vec![0] } else { vec![0, target, barrier, current] }, "{name}");
         doc.nodes[target].namespace = namespace;
         let mut stack = vec![0, target];
-        close_implied(&mut stack, &doc, "address");
+        stack = tree_builder::open_after_tag(&mut doc, &stack, "address", false);
         assert_eq!(stack, [0, target]);
     }
 }
 
 #[test]
-fn paragraph_block_slice_retains_definition_heading_and_other_checked_refusals() {
+fn paragraph_blocks_end_before_definitions_headings_and_other_blocks() {
     for (source, expected) in [("<dt>A<dd>B", ["dt", "dd"]), ("<p>A<dt>B", ["p", "dt"]), ("<p>A<dd>B", ["p", "dd"])] {
         let doc = parse_fragment(source, "div", true).unwrap();
         assert_eq!(children(&doc, 0), expected, "{source}");
@@ -223,13 +223,14 @@ fn paragraph_block_slice_retains_definition_heading_and_other_checked_refusals()
     assert_eq!(children(&headings, 0), ["h1", "h2"]);
     assert_eq!(children(&headings, headings.nodes[0].children[0]), ["#A"]);
     assert_eq!(children(&headings, headings.nodes[0].children[1]), ["#B"]);
-    for source in ["<p>A<listing>B", "<p>A<xmp>B</xmp>", "<p>A<svg></svg>", "<p>A<table><tr></tr></table>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+    for (source, expected) in [("<p>A<listing>B", "<p>A</p><listing>B</listing>"), ("<p>A<xmp>B</xmp>", "<p>A</p><xmp>B</xmp>"),
+        ("<p>A<svg></svg>", "<p>A<svg></svg></p>"), ("<p>A<table><tr></tr></table>", "<p>A</p><table><tbody><tr></tr></tbody></table>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     let nulls = parse_fragment("<p>A<address>\0", "div", true).unwrap();
     assert_eq!(children(&nulls, 0), ["p", "address"]);
     assert!(nulls.nodes[nulls.nodes[0].children[1]].children.is_empty());
-    assert!(parse_fragment("<svg><g id='a'id='b'></g></svg>", "template", true).is_err());
+    assert_eq!(fragment_shape("<p>A<svg><g id='a'id='b'></g></svg>", "template"), "<p>A<svg><g></g></svg></p>");
 }
 
 #[test]

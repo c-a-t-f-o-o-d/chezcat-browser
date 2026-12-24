@@ -85,13 +85,9 @@ impl Bridge<'_> {
                 }
                 self.state.work(text.len())?;
                 self.state.copies(text.len().saturating_mul(2))?;
-                let context = if template {
-                    "template"
-                } else {
-                    tag(self.doc, node_index(object).unwrap())
-            };
-            let scripting=if template{self.template_parser_scripting(object)?}else{self.doc.scripting_enabled};
-            crate::html::parse_fragment(&text, context, scripting)?
+                let scripting=if template{self.template_parser_scripting(object)?}else{self.doc.scripting_enabled};
+                let context=if template{crate::html::FragmentContext::html("template")}else{self.html_fragment_context(node_index(object).unwrap())?};
+                crate::html::parse_contextual_fragment(&text,context,scripting)?
             };
             self.validate_inner_html_text(&parsed)?;
             self.state.work(parsed.nodes.len())?;

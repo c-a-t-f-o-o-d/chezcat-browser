@@ -388,7 +388,6 @@ fn textarea_fragment_native_interiors_associations_and_contexts_remain_guarded()
         "area.firstChild.textContent='new default';",
         "document.getElementById('foreign').innerHTML='<textarea>text</textarea>';",
         "host.innerHTML='<textarea form=a>text</textarea>';",
-        "host.innerHTML='<textarea>unclosed';",
         "host.appendChild(document.getElementById('associated'));",
     ] {
         let result = page.console_eval(&mut doc, &mut forms, source);
@@ -399,6 +398,9 @@ fn textarea_fragment_native_interiors_associations_and_contexts_remain_guarded()
     let controls=forms.controls.len();
     eval(&mut doc,&mut forms,&mut page,"document.getElementById('inert').innerHTML='<textarea id=inactive name=ghost>text</textarea>';if(document.getElementById('inactive')!==null||area.value!=='edited'||neighbor.value!=='neighbor edited')throw 'template activated native control';");
     assert_eq!(forms.controls.len(),controls);
+    no_effects(&mut page);
+    // The input end closes a text area.
+    eval(&mut doc,&mut forms,&mut page,"host.innerHTML='<textarea id=open>unclosed <b>';var open=document.getElementById('open');if(open!==host.firstChild||open.value!=='unclosed <b>'||open.childNodes.length!==1)throw 'unclosed text area';");
     no_effects(&mut page);
 
 }

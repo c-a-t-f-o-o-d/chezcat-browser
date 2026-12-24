@@ -67,7 +67,7 @@ fn generic_end_native_option_and_optgroup_targets_use_current_in_body_rule() {
     for target in ["option", "optgroup"] {
         let source = format!("<div id=host><select><{target}>A<section>B</{target}>C</section>D</{target}>E</select>F");
         native_host(&source, &format!("<div><select><{target}>A<section>BC</section>D</{target}>E</select>F</div>"));
-        assert!(parse_fragment(&source, "div", true).is_err());
+        assert_eq!(fragment_shape(&source, "div"), format!("<div><select><{target}>A<section>BC</section>D</{target}>E</select>F</div>"));
     }
     checked_host("<div id=host><select><optgroup><option>A</option><option>B</optgroup></select>C",
         "<div><select><optgroup><option>A</option><option>B</option></optgroup></select>C</div>");
@@ -274,9 +274,9 @@ fn generic_end_node_and_depth_limits_charge_actual_retained_and_reconstructed_no
     }
     let full = "<span></span>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-    assert!(parse_fragment(&format!("{full}<span>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{full}<span>"), "div", true).unwrap_err().contains("node limit"));
     let blocked = format!("<x-outer><section>{}</x-outer><i>", "<span>".repeat(MAX_DEPTH - 3));
-    assert!(parse_fragment(&blocked, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&blocked, "div", true).unwrap_err().contains("depth limit"));
     let released = format!("<x-outer>{}</x-outer><em id=fresh>E", "<span>".repeat(MAX_DEPTH - 2));
     let doc = parse_fragment(&released, "div", true).unwrap();
     assert_eq!(doc.nodes.len(), MAX_DEPTH + 2);
@@ -295,17 +295,21 @@ fn generic_end_cancellation_returns_no_prefix_and_fresh_parser_recovers() {
 }
 
 #[test]
-fn generic_end_checked_select_table_svg_null_and_later_refusal_gates_stay_atomic() {
-    for source in ["</option>", "</optgroup>", "<option>A</option>", "<select><option><span>A</span></option></select>", "<select></span></select>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+fn generic_end_in_select_table_and_foreign_fragments_closes_only_its_own_element() {
+    for (source, expected) in [("</option>", ""), ("</optgroup>", ""), ("<option>A</option>", "<option>A</option>"),
+        ("<select><option><span>A</span></option></select>", "<select><option><span>A</span></option></select>"),
+        ("<select></span></select>", "<select></select>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     for end in ["span", "label", "x-card", "option", "ruby", "noscript"] {
-        assert!(parse_fragment(&format!("<table></{end}></table>"), "div", true).is_err(), "{end}");
-        assert!(parse_fragment(&format!("<svg><g></{end}></g></svg>"), "template", true).is_err(), "{end}");
+        assert_eq!(fragment_shape(&format!("<table></{end}></table>"), "div"), "<table></table>", "{end}");
+        assert_eq!(fragment_shape(&format!("<svg><g></{end}></g></svg>"), "template"), "<svg><g></g></svg>", "{end}");
     }
-    assert!(parse_fragment("<svg><g></g data-note='>'></svg>", "template", true).is_err());
-    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
-        assert!(parse_fragment(&format!("<span>A<section>B</span>C</section>D</span>E{suffix}"), "div", true).is_err());
+    assert_eq!(fragment_shape("<svg><g></g data-note='>'></svg>", "template"), "<svg><g></g></svg>");
+    for (suffix, expected) in [("<table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"), ("<svg></svg>", "<svg></svg>"),
+        ("<select><input></select>", "<select></select><input></input>")] {
+        assert_eq!(fragment_shape(&format!("<span>A<section>B</span>C</section>D</span>E{suffix}"), "div"),
+            format!("<span>A<section>BC</section>D</span>E{expected}"));
         let fresh = parse_fragment("<span>A<section>B</span>C</section>D</span>E", "div", true).unwrap();
         assert_eq!(contents(&fresh, 0), "<span>A<section>BC</section>D</span>E");
     }

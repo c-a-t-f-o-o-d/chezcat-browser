@@ -21,7 +21,7 @@
   "inventory_sha256": "fab85750e2b70405ae507a7b4996d634b5efe56814922edf1a7084fa7a28029a",
   "input_manifest_sha256": "69a7e819f8a2c15cec236e42235196f08acaab0a437662087e7be7ee812b3429",
   "witnesses_sha256": "2231a6e19905ad3a837a54d8b0b02301db6d068d50dcfd095df2f7458c4537de",
-  "enumerator_sha256": "b1c561c7423d6ebd86a6346dbd71bbf97a145cf1fa18cc45d08e214897bbd2f5",
+  "enumerator_sha256": "9e4782b2680b522d91320f7e4baecc71f09dd6360338bb798626f8f4167eab20",
   "normative_pins": {
     "html": {
       "revision": "0e292f402d0c3dd17fe00c1bb2ef3a3c94cd8bce",

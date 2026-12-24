@@ -127,11 +127,11 @@ fn fragment_doctype_ignored_tokens_consume_no_node_slots_and_keep_real_limits() 
     no_doctype(&document, "div", false);
     assert_eq!(document.nodes.len(), 2);
     assert!(parse_internal(&format!("{source}<!doctype html><b></b>"), Some("div"), false,
-        Some(LoadedTree { nodes: 2, check_cancel: &|| Ok(()) }), None).unwrap_err().contains("node/depth limit"));
+        Some(LoadedTree { nodes: 2, check_cancel: &|| Ok(()) }), None).unwrap_err().contains("node limit"));
     let wide = format!("<!doctype html>{}", "<br>".repeat(MAX_NODES));
-    assert!(parse_fragment(&wide, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&wide, "div", true).unwrap_err().contains("node limit"));
     let deep = format!("<!doctype html>{}", "<div>".repeat(MAX_DEPTH));
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -175,22 +175,23 @@ fn fragment_doctype_full_document_initial_and_late_tokens_keep_mode_and_identity
 }
 
 #[test]
-fn fragment_doctype_does_not_hide_later_unsupported_tree_or_null_input() {
-    for (source, message) in [
-        ("<!doctype html><svg></svg>", "foreign-content"),
-        ("<!doctype html><table><tr></tr></table>", "immediately matching"),
-        ("<!doctype html><textarea/>", "ordinary start tag"),
-        ("<!doctype html><select><input></select>", "nonconventional select"),
+fn fragment_doctype_is_ignored_before_and_inside_every_kind_of_content() {
+    for (source, expected) in [
+        ("<!doctype html><svg></svg>", "<svg></svg>"),
+        ("<!doctype html><table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"),
+        ("<table><!doctype html><tr><!doctype html></table>", "<table><tbody><tr></tr></tbody></table>"),
+        ("<!doctype html><textarea/>", "<textarea></textarea>"),
+        ("<!doctype html><select><input></select>", "<select></select><input></input>"),
     ] {
-        assert!(parse_fragment(source, "div", true).unwrap_err().contains(message), "{source}");
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     for context in ["table", "tr", "svg"] {
-        assert!(parse_fragment("<!doctype html>", context, true).unwrap_err().contains("element context"));
+        no_doctype(&parse_fragment("<!doctype html>", context, true).unwrap(), context, true);
     }
     let nulls = parse_fragment("<!doctype h\0tml><span>tail</span>", "div", true).unwrap();
     no_doctype(&nulls, "div", true);
     assert_eq!(nulls.nodes.len(), 3);
-    assert!(parse_fragment("<svg><!doctype html><![CDATA[x]]></svg>", "template", true).unwrap_err().contains("declaration/comment"));
+    assert_eq!(fragment_shape("<svg><!doctype html><![CDATA[x]]></svg>", "template"), "<svg>x</svg>");
 }
 
 #[test]

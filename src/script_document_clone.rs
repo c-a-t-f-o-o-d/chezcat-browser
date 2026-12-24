@@ -27,7 +27,7 @@ mod storage_tests{
   let mut doc=crate::html::parse(&format!("<!doctype html><html><body>{}</body></html>","<p>x</p>".repeat(100)));doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::new();assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
   let mut b=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let nodes=b.doc.nodes.len();
   b.state.node_limit=nodes+300;let Value::Host(copy)=b.clone_node(DOCUMENT,true).unwrap()else{panic!("large copy")};assert_eq!(b.doc.nodes.len(),nodes);
-  let root=b.inert_children(copy).unwrap()[1];assert!(root>=FIRST_ENTRY);let body=b.inert_children(root).unwrap()[0];assert_eq!(b.inert_children(body).unwrap().len(),100);
+  let root=b.inert_children(copy).unwrap()[1];assert!(root>=FIRST_ENTRY);let body=b.inert_children(root).unwrap()[1];assert_eq!(b.inert_children(body).unwrap().len(),100);
   b.state.node_limit=nodes+4000;let Value::Host(_)=b.clone_node(DOCUMENT,true).unwrap()else{panic!("small copy")};assert!(b.doc.nodes.len()>nodes);
  }
  #[test]

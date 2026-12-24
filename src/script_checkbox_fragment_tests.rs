@@ -199,7 +199,7 @@ fn checkbox_fragment_later_unsupported_child_context_and_resource_failures_are_a
         "<input type=checkbox><input type=radio>", "<input type=checkbox><input type=hidden>",
         "<input type=checkbox><input type=file>", "<input type=checkbox><select multiple><option>x</select>",
         "<input type=checkbox><link rel=stylesheet href=/never.css>", "<input type=checkbox><iframe></iframe>",
-        "<input type=checkbox><span onclick='x=1'>handler</span>", "<input type=checkbox><form></form>",
+        "<input type=checkbox><span onclick='x=1'>handler</span>", "<input type=checkbox><fieldset></fieldset>",
         "<input type=checkbox form=a>", "<input type=checkbox><svg><input></svg>",
     ] {
         let error = Bridge {doc: &mut doc, forms: &mut forms, state: &mut page.state}.set_inner_html(host, source);
@@ -208,7 +208,6 @@ fn checkbox_fragment_later_unsupported_child_context_and_resource_failures_are_a
         no_resources(&mut page);
     }
     for source in [
-        "document.getElementById('inert').innerHTML='<input type=checkbox><select><input type=checkbox></select>';",
         "check.innerHTML='<input type=checkbox>';",
         "document.getElementById('foreign').innerHTML='<input type=checkbox>';",
         "check.type='range';",
@@ -218,6 +217,7 @@ fn checkbox_fragment_later_unsupported_child_context_and_resource_failures_are_a
         assert_eq!(Snapshot::capture(&doc, &forms, &page), before, "{source}");
         no_resources(&mut page);
     }
+    eval(&mut doc, &mut forms, &mut page, "var inert=document.getElementById('inert');inert.innerHTML='<input type=checkbox><select><input type=checkbox></select>';if(inert.innerHTML!=='<input type=\"checkbox\"><select></select><input type=\"checkbox\">')throw inert.innerHTML;");
     eval(&mut doc, &mut forms, &mut page, "var keptValue=check.getAttributeNode('value');check.type='radio';if(check.type!=='radio'||check.checked||check.value!=='edited'||check.getAttributeNode('value')!==keptValue||check.form!==document.getElementById('a'))throw 'fragment kind transition';check.type='checkbox';if(check.type!=='checkbox'||check.checked||check.value!=='edited'||check.getAttributeNode('value')!==keptValue)throw 'fragment reverse transition';");
     no_resources(&mut page);
 }

@@ -77,6 +77,6 @@ fn rawtext_and_rcdata_end_tokens_use_exact_delimiters_and_eof_rules() {
         assert_eq!(text(&doc, style), "A");
         assert_eq!(text(&doc, paragraph), "tail");
         assert!(matches!(&doc.nodes[style].kind, NodeKind::Element { attrs, .. } if attrs.is_empty()));
-        assert!(parse_fragment("<textarea>A</textarea x=y>", context, false).is_err());
+        assert_eq!(fragment_shape("<textarea>A</textarea x=y>B", context), "<textarea>A</textarea>B");
     }
 }

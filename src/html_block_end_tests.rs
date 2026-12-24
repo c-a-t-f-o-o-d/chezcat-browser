@@ -151,12 +151,11 @@ fn ordinary_end_specialized_marker_and_form_paths_remain_separate() {
         }
     }
     checked_host("<div id=host><form><p>A</p></form>B", "<div><form><p>A</p></form>B</div>");
-    let doc = parse_fragment("<span></span>", "div", true).unwrap();
-    for name in ["form", "applet", "object", "marquee", "template", "table", "td", "caption", "html", "body", "p", "br", "span", "section-extra", "selecté"] {
-        let mut stack = vec![0, 1];
-        assert!(!close_scoped_end(&mut stack, &doc, name), "{name}");
-        assert_eq!(stack, [0, 1]);
+    let mut doc = parse_fragment("<span></span>", "div", true).unwrap();
+    for name in ["form", "applet", "object", "marquee", "template", "table", "td", "caption", "html", "body", "p", "br", "section-extra", "selecté"] {
+        assert_eq!(tree_builder::open_after_tag(&mut doc, &[0, 1], name, true), [0, 1], "{name}");
     }
+    assert_eq!(tree_builder::open_after_tag(&mut doc, &[0, 1], "span", true), [0]);
 }
 
 #[test]
@@ -197,13 +196,13 @@ fn ordinary_end_helper_passes_plain_foreign_ancestors_and_keeps_context_boundari
         let mut doc = parse_fragment("<section id=outer><span id=middle><span id=current>", "div", true).unwrap();
         let outer = id(&doc, "outer"); let middle = id(&doc, "middle"); let current = id(&doc, "current");
         doc.nodes[middle].namespace = namespace;
-        let original = vec![0, outer, middle, current]; let mut stack = original.clone();
-        assert!(close_scoped_end(&mut stack, &doc, "section"));
+        let original = vec![0, outer, middle, current];
+        let stack = tree_builder::open_after_tag(&mut doc, &original, "section", true);
         assert_eq!(stack, if matches!(namespace, Namespace::Html | Namespace::Svg | Namespace::Other) { vec![0] } else { original });
     }
     for context in ["div", "section", "article", "main", "ul", "ol", "dl", "pre", "blockquote"] {
-        let doc = parse_fragment("", context, true).unwrap();
-        let mut stack = vec![0]; assert!(close_scoped_end(&mut stack, &doc, context)); assert_eq!(stack, [0]);
+        let mut doc = parse_fragment("", context, true).unwrap();
+        assert_eq!(tree_builder::open_after_tag(&mut doc, &[0], context, true), [0]);
     }
 }
 
@@ -258,9 +257,9 @@ fn ordinary_end_keeps_exact_node_depth_and_formatting_admission() {
     }
     let full = "<section></section>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-    assert!(parse_fragment(&format!("{full}<section>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{full}<section>"), "div", true).unwrap_err().contains("node limit"));
     let deep = "<section><object>".repeat(MAX_DEPTH);
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]
@@ -275,17 +274,20 @@ fn ordinary_end_cancellation_discards_prefix_and_fresh_parser_recovers() {
 }
 
 #[test]
-fn ordinary_end_preserves_checked_listing_select_table_and_strict_svg_gates() {
-    for source in ["</listing>", "<listing>A</listing>", "</select>", "<select><object>A</select>", "<select></section></select>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+fn ordinary_end_ignores_unmatched_names_in_select_table_and_foreign_content() {
+    for (source, expected) in [("</listing>", ""), ("<listing>A</listing>", "<listing>A</listing>"), ("</select>", ""),
+        ("<select><object>A</select>", "<select><object>A</object></select>"), ("<select></section></select>", "<select></select>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
-    assert!(parse_fragment("</select>", "select", true).is_err());
+    assert_eq!(fragment_shape("</select>", "select"), "");
     for end in ORDINARY_ENDS {
-        assert!(parse_fragment(&format!("<table></{end}></table>"), "div", true).is_err(), "{end}");
-        assert!(parse_fragment(&format!("<svg><g></{end}></g></svg>"), "template", true).is_err(), "{end}");
+        assert_eq!(fragment_shape(&format!("<table></{end}></table>"), "div"), "<table></table>", "{end}");
+        assert_eq!(fragment_shape(&format!("<svg><g></{end}></g></svg>"), "template"), "<svg><g></g></svg>", "{end}");
     }
-    for suffix in ["<table><tr></tr></table>", "<svg></svg>", "<select><input></select>"] {
-        assert!(parse_fragment(&format!("<section>A<object>B</section>C</object>D{suffix}"), "div", true).is_err());
+    for (suffix, expected) in [("<table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"), ("<svg></svg>", "<svg></svg>"),
+        ("<select><input></select>", "<select></select><input></input>")] {
+        assert_eq!(fragment_shape(&format!("<section>A<object>B</section>C</object>D{suffix}"), "div"),
+            format!("<section>A<object>BC</object>D{expected}</section>"));
         let fresh = parse_fragment("<section>A<object>B</section>C</object>D", "div", true).unwrap();
         assert_eq!(contents(&fresh, 0), "<section>A<object>BC</object>D</section>");
     }

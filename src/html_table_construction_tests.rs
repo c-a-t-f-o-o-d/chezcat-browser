@@ -125,5 +125,5 @@ fn table_construction_capacity_cancellation_and_inert_boundaries() {
         child_tags(&doc, first(&doc, "table")),
         ["template", "tbody"]
     );
-    assert!(parse_fragment(source, "div", false).is_err());
+    assert_eq!(fragment_shape(source, "div"), "A<table><tbody><tr><td>B</td></tr></tbody></table>");
 }

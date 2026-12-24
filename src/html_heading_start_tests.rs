@@ -139,15 +139,15 @@ fn heading_starts_pop_exactly_one_native_html_current_heading() {
         let older = id(&doc, "older"); let current = id(&doc, "current");
         doc.nodes[current].namespace = namespace;
         let mut stack = vec![0, older, current];
-        close_implied(&mut stack, &doc, "h2");
+        stack = tree_builder::open_after_tag(&mut doc, &stack, "h2", false);
         assert_eq!(stack, if namespace == Namespace::Html { vec![0, older] } else { vec![0, older, current] });
         for incoming in ["span", "h7", "x-h1"] {
-            let mut stack = vec![0, older]; close_implied(&mut stack, &doc, incoming);
+            let mut stack = vec![0, older]; stack = tree_builder::open_after_tag(&mut doc, &stack, incoming, false);
             assert_eq!(stack, [0, older]);
         }
     }
-    let doc = parse_fragment("", "h1", true).unwrap();
-    let mut stack = vec![0]; close_implied(&mut stack, &doc, "h2"); assert_eq!(stack, [0]);
+    let mut doc = parse_fragment("", "h1", true).unwrap();
+    let mut stack = vec![0]; stack = tree_builder::open_after_tag(&mut doc, &stack, "h2", false); assert_eq!(stack, [0]);
 }
 
 #[test]
@@ -167,15 +167,15 @@ fn heading_starts_require_a_complete_token_and_keep_html_self_closing_recovery()
 }
 
 #[test]
-fn heading_starts_keep_rawtext_rcdata_and_other_checked_refusals() {
+fn heading_starts_keep_rawtext_rcdata_and_nest_other_content() {
     for context in ["textarea", "title", "style", "script", "plaintext"] {
         let source = "<h1>&amp;<h2>";
         let doc = parse_fragment(source, context, true).unwrap();
         assert_eq!(doc.nodes.len(), 2);
         assert_eq!(text(&doc), if matches!(context, "textarea" | "title") { "<h1>&<h2>" } else { source });
     }
-    for source in ["<p>A<listing>B", "<p>A<xmp>B</xmp>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+    for (source, expected) in [("<p>A<listing>B", "<p>A</p><listing>B</listing>"), ("<p>A<xmp>B</xmp>", "<p>A</p><xmp>B</xmp>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     let recovered = parse_fragment("<h1>A</br>", "div", true).unwrap();
     assert_eq!(children(&recovered, 0), ["h1"]);
@@ -183,13 +183,14 @@ fn heading_starts_keep_rawtext_rcdata_and_other_checked_refusals() {
     assert_eq!(children(&recovered, heading), ["#A", "br"]);
     let recovered_br = recovered.nodes[heading].children[1];
     assert!(recovered.nodes[recovered_br].children.is_empty());
-    for source in ["<select><h1>A", "<h1>A<table><tr></tr></table>", "<h1>A<svg></svg>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+    for (source, expected) in [("<select><h1>A", "<select><h1>A</h1></select>"),
+        ("<h1>A<table><tr></tr></table>", "<h1>A<table><tbody><tr></tr></tbody></table></h1>"), ("<h1>A<svg></svg>", "<h1>A<svg></svg></h1>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     let nulls = parse_fragment("<h1>A<h2>\0", "div", true).unwrap();
     assert_eq!(children(&nulls, 0), ["h1", "h2"]);
     assert!(nulls.nodes[nulls.nodes[0].children[1]].children.is_empty());
-    assert!(parse_fragment("<svg><h1></h1></svg>", "template", true).is_err());
+    assert_eq!(fragment_shape("<svg><h1></h1></svg>", "template"), "<svg></svg><h1></h1>");
 }
 
 #[test]

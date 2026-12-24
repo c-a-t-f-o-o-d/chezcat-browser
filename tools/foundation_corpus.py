@@ -249,11 +249,14 @@ def classify(case,result):
     if status in ['fail','harness_blocked']:return dict(outcome=status,reason=result['value'])
     if case.kind=='tokenizer' and status=='tokens':return classify_tokens(case,result)
     if status not in ['tree','page']:return dict(outcome='harness_blocked',reason='unexpected native result kind')
-    match=result['value']==case.expected
-    if not match:return dict(outcome='fail',reason='native output mismatch',actual=result['value'],comparison='fail')
+    actual,errors=result['value'],None
+    if status=='tree':
+        try:value=json.loads(actual);actual,errors=value['tree'],value['errors']
+        except (ValueError,KeyError,TypeError) as error:return dict(outcome='harness_blocked',reason='malformed native tree: '+str(error))
+    if actual!=case.expected:return dict(outcome='fail',reason='native output mismatch',actual=actual,comparison='fail')
     if case.errors is not None and result['diagnostics']!='diagnostics-supported':
         return dict(outcome='harness_blocked',reason='F04: required parse diagnostics unavailable',comparison='pass')
-    return dict(outcome='pass',comparison='pass')
+    return dict(outcome='pass',comparison='pass',**({} if errors is None else {'native_errors':errors}))
 
 def run(cache,exe):
     lock=json.loads(LOCK.read_bytes());inputs=json.loads(INPUTS.read_bytes())['inputs']

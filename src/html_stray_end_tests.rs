@@ -293,14 +293,17 @@ fn stray_ends_remain_literal_in_text_only_contexts_and_native_raw_elements() {
 }
 
 #[test]
-fn stray_ends_preserve_strict_table_svg_select_null_and_later_refusals() {
-    for source in ["<table></p></table>", "<table></br></table>", "<table><tr></tr></table>",
-        "<select></p></select>", "<select></br></select>", "</p><svg></svg>"] {
-        assert!(parse_fragment(source, "div", true).is_err(), "{source}");
+fn stray_ends_make_elements_in_table_select_and_foreign_content() {
+    for (source, expected) in [("<table></p></table>", "<p></p><table></table>"), ("<table></br></table>", "<br></br><table></table>"),
+        ("<table><tr></tr></table>", "<table><tbody><tr></tr></tbody></table>"), ("<select></p></select>", "<select><p></p></select>"),
+        ("<select></br></select>", "<select><br></br></select>"), ("</p><svg></svg>", "<p></p><svg></svg>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
-    for source in ["<svg></p></svg>", "<svg></br></svg>", "<svg><g></p></g></svg>",
-        "<svg><g></br></g></svg>", "</p><svg><script>x</script></svg>"] {
-        assert!(parse_fragment(source, "template", true).is_err(), "{source}");
+    for (source, expected) in [("<svg></p></svg>", "<svg></svg><p></p>"), ("<svg></br></svg>", "<svg></svg><br></br>"),
+        ("<svg><g></p></g></svg>", "<svg><g></g></svg><p></p>"), ("<svg><g></br></g></svg>", "<svg><g></g></svg><br></br>"),
+        // Template content ignores an end tag before any other content.
+        ("</p><svg><script>x</script></svg>", "<svg><script>x</script></svg>")] {
+        assert_eq!(fragment_shape(source, "template"), expected, "{source}");
     }
     assert_eq!(children(&parse_fragment("</br>\0", "div", true).unwrap(), 0), ["br"]);
     let document = parse_fragment("<svg></svg></br></p>", "template", true).unwrap();
@@ -308,8 +311,9 @@ fn stray_ends_preserve_strict_table_svg_select_null_and_later_refusals() {
     assert_eq!(document.nodes[document.nodes[0].children[0]].namespace, Namespace::Svg);
     empty_native(&document, element(&document, "p"), "p");
     empty_native(&document, element(&document, "br"), "br");
-    for source in ["</p><table><tr></tr></table>", "</br><select><input></select>", "</p><p>A<listing>B"] {
-        assert!(parse_fragment(source, "div", false).is_err(), "{source}");
+    for (source, expected) in [("</p><table><tr></tr></table>", "<p></p><table><tbody><tr></tr></tbody></table>"),
+        ("</br><select><input></select>", "<br></br><select></select><input></input>"), ("</p><p>A<listing>B", "<p></p><p>A</p><listing>B</listing>")] {
+        assert_eq!(fragment_shape(source, "div"), expected, "{source}");
         let fresh = parse_fragment("</p></br>", "div", false).unwrap();
         assert_eq!(children(&fresh, 0), ["p", "br"]);
     }
@@ -336,14 +340,14 @@ fn stray_ends_charge_real_node_capacity_and_preserve_ordinary_depth_guards() {
     let limited = |source: &str, nodes| parse_internal(source, Some("div"), true,
         Some(LoadedTree { nodes, check_cancel: &|| Ok(()) }), None);
     assert_eq!(limited("</p></br>", 3).unwrap().nodes.len(), 3);
-    for limit in [1, 2] { assert!(limited("</p></br>", limit).unwrap_err().contains("node/depth limit")); }
+    for limit in [1, 2] { assert!(limited("</p></br>", limit).unwrap_err().contains("node limit")); }
     assert_eq!(parse_inert_html("<body></p></br>", 6, &|| Ok(())).unwrap().0.nodes.len(), 6);
     for limit in [4, 5] { assert!(parse_inert_html("<body></p></br>", limit, &|| Ok(())).unwrap_err().contains("node limit")); }
     let full = "</p>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
-    assert!(parse_fragment(&format!("{full}</br>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{full}</br>"), "div", true).unwrap_err().contains("node limit"));
     let deep = "<div>".repeat(MAX_DEPTH - 1);
-    assert!(parse_fragment(&format!("{deep}</p>"), "div", true).unwrap_err().contains("node/depth limit"));
+    assert!(parse_fragment(&format!("{deep}</p>"), "div", true).unwrap_err().contains("depth limit"));
     let void = parse_fragment(&format!("{deep}</br>"), "div", true).unwrap();
     assert_eq!(void.nodes.len(), MAX_DEPTH + 1);
     empty_native(&void, void.nodes.len() - 1, "br");
@@ -394,14 +398,10 @@ fn stray_ends_keep_initial_templates_after_text_leaves_and_exact_head_metadata()
             empty_native(&document, element(&document, "p"), "p");
             empty_native(&document, element(&document, "br"), "br");
         }
-        if prefix.starts_with("<noframes>") {
-            assert!(parse_fragment(&source, "template", true).is_err());
-        } else {
-            let document = parse_fragment(&source, "template", true).unwrap();
-            assert_eq!(children(&document, id(&document, "host")), ["template", "p", "br"], "{prefix}");
-            assert_eq!(elements(&document, "p").len(), 1);
-            assert_eq!(elements(&document, "br").len(), 1);
-        }
+        let document = parse_fragment(&source, "template", true).unwrap();
+        assert_eq!(children(&document, id(&document, "host")), ["template", "p", "br"], "{prefix}");
+        assert_eq!(elements(&document, "p").len(), 1);
+        assert_eq!(elements(&document, "br").len(), 1);
     }
     for scripting in [false, true] {
         let document = parse_fragment("A<!--marker--></template></p></br>B", "template", scripting).unwrap();
@@ -424,12 +424,8 @@ fn stray_ends_keep_template_exit_after_void_closed_and_consumed_original_starts(
             empty_native(&document, element(&document, "p"), "p");
             empty_native(&document, element(&document, "br"), "br");
         }
-        if retained.is_some() {
-            let document = parse_fragment(&source, "template", false).unwrap();
-            assert_eq!(children(&document, id(&document, "content")), expected, "{prefix}");
-        } else {
-            assert!(parse_fragment(&source, "template", false).is_err());
-        }
+        let document = parse_fragment(&source, "template", false).unwrap();
+        assert_eq!(children(&document, id(&document, "content")), expected, "{prefix}");
     }
     for prefix in ["<hr>", "<span></span>"] {
         let document = parse_fragment(&format!("{prefix}</template></p></br>"), "template", true).unwrap();
@@ -480,6 +476,6 @@ fn stray_ends_bound_template_state_by_open_depth_and_charge_only_real_nodes() {
     let limited = |nodes| parse_internal(exact, Some("template"), true,
         Some(LoadedTree { nodes, check_cancel: &|| Ok(()) }), None);
     assert_eq!(limited(3).unwrap().nodes.len(), 3);
-    assert!(limited(2).unwrap_err().contains("node/depth limit"));
-    assert!(parse_fragment(&"<template>".repeat(MAX_DEPTH), "template", true).unwrap_err().contains("node/depth limit"));
+    assert!(limited(2).unwrap_err().contains("node limit"));
+    assert!(parse_fragment(&"<template>".repeat(MAX_DEPTH), "template", true).unwrap_err().contains("depth limit"));
 }
