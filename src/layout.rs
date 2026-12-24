@@ -89,6 +89,9 @@ pub(crate) use offset_parent::{offset_parent_storage, offset_parent_work, Offset
 mod translate;
 #[path = "layout_geometry.rs"]
 mod geometry;
+#[cfg(test)]
+#[path = "layout_geometry_tests.rs"]
+mod geometry_tests;
 pub use geometry::{BorderRect, ClientBox, NodeGeometry};
 pub(crate) use geometry::VisualBorderRect;
 #[path = "layout_opacity.rs"]
@@ -585,6 +588,8 @@ impl std::ops::DerefMut for Layout {
 pub struct ViewportLayout {
     pub(crate) unpainted_backgrounds:Vec<(usize,css::BackgroundImage)>,
     pub(crate) has_hover_styles:bool,
+    /// The element under the pointer when this layout was made.
+    pub(crate) hover_node: Option<usize>,
     pub(crate) root_hit_node:Option<usize>,
     pub(crate) computed_properties: css::ComputedProperties,
     pub runs: Vec<TextRun>,
@@ -1751,7 +1756,9 @@ fn format_viewport(
     let root_hit_node=doc.nodes.first().and_then(|root|root.children.iter().copied().find(|&node|doc.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,NodeKind::Element{tag,..}if tag=="html"))&&styles.get(node).is_some_and(|s|s.display!=Display::None&&s.visible&&s.pointer_events)));
     let mut page = ViewportLayout {
         unpainted_backgrounds:Vec::new(),
-        has_hover_styles:has_hover,root_hit_node,
+        has_hover_styles:has_hover,
+        hover_node: doc.native_hover.get(),
+        root_hit_node,
         computed_properties,
         runs: Vec::new(),
         items: Vec::new(),

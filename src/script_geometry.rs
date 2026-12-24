@@ -19,6 +19,9 @@ mod offset_coordinates;
 #[cfg(test)]
 #[path="script_geometry_stylesheet_cache_tests.rs"]
 mod stylesheet_cache_tests;
+#[cfg(test)]
+#[path = "script_geometry_reuse_tests.rs"]
+mod reuse_tests;
 
 fn live_checked(forms: &Forms, node: usize) -> Option<bool> {
     forms.controls.get(&node)
@@ -43,6 +46,9 @@ pub struct Geometry {
     nodes: Arc<NodeGeometry>,
     /// Whether `nodes` still describes the document as it is.
     measured: bool,
+    /// The element under the pointer that the retained styles were computed
+    /// for, if they depend on it.
+    hover: Option<Option<usize>>,
     computed_properties: Option<crate::css::ComputedProperties>,
     stylesheet_cache: Option<crate::css::StylesheetCache>,
     scene_items: usize,
@@ -92,6 +98,7 @@ impl Geometry {
             fonts: fonts.clone(),
             nodes: Arc::default(),
             measured: false,
+            hover: None,
             computed_properties: None,
             stylesheet_cache: None,
             scene_items: 0,
@@ -253,6 +260,7 @@ impl Geometry {
         self.nested_scrolls_x = layout.nested_scrolls_x().clone();
         self.nodes = layout.shared_geometry();
         self.measured = true;
+        self.hover = layout.has_hover_styles.then_some(layout.hover_node);
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
         self.scene_items = layout.items.len();
@@ -269,7 +277,13 @@ impl Geometry {
         self.nodes.client_boxes.get(node).copied().flatten().filter(|_| self.measured)
     }
 
+    /// The pointer moves without telling scripts. Discard what depends on it.
+    fn follow_pointer(&mut self, doc: &Document) {
+        if self.hover.is_some_and(|node| node != doc.native_hover.get()) { self.invalidate(); }
+    }
+
     fn ensure_layout(&mut self, doc: &Document, forms: &Forms, host_work: &mut usize, copy_work: &mut usize) -> Result<(), String> {
+        self.follow_pointer(doc);
         if !self.measured {
             if self.remaining == 0 {
                 return Err(format!("DOM geometry layout limit reached ({} rebuilds per job).",self.limits.layouts_per_job));
@@ -333,6 +347,7 @@ impl Geometry {
     }
     pub(crate) fn presentation_snapshot(&mut self,doc:&Document,forms:&Forms,host_work:&mut usize,copy_work:&mut usize)->Result<&crate::css::ComputedProperties,String>{self.computed_snapshot_with_presentation(doc,forms,host_work,copy_work,true)}
     fn computed_snapshot_with_presentation(&mut self,doc:&Document,forms:&Forms,host_work:&mut usize,copy_work:&mut usize,presentation:bool)->Result<&crate::css::ComputedProperties,String>{
+        self.follow_pointer(doc);
         if self.computed_properties.as_ref().is_none_or(|snapshot|presentation&&!snapshot.has_presentation()) {
             if self.remaining == 0 {
                 return Err(format!("DOM geometry layout limit reached ({} rebuilds per job).", self.limits.layouts_per_job));
@@ -346,6 +361,7 @@ impl Geometry {
             let cascade = crate::css::compute_with_environment_and_properties_budgeted_cached(
                 doc, &self.styles, Some(&checked), Some(environment), &mut budget, self.stylesheet_cache.as_ref(),
             )?;
+            self.hover = cascade.has_hover.then(|| doc.native_hover.get());
             self.computed_properties = Some(cascade.computed_properties);
             self.stylesheet_cache = cascade.stylesheet_cache;
         }
@@ -414,6 +430,7 @@ impl Geometry {
         &mut self, doc: &Document, forms: &Forms, node: usize,
         host_work: &mut usize, copy_work: &mut usize,
     ) -> Result<Option<[f64; 2]>, String> {
+        self.follow_pointer(doc);
         if self.computed_properties.is_none() {
             self.ensure_layout(doc, forms, host_work, copy_work)?;
         }
