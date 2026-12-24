@@ -108,7 +108,7 @@ impl Engine<'_> {
                         meter.work(1)?;
                     }
                     scroll_affected[ancestor] = true;
-                    self.layout.scroll_heights[ancestor] = None;
+                    self.geometry.scroll_heights[ancestor] = None;
                     parent = self.parents[ancestor];
                 }
             }
@@ -118,11 +118,11 @@ impl Engine<'_> {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.work(children.len() + 1)?;
             }
-            self.layout.client_boxes[node] = None;
-            self.layout.border_rects[node] = None;
-            self.layout.scroll_heights[node] = None;
-            self.layout.offset_unavailable[node] = true;
-            self.layout.offset_parents[node] = OffsetParent::Unavailable;
+            self.geometry.client_boxes[node] = None;
+            self.geometry.border_rects[node] = None;
+            self.geometry.scroll_heights[node] = None;
+            self.geometry.offset_unavailable[node] = true;
+            self.geometry.offset_parents[node] = OffsetParent::Unavailable;
             for &child in children {
                 if self.parents.get(child) == Some(&Some(node))
                     && !affected[child]
@@ -133,8 +133,8 @@ impl Engine<'_> {
                 }
             }
         }
-        self.layout.incomplete_grid_nodes = affected;
-        self.layout.viewport_scroll_unavailable = true;
+        self.geometry.incomplete_grid_nodes = affected;
+        self.geometry.viewport_scroll_unavailable = true;
         Ok(())
     }
 
@@ -429,10 +429,7 @@ impl Engine<'_> {
         } else {
             self.leaves.images[span.start.leaves.images..span.end.leaves.images].iter()
                 .find(|image| image.node == child)
-                .and_then(|image| self.layout.client_boxes[child].map(|client| (
-                    image.x - client.padding[3] - client.left,
-                    image.width + client.width + client.left + client.right,
-                )))
+                .map(|image| (image.x - image.padding[3] - image.border[3], image.outer_width()))
         };
         let Some((actual_left, border_width)) = bounds else {
             // A zero-sized replaced item has no paint box. Other unknown boxes

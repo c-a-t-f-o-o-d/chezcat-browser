@@ -8,15 +8,6 @@ use super::*;
 #[path = "layout_translate_tests.rs"]
 mod tests;
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct VisualBorderRect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub fixed: bool,
-}
-
 struct Frame {
     node: usize,
     context: usize,
@@ -103,7 +94,7 @@ impl Engine<'_> {
     }
 
     fn resolve_translation(&self, node: usize, value: css::Transform) -> Option<[f64; 2]> {
-        let rect = self.layout.border_rects.get(node).copied().flatten();
+        let rect = self.geometry.border_rects.get(node).copied().flatten();
         let (x, y) = match value {
             css::Transform::None => return Some([0.0; 2]),
             css::Transform::Translate { x, y } => (x, y),
@@ -171,8 +162,8 @@ impl Engine<'_> {
         }
         let needed = (1..count).any(|node| {
             self.transformable(node)
-                && (self.layout.client_boxes[node].is_some()
-                    || self.layout.offset_unavailable[node])
+                && (self.geometry.client_boxes[node].is_some()
+                    || self.geometry.offset_unavailable[node])
                 && (!matches!(self.layout.computed_properties.read_transform(node), Ok(Some(css::Transform::None)) | Ok(None))
                     || !matches!(self.layout.computed_properties.read_translate(node), Ok(Some(css::Transform::None)) | Ok(None)))
         });
@@ -263,14 +254,14 @@ impl Engine<'_> {
         let mut order = Vec::with_capacity(count);
         let mut seen = vec![false; count];
         let mut stack = Vec::with_capacity(count);
-        self.layout.transform_translations = vec![None; count];
-        self.layout.visual_border_rects = vec![None; count];
-        self.layout.visual_unavailable = vec![true; count];
+        self.geometry.transform_translations = vec![None; count];
+        self.geometry.visual_border_rects = vec![None; count];
+        self.geometry.visual_unavailable = vec![true; count];
         for node in 1..count {
-            if !self.layout.offset_unavailable[node]
+            if !self.geometry.offset_unavailable[node]
                 || matches!(self.layout.computed_properties.read_transform(node), Ok(None))
             {
-                self.layout.visual_unavailable[node] = false;
+                self.geometry.visual_unavailable[node] = false;
             }
         }
         if count != 0 {
@@ -305,12 +296,12 @@ impl Engine<'_> {
                         // Without a measured reference/containing box, retain
                         // bounded visual fallback but never certify descendant
                         // geometry from a guessed transformed containing block.
-                        if active[node] && self.layout.border_rects[node].is_none() {
+                        if active[node] && self.geometry.border_rects[node].is_none() {
                             certain = false;
                         }
                         match self.resolve_translation(node, value) {
                             Some(delta) => {
-                                self.layout.transform_translations[node] =
+                                self.geometry.transform_translations[node] =
                                     Some(delta.map(|value| value / f64::from(self.zoom)));
                                 match self.resolve_translation(node, individual) {
                                     Some(extra) => {
@@ -359,16 +350,16 @@ impl Engine<'_> {
                 layer = node;
             }
             groups[node] = layer;
-            let raw = self.layout.border_rects[node].or_else(|| inline_rects.get(&node).copied());
+            let raw = self.geometry.border_rects[node].or_else(|| inline_rects.get(&node).copied());
             let no_box = raw.is_none()
-                && (!self.layout.offset_unavailable[node]
+                && (!self.geometry.offset_unavailable[node]
                     || matches!(
                         self.layout.computed_properties.read_transform(node),
                         Ok(None)
                     ));
-            self.layout.visual_unavailable[node] = !no_box && (raw.is_none() || !certain);
+            self.geometry.visual_unavailable[node] = !no_box && (raw.is_none() || !certain);
             if certain {
-                self.layout.visual_border_rects[node] = raw.map(|rect| VisualBorderRect {
+                self.geometry.visual_border_rects[node] = raw.map(|rect| VisualBorderRect {
                     x: f64::from(rect.x) + deltas[node][0],
                     y: f64::from(rect.y) + deltas[node][1],
                     width: f64::from(rect.width),
@@ -482,11 +473,11 @@ impl Engine<'_> {
         // Transforms expand overflow; they do not remove the original area.
         // Reuse the existing measured-area pass in rounded visual coordinates
         // and union its vertical extent with the retained untransformed area.
-        let previous_heights = self.layout.scroll_heights.clone();
-        let previous_widths = self.layout.scroll_widths.clone();
-        let previous_viewport = self.layout.viewport_scroll_height;
+        let previous_heights = self.geometry.scroll_heights.clone();
+        let previous_widths = self.geometry.scroll_widths.clone();
+        let previous_viewport = self.geometry.viewport_scroll_height;
         let visual = self
-            .layout
+            .geometry
             .border_rects
             .iter()
             .enumerate()
@@ -498,32 +489,32 @@ impl Engine<'_> {
                 })
             })
             .collect();
-        let raw = std::mem::replace(&mut self.layout.border_rects, visual);
+        let raw = std::mem::replace(&mut self.geometry.border_rects, visual);
         self.finish_scroll_heights(fixed_boxes);
-        self.layout.border_rects = raw;
-        for (height, previous) in self.layout.scroll_heights.iter_mut().zip(previous_heights) {
+        self.geometry.border_rects = raw;
+        for (height, previous) in self.geometry.scroll_heights.iter_mut().zip(previous_heights) {
             *height = match (*height, previous) {
                 (Some(now), Some(old)) => Some(now.max(old)),
                 _ => None,
             };
         }
-        for (width, previous) in self.layout.scroll_widths.iter_mut().zip(previous_widths) {
+        for (width, previous) in self.geometry.scroll_widths.iter_mut().zip(previous_widths) {
             *width = match (*width, previous) {
                 (Some(now), Some(old)) => Some(now.max(old)),
                 _ => None,
             };
         }
-        self.layout.viewport_scroll_height =
-            self.layout.viewport_scroll_height.max(previous_viewport);
+        self.geometry.viewport_scroll_height =
+            self.geometry.viewport_scroll_height.max(previous_viewport);
         if known
             .iter()
-            .zip(&self.layout.border_rects)
+            .zip(&self.geometry.border_rects)
             .any(|(known, rect)| !known && rect.is_some())
         {
-            self.layout.viewport_scroll_unavailable = true;
+            self.geometry.viewport_scroll_unavailable = true;
         }
         for node in 1..count {
-            if known[node] || self.layout.border_rects[node].is_none() {
+            if known[node] || self.geometry.border_rects[node].is_none() {
                 continue;
             }
             let mut current = Some(node);
@@ -534,17 +525,17 @@ impl Engine<'_> {
                     break;
                 };
                 if unknown_height {
-                    self.layout.scroll_heights[parent] = None;
+                    self.geometry.scroll_heights[parent] = None;
                 }
                 if unknown_width {
-                    self.layout.scroll_widths[parent] = None;
+                    self.geometry.scroll_widths[parent] = None;
                 }
                 // A measured clipping edge contains any visual overflow from
                 // this descendant. The clipper's own scroll area remains
                 // uncertain, but that uncertainty cannot reach its parent.
                 if let (Some(_), Some(_), Ok(Some(overflow))) = (
-                    self.layout.client_boxes[parent],
-                    self.layout.border_rects[parent],
+                    self.geometry.client_boxes[parent],
+                    self.geometry.border_rects[parent],
                     self.layout.computed_properties.read_overflow(parent),
                 ) {
                     unknown_height &= !overflow.clips_y();

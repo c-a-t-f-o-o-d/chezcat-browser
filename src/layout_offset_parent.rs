@@ -59,7 +59,7 @@ impl Engine<'_> {
         // though they cannot be reached by the renderer traversal below.
         for node in 1..count {
             if self.layout.computed_properties.read_position(node) == Ok(None) {
-                self.layout.offset_parents[node] = OffsetParent::None;
+                self.geometry.offset_parents[node] = OffsetParent::None;
             }
         }
         let mut seen = vec![false; count];
@@ -84,10 +84,10 @@ impl Engine<'_> {
             let transform = if has_transforms && self.transformable(node) {
                 self.layout.computed_properties.read_transform(node)
             } else { Ok(Some(css::Transform::None)) };
-            let has_box = self.layout.client_boxes[node].is_some() || self.inline_boxes[node];
-            let no_box = !has_box && !self.layout.offset_unavailable[node];
+            let has_box = self.geometry.client_boxes[node].is_some() || self.inline_boxes[node];
+            let no_box = !has_box && !self.geometry.offset_unavailable[node];
             if matches!(entry.kind, NodeKind::Element { .. }) && node != 0 {
-                self.layout.offset_parents[node] =
+                self.geometry.offset_parents[node] =
                     if Some(node) == root || Some(node) == body || no_box || position == Ok(None) {
                         OffsetParent::None
                     } else if has_box {

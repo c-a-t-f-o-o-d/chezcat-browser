@@ -634,19 +634,10 @@ impl Engine<'_> {
             y,
             width,
             height,
+            padding,
+            border,
             presentation: self.image_presentation(node, style),
             radius,
-        });
-        // Keep resolved edges here; finish_client_boxes adds the final content
-        // dimensions, which flex layout may still change.
-        self.layout.client_boxes[node] = Some(ClientBox {
-            width: padding[3] + padding[1],
-            height: padding[0] + padding[2],
-            left: border[3],
-            top: border[0],
-            right: border[1],
-            bottom: border[2],
-            padding,
         });
         self.used_margins.insert(node,margin);
         self.atoms.push(Atom {

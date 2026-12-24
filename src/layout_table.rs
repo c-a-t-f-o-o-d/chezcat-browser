@@ -181,7 +181,7 @@ impl Engine<'_> {
         link: Option<usize>,
         depth: usize,
         width: i32,
-    ) {
+    ) -> Vec<(usize, ClientBox)> {
         let rows = self.table_rows(index);
         if rows.is_empty() {
             for &child in self.layout_children(index) {
@@ -189,7 +189,7 @@ impl Engine<'_> {
                     self.walk(child, link, depth + 1);
                 }
             }
-            return;
+            return Vec::new();
         }
         let columns = self.table_columns(&rows, depth);
         let gaps = style
@@ -347,16 +347,10 @@ impl Engine<'_> {
                 .min(MAX_HEIGHT);
             self.flow.x = left;
         }
-        for (node, (top, bottom)) in group_extents {
-            self.layout.client_boxes[node] = Some(ClientBox {
-                width: row_width,
-                height: (bottom - top).max(0),
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-                padding: [0; 4],
-            });
-        }
+        group_extents.into_iter().map(|(node, (top, bottom))| (node, ClientBox {
+            width: row_width,
+            height: (bottom - top).max(0),
+            ..ClientBox::default()
+        })).collect()
     }
 }

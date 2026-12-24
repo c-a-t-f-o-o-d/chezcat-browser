@@ -89,7 +89,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn finish_reached_limit(&self) {
-        if let Some(node) = self.layout.incomplete_grid_nodes.iter().position(|&incomplete| incomplete) {
+        if let Some(node) = self.geometry.incomplete_grid_nodes.iter().position(|&incomplete| incomplete) {
             self.reached(LayoutLimit::Grid, node);
         }
     }

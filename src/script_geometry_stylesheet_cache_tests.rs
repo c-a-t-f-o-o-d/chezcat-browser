@@ -51,7 +51,7 @@ fn stylesheet_cache_geometry_sync_keeps_parse_reuse_across_live_invalidations_wi
     for value in ["1", "0.5", "1", "0.5"] {
         inline(&mut doc, node, &format!("opacity:{value}"));
         geometry.invalidate();
-        assert!(geometry.boxes.is_none() && geometry.computed_properties.is_none());
+        assert!(!geometry.measured && geometry.computed_properties.is_none());
         let before = (work, copies);
         let result = geometry
             .computed_snapshot(&doc, &forms, &mut work, &mut copies)
@@ -61,7 +61,7 @@ fn stylesheet_cache_geometry_sync_keeps_parse_reuse_across_live_invalidations_wi
             Some(value.parse().unwrap())
         );
         assert!(
-            geometry.boxes.is_none(),
+            !geometry.measured,
             "style-only queries do not create fabricated geometry"
         );
         assert!(source_cache.shares_rules(geometry.stylesheet_cache.as_ref().unwrap()));
