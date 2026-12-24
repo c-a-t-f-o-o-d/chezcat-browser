@@ -16859,3 +16859,7 @@ mod css_raw_priority_tests;
 #[cfg(test)]
 #[path="script_html_tree_tests.rs"]
 mod html_tree_tests;
+
+#[cfg(test)]
+#[path = "script_binding_facts_tests.rs"]
+mod binding_facts_tests;

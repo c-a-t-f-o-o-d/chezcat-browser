@@ -46,6 +46,9 @@ mod http;
 mod image;
 mod image_data;
 mod image_selection;
+// The first converted interface removes this allowance.
+#[allow(dead_code)]
+mod interface_description;
 mod javascript;
 mod jpeg;
 mod layout;

@@ -274,6 +274,41 @@ impl Runtime {
 }
 
 #[cfg(test)]
+impl Runtime {
+    pub(crate) fn global_for_test(&mut self, name: &str) -> Option<Value> {
+        self.binding_value(self.global_environment, name).ok()
+    }
+
+    /// The host members of a constructor's prototype, in installation order:
+    /// name, operations of the method or of the getter and setter, whether it
+    /// is an accessor, and the length of the last function.
+    pub(crate) fn installed_members_for_test(&mut self, interface: &str) -> Vec<(String, Vec<&'static str>, bool, usize)> {
+        let Some(Value::Function(constructor)) = self.global_for_test(interface) else { return Vec::new() };
+        let Ok(Value::Object(prototype)) = self.own_property(self.function_properties[constructor], "prototype") else { return Vec::new() };
+        let mut names: Vec<_> = self.objects[prototype].properties.iter().filter_map(|(name, property)| Some((property.order, name.as_scalar()?.to_owned()))).collect();
+        names.sort();
+        let mut members = Vec::new();
+        for (_, name) in names {
+            if name == "constructor" { continue; }
+            for setter in [false, true] { self.materialize_host_accessor(prototype, &name, setter).unwrap(); }
+            let accessor = self.objects[prototype].properties[name.as_str()].accessor.clone();
+            let functions = match &accessor {
+                Some(pair) => vec![pair.get, pair.set],
+                None => match self.own_property(prototype, &name) { Ok(Value::Function(id)) => vec![Some(id)], _ => continue },
+            };
+            let (mut operations, mut length) = (Vec::new(), 0);
+            for id in functions.into_iter().flatten() {
+                let Some(Function::Host { method, .. }) = self.functions.get(id) else { continue };
+                operations.push(*method);
+                if let Ok(Value::Number(number)) = self.own_property(self.function_properties[id], "length") { length = number as usize; }
+            }
+            if !operations.is_empty() { members.push((name, operations, accessor.is_some(), length)); }
+        }
+        members
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn param_runtime()->(Runtime,usize){
