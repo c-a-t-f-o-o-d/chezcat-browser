@@ -112,7 +112,7 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),shap
         &mut app.forms,
         "shape.style.fill='url(https://unrequested.invalid/paint)';",
     );
-    assert_eq!(denied.errors, 1, "CSSOM URL guard must precede mutation");
+    assert_eq!(denied.errors, 0, "an unsupported paint value is ignored");
     app.reflow_preserving_drag();
     assert_eq!(pixel(&mut app), 0xa04010);
 

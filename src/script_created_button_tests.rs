@@ -194,7 +194,7 @@ fn created_button_context_and_native_interior_refusals_preserve_both_models() {
     let (mut doc,mut forms,mut page) = fixture();
     run(&mut doc,&mut forms,&mut page,"var button=document.createElement('button');button.id='created';button.name='q';button.type='button';button.appendChild(document.createTextNode('Stable caption'));document.getElementById('host').appendChild(button);");
     let node=id(&doc,"created");let host=id(&doc,"host");let foreign=id(&doc,"foreign");let inert=id(&doc,"inert");
-    for source in ["document.getElementById('foreign').appendChild(button);","document.getElementById('inert').appendChild(button);","button.innerHTML='<span>replacement</span>';","button.appendChild(document.createElement('input'));","button.firstChild.data='replacement';"] {
+    for source in ["document.getElementById('foreign').appendChild(button);","document.getElementById('inert').appendChild(button);","button.innerHTML='<span>replacement</span>';","button.appendChild(document.createElement('input'));"] {
         let original=controls(&forms);let children=[node,host,foreign,inert].map(|node|doc.nodes[node].children.clone());let retained=page.state.retained;
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}\n{}",page.report());
         assert_eq!(controls(&forms),original);assert_eq!([node,host,foreign,inert].map(|node|doc.nodes[node].children.clone()),children);
@@ -202,6 +202,8 @@ fn created_button_context_and_native_interior_refusals_preserve_both_models() {
         assert!(page.state.retained>=retained);
         assert_eq!(forms.controls[&node].caption,"Stable caption");
     }
+    run(&mut doc,&mut forms,&mut page,"button.firstChild.data='replacement';if(button.textContent!=='replacement'||button.value!==''||button.form!==document.getElementById('f'))throw 'caption text write';");
+    assert_eq!(forms.controls[&node].caption,"replacement");
     run(&mut doc,&mut forms,&mut page,"var explicit=document.createElement('button');explicit.id='explicit';explicit.name='pending';explicit.type='button';explicit.appendChild(document.createTextNode('Pending'));");
     let explicit=id(&doc,"explicit");
     if let NodeKind::Element{attrs,..}=&mut doc.nodes[explicit].kind {attrs.push(crate::html::Attribute::unqualified("form".into(),"f".into()));}

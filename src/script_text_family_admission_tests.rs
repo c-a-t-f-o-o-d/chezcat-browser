@@ -57,8 +57,19 @@ fn native_text_family_admission_email_url_type_first_admits_native_editor(){
 }
 #[test]
 fn native_text_family_admission_other_input_states_remain_refused(){
- for kind in ["file","number","range","color","date","submit","button"]{
+ for kind in ["number","range","color","date","submit","button"]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.createElement('input');x.id='fresh';var initialType=x.type;");let x=node(&d,"fresh");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len());p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{kind}");assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len()),before,"{kind}");assert!(!f.controls.contains_key(&x),"{kind}");
   run(&mut d,&mut f,&mut p,&format!("x.type='password';if(x.type!=='password')throw 'fresh valid admission after {kind}';"));assert!(f.controls[&x].password,"{kind}");
  }
+}
+#[test]
+fn native_text_family_admission_file_type_keeps_no_text_value(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var x=document.createElement('input');x.id='fresh';x.type='file';
+if(x.type!=='file'||x.value!==''||x.getAttribute('type')!=='file')throw 'file type';
+var refused='';try{x.value='C:\\secret.txt';}catch(e){refused=e.name;}
+if(refused!=='InvalidStateError'||x.value!=='')throw 'a script cannot name a file '+refused;
+x.value='';document.getElementById('host').appendChild(x);if(x.form!==document.getElementById('form')||x.value!=='')throw 'connected file input';
+"#);
+ let x=node(&d,"fresh");assert_eq!(f.controls[&x].kind,Kind::Unsupported);assert_eq!(f.controls[&x].value.text(),"");
 }

@@ -516,7 +516,8 @@ fn created_text_input_fragment_internal_fresh_payload_splice_checks_combined_ret
     let connected = doc.nodes.connections();
     let retained = page.state.retained;
     let commits = page.state.dom_commits;
-    let one_native = 2 + 3 + 3 + 3 * std::mem::size_of::<char>();
+    // Name, default text and the live text, which is held as characters.
+    let one_native = 2 + 3 + 3 * std::mem::size_of::<char>();
     let links=(doc.nodes[host].children.len()+inputs.len())*size_of::<usize>()-child_link_bytes(&doc.nodes[host].children);
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
     bridge.doc.nodes[donor].namespace = crate::html::Namespace::UnknownForeign;

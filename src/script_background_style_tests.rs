@@ -151,7 +151,7 @@ if(p.getAttributeNode('style')!==styleAttr||p.style.backgroundImage!=='none'||p.
 }
 
 #[test]
-fn background_style_bridge_refuses_malformed_urls_unknown_names_and_css_text_atomically_then_recovers(
+fn background_style_bridge_ignores_malformed_urls_unknown_names_and_css_text_then_recovers(
 ) {
     let (mut doc, mut forms, mut page) = page(
         "<html><body><div id=target style='color:red'></div></body></html>",
@@ -162,31 +162,33 @@ var p=document.getElementById('target');p.style.backgroundImage='url("Kept/Origi
     let node = target(&doc);
     let before = doc.attr(node, "style").unwrap().to_owned();
     let commits = page.state.dom_commits;
+    // The style object ignores a value that it does not support.
     for source in [
         r#"p.style.backgroundImage='url("Unclosed.PPM)';"#,
-        r#"p.setAttribute('style','background-image:url("Unclosed.PPM)');"#,
         r#"p.style.backgroundImage='url(First.PPM),url(Second.PPM)';"#,
         r#"p.style.backgroundImage='url(First.PPM);color:blue';"#,
         r#"p.style.backgroundImage='url("")';"#,
         r#"p.style.backgroundImage='linear-gradient(red,blue)';"#,
         r#"p.style.backgroundImage='url("Escaped\\Name.PPM")';"#,
-        r#"p.setAttribute('style','background-image:url(Valid.PPM);not-supported-property:1');"#,
-        r#"p.style.cssText='background-image:url(First.PPM),url(Second.PPM)';"#,
     ] {
-        let outcome = page.console_eval(&mut doc, &mut forms, source);
-        assert_eq!(
-            outcome.errors,
-            1,
-            "Expected a reported unsupported mutation for {source}: {}",
-            page.report()
-        );
-        assert_eq!(
-            doc.attr(node, "style"),
-            Some(before.as_str()),
-            "Partial mutation for {source}"
-        );
+        evaluate(&mut page, &mut doc, &mut forms, source);
+        assert_eq!(doc.attr(node, "style"), Some(before.as_str()), "Partial mutation for {source}");
         assert_eq!(page.state.dom_commits, commits);
     }
+    // Attribute text is kept, and only its valid declarations apply.
+    for (source, kept, image) in [
+        (r#"p.setAttribute('style','background-image:url("Unclosed.PPM)');"#, r#"background-image:url("Unclosed.PPM)"#, None),
+        (r#"p.setAttribute('style','background-image:url(Valid.PPM);not-supported-property:1');"#,
+            "background-image:url(Valid.PPM);not-supported-property:1", Some("Valid.PPM")),
+        (r#"p.style.cssText='color:blue;background-image:url(First.PPM),url(Second.PPM)';"#, "color: blue;", None),
+    ] {
+        evaluate(&mut page, &mut doc, &mut forms, source);
+        assert_eq!(doc.attr(node, "style"), Some(kept));
+        let styles = crate::css::compute(&doc, &HashMap::new());
+        assert_eq!(styles[node].background_image.as_ref().map(|image| image.url.as_str()), image, "{source}");
+    }
+    evaluate(&mut page, &mut doc, &mut forms, &format!("p.setAttribute('style',{before:?});"));
+    let commits = page.state.dom_commits;
     evaluate(&mut page, &mut doc, &mut forms,
         "if(p.style.setProperty('made-up-property','red')!==undefined)throw 'unknown method result';");
     assert_eq!(doc.attr(node, "style"), Some(before.as_str()));

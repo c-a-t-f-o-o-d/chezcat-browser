@@ -751,9 +751,6 @@ mod tests {
         // Functional owner/realm cases must admit the real native IDL surface.
         start_with_page(source,policy,Page::with_limits(crate::javascript::limits::BROWSER))
     }
-    fn start_small(source:&str,policy:&crate::csp::PolicySet)->(Document,Forms,Page,Outcome) {
-        start_with_page(source,policy,Page::for_test())
-    }
     fn start_with_page(source:&str,policy:&crate::csp::PolicySet,mut page:Page)->(Document,Forms,Page,Outcome) {
         let mut doc = crate::html::parse("<html><head></head><body><p>Original frame fixture</p></body></html>");
         doc.scripting_enabled = true;
@@ -2252,7 +2249,9 @@ document.title='native-child-instanceof-ok';
         {
             let bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};
             assert_eq!(bridge.instance_ancestry(window(0)+7).and_then(|a|a.constructor),Some((window(0),"History")));
-            for handle in [window(0)+3,window(0)+8,window(1)+1,node_handle(bridge.doc.nodes.len()+99)] {
+            // The list of ancestor origins is an object of the child realm.
+            assert_eq!(bridge.instance_ancestry(window(0)+8).map(|a|a.window),Some(window(0)));
+            for handle in [window(0)+3,window(0)+9,window(1)+1,node_handle(bridge.doc.nodes.len()+99)] {
                 assert!(bridge.instance_ancestry(handle).is_none());
             }
         }
@@ -2811,17 +2810,20 @@ document.title='deferred-ok';
     #[test]
     fn first_deferred_access_in_nested_foreign_calls_is_bounded_on_one_mib() {
         std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            use crate::javascript::limits::{Capacities, Limits, CAPACITY_REGRESSION};
+            // The interfaces of three realms alone hold about a thousand functions.
+            let limits = Limits { capacity: Capacities { functions: 1536, ..CAPACITY_REGRESSION.capacity }, ..CAPACITY_REGRESSION };
             let source = format!("{CREATE}var child=w.Function('n','parent','if(n>0)return parent(n-1);return new Uint8Array([42])[0];');function parent(n){{return child(n,parent);}}if(parent(3)!==42)throw 'nested deferred allocation';");
-            let (mut doc, mut forms, mut page, result) = start_small(&source, &crate::csp::PolicySet::default());
+            let (mut doc, mut forms, mut page, result) = start_with_page(&source, &crate::csp::PolicySet::default(), Page::with_limits(limits));
             assert_eq!(result.errors, 0, "{}", page.report());
-            // Keep the previous capacity witness as a successful case: unused
-            // method deferral leaves room for its real second child URL.
+            // Unused methods stay deferred, so a second child with its real
+            // URL fits below the finite function count of this fixture.
             let result = page.console_eval(&mut doc, &mut forms, "document.body.removeChild(f);document.body.appendChild(f);var other=f.contentWindow;other.Function('return new URL(\"https://example.test/\");')();");
             assert_eq!(result.errors, 0, "{}", page.report());
             let result = page.console_eval(&mut doc, &mut forms, "if(other.Function('return new URL(\"https://example.test/\").href;')()!=='https://example.test/')throw 'second child URL';");
             assert_eq!(result.errors, 0, "{}", page.report());
             // An intentional fresh-identity workload still exhausts the same
-            // aggregate 1,024-function cap. No callable memoization or cap raise.
+            // aggregate function count of the fixture.
             let result = page.console_eval(&mut doc, &mut forms, "for(var i=0;i<1100;i++){(function(){return 1;})();}");
             assert_eq!(result.errors, 1, "{}", page.report());
             assert!(page.report().contains("limit"), "{}", page.report());

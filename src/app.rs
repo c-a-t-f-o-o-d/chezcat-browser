@@ -5462,7 +5462,7 @@ mod tests {
         let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.backgroundOrigin='not-a-box';");assert_eq!(result.errors,0);app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"invalid longhand preserves shorthand image positioning");
         let before=app.document.attr(nodes[1],"style").unwrap().to_owned();
         let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,"s.cssText='background:border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box';");
-        assert_eq!(result.errors,1,"existing indexed full shorthand refusal retained");assert_eq!(app.document.attr(nodes[1],"style"),Some(before.as_str()));app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"refused full shorthand mutation preserves pixels");
+        assert_eq!(result.errors,0,"a block keeps the whole shorthand");assert_ne!(before,"");assert_eq!(app.document.attr(nodes[1],"style"),Some("background: border-box url(Boxes.PPM) left top / 50% 100% no-repeat content-box;"));app.reflow();let frame=app.draw();assert_eq!(frame.pixels[(app.content_top()+y) as usize*frame.width+(rect.width/4+4) as usize],0x3366cc,"the equal shorthand paints the same pixels");
     }
 
     #[test]

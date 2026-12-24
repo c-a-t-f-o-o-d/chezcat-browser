@@ -24,15 +24,6 @@ impl CaptionReplacement {
     }
 }
 
-pub(super) fn element_node_name(doc: &Document, node: usize) -> String {
-    let local = tag(doc, node);
-    if doc.nodes[node].namespace == crate::html::Namespace::Svg {
-        local.to_owned()
-    } else {
-        local.to_ascii_uppercase()
-    }
-}
-
 pub(super) fn node_mutation_method(name: &str) -> bool {
     crate::javascript::NODE_MUTATION_METHODS.iter().any(|&(method, _)| method == name)
 }
@@ -773,7 +764,7 @@ impl Bridge<'_> {
                         NodeKind::Text(_) => "#text",
                         NodeKind::Cdata(_) => "#cdata-section",
                         NodeKind::Comment(_) => "#comment",
-                        _ => return self.string(&element_node_name(self.doc, node)).map(Some),
+                        _ => return self.element_name_get(node, property).map(Some),
                     };
                     return self.string(name).map(Some);
                 }
@@ -1879,11 +1870,30 @@ impl Bridge<'_> {
             if option_bytes!=0 && self.state.retained.checked_add(text.capacity()).and_then(|n|n.checked_add(option_bytes)).is_none_or(|n|n>self.state.retained_limit) {
                 return Err("CharacterData OPTION combined scratch allowance exhausted.".into());
             }
+            // The label of a native button is the text inside it.
+            let mut labelled = false;
+            let mut ancestor = if renders_text { self.doc.nodes.parent(node) } else { None };
+            while let Some(index) = ancestor {
+                self.state.work(1)?;
+                if self.native_button(index) {
+                    self.state.work(self.doc.nodes.len())?;
+                    labelled = true;
+                }
+                ancestor = self.doc.nodes.parent(index);
+            }
             self.state.prepare_range_changes(1,0)?;
             self.state.replace_storage(old_bytes, text.capacity(), text.used_bytes())?;
             if let Some((offset,removed,inserted))=splice{self.state.ranges_splice_data(object,offset,removed,inserted);}else{self.state.ranges_replace_data(node);}
             self.doc.nodes.set_text(node, text).expect("character data was checked above");
             if let Some(plan) = option_content { plan.commit(self.forms); }
+            let mut ancestor = if labelled { self.doc.nodes.parent(node) } else { None };
+            while let Some(index) = ancestor {
+                if self.native_button(index) {
+                    let control = self.forms.controls.get_mut(&index).expect("native button");
+                    control.caption = forms::caption(self.doc, index, control.kind);
+                }
+                ancestor = self.doc.nodes.parent(index);
+            }
             self.state.dom_committed();
             self.state.invalidate_pi_attributes(object);
             if self.doc.nodes.connected(node) && renders_text {
@@ -2144,6 +2154,11 @@ mod button_text_mutation_tests {
         let changed = page.console_eval(&mut doc, &mut forms,
             "var button=document.getElementById('go'),leaf=button.firstChild,nested=button.lastChild.firstChild;leaf.data='Ready';nested.data='Changed';if(button.textContent!=='ReadyChanged'||button.firstChild!==leaf||leaf.parentNode!==button||nested.parentNode!==button.lastChild)throw 'button leaf text';");
         assert_eq!(changed.errors, 0, "{}", page.report());
+        let go = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("go")).unwrap();
+        assert_eq!(forms.controls[&go].caption, "ReadyChanged");
+        let spliced = page.console_eval(&mut doc, &mut forms, "leaf.replaceData(0,5,'Set ');nested.appendData('!');leaf.nodeValue+='to ';");
+        assert_eq!(spliced.errors, 0, "{}", page.report());
+        assert_eq!(forms.controls[&go].caption, "Set to Changed!");
         let before = format!("{:?}", doc.nodes);
         let refused = page.console_eval(&mut doc, &mut forms,
             "document.getElementById('guard').firstChild.data='Changed';");

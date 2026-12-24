@@ -149,7 +149,7 @@ fn autonomous_element_identity_preserves_namespace_owner_and_native_guards() {
         let handle = node_handle(id(&doc, name));
         let bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
         assert_eq!(bridge.concrete_html_interface(handle), (name == "reserved").then_some("HTMLUnknownElement"), "{name}");
-        assert_eq!(bridge.element_expando_receiver(handle), name == "reserved", "{name}");
+        assert_eq!(bridge.element_expando_receiver(handle), name != "hidden", "{name}");
     }
     run(&mut doc, &mut forms, &mut page, r#"
 var notice=document.getElementById('custom'), C=HTMLElement, proto=C.prototype;
@@ -179,10 +179,9 @@ if(read(notice)!==C||w.HTMLElement===C||notice instanceof w.HTMLElement||
    Object.getPrototypeOf(w.document.body)!==w.HTMLBodyElement.prototype)
     throw 'genuine owner prototype';
 "#);
+    run(&mut doc,&mut forms,&mut page,"var picture=document.getElementById('opaque'),foreign=document.getElementById('foreign');if(Object.getPrototypeOf(picture)!==HTMLPictureElement.prototype)throw 'picture prototype';foreign.entry=5;if(foreign.entry!==5||Object.getPrototypeOf(foreign)!==SVGElement.prototype||foreign instanceof HTMLElement)throw 'SVG element own key';");
     for source in [
-        "Object.getPrototypeOf(document.getElementById('opaque'));",
         "Object.setPrototypeOf(notice,{});",
-
     ] {
         assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 1, "{source}");
     }
@@ -688,18 +687,17 @@ Object.defineProperty(button,tag,{configurable:true,get:function(){tags++;return
 }
 
 #[test]
-fn dom_object_string_protocol_unrelated_opaque_types_and_shared_copy_failure_recover() {
+fn dom_object_string_protocol_picture_tag_and_shared_copy_failure_recover() {
     let (mut doc, mut forms, mut page) = fixture();
     let commits = page.state.dom_commits;
     run(&mut doc,&mut forms,&mut page,"var opaque=document.getElementById('opaque');if(button.toString()!=='[object HTMLButtonElement]'||list.toString()!=='[object HTMLUListElement]')throw 'admitted concrete controls';");
     for source in [
-        "Object.getPrototypeOf(opaque);",
-        "opaque[Symbol.toStringTag];",
-        "stringify.call(opaque);",
-        "opaque.toString();",
+        "if(Object.getPrototypeOf(opaque)!==HTMLPictureElement.prototype)throw 'prototype';",
+        "if(opaque[Symbol.toStringTag]!=='HTMLPictureElement')throw 'tag';",
+        "if(stringify.call(opaque)!=='[object HTMLPictureElement]')throw 'call';",
+        "if(opaque.toString()!=='[object HTMLPictureElement]')throw 'method';",
     ] {
-        let out = page.console_eval(&mut doc, &mut forms, source);
-        assert_eq!(out.errors, 1, "{source}\n{}", page.report());
+        run(&mut doc, &mut forms, &mut page, source);
         assert_eq!(page.state.dom_commits, commits);
         kept(&doc, &forms, &mut page);
     }

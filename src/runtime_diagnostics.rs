@@ -48,6 +48,16 @@ mod tests {
     }
 
     #[test]
+    fn uncaught_dom_exception_reports_its_name_and_message_without_page_getters() {
+        let mut runtime = Runtime::for_test();
+        let error = runtime.execute("var hits=0,e=new DOMException('No such child.','NotFoundError');\
+            Object.defineProperty(e,'message',{get:function(){hits++;return 'altered';}});throw e;", &mut NoHost).unwrap_err();
+        assert!(error.contains("Uncaught exception: NotFoundError: No such child."), "{error}");
+        runtime.begin_job();
+        assert_eq!(runtime.execute("hits;", &mut NoHost).unwrap().to_number(), 0.0);
+    }
+
+    #[test]
     fn console_native_error_bounded_utf8_output_copy_refusal_and_recovery_do_not_allocate_script_state() {
         let mut runtime=Runtime::for_test();
         let error=runtime.execute("var e;try{null.missing;}catch(x){e=x;}e;",&mut NoHost).unwrap();
@@ -207,6 +217,9 @@ impl Runtime {
     pub(super) fn diagnostic_value(&self, value: &Value) -> String {
         if let Value::Object(id) = value {
             if let Some(object) = self.objects.get(*id) {
+                if let Some(data) = &object.dom_exception {
+                    return format!("{}: {}", bounded(data.name.as_str()), bounded(data.message.as_str()));
+                }
                 if let Some(kind) = object.error_name {
                     if let Some(property) = object.properties.get("message") {
                         if property.getter.is_none() && property.accessor.is_none() {

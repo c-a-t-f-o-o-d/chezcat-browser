@@ -88,10 +88,11 @@ fn native_grid_alignment_css_whitespace_and_vertical_tab_boundaries(){
   for bad in [r"'safe\u000bright'",r"'\u000bright'",r"'right\u000b'"] {
    run(&mut d,&mut f,&mut p,&format!("var property='{property}';style.cssText=property+':center';var before=target.getAttribute('style');"));
    let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();let before=d.attr(n,"style").unwrap().to_owned();let commits=p.state.dom_commits;
-   // The existing ordinary value guard rejects VT before normalization. Do not weaken it.
-   for operation in [format!("style.setProperty(property,{bad});"),format!("style.{}={bad};",if property=="justify-items"{"justifyItems"}else{"justifySelf"}),format!("target.setAttribute('style',property+':center;'+property+':'+{bad});")] {
-    assert_eq!(p.console_eval(&mut d,&mut f,&operation).errors,1,"{operation}");assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
+   // A vertical tab is not CSS white space, so each value is invalid.
+   for operation in [format!("style.setProperty(property,{bad});"),format!("style.{}={bad};",if property=="justify-items"{"justifyItems"}else{"justifySelf"})] {
+    run(&mut d,&mut f,&mut p,&operation);assert_eq!(d.attr(n,"style"),Some(before.as_str()));assert_eq!(p.state.dom_commits,commits);
    }
+   run(&mut d,&mut f,&mut p,&format!("target.setAttribute('style',property+':center;'+property+':'+{bad});if(style.getPropertyValue(property)!=='center'||style.length!==1)throw 'attribute text keeps the valid declaration';"));
    run(&mut d,&mut f,&mut p,&format!("style.cssText=property+':center;'+property+':'+{bad};if(style.getPropertyValue(property)!=='center'||style.length!==1)throw 'invalid text control';"));
    // Existing authored attribute input must not turn a malformed later value into a winner.
    let raw=match bad {r"'safe\u000bright'"=>"safe\u{b}right",r"'\u000bright'"=>"\u{b}right",_=>"right\u{b}"};
