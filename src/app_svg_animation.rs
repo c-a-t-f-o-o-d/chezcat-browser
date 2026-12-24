@@ -1,13 +1,21 @@
-//! Drawings of the page that animation elements change over time. A new frame
+//! Drawings and picture files of the page that change over time. A new frame
 //! replaces pixels only, and never parses, scripts or reflows the page.
 use super::*;
-use crate::image::{Drawing, SvgTimeline};
+use crate::image::{Animation, Drawing, SvgTimeline};
 use crate::paint::ClipRect;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 type Images = HashMap<usize, Arc<Bitmap>>;
+
+/// Where a page shows a picture of a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Layer { Image, Background }
+pub(super) type Key = (usize, Layer);
+
+/// Moving picture files and when they began.
+pub(super) type Films = HashMap<Key, (Arc<Animation>, Instant)>;
 
 /// The shortest time between two frames.
 const PACE: Duration = Duration::from_millis(16);
@@ -16,54 +24,119 @@ const PATIENCE: Duration = Duration::from_millis(250);
 /// New frames start until this time has passed. The others wait a turn.
 const TURN: Duration = Duration::from_millis(12);
 
+enum Reel {
+    Drawing(Arc<Drawing>),
+    File(Arc<Animation>, Instant),
+    /// A file with all its frames.
+    Frames(animation::Playback),
+}
+
 struct Motion {
-    drawing: Arc<Drawing>,
+    reel: Reel,
     timeline: RefCell<Option<SvgTimeline>>,
+    /// The time of the frame, for drawings.
+    time: Option<f64>,
     shown: Option<Arc<Bitmap>>,
     due: Option<Instant>,
 }
 
-/// The moving drawings of one document.
+/// The moving pictures of one document.
 #[derive(Default)]
 pub(super) struct Motions {
-    nodes: HashMap<usize, Motion>,
+    nodes: HashMap<Key, Motion>,
     /// Frames leave most of the time to the rest of the page.
     rest: Option<Instant>,
 }
 
+/// The current pictures of a page.
+pub(super) struct Pictures<'a> {
+    pub(super) images: &'a mut Images,
+    pub(super) backgrounds: &'a mut Images,
+}
+
+impl Pictures<'_> {
+    fn layer(&mut self, layer: Layer) -> &mut Images {
+        match layer { Layer::Image => self.images, Layer::Background => self.backgrounds }
+    }
+}
+
+/// What a turn has drawn.
+#[derive(Default)]
+pub(super) struct Drawn {
+    pub(super) changed: Vec<Key>,
+    /// The times of drawings, for the pointer.
+    pub(super) times: Vec<(usize, f64)>,
+    pub(super) failed: Option<String>,
+}
+
+/// Tell the drawings of a page which frames it shows.
+pub(super) fn show(page: &layout::ViewportLayout, times: &[(usize, f64)]) {
+    for (node, time) in times {
+        if let Some(drawing) = page.drawings.get(node) { drawing.show(*time); }
+    }
+}
+
 impl Motion {
+    fn new(reel: Reel, now: Instant) -> Self { Self { reel, timeline: RefCell::new(None), time: None, shown: None, due: Some(now) } }
+
     fn draw(&mut self, now: Instant) -> Result<Arc<Bitmap>, String> {
-        let (started, begun) = (self.drawing.started(), Instant::now());
-        let time = now.saturating_duration_since(started).as_secs_f64();
-        let bitmap = Arc::new(self.drawing.frame(time, &self.timeline, &|| {
-            if begun.elapsed() > PATIENCE { Err("SVG animation frame time limit reached.".into()) } else { Ok(()) }
-        })?);
-        self.shown = Some(bitmap.clone());
+        let begun = Instant::now();
+        let check = || if begun.elapsed() > PATIENCE { Err("SVG animation frame time limit reached.".into()) } else { Ok(()) };
+        let since = |started: Instant| now.saturating_duration_since(started).as_secs_f64();
+        let (started, bitmap) = match &mut self.reel {
+            Reel::Frames(player) => {
+                player.advance(now);
+                self.due = player.deadline();
+                return Ok(self.shown.insert(player.shown()).clone());
+            }
+            Reel::Drawing(drawing) => {
+                let started = drawing.started();
+                self.time = Some(since(started));
+                (started, drawing.frame(since(started), &self.timeline, &check)?)
+            }
+            Reel::File(animation, started) => {
+                let film = animation.film.as_ref().ok_or("The SVG file has no source.")?;
+                (*started, film.frame(since(*started), &self.timeline, &check)?)
+            }
+        };
         self.due = self.timeline.borrow().as_ref().and_then(SvgTimeline::next)
             .and_then(|next| started.checked_add(Duration::try_from_secs_f64(next.max(0.)).ok()?))
             .map(|due| due.max(now + PACE));
-        Ok(bitmap)
+        Ok(self.shown.insert(Arc::new(bitmap)).clone())
     }
 }
 
 impl Motions {
-    pub(super) fn has(&self, node: usize) -> bool { self.nodes.contains_key(&node) }
+    pub(super) fn has(&self, key: Key) -> bool { self.nodes.contains_key(&key) }
 
     pub(super) fn is_empty(&self) -> bool { self.nodes.is_empty() }
 
-    /// Follow the drawings of a new layout. They go on from where they were.
-    pub(super) fn sync(&mut self, drawings: &HashMap<usize, Arc<Drawing>>, images: &mut Images, now: Instant) {
+    /// Follow the pictures of a new layout. They go on from where they were.
+    pub(super) fn sync(&mut self, page: &layout::ViewportLayout, films: &Films, pictures: &mut Pictures<'_>, now: Instant) {
         let mut old = std::mem::take(&mut self.nodes);
-        for (&node, drawing) in drawings.iter().filter(|(_, drawing)| drawing.moves()) {
-            let Some(image) = images.get_mut(&node) else { continue };
-            let motion = match old.remove(&node) {
-                Some(motion) if motion.drawing.same(drawing) => {
-                    if let Some(shown) = &motion.shown { *image = shown.clone(); }
+        let drawings = page.drawings.iter().filter(|(_, drawing)| drawing.moves())
+            .map(|(&node, drawing)| ((node, Layer::Image), Reel::Drawing(drawing.clone())));
+        let files = films.iter().map(|(&key, (animation, started))| (key, if animation.film.is_some() {
+            Reel::File(animation.clone(), *started)
+        } else { Reel::Frames(animation::Playback::new(animation.clone(), *started, now)) }));
+        for (key, reel) in drawings.chain(files) {
+            let Some(picture) = pictures.layer(key.1).get_mut(&key.0) else { continue };
+            let kept = old.remove(&key).filter(|motion| match (&motion.reel, &reel) {
+                (Reel::Drawing(old), Reel::Drawing(new)) => old.same(new),
+                (Reel::File(old, begun), Reel::File(new, started)) => Arc::ptr_eq(old, new) && begun == started,
+                (Reel::Frames(old), Reel::Frames(new)) => old.same(new),
+                _ => false,
+            });
+            let motion = match kept {
+                Some(mut motion) => {
+                    if let Some(shown) = &motion.shown { *picture = shown.clone(); }
+                    if let (Reel::Drawing(drawing), Some(time)) = (&reel, motion.time) { drawing.show(time); }
+                    motion.reel = reel;
                     motion
                 }
-                _ => Motion { drawing: drawing.clone(), timeline: RefCell::new(None), shown: None, due: Some(now) },
+                None => Motion::new(reel, now),
             };
-            self.nodes.insert(node, motion);
+            self.nodes.insert(key, motion);
         }
         self.rest = None;
     }
@@ -72,38 +145,37 @@ impl Motions {
         for motion in self.nodes.values_mut() { motion.due = None; }
     }
 
-    /// When one of the visible drawings changes.
-    pub(super) fn next(&self, visible: &HashMap<usize, ClipRect>) -> Option<Instant> {
-        let due = visible.keys().filter_map(|node| self.nodes.get(node)?.due).min()?;
+    /// When one of the visible pictures changes.
+    pub(super) fn next(&self, visible: &HashMap<Key, ClipRect>) -> Option<Instant> {
+        let due = visible.keys().filter_map(|key| self.nodes.get(key)?.due).min()?;
         Some(self.rest.map_or(due, |rest| due.max(rest)))
     }
 
-    /// Draw the visible drawings that are due, and return them. An error
-    /// stops its drawing.
-    pub(super) fn draw(&mut self, visible: &HashMap<usize, ClipRect>, images: &mut Images, now: Instant) -> (Vec<usize>, Option<String>) {
-        let mut changed = Vec::new();
-        let mut failed = None;
-        if self.rest.is_some_and(|rest| now < rest) { return (changed, failed); }
-        let mut due: Vec<(Instant, usize)> = visible.keys()
-            .filter_map(|node| self.nodes.get(node)?.due.filter(|due| *due <= now).map(|due| (due, *node))).collect();
+    /// Draw the visible pictures that are due. An error stops its picture.
+    pub(super) fn draw(&mut self, visible: &HashMap<Key, ClipRect>, pictures: &mut Pictures<'_>, now: Instant) -> Drawn {
+        let mut drawn = Drawn::default();
+        if self.rest.is_some_and(|rest| now < rest) { return drawn; }
+        let mut due: Vec<(Instant, Key)> = visible.keys()
+            .filter_map(|key| self.nodes.get(key)?.due.filter(|due| *due <= now).map(|due| (due, *key))).collect();
         due.sort_unstable();
         let begun = Instant::now();
-        for (_, node) in due {
+        for (_, key) in due {
             if begun.elapsed() > TURN { break; }
-            let Some(motion) = self.nodes.get_mut(&node) else { continue };
+            let Some(motion) = self.nodes.get_mut(&key) else { continue };
             match motion.draw(now) {
                 Ok(bitmap) => {
-                    images.insert(node, bitmap);
-                    changed.push(node);
+                    pictures.layer(key.1).insert(key.0, bitmap);
+                    drawn.changed.push(key);
+                    drawn.times.extend(motion.time.map(|time| (key.0, time)));
                 }
                 Err(error) => {
                     motion.due = None;
-                    failed = Some(format!("Inline SVG animation stopped: {error}"));
+                    drawn.failed = Some(format!("SVG animation stopped: {error}"));
                 }
             }
         }
         self.rest_since(begun);
-        (changed, failed)
+        drawn
     }
 
     /// Wait four times as long as the frame took.
@@ -112,33 +184,36 @@ impl Motions {
     }
 }
 
-/// The wanted images that a window shows a part of, and that part in page
+/// The wanted pictures that a window shows a part of, and that part in page
 /// coordinates.
-pub(super) fn visible_images(page: &layout::ViewportLayout, window: ClipRect, wanted: impl Fn(usize) -> bool) -> HashMap<usize, ClipRect> {
-    let mut nodes: HashMap<usize, ClipRect> = HashMap::new();
+pub(super) fn visible_pictures(page: &layout::ViewportLayout, window: ClipRect, wanted: impl Fn(Key) -> bool) -> HashMap<Key, ClipRect> {
+    let mut nodes: HashMap<Key, ClipRect> = HashMap::new();
     for (index, item) in page.items.iter().enumerate() {
-        let (node, rectangle) = match *item {
-            PaintItem::Image { node, x, y, width, height, .. } => (node, ClipRect::new(x, y, width, height)),
+        let (keys, rectangle) = match *item {
+            PaintItem::Image { node, x, y, width, height, .. } => ([Some((node, Layer::Image)), None], ClipRect::new(x, y, width, height)),
+            PaintItem::Background { node, x, y, width, height, .. } => ([Some((node, Layer::Background)), None], ClipRect::new(x, y, width, height)),
             PaintItem::Control(control) => {
                 let rect = &page.controls[control];
-                let icon = page.button_icons.get(&rect.node).map(|icon| icon.node);
-                (icon.filter(|&icon| wanted(icon)).unwrap_or(rect.node), ClipRect::new(rect.x, rect.y, rect.width, rect.height))
+                let icon = page.button_icons.get(&rect.node).map(|icon| (icon.node, Layer::Image));
+                ([icon.filter(|&icon| wanted(icon)).or(Some((rect.node, Layer::Image))), Some((rect.node, Layer::Background))],
+                    ClipRect::new(rect.x, rect.y, rect.width, rect.height))
             }
             _ => continue,
         };
-        if !wanted(node) { continue; }
-        let rectangle = rectangle.intersect(window);
-        let rectangle = page.paint_clip(index).map_or(rectangle, |clip| rectangle.intersect(clip));
-        if rectangle.right > rectangle.left && rectangle.bottom > rectangle.top {
-            nodes.entry(node).and_modify(|old| *old = old.join(rectangle)).or_insert(rectangle);
+        for key in keys.into_iter().flatten().filter(|&key| wanted(key)) {
+            let rectangle = rectangle.intersect(window);
+            let rectangle = page.paint_clip(index).map_or(rectangle, |clip| rectangle.intersect(clip));
+            if rectangle.right > rectangle.left && rectangle.bottom > rectangle.top {
+                nodes.entry(key).and_modify(|old| *old = old.join(rectangle)).or_insert(rectangle);
+            }
         }
     }
     nodes
 }
 
 impl App {
-    /// The images of the shown page that match, with the part in the window.
-    pub(super) fn visible_images(&self, wanted: impl Fn(usize) -> bool) -> HashMap<usize, ClipRect> {
+    /// The pictures of the shown page that match, with the part in the window.
+    pub(super) fn visible_pictures(&self, wanted: impl Fn(Key) -> bool) -> HashMap<Key, ClipRect> {
         if !self.images_enabled
             || self.view != View::Page
             || self.browser_panel.is_some()
@@ -148,26 +223,38 @@ impl App {
             return HashMap::new();
         }
         self.input_viewport().map_or_else(HashMap::new, |page|
-            visible_images(page, ClipRect::new(0, self.scroll, self.width, self.viewport_height()), wanted))
+            visible_pictures(page, ClipRect::new(0, self.scroll, self.width, self.viewport_height()), wanted))
+    }
+
+    /// The picture files that move, except images with all their frames, which
+    /// the browser plays itself.
+    pub(super) fn films(&self) -> Films {
+        let images = self.animations.iter().filter_map(|(&node, player)| player.film().map(|film| ((node, Layer::Image), film)));
+        let backgrounds = self.background_animations.iter().filter(|(node, _)| self.backgrounds.contains_key(node))
+            .map(|(&node, film)| ((node, Layer::Background), film.clone()));
+        images.chain(backgrounds).collect()
     }
 
     pub(super) fn sync_svg_motions(&mut self) {
-        let now = Instant::now();
-        self.svg_motions.sync(&self.page.drawings, &mut self.images, now);
+        // The document worker moves the pictures of its own pages.
+        if self.native_page_active() { return; }
+        let (now, films) = (Instant::now(), self.films());
+        self.svg_motions.sync(&self.page, &films, &mut Pictures { images: &mut self.images, backgrounds: &mut self.backgrounds }, now);
         self.poll_svg_motions(now);
     }
 
     pub(super) fn next_svg_frame(&self) -> Option<Instant> {
-        if self.svg_motions.is_empty() { return None; }
-        self.svg_motions.next(&self.visible_images(|node| self.svg_motions.has(node)))
+        if self.svg_motions.is_empty() || self.native_page_active() { return None; }
+        self.svg_motions.next(&self.visible_pictures(|key| self.svg_motions.has(key)))
     }
 
     pub(super) fn poll_svg_motions(&mut self, now: Instant) -> bool {
-        if self.svg_motions.is_empty() { return false; }
-        let visible = self.visible_images(|node| self.svg_motions.has(node));
-        let (changed, failed) = self.svg_motions.draw(&visible, &mut self.images, now);
-        self.note_motion_failure(failed);
-        !changed.is_empty()
+        if self.svg_motions.is_empty() || self.native_page_active() { return false; }
+        let visible = self.visible_pictures(|key| self.svg_motions.has(key));
+        let drawn = self.svg_motions.draw(&visible, &mut Pictures { images: &mut self.images, backgrounds: &mut self.backgrounds }, now);
+        show(&self.page, &drawn.times);
+        self.note_motion_failure(drawn.failed);
+        !drawn.changed.is_empty()
     }
 
     pub(super) fn note_motion_failure(&mut self, failed: Option<String>) {

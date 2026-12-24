@@ -708,6 +708,7 @@ pub(crate) struct ViewportRequest {
     revision: u64,
     inspected_node: Option<usize>,
     raster: Arc<RasterInputs<'static>>,
+    films: super::svg_animation::Films,
     svg_files: super::svg_sprites::Available,
     styles: HashMap<usize, String>,
     natural_sizes: HashMap<usize, (usize, usize)>,
@@ -931,6 +932,7 @@ impl App {
             revision,
             inspected_node,
             raster: Arc::new(RasterInputs::from_app(self).into_owned()),
+            films: self.films(),
             svg_files: self.svg_sprites.available(),
             styles: self.styles.clone(),
             natural_sizes: inline_svg::natural_sizes(
@@ -1102,7 +1104,7 @@ impl ViewportRequest {
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
         let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, interrupt)).unwrap_or_default();
-        let eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
+        let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
         self.resolved_scroll.set(Some(scroll));
@@ -1117,9 +1119,10 @@ impl ViewportRequest {
             if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
         }
         let window = raster.window(scroll);
-        let (motion_due, motion_failure) = match &mut svg {
-            Some(turn) if !self.password_verification => page.motion.begin(&viewport, window, &mut turn.images),
-            _ => (None, None),
+        let mut pictures = svg.as_mut().map_or_else(|| raster.images.as_ref().clone(), |turn| std::mem::take(&mut turn.images));
+        let (motion_due, motion_failure) = if self.password_verification || alternate.is_some() { (None, None) } else {
+            page.motion.begin(&viewport, window, &self.films,
+                super::svg_animation::Pictures { images: &mut pictures, backgrounds: &mut eligible_backgrounds })
         };
         let scripting = page.scripting.as_ref();
         let links = self
@@ -1144,7 +1147,7 @@ impl ViewportRequest {
                 &viewport,
                 scroll,
                 &links,
-                svg.as_ref().map_or(raster.images.as_ref(), |turn| &turn.images),
+                &pictures,
                 &eligible_backgrounds,
                 &find_matches,
                 find_index,
@@ -1159,7 +1162,7 @@ impl ViewportRequest {
         if !self.password_verification {
             page.motion.stage = (!paint.refused && alternate.is_none()).then(|| super::page_motion::Stage {
                 revision: self.revision, raster: raster.clone(), viewport: viewport.clone(), scroll, links,
-                images: svg.as_ref().map_or_else(|| raster.images.as_ref().clone(), |turn| turn.images.clone()),
+                images: pictures,
                 backgrounds: eligible_backgrounds, matches: find_matches.clone(), match_index: find_index,
             });
         }

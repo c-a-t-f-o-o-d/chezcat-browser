@@ -237,3 +237,35 @@ fn svg_animation_work_is_bounded() {
     assert!(draw(10.).is_ok());
     assert!(draw(1e6).err().unwrap().contains("interval limit"));
 }
+
+fn file(body: &str) -> super::super::DecodedImage {
+    super::super::decode_asset_checked(Film::new(body).0.as_bytes(), &|| Ok(())).unwrap()
+}
+
+#[test]
+fn svg_files_keep_their_source_when_they_move() {
+    let image = file("<rect width='10' height='20' fill='red'><animate attributeName='x' from='20' to='60' dur='4s' repeatCount='indefinite'/></rect>");
+    let red = |bitmap: &Bitmap| bitmap.pixels[1000..1100].iter().position(|pixel| *pixel == RED);
+    assert_eq!(red(&image.bitmap), Some(20));
+    let animation = image.animation.unwrap();
+    assert_eq!((animation.frames.len(), animation.plays), (1, None));
+    assert!(std::sync::Arc::ptr_eq(&animation.frames[0].bitmap, &image.bitmap));
+    let (film, timeline) = (animation.film.as_ref().unwrap(), RefCell::new(None));
+    assert_eq!([0., 1., 2., 5.].map(|time| red(&film.frame(time, &timeline, &|| Ok(())).unwrap())), [Some(20), Some(30), Some(40), Some(30)]);
+    assert!(film.frame(1., &timeline, &|| Err("Stopped.".into())).is_err());
+    // A begin in the future keeps the file as well.
+    assert!(file("<rect width='9' height='9'><set attributeName='x' to='5' begin='9s'/></rect>").animation.is_some());
+}
+
+#[test]
+fn svg_files_that_never_change_have_no_animation() {
+    // What applies from the begin is part of the only frame.
+    let set = file("<rect width='10' height='20' fill='red'><set attributeName='x' to='40'/></rect>");
+    assert!(set.animation.is_none());
+    assert_eq!(set.bitmap.pixels[1040], RED);
+    for body in ["", "<rect width='9' height='9'/>", "<!-- <animate/> --><rect width='9' height='9'/>", "<settings/><g id='animate'/>",
+        "<rect width='9' height='9'><set attributeName='x' to='5' begin='click'/></rect>", "<animate attributeName='x' to='5'/>"] {
+        assert!(file(body).animation.is_none(), "{body}");
+    }
+    assert!(super::super::decode_asset_checked(b"<svg xmlns='http://www.w3.org/2000/svg' width='0' height='5'><set/></svg>", &|| Ok(())).is_err());
+}

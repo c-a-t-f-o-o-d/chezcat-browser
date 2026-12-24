@@ -3158,6 +3158,7 @@ mod tests {
             pixels: vec![0xffabcdef; 4],
         });
         let animation = Arc::new(Animation {
+            film: None,
             frames: vec![
                 image::ImageFrame {
                     bitmap: poster.clone(),

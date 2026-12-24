@@ -239,18 +239,20 @@ impl App {
         }
         self.pending_backgrounds.remove(&request.node);
         let result = result.and_then(|mut asset| {
-            if asset.animation.take().is_some() {
-                self.events.push(format!("BACKGROUND IMAGE node {}: animation is not implemented; displaying its decoded initial frame.", request.node));
-            }
-            if self.image_union_bytes(request.node, true, &asset)? > loader::MAX_DECODED_IMAGE_BYTES {
-                return Err("Decoded document image budget exceeded (64 MiB).".into());
-            }
+            self.fit_document_background(request.node, &mut asset)?;
+            if let Some(notice) = asset.notice.take() { self.events.push(format!("BACKGROUND IMAGE node {}: {notice}", request.node)); }
             self.backgrounds.try_reserve(1).map_err(|_| "Cannot retain decoded CSS image.")?;
-            Ok(asset.bitmap)
+            Ok(asset)
         });
         match result {
-            Ok(bitmap) => {
-                self.backgrounds.insert(request.node, bitmap);
+            Ok(asset) => {
+                self.backgrounds.insert(request.node, asset.bitmap);
+                self.background_animations.remove(&request.node);
+                if let Some(animation) = asset.animation {
+                    let started = self.animation_start(&animation, std::time::Instant::now());
+                    self.background_animations.insert(request.node, (animation, started));
+                }
+                self.sync_svg_motions();
             }
             Err(error) => {
                 self.backgrounds.remove(&request.node);

@@ -126,6 +126,7 @@ fn whole_animation_orientation_preserves_sharing_timing_and_retained_bytes() {
         let input = DecodedImage {
             bitmap: poster.clone(),
             animation: Some(Arc::new(Animation {
+                film: None,
                 frames: vec![
                     ImageFrame {
                         bitmap: poster.clone(),

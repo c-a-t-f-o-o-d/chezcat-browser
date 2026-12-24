@@ -26,7 +26,7 @@ pub(crate) use svg::ComputedValues as SvgStyle;
 pub(crate) use svg::content as svg_content;
 pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
-pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, Timeline as SvgTimeline};
+pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, Film, Timeline as SvgTimeline};
 pub(crate) use svg::Sprite as SvgSprite;
 pub(crate) use svg::LoadedPicture as SvgPicture;
 #[path = "image_tiff.rs"]
@@ -90,6 +90,9 @@ pub struct Animation {
     pub frames: Vec<ImageFrame>,
     /// Total plays, not additional repeats. None means indefinite repetition.
     pub plays: Option<u32>,
+    /// An SVG file that draws its frames when they are due. The only frame in
+    /// the list is then its first one.
+    pub film: Option<Film>,
 }
 
 #[derive(Debug)]
@@ -157,6 +160,8 @@ pub fn decode_asset_checked(
         gif::decode_asset(data, check)?
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
         webp::decode_asset(data, check)?
+    } else if svg::looks_like(data) {
+        svg::decode_file(data, check)?
     } else {
         DecodedImage::still(decode_checked(data, check)?)
     };

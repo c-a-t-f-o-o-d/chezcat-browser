@@ -164,6 +164,7 @@ pub(crate) fn orient_asset(
     images.insert(poster_key, bitmap);
     let animation = animation.map(|animation| {
         Arc::try_unwrap(animation).unwrap_or_else(|animation| Animation {
+            film: None,
             frames: animation
                 .frames
                 .iter()
@@ -200,7 +201,7 @@ pub(crate) fn orient_asset(
     }
     let oriented = DecodedImage {
         bitmap: images[&poster_key].clone(),
-        animation: plays.map(|plays| Arc::new(Animation { frames, plays })),
+        animation: plays.map(|plays| Arc::new(Animation { frames, plays, film: None })),
         notice,
     };
     oriented.retained_bytes()?;

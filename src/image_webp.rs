@@ -1084,6 +1084,7 @@ fn compose(
     Ok(DecodedImage {
         bitmap,
         animation: Some(Arc::new(Animation {
+            film: None,
             frames: snapshots,
             plays: if plays == 0 {
                 None

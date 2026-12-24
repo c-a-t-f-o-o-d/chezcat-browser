@@ -624,3 +624,38 @@ impl Renderer<'_> {
         Ok(Some(Matrix([cos, sin, -sin, cos, point.0, point.1])))
     }
 }
+
+/// The source of an SVG file that moves.
+#[derive(Debug)]
+pub struct Film(Vec<u8>);
+
+impl Film {
+    pub(crate) fn bytes(&self) -> usize { self.0.len() }
+
+    /// The pixels at a document time in seconds, at the size of the file.
+    pub(crate) fn frame(&self, time: f64, timeline: &std::cell::RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
+        match rasterize(&self.0, Target { playhead: Some(Playhead { timeline, time }), ..Target::default() }, None, check)? {
+            SvgRaster::Painted(bitmap) => Ok(bitmap),
+            SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
+        }
+    }
+}
+
+/// An SVG file as it is at the begin of its document time.
+pub(in crate::image) fn decode_file(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<super::super::DecodedImage> {
+    let still = || super::decode(data, check).map(super::super::DecodedImage::still);
+    // Most files have no animation, and one look tells.
+    let named = |word: &[u8]| data.windows(word.len() + 1).any(|part| matches!(part[0], b'<' | b':') && &part[1..] == word);
+    if ![&b"animate"[..], b"set", b"discard"].iter().any(|word| named(word)) { return still(); }
+    let mut source = Vec::new();
+    source.try_reserve_exact(data.len()).map_err(|_| "Cannot retain an animated SVG file.")?;
+    source.extend_from_slice(data);
+    let (film, timeline) = (Film(source), std::cell::RefCell::new(None));
+    let Ok(first) = film.frame(0., &timeline, check) else { return still() };
+    let mut image = super::super::DecodedImage::still(first);
+    if timeline.borrow().as_ref().is_some_and(|timeline| timeline.next().is_some()) {
+        let frame = super::super::ImageFrame { bitmap: image.bitmap.clone(), delay_ms: 0 };
+        image.animation = Some(std::sync::Arc::new(super::super::Animation { frames: vec![frame], plays: None, film: Some(film) }));
+    }
+    Ok(image)
+}

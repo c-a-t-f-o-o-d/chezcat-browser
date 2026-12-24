@@ -724,6 +724,7 @@ pub(super) fn decode_asset(
             bitmap: poster,
             animation: animation.retain.then(|| {
                 Arc::new(Animation {
+                    film: None,
                     frames: animation.frames,
                     plays: animation.plays,
                 })

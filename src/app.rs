@@ -392,6 +392,8 @@ pub struct App {
     image_densities: HashMap<usize, f64>,
     responsive_images: responsive_images::State,
     animations: HashMap<usize, animation::Playback>,
+    /// Moving background pictures and when they began.
+    background_animations: HashMap<usize, (std::sync::Arc<crate::image::Animation>, std::time::Instant)>,
     svg_motions: svg_animation::Motions,
     media: Option<media_ui::Player>,
     media_worker: Option<crate::media::Worker>,
@@ -555,6 +557,7 @@ impl App {
             image_densities: HashMap::new(),
             responsive_images: responsive_images::State::default(),
             animations: HashMap::new(),
+            background_animations: HashMap::new(),
             svg_motions: Default::default(),
             media: None,
             media_worker: None,
@@ -2188,6 +2191,7 @@ impl App {
         self.styles = loaded.styles;
         self.style_bases = loaded.style_bases;
         self.backgrounds.clear();
+        self.background_animations.clear();
         self.background_requests.clear();
         self.pending_backgrounds.clear();
         self.svg_sprites = Default::default();
