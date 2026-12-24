@@ -2755,6 +2755,7 @@ impl App {
             self.script_activity(),
         );
         for error in crate::css::stylesheet_diagnostics(&self.document,&self.styles) {report.push_str(&format!("CSS: {error}\n"));}
+        if let Some(notice) = self.page_limit_notice() { report.push_str(&format!("LAYOUT: {notice}\n")); }
         report.push_str(&self.opacity_paint_report());
         report.push_str(&self.stage_report());
         report.push_str(&self.media_report());
@@ -4494,6 +4495,7 @@ impl App {
                 ui::NAVY
             },
         );
+        let limit_notice = self.page_limit_notice();
         let status = if paint_refused {
             "Page painting unavailable. Ctrl+I shows limits."
         } else if profile_warning {
@@ -4504,6 +4506,8 @@ impl App {
             self.status.as_str()
         } else if let Some(href) = &self.hover {
             href.as_str()
+        } else if let Some(notice) = &limit_notice {
+            notice.as_str()
         } else {
             match self.view {
                 View::Page if self.location.url.as_ref().is_some_and(|url| url.secure) => {
