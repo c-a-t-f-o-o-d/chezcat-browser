@@ -133,6 +133,12 @@ fn a_slot_without_generations_left_is_not_used_again() {
     assert!(!slots.remove_last(end) && slots.len() == 2);
 }
 
+impl Runtime {
+    pub(crate) fn object_slots_for_test(&self) -> (usize, usize) {
+        (self.objects.len() - self.free_objects.len(), self.free_objects.len())
+    }
+}
+
 /// What the accounting says against what the objects hold.
 fn property_drift(runtime: &Runtime) -> isize {
     let held: usize = runtime.objects.iter().map(|object| object.properties.len() + object.symbol_properties.len()).sum();
@@ -287,4 +293,102 @@ fn unhandled_rejections_are_reported_past_freed_slots() {
     runtime.execute("Promise.reject('first');0;", &mut NoHost).unwrap();
     assert_eq!(runtime.microtask_checkpoint(&mut NoHost).unwrap(), ["Unhandled Promise rejection: first"]);
     assert!(runtime.free_objects.len() > 0);
+}
+
+/// A page whose timer drops `count` objects in every turn.
+fn page_with_dropping_timer(count: usize, extra: &str) -> (crate::html::Document, crate::forms::Forms, crate::scripting::Page) {
+    let mut doc = crate::html::parse("<!doctype html><body><p id=out>none</p></body>");
+    doc.scripting_enabled = true;
+    let mut forms = crate::forms::Forms::new(&doc);
+    let mut page = crate::scripting::Page::new();
+    let source = format!("var turn=0,out=document.getElementById('out');{extra}
+        function work(){{turn++;var data=[];for(var i=0;i<{count};i++)data.push({{turn:turn,text:'value '+i}});out.textContent=data[1].text+' '+turn;}}");
+    let ran = page.start(&mut doc, &mut forms, &[crate::loader::Script { node: 0, label: "script".into(), source }]);
+    assert_eq!(ran.errors, 0, "{}", page.report());
+    (doc, forms, page)
+}
+
+#[test]
+fn objects_dropped_by_a_timer_are_freed_between_its_turns() {
+    let (mut doc, mut forms, mut page) = page_with_dropping_timer(100, "");
+    let mut most = 0;
+    for _ in 0..600 {
+        let turn = page.console_eval(&mut doc, &mut forms, "work();");
+        assert_eq!(turn.errors, 0, "{}", page.report());
+        most = most.max(page.object_slots_for_test().0);
+    }
+    // 60,000 objects were made. The heap grows by 16,384 at most before a
+    // collection, on top of what the document itself needs.
+    assert!(most < 24_000, "{most} slots");
+}
+
+#[test]
+fn objects_that_only_native_state_holds_survive_the_turns_of_a_page() {
+    let (mut doc, mut forms, mut page) = page_with_dropping_timer(100, r#"
+        var kept={n:1},map=new Map([[{k:1},{v:2}]]),weak=new WeakMap(),key={},settled=0,heard=0,aborted;
+        weak.set(key,{w:3});
+        var closure=(function(){var inner={c:4};return function(){return inner.c;};})();
+        var release,pending=new Promise(function(resolve){release=resolve;});
+        (function(){var held={p:5};pending.then(function(value){settled=held.p+value.r;});})();
+        (function(){var held={h:6};out.addEventListener('ping',function(event){heard=held.h+event.detail.d;});})();
+        (function(){var held={s:7};var control=new AbortController();control.signal.addEventListener('abort',function(){aborted=held.s+control.signal.reason.a;});globalThis.stop=function(){control.abort({a:1});};})();
+        var generator=(function*(){var held={g:8};yield 1;yield held.g;})();generator.next();
+        var bound=(function(first){return this.t+first.f;}).bind({t:9},{f:1});
+        (function(){var held={o:10};new MutationObserver(function(records){globalThis.seen=held.o+records.length;}).observe(out,{attributes:true});})();
+        setTimeout(function(argument){globalThis.late=argument.z;},0,{z:11});
+    "#);
+    for _ in 0..600 {
+        assert_eq!(page.console_eval(&mut doc, &mut forms, "work();").errors, 0, "{}", page.report());
+    }
+    let occupied = page.object_slots_for_test().0;
+    assert!(occupied < 24_000, "{occupied} slots: nothing was freed");
+    let used = page.console_eval(&mut doc, &mut forms, "release({r:1});out.dispatchEvent(new CustomEvent('ping',{detail:{d:2}}));stop();out.title='x';");
+    assert_eq!(used.errors, 0, "{}", page.report());
+    let start = std::time::Instant::now();
+    while page.next_timer_deadline().is_some() && start.elapsed() < Duration::from_secs(5) {
+        page.poll_timer(&mut doc, &mut forms);
+    }
+    let checked = page.console_eval(&mut doc, &mut forms, "var got=[kept.n,map.values().next().value.v,map.keys().next().value.k,weak.get(key).w,closure(),settled,heard,aborted,generator.next().value,bound(),seen,late].join();
+        if(got!=='1,2,1,3,4,6,8,8,8,10,11,11')throw got;");
+    assert_eq!(checked.errors, 0, "{}", page.report());
+}
+
+#[test]
+fn a_collection_between_jobs_leaves_the_next_job_its_steps() {
+    let mut runtime = Runtime::new();
+    runtime.begin_job();
+    runtime.execute("var kept={a:[1,2,3]};for(var i=0;i<20000;i++){var dropped={i:i};}dropped=null;0;", &mut NoHost).unwrap();
+    let occupied = |runtime: &Runtime| runtime.objects.len() - runtime.free_objects.len();
+    let (before, slots) = (occupied(&runtime), runtime.objects.len());
+    runtime.begin_job();
+    runtime.collect_dropped_objects_between_jobs();
+    assert_eq!(runtime.job_usage(), (0, 0, 0));
+    let after = occupied(&runtime);
+    assert!(before - after > 19_000 && runtime.objects.len() == slots, "{before} {after}");
+    // Without growth the next jobs do not collect again.
+    let passes = runtime.free_objects.len();
+    runtime.execute("var again={b:1};again=null;0;", &mut NoHost).unwrap();
+    let free = runtime.free_objects.len();
+    assert!(free < passes);
+    runtime.begin_job();
+    runtime.collect_dropped_objects_between_jobs();
+    assert_eq!(runtime.free_objects.len(), free);
+    assert_eq!(runtime.execute("kept.a.length;", &mut NoHost).unwrap().to_number(), 3.0);
+}
+
+#[test]
+fn a_running_script_is_not_collected_as_if_it_had_ended() {
+    let mut runtime = Runtime::new();
+    runtime.begin_job();
+    runtime.execute("for(var i=0;i<20000;i++){var dropped={i:i};}0;", &mut NoHost).unwrap();
+    let free = runtime.free_objects.len();
+    let marker = runtime.inhibit_transient_collection();
+    runtime.collect_dropped_objects_between_jobs();
+    runtime.restore_transient_marker(marker);
+    runtime.call_depth = 1;
+    runtime.collect_dropped_objects_between_jobs();
+    runtime.call_depth = 0;
+    assert_eq!(runtime.free_objects.len(), free);
+    runtime.collect_dropped_objects_between_jobs();
+    assert!(runtime.free_objects.len() > free + 19_000);
 }

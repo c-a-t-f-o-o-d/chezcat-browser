@@ -1450,6 +1450,10 @@ impl Page {
         self.begin_page_job(false);
     }
 
+    /// Slots with an object, and freed slots.
+    #[cfg(test)]
+    pub(crate) fn object_slots_for_test(&self) -> (usize, usize) { self.runtime.object_slots_for_test() }
+
     fn begin_page_job(&mut self, external_source: bool) {
         self.refresh_media_official_position();
         if external_source && self.state.ready != "complete" {
@@ -1457,6 +1461,7 @@ impl Page {
         } else {
             self.runtime.begin_job();
         }
+        self.runtime.collect_dropped_objects_between_jobs();
         let deadline = self.runtime.execution_deadline();
         self.state.execution_deadline = Some(deadline);
         self.state.host_work = self.state.limits.host_work;
