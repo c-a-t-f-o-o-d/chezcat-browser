@@ -267,7 +267,7 @@ impl Signature {
         self.arguments.iter().take_while(|argument| argument.presence == Presence::Required).count()
     }
 
-    fn variadic(&self) -> Option<&'static Argument> {
+    pub(crate) fn variadic(&self) -> Option<&'static Argument> {
         self.arguments.last().filter(|argument| argument.presence == Presence::Variadic)
     }
 
@@ -404,7 +404,7 @@ impl<S: Style> Member<S> {
         self
     }
 
-    fn signatures(&self) -> &'static [Signature] {
+    pub(crate) fn signatures(&self) -> &'static [Signature] {
         match self.kind { Kind::Operation { signatures, .. } => signatures, _ => &[] }
     }
 

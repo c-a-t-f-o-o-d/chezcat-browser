@@ -77,7 +77,7 @@ impl Runtime {
                     | Builtin::Proxy
                     | Builtin::Date(super::date::Op::Constructor)
                     | Builtin::Url(super::url_api::Op::Constructor(_))
-                    | Builtin::Headers(super::headers_api::Op::Constructor)
+                    | Builtin::Described(super::engine_interface_tables::Described::Constructor(_))
                     | Builtin::Response(super::response_api::Op::Constructor)
                     | Builtin::Blob(super::blob_api::Op::Constructor | super::blob_api::Op::FileConstructor)
                     | Builtin::MediaSource(super::media_source::Op::Constructor)

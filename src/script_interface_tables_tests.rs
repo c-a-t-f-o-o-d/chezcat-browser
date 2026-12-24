@@ -44,6 +44,7 @@ fn a_description_that_the_binding_calls_cannot_serve_is_refused() {
         Member::operation("number", &[Signature::new(&[Argument::new("a", Type::DOUBLE)], RESULT)], NOTHING),
         Member::operation("optional", &[Signature::new(&[Argument::optional("a", Type::DomString)], RESULT)], NOTHING),
         Member::operation("overloads", &[Signature::new(&[], RESULT), Signature::new(&[Argument::new("a", Type::DomString)], RESULT)], NOTHING),
+        Member::operation("many", &[Signature::new(&[Argument::variadic("a", Type::DomString)], RESULT)], NOTHING),
         Member::operation("own", &[Signature::new(&[Argument::new("a", Type::DOUBLE).converts_itself()], RESULT)], NOTHING),
         Member::operation("text", &[Signature::new(&[Argument::new("a", Type::Nullable(&Type::DomString))], RESULT)], NOTHING),
         Member::operation("secure", &[Signature::new(&[], RESULT)], NOTHING).secure_context(),
@@ -60,6 +61,6 @@ fn a_description_that_the_binding_calls_cannot_serve_is_refused() {
     let refused = |interface| Tables::new(&[interface]).err().unwrap();
     let lacks = |member: &str, what: &str| format!("Sample.{member}: the binding calls lack {what}");
     assert_eq!(refused(&OPERATIONS), [lacks("A", "constants"), lacks("number", "this conversion"), lacks("optional", "this conversion"),
-        lacks("overloads", "overloads"), lacks("secure", "exposure"), lacks("fixed", "this place")]);
+        lacks("overloads", "overloads and variadic arguments"), lacks("many", "overloads and variadic arguments"), lacks("secure", "exposure"), lacks("fixed", "this place")]);
     assert_eq!(refused(&ATTRIBUTES), [lacks("width", "this conversion"), lacks("hint", "this conversion"), lacks("list", "this assignment"), lacks("self", "this assignment")]);
 }

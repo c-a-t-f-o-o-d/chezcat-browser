@@ -94,8 +94,8 @@ fn fetch_headers_retained_failure_is_atomic_and_immutable_guard_is_real() {
     let before = runtime.value_bytes;
     let allowance = runtime.limits.heap.retained_values;
     runtime.limits.heap.retained_values = before + 16;
-    let failure = runtime.headers_builtin(
-        Op::Method("append"),
+    let failure = runtime.call_described(
+        super::super::engine_interface_tables::Described::operation("Headers", "append"),
         &[
             Value::String("x".into()),
             Value::String("replacement".repeat(80)),
@@ -125,4 +125,78 @@ fn fetch_headers_retained_failure_is_atomic_and_immutable_guard_is_real() {
 fn fetch_headers_large_values_follow_paid_storage_without_url_parameter_count_caps() {
     let mut runtime = Runtime::with_limits(crate::javascript::limits::BROWSER);
     assert_eq!(runtime.execute("var pairs=[];for(var i=0;i<1100;i++)pairs.push(['x-'+i,'v']);var h=new Headers(pairs);if(Array.from(h.keys()).length!==1100||h.get('x-1099')!=='v')throw 'real entries';'ok';",&mut NoHost).unwrap().to_text(),"ok");
+}
+
+/// Runs `source`, which adds to the list `out`, and returns that list.
+fn transcript(source: &str) -> Vec<String> {
+    let text = Runtime::for_test().execute(&format!(r#"
+var out = [], order = '';
+function seen(label, text) {{ return {{ toString: function () {{ order += label; if (text === undefined) throw new RangeError(label); return text; }} }}; }}
+function outcome(run) {{ order = ''; var result; try {{ result = run(); }} catch (error) {{ result = error.name; }}
+    out.push(order + ':' + (Array.isArray(result) ? '[' + result.join() + ']' : String(result))); }}
+{source}
+out.join('\n');"#), &mut NoHost).unwrap().to_text();
+    text.split('\n').map(str::to_owned).collect()
+}
+
+#[test]
+fn headers_members_convert_every_argument_once_and_in_order() {
+    assert_eq!(transcript(r#"
+var h = new Headers();
+outcome(function () { return h.append(seen('n', 'X-A'), seen('v', '1'), seen('x', '2')); });
+outcome(function () { return h.append(seen('n'), seen('v', '1')); });
+outcome(function () { return h.set(seen('n', 'X-B'), seen('v')); });
+outcome(function () { return h.set(seen('n', 'X-B')); });
+outcome(function () { return h.set('\u0100', seen('v', '1')); });
+outcome(function () { return h.set(seen('n', 'x'), '\u0100'); });
+outcome(function () { return h.set(seen('n', 'x'), Symbol()); });
+outcome(function () { return h.set('x', '\u00ff') || h.get('x') === '\u00ff'; });
+outcome(function () { return h.get(seen('n', 'x-a')); });
+outcome(function () { return h.get(null); });
+outcome(function () { return h.has(undefined); });
+outcome(function () { return h.get('a b'); });
+outcome(function () { return h.delete(seen('n', 'X-A'), seen('v', '1')); });
+outcome(function () { return h.has(); });
+outcome(function () { return Array.from(h.keys()); });
+"#), ["nv:undefined", "n:RangeError", "nv:RangeError", ":TypeError", ":TypeError", "n:TypeError", "n:TypeError", ":true", "n:1", ":null", ":false",
+        ":TypeError", "n:undefined", ":TypeError", ":[x]"]);
+}
+
+#[test]
+fn headers_members_check_the_receiver_before_the_arguments() {
+    let names = "append delete get getSetCookie has set keys values entries forEach";
+    let outcomes = transcript(&format!(r#"
+'{names}'.split(' ').forEach(function (name) {{
+    [undefined, null, {{}}, 'a', Headers, Headers.prototype, new Headers().keys()].forEach(function (receiver) {{
+        outcome(function () {{ return Headers.prototype[name].call(receiver, seen('1', 'a'), seen('2', 'a')); }});
+    }});
+}});
+outcome(function () {{ return new Headers().keys().next.call(new Headers()); }});
+"#));
+    assert_eq!(outcomes, vec![":TypeError"; 71]);
+}
+
+#[test]
+fn headers_iteration_and_construction_stay_as_before() {
+    assert_eq!(transcript(r#"
+var h = new Headers([['b', '2'], ['a', '1'], ['set-cookie', 'x'], ['set-cookie', 'y']]), self = {}, all = [];
+outcome(function () { return h.forEach(function (value, name, list) { all.push(name + value + (this === self) + (list === h)); }, self); });
+out.push(all.join());
+outcome(function () { return h.forEach(); });
+outcome(function () { return h.forEach({}); });
+outcome(function () { return h.forEach(function () { throw new RangeError(); }); });
+outcome(function () { return h.getSetCookie(); });
+outcome(function () { return Array.from(h.entries()).map(function (e) { return e.join('='); }); });
+outcome(function () { return Array.from(h.values()); });
+outcome(function () { return h[Symbol.iterator] === h.entries && Object.prototype.toString.call(h.keys()); });
+outcome(function () { return Headers(); });
+outcome(function () { return new h.get('a'); });
+class More extends Headers { get(name) { return 'more ' + super.get(name); } }
+outcome(function () { var m = new More({ q: 'r' }); return [m.get('q'), m instanceof Headers, Object.getPrototypeOf(m) === More.prototype]; });
+outcome(function () { return Reflect.construct(Headers, [], Array) instanceof Array; });
+outcome(function () { return [Headers.length, Headers.name, h.append.length, h.append.name, h.forEach.length, 'prototype' in h.append]; });
+outcome(function () { return Object.getOwnPropertyNames(Headers.prototype); });
+"#), [":undefined", "a1truetrue,b2truetrue,set-cookiextruetrue,set-cookieytruetrue", ":TypeError", ":TypeError", ":RangeError", ":[x,y]",
+        ":[a=1,b=2,set-cookie=x,set-cookie=y]", ":[1,2,x,y]", ":[object Headers Iterator]", ":TypeError", ":TypeError", ":[more r,true,true]", ":true",
+        ":[0,Headers,2,append,1,false]", ":[constructor,append,delete,get,getSetCookie,has,set,keys,values,entries,forEach]"]);
 }

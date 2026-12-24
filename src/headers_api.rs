@@ -2,7 +2,9 @@
 //! https://fetch.spec.whatwg.org/#headers-class
 //! No network I/O or script emulation occurs in this value layer.
 use super::function_reachability::Edge;
-use super::{Builtin, Declaration, Fault, Host, Ordinary, Runtime, StringKey, Value};
+use super::engine_interface_tables::{Objects, Run};
+use super::{Builtin, Fault, Host, Ordinary, Runtime, StringKey, Value};
+use crate::interface_description::{Argument, Exposure, Interface, LiveProperties, Member, Parent, Signature, Type};
 use crate::http::script_request::{
     cors_safe_header, forbidden_fetch_header_name, forbidden_fetch_method, method_override_header,
 };
@@ -45,21 +47,47 @@ impl Data {
         }
     }
 }
-#[derive(Clone, Copy)]
-pub(super) enum Op {
-    Constructor,
-    Method(&'static str),
-    Next,
+
+const NAME: Argument = Argument::new("name", Type::ByteString);
+const VALUE: Argument = Argument::new("value", Type::ByteString);
+const NAMED: &[Signature] = &[Signature::new(&[NAME], Type::Undefined)];
+const LISTED: &[Signature] = &[Signature::new(&[], Type::Object)];
+const CHANGED: &[Signature] = &[Signature::new(&[NAME, VALUE], Type::Undefined)];
+
+/// https://fetch.spec.whatwg.org/#headers-class
+pub(super) static HEADERS: Interface<Objects> = Interface {
+    name: "Headers",
+    parent: Parent::None,
+    exposed: Exposure::WINDOW.and(Exposure::WORKER),
+    secure_context: false,
+    is: |runtime, id| matches!(runtime.objects[id].headers, Some(Data::List { .. })),
+    constructor: Some((&[Signature::new(&[Argument::optional("init", Type::Any).converts_itself()], Type::Undefined)],
+        Run::Constructor(Runtime::headers_construct))),
+    mixins: &[],
+    members: &[
+        Member::operation("append", CHANGED, Run::Member(|runtime, id, args, _| runtime.headers_change(id, args, Change::Append))),
+        Member::operation("delete", NAMED, Run::Member(|runtime, id, args, _| runtime.headers_change(id, args, Change::Delete))),
+        Member::operation("get", &[Signature::new(&[NAME], Type::Nullable(&Type::ByteString))], Run::Member(|runtime, id, args, _| runtime.headers_get(id, args))),
+        Member::operation("getSetCookie", &[Signature::new(&[], Type::Sequence(&Type::ByteString))], Run::Member(|runtime, id, _, _| runtime.headers_cookies(id))),
+        Member::operation("has", &[Signature::new(&[NAME], Type::Boolean)], Run::Member(|runtime, id, args, _| runtime.headers_has(id, args))),
+        Member::operation("set", CHANGED, Run::Member(|runtime, id, args, _| runtime.headers_change(id, args, Change::Set))),
+        Member::operation("keys", LISTED, Run::Member(|runtime, id, _, _| runtime.headers_iterator(id, "keys"))),
+        Member::operation("values", LISTED, Run::Member(|runtime, id, _, _| runtime.headers_iterator(id, "values"))),
+        Member::operation("entries", LISTED, Run::Member(|runtime, id, _, _| runtime.headers_iterator(id, "entries"))).symbol("iterator"),
+        Member::operation("forEach", &[Signature::new(&[Argument::new("callback", Type::CallbackFunction), Argument::optional("thisArg", Type::Any)], Type::Undefined)],
+            Run::Member(Runtime::headers_for_each)),
+    ],
+    live: LiveProperties::NONE,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change { Append, Set, Delete }
+
+/// The next converted string argument, or an empty string.
+fn text(args: &mut impl Iterator<Item = Value>) -> String {
+    match args.next() { Some(Value::String(text)) => text, _ => String::new() }
 }
-impl Op {
-    pub(super) fn arity(self) -> usize {
-        match self {
-            Self::Method("append" | "set") => 2,
-            Self::Method("get" | "has" | "delete" | "forEach") => 1,
-            _ => 0,
-        }
-    }
-}
+
 pub(super) fn bytes(pairs: &Vec<Pair>) -> Result<usize, Fault> {
     pairs.iter().try_fold(
         pairs
@@ -107,7 +135,7 @@ fn allows_mutation(
     list: &[Pair],
     key: &str,
     value: &str,
-    operation: &str,
+    change: Change,
 ) -> Result<bool, Fault> {
     match guard {
         Guard::None => Ok(true),
@@ -116,14 +144,14 @@ fn allows_mutation(
         Guard::Request => Ok(!forbidden_fetch_header_name(key)
             && !(method_override_header(key) && contains_forbidden_method(value))),
         Guard::RequestNoCors => {
-            if operation == "delete" {
+            if change == Change::Delete {
                 return Ok((no_cors_name(key) || key == "range")
                     && list.iter().any(|(name, _)| name == key));
             }
             if !no_cors_name(key) {
                 return Ok(false);
             }
-            if operation == "append" {
+            if change == Change::Append {
                 if let Some((_, current)) = list.iter().find(|(name, _)| name == key) {
                     // Each admitted value is at most 128 ByteString bytes.
                     // The combined value can be checked without heap scratch.
@@ -148,51 +176,14 @@ impl Runtime {
     pub(super) fn initialize_headers_api(&mut self) -> Result<(), Fault> {
         let prototype = self.new_object(None)?;
         self.headers_roots.prototype = Some(prototype);
-        let ctor = self.native_function(Builtin::Headers(Op::Constructor), "Headers")?;
-        self.put_binding(
-            self.global_environment,
-            "Headers".into(),
-            Some(ctor),
-            Declaration::Var,
-            false,
-        )?;
-        self.constructor_prototype("Headers", Value::Object(prototype))?;
-        for name in [
-            "append",
-            "delete",
-            "get",
-            "getSetCookie",
-            "has",
-            "set",
-            "keys",
-            "values",
-            "entries",
-            "forEach",
-        ] {
-            let f = self.native_function(Builtin::Headers(Op::Method(name)), name)?;
-            if name == "entries" {
-                self.store_symbol_property(
-                    prototype,
-                    self.symbol_iterator.unwrap(),
-                    f.clone(),
-                    Some((true, true, true)),
-                )?;
-            }
-            self.store_property(prototype, name.into(), f, Some((true, true, true)))?;
-        }
-        self.store_symbol_property(
-            prototype,
-            self.symbol_to_string_tag.unwrap(),
-            Value::String("Headers".into()),
-            Some((false, false, true)),
-        )?;
+        self.install_described_interface("Headers", prototype)?;
         let iterator = self.new_object(None)?;
         self.objects[iterator].prototype = self
             .collection_roots
             .iterator_prototype
             .map(Ordinary::Object);
         self.headers_roots.iterator = Some(iterator);
-        let next = self.native_function(Builtin::Headers(Op::Next), "next")?;
+        let next = self.native_function(Builtin::HeadersIteratorNext, "next")?;
         self.store_property(iterator, "next".into(), next, Some((true, true, true)))?;
         self.store_symbol_property(
             iterator,
@@ -518,7 +509,7 @@ impl Runtime {
         for (name, value) in input {
             let pair = self.headers_normalize(name, value)?;
             if guard == Guard::Immutable
-                || allows_mutation(guard, &pairs, &pair.0, &pair.1, "append")?
+                || allows_mutation(guard, &pairs, &pair.0, &pair.1, Change::Append)?
             {
                 self.headers_insert(&mut pairs, pair, false)?;
             }
@@ -527,7 +518,7 @@ impl Runtime {
             if !pairs.iter().any(|(name, _)| name == "content-type") {
                 self.work(value.len())?;
                 let value = value.trim_matches([' ', '\t']);
-                if allows_mutation(guard, &pairs, "content-type", value, "append")? {
+                if allows_mutation(guard, &pairs, "content-type", value, Change::Append)? {
                     let key = self.headers_copy("content-type")?;
                     let value = self.headers_copy(value)?;
                     self.headers_insert(&mut pairs, (key, value), false)?;
@@ -611,149 +602,108 @@ impl Runtime {
         b.push_str(value);
         Ok(Some((a, b)))
     }
-    pub(super) fn headers_builtin(
-        &mut self,
-        operation: Op,
-        args: &[Value],
-        this: Value,
-        host: &mut dyn Host,
-    ) -> Result<Value, Fault> {
-        if matches!(operation, Op::Constructor) {
-            return Err(invalid("Headers requires new."));
-        }
-        if matches!(operation, Op::Next) {
-            let id = self.headers_id(&this, true)?;
-            let (source, index, kind) = match self.objects[id].headers.as_ref().unwrap() {
-                Data::Iterator { source, next, kind } => (*source, *next, *kind),
-                _ => unreachable!(),
-            };
-            let pair = self.headers_pair_copy(source, index)?;
-            let done = pair.is_none();
-            let value = if let Some((name, value)) = pair {
-                if let Some(Data::Iterator { next, .. }) = &mut self.objects[id].headers {
-                    *next = next
-                        .checked_add(1)
-                        .ok_or_else(|| Fault::new("Headers iterator index overflow."))?;
-                }
-                match kind {
-                    "keys" => Value::String(name),
-                    "values" => Value::String(value),
-                    _ => {
-                        let array = self.new_object(Some(2))?;
-                        self.set_property(array, "0".into(), Value::String(name))?;
-                        self.set_property(array, "1".into(), Value::String(value))?;
-                        Value::Object(array)
-                    }
-                }
-            } else {
-                Value::Undefined
-            };
-            let result = self.new_object(None)?;
-            self.set_property(result, "value".into(), value)?;
-            self.set_property(result, "done".into(), Value::Bool(done))?;
-            return Ok(Value::Object(result));
-        }
-        let id = self.headers_id(&this, false)?;
-        let Op::Method(name) = operation else {
-            unreachable!()
+    pub(super) fn headers_iterator_next(&mut self, this: Value) -> Result<Value, Fault> {
+        let id = self.headers_id(&this, true)?;
+        let (source, index, kind) = match self.objects[id].headers.as_ref().unwrap() {
+            Data::Iterator { source, next, kind } => (*source, *next, *kind),
+            _ => unreachable!(),
         };
-        if matches!(name, "entries" | "keys" | "values") {
-            let iterator = self.new_object(None)?;
-            self.objects[iterator].headers = Some(Data::Iterator {
-                source: id,
-                next: 0,
-                kind: name,
-            });
-            self.objects[iterator].prototype = self.headers_roots.iterator.map(Ordinary::Object);
-            return Ok(Value::Object(iterator));
-        }
-        if name == "forEach" {
-            let callback = args.first().unwrap_or(&Value::Undefined);
-            if !matches!(callback, Value::Function(_)) {
-                return Err(invalid("Headers forEach callback must be callable."));
+        let pair = self.headers_pair_copy(source, index)?;
+        let done = pair.is_none();
+        let value = if let Some((name, value)) = pair {
+            if let Some(Data::Iterator { next, .. }) = &mut self.objects[id].headers {
+                *next = next.checked_add(1).ok_or_else(|| Fault::new("Headers iterator index overflow."))?;
             }
-            let callback = self.copy_value(callback)?;
-            let mut index = 0usize;
-            while let Some((name, value)) = self.headers_pair_copy(id, index)? {
-                let receiver = self.copy_value(args.get(1).unwrap_or(&Value::Undefined))?;
-                self.call_value(
-                    callback.clone(),
-                    &[Value::String(value), Value::String(name), Value::Object(id)],
-                    receiver,
-                    host,
-                )?;
-                index = index
-                    .checked_add(1)
-                    .ok_or_else(|| Fault::new("Headers callback index overflow."))?;
-            }
-            return Ok(Value::Undefined);
-        }
-        if name == "getSetCookie" {
-            self.work(self.headers_pairs(id).len())?;
-            let count = self
-                .headers_pairs(id)
-                .iter()
-                .filter(|(k, _)| k == "set-cookie")
-                .count();
-            let array = self.new_object(Some(count))?;
-            let mut out = 0usize;
-            let mut index = 0usize;
-            while let Some((k, v)) = self.headers_pair_copy(id, index)? {
-                if k == "set-cookie" {
-                    self.set_property(array, out.to_string(), Value::String(v))?;
-                    out += 1;
+            match kind {
+                "keys" => Value::String(name),
+                "values" => Value::String(value),
+                _ => {
+                    let array = self.new_object(Some(2))?;
+                    self.set_property(array, "0".into(), Value::String(name))?;
+                    self.set_property(array, "1".into(), Value::String(value))?;
+                    Value::Object(array)
                 }
-                index += 1;
             }
-            return Ok(Value::Object(array));
-        }
-        if args.len() < operation.arity() {
-            return Err(invalid("Missing required Headers argument."));
-        }
-        let first = self.copy_value(&args[0])?;
-        let key = self.headers_byte_string(first, host)?;
-        let value = if matches!(name, "append" | "set") {
-            self.headers_hold(key.capacity(), |runtime| {
-                let value = runtime.copy_value(&args[1])?;
-                runtime.headers_byte_string(value, host)
-            })?
         } else {
-            String::new()
+            Value::Undefined
         };
-        let (key, value) = self.headers_normalize(key, value)?;
-        self.work(bytes(self.headers_pairs(id))?)?;
-        if name == "has" {
-            return Ok(Value::Bool(
-                self.headers_pairs(id).iter().any(|(k, _)| k == &key),
-            ));
+        let result = self.new_object(None)?;
+        self.set_property(result, "value".into(), value)?;
+        self.set_property(result, "done".into(), Value::Bool(done))?;
+        Ok(Value::Object(result))
+    }
+
+    fn headers_iterator(&mut self, source: usize, kind: &'static str) -> Result<Value, Fault> {
+        let iterator = self.new_object(None)?;
+        self.objects[iterator].headers = Some(Data::Iterator { source, next: 0, kind });
+        self.objects[iterator].prototype = self.headers_roots.iterator.map(Ordinary::Object);
+        Ok(Value::Object(iterator))
+    }
+
+    fn headers_for_each(&mut self, id: usize, args: Vec<Value>, host: &mut dyn Host) -> Result<Value, Fault> {
+        let mut args = args.into_iter();
+        let (callback, receiver) = (args.next().unwrap_or(Value::Undefined), args.next().unwrap_or(Value::Undefined));
+        let mut index = 0usize;
+        while let Some((name, value)) = self.headers_pair_copy(id, index)? {
+            let receiver = self.copy_value(&receiver)?;
+            self.call_value(callback.clone(), &[Value::String(value), Value::String(name), Value::Object(id)], receiver, host)?;
+            index = index.checked_add(1).ok_or_else(|| Fault::new("Headers callback index overflow."))?;
         }
-        if name == "get" {
-            let mut found = false;
-            let mut text = String::new();
-            let mut index = 0usize;
-            while let Some((k, v)) = self.headers_pair_copy(id, index)? {
-                if k == key {
-                    if found {
-                        self.append_string(&mut text, ", ")?;
-                    }
-                    self.append_string(&mut text, &v)?;
-                    found = true;
-                }
-                index += 1;
+        Ok(Value::Undefined)
+    }
+
+    fn headers_cookies(&mut self, id: usize) -> Result<Value, Fault> {
+        self.work(self.headers_pairs(id).len())?;
+        let count = self.headers_pairs(id).iter().filter(|(k, _)| k == "set-cookie").count();
+        let array = self.new_object(Some(count))?;
+        let mut out = 0usize;
+        let mut index = 0usize;
+        while let Some((k, v)) = self.headers_pair_copy(id, index)? {
+            if k == "set-cookie" {
+                self.set_property(array, out.to_string(), Value::String(v))?;
+                out += 1;
             }
-            return Ok(if found {
-                Value::String(text)
-            } else {
-                Value::Null
-            });
+            index += 1;
         }
+        Ok(Value::Object(array))
+    }
+
+    /// The checked name and value, before a member reads the list.
+    fn headers_arguments(&mut self, id: usize, args: Vec<Value>) -> Result<Pair, Fault> {
+        let mut args = args.into_iter();
+        let pair = self.headers_normalize(text(&mut args), text(&mut args))?;
+        self.work(bytes(self.headers_pairs(id))?)?;
+        Ok(pair)
+    }
+
+    fn headers_has(&mut self, id: usize, args: Vec<Value>) -> Result<Value, Fault> {
+        let (key, _) = self.headers_arguments(id, args)?;
+        Ok(Value::Bool(self.headers_pairs(id).iter().any(|(k, _)| k == &key)))
+    }
+
+    fn headers_get(&mut self, id: usize, args: Vec<Value>) -> Result<Value, Fault> {
+        let (key, _) = self.headers_arguments(id, args)?;
+        let mut found = false;
+        let mut text = String::new();
+        let mut index = 0usize;
+        while let Some((k, v)) = self.headers_pair_copy(id, index)? {
+            if k == key {
+                if found { self.append_string(&mut text, ", ")?; }
+                self.append_string(&mut text, &v)?;
+                found = true;
+            }
+            index += 1;
+        }
+        Ok(if found { Value::String(text) } else { Value::Null })
+    }
+
+    fn headers_change(&mut self, id: usize, args: Vec<Value>, change: Change) -> Result<Value, Fault> {
+        let (key, value) = self.headers_arguments(id, args)?;
         let guard = match self.objects[id].headers.as_ref().unwrap() {
             Data::List { guard, .. } => *guard,
             _ => unreachable!(),
         };
-        if !allows_mutation(guard, self.headers_pairs(id), &key, &value, name)? {
-            return Ok(Value::Undefined);
-        }
+        if !allows_mutation(guard, self.headers_pairs(id), &key, &value, change)? { return Ok(Value::Undefined); }
         let old = bytes(self.headers_pairs(id))?;
         self.headers_room(old)?;
         let mut pairs = Vec::new();
@@ -762,24 +712,14 @@ impl Runtime {
             self.headers_push(&mut pairs, pair)?;
             index += 1;
         }
-        if name == "delete" {
-            pairs.retain(|(k, _)| k != &key);
-        } else {
-            self.headers_insert(&mut pairs, (key, value), name == "set")?;
-        }
-        if guard == Guard::RequestNoCors {
-            pairs.retain(|(key, _)| key != "range");
-        }
+        if change == Change::Delete { pairs.retain(|(k, _)| k != &key); }
+        else { self.headers_insert(&mut pairs, (key, value), change == Change::Set)?; }
+        if guard == Guard::RequestNoCors { pairs.retain(|(key, _)| key != "range"); }
         let new = bytes(&pairs)?;
-        let total = self
-            .value_bytes
-            .checked_sub(old)
-            .and_then(|n| n.checked_add(new))
+        let total = self.value_bytes.checked_sub(old).and_then(|n| n.checked_add(new))
             .filter(|n| *n <= self.limits.heap.retained_values)
             .ok_or_else(|| Fault::new("Headers retained replacement allowance exhausted."))?;
-        if let Some(Data::List { pairs: current, .. }) = &mut self.objects[id].headers {
-            *current = pairs;
-        }
+        if let Some(Data::List { pairs: current, .. }) = &mut self.objects[id].headers { *current = pairs; }
         self.value_bytes = total;
         Ok(Value::Undefined)
     }

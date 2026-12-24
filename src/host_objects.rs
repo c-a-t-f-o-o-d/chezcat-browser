@@ -1073,7 +1073,7 @@ impl Runtime {
             | Some(Function::Native(Builtin::WritableStream(super::writable_stream::Op::Stream | super::writable_stream::Op::Writer
                 | super::writable_stream::Op::Transform(super::writable_stream::TransformOp::Constructor)))) => Ok(true),
             Some(Function::Native(
-                Builtin::Headers(super::headers_api::Op::Constructor)
+                Builtin::Described(super::engine_interface_tables::Described::Constructor(_))
                 | Builtin::Request(super::request_api::Op::Constructor)
                 | Builtin::Response(super::response_api::Op::Constructor)
             )) => Ok(true),
