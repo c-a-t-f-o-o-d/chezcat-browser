@@ -5,7 +5,7 @@ use super::*;
 /// The work of a decode that fails, which leaves no pixels to count.
 const BROKEN: usize = 256 * 1024;
 /// How many documents may embed each other.
-const MAX_EMBEDDED: usize = 4;
+pub(super) const MAX_EMBEDDED: usize = 4;
 const MAX_CACHED: usize = 8 * 1024 * 1024;
 
 /// A decoded resource. None could not be decoded and renders nothing.

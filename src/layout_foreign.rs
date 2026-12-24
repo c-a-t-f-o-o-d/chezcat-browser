@@ -4,7 +4,7 @@
 //! https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement
 use super::*;
 use crate::html::Namespace;
-use crate::image::{Placed, Slot, SvgStyle};
+use crate::image::{Place, Placed, Slot, SvgStyle};
 use std::sync::Arc;
 
 /// Drawings with foreign content inside foreign content.
@@ -98,6 +98,43 @@ impl Skeleton<'_> {
     }
 }
 
+/// What the content of an element is laid out with.
+struct Room<'a> {
+    doc: &'a Document,
+    styles: &'a [Arc<Style>],
+    computed: &'a css::ComputedProperties,
+    has_hover: bool,
+    labels: &'a HashMap<usize, usize>,
+    /// How many elements like this one are around it, with itself.
+    depth: usize,
+    image_sizes: &'a HashMap<usize, (usize, usize)>,
+    fonts: &'a Book,
+    interrupt: Option<&'a crate::javascript::ExecutionInterrupt>,
+}
+
+/// An element and all nodes in it.
+fn within(doc: &Document, node: usize) -> Vec<usize> {
+    let mut inner = vec![node];
+    let mut at = 0;
+    while at < inner.len() && inner.len() <= doc.nodes.len() {
+        inner.extend_from_slice(&doc.nodes[inner[at]].children);
+        at += 1;
+    }
+    inner
+}
+
+/// Lay out the foreign content of a file, which has no page around it.
+pub(crate) fn file_contents(
+    doc: &Document, cascade: &css::CascadeOutput, places: &[Place], drawing: (i32, i32), image_sizes: &HashMap<usize, (usize, usize)>,
+    fonts: &Book, interrupt: Option<&crate::javascript::ExecutionInterrupt>,
+) -> Result<Vec<ForeignContent>, String> {
+    let labels = forms::label_targets(doc);
+    let room = Room { doc, styles: &cascade.styles, computed: &cascade.computed_properties, has_hover: false, labels: &labels, depth: 1, image_sizes, fonts, interrupt };
+    let mut contents = Vec::new();
+    for place in places { contents.extend(room.content(&within(doc, place.node), &place.slot, drawing)?); }
+    Ok(contents)
+}
+
 impl Engine<'_> {
     /// Lay out the foreign content of every drawing that shows, and give its
     /// elements their place in this layout.
@@ -147,13 +184,13 @@ impl Engine<'_> {
             let mut contents = Vec::new();
             for slot in slots.unwrap_or_default() {
                 if let Some(meter) = budget.as_deref_mut() { meter.work(count.saturating_mul(8))?; }
-                let mut inner = vec![nodes[slot.element]];
-                let mut at = 0;
-                while at < inner.len() && inner.len() <= count {
-                    inner.extend_from_slice(&self.doc.nodes[inner[at]].children);
-                    at += 1;
-                }
-                if let Some(content) = self.foreign_content(&inner, &slot, (width, height))? {
+                let inner = within(self.doc, nodes[slot.element]);
+                let room = Room {
+                    doc: self.doc, styles: &self.styles, computed: &computed, has_hover: self.layout.has_hover_styles, labels: &self.labels,
+                    depth: self.start.map_or(0, |start| start.depth) + 1, image_sizes: self.image_sizes, fonts: self.fonts, interrupt: self.interrupt,
+                };
+                if let Some(content) = room.content(&inner, &slot, (width, height))? {
+                    if let Some(reached) = content.page.reached_limit.get() { self.reached(reached.limit, reached.node); }
                     self.adopt_geometry(&content, &inner, root, (x, y), fixed);
                     contents.push(content);
                 }
@@ -161,64 +198,6 @@ impl Engine<'_> {
             self.layout.foreign.insert(root, contents);
         }
         Ok(())
-    }
-
-    fn foreign_content(&self, inside: &[usize], slot: &Slot, drawing: (i32, i32)) -> Result<Option<ForeignContent>, String> {
-        let node = inside[0];
-        let natural = slot.scale();
-        if !(natural.is_finite() && natural > 0.) { return Ok(None); }
-        let scale = natural.clamp(SCALES[0], SCALES[1]);
-        let Some(placed) = slot.placed(scale) else { return Ok(None) };
-        let side = |length: f64| (length * scale).round().clamp(0., f64::from(MAX_WIDTH)) as i32;
-        let (width, height) = (side(slot.size.0), side(slot.size.1));
-        let mut style = Style::clone(&self.styles[node]);
-        let pixels = |value: i32| Length::Px((f64::from(value) / scale) as f32);
-        style.display = Display::Block;
-        style.position = Position::Static;
-        (style.transform, style.translate) = (css::Transform::None, css::Transform::None);
-        (style.margin, style.padding, style.border_width) = ([Length::Px(0.); 4], [Length::Px(0.); 4], [Length::Px(0.); 4]);
-        (style.width, style.height) = (pixels(width), pixels(height));
-        (style.min_width, style.max_width) = (Length::Auto, None);
-        (style.min_height, style.max_height) = (Length::Auto, None);
-        style.before_block_padding_top = None;
-        style.z_index = None;
-        let style = Arc::new(style);
-        let depth = self.start.map_or(0, |start| start.depth) + 1;
-        let lay_out = |corner: (i32, i32)| -> Result<Box<ViewportLayout>, String> {
-            let mut styles = self.styles.clone();
-            styles[node] = style.clone();
-            let cascade = css::CascadeOutput {
-                has_hover: self.layout.has_hover_styles, styles,
-                computed_properties: self.layout.computed_properties.clone(), stylesheet_cache: None,
-            };
-            let prepared = CascadedViewport { doc: self.doc, width, height, zoom: scale as f32, cascade, budget: None };
-            let start = Start { node: [node], corner, depth, inside: inside.to_vec(), labels: self.labels.clone() };
-            Ok(Box::new(format_from(prepared, Some(&start), self.image_sizes, self.fonts, self.interrupt)?.viewport))
-        };
-        let mut corner = (0, 0);
-        let mut page = lay_out(corner)?;
-        let mut area = ClipRect::new(0, 0, width, height);
-        if slot.overflow {
-            let mut extent = page.extent();
-            // Painting starts at zero. Make room for content before the corner.
-            let before = (extent.left.min(0).saturating_neg().min(MAX_WIDTH), extent.top.min(0).saturating_neg().min(MAX_WIDTH));
-            if before != (0, 0) {
-                corner = before;
-                page = lay_out(corner)?;
-                extent = page.extent();
-            }
-            area = ClipRect::new(corner.0, corner.1, width, height).join(extent);
-        }
-        if let Some(reached) = page.reached_limit.get() { self.reached(reached.limit, reached.node); }
-        // Only what the drawing can show.
-        let ((left, top), (right, bottom)) = placed.around(true, (0., 0.), (f64::from(drawing.0), f64::from(drawing.1)));
-        let whole = |value: f64| value.clamp(-1e6, 1e6) as i32;
-        let (left, top) = (whole(left.floor()).saturating_add(corner.0), whole(top.floor()).saturating_add(corner.1));
-        let (right, bottom) = (whole(right.ceil()).saturating_add(corner.0), whole(bottom.ceil()).saturating_add(corner.1));
-        area = area.intersect(ClipRect { left: left.max(0), top: top.max(0), right: right.max(0), bottom: bottom.max(0) });
-        area.right = area.right.min(area.left.saturating_add(MAX_WIDTH / 4));
-        area.bottom = area.bottom.min(area.top.saturating_add(MAX_AREA / (area.right - area.left).max(1)));
-        Ok(Some(ForeignContent { node, page, scale, corner, area, placed }))
     }
 
     /// The elements inside have their boxes in the page, where scripts read them.
@@ -265,6 +244,63 @@ impl Engine<'_> {
                 self.geometry.visual_unavailable[node] = false;
             }
         }
+    }
+}
+
+impl Room<'_> {
+    fn content(&self, inside: &[usize], slot: &Slot, drawing: (i32, i32)) -> Result<Option<ForeignContent>, String> {
+        let node = inside[0];
+        let natural = slot.scale();
+        if !(natural.is_finite() && natural > 0.) { return Ok(None); }
+        let scale = natural.clamp(SCALES[0], SCALES[1]);
+        let Some(placed) = slot.placed(scale) else { return Ok(None) };
+        let side = |length: f64| (length * scale).round().clamp(0., f64::from(MAX_WIDTH)) as i32;
+        let (width, height) = (side(slot.size.0), side(slot.size.1));
+        let mut style = Style::clone(&self.styles[node]);
+        let pixels = |value: i32| Length::Px((f64::from(value) / scale) as f32);
+        style.display = Display::Block;
+        style.position = Position::Static;
+        (style.transform, style.translate) = (css::Transform::None, css::Transform::None);
+        (style.margin, style.padding, style.border_width) = ([Length::Px(0.); 4], [Length::Px(0.); 4], [Length::Px(0.); 4]);
+        (style.width, style.height) = (pixels(width), pixels(height));
+        (style.min_width, style.max_width) = (Length::Auto, None);
+        (style.min_height, style.max_height) = (Length::Auto, None);
+        style.before_block_padding_top = None;
+        style.z_index = None;
+        let style = Arc::new(style);
+        let lay_out = |corner: (i32, i32)| -> Result<Box<ViewportLayout>, String> {
+            let mut styles = self.styles.to_vec();
+            styles[node] = style.clone();
+            let cascade = css::CascadeOutput {
+                has_hover: self.has_hover, styles, computed_properties: self.computed.clone(), stylesheet_cache: None,
+            };
+            let prepared = CascadedViewport { doc: self.doc, width, height, zoom: scale as f32, cascade, budget: None };
+            let start = Start { node: [node], corner, depth: self.depth, inside: inside.to_vec(), labels: self.labels.clone() };
+            Ok(Box::new(format_from(prepared, Some(&start), self.image_sizes, self.fonts, self.interrupt)?.viewport))
+        };
+        let mut corner = (0, 0);
+        let mut page = lay_out(corner)?;
+        let mut area = ClipRect::new(0, 0, width, height);
+        if slot.overflow {
+            let mut extent = page.extent();
+            // Painting starts at zero. Make room for content before the corner.
+            let before = (extent.left.min(0).saturating_neg().min(MAX_WIDTH), extent.top.min(0).saturating_neg().min(MAX_WIDTH));
+            if before != (0, 0) {
+                corner = before;
+                page = lay_out(corner)?;
+                extent = page.extent();
+            }
+            area = ClipRect::new(corner.0, corner.1, width, height).join(extent);
+        }
+        // Only what the drawing can show.
+        let ((left, top), (right, bottom)) = placed.around(true, (0., 0.), (f64::from(drawing.0), f64::from(drawing.1)));
+        let whole = |value: f64| value.clamp(-1e6, 1e6) as i32;
+        let (left, top) = (whole(left.floor()).saturating_add(corner.0), whole(top.floor()).saturating_add(corner.1));
+        let (right, bottom) = (whole(right.ceil()).saturating_add(corner.0), whole(bottom.ceil()).saturating_add(corner.1));
+        area = area.intersect(ClipRect { left: left.max(0), top: top.max(0), right: right.max(0), bottom: bottom.max(0) });
+        area.right = area.right.min(area.left.saturating_add(MAX_WIDTH / 4));
+        area.bottom = area.bottom.min(area.top.saturating_add(MAX_AREA / (area.right - area.left).max(1)));
+        Ok(Some(ForeignContent { node, page, scale, corner, area, placed }))
     }
 }
 

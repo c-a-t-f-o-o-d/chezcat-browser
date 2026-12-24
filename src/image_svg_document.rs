@@ -42,16 +42,15 @@ pub(super) fn admitted(node: &Node) -> bool {
 }
 
 impl Renderer<'_> {
-    /// The child that a switch renders. In image files, foreign content gives
-    /// way to the alternatives that follow it.
+    /// The child that a switch renders.
     pub(super) fn selected(&self, index: usize) -> Option<usize> {
         self.nodes[index].children.iter().copied().find(|&child| {
             let node = &self.nodes[child];
             let drawn = matches!(
                 node.name.as_str(),
                 "a" | "g" | "svg" | "switch" | "use" | "image" | "text" | "rect" | "circle" | "ellipse" | "line"
-                    | "polyline" | "polygon" | "path"
-            ) || node.name == "foreignObject" && self.geometry.is_some();
+                    | "polyline" | "polygon" | "path" | "foreignObject"
+            );
             drawn && admitted(node)
         })
     }
