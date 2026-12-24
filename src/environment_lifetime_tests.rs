@@ -1,7 +1,7 @@
 //! Original single-job scope lifetime tests. These do not run captured scripts.
 
+#[cfg(chezcat_probes)]
 #[test]
-#[ignore = "manual optimized runtime benchmark"]
 fn measure_lexical_lookup_and_call_setup() {
     const N: usize = 16_000;
     let expressions = [

@@ -1642,8 +1642,8 @@ fn root_horizontal_scroll_into_view_reveals_and_activates_offscreen_link() {
     assert_eq!(app.page.link_node_at(5, 205), Some(marker));
 }
 
+#[cfg(chezcat_probes)]
 #[test]
-#[ignore = "measured App performance probe; run explicitly with --ignored --nocapture"]
 fn root_horizontal_dense_wheel_probe() {
     let fixture = Fixture::new();
     let mut rows = String::new();

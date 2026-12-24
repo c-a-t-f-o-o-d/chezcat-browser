@@ -439,14 +439,13 @@ fn measure_horizontal_text_clip_setup(app: &App, expected_checksum: u64) {
     assert!(checksums.iter().all(|value| *value == expected_checksum));
 }
 
-#[cfg(test)]
+#[cfg(all(test, chezcat_probes))]
 mod offscreen_bench_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     #[test]
-    #[ignore = "repeatable long-page paint measurement"]
     fn long_page_scrolled_paint_measurement() {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -503,14 +502,13 @@ mod offscreen_bench_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, chezcat_probes))]
 mod paint_chunk_bench_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     #[test]
-    #[ignore = "repeatable paired long-page paint-chunk measurement"]
     fn long_page_chunk_skip_measurement() {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -566,14 +564,13 @@ mod paint_chunk_bench_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, chezcat_probes))]
 mod offscreen_background_bench_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     #[test]
-    #[ignore = "repeatable long-page background paint measurement"]
     fn long_page_background_paint_measurement() {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -626,14 +623,13 @@ mod offscreen_background_bench_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, chezcat_probes))]
 mod horizontal_paint_bench_tests {
     use super::*;
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
     #[test]
-    #[ignore = "repeatable wide-page App paint measurement"]
     fn wide_page_horizontal_paint_measurement() {
         let dir = std::env::temp_dir().join(format!("chezcat-wide-paint-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -694,14 +690,13 @@ mod horizontal_paint_bench_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, chezcat_probes))]
 mod horizontal_text_bench_tests {
     use super::*;
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
     #[test]
-    #[ignore = "repeatable wide text App paint measurement"]
     fn wide_page_horizontal_text_paint_measurement() {
         let path = std::env::temp_dir().join(format!("chezcat-wide-text-{}.html", std::process::id()));
         let mut html = String::from("<!doctype html><style>body{margin:0}.row{display:flex;width:60000px}.card{flex:0 0 120px;height:36px}</style><p>Visible heading</p><div style=height:6000px></div><div class=row>");

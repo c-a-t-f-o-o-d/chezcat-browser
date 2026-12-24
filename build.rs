@@ -14,6 +14,8 @@ mod license_acceptance;
 mod build_identity;
 
 fn main() {
+    // Timing probes are measurements, not tests. RUSTFLAGS="--cfg chezcat_probes" adds them.
+    println!("cargo:rustc-check-cfg=cfg(chezcat_probes)");
     println!("cargo:rerun-if-changed=LICENSE");
     println!("cargo:rerun-if-changed=src/license_acceptance.rs");
     println!("cargo:rerun-if-env-changed=CHEZCAT_LICENSE_RECEIPT_DIR");
