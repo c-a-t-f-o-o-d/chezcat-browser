@@ -63,7 +63,7 @@ pub(super) fn compute<'a>(
                 if budget.copy(parse_cost(&attr.value)).is_err() {
                     return (None, false);
                 }
-                value.apply(&inherited, &attr.name.qualified, &attr.value, initial);
+                value.apply(&inherited, &attr.name.qualified, &crate::svg_reference::named(&attr.value, None), initial);
             }
         }
     }
@@ -93,6 +93,7 @@ pub(super) fn compute<'a>(
             if budget.copy(parse_cost(text)).is_err() {
                 return (None, false);
             }
+            let text = &*crate::svg_reference::named(text, d.stylesheet);
             // A substituted value that turns out invalid is unset instead of
             // reviving an earlier declaration.
             if !value.apply(&inherited, &d.name, text, initial) && variable {

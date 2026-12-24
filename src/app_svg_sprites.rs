@@ -1,5 +1,6 @@
 //! Files that the drawings of a page name: SVG files whose elements `use`
-//! elements draw, and pictures of `image` and `feImage` elements. Each file is
+//! elements, paints and effects need, and pictures of `image` and `feImage`
+//! elements. Each file is
 //! requested once for a document, under its content rules.
 //! https://www.w3.org/TR/SVG2/linking.html#processingURL-fetch
 use super::*;
@@ -8,16 +9,17 @@ use crate::scripting::DynamicImage;
 use image_jobs::Slot;
 use std::sync::Arc;
 
-/// Files that one document may request. Other images have the same limit.
-const MAX_FILES: usize = crate::scripting::MAX_IMAGE_REQUESTS;
-/// The memory that the files of one document may keep.
-const MAX_BYTES: usize = loader::MAX_DECODED_IMAGE_BYTES;
+/// SVG files that one document may request, and the memory they may keep.
+const MAX_FILES: (usize, usize) = (256, 32 * 1024 * 1024);
+/// The same for pictures. Other images have these limits.
+const MAX_PICTURES: (usize, usize) = (crate::scripting::MAX_IMAGE_REQUESTS, loader::MAX_DECODED_IMAGE_BYTES);
 
 /// A reference as the page writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Wanted {
-    /// Elements of an SVG file, which must come from the site of the page.
-    Elements(String),
+    /// Elements of an SVG file, which must come from the site of the page. The
+    /// address is relative to the style sheet that names it, if there is one.
+    Elements { address: String, sheet: Option<usize> },
     /// A picture, which follows the rules of other images. Unmarked ones have
     /// no `crossorigin` attribute.
     Picture { address: String, unmarked: bool },
@@ -25,16 +27,19 @@ pub(super) enum Wanted {
 
 impl Wanted {
     fn address(&self) -> &str {
-        match self { Self::Elements(address) | Self::Picture { address, .. } => address }
+        match self { Self::Elements { address, .. } | Self::Picture { address, .. } => address }
     }
     fn slot(&self) -> Slot {
-        match self { Self::Elements(_) => Slot::SvgFile, Self::Picture { .. } => Slot::SvgPicture }
+        match self { Self::Elements { .. } => Slot::SvgFile, Self::Picture { .. } => Slot::SvgPicture }
+    }
+    fn limits(&self) -> (usize, usize) {
+        match self { Self::Elements { .. } => MAX_FILES, Self::Picture { .. } => MAX_PICTURES }
     }
     /// The same reference with the address of the file that it names.
     fn file(&self, base: &navigation::Location) -> Option<Self> {
         let address = file(&navigation::resolve(self.address(), base).ok()?);
         Some(match self {
-            Self::Elements(_) => Self::Elements(address),
+            Self::Elements { .. } => Self::Elements { address, sheet: None },
             Self::Picture { unmarked, .. } => Self::Picture { address, unmarked: *unmarked },
         })
     }
@@ -74,7 +79,8 @@ pub(super) struct Sprites {
     /// The reference as written, and the file that it named at that time.
     wanted: Vec<(Wanted, Wanted)>,
     available: Available,
-    requests: usize,
+    /// Requests for SVG files and for pictures.
+    requests: [usize; 2],
 }
 
 impl Sprites {
@@ -115,11 +121,11 @@ impl App {
     /// has changed.
     pub(super) fn sync_svg_resources(&mut self, written: Vec<Wanted>) -> bool {
         let wanted: Vec<(Wanted, Wanted)> = written.into_iter()
-            .filter_map(|written| { let file = written.file(&self.base_location)?; Some((written, file)) }).collect();
+            .filter_map(|written| { let file = written.file(self.svg_resource_base(&written))?; Some((written, file)) }).collect();
         if wanted == self.svg_sprites.wanted {
             return false;
         }
-        let page = Wanted::Elements(file(&self.location));
+        let page = Wanted::Elements { address: file(&self.location), sheet: None };
         let before = std::mem::replace(&mut self.svg_sprites.wanted, wanted);
         let before: std::collections::HashSet<Wanted> = before.into_iter().map(|(_, file)| file).collect();
         // A response for an abandoned address must not come back later.
@@ -141,10 +147,12 @@ impl App {
             let admitted = self.svg_resource_request(&written).and_then(|request| {
                 if known { return Ok(None); }
                 let node = request.node;
-                if node > MAX_FILES {
-                    return Err(format!("SVG file request limit reached ({MAX_FILES} per document)."));
+                let (limit, _) = written.limits();
+                let count = &mut self.svg_sprites.requests[usize::from(written.slot() == Slot::SvgPicture)];
+                if *count >= limit {
+                    return Err(format!("SVG file request limit reached ({limit} per document)."));
                 }
-                self.svg_sprites.requests = node;
+                *count += 1;
                 self.submit_svg_resource(written.slot(), request)?;
                 Ok(Some(node))
             });
@@ -161,6 +169,12 @@ impl App {
         true
     }
 
+    /// The base of an address: its style sheet, or the document.
+    fn svg_resource_base(&self, written: &Wanted) -> &navigation::Location {
+        let sheet = if let Wanted::Elements { sheet, .. } = written { *sheet } else { None };
+        sheet.and_then(|owner| self.style_bases.get(&owner)).unwrap_or(&self.base_location)
+    }
+
     /// Check a reference against the current rules. The worker checks each
     /// redirect as well.
     fn svg_resource_request(&self, written: &Wanted) -> Result<DynamicImage, String> {
@@ -168,16 +182,17 @@ impl App {
             return Err("Images disabled by user.".into());
         }
         let policy = &self.document_policy;
-        let target = policy.upgrade_resource(usize::MAX, &navigation::resolve(written.address(), &self.base_location)?)?;
+        let base = self.svg_resource_base(written);
+        let target = policy.upgrade_resource(usize::MAX, &navigation::resolve(written.address(), base)?)?;
         let origin = self.location.url.as_ref();
         let unmarked = match written {
-            Wanted::Elements(_) => {
-                let origin = origin.ok_or("Only pages of a web site load SVG files for a use element.")?;
+            Wanted::Elements { .. } => {
+                let origin = origin.ok_or("Only pages of a web site load elements of SVG files.")?;
                 if policy.form_post_opaque_origin()? {
                     return Err("A sandboxed page has no site of its own.".into());
                 }
                 if !target.url.as_ref().is_some_and(|url| origin.same_origin(url)) {
-                    return Err("A use element cannot draw a file of another site.".into());
+                    return Err("A drawing cannot use elements of a file of another site.".into());
                 }
                 false
             }
@@ -189,13 +204,13 @@ impl App {
             (None, Some(_)) => return Err("Local pages do not automatically fetch network images.".into()),
             (Some(_), None) => return Err("A web document cannot load local files.".into()),
         }
-        let number = self.svg_sprites.requests + 1;
+        let number = self.svg_sprites.requests.iter().sum::<usize>() + 1;
         Ok(DynamicImage {
             unmarked,
             node: number,
             generation: number as u64,
             source: written.address().to_owned(),
-            base: self.base_location.clone(),
+            base: base.clone(),
             origin: self.location.clone(),
             policy: policy.clone(),
         })
@@ -205,10 +220,11 @@ impl App {
         let Some(file) = self.svg_sprites.files.iter()
             .find(|(_, state)| matches!(state, State::Loading(node) if *node == request.node)).map(|(file, _)| file.clone())
         else { return };
-        let used: usize = self.svg_sprites.files.values()
-            .map(|state| if let State::Ready(resource) = state { resource.bytes() } else { 0 }).sum();
+        let (_, limit) = file.limits();
+        let used: usize = self.svg_sprites.files.iter().filter(|(other, _)| other.slot() == file.slot())
+            .map(|(_, state)| if let State::Ready(resource) = state { resource.bytes() } else { 0 }).sum();
         let result = result.and_then(|resource| {
-            if used + resource.bytes() > MAX_BYTES { Err("SVG file allowance reached (64 MiB per document).".into()) } else { Ok(resource) }
+            if used + resource.bytes() > limit { Err(format!("SVG file allowance reached ({} MiB per document).", limit >> 20)) } else { Ok(resource) }
         });
         let state = match result {
             Ok(resource) => State::Ready(resource),
@@ -218,7 +234,7 @@ impl App {
             }
         };
         self.svg_sprites.files.insert(file, state);
-        let page = Wanted::Elements(self::file(&self.location));
+        let page = Wanted::Elements { address: self::file(&self.location), sheet: None };
         self.svg_sprites.publish(&page);
         let pending = self.page_images_pending();
         if let Some(page) = &mut self.scripting {

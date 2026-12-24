@@ -178,8 +178,8 @@ fn references(tag: &str, attrs: &[crate::html::Attribute], style: &crate::image:
     if let Some(id) = address(tag, attrs).and_then(crate::svg_reference::fragment) {
         push(id)?;
     }
-    for attr in attrs.iter().filter(|a| a.name.namespace.is_empty() && a.value.contains("url(")) {
-        for id in crate::svg_reference::local_urls(&attr.value) { push(id)?; }
+    for attr in attrs.iter().filter(|a| a.name.namespace.is_empty() && a.value.contains('(')) {
+        for id in crate::svg_reference::local_urls(&crate::svg_reference::named(&attr.value, None)) { push(id)?; }
     }
     for id in style.local_targets() { push(id)?; }
     Ok(())
@@ -195,10 +195,17 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
     // and carries the original parent's values for definition inheritance.
     let mut next = 0usize;
     let mut reopened = false;
+    // The names of outside elements, and the identifiers they have here.
+    let mut aliases = Vec::new();
     while next < writer.wanted.len() {
         let id = std::mem::take(&mut writer.wanted[next]);
         next += 1;
         if writer.defined.contains(&id) { continue; }
+        if let Some((sheet, address)) = crate::svg_reference::outside(&id) {
+            if let Some(target) = writer.outside(sheet, &address, root)? { aliases.push((id.clone(), target)); }
+            writer.define(&id)?;
+            continue;
+        }
         let Some(target) = targets.find(doc, &id)? else {
             // Remember the miss. The renderer applies unresolved behavior.
             writer.define(&id)?;
@@ -216,13 +223,21 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
         writer.subtree(target.node)?;
         append(&mut writer.out, "</defs>")?;
     }
-    if !writer.foreign.is_empty() && !reopened {
+    if (!writer.foreign.is_empty() || !aliases.is_empty()) && !reopened {
         let content = writer.out.strip_suffix("</svg>").ok_or("Inline SVG root is unavailable.")?.len();
         writer.out.truncate(content);
         reopened = true;
     }
     for (number, foreign) in std::mem::take(&mut writer.foreign).into_iter().enumerate() {
         writer.foreign(number, foreign)?;
+    }
+    for (name, target) in aliases {
+        writer.push(crate::image::SvgStyle::foreign(), root, Default::default(), None)?;
+        append(&mut writer.out, "<defs id=\"")?;
+        escaped(&mut writer.out, &name)?;
+        append(&mut writer.out, "\" href=\"#")?;
+        escaped(&mut writer.out, &target)?;
+        append(&mut writer.out, "\"></defs>")?;
     }
     if reopened { append(&mut writer.out, "</svg>")?; }
     Ok(DrawnSource { text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links })
@@ -247,6 +262,8 @@ fn parent_style(doc: &Document, computed: &css::ComputedProperties, parent: Opti
 struct Foreign {
     sprite: std::sync::Arc<crate::image::SvgSprite>,
     elements: Vec<usize>,
+    /// The first element of the page that needs the file.
+    node: usize,
     /// The `use` elements that name them, with their records.
     hosts: Vec<(usize, usize)>,
 }
@@ -289,45 +306,60 @@ impl Writer<'_> {
             self.files.want(wanted)?;
             return Ok(String::new());
         }
-        if tag != "use" || file.trim().is_empty() {
+        if !matches!(tag, "use" | "linearGradient" | "radialGradient" | "pattern" | "textPath") || file.trim().is_empty() {
             return Ok(String::new());
         }
-        let wanted = Wanted::Elements(file.to_owned());
+        let host = (tag == "use").then(|| self.geometry.len() - 1);
+        Ok(self.element(file, None, fragment, node, host)?.map_or_else(String::new, |id| format!("#{id}")))
+    }
+
+    /// The identifier in this drawing of an element that a value names.
+    fn outside(&mut self, sheet: Option<usize>, address: &str, node: usize) -> Result<Option<String>, String> {
+        let Some((file, fragment)) = address.split_once('#') else { return Ok(None) };
+        self.element(file, sheet, fragment, node, None)
+    }
+
+    /// Ask for a file. If it is there, add its element to the drawing and
+    /// return the identifier. A host is the record of a `use` element.
+    fn element(&mut self, file: &str, sheet: Option<usize>, fragment: &str, node: usize, host: Option<usize>) -> Result<Option<String>, String> {
+        let wanted = Wanted::Elements { address: file.to_owned(), sheet };
         self.files.want(wanted.clone())?;
+        let failed = |_| "Inline SVG reference reservation failed.".to_string();
         let sprite = match self.files.available.get(&wanted) {
             Some(Resource::Document) => {
-                self.wanted.try_reserve(1).map_err(|_| "Inline SVG reference reservation failed.")?;
+                self.wanted.try_reserve(1).map_err(failed)?;
                 self.wanted.push(fragment.to_owned());
-                return Ok(format!("#{fragment}"));
+                return Ok(Some(fragment.to_owned()));
             }
             Some(Resource::File(sprite)) => sprite.clone(),
-            _ => return Ok(String::new()),
+            _ => return Ok(None),
         };
-        let Some(element) = sprite.find(fragment) else { return Ok(String::new()) };
-        let failed = |_| "Inline SVG reference reservation failed.".to_string();
+        let Some(element) = sprite.find(fragment) else { return Ok(None) };
         let number = match self.foreign.iter().position(|foreign| std::sync::Arc::ptr_eq(&foreign.sprite, &sprite)) {
             Some(number) => number,
             None => {
                 self.foreign.try_reserve(1).map_err(failed)?;
-                self.foreign.push(Foreign { sprite, elements: Vec::new(), hosts: Vec::new() });
+                self.foreign.push(Foreign { sprite, elements: Vec::new(), node, hosts: Vec::new() });
                 self.foreign.len() - 1
             }
         };
         let foreign = &mut self.foreign[number];
-        foreign.hosts.try_reserve(1).map_err(failed)?;
-        foreign.hosts.push((node, self.geometry.len() - 1));
+        if let Some(record) = host {
+            foreign.hosts.try_reserve(1).map_err(failed)?;
+            foreign.hosts.push((node, record));
+        }
         if !foreign.elements.contains(&element) {
             foreign.elements.try_reserve(1).map_err(failed)?;
             foreign.elements.push(element);
         }
-        Ok(format!("#{}", foreign.sprite.name(element, number)))
+        Ok(Some(foreign.sprite.name(element, number)))
     }
 
     /// Append elements of a file. They are definitions, and take the values
     /// of the page only where a `use` element draws them.
     fn foreign(&mut self, number: usize, foreign: Foreign) -> Result<(), String> {
         let piece = foreign.sprite.piece(&foreign.elements, number)?;
-        let node = foreign.hosts[0].0;
+        let node = foreign.node;
         let window = |writer: &Self, node| writer.computed.read_svg_geometry(node).ok().flatten().filter(|_| piece.window);
         let mut outside = crate::image::SvgStyle::new(16., 16.);
         outside.share(HashMap::new(), window(self, node));
@@ -437,7 +469,7 @@ impl Writer<'_> {
                         append(&mut self.out, " ")?;
                         append(&mut self.out, key)?;
                         append(&mut self.out, "=\"")?;
-                        escaped(&mut self.out, &attr.value)?;
+                        escaped(&mut self.out, &crate::svg_reference::named(&attr.value, None))?;
                         append(&mut self.out, "\"")?;
                     }
                     append(&mut self.out, ">")?;
