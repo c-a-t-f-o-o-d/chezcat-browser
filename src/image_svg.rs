@@ -51,6 +51,9 @@ use svg_blend::BlendMode;
 #[path="image_svg_computed_paint.rs"]
 mod computed_paint;
 pub(crate) use computed_paint::PaintValues;
+#[path="image_svg_hit.rs"]
+mod hit;
+pub(crate) use hit::{Drawing, DrawnElement, DrawnSource};
 
 const MAX_SOURCE: usize = 8 * 1024 * 1024; // Embedded pictures take most of a large document.
 const MAX_INLINE: usize = 1024 * 1024;
@@ -2900,6 +2903,37 @@ fn rasterize(
     geometry: Option<&[ComputedValues]>,
     check: &dyn Fn() -> ImageResult<()>,
 ) -> ImageResult<SvgRaster> {
+    let (mut renderer, matrix) = match prepare(data, target, geometry, check)? {
+        Prepared::Done(raster) => return Ok(raster),
+        Prepared::Ready(renderer, matrix) => (*renderer, matrix),
+    };
+    let (width, height) = (renderer.width, renderer.height);
+    let count = dimensions(width, height)?;
+    let mut pixels = reserved(count)?;
+    pixels.resize(count, 0);
+    renderer.work.scissor = Rect::sized(width, height);
+    renderer.element(0, &Style::default(), matrix, &mut pixels, None)?;
+    check()?;
+    Ok(SvgRaster::Painted(Bitmap {
+        width,
+        height,
+        pixels,
+    }))
+}
+
+/// A document that only has a size or no content, or one that is ready to
+/// draw with the matrix from its user space to the canvas.
+enum Prepared<'a> {
+    Done(SvgRaster),
+    Ready(Box<Renderer<'a>>, Matrix),
+}
+
+fn prepare<'a>(
+    data: &[u8],
+    target: Target<'a>,
+    geometry: Option<&'a [ComputedValues]>,
+    check: &'a dyn Fn() -> ImageResult<()>,
+) -> ImageResult<Prepared<'a>> {
     if data.len() > if geometry.is_some() { MAX_INLINE } else { MAX_SOURCE } {
         return Err("SVG image source exceeds its limit (8 MiB, or 1 MiB for inline markup).".into());
     }
@@ -2964,11 +2998,11 @@ fn rasterize(
         // Retain the per-axis image limit even when no pixels are allocated.
         dimensions(width.max(1), height.max(1))?;
         check()?;
-        return Ok(SvgRaster::Empty(width, height));
+        return Ok(Prepared::Done(SvgRaster::Empty(width, height)));
     }
     dimensions(width, height)?;
     if target.measure {
-        return Ok(SvgRaster::Empty(width, height));
+        return Ok(Prepared::Done(SvgRaster::Empty(width, height)));
     }
     // The canvas can differ from the size that the document lays out in.
     let size = (width as f64, height as f64);
@@ -2978,7 +3012,7 @@ fn rasterize(
         let mut pixels = reserved(count)?;
         pixels.resize(count, 0);
         check()?;
-        return Ok(SvgRaster::Painted(Bitmap { width, height, pixels }));
+        return Ok(Prepared::Done(SvgRaster::Painted(Bitmap { width, height, pixels })));
     }
     let (view, viewport) = viewbox(root, scalable_view_box, size.0, size.1)?;
     // The outermost element is a CSS box, which transforms about its center.
@@ -3025,16 +3059,7 @@ fn rasterize(
             stack.push((child, style.clone()));
         }
     }
-    let mut pixels = reserved(count)?;
-    pixels.resize(count, 0);
-    renderer.work.scissor = Rect::sized(width, height);
-    renderer.element(0, &Style::default(), matrix, &mut pixels, None)?;
-    check()?;
-    Ok(SvgRaster::Painted(Bitmap {
-        width,
-        height,
-        pixels,
-    }))
+    Ok(Prepared::Ready(Box::new(renderer), matrix))
 }
 
 #[cfg(test)]

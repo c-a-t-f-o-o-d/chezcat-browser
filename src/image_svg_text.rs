@@ -12,9 +12,14 @@ const MAX_CHARACTERS: usize = 16 * 1024;
 pub(super) struct Layout {
     pub(super) pieces: Vec<(Style, Path)>,
     pub(super) cells: Path,
+    /// The span of each cell, and the element and style of each span.
+    pub(super) owners: Vec<usize>,
+    pub(super) spans: Vec<(usize, Style)>,
 }
 
 pub(super) struct Span {
+    /// The element that directly contains the characters.
+    element: usize,
     pub(super) style: Style,
     /// Downward offset from the text position to the alphabetic baseline.
     offset: f64,
@@ -95,7 +100,7 @@ impl Renderer<'_> {
         match self.layout(index, style, matrix) {
             // One label must not hide the drawing around it in a page.
             Err(error) if self.geometry.is_some() && error.ends_with("not implemented.") => {
-                Ok(Layout { pieces: Vec::new(), cells: Vec::new() })
+                Ok(Layout { pieces: Vec::new(), cells: Vec::new(), owners: Vec::new(), spans: Vec::new() })
             }
             layout => layout,
         }
@@ -156,7 +161,7 @@ impl Renderer<'_> {
         let [underline, overline, through] = inherited.1;
         let lines = [underline || text.underline, overline || text.overline, through || text.through];
         let span = build.spans.len();
-        build.spans.push(Span { style: style.clone(), offset: shift + align * size, underline: lines[0], overline: lines[1], through: lines[2] });
+        build.spans.push(Span { element: index, style: style.clone(), offset: shift + align * size, underline: lines[0], overline: lines[1], through: lines[2] });
         let segments = self.work.segments;
         let node = &self.nodes[index];
         let node_name = node.name.clone();
@@ -396,7 +401,8 @@ impl Build {
 
     fn outline(&mut self, matrix: Matrix, work: &mut Work<'_>, segments: usize) -> ImageResult<Layout> {
         let characters = std::mem::take(&mut self.characters);
-        let mut layout = Layout { pieces: Vec::new(), cells: Vec::new() };
+        let spans = self.spans.iter().map(|span| (span.element, span.style.clone())).collect();
+        let mut layout = Layout { pieces: Vec::new(), cells: Vec::new(), owners: Vec::new(), spans };
         let mut start = 0;
         while start < characters.len() {
             let span = characters[start].span;
@@ -421,6 +427,7 @@ impl Build {
                     polygon(vec![place(0., top), place(right, top), place(right, bottom), place(0., bottom)], target, work)
                 };
                 rectangle(-ascent * size, descent * size, character.advance, &mut layout.cells, work)?;
+                layout.owners.push(span);
                 if !style.visible {
                     continue;
                 }

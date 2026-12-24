@@ -294,6 +294,40 @@ impl Clip {
         }
     }
 
+    /// Whether the clip shows a point.
+    pub(super) fn contains(&self, (x, y): Point) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Shape(scan) => {
+                if !scan.bounds.is_some_and(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom) {
+                    return false;
+                }
+                let above = scan.edges.partition_point(|edge| edge.top() <= y);
+                let (mut winding, mut count) = (0, 0);
+                for edge in scan.edges[..above].iter().filter(|edge| edge.bottom() > y) {
+                    let (at, delta) = edge.at(y);
+                    if at <= x {
+                        winding += delta;
+                        count += 1;
+                    }
+                }
+                if scan.even_odd { count % 2 != 0 } else { winding != 0 }
+            }
+            Self::Union(children) => children.iter().any(|child| child.contains((x, y))),
+            Self::Intersection(a, b) => a.contains((x, y)) && b.contains((x, y)),
+        }
+    }
+
+    /// How many edges the clip holds.
+    pub(super) fn edges(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Shape(scan) => scan.edges.len(),
+            Self::Union(children) => children.iter().map(Self::edges).sum(),
+            Self::Intersection(a, b) => a.edges() + b.edges(),
+        }
+    }
+
     /// Whether the clip is a box whose sides lie between pixels.
     pub(super) fn aligned(&self) -> bool {
         let Self::Shape(Scan { edges, bounds: Some(bounds), .. }) = self else { return false };

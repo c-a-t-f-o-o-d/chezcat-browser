@@ -4,10 +4,12 @@
 use super::*;
 use crate::css;
 use crate::html::{Namespace, NodeKind};
+use crate::image::{Drawing, DrawnElement, DrawnSource};
 
 pub(super) struct Source {
-    text: String,
-    geometry:Vec<crate::image::SvgStyle>,
+    content: std::sync::Arc<DrawnSource>,
+    /// Pointer targets of the content at the size of the viewport.
+    drawing: Option<std::sync::Arc<Drawing>>,
     intrinsic: Option<(usize, usize)>,
     viewport: Option<(usize, usize)>,
     /// Layout draws a MathML root. Its pixels stay valid for the same picture.
@@ -24,8 +26,11 @@ struct SourceBudget {
 }
 
 impl SourceBudget {
-    fn admit(&mut self, text: &String, geometry: &Vec<crate::image::SvgStyle>, limit: usize) -> Option<usize> {
+    fn admit(&mut self, content: &DrawnSource, limit: usize) -> Option<usize> {
+        let DrawnSource { text, geometry, elements, links } = content;
         let mut bytes = text.capacity().checked_add(std::mem::size_of::<Source>())?
+            .checked_add(elements.capacity().checked_mul(std::mem::size_of::<DrawnElement>())?)?
+            .checked_add(links.iter().try_fold(0usize, |sum, (_, address)| sum.checked_add(address.capacity())?.checked_add(32))?)?
             .checked_add(geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>())?)?;
         self.pending.clear();
         for value in geometry {
@@ -175,10 +180,9 @@ fn references(tag: &str, attrs: &[crate::html::Attribute], style: &crate::image:
     Ok(())
 }
 
-type Snapshot = (String, Vec<crate::image::SvgStyle>);
 
-fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties, targets: &mut Targets<'a>, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<Snapshot, String> {
-    let mut writer = Writer { doc, computed, interrupt, out: String::new(), geometry: Vec::new(), geometry_bytes: 0,
+fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties, targets: &mut Targets<'a>, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<DrawnSource, String> {
+    let mut writer = Writer { doc, computed, interrupt, out: String::new(), geometry: Vec::new(), elements: Vec::new(), links: Vec::new(), geometry_bytes: 0,
         backing_seen: Default::default(), defined: Default::default(), wanted: Vec::new() };
     writer.subtree(root)?;
     // Copy only the definitions this island needs, after its own content, so
@@ -202,13 +206,13 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
             reopened = true;
         }
         let parent = parent_style(doc, computed, target.parent)?;
-        writer.record(&parent)?;
+        writer.record(&parent, target.parent.unwrap_or(target.node), None)?;
         append(&mut writer.out, "<defs>")?;
         writer.subtree(target.node)?;
         append(&mut writer.out, "</defs>")?;
     }
     if reopened { append(&mut writer.out, "</svg>")?; }
-    Ok((writer.out, writer.geometry))
+    Ok(DrawnSource { text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links })
 }
 
 fn parent_style(doc: &Document, computed: &css::ComputedProperties, parent: Option<usize>) -> Result<crate::image::SvgStyle, String> {
@@ -227,6 +231,8 @@ struct Writer<'a> {
     interrupt: Option<&'a crate::javascript::ExecutionInterrupt>,
     out: String,
     geometry: Vec<crate::image::SvgStyle>,
+    elements: Vec<DrawnElement>,
+    links: Vec<(usize, String)>,
     geometry_bytes: usize,
     backing_seen: std::collections::HashSet<usize>,
     defined: std::collections::HashSet<String>,
@@ -240,7 +246,10 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn record(&mut self, value: &crate::image::SvgStyle) -> Result<(), String> {
+    fn record(&mut self, value: &crate::image::SvgStyle, node: usize, link: Option<usize>) -> Result<(), String> {
+        let events = self.computed.read_presentation(node).ok().flatten().map_or_else(Default::default, |style| style.pointer_events);
+        self.elements.try_reserve(1).map_err(|_| "Inline SVG element reservation failed.")?;
+        self.elements.push(DrawnElement { node, events, link });
         let Self { geometry, geometry_bytes, backing_seen, out, .. } = self;
         geometry.try_reserve(1).map_err(|_|"Inline SVG computed geometry reservation failed.")?;
         for (identity,bytes) in value.backing_records().into_iter().flatten(){if !backing_seen.contains(&identity){backing_seen.try_reserve(1).map_err(|_|"Inline SVG backing identity reservation failed.")?;backing_seen.insert(identity);*geometry_bytes=geometry_bytes.checked_add(bytes).ok_or("Inline SVG computed style backing overflow.")?;}}
@@ -258,6 +267,8 @@ impl Writer<'_> {
         stack.push((root, false));
         // Whether each open element is, or belongs to, a text element.
         let mut texts = Vec::new();
+        // The innermost link of each open element.
+        let mut links: Vec<Option<usize>> = Vec::new();
         let mut visited = 0usize;
         while let Some((id, end)) = stack.pop() {
             if interrupt.is_some_and(|signal| signal.is_cancelled()) { return Err("Inline SVG rendering cancelled.".into()); }
@@ -270,6 +281,7 @@ impl Writer<'_> {
                     unreachable!()
                 };
                 texts.pop();
+                links.pop();
                 append(&mut self.out, "</")?;
                 append(&mut self.out, tag)?;
                 append(&mut self.out, ">")?;
@@ -285,7 +297,13 @@ impl Writer<'_> {
                     // Unknown elements and HTML never render, with all they contain.
                     let Some(drawn) = content else { continue };
                     let value=computed.read_svg_geometry(id).map_err(|_|"Inline SVG computed geometry is unavailable.")?.ok_or("Inline SVG computed geometry is absent.")?;
-                    self.record(value)?;
+                    let mut link = links.last().copied().flatten();
+                    if let Some(address) = super::anchor::address(doc, id).filter(|_| tag == "a") {
+                        self.links.try_reserve(1).map_err(|_| "Inline SVG link reservation failed.")?;
+                        self.links.push((id, address.to_owned()));
+                        link = Some(self.links.len() - 1);
+                    }
+                    self.record(value, id, link)?;
                     if drawn { references(tag, attrs, value, &mut self.wanted)?; }
                     if let Some(id) = doc.attr(id, "id") { self.define(id)?; }
                     append(&mut self.out, "<")?;
@@ -315,6 +333,8 @@ impl Writer<'_> {
                         .try_reserve(node.children.len().saturating_add(1))
                         .map_err(|_| "Inline SVG traversal reservation failed.")?;
                     texts.try_reserve(1).map_err(|_| "Inline SVG traversal reservation failed.")?;
+                    links.try_reserve(1).map_err(|_| "Inline SVG traversal reservation failed.")?;
+                    links.push(link);
                     texts.push(tag == "text" || texts.last() == Some(&true));
                     stack.push((id, true));
                     stack.extend(node.children.iter().rev().map(|&child| (child, false)));
@@ -390,7 +410,7 @@ impl WorkerSvg {
     #[cfg(test)]
     pub(super) fn source_scans_for_test(&self) -> usize { self.source_scans }
 
-    pub(super) fn finish(&mut self, turn: &mut SvgTurn, viewport: &layout::ViewportLayout,
+    pub(super) fn finish(&mut self, turn: &mut SvgTurn, viewport: &mut layout::ViewportLayout,
         interrupt: &crate::javascript::ExecutionInterrupt) -> Images {
         refresh_viewports(viewport, &mut turn.images, &mut self.sources, &mut turn.notice, turn.started, Some(interrupt));
         self.pixels = self.sources.keys().filter_map(|&id| turn.images.get(&id).cloned().map(|image| (id, image))).collect();
@@ -400,7 +420,7 @@ impl WorkerSvg {
 
 impl App {
     pub(super) fn sync_inline_svg_viewports(&mut self, started: std::time::Instant) -> bool {
-        refresh_viewports(&self.page, &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None)
+        refresh_viewports(&mut self.page, &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None)
     }
     pub(super) fn sync_inline_svg(&mut self, started: std::time::Instant) -> bool {
         refresh_sources(&self.document, &self.forms, &self.styles, &mut self.stylesheet_cache,
@@ -408,9 +428,10 @@ impl App {
     }
 }
 
-pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Images, sources: &mut HashMap<usize, Source>,
+pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, images: &mut Images, sources: &mut HashMap<usize, Source>,
     status: &mut String, started: std::time::Instant, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> bool {
         let mut success=true;
+        let mut drawings = HashMap::new();
         for item in &page.items {
             let (node, width, height) = match *item {
                 layout::PaintItem::Image { node, width, height, .. } => (node, width, height),
@@ -432,6 +453,13 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
                 continue;
             };
             let formula = page.formulas.get(&node);
+            // The button is the target of its icon.
+            if formula.is_none() && matches!(item, layout::PaintItem::Image { .. }) {
+                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target)) {
+                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target)));
+                }
+                drawings.extend(source.drawing.clone().map(|drawing| (node, drawing)));
+            }
             if formula.is_some() && formula == source.formula.as_ref() && images.contains_key(&node) { continue; }
             if source.viewport == Some(target) && images.contains_key(&node) {
                 continue;
@@ -450,9 +478,9 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
                 formula.paint(&|| !interrupt.is_some_and(|signal| signal.is_cancelled())
                     && started.elapsed() <= std::time::Duration::from_secs(45))
             } else { crate::image::decode_svg_context(
-                source.text.as_bytes(),
+                source.content.text.as_bytes(),
                 Some(target),
-                &source.geometry,
+                &source.content.geometry,
                 &|| {
                     if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed() > std::time::Duration::from_secs(45) {
                         Err("Inline SVG image work budget exhausted.".into())
@@ -492,6 +520,9 @@ pub(super) fn refresh_viewports(page: &layout::ViewportLayout, images: &mut Imag
                 Err(error) => {success=false;*status = format!("Inline SVG was not painted: {error}");},
             }
         }
+        // A drawing that was not painted is hit as a plain box.
+        drawings.retain(|node, _| images.contains_key(node));
+        page.drawings = drawings;
         success
     }
 
@@ -549,9 +580,9 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                 let candidate = if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed()>std::time::Duration::from_secs(45) {Err("Inline SVG image work budget exhausted.".into())} else {match computed.as_ref().unwrap() {Ok(values)=>source(document,id,values,&mut targets,interrupt),Err(error)=>Err(error.clone())}};
                 let old = previous.remove(&id);
                 match candidate {
-                    Ok((source,geometry)) => {
+                    Ok(content) => {
                         if sources.try_reserve(1).is_err()
-                            || source_budget.admit(&source, &geometry, crate::image::MAX_INPUT_BYTES).is_none()
+                            || source_budget.admit(&content, crate::image::MAX_INPUT_BYTES).is_none()
                         {
                             images.remove(&id);
                             success=false;
@@ -561,16 +592,21 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                             continue;
                         }
                         let unchanged = old.as_ref().is_some_and(|s| {
-                            s.text == source && s.geometry == geometry
+                            s.content.text == content.text && s.content.geometry == content.geometry
                                 && (images.contains_key(&id) || matches!(s.intrinsic, Some((0, _) | (_, 0))))
                         });
+                        // Pixels can stay valid when only the targets have changed.
+                        let content = match &old {
+                            Some(old) if *old.content == content => old.content.clone(),
+                            _ => std::sync::Arc::new(content),
+                        };
                         let mut intrinsic = old.as_ref().and_then(|s| s.intrinsic);
                         let mut viewport = old.as_ref().and_then(|s| s.viewport);
                         if !unchanged {
                             intrinsic = None;
                             viewport = None;
                             images.remove(&id);
-                            let bitmap = crate::image::inline_svg_intrinsic(source.as_bytes(), &geometry, &|| {
+                            let bitmap = crate::image::inline_svg_intrinsic(content.text.as_bytes(), &content.geometry, &|| {
                                 if interrupt.is_some_and(|signal| signal.is_cancelled()) || started.elapsed() > std::time::Duration::from_secs(45) {
                                     Err("Inline SVG image work budget exhausted.".into())
                                 } else {
@@ -617,8 +653,8 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                         sources.insert(
                             id,
                             Source {
-                                text: source,
-                                geometry,
+                                drawing: old.and_then(|old| old.drawing),
+                                content,
                                 intrinsic,
                                 viewport,
                                 formula: None,
@@ -637,7 +673,7 @@ pub(super) fn refresh_sources(document: &Document, forms: &Forms, styles: &HashM
                 // Layout supplies the picture. This entry only owns its pixels.
                 let source = previous.remove(&id).filter(|source| source.formula.is_some()).unwrap_or_else(|| {
                     images.remove(&id);
-                    Source { text: String::new(), geometry: Vec::new(), intrinsic: None, viewport: None, formula: None }
+                    Source { content: Default::default(), drawing: None, intrinsic: None, viewport: None, formula: None }
                 });
                 if sources.try_reserve(1).is_err() {
                     images.remove(&id);
@@ -797,7 +833,7 @@ mod tests {
         app.forms = Forms::new(&app.document);
         app.reflow();
         assert!(!app.status.starts_with("Inline SVG"), "{}", app.status);
-        assert!(app.inline_svg_sources.values().all(|source| !source.text.contains("run()")) && app.images.is_empty());
+        assert!(app.inline_svg_sources.values().all(|source| !source.content.text.contains("run()")) && app.images.is_empty());
         let external = b"<svg width='0' height='16'><rect width='20' height='16'/></svg>";
         assert!(crate::image::decode(external).unwrap_err().contains("dimensions must be positive"));
         app.status.clear();
@@ -920,7 +956,7 @@ mod tests {
             assert!(app.images.values().all(|image| image.pixels[10 * 20 + 10] == expected), "{attribute}");
             // Unused values never enter the snapshot.
             for source in app.inline_svg_sources.values() {
-                assert!(!["invalid", "run()", "urn:other"].iter().any(|word| source.text.contains(word)), "{}", source.text);
+                assert!(!["invalid", "run()", "urn:other"].iter().any(|word| source.content.text.contains(word)), "{}", source.content.text);
             }
         }
     }
@@ -929,16 +965,16 @@ mod tests {
     fn svg_shared_paint_cache_charges_shared_backings_once_across_roots() {
         let paint=std::sync::Arc::new(crate::image::SvgPaint::new(0xff203040));
         let mut value=crate::image::SvgStyle::new(16.,16.);value.set_paint(Some(paint),true,0xff203040);
-        let context=vec![value.clone(),value];let text=String::from("<svg/>");
+        let content=DrawnSource{text:"<svg/>".into(),geometry:vec![value.clone(),value],..Default::default()};
         let mut budget = SourceBudget::default();
-        assert!(budget.admit(&text, &context, 1).is_none());
+        assert!(budget.admit(&content, 1).is_none());
         assert_eq!(budget.used, 0);
         assert!(budget.seen.is_empty());
-        let first=budget.admit(&text,&context,usize::MAX).unwrap();assert_eq!(budget.seen.len(),1);
-        let second=budget.admit(&text,&context,usize::MAX).unwrap();assert_eq!(budget.seen.len(),1);assert!(first>second,"a shared allocation is admitted only once across root caches");
-        assert!(budget.admit(&text, &context, first + 2 * second - 1).is_none());
+        let first=budget.admit(&content,usize::MAX).unwrap();assert_eq!(budget.seen.len(),1);
+        let second=budget.admit(&content,usize::MAX).unwrap();assert_eq!(budget.seen.len(),1);assert!(first>second,"a shared allocation is admitted only once across root caches");
+        assert!(budget.admit(&content, first + 2 * second - 1).is_none());
         assert_eq!(budget.used, first + second);
-        assert_eq!(budget.admit(&text, &context, first + 2 * second), Some(second));
+        assert_eq!(budget.admit(&content, first + 2 * second), Some(second));
         assert_eq!(first-second,std::mem::size_of::<crate::image::SvgPaint>()+2*std::mem::size_of::<usize>());
     }
 }
@@ -954,6 +990,10 @@ mod presentation_tests;
 #[cfg(test)]
 #[path = "app_svg_content_tests.rs"]
 mod content_tests;
+
+#[cfg(test)]
+#[path = "app_svg_hit_tests.rs"]
+mod hit_tests;
 
 #[cfg(test)]
 #[path = "app_mathml_tests.rs"]

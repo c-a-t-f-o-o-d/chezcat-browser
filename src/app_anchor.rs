@@ -37,8 +37,17 @@ impl App {
         connected_anchor(&self.document,node)
     }
 }
+/// The address of an HTML or SVG link. SVG prefers `href` to the older `xlink:href`.
+pub(super) fn address(document:&crate::html::Document,node:usize)->Option<&str> {
+    use crate::html::{Namespace,NodeKind};
+    let entry=document.nodes.get(node)?;
+    let plain=document.attr(node,"href");
+    if entry.namespace!=Namespace::Svg{return plain;}
+    let NodeKind::Element{attrs,..}=&entry.kind else{return None;};
+    plain.or_else(||attrs.iter().find(|attr|attr.name.matches(Some("http://www.w3.org/1999/xlink"),"href")).map(|attr|attr.value.as_str()))
+}
 pub(super) fn connected_anchor(document:&crate::html::Document,node:usize)->bool {
-        if !document.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html
+        if !document.nodes.get(node).is_some_and(|entry|matches!(entry.namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg)
             &&matches!(&entry.kind,crate::html::NodeKind::Element{tag,..}if tag=="a")){return false;}
         // Main Document node identities are retained in the arena. Reachability,
         // rather than an index's continued presence, rejects detached old nodes.
@@ -73,7 +82,7 @@ impl App {
         }
         let node=self.page.link_node_at(x,page_y)?;
         if !self.anchor_connected(node){return None;}
-        let href=self.document.attr(node,"href")?.to_owned();
+        let href=address(&self.document,node)?.to_owned();
         if self.page.link_at(x,page_y)!=Some(href.as_str()){return None;}
         Some(AnchorHit{worker:None,scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone(),
             document:self.script_epoch,source:self.location.clone(),base:self.base_location.clone(),node,href,
@@ -150,14 +159,14 @@ impl App {
         self.anchor_source_unchanged(hit,&hit.scope)&&self.base_location==hit.base&&Rc::ptr_eq(&hit.geometry,&self.anchor_geometry_scope)
             &&(self.width,self.height,self.scroll,self.zoom.to_bits())==(hit.width,hit.height,hit.scroll,hit.zoom)
             &&self.anchor_surface(x,y)&&self.anchor_connected(hit.node)
-            &&self.document.attr(hit.node,"href")==Some(hit.href.as_str())
+            &&address(&self.document,hit.node)==Some(hit.href.as_str())
             &&self.document.attr(hit.node,"download")==hit.download.as_deref()
             &&self.page.link_node_at(x,y-self.content_top()+self.scroll)==Some(hit.node)
             &&self.page.link_at(x,y-self.content_top()+self.scroll)==Some(hit.href.as_str())
     }
     fn anchor_default_target(&mut self,node:usize,trigger:AnchorTrigger)->Result<AnchorDefault,String>{
         if !self.anchor_connected(node){return Ok(AnchorDefault::Cancelled);}
-        let Some(href)=self.document.attr(node,"href").map(str::to_owned)else{return Ok(AnchorDefault::Cancelled);};
+        let Some(href)=address(&self.document,node).map(str::to_owned)else{return Ok(AnchorDefault::Cancelled);};
         let download=self.document.attr(node,"download").map(str::to_owned);
         self.anchor_default_href(href,download,trigger)
     }

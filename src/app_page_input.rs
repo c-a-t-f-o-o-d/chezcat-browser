@@ -753,7 +753,7 @@ impl InputState {
             }
             PageInput::ContextLink{generation,node,href}=>{
                 if current(doc,generation) && !doc.scripting.as_ref().is_some_and(|p|p.has_navigation_request())
-                    && super::anchor::connected_anchor(&doc.document,node) && doc.document.attr(node,"href")==Some(href.as_str()){
+                    && super::anchor::connected_anchor(&doc.document,node) && super::anchor::address(&doc.document,node)==Some(href.as_str()){
                     result.effect=Some(Effect::ContextLink{href,download:doc.document.attr(node,"download").map(str::to_owned)});
                 }
             }
@@ -1027,7 +1027,7 @@ impl InputState {
                     {
                         return result;
                     }
-                    let Some(href) = doc.document.attr(node, "href") else {
+                    let Some(href) = super::anchor::address(&doc.document, node) else {
                         return result;
                     };
                     self.anchor = Some((
@@ -1191,7 +1191,7 @@ impl InputState {
                 };
                 if button != input.button
                     || !super::anchor::connected_anchor(&doc.document, node)
-                    || doc.document.attr(node, "href") != Some(&*href)
+                    || super::anchor::address(&doc.document, node) != Some(&*href)
                     || doc.document.attr(node, "download") != download.as_deref()
                     || doc
                         .scripting
@@ -1209,7 +1209,7 @@ impl InputState {
                     }
                 }
                 if super::anchor::connected_anchor(&doc.document, node) {
-                    if let Some(href) = doc.document.attr(node, "href") {
+                    if let Some(href) = super::anchor::address(&doc.document, node) {
                         result.effect = Some(Effect::Anchor {
                             href: href.to_owned(),
                             download: doc.document.attr(node, "download").map(str::to_owned),
@@ -2286,6 +2286,32 @@ mod tests {
                 )
                 .effect
                 .is_none());
+        }
+    }
+
+    #[test]
+    fn native_page_svg_link_release_dispatches_a_click_and_follows_the_live_address() {
+        for (attribute, prevent, expected) in [
+            ("href='/before'", false, Some("/before")),
+            ("xlink:href='/before'", false, Some("/before")),
+            ("xlink:href='/before'", true, None),
+        ] {
+            let html = format!("<!doctype html><svg><a {attribute} id='link'><rect id='shape' width='9' height='9'/></a></svg>");
+            let document = crate::html::parse_loaded_document_with_scripting(&html, true, &|| Ok(())).unwrap();
+            let mut doc = PageDocument::new(document);
+            let node = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n, "id") == Some("link")).unwrap();
+            let source = format!("document.getElementById('link').addEventListener('click',function(e){{if(!e.isTrusted)throw 'untrusted';document.title='clicked';if({prevent})e.preventDefault();}});");
+            let script = crate::loader::Script { node: 0, label: "Click listener".into(), source: source.into() };
+            assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors, 0);
+            let origin = owner();
+            let press = InputId { origin, sequence: 1 };
+            let mut state = InputState::default();
+            let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+            state.execute(&mut doc, press, PageInput::Press { generation, target: Target::Link(node), rect: None, x: 2, y: 2, shift: false, button: 0 });
+            let result = state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Anchor { generation, press, node, input: AnchorMouseInput::default() });
+            assert_eq!((result.outcome.errors, doc.document.title.as_str()), (0, "clicked"), "{attribute}");
+            let followed = match &result.effect { Some(Effect::Anchor { href, .. }) => Some(href.as_str()), _ => None };
+            assert_eq!(followed, expected, "{attribute}");
         }
     }
 
