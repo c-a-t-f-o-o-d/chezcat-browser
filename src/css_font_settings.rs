@@ -115,8 +115,8 @@ impl FontSettings {
         if name == FEATURES { self.features = from.features.clone(); } else { self.variations = from.variations.clone(); }
     }
 
-    /// The computed value of one of the properties.
-    pub(super) fn text(&self, name: &str) -> Option<String> {
+    /// The computed value of one of the properties, or of a descriptor.
+    pub(crate) fn text(&self, name: &str) -> Option<String> {
         Some(match name { FEATURES => feature_text(&self.features), VARIATIONS => variation_text(&self.variations), _ => return None })
     }
 

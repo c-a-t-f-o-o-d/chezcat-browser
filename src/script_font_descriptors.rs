@@ -5,12 +5,12 @@ use crate::css::{font_faces_for, FontFace, StylesheetLimits};
 use crate::fonts::{Display, Slants, USUAL_ANGLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Descriptor { Family, Style, Weight, Stretch, UnicodeRange, Display, Ascent, Descent, LineGap, Size }
+pub(crate) enum Descriptor { Family, Style, Weight, Stretch, UnicodeRange, Display, Ascent, Descent, LineGap, Size, Features, Variations }
 
 impl Descriptor {
-    pub(crate) const COUNT: usize = 10;
+    pub(crate) const COUNT: usize = 12;
     pub(crate) const ALL: [Self; Self::COUNT] = [Self::Family, Self::Style, Self::Weight, Self::Stretch, Self::UnicodeRange, Self::Display,
-        Self::Ascent, Self::Descent, Self::LineGap, Self::Size];
+        Self::Ascent, Self::Descent, Self::LineGap, Self::Size, Self::Features, Self::Variations];
 
     /// The name in the rule, and two values that differ.
     fn rule(self) -> (&'static str, [&'static str; 2]) {
@@ -25,13 +25,16 @@ impl Descriptor {
             Self::Descent => ("descent-override", ["1%", "2%"]),
             Self::LineGap => ("line-gap-override", ["1%", "2%"]),
             Self::Size => ("size-adjust", ["1%", "2%"]),
+            Self::Features => ("font-feature-settings", ["'aaaa'", "'bbbb'"]),
+            Self::Variations => ("font-variation-settings", ["'aaaa' 1", "'bbbb' 1"]),
         }
     }
 
     pub(crate) fn initial(self) -> &'static str {
         match self {
             Self::Family => "",
-            Self::Style | Self::Weight | Self::Stretch | Self::Ascent | Self::Descent | Self::LineGap => "normal",
+            Self::Style | Self::Weight | Self::Stretch | Self::Ascent | Self::Descent | Self::LineGap
+                | Self::Features | Self::Variations => "normal",
             Self::UnicodeRange => "U+0-10FFFF",
             Self::Display => "auto",
             Self::Size => "100%",
@@ -103,6 +106,8 @@ pub(crate) fn set(face: &mut FontFace, descriptor: Descriptor, text: &str) -> bo
         Descriptor::Descent => face.measures.lines[1] = read.measures.lines[1],
         Descriptor::LineGap => face.measures.lines[2] = read.measures.lines[2],
         Descriptor::Size => face.measures.size = read.measures.size,
+        Descriptor::Features => face.settings.features = read.settings.features,
+        Descriptor::Variations => face.settings.variations = read.settings.variations,
     }
     true
 }
@@ -152,6 +157,7 @@ pub(crate) fn text(face: &FontFace, descriptor: Descriptor) -> String {
         Descriptor::Descent => line(1),
         Descriptor::LineGap => line(2),
         Descriptor::Size => percent(face.measures.size),
+        Descriptor::Features | Descriptor::Variations => face.settings.text(descriptor.rule().0).expect("both are settings"),
     }
 }
 

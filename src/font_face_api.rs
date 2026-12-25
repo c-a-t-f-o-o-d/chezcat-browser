@@ -167,14 +167,14 @@ const fn optional(name: &'static str, value: &'static str) -> Field { Field::or(
 static DESCRIPTORS: Dictionary = Dictionary {
     name: "FontFaceDescriptors",
     parent: None,
-    fields: &[optional("ascentOverride", "normal"), optional("descentOverride", "normal"), optional("display", "auto"), optional("lineGapOverride", "normal"),
-        optional("sizeAdjust", "100%"), optional("stretch", "normal"), optional("style", "normal"), optional("unicodeRange", "U+0-10FFFF"),
-        optional("weight", "normal"), Field::new("width", TEXT)],
+    fields: &[optional("ascentOverride", "normal"), optional("descentOverride", "normal"), optional("display", "auto"), optional("featureSettings", "normal"),
+        optional("lineGapOverride", "normal"), optional("sizeAdjust", "100%"), optional("stretch", "normal"), optional("style", "normal"),
+        optional("unicodeRange", "U+0-10FFFF"), optional("variationSettings", "normal"), optional("weight", "normal"), Field::new("width", TEXT)],
 };
 
-const FIELDS: [(&str, Descriptor); 10] = [("ascentOverride", Descriptor::Ascent), ("descentOverride", Descriptor::Descent), ("display", Descriptor::Display),
-    ("lineGapOverride", Descriptor::LineGap), ("sizeAdjust", Descriptor::Size), ("stretch", Descriptor::Stretch), ("style", Descriptor::Style),
-    ("unicodeRange", Descriptor::UnicodeRange), ("weight", Descriptor::Weight), ("width", Descriptor::Stretch)];
+const FIELDS: [(&str, Descriptor); 12] = [("ascentOverride", Descriptor::Ascent), ("descentOverride", Descriptor::Descent), ("display", Descriptor::Display),
+    ("featureSettings", Descriptor::Features), ("lineGapOverride", Descriptor::LineGap), ("sizeAdjust", Descriptor::Size), ("stretch", Descriptor::Stretch), ("style", Descriptor::Style),
+    ("unicodeRange", Descriptor::UnicodeRange), ("variationSettings", Descriptor::Variations), ("weight", Descriptor::Weight), ("width", Descriptor::Stretch)];
 
 macro_rules! descriptor {
     ($name:literal, $descriptor:expr) => {
@@ -202,6 +202,8 @@ pub(super) static INTERFACE: Interface<Objects> = Interface {
         descriptor!("stretch", Descriptor::Stretch),
         descriptor!("width", Descriptor::Stretch),
         descriptor!("unicodeRange", Descriptor::UnicodeRange),
+        descriptor!("featureSettings", Descriptor::Features),
+        descriptor!("variationSettings", Descriptor::Variations),
         descriptor!("display", Descriptor::Display),
         descriptor!("ascentOverride", Descriptor::Ascent),
         descriptor!("descentOverride", Descriptor::Descent),
