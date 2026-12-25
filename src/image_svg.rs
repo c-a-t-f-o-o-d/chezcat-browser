@@ -1944,8 +1944,8 @@ struct Renderer<'a> {
     /// Decoded pictures by element, and their total pixels.
     pictures: HashMap<usize, picture::Cached>,
     cached: usize,
-    /// The fonts of the page, if it has its own.
-    fonts: Option<&'a crate::fonts::Book>,
+    /// The fonts of the page or file, if it has its own.
+    fonts: Option<std::borrow::Cow<'a, crate::fonts::Book>>,
     /// How many documents embed this one.
     depth: usize,
     /// Transparent layers that can be used again.
@@ -3025,6 +3025,18 @@ fn surroundings(root: &Node, used: Option<(f64, f64)>, context: Option<&Computed
     Ok(crate::css::MediaEnvironment { width, height, hover: crate::css::Hover::None })
 }
 
+/// The fonts that a file carries for its own text.
+fn file_fonts(nodes: &[Node], environment: crate::css::MediaEnvironment, playhead: Option<animation::Playhead<'_>>, work: &mut Work<'_>) -> ImageResult<Option<crate::fonts::Book>> {
+    if !nodes.iter().any(|node| matches!(node.name.as_str(), "text" | "foreignObject")) { return Ok(None); }
+    let sheets: Vec<usize> = stylesheet::sheets(nodes, environment).filter(|&index| nodes[index].text.contains('@')).collect();
+    if sheets.is_empty() { return Ok(None); }
+    if let Some(fonts) = playhead.and_then(|playhead| playhead.fonts(&sheets)) { return Ok(fonts); }
+    for &index in &sheets { work.tick(nodes[index].text.len())?; }
+    let fonts = crate::font_embedded::book(sheets.iter().map(|&index| nodes[index].text.as_str()), work.check)?;
+    if let Some(playhead) = playhead { playhead.keep_fonts(sheets, fonts.clone()); }
+    Ok(fonts)
+}
+
 fn prepare<'a>(
     data: &[u8],
     target: Target<'a>,
@@ -3130,6 +3142,11 @@ fn prepare<'a>(
             ids.insert(id.to_owned(), at);
         }
     }
+    let fonts = match target.fonts {
+        Some(fonts) => Some(std::borrow::Cow::Borrowed(fonts)),
+        None if geometry.is_none() => file_fonts(&nodes, surroundings(&nodes[0], used, None)?, target.playhead, &mut work)?.map(std::borrow::Cow::Owned),
+        None => None,
+    };
     let mut renderer = Renderer {
         insets: target.insets.filter(|insets| !insets.is_empty()).map(|insets| (std::borrow::Cow::Borrowed(insets), foreign::numbered(&nodes))),
         styles: vec![Style::default(); nodes.len()],
@@ -3148,7 +3165,7 @@ fn prepare<'a>(
         pictures: HashMap::new(),
         cached: target.playhead.map_or(0, |playhead| playhead.held()),
         playhead: target.playhead,
-        fonts: target.fonts,
+        fonts,
         depth: target.depth,
         spare: Vec::new(),
         motions: HashMap::new(),

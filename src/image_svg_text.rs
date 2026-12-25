@@ -135,7 +135,7 @@ impl Renderer<'_> {
 
     /// Place the characters of a text element.
     pub(super) fn lay_out(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Build> {
-        let book = fonts(self.fonts);
+        let book = fonts(self.fonts.as_deref());
         // Text on a path is horizontal text.
         let tracked = self.nodes[index].children.iter().any(|&child| self.nodes[child].name == "textPath");
         let mut build = Build {

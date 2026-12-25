@@ -32,7 +32,8 @@ impl Pictures<'_> {
 
 /// Lay out and paint the content of the foreign elements of a file. `read`
 /// gives the pixels of an address, or nothing for one outside of the file.
-pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, usize), read: &dyn Fn(&str) -> Option<Bitmap>, interrupt: &ExecutionInterrupt) -> Result<Insets, String> {
+/// `fonts` holds those of the file, if it has its own.
+pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, usize), fonts: Option<&crate::fonts::Book>, read: &dyn Fn(&str) -> Option<Bitmap>, interrupt: &ExecutionInterrupt) -> Result<Insets, String> {
     let started = Instant::now();
     let refused = || String::from(if interrupt.is_cancelled() { "Navigation canceled." } else { "SVG foreign content exceeds its work or memory limit." });
     let forms = Forms::new(document);
@@ -61,7 +62,7 @@ pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, u
     }
     let cascade = slot.ok_or_else(refused)?;
     let sizes = natural_sizes(&images, &HashMap::new(), &sources);
-    let fonts = crate::fonts::Book::system();
+    let fonts = fonts.cloned().unwrap_or_else(crate::fonts::Book::system);
     let mut contents = layout::file_contents(document, &cascade, places, (size.0 as i32, size.1 as i32), &sizes, &fonts, Some(interrupt))?;
     let mut backgrounds = Images::new();
     for (node, image) in contents.iter().flat_map(|content| content.page.background_sources()) {

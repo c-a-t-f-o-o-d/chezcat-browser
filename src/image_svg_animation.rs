@@ -441,6 +441,8 @@ pub(crate) struct Timeline {
     turn: Option<f64>,
     /// Boxes of foreign elements and the pixels that were laid out for them.
     foreign: Option<(Vec<Slot>, Insets)>,
+    /// The style elements in use and the fonts that they carry.
+    fonts: Option<(Vec<usize>, Option<crate::fonts::Book>)>,
 }
 
 /// A picture that stays decoded between frames.
@@ -499,7 +501,7 @@ impl Timeline {
             let (value, pinned) = priority::winner(blocks.chain(&inline), key);
             (value.filter(|value| !value.contains("var(")).map(str::to_owned), pinned)
         }).collect();
-        Self { schedule, tracks, parts, bases, pictures: HashMap::new(), held: 0, turn: None, foreign: None }
+        Self { schedule, tracks, parts, bases, pictures: HashMap::new(), held: 0, turn: None, foreign: None, fonts: None }
     }
 
     /// Change the attributes to those of a document time.
@@ -609,6 +611,15 @@ impl Playhead<'_> {
     /// The pixels of foreign elements while their boxes stay the same.
     pub(super) fn foreign(self, slots: &[Slot]) -> Option<Insets> {
         self.timeline.borrow().as_ref()?.foreign.as_ref().filter(|(old, _)| old == slots).map(|(_, insets)| insets.clone())
+    }
+
+    /// The fonts of the document while the same style elements apply.
+    pub(super) fn fonts(self, sheets: &[usize]) -> Option<Option<crate::fonts::Book>> {
+        self.timeline.borrow().as_ref()?.fonts.as_ref().filter(|(old, _)| old == sheets).map(|(_, fonts)| fonts.clone())
+    }
+
+    pub(super) fn keep_fonts(self, sheets: Vec<usize>, fonts: Option<crate::fonts::Book>) {
+        if let Some(timeline) = self.timeline.borrow_mut().as_mut() { timeline.fonts = Some((sheets, fonts)); }
     }
 
     pub(super) fn keep_foreign(self, slots: Vec<Slot>, insets: &Insets) {
