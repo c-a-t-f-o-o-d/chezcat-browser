@@ -44,7 +44,7 @@ if(method.call(unbound,'video/x-ivf')!=='maybe')throw 'unbound media probe';
 }
 
 #[test]
-fn connected_created_video_with_selected_source_cannot_move() {
+fn connected_created_video_with_selected_source_moves() {
     let mut doc=crate::html::parse("<html><body><div id=destination></div></body></html>");
     doc.scripting_enabled=true;
     let mut forms=Forms::new(&doc);
@@ -52,10 +52,13 @@ fn connected_created_video_with_selected_source_cannot_move() {
     assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);
     evaluate(&mut page,&mut doc,&mut forms,
         "var video=document.createElement('video');document.body.appendChild(video);video.setAttribute('src','movie.ivf');var destination=document.getElementById('destination');");
-    let refused=page.console_eval(&mut doc,&mut forms,"destination.appendChild(video);");
-    assert_eq!(refused.errors,1,"{}",page.report());
+    assert!(page.take_media_selection().is_some_and(|selection|selection.raw.as_deref()==Some("movie.ivf")));
+    let before=page.state.embedded_video.as_ref().unwrap().clone();
     evaluate(&mut page,&mut doc,&mut forms,
-        "if(video.parentNode!==document.body||!video.isConnected||destination.firstChild!==null)throw 'loaded video moved';");
+        "destination.appendChild(video);if(video.parentNode!==destination||!video.isConnected||video.getAttribute('src')!=='movie.ivf')throw 'loaded video stayed';");
+    let after=page.state.embedded_video.as_ref().unwrap();
+    assert_eq!((after.node,after.network,after.paused),(before.node,before.network,before.paused));
+    assert!(Arc::ptr_eq(&before.retired,&after.retired)&&!after.retired.load(Ordering::Relaxed)&&!page.has_media_selection());
 }
 
 #[test]

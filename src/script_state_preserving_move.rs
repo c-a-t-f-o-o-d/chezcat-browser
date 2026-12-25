@@ -68,6 +68,7 @@ impl Bridge<'_>{
   let at=at-usize::from(old==parent&&old_slot<at);
   let copies=work.checked_add(if growth.is_some(){self.doc.nodes[parent].children.len()}else{0}).and_then(|n|n.checked_mul(size_of::<usize>())).and_then(|n|n.checked_add(plan.retained_bytes)).ok_or("Native move copy overflow.")?;
   self.state.prepare_range_changes(2,descendants.len())?;
+  let followers=self.prepare_followers(&descendants)?;
   self.state.replace_storage(0,bytes.checked_add(plan.retained_bytes).ok_or("Native move storage overflow.")?,copies)?;
   // All admission is complete. Preserve connected state, frame contexts,
   // loaded resources and editor identities; publish only topology and metadata.
@@ -75,6 +76,7 @@ impl Bridge<'_>{
   self.doc.nodes.grow_children(parent,growth);
   self.state.ranges_insert(parent,at,1);self.doc.nodes.place_before(child,parent,reference);
   plan.commit(self.forms);self.state.dom_committed();self.state.dirty=true;if self.doc.nodes.connected(child){self.state.layout_changed();}
+  self.commit_followers(followers,&[]);
   self.settle_form_owners(descendants.iter().copied())?;
   Ok(Value::Undefined)
  }

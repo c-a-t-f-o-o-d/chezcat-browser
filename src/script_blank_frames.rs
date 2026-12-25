@@ -395,7 +395,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn prepare_blank_frames(&mut self, nodes: &[usize], connected: bool, parent: usize) -> Result<Vec<BlankFrame>, String> {
-        let owners: Vec<_> = nodes.iter().copied().filter(|&node| tag(self.doc, node) == "iframe").collect();
+        let owners: Vec<_> = nodes.iter().copied().filter(|&node| self.created_frame(node)).collect();
         if !connected || owners.is_empty() { return Ok(Vec::new()); }
         self.state.dynamic.policy.check_script_sandbox()?;
         if owners.len() != 1 || nodes.len() != 1 {

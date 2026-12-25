@@ -690,7 +690,9 @@ impl App {
         if self.script_jobs_paused() {
             return false;
         }
+        let base = self.scripting.as_mut().and_then(|page| if page.take_base_change() { page.document_base() } else { None });
         let history_changed = self.apply_history_replacement();
+        let history_changed = self.observe_document_base(base) || history_changed;
         let scrolled = self.apply_script_scroll();
         let Some(page) = &mut self.scripting else {
             return false;

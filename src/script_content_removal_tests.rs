@@ -46,7 +46,9 @@ fn every_way_of_replacing_content_removes_every_kind_of_content() {
         "<img src=data:,>", "<picture><source srcset=data:,><img></picture>", "<embed src=data:,>", "<map name=m><area href=a></map>",
         "<style>p{color:red}</style>", "<link rel=stylesheet href=a.css>", "<link rel=icon href=a.png>", "<meta name=a content=b>", "<title>Second</title>",
         "<svg><style>p{}</style><script>1</script><title>t</title><rect/></svg>", "<math><mi>x</mi></math>", "<canvas></canvas>", "<template><script>1</script></template>",
-        "<details open><summary>s</summary></details>", "<dialog open>d</dialog>", "<noscript>n</noscript>", "<table><tr><td><input></table>", "<x-card><input></x-card>"];
+        "<details open><summary>s</summary></details>", "<dialog open>d</dialog>", "<noscript>n</noscript>", "<table><tr><td><input></table>", "<x-card><input></x-card>",
+        "<iframe></iframe>", "<iframe src=a.html srcdoc=x>y</iframe>", "<video src=a.webm controls></video>", "<video><source src=a.webm><track src=a.vtt></video>",
+        "<audio src=a.mp3 controls></audio>", "<audio><source src=a.mp3></audio>", "<base href=/a>", "<base target=_top>"];
     for kind in kinds {
         for way in REPLACEMENTS {
             let (mut doc, mut forms, mut page) = page(kind);
@@ -185,6 +187,25 @@ fn a_removed_title_gives_the_page_the_next_one() {
 }
 
 #[test]
+fn a_title_that_enters_the_page_names_it() {
+    let (mut doc, mut forms, mut page) = page("<svg><title>Drawing</title></svg>");
+    for (source, title) in [
+        ("var first=document.querySelector('title'),made=document.createElement('title');made.textContent='  Made  title ';document.body.append(made)", "Page"),
+        ("document.head.insertBefore(made,first)", "Made title"),
+        ("document.head.append(made)", "Page"),
+        ("document.head.moveBefore(made,first)", "Made title"),
+        ("first.remove();var part=new DocumentFragment();part.append(first,'x');made.replaceWith(part)", "Page"),
+        ("document.createElement('p').append(first)", ""),
+        ("var svg=document.querySelector('svg');svg.append(svg.firstChild)", ""),
+        ("made.remove()", ""),
+        ("document.body.replaceChildren(made)", "Made title"),
+    ] {
+        text(&mut doc, &mut forms, &mut page, &format!("{source};if(document.title!=='{title}')throw 'title '+document.title;''"));
+        assert_eq!(doc.title, title, "{source}");
+    }
+}
+
+#[test]
 fn rules_of_removed_styles_stop_and_come_back() {
     for way in REPLACEMENTS {
         let (mut doc, mut forms, mut page) = page("<style id=s>#after{color:rgb(1, 2, 3)}</style>");
@@ -249,21 +270,7 @@ fn a_frame_without_content_leaves_with_the_text_around_it() {
 }
 
 #[test]
-fn content_that_cannot_leave_yet_is_refused_with_an_error_the_page_can_catch() {
-    for kind in ["<iframe></iframe>", "<video></video>", "<audio></audio>", "<base href=/a>"] {
-        for way in REPLACEMENTS {
-            let (mut doc, mut forms, mut page) = page(&format!("<b>x</b>{kind}"));
-            page.state.rebuild(&doc).unwrap();
-            let nodes = doc.nodes.len();
-            // Removing one child after the other gets as far as the first one.
-            let left = if way.starts_with("while") { 1 } else { 2 };
-            // replaceChildren() gathers its arguments first, in a node of its own.
-            let gathered = usize::from(way == "box.replaceChildren()") + 2 * usize::from(way == "box.replaceChildren('new')");
-            let result = text(&mut doc, &mut forms, &mut page, &format!("var box=document.getElementById('box'),caught='';try{{{way};}}catch(error){{caught=error.name;}}caught+box.childNodes.length"));
-            assert_eq!(result, format!("NotSupportedError{left}"), "{kind}: {way}");
-            assert!(doc.nodes.len() <= nodes + gathered, "{kind}: {way}");
-        }
-    }
+fn a_picture_keeps_the_sources_of_its_image() {
     let (mut doc, mut forms, mut page) = page("<picture><source srcset=data:,><img></picture>");
     let result = text(&mut doc, &mut forms, &mut page, "var picture=document.querySelector('picture'),caught='';try{picture.firstChild.remove();}catch(error){caught=error.name;}caught+picture.childNodes.length");
     assert_eq!(result, "NotSupportedError2");
@@ -302,4 +309,118 @@ fn the_parser_goes_on_in_the_element_that_its_script_emptied() {
         assert_eq!(page.start(&mut doc, &mut forms, &sources).errors, 0, "{}", page.report());
         assert_eq!(text(&mut doc, &mut forms, &mut page, "document.body.innerHTML+' | '+p.innerHTML"), format!("{body} | {own}"), "{way}");
     }
+}
+
+/// A page with a playing video in its box and a second video after it.
+fn playing(body: &str) -> (Document, Forms, Page, usize) {
+    let (mut doc, mut forms, mut page) = page(body);
+    let node = crate::embedded_video::authored_node(&doc).unwrap();
+    page.set_embedded_video(Some(crate::embedded_video::Snapshot {
+        tasks: crate::media_tasks::shared(16), node, retired: Default::default(), current_src: "a.ivf".into(),
+        width: 64, height: 48, duration: Some(std::time::Duration::from_secs(3)), position: std::time::Duration::from_secs(1), observed: std::time::Instant::now(),
+        clock: crate::embedded_video::ClockKind::WallTime, playing: true, paused: false, load_pending: false, frame_ready: true,
+        error_code: None, ended: false, seeking: false, ready: 4, network: 1,
+    }));
+    let out = page.console_eval(&mut doc, &mut forms, "var box=document.getElementById('box'),video=box.querySelector('video'),seen=[];video.addEventListener('pause',function(){seen.push('pause '+video.isConnected);});");
+    assert_eq!(out.errors, 0, "{}", page.report());
+    (doc, forms, page, node)
+}
+
+fn eval(doc: &mut Document, forms: &mut Forms, page: &mut Page, source: &str) {
+    let out = page.console_eval(doc, forms, source);
+    assert_eq!(out.errors, 0, "{source}\n{}", page.report());
+}
+
+#[test]
+fn a_playing_video_pauses_once_the_script_that_removed_it_has_ended() {
+    for way in REPLACEMENTS.into_iter().chain(["video.remove()", "video.replaceWith('x')", "box.replaceChild(document.createElement('i'),video)", "document.createElement('p').appendChild(video)", "new DocumentFragment().append(video)", "box.remove()"]) {
+        let (mut doc, mut forms, mut page, node) = playing("<video></video>");
+        eval(&mut doc, &mut forms, &mut page, &format!("{way};if(video.isConnected||video.paused)throw 'too early';Promise.resolve().then(function(){{seen.push('then '+video.paused);}});"));
+        assert!(page.media_pause().is_some_and(|request| request.node == node && !request.applied), "{way}");
+        page.mark_media_pause_applied();
+        let request = page.take_media_pause_task().unwrap();
+        page.dispatch_media_task(&mut doc, &mut forms, request.node, script_media::MediaTask::Pause);
+        assert_eq!(text(&mut doc, &mut forms, &mut page, "[video.paused,video.readyState,seen].join()"), "true,4,then true,pause false", "{way}");
+    }
+}
+
+#[test]
+fn a_video_that_comes_back_in_the_same_script_plays_on() {
+    for way in ["box.after(video)", "video.remove();box.append(video)", "box.textContent='';document.body.append(video)", "document.body.moveBefore(video,null)",
+        "var part=new DocumentFragment();part.append(video);document.body.append(part)", "box.replaceWith(video)", "document.body.append(box)", "document.createElement('p').append(video);Promise.resolve();box.prepend(video)"] {
+        let (mut doc, mut forms, mut page, _) = playing("<video><source src=a.ivf></video>");
+        eval(&mut doc, &mut forms, &mut page, way);
+        assert_eq!(text(&mut doc, &mut forms, &mut page, "[video.isConnected,video.paused,seen.length].join()"), "true,false,0", "{way}");
+        assert!(page.media_pause().is_none() && !page.runtime.has_microtasks(), "{way}");
+    }
+    // Later, the video plays outside of the document when a script says so.
+    let (mut doc, mut forms, mut page, _) = playing("<video></video>");
+    page.state.last_activation = Some(Instant::now());
+    eval(&mut doc, &mut forms, &mut page, "video.remove();video.play().then(function(){seen.push('played');},function(error){seen.push(error.name);})");
+    assert_eq!(text(&mut doc, &mut forms, &mut page, "''+video.paused"), "true");
+    page.state.last_activation = Some(Instant::now());
+    eval(&mut doc, &mut forms, &mut page, "video.play();document.createElement('p').append(video)");
+    assert_eq!(text(&mut doc, &mut forms, &mut page, "''+video.paused"), "false");
+}
+
+#[test]
+fn a_removed_video_pauses_at_once_when_no_job_can_follow() {
+    let (mut doc, mut forms, mut page, _) = playing("<video></video>");
+    let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
+    let node = bridge.state.embedded_video.as_ref().unwrap().node;
+    let parent = bridge.doc.nodes.parent(node).unwrap();
+    let ticket = bridge.prepare_media_microtask(node_handle(parent), "removeChild", &[Value::Host(node_handle(node))], false).unwrap().unwrap();
+    bridge.cancel_media_microtask(ticket);
+    bridge.mutate_dom_tree(parent, "removeChild", &[Value::Host(node_handle(node))]).unwrap();
+    assert!(bridge.state.embedded_video.as_ref().unwrap().paused);
+    assert!(page.media_pause().is_some());
+}
+
+#[test]
+fn a_video_started_by_the_window_just_before_it_left_pauses_too() {
+    let (mut doc, mut forms, mut page, node) = playing("<video></video>");
+    let started = page.state.embedded_video.clone().unwrap();
+    let mut idle = started.clone();
+    (idle.playing, idle.paused) = (false, true);
+    page.set_embedded_video(Some(idle));
+    eval(&mut doc, &mut forms, &mut page, "video.remove()");
+    assert!(page.media_pause().is_none());
+    page.set_embedded_video(Some(started));
+    page.pause_player_outside(&mut doc, &mut forms).unwrap();
+    assert!(page.media_pause().is_some_and(|request| request.node == node));
+    assert_eq!(text(&mut doc, &mut forms, &mut page, "''+video.paused"), "true");
+}
+
+#[test]
+fn media_and_frames_of_the_page_source_move_and_come_back() {
+    for kind in ["<audio src=a.mp3></audio>", "<audio><source src=a.mp3></audio>", "<video src=b.webm></video>", "<iframe src=a.html></iframe>", "<iframe hidden></iframe>"] {
+        for way in ["box.after(old)", "old.remove();box.append(old)", "box.textContent='';box.append('x',old)", "box.replaceChild(old,box.firstChild)", "document.createElement('p').append(old);box.replaceChildren(old)", "document.body.append(box)"] {
+            let (mut doc, mut forms, mut page) = page(&format!("<b>x</b>{kind}"));
+            let result = text(&mut doc, &mut forms, &mut page, &format!("var box=document.getElementById('box'),old=box.lastChild,html=old.outerHTML;{way};[old.isConnected,old.outerHTML===html,old.contentWindow===undefined||old.contentWindow===null].join()"));
+            assert_eq!(result, "true,true,true", "{kind}: {way}");
+            assert!(page.state.blank_frames.is_empty(), "{kind}: {way}");
+        }
+    }
+}
+
+#[test]
+fn head_and_body_leave_and_make_room_for_new_ones() {
+    for (source, expected) in [
+        ("var body=document.body;body.remove();[document.body===null,body.parentNode===null,body.textContent.indexOf('After')>=0,document.title].join()", "true,true,true,Page"),
+        ("var head=document.head;head.remove();var gone=[document.head===null,document.title,document.body.isConnected].join();document.documentElement.prepend(head);[gone,document.head===head,document.body.isConnected].join()", "true,,true,true,true"),
+        ("var old=document.body,body=document.createElement('body');body.textContent='fresh';old.parentNode.replaceChild(body,old);[document.body===body,body.isConnected,old.isConnected,document.title].join()", "true,true,false,Page"),
+        ("document.body.replaceWith(document.createElement('frameset'));document.body.tagName", "FRAMESET"),
+        ("var body=document.body;document.documentElement.append(body,document.createElement('body'));''+(document.body===body)", "true"),
+        ("document.documentElement.textContent='';[document.body===null,document.head===null,document.title,document.documentElement.childNodes.length].join()", "true,true,,0"),
+    ] {
+        let (mut doc, mut forms, mut page) = page("<input>");
+        assert_eq!(text(&mut doc, &mut forms, &mut page, source), expected, "{source}");
+        assert!(page.runtime.execute("document.createElement('p').textContent='goes on';", &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }).is_ok());
+    }
+}
+
+#[test]
+fn a_created_audio_element_enters_the_page() {
+    let (mut doc, mut forms, mut page) = page("");
+    assert_eq!(text(&mut doc, &mut forms, &mut page, "var box=document.getElementById('box'),audio=document.createElement('audio');audio.setAttribute('src','a.mp3');box.append(audio);var there=audio.isConnected;box.innerHTML='';[there,audio.isConnected].join()"), "true,false");
 }

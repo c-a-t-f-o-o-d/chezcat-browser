@@ -389,7 +389,9 @@ impl App {
         if self.native_page_active() {
             return self.check_native_media_completion(completion);
         }
-        let eligible = crate::embedded_video::authored_node(&self.document) == Some(v.node);
+        // A script can take the element out of the page while it loads.
+        let eligible = self.scripting.as_ref().and_then(|page| page.player_node())
+            .or_else(|| crate::embedded_video::authored_node(&self.document)) == Some(v.node);
         let start = if eligible && completion.result.is_ok() {
             self.scripting.as_mut().and_then(|page|page.take_media_default_start(&v.retired))
         } else { None };
@@ -563,6 +565,7 @@ impl App {
         let mut captured_or_aborted=false;
         let fault=if let Some(page)=&mut self.scripting {
             page.set_embedded_video(snapshot);
+            if let Err(problem)=page.pause_player_outside(&mut self.document,&mut self.forms) {self.fail_media_queue(problem);return true;}
             captured_or_aborted=page.pending_media_play_count()==0;
             page.take_media_play_fault()
         } else {None};
@@ -936,14 +939,11 @@ mod tests {
         app.input_media_action("Play").unwrap();
         assert!(app.media.as_ref().unwrap().playing());
         app.stop_media();
-        let p = app.scripting.as_mut().unwrap();
-        let out = p.console_eval(
-            &mut app.document,
-            &mut app.forms,
-            "document.body.innerHTML='<p>replacement</p>';",
-        );
-        assert_eq!(out.errors, 1, "{}", p.report());
+        eval(&mut app, "var video=document.getElementById('authored-video'),home=video.parentNode,next=video.nextSibling;video.remove();");
         assert!(app.media.as_ref().unwrap().embedded);
+        assert!(app.media_control_rect().is_none());
+        eval(&mut app, "home.insertBefore(video,next);");
+        assert_eq!(app.media_control_rect().unwrap().top, r.top);
         app.scroll_by(r.top - app.content_top() + 10);
         let clipped = app.media_control_rect().unwrap();
         assert_eq!(clipped.top, app.content_top() - 10);
@@ -973,13 +973,14 @@ mod tests {
         let pixels = app.images[&node].clone();
         let src = app.document.attr(node, "src").unwrap().to_owned();
         for source in [
-                    "video.parentNode.removeChild(video);",
+            "video.parentNode.removeChild(video);",
             "document.body.textContent='replacement';",
             "document.body.innerHTML='<p>replacement</p>';",
         ] {
-            let p = app.scripting.as_mut().unwrap();
-            let out = p.console_eval(&mut app.document, &mut app.forms, source);
-            assert_eq!(out.errors, 1, "{source}: {}", p.report());
+            eval(&mut app, &format!("{source}if(video.isConnected||video.readyState!==4||video.videoWidth!==64)throw 'player outside';"));
+            app.poll_load();
+            assert!(app.media.as_ref().is_some_and(|player| player.node == node && !player.playing()), "{source}");
+            eval(&mut app, "document.body.append(video);if(!video.isConnected||video.readyState!==4)throw 'player back';");
             assert_eq!(app.document.attr(node, "src"), Some(src.as_str()));
             assert!(Arc::ptr_eq(&pixels, &app.images[&node]));
             assert!(!app.embedded_video_loading());

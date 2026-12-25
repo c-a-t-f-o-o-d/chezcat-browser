@@ -1219,7 +1219,10 @@ impl Runtime {
     }
     pub(super) fn prepare_host_microtask(&mut self,host:&mut dyn Host,object:u32,member:&str,args:&[Value],setter:bool)->Result<Option<u64>,Fault>{
         let ticket=host.prepare_native_microtask(object,member,args,setter).map_err(Fault::new)?;
-        if let Some(id)=ticket {if let Err(error)=self.promise_enqueue(Job::Host(id)){host.cancel_native_microtask(id);return Err(error);}}
+        if let Some(id)=ticket {if let Err(error)=self.promise_enqueue(Job::Host(id)){
+            host.cancel_native_microtask(id);
+            return if host.optional_native_microtask(id){Ok(None)}else{Err(error)};
+        }}
         Ok(ticket)
     }
     // A source mutation reserves its stable-state job before committing, but
@@ -1238,8 +1241,10 @@ impl Runtime {
 
     pub(super) fn finish_host_microtask(&mut self,host:&mut dyn Host,ticket:Option<u64>)->Result<(),Fault>{
         if let Some(id)=ticket {if !host.finish_native_microtask(id){
-            if !self.promises.jobs.back().is_some_and(|(_,job)|matches!(job,Job::Host(ticket) if *ticket==id)){return Err(Fault::new("Native microtask reservation lost its queue position."));}
-            let (_,job)=self.promises.jobs.pop_back().unwrap();self.value_bytes-=job.payload_bytes();
+            // The operation can have queued other jobs after its reservation.
+            let index=self.promises.jobs.iter().rposition(|(_,job)|matches!(job,Job::Host(ticket) if *ticket==id))
+                .ok_or_else(||Fault::new("Native microtask reservation lost its queue position."))?;
+            let (_,job)=self.promises.jobs.remove(index).unwrap();self.value_bytes-=job.payload_bytes();
         }}Ok(())
     }
 

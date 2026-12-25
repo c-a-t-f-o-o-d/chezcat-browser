@@ -581,6 +581,7 @@ impl App {
         if let Some(view) = view {
             if view.ticket.origin.document == self.script_epoch && view.value.page.revision == self.native_page.revision {
                 if let Some(history) = view.value.history { self.observe_worker_history(view.ticket.origin, history); }
+                self.observe_document_base(view.value.base);
                 self.document.title.clone_from(&view.value.page.title);
                 self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
                 let projected_revision = view.value.page.revision;
