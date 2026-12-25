@@ -1300,8 +1300,8 @@ impl ViewportLayout {
 #[derive(Clone, Copy)]
 enum AtomKind {
     Text(usize),
-    /// A picture and, for a formula, the first and the number of its text runs.
-    Image { image: usize, node: usize, words: (usize, usize) },
+    /// A picture and, for a formula, the text and boxes on it.
+    Image { image: usize, node: usize, content: Option<Span> },
     Control(usize),
     InlineBlock(Span),
 }
@@ -1537,6 +1537,8 @@ struct Engine<'a> {
     intrinsic_inline: HashMap<usize, IntrinsicInline>,
     canvas_sizes: HashMap<usize, (crate::html_canvas::NaturalDimension, crate::html_canvas::NaturalDimension)>,
     formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
+    /// Sizes of the elements that the page lays out inside of formulas.
+    formula_content: HashMap<usize, crate::mathml::PageBox>,
     measure_visits: usize,
     boxes: BoxTree,
     leaves: Leaves,
@@ -1991,6 +1993,7 @@ fn format_from(
         intrinsic_inline: HashMap::new(),
         canvas_sizes,
         formulas: Default::default(),
+        formula_content: HashMap::new(),
         measure_visits: 0,
         boxes: BoxTree::new(doc.nodes.len()),
         leaves: Leaves::default(),
@@ -2209,10 +2212,6 @@ impl<'a> Engine<'a> {
     /// Inline SVG and MathML roots draw as one picture.
     fn vector(&self, node: usize) -> bool { self.inline_svg(node) || self.math(node) }
     fn math(&self, node: usize) -> bool { crate::mathml::is_root(self.doc, node) }
-    fn formula(&self, node: usize) -> std::sync::Arc<crate::mathml::Picture> {
-        self.formulas.borrow_mut().entry(node).or_insert_with(|| std::sync::Arc::new(
-            crate::mathml::layout(self.doc, &self.styles, self.fonts, self.zoom, node))).clone()
-    }
     fn inline_svg(&self,node:usize)->bool {self.doc.nodes[node].namespace==crate::html::Namespace::Svg&&matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="svg")}
     fn video(&self,node:usize)->bool {self.doc.nodes[node].namespace==crate::html::Namespace::Html&&matches!(&self.doc.nodes[node].kind,NodeKind::Element {tag,..} if tag=="video")}
     fn canvas(&self, node: usize) -> bool {

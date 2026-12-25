@@ -134,10 +134,20 @@ impl Engine<'_> {
         self.drawn - 1
     }
 
-    pub(super) fn text_leaf(&mut self, mut run: TextRun) -> usize {
+    /// Keep places in the display list for text that is made later.
+    pub(super) fn keep_places(&mut self, count: usize) -> usize {
+        self.drawn += count;
+        self.drawn - count
+    }
+
+    pub(super) fn text_leaf(&mut self, run: TextRun) -> usize {
+        let place = self.place();
+        self.text_leaf_at(run, place)
+    }
+
+    pub(super) fn text_leaf_at(&mut self, mut run: TextRun, place: usize) -> usize {
         run.separator_before = if self.leaves.runs.is_empty() { "" } else { self.pending_separator };
         self.pending_separator = "";
-        let place = self.place();
         self.leaves.runs.push(run, place)
     }
 

@@ -82,7 +82,7 @@ fn mathml_length_attributes_calculate_and_follow_the_window() {
     doc.media_environment = Some(crate::css::MediaEnvironment::desktop_viewport(800, 600, 1.0));
     let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Arc::new).collect();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
-    assert_eq!(measure(&layout(&doc, &styles, &book(), 1.0, root)), (80, 31, 31));
+    assert_eq!(measure(&layout(&doc, &styles, &book(), 1.0, root, &HashMap::new())), (80, 31, 31));
 }
 
 /// A glyph with its position and height.
@@ -129,7 +129,7 @@ fn mathml_tables_take_sizes_and_spacing() {
     let doc = crate::html::parse(doc);
     let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Arc::new).collect();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
-    assert_eq!(layout(&doc, &styles, &book(), 1.0, root).width, 20);
+    assert_eq!(layout(&doc, &styles, &book(), 1.0, root, &HashMap::new()).width, 20);
 }
 
 #[test]

@@ -77,7 +77,7 @@ impl Engine<'_> {
     /// own all of that output, and of the container's own items. Whatever stops
     /// a later pass early then finds no output instead of stale output. Work,
     /// grid and interruption budgets stay spent.
-    pub(super) fn rewind(&mut self, checkpoint: &Checkpoint, nodes: &[usize], group: &mut FlexGroup) {
+    pub(super) fn rewind(&mut self, checkpoint: &Checkpoint, nodes: &[usize], items: &mut [FlexItem]) {
         let mark = checkpoint.mark;
         self.leaves.truncate(mark.leaves, checkpoint.links);
         self.drawn = mark.items;
@@ -93,7 +93,7 @@ impl Engine<'_> {
         self.pending_separator = checkpoint.separator;
         self.last_inline_unforced = checkpoint.inline_unforced;
         self.lists.clone_from(&checkpoint.lists);
-        for item in &mut group.items {
+        for item in items {
             (item.x, item.y, item.span) = (0, 0, None);
         }
         for &node in nodes {
@@ -421,7 +421,7 @@ impl Engine<'_> {
         let gaps = gap.saturating_mul(group.lines.len().saturating_sub(1) as i32);
         let total = Self::flex_column_widths(&group).fold(gaps, i32::saturating_add);
         let measured = (!self.finished()).then_some(total.clamp(0, MAX_WIDTH));
-        self.rewind(&checkpoint, &nodes, &mut group);
+        self.rewind(&checkpoint, &nodes, &mut group.items);
         self.flow = flow;
         measured
     }
@@ -455,7 +455,7 @@ impl Engine<'_> {
             #[cfg(test)]
             let repeat = flex_column_wrap_tests::probe::repeat_started();
             self.flex_relayout -= cost;
-            self.rewind(&checkpoint, &nodes, &mut group);
+            self.rewind(&checkpoint, &nodes, &mut group.items);
             drop(nodes);
             self.flex_items(&mut group, link, depth, width, height, true);
             self.columns_final = true;

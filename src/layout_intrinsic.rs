@@ -288,8 +288,8 @@ impl Engine<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn replaced_intrinsic(&mut self, node: usize, tag: &str, style: &Style) -> Intrinsic {
-        let width = if self.math(node) { self.formula(node).width } else if self.canvas(node) {
+    pub(super) fn replaced_intrinsic(&mut self, node: usize, tag: &str, style: &Style, depth: usize) -> Intrinsic {
+        let width = if self.math(node) { self.formula_width(node, depth) } else if self.canvas(node) {
             let mut intrinsic_style = style.clone();
             if intrinsic_style.width.has_percentage() {
                 intrinsic_style.width = Length::Auto;
@@ -410,7 +410,7 @@ impl Engine<'_> {
             }
             NodeKind::Element { .. } if style.skip_contents => Intrinsic::default(),
             NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || self.loaded_image_control(node) => {
-                self.replaced_intrinsic(node, tag, &style)
+                self.replaced_intrinsic(node, tag, &style, depth)
             }
             NodeKind::Element { .. } => {
                 if let Some(kind) = forms::kind(self.doc, node) {
