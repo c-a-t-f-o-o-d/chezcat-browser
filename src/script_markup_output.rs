@@ -181,13 +181,17 @@ impl Markup {
     }
 
     pub(in crate::scripting) fn escaped(&mut self, state: &mut State, value: DomStringRef<'_>, attribute: bool, raw: bool) -> Result<(), String> {
-        state.work(value.logical_bytes())?;
-        if raw { return self.append(state, value); }
-        let polled = matches!(self, Self::Request(_));
-        let entity = |ch: u32| match ch {
+        if raw { state.work(value.logical_bytes())?; return self.append(state, value); }
+        self.replaced(state, value, |ch| match ch {
             38 => Some("&amp;"), 160 => Some("&nbsp;"), 60 => Some("&lt;"), 62 => Some("&gt;"),
             34 if attribute => Some("&quot;"), _ => None,
-        };
+        })
+    }
+
+    /// Appends a value with a text in place of some of its characters.
+    pub(in crate::scripting) fn replaced(&mut self, state: &mut State, value: DomStringRef<'_>, entity: impl Fn(u32) -> Option<&'static str>) -> Result<(), String> {
+        state.work(value.logical_bytes())?;
+        let polled = matches!(self, Self::Request(_));
         let mut start = 0;
         match value {
             DomStringRef::Scalar(s) => {

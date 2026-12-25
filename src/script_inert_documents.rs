@@ -42,6 +42,8 @@ mod clone_publication;
 
 #[path = "script_dom_parser.rs"]
 pub(super) mod parser;
+#[path = "script_xml_markup.rs"]
+pub(super) mod xml_markup;
 
 pub(super) const MAIN_IMPLEMENTATION: u32 = 0x8600_0000;
 const FIRST_ENTRY: u32 = MAIN_IMPLEMENTATION + 1;
@@ -407,10 +409,10 @@ impl Bridge<'_> {
             Kind::Document(_) | Kind::TemplateDocument { .. } => matches!(name, "URL" | "documentURI" | "defaultView" | "contentType"
                 | "compatMode" | "namespaceURI" | "doctype" | "body" | "head" | "title"),
             Kind::Doctype(_) => matches!(name, "name" | "publicId" | "systemId"),
-            Kind::Element(_) => matches!(name, "attributes" | "localName" | "tagName" | "namespaceURI" | "prefix"),
+            Kind::Element(_) => matches!(name, "attributes" | "localName" | "tagName" | "namespaceURI" | "prefix" | "outerHTML"),
             Kind::Fragment { .. } => false,
             Kind::Parsed { source, .. } => match self.parsed_source(source).map(|(node, _)| &node.kind) {
-                Some(NodeKind::Element { .. }) => matches!(name, "attributes" | "id" | "localName" | "tagName" | "namespaceURI" | "prefix"),
+                Some(NodeKind::Element { .. }) => matches!(name, "attributes" | "id" | "localName" | "tagName" | "namespaceURI" | "prefix" | "outerHTML"),
                 Some(NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }) =>
                     matches!(name, "data" | "length"),
                 _ => false,
@@ -1052,95 +1054,66 @@ impl Bridge<'_> {
         Ok(Value::Host(fragment))
     }
 
-    pub(super) fn template_html(&mut self, object: u32) -> Result<Value, String> {
+    pub(super) fn serialize_inert_html(&mut self, element: u32, include_element: bool) -> Result<Value, String> {
         let mut output = script_inner_html::Markup::new();
-        self.template_html_into(object, &mut output)?;
+        self.inert_html_into(element, include_element, &mut output)?;
         output.finish(self.state)
     }
 
     pub(super) fn template_html_into(&mut self, object: u32, output: &mut script_inner_html::Markup) -> Result<(), String> {
-        if self.inert_document_kind_for_node(object).unwrap_or(self.doc.kind)==crate::html::DocumentKind::Xml{return Err("XML template fragment parsing/serialization requires the XML backend; no HTML substitute is used.".into());}
-        use script_inner_html::{raw_text, serializes_as_void};
+        let content = self.template_fragment(object)?;
+        self.inert_html_into(content, false, output)
+    }
 
-        let Value::Host(root) = self.template_content(object)? else { unreachable!() };
+    fn inert_html_into(&mut self, root: u32, include_root: bool, output: &mut script_inner_html::Markup) -> Result<(), String> {
+        use script_inner_html::{raw_text, serializes_as_void};
+        use crate::html::Namespace;
+
+        // A node, whether its end tag is due, and whether its text is raw.
         let mut pending = Vec::new();
-        let children = self.inert_children(root).ok_or("Template fragment is unavailable.")?;
-        pending.try_reserve(children.len()).map_err(|_| "Cannot reserve template serialization.")?;
-        pending.extend(children.iter().rev().map(|&child| (child, false, false)));
+        pending.try_reserve(1).map_err(|_| "Cannot reserve HTML serialization.")?;
+        pending.push((root, false, false));
+        let mut only_children = !include_root;
         while let Some((handle, end, raw)) = pending.pop() {
             self.state.work(1)?;
-            let kind = &self.state.inert_documents.node(handle).ok_or("Template serialization node is unavailable.")?.kind;
-            let source = match kind {
-                Kind::Parsed { source, .. } => Some(*source),
-                _ => None,
-            };
-            let generated;
-            let direct;
-            let node = match source {
-                Some(ParsedSource::Loaded(index)) => &self.doc.nodes[index],
-                Some(ParsedSource::Generated(index)) => {
-                    generated = Rc::clone(&self.state.inert_documents.generated[index].node);
-                    &*generated
-                }
-                None => {
-                    // Direct factory records live in the mutable arena. Copy only
-                    // the current payload before charging output or opening a nested template.
-                    let bytes = match kind {
-                        Kind::Text(text) => text.used_bytes(),
-                        Kind::Element(tag) => tag.len(),
-                        Kind::ProcessingInstruction { target, data } => target.len().saturating_add(data.used_bytes()),
-                        _ => return Err("Unsupported inert template serialization node.".into()),
-                    };
-                    self.state.copies(bytes)?;
-                    let kind = match &self.state.inert_documents.node(handle).unwrap().kind {
-                        Kind::Text(text) => NodeKind::Text(text.try_clone()?),
-                        Kind::Element(tag) => NodeKind::Element {
-                            tag: script_clone_node::copy_text(tag)?, expanded_name: Vec::new(),
-                            id: None, href: None, attrs: Vec::new(),
-                        },
-                        Kind::ProcessingInstruction { target, data } => NodeKind::ProcessingInstruction {
-                            target: script_clone_node::copy_text(target)?, data: data.try_clone()?,
-                        },
-                        _ => unreachable!(),
-                    };
-                    direct = Node { namespace: crate::html::Namespace::Html, kind, children: Vec::new() };
-                    &direct
-                }
-            };
-            match &node.kind {
-                NodeKind::Text(text) | NodeKind::Cdata(text) => output.escaped(self.state, text.view(), false, raw)?,
-                NodeKind::Comment(data) => output.wrapped(self.state, "<!--", data, "-->")?,
-                NodeKind::ProcessingInstruction { target, data } => output.processing_instruction(self.state, target, data)?,
-                NodeKind::DocumentFragment => return Err("Nested fragment serialization is unavailable.".into()),
-                NodeKind::DocumentType(data)=>{output.wrapped(self.state, "<!DOCTYPE ", &data.name, ">")?;},
-                NodeKind::Element { tag, attrs, expanded_name, .. } => {
-                    if !matches!(node.namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg | crate::html::Namespace::Other) {
-                        return Err("Template serialization of foreign elements is unavailable.".into());
+            let (mut children_owner, mut raw_children) = (handle, false);
+            let inside = std::mem::take(&mut only_children);
+            if self.inert_node_type(handle) != Some(11) {
+                let node = xml_markup::held(self.doc, self.state, handle)?;
+                match &node.kind {
+                    NodeKind::Text(text) | NodeKind::Cdata(text) => { output.escaped(self.state, text.view(), false, raw)?; continue; }
+                    NodeKind::Comment(data) => { output.wrapped(self.state, "<!--", data, "-->")?; continue; }
+                    NodeKind::ProcessingInstruction { target, data } => { output.processing_instruction(self.state, target, data)?; continue; }
+                    NodeKind::DocumentType(data) => { output.wrapped(self.state, "<!DOCTYPE ", &data.name, ">")?; continue; }
+                    NodeKind::DocumentFragment => return Err("Nested fragment serialization is unavailable.".into()),
+                    NodeKind::Element { tag, attrs, expanded_name, .. } => {
+                        if !matches!(node.namespace, Namespace::Html | Namespace::Svg | Namespace::Other) {
+                            return Err("Serialization of foreign elements without a known namespace is unavailable.".into());
+                        }
+                        let local = crate::html::element_names::local(node.namespace, tag, expanded_name)?;
+                        if end { output.close_tag(self.state, local)?; continue; }
+                        if !inside { output.open_tag(self.state, local, attrs)?; }
+                        let html = node.namespace == Namespace::Html;
+                        if html && serializes_as_void(tag) { continue; }
+                        // Scripts do not run in these documents, so the text of
+                        // NOSCRIPT is escaped even when those of the page run.
+                        raw_children = html && raw_text(tag, false);
+                        if html && tag == "template" { children_owner = self.template_fragment(handle)?; }
                     }
-                    let local = crate::html::element_names::local(node.namespace, tag, expanded_name)?;
-                    if end { output.close_tag(self.state, local)?; continue; }
-                    output.open_tag(self.state, local, attrs)?;
-                    let html = node.namespace == crate::html::Namespace::Html;
-                    if html && serializes_as_void(tag) { continue; }
-                    // Appropriate template content owners have no browsing context.
-                    // NOSCRIPT text is escaped even when the main document runs scripts.
-                    let raw = html && raw_text(tag, false);
-                    let children_owner = if html && tag == "template" {
-                        let Value::Host(fragment) = self.template_content(handle)? else { unreachable!() };
-                        fragment
-                    } else { handle };
-                    let children = self.inert_children(children_owner).ok_or("Template serialization children are unavailable.")?;
-                    pending.try_reserve(children.len().saturating_add(1)).map_err(|_| "Cannot reserve template serialization.")?;
-                    pending.push((handle, true, false));
-                    pending.extend(children.iter().rev().map(|&child| (child, false, raw)));
                 }
+                if !inside { pending.try_reserve(1).map_err(|_| "Cannot reserve HTML serialization.")?; pending.push((handle, true, false)); }
+            } else if !inside {
+                return Err("Nested fragment serialization is unavailable.".into());
             }
+            let children = self.inert_children(children_owner).ok_or("The children of an element are unavailable.")?;
+            pending.try_reserve(children.len()).map_err(|_| "Cannot reserve HTML serialization.")?;
+            pending.extend(children.iter().rev().map(|&child| (child, false, raw_children)));
         }
         Ok(())
     }
 
     pub(super) fn set_template_html(&mut self, object: u32, markup: &str) -> Result<(), String> {
-        if self.inert_document_kind_for_node(object).unwrap_or(self.doc.kind)==crate::html::DocumentKind::Xml{return Err("XML template fragment parsing/serialization requires the XML backend; no HTML substitute is used.".into());}
+        if self.inert_document_kind_for_node(object).unwrap_or(self.doc.kind)==crate::html::DocumentKind::Xml{return Err("XML template fragment parsing requires the XML backend; no HTML substitute is used.".into());}
         let (document, _) = self.template_source(object).ok_or("Invalid HTML template receiver.")?;
         if markup.len() > self.state.limits.host.string_bytes {
             return Err("HTML fragment source exceeds the host string limit.".into());

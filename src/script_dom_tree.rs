@@ -819,7 +819,7 @@ impl Bridge<'_> {
             return self.html_text_reflection_get(node,property).map(Some);
         }
         if matches!(property, "innerHTML" | "outerHTML") && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
-            return self.serialize_html(node, property == "outerHTML").map(Some);
+            return self.element_markup(object, property == "outerHTML").map(Some);
         }
         if property == "attributes" {
             if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return Ok(Some(Value::Undefined)); }

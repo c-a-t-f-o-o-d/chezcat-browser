@@ -25,29 +25,31 @@ pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
 pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];
 pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect", "SVGRect", "DOMPointReadOnly", "DOMPoint", "SVGPoint"];
 pub(super) const MATRIX_GLOBALS: &[&str] = &["DOMMatrixReadOnly", "DOMMatrix", "SVGMatrix", "WebKitCSSMatrix", "DOMQuad", "DOMRectList"];
+pub(super) const XML_SERIALIZER_GLOBALS: &[&str] = &["XMLSerializer"];
 pub(super) const DOM_EXCEPTION_GLOBALS: &[&str] = &["DOMException"];
 pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 
-const REQUEST: u16 = 256;
-const BLOB: u16 = 512;
-const FILE: u16 = 1024;
-const FORM_DATA: u16 = 2048;
-const STREAM_READERS: u16 = 4096;
-const STREAM_STRATEGIES: u16 = 8192;
-const WRITABLE_STREAMS: u16 = 16384;
-const MATRICES: u16 = 32768;
-const RESPONSE: u16 = 128;
-const HEADERS: u16 = 64;
-const BINARY: u16 = 1;
-const URL: u16 = 2;
-const TEXT: u16 = 4;
-const RECT: u16 = 8;
-const DOM_EXCEPTION: u16 = 16;
-const IMAGE_DATA: u16 = 32;
-pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES;
+const REQUEST: u32 = 256;
+const BLOB: u32 = 512;
+const FILE: u32 = 1024;
+const FORM_DATA: u32 = 2048;
+const STREAM_READERS: u32 = 4096;
+const STREAM_STRATEGIES: u32 = 8192;
+const WRITABLE_STREAMS: u32 = 16384;
+const MATRICES: u32 = 32768;
+const XML_SERIALIZER: u32 = 65536;
+const RESPONSE: u32 = 128;
+const HEADERS: u32 = 64;
+const BINARY: u32 = 1;
+const URL: u32 = 2;
+const TEXT: u32 = 4;
+const RECT: u32 = 8;
+const DOM_EXCEPTION: u32 = 16;
+const IMAGE_DATA: u32 = 32;
+pub(super) const ALL_DEFERRED: u32 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES | XML_SERIALIZER;
 
-pub(super) const fn startup_deferred_families(defer_core: bool) -> u16 {
-    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES }
+pub(super) const fn startup_deferred_families(defer_core: bool) -> u32 {
+    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES | XML_SERIALIZER }
 }
 
 macro_rules! roots {
@@ -90,6 +92,7 @@ roots! {
     stream_strategy_roots: stream_queuing_strategies::Roots,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
+    xml_serializer_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
     string_prototype: Option<usize>,
     number_prototype: Option<usize>,
@@ -109,8 +112,8 @@ roots! {
     operation_globals: HashSet<&'static str>,
     arguments_thrower: Option<usize>,
     array_to_string_intrinsic: Option<usize>,
-    deferred_intrinsics: u16,
-    failed_intrinsics: u16,
+    deferred_intrinsics: u32,
+    failed_intrinsics: u32,
 }
 
 #[allow(dead_code)] // Not exposed until callee-realm/Window routing is complete.
@@ -187,7 +190,7 @@ impl Runtime {
                 roots.writable_stream_roots.reachability_edges(add);
                 roots.stream_strategy_roots.reachability_edges(add);
                 roots.rect_roots.reachability_edges(add);
-                if let Some(id) = roots.image_data_prototype { add(Edge::Object(id)); }
+                for id in roots.image_data_prototype.into_iter().chain(roots.xml_serializer_prototype) { add(Edge::Object(id)); }
                 roots.dom_exception_roots.reachability_edges(add);
             }};
         }
@@ -239,6 +242,7 @@ impl Runtime {
             else if TEXT_GLOBALS.contains(&name) { (TEXT, TEXT_GLOBALS) }
             else if RECT_GLOBALS.contains(&name) { (RECT, RECT_GLOBALS) }
             else if MATRIX_GLOBALS.contains(&name) { (MATRICES, MATRIX_GLOBALS) }
+            else if XML_SERIALIZER_GLOBALS.contains(&name) { (XML_SERIALIZER, XML_SERIALIZER_GLOBALS) }
             else if DOM_EXCEPTION_GLOBALS.contains(&name) { (DOM_EXCEPTION, DOM_EXCEPTION_GLOBALS) }
             else if IMAGE_DATA_GLOBALS.contains(&name) { (IMAGE_DATA, IMAGE_DATA_GLOBALS) }
             else { return Ok(()); };
@@ -269,6 +273,7 @@ impl Runtime {
                     self.rect_roots.quad = Some(self.initialize_quad_api()?);
                     self.rect_roots.list = Some(self.initialize_rect_list_api()?);
                 }
+                XML_SERIALIZER => self.xml_serializer_prototype = Some(self.initialize_xml_serializer_api()?),
                 DOM_EXCEPTION => self.initialize_dom_exception()?,
                 IMAGE_DATA => self.initialize_image_data()?,
                 _ => unreachable!(),

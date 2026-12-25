@@ -21,6 +21,24 @@ pub(super) fn serializes_as_void(name: &str) -> bool {
 }
 
 impl Bridge<'_> {
+    /// Whether an element has markup to read and to set.
+    pub(super) fn markup_receiver(&self, object: u32) -> bool {
+        self.attr_element_receiver(object) || self.template_receiver(object) || self.inert_node_type(object) == Some(1)
+    }
+
+    /// The markup of an element, in the language of its document.
+    /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-serializing-algorithm-steps
+    pub(super) fn element_markup(&mut self, object: u32, include_element: bool) -> Result<Value, String> {
+        use script_inert_documents::xml_markup::Part;
+        if self.xml_markup(object) {
+            return self.serialize_xml(object, if include_element { Part::WellFormed } else { Part::WellFormedContent });
+        }
+        match node_index(object).filter(|_| self.inert_node_type(object).is_none()) {
+            Some(node) => self.serialize_html(node, include_element),
+            None => self.serialize_inert_html(object, include_element),
+        }
+    }
+
     // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-element-outerhtml
     pub(super) fn serialize_html(&mut self, node: usize, include_element: bool) -> Result<Value, String> {
         let mut markup = Markup::new();
