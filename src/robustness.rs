@@ -25,8 +25,12 @@ mod memory;
 mod certificates;
 #[path = "robustness_compression.rs"]
 mod compression;
+#[path = "robustness_css.rs"]
+mod css;
 #[path = "robustness_fonts.rs"]
 mod fonts;
+#[path = "robustness_html.rs"]
+mod html;
 #[path = "robustness_images.rs"]
 mod images;
 #[path = "robustness_tests.rs"]
@@ -371,6 +375,8 @@ pub(crate) fn run(target: &Target, seed: u64, count: u64) -> Report {
     let worker_every = every.clone();
     let worker = std::thread::Builder::new()
         .name(format!("robustness {}", target.name))
+        // The thread that reads a page in the browser has this much stack.
+        .stack_size(8 * 1024 * 1024)
         .spawn(move || {
             let mut random = Random::new(seed);
             for number in 0..count {
