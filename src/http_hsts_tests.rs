@@ -389,3 +389,53 @@ fn clear_generation_rejects_old_inflight_response_and_survives_restart() {
     assert_eq!(reopened.clear_generation(), old + 1);
     assert_eq!(reopened.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap(), plain);
 }
+
+#[test]
+fn second_process_holds_a_transport_security_save() {
+    let Some(selected) = crate::profile::abandoned_save_files::tests::held_target() else { return };
+    let original = read_snapshot(&selected).unwrap().unwrap();
+    let wall = wall_time(SystemTime::now()).unwrap();
+    let steady = Instant::now();
+    let (generation, clear_epoch, entries) = decode_store(&original, wall, steady).unwrap();
+    let mut durable = Durable { path: selected, original: Some(original), generation };
+    let _ = commit_store_after_stage(&mut durable, &entries, clear_epoch, wall, steady, || {}, || crate::profile::abandoned_save_files::tests::hold());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_transport_security_save_cut_short_by_an_abnormal_exit_is_recovered() {
+    use crate::profile::abandoned_save_files::tests::{names_with, Holder};
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let first = crate::url::parse("https://first.test/").unwrap().0;
+    let second = crate::url::parse("https://second.test/").unwrap().0;
+    let plain = crate::url::parse("http://second.test/").unwrap().0;
+    Store::open(file.clone()).unwrap()
+        .observe(&first, &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    let committed = fs::read(&file).unwrap();
+    let lock = sibling(&file, ".lock");
+
+    let holder = Holder::start("http::hsts::tests::second_process_holds_a_transport_security_save", &file);
+    assert!(lock.exists());
+    assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1);
+    // A running browser keeps its lock and its staged file. Opening the
+    // store writes a checkpoint, so it is refused for as long as they are held.
+    assert!(Store::open(file.clone()).err().unwrap().contains("Cannot lock the transport-security store"));
+    assert!(lock.exists());
+    assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1);
+
+    holder.end_abnormally();
+    assert!(lock.exists(), "the ended process left its lock");
+    assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1, "the ended process left its staged file");
+    assert_eq!(fs::read(&file).unwrap(), committed);
+
+    // The next start records and applies policy with no help from the user.
+    let restarted = Store::open(file.clone()).unwrap();
+    assert!(names_with(&fixture.0, ".tmp-").is_empty());
+    assert!(!lock.exists());
+    restarted.observe(&second, &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    assert!(restarted.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
+    let reopened = Store::open(file).unwrap();
+    assert!(reopened.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}

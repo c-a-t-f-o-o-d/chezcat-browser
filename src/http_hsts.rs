@@ -146,6 +146,7 @@ impl Store {
         if !path.is_absolute() || path.file_name().is_none() {
             return Err("The HSTS store path must name an absolute file.".into());
         }
+        crate::profile::abandoned_save_files::remove_sibling_stages(&path);
         let original = read_snapshot(&path)?;
         let (generation, clear_epoch, entries) = match &original {
             Some(bytes) => decode_store(bytes, wall_time(SystemTime::now())?, Instant::now())?,
@@ -773,9 +774,10 @@ fn commit_store_after_stage(durable: &mut Durable, entries: &BTreeMap<String, En
     after_check();
     let lock_path = sibling(&durable.path, ".lock");
     #[cfg(windows)]
-    let lock = create_owned_sidecar_file(&lock_path);
+    let lock = crate::profile::abandoned_save_files::create_lock(&lock_path, create_owned_sidecar_file);
     #[cfg(not(windows))]
-    let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path);
+    let lock = crate::profile::abandoned_save_files::create_lock(&lock_path,
+        |path| OpenOptions::new().write(true).create_new(true).open(path));
     let lock = lock.map_err(|error| format!("Cannot lock the transport-security store: {error}"))?;
     let _lock = OwnedPath { path: lock_path, file: Some(lock), installed: false };
     #[cfg(windows)]

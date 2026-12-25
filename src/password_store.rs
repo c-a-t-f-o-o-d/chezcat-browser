@@ -104,6 +104,7 @@ impl Store {
     /// one directory do not silently share credentials. Reads create nothing.
     pub fn open(profile_path: &Path) -> Result<Self, String> {
         let path = vault_path(profile_path)?;
+        crate::profile::abandoned_save_files::remove_sibling_stages(&path);
         #[cfg(windows)]
         let selected_parent = Some(selected_vault_parent(path.parent().ok_or("The password vault has no parent folder.")?)?);
         let original = read_snapshot(&path)?;
@@ -759,7 +760,7 @@ impl WriterLock {
     fn acquire(path: &Path) -> Result<Self, String> {
         let path = sibling(path, ".lock");
         #[cfg(windows)]
-        let file = {
+        let file = crate::profile::abandoned_save_files::create_lock(&path, |path| {
             use std::os::windows::fs::OpenOptionsExt;
             // The lock pathname belongs to this handle for its entire lifetime.
             // Deny another opener and let Windows delete this exact file on close.
@@ -767,10 +768,10 @@ impl WriterLock {
                 .access_mode(0x4000_0000 | 0x0001_0000) // GENERIC_WRITE | DELETE
                 .share_mode(0)
                 .custom_flags(0x0400_0000) // FILE_FLAG_DELETE_ON_CLOSE
-                .open(&path)
-        };
+                .open(path)
+        });
         #[cfg(not(windows))]
-        let file = create_private_file(&path);
+        let file = crate::profile::abandoned_save_files::create_lock(&path, create_private_file);
         let file = file.map_err(|error| format!("Cannot lock the password vault. Another window may be saving: {error}"))?;
         Ok(Self { path, file: Some(file) })
     }

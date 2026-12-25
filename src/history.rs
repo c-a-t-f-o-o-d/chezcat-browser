@@ -93,9 +93,12 @@ impl Store {
         }
     }
 
-    /// Reads only. The caller may run refresh(now) to perform startup expiry.
+    /// Reads only, apart from removing staged files that an earlier process
+    /// left beside the file. The caller may run refresh(now) to perform
+    /// startup expiry.
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let path = absolute_path(path)?;
+        crate::profile::abandoned_save_files::remove_sibling_stages(&path);
         let data = match read_snapshot(&path)? {
             Some(bytes) => decode(&bytes)?,
             None => Data::default(),
@@ -928,9 +931,9 @@ impl WriterLock {
     fn acquire(history: &Path) -> Result<Self, String> {
         let path = sibling(history, ".lock");
         #[cfg(windows)]
-        let file = create_owned_sidecar_file(&path);
+        let file = crate::profile::abandoned_save_files::create_lock(&path, create_owned_sidecar_file);
         #[cfg(not(windows))]
-        let file = private_file(&path);
+        let file = crate::profile::abandoned_save_files::create_lock(&path, private_file);
         let file = file.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 format!("History is busy in another window. Retry shortly. If no browser is running, remove the leftover lock file {}.", path.display())
@@ -1500,5 +1503,48 @@ mod tests {
             fs::read_to_string(profile).unwrap(),
             "Unrelated bookmarks and settings"
         );
+    }
+
+    #[test]
+    fn second_process_holds_a_history_save() {
+        let Some(file) = crate::profile::abandoned_save_files::tests::held_target() else { return };
+        let mut store = Store::open(file).unwrap();
+        let _ = store.transact_inner_after_stage(201, false, false, || {}, || crate::profile::abandoned_save_files::tests::hold(), |data| {
+            data.policy.retention_days = Some(7);
+            Ok(())
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_history_save_cut_short_by_an_abnormal_exit_is_recovered() {
+        use crate::profile::abandoned_save_files::tests::{names_with, Holder};
+        let fixture = Fixture::new();
+        let file = fixture.file();
+        fixture.open().configure(enabled(), 100).unwrap();
+        let committed = fs::read(&file).unwrap();
+        let lock = sibling(&file, ".lock");
+
+        let holder = Holder::start("history::tests::second_process_holds_a_history_save", &file);
+        assert!(lock.exists());
+        assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1);
+        // A running browser keeps its lock and its staged file.
+        let mut other = fixture.open();
+        assert!(other.record(202, "held", "https://example.com/held").unwrap_err().contains("busy"));
+        assert!(lock.exists());
+        assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1);
+
+        holder.end_abnormally();
+        assert!(lock.exists(), "the ended process left its lock");
+        assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1, "the ended process left its staged file");
+        assert_eq!(fs::read(&file).unwrap(), committed);
+
+        // The next start and the next save need no help from the user.
+        let mut restarted = fixture.open();
+        assert!(names_with(&fixture.0, ".tmp-").is_empty());
+        assert_eq!(restarted.data().policy.retention_days, None);
+        record(&mut restarted, 203, "recovered");
+        assert_ne!(fs::read(&file).unwrap(), committed);
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
     }
 }
