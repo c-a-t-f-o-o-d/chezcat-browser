@@ -575,6 +575,11 @@ impl App {
         }
     }
 
+    fn show_start_failure(&mut self) {
+        let failed = self.native_page.frame.as_ref().is_some_and(|(_, frame)| frame.start_failure.is_some());
+        if failed { self.status = super::SCRIPTS_NOT_STARTED.into(); }
+    }
+
     fn poll_native_presentation(&mut self) -> bool {
         let mut changed = false;
         let view = self.native_page.worker.as_ref().and_then(|worker| worker.take_presentation());
@@ -588,6 +593,7 @@ impl App {
                 let continued = self.native_page.frame.as_ref().is_some_and(|(ticket, _)| ticket.origin.document == view.ticket.origin.document);
                 self.native_page.motion.follow(view.value.page.motion_due, view.ticket.origin, continued);
                 self.native_page.frame = Some((view.ticket, view.value.page));
+                if !continued { self.show_start_failure(); }
                 self.adopt_native_find();
                 let moved = self.accept_native_frame_scroll();
                 self.native_page.fragment_scroll_sync =

@@ -18,6 +18,8 @@ pub(crate) struct PageDocument {
     pub(super) viewport_cascade: Option<super::page_presentation::CachedViewportCascade>,
     pub(super) svg: super::inline_svg::WorkerSvg,
     pub(super) script_report: Option<std::sync::Arc<str>>,
+    /// Why the scripts of this page could not start.
+    pub(super) start_failure: Option<String>,
     pub(super) motion: super::page_motion::PageMotion,
     /// The keyboard moved the focus last, so its place is shown.
     pub(super) keyboard_focus: bool,
@@ -33,7 +35,16 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), script_report: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
+        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), script_report: None, start_failure: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
+    }
+
+    /// The runtime for the scripts of this document. Without one the page
+    /// stays as it was parsed, and says why.
+    pub(super) fn start_scripting(&mut self) -> Option<Page> {
+        match start_scripting(&self.document) {
+            Ok(page) => Some(page),
+            Err(reason) => { self.start_failure = Some(reason); None }
+        }
     }
 
     pub(crate) fn turn(&mut self) -> PageTurn<'_> {
@@ -43,6 +54,22 @@ impl PageDocument {
             scripting: &mut self.scripting,
         }
     }
+}
+
+pub(super) fn start_scripting(document: &Document) -> Result<Page, String> {
+    Page::create(start_limits(document)).map_err(|error| format!("Scripts could not start on this page: {error}"))
+}
+
+#[cfg(not(test))]
+fn start_limits(_: &Document) -> crate::javascript::limits::Limits { crate::javascript::limits::BROWSER }
+
+/// A test page can ask for a start that has too few steps.
+#[cfg(test)]
+fn start_limits(document: &Document) -> crate::javascript::limits::Limits {
+    let mut limits = crate::javascript::limits::BROWSER;
+    let steps = (0..document.nodes.len().min(8)).find_map(|node| document.attr(node, "data-test-start-steps"));
+    if let Some(steps) = steps { limits.steps = steps.parse().expect("number of steps"); }
+    limits
 }
 
 pub(crate) struct PageTurn<'a> {
