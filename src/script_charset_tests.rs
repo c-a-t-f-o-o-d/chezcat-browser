@@ -57,17 +57,14 @@ fn script_charset_domstring_native_policy_is_exact_and_fetch_queue_is_unchanged(
 }
 
 #[test]
-fn script_charset_domstring_native_active_attr_transfer_still_refuses() {
+fn script_charset_domstring_native_active_attr_transfer_stores_every_setting_and_loads_nothing_before_insertion() {
     let (mut doc,mut forms,mut page,script,_)=fixture();
     for name in ["src","type","nonce","integrity","crossorigin","referrerpolicy","fetchpriority","async","defer","nomodule"] {
         let setup=format!("var setting=document.createAttribute('{name}');setting.value='held';");
         assert_eq!(page.console_eval(&mut doc,&mut forms,&setup).errors,0,"{}",page.report());
-        let before=(page.state.retained,page.state.dom_commits);
-        assert_eq!(page.console_eval(&mut doc,&mut forms,"script.setAttributeNode(setting);").errors,1);
-        assert!(page.report().contains("active script/stylesheet settings"),"{}",page.report());
-        assert_eq!((page.state.retained,page.state.dom_commits),before);
-        assert!(doc.dom_attr(script,name).is_none());
-        assert!(page.state.dynamic.pending.is_empty());
-        assert_eq!(page.console_eval(&mut doc,&mut forms,"if(setting.ownerElement!==null||setting.value!=='held')throw 'refused Attr changed';").errors,0,"{}",page.report());
+        assert_eq!(page.console_eval(&mut doc,&mut forms,"script.setAttributeNode(setting);").errors,0,"{}",page.report());
+        assert_eq!(doc.attr(script,name),Some("held"));
+        assert!(page.state.dynamic.pending.is_empty(),"{name}");
+        assert_eq!(page.console_eval(&mut doc,&mut forms,"if(setting.ownerElement!==script||setting.value!=='held')throw 'the node belongs to the script';").errors,0,"{}",page.report());
     }
 }

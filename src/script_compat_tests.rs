@@ -314,7 +314,7 @@ fn attribute_nodes_small_work_retention_and_identity_failures_are_atomic_and_rec
 }
 
 #[test]
-fn attribute_nodes_existing_identity_moves_payload_without_double_retention_and_refuses_active_resource_adoption() {
+fn attribute_nodes_existing_identity_moves_payload_without_double_retention_and_stores_an_address_before_insertion() {
     let (mut doc,mut forms,mut page,outcome)=page("<div id=p title=old></div>",&["var p=document.getElementById('p'),old=p.getAttributeNode('title'),incoming=document.createAttribute('title');incoming.value='replacement payload';"]);
     assert_eq!(outcome.errors,0);let retained=page.state.retained;
     let outcome=page.console_eval(&mut doc,&mut forms,"if(p.setAttributeNode(incoming)!==old)throw 'returned node';");assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(page.state.retained,retained);
@@ -322,9 +322,9 @@ fn attribute_nodes_existing_identity_moves_payload_without_double_retention_and_
         let source=format!("var resource=document.createElement('{tag}');var attr=document.createAttribute('{}');attr.value='/must-not-fetch';",if tag=="script"{"src"}else{"href"});
         let (mut doc,mut forms,mut page,outcome)=self::page("<div>Test</div>",&[&source]);assert_eq!(outcome.errors,0,"{}",page.report());
         let resource=page.state.dom.created.iter().find(|&n|super::tag(&doc,n)==tag).unwrap();
-        let retained=page.state.retained;let commits=page.state.dom_commits;
-        assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.call(node_handle(resource),"setAttributeNode",&[Value::Host(script_attr::ATTR_BASE)]).unwrap_err().contains("active script/stylesheet"));
-        assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom_commits,commits);assert!(doc.attr(resource,if tag=="script"{"src"}else{"href"}).is_none());assert_eq!(page.state.attributes[0].owner,None);
+        Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.call(node_handle(resource),"setAttributeNode",&[Value::Host(script_attr::ATTR_BASE)]).unwrap();
+        assert_eq!(doc.attr(resource,if tag=="script"{"src"}else{"href"}),Some("/must-not-fetch"));assert_eq!(page.state.attributes[0].owner,Some(node_handle(resource)));
+        assert!(page.take_dynamic_scripts().is_empty()&&page.take_dynamic_stylesheets().is_empty());
     }
 }
 
@@ -956,7 +956,7 @@ fn document_import_node_copies_checked_template_content_into_the_real_tree() {
         "<template id=ordinary><section id=imported class=payload data-key=kept>",
         "<a id=import-link href=#destination>Imported link</a></section></template>",
         "<template id=protected><div>prefix</div><img src=https://unrequested.test/forbidden.png srcset='forbidden.png 1x'></template>",
-        "<template id=handler><div is=\"throw 1\">inert handler</div></template>",
+        "<template id=handler><div>prefix</div><iframe></iframe></template>",
         "<main id=live></main><p id=destination>Destination</p></body></html>"
     ), &[r#"
 var T=document.getElementById('ordinary'), input=T.content, inner=input.firstChild, inertOwner=input.ownerDocument;

@@ -230,14 +230,10 @@ impl Bridge<'_> {
                     self.validate_svg_node(index)?;
                     let original=&self.doc.nodes[index];
                     if self.forms.controls.contains_key(&index) {return Err("Range clone native control state requires its checked copy producer.".into());}
-                    if let NodeKind::Element{tag,attrs,..}=&original.kind {
+                    if let NodeKind::Element{tag,..}=&original.kind {
                         if original.namespace==crate::html::Namespace::Html
                             && !(script_clone_node::ordinary_clone_element(tag)||tag=="template"||matches!(tag.as_str(),"area"|"legend"|"param"|"datalist"|"optgroup")) {
                             return Err("Range clone element lifecycle is not implemented.".into());
-                        }
-                        if attrs.iter().any(|attr|attr.name.namespace.is_empty()
-                            && attr.name.html_is("is")) {
-                            return Err("Range clone of customized built-ins is not implemented.".into());
                         }
                     }
                     let kind=if let Some((offset,count))=item.units {

@@ -65,8 +65,7 @@ pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
                 | "code" | "kbd" | "samp" | "var" | "abbr" | "cite" | "q" | "time" | "br" | "wbr") {
                 return true;
             }
-            if attrs.iter().any(|a| a.name.html_is("tabindex") || a.name.html_is("contenteditable")
-                || a.name.html_is("is")) {
+            if attrs.iter().any(|a| a.name.html_is("tabindex") || a.name.html_is("contenteditable")) {
                 return false;
             }
             match entry.namespace {

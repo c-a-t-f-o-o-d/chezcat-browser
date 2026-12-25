@@ -166,16 +166,16 @@ fn inert_attribute_writes_refusal_preserves_cached_values_sources_indexes_and_re
 #[test]
 fn inert_attribute_writes_revalidate_mutated_parked_sources_before_activation_and_keep_foreign_guards(){
     let(mut doc,mut forms,mut page)=page();execute(&mut doc,&mut forms,&mut page,r#"
-var seed=document.createElement('template');seed.innerHTML='<span data-note="kept"><b></b></span>';var donor=seed.content,parked=donor.children[0],saved=parked.attributes;parked.setAttribute('is','unrequested()');
+var seed=document.createElement('template');seed.innerHTML='<span data-note="kept"><b></b><iframe></iframe></span>';var donor=seed.content,parked=donor.children[0],saved=parked.attributes;
 var svgSeed=document.createElement('template');svgSeed.innerHTML='<svg><rect width="2" height="3"/></svg>';var width=svgSeed.content.children[0].children[0].getAttributeNode('width');
 "#);
     let Value::Host(donor)=page.runtime.execute("donor",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap()else{panic!("donor")};
     let Value::Host(width)=page.runtime.execute("width",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap()else{panic!("Attr")};
     page.begin_job();let mount=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("mount")).unwrap();let children=doc.nodes[mount].children.clone();let before=doc.nodes.len();let retained=page.state.retained;let generation=page.state.dom_commits;
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-    assert!(bridge.splice_checked_inert_fragment(mount,donor,None).unwrap_err().contains("active capabilities"));assert_eq!(bridge.doc.nodes[mount].children,children);assert_eq!(bridge.doc.nodes.len(),before);assert_eq!(bridge.state.retained,retained);assert_eq!(bridge.state.dom_commits,generation);assert!(!bridge.state.images.has_changes());
+    let error=bridge.splice_checked_inert_fragment(mount,donor,None).unwrap_err();assert!(error.contains("unsupported active markup"),"{error}");assert_eq!(bridge.doc.nodes[mount].children,children);assert_eq!(bridge.doc.nodes.len(),before);assert_eq!(bridge.state.retained,retained);assert_eq!(bridge.state.dom_commits,generation);assert!(!bridge.state.images.has_changes());
     bridge.attr_set(width,"value",Value::String("9".into())).unwrap();
-    page.begin_job();execute(&mut doc,&mut forms,&mut page,"if(donor.children[0]!==parked||parked.isConnected||width.value!=='9')throw 'protected refusal';parked.removeAttribute('is');document.getElementById('mount').appendChild(donor);if(!parked.isConnected||parked.attributes!==saved||parked.getAttribute('data-note')!=='kept'||donor.children.length!==0)throw 'safe activation recovery';");
+    page.begin_job();execute(&mut doc,&mut forms,&mut page,"if(donor.children[0]!==parked||parked.isConnected||width.value!=='9')throw 'protected refusal';parked.removeChild(parked.lastChild);document.getElementById('mount').appendChild(donor);if(!parked.isConnected||parked.attributes!==saved||parked.getAttribute('data-note')!=='kept'||donor.children.length!==0)throw 'safe activation recovery';");
 }
 #[test]
 fn inert_attribute_writes_canonical_main_methods_preserve_native_form_named_precedence(){

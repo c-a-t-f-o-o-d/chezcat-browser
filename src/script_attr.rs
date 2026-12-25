@@ -206,11 +206,6 @@ impl Bridge<'_> {
         let Value::Host(handle)=args[0] else {unreachable!()};let incoming=index(handle).unwrap();
         if self.state.attributes[incoming].owner==Some(node_handle(node)) {return Ok(Value::Host(handle));}
         let attr=&self.state.attributes[incoming];
-        let active_name=attr.name.namespace.is_empty() && !attr.name.qualified.contains(':');
-        if active_name && (self.supports_script_preparation(node) && matches!(attr.name.qualified.as_str(),"src"|"type"|"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"fetchpriority"|"async"|"defer"|"nomodule"|"language"|"for"|"event")
-            || self.dom_stylesheet(node) && matches!(attr.name.qualified.as_str(),"href"|"rel"|"type"|"media"|"as"|"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"fetchpriority"|"disabled")) {
-            return Err("Attribute-node adoption for active script/stylesheet settings is not implemented; no attribute was changed.".into());
-        }
         let name_bytes=attr.name.bytes();let value_bytes=attr.value.used_bytes();let value_storage=attr.value.capacity();
         self.state.copies(name_bytes.checked_mul(2).and_then(|n|n.checked_add(value_bytes)).ok_or("Attribute copy accounting overflow.")?)?;
         let element_name=copy_name(&self.state.attributes[incoming].name)?;let write_name=copy_name(&element_name)?;let value=self.state.attributes[incoming].value.try_clone()?;
@@ -670,3 +665,7 @@ mod custom_attribute_tests;
 #[cfg(test)]
 #[path = "script_any_attribute_tests.rs"]
 mod any_attribute_tests;
+
+#[cfg(test)]
+#[path = "script_attribute_copy_tests.rs"]
+mod attribute_copy_tests;

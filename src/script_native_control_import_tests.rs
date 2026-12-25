@@ -93,7 +93,7 @@ fn native_control_import_unsupported_members_preserve_all_native_and_dom_state()
         &mut page,
         "var t=document.createElement('template');",
     );
-    for markup in ["<original-controls><input value=prefix><input type=radio></original-controls>","<original-controls><input value=prefix><button is=held-button>Bad</button></original-controls>","<original-controls><input value=prefix><select><option>One</option></select><iframe></iframe></original-controls>"] {
+    for markup in ["<original-controls><input value=prefix><input type=radio></original-controls>","<original-controls><input value=prefix><select><option>One</option></select><iframe></iframe></original-controls>"] {
   run(&mut doc,&mut forms,&mut page,&format!("t.innerHTML={markup:?};"));page.state.rebuild(&doc).unwrap();let retained=page.state.retained;let nodes=doc.nodes.len();let controls=forms.controls.len();let commits=page.state.dom_commits;
   let out=page.console_eval(&mut doc,&mut forms,"document.importNode(t.content,true);");assert_eq!(out.errors,1,"{}",page.report());assert_eq!(doc.nodes.len(),nodes);assert_eq!(forms.controls.len(),controls);assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);
  }
