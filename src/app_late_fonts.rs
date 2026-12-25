@@ -226,7 +226,7 @@ impl App {
             return;
         }
         for order in self.fonts.page_fonts.take_wanted() {
-            let (id, label, since, block) = (order.id, label(&order), order.since, order.face.display.block());
+            let (id, label, since, block) = (order.id, label(&order), order.since, order.face.shown().block());
             let job = Job {
                 base: order.base.clone().unwrap_or_else(|| self.base_location.clone()), order, origin: self.location.clone(),
                 policy: Arc::new(self.document_policy.clone()),
@@ -283,7 +283,7 @@ impl App {
             let Some(asked) = self.late_fonts.asked.remove(&order.id) else { continue };
             any = true;
             self.events.extend(events);
-            let in_time = self.fonts.page_fonts.asked(order.id) || order.face.display.patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
+            let in_time = self.fonts.page_fonts.asked(order.id) || order.face.shown().patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
             let result = match result {
                 Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
                 Ok(font) => self.fonts.settle(&order, font).map(|()| { arrived = true; "loaded after the page was shown" }),

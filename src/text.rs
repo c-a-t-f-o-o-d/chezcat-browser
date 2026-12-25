@@ -188,7 +188,7 @@ impl FontSpec {
         if let Some(face) = self.book.find(&self.families, &self.wanted, None) {
             let metrics = face.metrics(self.size);
             (
-                metrics.ascent.ceil().max(1.0) as i32,
+                metrics.ascent.ceil().max(0.0) as i32,
                 metrics.descent.ceil().max(0.0) as i32,
             )
         } else {

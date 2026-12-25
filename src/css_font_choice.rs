@@ -69,9 +69,29 @@ pub(crate) fn width(value: &str) -> Option<u16> {
     const NAMES: [(&str, u16); 9] = [("normal", 1000), ("ultra-condensed", 500), ("extra-condensed", 625), ("condensed", 750), ("semi-condensed", 875),
         ("semi-expanded", 1125), ("expanded", 1250), ("extra-expanded", 1500), ("ultra-expanded", 2000)];
     if let Some(name) = NAMES.iter().find(|name| name.0.eq_ignore_ascii_case(value)) { return Some(name.1); }
-    // Calculations outside of the range have its nearest value.
+    Some((percentage(value)? * 10.0).round().min(f64::from(u16::MAX)) as u16)
+}
+
+/// A percentage that is not negative. Calculations outside of the range have
+/// its nearest value.
+fn percentage(value: &str) -> Option<f64> {
     let (number, unit) = if value.contains('(') { (calculated(value, Kind::PERCENT)?.max(0.0), "%") } else { plain(value)? };
-    (unit == "%" && number >= 0.0).then(|| (number * 10.0).round().min(f64::from(u16::MAX)) as u16)
+    (unit == "%" && number >= 0.0).then_some(number)
+}
+
+/// Read a descriptor for the measures of a font. Another value leaves them as
+/// they are, like an unknown descriptor.
+pub(crate) fn measure(measures: &mut crate::fonts::Measures, name: &str, value: &str) -> bool {
+    let value = without_comments(value);
+    let value = value.trim();
+    let Some(number) = percentage(value).filter(|number| number.is_finite()).map(Some).or_else(|| value.eq_ignore_ascii_case("normal").then_some(None)) else { return false };
+    match (["ascent-override", "descent-override", "line-gap-override"].iter().position(|known| *known == name), number) {
+        (Some(at), number) => measures.lines[at] = number,
+        (None, Some(size)) => measures.size = size,
+        // Only the lines have a usual value with a name.
+        (None, None) => return false,
+    }
+    true
 }
 
 /// An angle in tenths of a degree.

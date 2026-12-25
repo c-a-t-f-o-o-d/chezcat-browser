@@ -119,3 +119,26 @@ fn font_faces_have_ranges_of_widths_and_angles() {
     assert_eq!(all.extent(), Extent { weights: (100, 900), widths: (750, 1000), slants: Slants::Oblique(0, 120) });
     assert_eq!((all.wanted(), face("font-style:italic;font-weight:700").wanted()), (Wanted::new(400, false), Wanted::new(700, true)));
 }
+
+#[test]
+fn font_faces_have_measures_of_their_own() {
+    let measures = |text: &str| {
+        let face = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf);{text}}}")).remove(0);
+        assert!(face.error.is_none(), "{text}");
+        (face.measures.size, face.measures.lines)
+    };
+    let usual = (100.0, [None; 3]);
+    for (text, expected) in [
+        ("", usual), ("size-adjust:125%", (125.0, usual.1)), ("size-adjust:0%", (0.0, usual.1)), ("SIZE-ADJUST: +6.25e1% ", (62.5, usual.1)), ("size-adjust:/**/90%/**/", (90.0, usual.1)),
+        ("size-adjust:calc(50% + 2 * 10%)", (70.0, usual.1)), ("size-adjust:calc(10% - 20%)", (0.0, usual.1)),
+        ("ascent-override:80%", (100.0, [Some(80.0), None, None])), ("descent-override:0%", (100.0, [None, Some(0.0), None])), ("line-gap-override:12.5%", (100.0, [None, None, Some(12.5)])),
+        ("ascent-override:80%;ascent-override:Normal", usual),
+        // Values that are not valid leave the ones before them.
+        ("size-adjust:90%;size-adjust:-1%", (90.0, usual.1)), ("size-adjust:90%;size-adjust:1", (90.0, usual.1)), ("size-adjust:90%;size-adjust:normal", (90.0, usual.1)),
+        ("size-adjust:90%;size-adjust:10px", (90.0, usual.1)), ("size-adjust:90%;size-adjust:80% 70%", (90.0, usual.1)), ("size-adjust:90%;size-adjust:inherit", (90.0, usual.1)), ("size-adjust:80%!important", usual),
+        ("ascent-override:80%;ascent-override:-1%", (100.0, [Some(80.0), None, None])), ("descent-override:80%;descent-override:0", (100.0, [None, Some(80.0), None])),
+        ("line-gap-override:5%;line-gap-override:auto", (100.0, [None, None, Some(5.0)])), ("ascent-override:initial", usual), ("descent-override:calc(1px)", usual),
+    ] {
+        assert_eq!(measures(text), expected, "{text}");
+    }
+}

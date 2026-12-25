@@ -147,7 +147,12 @@ pub struct Font {
     bytes: Arc<[u8]>,
     outlines: Arc<Outlines>,
     advances: Arc<[u16]>,
-    units: u16,
+    /// Units of the file for the font size, and the same for text whose
+    /// glyphs a page rule makes larger or smaller.
+    file_units: u16,
+    units: f64,
+    /// Ascent, descent and line gap of a page rule, as parts of the font size.
+    lines: [Option<f64>; 3],
     ascent: i16,
     descent: i16,
     line_gap: i16,
@@ -523,7 +528,9 @@ impl Font {
             bytes: Arc::from(source),
             outlines: Arc::new(outlines),
             advances: advances.into(),
-            units,
+            file_units: units,
+            units: units.into(),
+            lines: [None; 3],
             ascent,
             descent,
             line_gap,
@@ -534,6 +541,19 @@ impl Font {
             extra: [b"MATH", b"OS/2", b"post", b"GDEF", b"GSUB", b"GPOS"].map(|tag| tables.get(tag).copied()),
         })
     }
+
+    /// This font with other measures than those of its file. A multiplier of
+    /// zero leaves glyphs without any size.
+    /// https://drafts.csswg.org/css-fonts-5/#size-adjust-desc
+    pub(crate) fn measured(self: &Arc<Self>, multiplier: f64, lines: [Option<f64>; 3]) -> Arc<Self> {
+        let units = f64::from(self.file_units) / multiplier;
+        let lines = lines.map(|line| line.map(|line| line * multiplier));
+        if (units, lines) == (self.units, self.lines) { return self.clone(); }
+        Arc::new(Self { units, lines, ..(**self).clone() })
+    }
+
+    /// Ascent, descent or line gap of a page rule, for text of one pixel.
+    pub(crate) fn own_line(&self, index: usize) -> Option<f64> { self.lines[index] }
 
     fn table(&self, table: &Table) -> &[u8] { &self.bytes[table.start..table.start + table.len] }
 
@@ -630,7 +650,7 @@ impl Font {
     fn metric(&self, table: usize, at: usize) -> Option<f64> {
         let value = f64::from(i16_at(self.extra(table + 1)?, at).ok()?);
         let change: f64 = self.instance.iter().flat_map(|instance| &instance.metrics).filter(|metric| (metric.0, metric.1) == (table, at)).map(|metric| metric.2).sum();
-        Some((value + change) / f64::from(self.units))
+        Some((value + change) / self.units)
     }
 
     pub(crate) fn math_data(&self) -> Option<&[u8]> { self.extra(0) }
@@ -644,19 +664,19 @@ impl Font {
         self.metric(1, 10)
     }
 
-    pub(crate) fn units(&self) -> f64 { f64::from(self.units) }
+    pub(crate) fn units(&self) -> f64 { self.units }
 
     /// Left, bottom, right and top ink edges in em units, with y upward.
     pub(crate) fn bounds(&self, glyph: u16) -> Option<[f64; 4]> {
         // The file has the edges of default TrueType outlines.
         if self.instance.is_some() || matches!(*self.outlines, Outlines::Cff(..)) {
             let edges = self.outline(glyph, &mut Vec::new(), &mut Budget::default()).ok()?.edges()?;
-            return Some(edges.map(|edge| f64::from(edge) / f64::from(self.units))).filter(|e| e[0] < e[2] && e[1] < e[3]);
+            return Some(edges.map(|edge| f64::from(edge) / self.units)).filter(|e| e[0] < e[2] && e[1] < e[3]);
         }
         let data = self.glyph_data(glyph).ok()?;
         let mut edges = [0.0; 4];
         for (slot, edge) in edges.iter_mut().enumerate() {
-            *edge = f64::from(i16_at(data, 2 + 2 * slot).ok()?) / f64::from(self.units);
+            *edge = f64::from(i16_at(data, 2 + 2 * slot).ok()?) / self.units;
         }
         Some(edges).filter(|e| e[0] < e[2] && e[1] < e[3])
     }
@@ -664,8 +684,7 @@ impl Font {
     /// Coverage of a glyph under separate axis scales and a fractional origin.
     pub(crate) fn coverage(&self, glyph: u16, size: [f64; 2], origin: [f64; 2]) -> Result<GlyphBitmap> {
         let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
-        let units = f64::from(self.units);
-        raster(outline, size.map(|size| (size / units) as f32), origin.map(|at| at as f32), 0.0)
+        raster(outline, size.map(|size| (size / self.units) as f32), origin.map(|at| at as f32), 0.0)
     }
 
     pub fn glyph_index(&self, character: char) -> u16 {
@@ -700,10 +719,11 @@ impl Font {
 
     pub fn metrics(&self, size: f32) -> Metrics {
         let scale = self.scale(size);
+        let line = |index: usize, value: f32| self.lines[index].map_or(value * scale, |line| (line * f64::from(size.clamp(0.0, 512.0))).min(1_000_000.0) as f32);
         Metrics {
-            ascent: f32::from(self.ascent) * scale,
-            descent: -f32::from(self.descent) * scale,
-            line_gap: f32::from(self.line_gap.max(0)) * scale,
+            ascent: line(0, f32::from(self.ascent)),
+            descent: line(1, -f32::from(self.descent)),
+            line_gap: line(2, f32::from(self.line_gap.max(0))),
         }
     }
 
@@ -713,7 +733,7 @@ impl Font {
 
     fn scale(&self, size: f32) -> f32 {
         if size.is_finite() {
-            size.clamp(0.0, 512.0) / f32::from(self.units)
+            size.clamp(0.0, 512.0) / self.units as f32
         } else {
             0.0
         }
@@ -723,7 +743,7 @@ impl Font {
     /// Vector consumers flatten these at their own precision.
     pub(crate) fn contours(&self, glyph: u16) -> Result<Vec<Vec<(f64, f64, bool)>>> {
         let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
-        let units = f64::from(self.units);
+        let units = self.units;
         let mut first = 0;
         Ok(outline
             .ends

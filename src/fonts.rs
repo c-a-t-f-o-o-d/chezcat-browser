@@ -93,7 +93,8 @@ impl Face {
     /// fonts declare their tallest glyphs in the general line metrics.
     pub(crate) fn math_line(&self) -> Option<[f64; 2]> {
         self.font.math_data()?;
-        Some([self.font.os2(68)?, -self.font.os2(70)?]).filter(|line| line[0] > 0.0 && line[1] >= 0.0)
+        let [ascent, descent] = Some([self.font.os2(68)?, -self.font.os2(70)?]).filter(|line| line[0] > 0.0 && line[1] >= 0.0)?;
+        Some([self.font.own_line(0).unwrap_or(ascent), self.font.own_line(1).unwrap_or(descent)])
     }
 
     /// Line metrics for text of the page.
@@ -171,6 +172,31 @@ fn instance(font: &Arc<Font>, place: Place) -> Result<Arc<Font>, String> {
     let values = [(*b"wght", place.weight.into()), (*b"wdth", f64::from(place.width) / 10.0), (*b"ital", italic)];
     font.instance(&values.into_iter().chain(angle).collect::<Vec<_>>()).map(Arc::new)
 }
+
+/// Measures that a page gives to a font instead of those in its file.
+/// https://www.w3.org/TR/css-fonts-4/#font-metrics-override-desc
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Measures {
+    /// The size of the glyphs and of everything that belongs to them, in percent.
+    pub(crate) size: f64,
+    /// Ascent, descent and line gap in percent of the font size.
+    pub(crate) lines: [Option<f64>; 3],
+}
+
+impl Default for Measures {
+    fn default() -> Self { Self { size: 100.0, lines: [None; 3] } }
+}
+
+impl Measures {
+    fn apply(&self, font: &Arc<Font>) -> Arc<Font> {
+        // Glyphs are too large to paint long before this.
+        font.measured((self.size / 100.0).min(10_000.0), self.lines.map(|line| line.map(|line| line / 100.0)))
+    }
+}
+
+#[cfg(test)]
+#[path = "font_measures_tests.rs"]
+mod measures_tests;
 
 #[derive(Clone, Debug, Default)]
 pub struct Book {
@@ -485,7 +511,7 @@ impl PageFonts {
         let mut faces = self.0.faces.clone();
         let changed = &mut faces[index];
         (changed.extent, changed.face) = (face.extent(), Arc::new(face));
-        if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, font.font.clone(), changed.face.ranges.clone()))); }
+        if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.font), changed.face.ranges.clone()))); }
         self.replace(faces);
     }
 
@@ -658,7 +684,7 @@ impl Book {
         let Some(index) = self.page_fonts.position(order.id) else { return Err("The page has no such face any more.".into()) };
         // A script can have changed the descriptors since.
         let face = self.page_fonts.0.faces[index].face.clone();
-        let result = self.page_face(face.family.clone(), face.extent(), font, face.ranges.clone()).map(|font| {
+        let result = self.page_face(face.family.clone(), face.extent(), face.measures.apply(&font), face.ranges.clone()).map(|font| {
             Arc::make_mut(&mut self.page_fonts.0).faces[index].font = Some(font);
             self.gather();
         });
@@ -696,7 +722,7 @@ impl Book {
                 if face.progress() == Progress::Unused {
                     self.page_fonts.set(at, Progress::Wanted);
                 }
-                let (since, block) = (*face.since.get_or_init(Instant::now), face.face.display.block());
+                let (since, block) = (*face.since.get_or_init(Instant::now), face.face.shown().block());
                 if !block.is_zero() { waits.insert(character, Wait { progress: face.progress.clone(), end: since + block }); }
                 break;
             }
@@ -743,8 +769,13 @@ impl Book {
         self.add_face(family, Extent::new(weight, italic), font, ranges)
     }
 
+    /// Add a font for a rule of the page.
+    pub(crate) fn add_page_font(&mut self, face: &crate::css::FontFace, font: &Arc<Font>) -> Result<(), String> {
+        self.add_face(face.family.clone(), face.extent(), face.measures.apply(font), face.ranges.clone())
+    }
+
     /// Add a font of the page with all of its weights, widths and slants.
-    pub(crate) fn add_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
+    fn add_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
         let face = self.page_face(family, extent, font, ranges)?;
         self.faces.push(face);
         Ok(())

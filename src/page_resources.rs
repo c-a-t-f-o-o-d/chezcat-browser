@@ -718,15 +718,7 @@ fn load_fonts(
     port: &Port,
     window: bool,
 ) -> Result<(), String> {
-    let mut plan = Vec::new();
-    for (node,source) in css::accepted_stylesheets(&loaded.document,&loaded.styles).0 {
-        let (inline, base)=(!style_bases.contains_key(&node), style_bases.get(&node).unwrap_or(&loaded.base));
-        for face in css::font_faces_for(&source,loaded.document.stylesheet_limits,loaded.document.media_environment) {
-            if plan.len()==128 {break;}
-            plan.push(fonts::FaceRule { owner: node, inline, face: Arc::new(face), base: Some(base.clone()) });
-        }
-        if plan.len()==128 {break;}
-    }
+    let plan = fonts::rules(&css::sheet_faces(&loaded.document, &loaded.styles, None), style_bases, &loaded.base);
     if plan.is_empty() {
         return Ok(());
     }
@@ -755,7 +747,7 @@ fn load_fonts(
         }
         // A window that takes over the page shows it at once, and the text waits
         // for its fonts by itself. The layout finds out which ones it needs.
-        if (window || !face.display.waits()) && loaded.location.url.is_some() && remote(&face) {
+        if (window || !face.shown().waits()) && loaded.location.url.is_some() && remote(&face) {
             loaded.fonts.plan_face(rule, fonts::Progress::Unused);
             later += 1;
             continue;
@@ -809,7 +801,7 @@ fn load_fonts(
                                 Ok((font, repeated)) => {
                                     reused = repeated;
                                     stats.reused += usize::from(repeated);
-                                    loaded.fonts.add_face(face.family.clone(), face.extent(), font, face.ranges.clone())?;
+                                    loaded.fonts.add_page_font(&face, &font)?;
                                     return Ok("loaded an embedded font".into());
                                 }
                                 Err(error) => failures.push(format!("embedded font: {error}")),
@@ -919,12 +911,7 @@ fn load_fonts(
                         }
                     }
                 };
-                loaded.fonts.add_face(
-                    face.family.clone(),
-                    face.extent(),
-                    font,
-                    face.ranges.clone(),
-                )?;
+                loaded.fonts.add_page_font(&face, &font)?;
                 return Ok(format!(
                     "loaded {description}{}",
                     if failures.is_empty() {
