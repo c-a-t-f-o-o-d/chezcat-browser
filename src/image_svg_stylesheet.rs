@@ -153,18 +153,21 @@ impl Sheet {
     }
 }
 
+/// The style elements whose rules apply.
+pub(super) fn sheets(nodes: &[Node], environment: crate::css::MediaEnvironment) -> impl Iterator<Item = usize> + '_ {
+    nodes.iter().enumerate().filter(move |(_, node)| {
+        let kind = node.attr("type").unwrap_or("").trim();
+        node.name == "style" && (kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
+            && crate::css::media_query_list_matches(node.attr("media").unwrap_or("").trim(), Some(environment))
+    }).map(|(index, _)| index)
+}
+
 /// The declaration blocks of the style sheets that match each element, from
 /// the lowest to the highest precedence.
 pub(super) fn matched(nodes: &[Node], environment: crate::css::MediaEnvironment, work: &mut Work<'_>) -> ImageResult<Vec<Vec<Block>>> {
     let mut sheet = Sheet::default();
-    for node in nodes.iter().filter(|node| node.name == "style") {
-        let kind = node.attr("type").unwrap_or("").trim();
-        if !(kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
-            || !crate::css::media_query_list_matches(node.attr("media").unwrap_or("").trim(), Some(environment))
-        {
-            continue;
-        }
-        let text = crate::css::without_comments(&node.text).replace("<!--", " ").replace("-->", " ");
+    for index in sheets(nodes, environment) {
+        let text = crate::css::without_comments(&nodes[index].text).replace("<!--", " ").replace("-->", " ");
         sheet.read(&text, environment, 0, work)?;
     }
     let mut out = vec![Vec::new(); nodes.len()];

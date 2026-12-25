@@ -23,6 +23,15 @@ pub fn is_data(value: &str) -> bool {
 }
 
 pub fn prepare(value: &str) -> Result<Prepared, String> {
+    let prepared = open(value)?;
+    if !crate::image_selection::supported_mime(&prepared.mime) {
+        return Err("Embedded resource needs a supported image media type.".into());
+    }
+    Ok(prepared)
+}
+
+/// The same for data of any type.
+pub(crate) fn open(value: &str) -> Result<Prepared, String> {
     if value.len() > MAX_URL_BYTES {
         return Err("Embedded image URL exceeds 8 MiB.".into());
     }
@@ -59,9 +68,6 @@ pub fn prepare(value: &str) -> Result<Prepared, String> {
         .unwrap()
         .trim()
         .to_ascii_lowercase();
-    if !crate::image_selection::supported_mime(&mime) {
-        return Err("Embedded resource needs a supported image media type.".into());
-    }
     Ok(Prepared {
         url,
         start: comma + 1,

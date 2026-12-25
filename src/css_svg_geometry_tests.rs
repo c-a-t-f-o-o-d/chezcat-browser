@@ -164,3 +164,22 @@ fn svg_shared_geometry_font_presentation_hint_and_sparse_lookup_preserve_uncerta
     )
     .is_some());
 }
+
+#[test]
+fn svg_font_attributes_inherit_and_yield_to_every_rule() {
+    let doc = crate::html::parse("<html><head><style>*{--own:Shared} #ruled{font-family:Ruled;font-weight:400}</style></head><body>
+        <svg font-family='Drawn, serif' font-style='italic' font-weight='700'><g id=group><foreignObject><p id=text>x</p></foreignObject></g>
+        <g id=ruled><text id=inner font-weight='bolder'>x</text></g><text id=named font-family='var(--own)'>x</text>
+        <text id=wrong font-family='12' font-weight='heavy' font-style='leaning'>x</text></svg><p id=html font-family='Drawn'>x</p></body></html>");
+    let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
+    let face = |name: &str| {
+        let style = &out.styles[id(&doc, name)];
+        (style.font_families.join("|"), style.italic, style.font_weight)
+    };
+    let drawn = ("Drawn|serif".to_owned(), true, 700);
+    assert_eq!(["group", "text", "wrong"].map(face), [drawn.clone(), drawn.clone(), drawn]);
+    assert_eq!(face("ruled"), ("Ruled".into(), true, 400));
+    assert_eq!(face("inner"), ("Ruled".into(), true, 700));
+    assert_eq!(face("named"), ("Shared".into(), true, 700));
+    assert_ne!(face("html").0, "Drawn");
+}

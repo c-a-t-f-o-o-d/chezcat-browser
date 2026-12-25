@@ -93,6 +93,19 @@ pub(super) fn page_text(value: &mut crate::image::SvgStyle, parent: &Style) {
     );
 }
 
+/// Family, style and weight attributes, which every style rule overrides.
+/// Without them text of other namespaces inside would not inherit the font.
+pub(super) fn face_hint(style: &mut Style, parent: &Style, name: &str, text: &str, variables: &custom_properties::Variables, budget: &mut custom_properties::Budget) {
+    let size = text.len().saturating_add(name.len()).saturating_add(std::mem::size_of::<Declaration>());
+    if text.len() > 2048 || budget.work(text.len()).is_err() || budget.copy(size).is_err() { return; }
+    let value = if custom_properties::has_var(text) {
+        // An invalid variable leaves the inherited value.
+        let Ok(Some(value)) = variables.substitute(text, budget) else { return };
+        value
+    } else { text.to_owned() };
+    apply(style, parent, &Declaration { name: name.into(), value, important: false, stylesheet: None }, true);
+}
+
 // SVG presentation font size is a zero-specificity author hint, before the
 // matched stylesheet/inline cascade. Unitless attribute numbers are user units.
 pub(super) fn font_hint(

@@ -31,6 +31,7 @@ mod editor;
 mod embedded_video;
 mod focusable;
 mod font;
+mod font_embedded;
 mod fonts;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod forms;

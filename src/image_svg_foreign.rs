@@ -259,10 +259,11 @@ impl Renderer<'_> {
         let places = slots.iter().map(|slot| Some(Place { node: *drawn.get(slot.element)?, slot: *slot })).collect::<Option<Vec<_>>>()
             .ok_or("SVG foreign content does not match the source tree.")?;
         let (size, depth, left) = ((self.width, self.height), self.depth, self.work.left);
+        let fonts = self.fonts.as_deref();
         let (insets, left) = apart(self.work.check, move |stop| {
             let work = std::cell::Cell::new(left);
             let check = || if stop.is_cancelled() { Err(String::from("SVG image decoding stopped.")) } else { Ok(()) };
-            let insets = crate::app::page_presentation::file_insets(&document, &places, size, &|address| own_picture(address, depth, &work, &check), stop)?;
+            let insets = crate::app::page_presentation::file_insets(&document, &places, size, fonts, &|address| own_picture(address, depth, &work, &check), stop)?;
             Ok((insets, work.get()))
         })?;
         self.work.left = left;

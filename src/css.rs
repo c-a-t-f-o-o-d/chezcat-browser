@@ -1725,6 +1725,13 @@ fn compute_cascade(
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
         let mut font_known=parent_font_known;
         if node.namespace==crate::html::Namespace::Svg {
+            for name in ["font-family","font-style","font-weight"] {
+                let Some(text)=doc.attr(index,name) else {continue};
+                let mut hint=|budget:&mut custom_properties::Budget|svg_geometry::face_hint(&mut style,&parent,name,text,&variables[index],budget);
+                if let Some(meter)=meter.as_deref_mut(){meter.variables(&mut variable_budget,hint)?;}
+                else if let Some(meter)=transform_meter.as_deref_mut(){meter.variables(&mut variable_budget,hint)?;}
+                else {hint(&mut variable_budget);}
+            }
             if let Some(text)=doc.attr(index,"font-size") {
                 let hint=|budget:&mut custom_properties::Budget|svg_geometry::font_hint(&mut style,&parent,text,&variables[index],budget,&mut font_known,parent_font_known,root_font_known);
                 if let Some(meter)=meter.as_deref_mut(){meter.variables(&mut variable_budget,hint)?;}
@@ -2593,7 +2600,7 @@ fn font_sources(value: &str) -> Option<Vec<FontSource>> {
                 }
                 css_unescape(argument)?
             };
-            if url.is_empty() || url.len() > 2048 {
+            if url.is_empty() || url.len() > 2048 && !crate::image_data::is_data(&url) {
                 return None;
             }
             let mut format = None;
@@ -4345,6 +4352,12 @@ impl<'a> Iterator for DeclarationItems<'a> {
 pub(crate) fn declaration_priority(value: &str) -> (&str, bool) {
     easing_priority(value)
 }
+/// A font inside of its rule is as long as the sheet allows.
+fn value_limit(name: &str, value: &str) -> usize {
+    let embeds = name == "src" && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
+    if embeds { StylesheetLimits::default().sheet_bytes } else { 2_048 }
+}
+
 fn parse_declarations_bounded(source:&str,maximum:usize)->Vec<Declaration> {
     parse_declarations_inner(source,maximum,true,None).expect("unmetered declarations")
 }
@@ -4360,7 +4373,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
             let name = if name == "word-wrap" { "overflow-wrap".to_owned() } else { name };
             let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || grid_alignment_property(&name) || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
             let custom = name.starts_with("--");
-            if !name.is_empty() && name.len() <= 64 && value.len() <= 2_048 && (!value.is_empty() || custom)
+            if !name.is_empty() && name.len() <= 64 && value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
                 && (name != "overflow-wrap" || overflow_wrap::valid(value))
                 && (name != "position" || position::valid_declaration(value))
