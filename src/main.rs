@@ -90,6 +90,7 @@ mod text_clusters;
 mod text_indic;
 mod text_joining;
 mod text_language;
+mod text_myanmar;
 mod text_line;
 mod text_unicode_data;
 mod text_codec;

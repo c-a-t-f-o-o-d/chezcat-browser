@@ -497,3 +497,35 @@ fn letters_of_phags_pa_take_the_form_for_their_place() {
     let font = font_of(&[("Phags-pa", fixture_font_with(&[(0xa843, 2)], vec![(*b"GSUB", rules)]))]);
     assert_eq!(ids(&font.shape("\u{a843}\u{a843}\u{a843}")), [4, 2, 5]);
 }
+
+/// The letter ka, the medial ra, the halant, and the signs e and u of Myanmar.
+const BURMESE: [(u32, u32); 6] = [(0x1000, 2), (0x103c, 3), (0x1039, 4), (0x1031, 5), (0x102f, 6), (0x25cc, 7)];
+
+fn burmese(name: &[u8; 4], features: &[(&[u8; 4], &[u16])], rules: Vec<crate::font::layout::tests::Lookup>) -> Vec<u8> {
+    fixture_font_with(&BURMESE, vec![(*b"GSUB", table(name, features, rules))])
+}
+
+#[test]
+fn myanmar_has_its_order_in_fonts_with_the_newer_rules() {
+    let pair = |first: u16, second: u16| lookup(4, 0, vec![ligatures(&[(first, &[(&[second], 7)])])]);
+    let shaped = |name: &[u8; 4], feature: &[u8; 4], rule, text: &str| ids(&font_of(&[("Rules", burmese(name, &[(feature, &[0])], vec![rule]))]).shape(text));
+    let word = "\u{1000}\u{103c}\u{1031}\u{102f}";
+    // Rules see the new order, and those for forms only one cluster.
+    assert_eq!(shaped(b"mym2", b"pref", pair(3, 2), word), [5, 7, 6]);
+    assert_eq!(shaped(b"mym2", b"blwf", pair(4, 2), "\u{1000}\u{1039}\u{1000}\u{1031}"), [5, 2, 7]);
+    let two = "\u{1000}\u{1000}";
+    assert_eq!((shaped(b"mym2", b"pstf", pair(2, 2), two), shaped(b"mym2", b"psts", pair(2, 2), two)), (vec![2, 2], vec![7]));
+    // The older rules keep the order of the text.
+    assert_eq!(shaped(b"mymr", b"rlig", pair(3, 2), word), [2, 3, 5, 6]);
+    let shape = font_of(&[("Rules", burmese(b"mym2", &[(b"pref", &[0])], vec![pair(3, 2)]))]).shape(word);
+    assert!(shape.glyphs.iter().all(|glyph| (glyph.first, glyph.count) == (0, 4)) && places(&shape).is_sorted());
+}
+
+#[test]
+fn a_later_font_with_the_newer_rules_writes_myanmar() {
+    let rules = || vec![lookup(1, 0, vec![single(&[(7, 6)])])];
+    let fonts = [("Older", burmese(b"mymr", &[(b"locl", &[0])], rules())), ("Newer", burmese(b"mym2", &[(b"locl", &[0])], rules()))];
+    let faces = |text: &str| font_of(&fonts).shape(text).glyphs.iter().map(|glyph| (glyph.face.as_ref().unwrap().family.chars().next().unwrap(), glyph.id)).collect::<Vec<_>>();
+    assert_eq!(faces("\u{1000}\u{1031}"), [('N', 5), ('N', 2)]);
+    assert_eq!(faces("\u{1000}"), [('O', 2)]);
+}

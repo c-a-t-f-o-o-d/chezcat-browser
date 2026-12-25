@@ -255,7 +255,7 @@ impl FontSpec {
         let shown = self.shown(character);
         let script = script(shown);
         // Another font can have the rules for a syllable.
-        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script, self.choice()) || crate::text_indic::Script::new(script).is_some())
+        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script, self.choice()) || crate::font_shaping::needs_rules(script))
     }
 
     fn ascii(&self) -> [u128; 2] {
