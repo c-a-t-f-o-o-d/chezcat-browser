@@ -57,6 +57,9 @@ use leaves::{ImageLeaf, LeafCounts, Leaves};
 mod words;
 #[path = "layout_inline.rs"]
 mod inline;
+#[path = "layout_bidi.rs"]
+mod bidi_order;
+use bidi_order::{Levels, Order};
 #[path = "layout_replaced.rs"]
 mod replaced;
 #[path = "layout_intrinsic.rs"]
@@ -396,6 +399,15 @@ impl TextRun {
             .map_or(index as i32 * GLYPH_ADVANCE * self.scale, |shape| {
                 shape.x(index)
             })
+    }
+    /// The room that the text before a character takes, in any direction.
+    pub(crate) fn advance_to(&self, index: usize) -> i32 {
+        match &self.shaped { Some(shape) if self.text != "\t" => shape.along(index), _ => self.character_x(index) }
+    }
+    /// The left side and the width of a part of the text.
+    pub(crate) fn part(&self, start: usize, end: usize) -> (i32, i32) {
+        let (start, end) = (self.character_x(start), self.character_x(end));
+        (self.x.saturating_add(start.min(end)), (end - start).abs())
     }
     pub fn character_at(&self, x: i32) -> usize {
         if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.pixel_width); }
@@ -1326,6 +1338,7 @@ struct Atom {
     /// Internal lines in an atomic inline box do not become fragments of an
     /// enclosing inline decoration. Its single outer atom belongs to its parent.
     context: Option<usize>,
+    order: Order,
 }
 
 // Bound trial shaping independently of guarded emission, and observe the same
@@ -1462,6 +1475,12 @@ struct Flow {
     space_pending: bool,
     pending_space_width: i32,
     pending_space_letter: i32,
+    // The level of that space, and what else belongs to the next word.
+    gap_level: Option<u8>,
+    // Edges of inline elements that begin before the next box, by side.
+    lead: [i32; 2],
+    ahead: i32,
+    glued: bool,
     letter_after_space: Option<i32>,
     // Meaningful predecessor of trailing empty-inline geometry markers.
     empty_inline_predecessor: Option<usize>,
@@ -1506,6 +1525,10 @@ impl Flow {
             space_pending: false,
             pending_space_width: 0,
             pending_space_letter: 0,
+            gap_level: None,
+            lead: [0; 2],
+            ahead: 0,
+            glued: false,
             letter_after_space: None,
             empty_inline_predecessor: None,
             preserved_break_after: false,
@@ -1533,6 +1556,9 @@ struct Engine<'a> {
     layout: ViewportLayout,
     flow: Flow,
     atoms: Vec<Atom>,
+    levels: Levels,
+    /// The level of the text that is being placed, and of its paragraph.
+    text_level: Option<[u8; 2]>,
     decorations: Vec<Decoration>,
     lists: Vec<i32>,
     line_number: usize,
@@ -1989,7 +2015,10 @@ fn format_from(
     for &node in &formula_starts {
         if styles[node].display != Display::Block { std::sync::Arc::make_mut(&mut styles[node]).display = Display::Block; }
     }
+    let levels = Levels::new(doc, &styles);
     let mut engine = Engine {
+        levels,
+        text_level: None,
         interrupt,
         fonts,
         doc,

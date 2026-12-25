@@ -1,6 +1,6 @@
 //! Font selection, proportional advances and coverage painting. Browser UI
 //! selects its own local font separately from each document's font book.
-use crate::font_shaping::{script, Word};
+use crate::font_shaping::{script, Manner, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use std::sync::Arc;
@@ -31,9 +31,13 @@ pub struct FontSpec {
     math_auto: bool,
     /// Whether letters may become one glyph where the font does so for looks.
     ligatures: bool,
+    /// Whether all of the text is written from right to left.
+    rtl: bool,
 }
 
-/// A picture and its place, from the baseline at the start of the text.
+/// A picture and its place, from the baseline at the start of the text. The
+/// place is the left side, or the right side for text from right to left,
+/// where it counts to the left.
 #[derive(Debug)]
 struct Glyph {
     face: Option<Arc<Face>>,
@@ -63,6 +67,8 @@ pub struct Shape {
     pub ascent: i32,
     pub descent: i32,
     non_monotonic: bool,
+    /// The text starts at the right side. All places count from the start.
+    rtl: bool,
 }
 
 #[derive(Clone, Default)]
@@ -110,6 +116,7 @@ impl FontSpec {
             scale: (size / 8.0).round().clamp(1.0, 16.0) as i32,
             math_auto: false,
             ligatures: true,
+            rtl: false,
         })
     }
 
@@ -121,6 +128,29 @@ impl FontSpec {
     pub(crate) fn with_ligatures(mut self, ligatures: bool) -> Self {
         self.ligatures = ligatures;
         self
+    }
+
+    /// Shape text from right to left. The caller has split it by direction.
+    pub(crate) fn with_right_to_left(mut self, rtl: bool) -> Self {
+        self.rtl = rtl;
+        self
+    }
+
+    fn manner(&self) -> Manner { Manner { ligatures: self.ligatures, rtl: self.rtl } }
+
+    /// The glyph of a character that stands for itself. Brackets and the
+    /// like turn around in text from right to left.
+    fn plain_glyph(&self, face: &Face, character: char) -> u16 {
+        let shown = self.shown(character);
+        let turned = if self.rtl { crate::bidi::mirrored(shown) } else { shown };
+        let id = face.font.glyph_index(turned);
+        if id == 0 && turned != shown { face.font.glyph_index(shown) } else { id }
+    }
+
+    /// Kerning between two glyphs that follow each other in the text.
+    fn kerning(&self, face: &Face, before: u16, after: u16) -> f32 {
+        let [left, right] = if self.rtl { [after, before] } else { [before, after] };
+        face.font.kerning(left, right, self.size)
     }
 
     /// The character that is drawn. The text itself keeps the original, which
@@ -176,14 +206,14 @@ impl FontSpec {
                 .max(0.0) as i32
     }
 
-    /// Whether the font has rules for a character that begins a word. Text
-    /// from right to left keeps the plain glyphs for now.
+    /// Whether the font has rules for a character that begins a word. Letters
+    /// from right to left need a caller that knows the direction.
     fn ruled(&self, character: char) -> bool {
         if character.is_ascii() && !self.math_auto {
             let [has, rules] = self.ascii();
             let bit = 1 << character as u32;
             if has & bit != 0 { return rules & bit != 0; }
-        } else if unseen(character) || crate::bidi::needed(&[character]) { return false; }
+        } else if unseen(character) || !self.rtl && crate::bidi::needed(&[character]) { return false; }
         let shown = self.shown(character);
         self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script(shown)))
     }
@@ -196,7 +226,7 @@ impl FontSpec {
         if word.len() >= WORD[1] { return false; }
         if unseen(character) || crate::bidi::mark(character) { return true; }
         let space = |character: char| character.is_whitespace() || is_word_separator(character);
-        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}') && self.ruled(character)
+        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || self.rtl) && self.ruled(character)
     }
 
     /// The parts of a word, each with one face and one script.
@@ -205,7 +235,7 @@ impl FontSpec {
             let [has, _] = self.ascii();
             if word.iter().all(|character| character.is_ascii() && has & 1 << *character as u32 != 0) {
                 let script = word.iter().find_map(|&character| script(character));
-                let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.ligatures);
+                let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.manner());
                 return vec![Run { face: Some(self.primary.clone()), first: 0, end: word.len(), word: shaped }];
             }
         }
@@ -233,7 +263,7 @@ impl FontSpec {
             at = end;
         }
         runs.into_iter().map(|(mut run, script)| {
-            run.word = run.face.as_ref().and_then(|face| face.shaper.word(&face.font, script, &shown[run.first..run.end], self.ligatures));
+            run.word = run.face.as_ref().and_then(|face| face.shaper.word(&face.font, script, &shown[run.first..run.end], self.manner()));
             run
         }).collect()
     }
@@ -241,8 +271,7 @@ impl FontSpec {
     /// The advance of a character that stands for itself.
     fn plain_advance(&self, face: &Option<Arc<Face>>, character: char) -> f32 {
         if unseen(character) { return 0.0; }
-        let shown = self.shown(character);
-        face.as_ref().map_or((GLYPH_ADVANCE * self.scale) as f32, |face| face.font.advance(face.font.glyph_index(shown), self.size).clamp(0.0, 8192.0))
+        face.as_ref().map_or((GLYPH_ADVANCE * self.scale) as f32, |face| face.font.advance(self.plain_glyph(face, character), self.size).clamp(0.0, 8192.0))
     }
 
     /// Where a word ends that starts here. This adds in the same order as
@@ -303,13 +332,13 @@ impl FontSpec {
             pen.previous_character = character;
             return;
         }
-        let character = self.shown(character);
-        pen.previous_character = character;
-        if let Some(face) = self.face(character) {
-            let id = face.font.glyph_index(character);
+        let shown = self.shown(character);
+        pen.previous_character = shown;
+        if let Some(face) = self.face(shown) {
+            let id = self.plain_glyph(&face, character);
             if let Some((before, glyph)) = &pen.previous {
                 if Arc::ptr_eq(before, &face) {
-                    pen.x = (pen.x + face.font.kerning(*glyph, id, self.size))
+                    pen.x = (pen.x + self.kerning(&face, *glyph, id))
                         .clamp(pen.previous_x, 1_000_000.0);
                 }
             }
@@ -376,7 +405,7 @@ impl FontSpec {
         let (ascent, descent) = self.metrics();
         let mut shape = Shape {
             glyphs: Vec::new(), units: Vec::new(), positions: vec![0], size: self.size, scale: self.scale,
-            ascent, descent, non_monotonic: false,
+            ascent, descent, non_monotonic: false, rtl: self.rtl,
         };
         let mut word = Vec::new();
         let mut x = 0.0f32;
@@ -430,9 +459,10 @@ impl FontSpec {
             match &run.word {
                 Some(shaped) => {
                     for placed in &shaped.glyphs {
+                        let side = if self.rtl { shaped.width() - placed.x } else { placed.x };
                         shape.glyphs.push(Glyph {
                             count: placed.count, y: placed.y * self.size,
-                            ..self.glyph(&run.face, placed.glyph, word[run.first + placed.first], first + placed.first, x + placed.x * self.size)
+                            ..self.glyph(&run.face, placed.glyph, word[run.first + placed.first], first + placed.first, x + side * self.size)
                         });
                     }
                     let mut before = 0.0;
@@ -446,8 +476,8 @@ impl FontSpec {
                 None => for &character in &word[run.first..run.end] {
                     let advance = self.plain_advance(&run.face, character);
                     if !unseen(character) {
-                        let id = run.face.as_ref().map_or(0, |face| face.font.glyph_index(self.shown(character)));
-                        shape.glyphs.push(self.glyph(&run.face, id, character, shape.units.len(), x));
+                        let id = run.face.as_ref().map_or(0, |face| self.plain_glyph(face, character));
+                        shape.glyphs.push(self.glyph(&run.face, id, character, shape.units.len(), if self.rtl { x + advance } else { x }));
                     }
                     shape.units.push(Unit { character, x, advance });
                     x += advance;
@@ -468,8 +498,11 @@ impl FontSpec {
                 if let Some((face, variant)) = last.face.as_ref().and_then(|face| Some((face, face.font.variant(base, character)?))) {
                     let advance = face.font.advance(variant, self.size).clamp(0.0, 8192.0);
                     last.id = variant;
-                    x = (last.x + advance).min(1_000_000.0);
-                    if let Some(unit) = shape.units.last_mut() { unit.advance = advance; }
+                    if let Some(unit) = shape.units.last_mut() {
+                        unit.advance = advance;
+                        x = (unit.x + advance).min(1_000_000.0);
+                    }
+                    if self.rtl { last.x = x; }
                     if let Some(end) = shape.positions.last_mut() { *end = x.round() as i32; }
                 }
             }
@@ -479,11 +512,11 @@ impl FontSpec {
         }
         let shown = self.shown(character);
         let face = self.face(shown);
-        let id = face.as_ref().map_or(0, |face| face.font.glyph_index(shown));
+        let id = face.as_ref().map_or(0, |face| self.plain_glyph(face, character));
         if let (Some(face), Some(before)) = (&face, previous.map(|at| &shape.glyphs[at])) {
             if before.face.as_ref().is_some_and(|before| Arc::ptr_eq(before, face)) {
                 // Caret positions stay monotonic even for hostile kern tables.
-                x = (x + face.font.kerning(before.id, id, self.size)).clamp(before.x, 1_000_000.0);
+                x = (x + self.kerning(face, before.id, id)).clamp(shape.units[before.first].x, 1_000_000.0);
                 // Characters without a picture stay between the two.
                 let place = before.first + 1;
                 shape.positions[place..].fill(x.round() as i32);
@@ -493,7 +526,7 @@ impl FontSpec {
         self.cover(shape, &face);
         let advance = self.plain_advance(&face, character);
         *previous = Some(shape.glyphs.len());
-        shape.glyphs.push(self.glyph(&face, id, character, shape.units.len(), x));
+        shape.glyphs.push(self.glyph(&face, id, character, shape.units.len(), if self.rtl { x + advance } else { x }));
         shape.units.push(Unit { character, x, advance });
         x = (x + advance).min(1_000_000.0);
         shape.positions.push(x.round() as i32);
@@ -586,7 +619,7 @@ impl Shape {
             positions.push(x.round() as i32);
         }
         Self { glyphs, units, positions, size: (8 * scale) as f32, scale,
-            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false }.with_word_spacing(spacing)
+            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false, rtl: false }.with_word_spacing(spacing)
     }
 
     /// Conservative actual ink, including synthetic bold/italic and the
@@ -604,7 +637,7 @@ impl Shape {
             }
         };
         for glyph in self.glyphs.iter().filter(|glyph| !unseen(glyph.character)) {
-            let origin = glyph.x.round() as i32;
+            let origin = self.left(glyph);
             let up = glyph.y.round() as i32;
             if let Some(face) = &glyph.face {
                 if let Ok(bitmap) = face.glyph(glyph.id, self.size) {
@@ -629,7 +662,7 @@ impl Shape {
     /// Caret positions for text that a picture draws. There is nothing to paint.
     pub(crate) fn placed(characters: usize, width: i32, ascent: i32, descent: i32) -> Self {
         let step = |index: usize| (i64::from(width.max(0)) * index as i64 / characters.max(1) as i64) as i32;
-        Self { glyphs: Vec::new(), units: Vec::new(), positions: (0..=characters).map(step).collect(), size: 1.0, scale: 1, ascent, descent, non_monotonic: false }
+        Self { glyphs: Vec::new(), units: Vec::new(), positions: (0..=characters).map(step).collect(), size: 1.0, scale: 1, ascent, descent, non_monotonic: false, rtl: false }
     }
 
     pub fn width(&self) -> i32 {
@@ -641,11 +674,21 @@ impl Shape {
     pub fn len(&self) -> usize {
         self.units.len()
     }
+    /// The side of a character where the text begins, from the left.
     pub fn x(&self, index: usize) -> i32 {
+        let along = self.along(index);
+        if self.rtl { self.width() - along } else { along }
+    }
+    /// How much room the characters before this one take.
+    pub(crate) fn along(&self, index: usize) -> i32 {
         self.positions
             .get(index)
             .copied()
             .unwrap_or_else(|| self.width())
+    }
+    fn left(&self, glyph: &Glyph) -> i32 {
+        let along = if self.rtl { self.width() as f32 - glyph.x } else { glyph.x };
+        along.round() as i32
     }
     pub fn fitting_count(&self, start: usize, pixels: i32) -> usize {
         let start = start.min(self.len());
@@ -659,6 +702,7 @@ impl Shape {
             .count()
     }
     pub fn hit(&self, x: i32) -> usize {
+        let x = if self.rtl { self.width().saturating_sub(x) } else { x };
         if self.non_monotonic {
             // Signed spacing can move a later caret behind an earlier one.
             let (mut best, mut distance) = (0, i64::MAX);
@@ -690,7 +734,7 @@ impl Shape {
             // A part of a ligature is the part of the picture above it.
             if glyph.first < start || glyph.first + glyph.count > end {
                 let part = [start.max(glyph.first), end.min(glyph.first + glyph.count)].map(|at| x.saturating_add(self.x(at)));
-                let part = crate::paint::ClipRect { left: part[0], right: part[1], ..clip };
+                let part = crate::paint::ClipRect { left: part[0].min(part[1]), right: part[0].max(part[1]), ..clip };
                 let part = clip.intersect(part);
                 canvas.set_clip(Some(part));
                 self.draw_glyph(canvas, glyph, x, y, color, part);
@@ -702,7 +746,7 @@ impl Shape {
     }
 
     fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, x: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
-        let origin = x.saturating_add(glyph.x.round() as i32);
+        let origin = x.saturating_add(self.left(glyph));
         let y = y.saturating_sub(glyph.y.round() as i32);
         if let Some(face) = &glyph.face {
             if let Ok(bitmap) = face.glyph(glyph.id, self.size) {

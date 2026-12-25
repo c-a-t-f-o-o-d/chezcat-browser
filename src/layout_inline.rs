@@ -81,6 +81,7 @@ impl Engine<'_> {
         self.inline_context = previous_context;
         self.move_span(span, x, y);
         self.used_margins.insert(index,margin);
+        let order = self.box_order(index, [margin[3], margin[1]]);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::InlineBlock(span),
@@ -93,6 +94,7 @@ impl Engine<'_> {
             link,
             control: self.active_label.filter(|_| link.is_none()),
             context: self.inline_context,
+            order,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.skip_contents && !self.closed_details.contains_key(&index) {
@@ -129,12 +131,15 @@ impl Engine<'_> {
         let start_y = self.flow.y;
         let mut strut_only_subtree = true;
         let mut unforced_subtree = true;
-        if padding[3] != 0 || border[3] != 0 { self.hanging_edge_barrier(); }
+        // The edges at the begin and at the end of the element.
+        let [begin, end] = if style.spacing_rtl { [1, 3] } else { [3, 1] };
+        if padding[begin] != 0 || border[begin] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
             .x
-            .saturating_add(padding[3] + border[3] + margin[3])
+            .saturating_add(padding[begin] + border[begin] + margin[begin])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        self.flow.lead[usize::from(begin == 1)] += padding[begin] + border[begin] + margin[begin];
         for &child in self.layout_children(index) {
             if self.finished() { break; }
             // Accept only this completed child, never a stale result from an
@@ -188,14 +193,15 @@ impl Engine<'_> {
                 self.place_text(String::new(), style, link);
             }
         }
-        if padding[1] != 0 || border[1] != 0 { self.hanging_edge_barrier(); }
+        self.end_edge(start, usize::from(end == 1), padding[end] + border[end] + margin[end]);
+        if padding[end] != 0 || border[end] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
             .x
-            .saturating_add(padding[1] + border[1] + margin[1])
+            .saturating_add(padding[end] + border[end] + margin[end])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
         if self.doc.scripting_enabled && start == self.atoms.len() && !self.finished() {
-            self.place_empty(index, style, std::array::from_fn(|side| padding[side] + border[side]), margin[1]);
+            self.place_empty(index, style, std::array::from_fn(|side| padding[side] + border[side]), margin[end]);
         }
         // Final atom positions include descendants of a nested inline. Use
         // their union for the inline's bounding readback, including wrappers
@@ -224,6 +230,7 @@ impl Engine<'_> {
                 background: style.background,
                 border,
                 padding,
+                rtl: style.spacing_rtl,
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
                 fragments: Vec::new(),
@@ -263,25 +270,41 @@ impl Engine<'_> {
     }
 
     pub(super) fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
+        let levels = self.begin_text();
+        let placed = self.leveled_text(text, levels.as_deref(), style, link);
+        self.text_level = None;
+        placed
+    }
+
+    /// Place a text whose characters have these levels, or all the same one.
+    fn leveled_text(&mut self, text: &str, levels: Option<&[[u8; 2]]>, style: &Style, link: Option<usize>) -> Option<bool> {
         if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
-            let unforced = self.pre_text(text, style, link);
+            let unforced = match levels {
+                Some(levels) => self.ordered_pre_text(text, levels, style, link),
+                None => self.pre_text(text, style, link),
+            };
             return unforced.then_some(text.is_empty());
         }
         let mut strut_only = true;
         let mut unforced = true;
         let mut word = String::new();
+        let place = |engine: &mut Self, word: &str, end: usize, at_node_end: bool| match levels {
+            Some(levels) => engine.ordered_word(word, &levels[end - word.chars().count()..end], style, link, at_node_end),
+            None => engine.word(word, style, link, at_node_end),
+        };
+        let mut at = 0;
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
+            at += 1;
             if matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(character, '\r' | '\n') {
                 strut_only = false;
                 unforced = false;
                 if character == '\r' && characters.peek() == Some(&'\n') {
                     characters.next();
-                }
-                if !word.is_empty() {
-                    self.word(&word, style, link, false);
-                    word.clear();
-                }
+                    if !word.is_empty() { place(self, &word, at - 1, false); }
+                    at += 1;
+                } else if !word.is_empty() { place(self, &word, at - 1, false); }
+                word.clear();
                 self.finish_line(true, self.line_height(style));
                 self.separate("\n");
                 if self.finished() { return None; }
@@ -289,10 +312,10 @@ impl Engine<'_> {
             }
             if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
                 if !word.is_empty() {
-                    self.word(&word, style, link, false);
+                    place(self, &word, at - 1, false);
                     word.clear();
                 }
-                if !self.flow.space_pending { self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
+                if !self.flow.space_pending { self.flow.gap_level = levels.map_or(self.text_level, |levels| Some(levels[at - 1])).map(|level| level[0]); self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -304,7 +327,7 @@ impl Engine<'_> {
             }
         }
         if !word.is_empty() {
-            self.word(&word, style, link, true);
+            place(self, &word, at, true);
         }
         (unforced && !self.finished()).then_some(strut_only)
     }
@@ -312,7 +335,7 @@ impl Engine<'_> {
     /// Scan admitted word units, including bounded collapsed Latin-1 letters.
     /// Restart native metrics at real lines/runs; general segmentation stays separate.
     pub(super) fn emergency_ascii(&mut self, text: &str, style: &Style, link: Option<usize>) {
-        let font = self.font_spec(style);
+        let font = self.text_font(style);
         let advance = self.space_width(style);
         let letter = self.letter_spacing(style);
         let spacing = self.preserved_word_spacing(text, style);
@@ -400,8 +423,8 @@ impl Engine<'_> {
             && !self.flow.atoms.is_empty()
             && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) {
             self.fragmented_ascii_word_width(word, style).unwrap_or(word_width)
-        } else { word_width };
-        if !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
+        } else { word_width }.saturating_add(self.flow.ahead);
+        if !self.flow.glued && !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
             && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
             && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(wrap_width) > self.flow.right
         {
@@ -467,7 +490,7 @@ impl Engine<'_> {
             self.flow.preserved_break_after = false;
             return self.unwrapped_pre_text(text, style, link, tab_space);
         }
-        let font = self.font_spec(style);
+        let font = self.text_font(style);
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(text, style);
         let letter = self.letter_spacing(style);
@@ -579,7 +602,7 @@ impl Engine<'_> {
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(text, style);
         let letter = self.letter_spacing(style);
-        let font = self.font_spec(style);
+        let font = self.text_font(style);
         let mut chunk = String::new();
         let mut chunk_width = 0i32;
         let mut pen = crate::text::Pen::default();
@@ -726,6 +749,7 @@ impl Engine<'_> {
         let width = self.leaves.runs[run].width();
         let ascent = self.leaves.runs[run].ascent();
         let text_height = self.leaves.runs[run].height();
+        let order = self.text_order();
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Text(run),
@@ -738,6 +762,7 @@ impl Engine<'_> {
             link,
             control: self.active_label.filter(|_| link.is_none()),
             context: self.inline_context,
+            order,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         self.retain_inline_strut();
@@ -781,7 +806,7 @@ impl Engine<'_> {
             if self.styles.get(run.node).is_none_or(|style| style.white_space != WhiteSpace::PreWrap) { break; }
             let prefix = run.text.trim_end_matches([' ', '\t']);
             if prefix.len() == run.text.len() { break; }
-            let prefix_width = run.character_x(prefix.chars().count());
+            let prefix_width = run.advance_to(prefix.chars().count());
             hanging = hanging.saturating_add(atom.width.saturating_sub(prefix_width).max(0)).min(MAX_HEIGHT);
             if !prefix.is_empty() { break; }
             edge = atom.x;
@@ -809,7 +834,7 @@ impl Engine<'_> {
             if self.boxes.has_open_places() {
                 let spare = self.flow.right.saturating_sub(self.flow.x).max(0);
                 let shift = match self.flow.align { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
-                self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x);
+                self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, None);
             }
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
@@ -825,13 +850,22 @@ impl Engine<'_> {
                 Align::Center => spare / 2,
                 Align::Right => spare,
             };
-            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x);
             let line_atoms = std::mem::take(&mut self.flow.atoms);
-            for index in line_atoms {
+            let ordered = self.ordered_places(&line_atoms);
+            let from_right = ordered.as_ref().is_some_and(|ordered| ordered.1);
+            let shift = if from_right {
+                // What does not fit goes over the left side, and white space
+                // at the end hangs there.
+                let room = self.flow.right.saturating_sub(self.flow.x.saturating_sub(hanging));
+                if room < 0 { room - hanging } else { shift - hanging }
+            } else { shift };
+            let sides = from_right.then(|| self.flow.left.saturating_add(self.flow.x));
+            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, sides);
+            for (at, index) in line_atoms.into_iter().enumerate() {
                 let atom = &mut self.atoms[index];
                 let old_x = atom.x;
                 let old_y = atom.y;
-                atom.x = atom.x.saturating_add(shift);
+                atom.x = ordered.as_ref().map_or(atom.x, |ordered| ordered.0[at]).saturating_add(shift);
                 atom.y = self.flow.y.saturating_add(self.flow.ascent - atom.ascent);
                 atom.line = self.line_number;
                 match atom.kind {
@@ -875,6 +909,8 @@ impl Engine<'_> {
         self.flow.descent = self.flow.minimum_descent;
         self.flow.empty_inline_predecessor = None;
         self.flow.letter_after_space = None;
+        self.flow.gap_level = None;
+        self.flow.lead = [0; 2];
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
     }

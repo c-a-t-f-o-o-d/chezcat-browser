@@ -139,3 +139,22 @@ fn proportional_input_caret_scrolling_and_paint_use_the_same_positions() {
         }
     }
 }
+
+#[test]
+fn text_from_right_to_left_is_selected_where_it_is_painted() {
+    let mut app = app("<style>body{margin:10px;font:40px Geometry}p{margin:0}</style><p>oo <bdo dir=rtl>AoV</bdo></p>");
+    let index = app.page.runs.iter().position(|run| run.text == "AoV").unwrap();
+    let run = &app.page.runs[index];
+    let (y, edges) = (run.y, [0, 1, 2, 3].map(|at| run.x + run.character_x(at)));
+    assert!(edges.windows(2).all(|pair| pair[0] > pair[1]), "{edges:?}");
+    for (offset, x) in edges.into_iter().enumerate() {
+        assert_eq!(app.point_at(x.min(edges[0] - 1), y + app.content_top() + 5), Some(TextPoint { run: index, offset }));
+    }
+    app.selection = Some(Selection { start: TextPoint { run: index, offset: 0 }, end: TextPoint { run: index, offset: 1 } });
+    assert_eq!(app.selected_text(), "A");
+    let canvas = app.draw();
+    let row = (y + app.content_top() - 1) as usize * canvas.width;
+    let marked: Vec<i32> = (0..canvas.width).filter(|x| canvas.pixels[row + x] == 0xb4d8fa).map(|x| x as i32).collect();
+    // The first letter stands on the right side.
+    assert_eq!(marked, (edges[1]..edges[0]).collect::<Vec<_>>());
+}

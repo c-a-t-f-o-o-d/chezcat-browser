@@ -3,10 +3,14 @@ use super::*;
 
 impl Engine<'_> {
     pub(super) fn collapsed_text_intrinsic(&self, text: &str, style: &Style) -> Intrinsic {
-        self.collapsed_text_inline_intrinsic(text, style).0
+        // This text of several nodes has no levels of its own yet.
+        let characters: Vec<char> = if self.orders_text() { text.chars().collect() } else { Vec::new() };
+        let levels = (style.spacing_rtl || crate::bidi::needed(&characters)).then(|| crate::bidi::levels(&characters, Some(style.spacing_rtl))
+            .into_iter().map(|level| [level, u8::from(style.spacing_rtl)]).collect::<Vec<_>>());
+        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), style).0
     }
 
-    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, style: &Style) -> (Intrinsic, IntrinsicInline) {
+    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[[u8; 2]]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
         // Keep the font's one-million-character shaping ceiling across the
         // complete text node, rather than restarting it for every word.
         let text = if text.len() > crate::text::MAX_SHAPED_CHARACTERS {
@@ -26,6 +30,8 @@ impl Engine<'_> {
         let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
         let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.chars().all(collapsed_word_character), ..IntrinsicInline::default() };
         let mut first_line = true;
+        // How many bytes and characters the words so far take.
+        let mut passed = (0, 0);
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
         for line in text.split_inclusive(|c| matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(c, '\r' | '\n')) {
@@ -33,7 +39,12 @@ impl Engine<'_> {
             let mut line_last = None;
             inline.ascii_tail = 0;
             for word in line.split_ascii_whitespace() {
-                let width = if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
+                let width = if let Some(levels) = levels {
+                    let start = word.as_ptr() as usize - text.as_ptr() as usize;
+                    let at = passed.1 + text[passed.0..start].chars().count();
+                    passed = (start + word.len(), at + word.chars().count());
+                    self.leveled_width(word, &levels[at..passed.1], style)
+                } else if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
                     || {
                         let base = (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance);
                         if spacing == 0 { base } else {
@@ -94,6 +105,9 @@ impl Engine<'_> {
         let mut previous_letter = false;
         let mut minimum_letter = false;
         let font = self.font_spec(style);
+        let levels = self.known_levels(node);
+        let from_right = font.clone().filter(|_| levels.is_some()).map(|font| font.with_right_to_left(true));
+        let mut level = None;
         let shaped = font.as_ref().map(|font| font.shape(text).with_word_spacing(spacing));
         // Preferred sizing matches uninterrupted native preserved placement
         // continuously, restarting at forced breaks, tabs and bounded
@@ -174,6 +188,15 @@ impl Engine<'_> {
                 segment_width = 0;
                 segment_bytes = 0;
             }
+            // Parts of another level are placed on their own.
+            let own = levels.as_ref().and_then(|levels| levels.get(i)).map(|level| level[0]);
+            if own != level {
+                level = own;
+                pen = crate::text::Pen::default();
+                segment_width = 0;
+                segment_bytes = 0;
+            }
+            let font = if own.is_some_and(|level| level % 2 == 1) { &from_right } else { &font };
             let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
                 && !matches!(character, '\r' | '\n' | '\t') {
                 font.as_ref().map(|font| {
@@ -399,7 +422,8 @@ impl Engine<'_> {
         let mut value = match &self.doc.nodes[node].kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
             NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) => {
-                let (value, inline) = self.collapsed_text_inline_intrinsic(text, &style);
+                let levels = self.known_levels(node).filter(|levels| levels.iter().any(|level| level[0] % 2 == 1));
+                let (value, inline) = self.collapsed_text_inline_intrinsic(text, levels.as_deref(), &style);
                 inline_info = Some(inline);
                 value
             }

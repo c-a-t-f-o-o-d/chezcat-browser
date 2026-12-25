@@ -69,7 +69,7 @@ impl<'a> Shared<'a> {
         let NodeKind::Element { tag, attrs, .. } = &doc.nodes[node].kind else { return None };
         if doc.nodes[node].namespace != crate::html::Namespace::Html
             // The root sets the size of rem units. The others read their own state.
-            || matches!(tag.as_str(), "html" | "font" | "table" | "canvas" | "button" | "input" | "select" | "textarea")
+            || matches!(tag.as_str(), "html" | "bdi" | "font" | "table" | "canvas" | "button" | "input" | "select" | "textarea")
             || doc.pending_scroll_styles.contains_key(&node)
             || !attrs.iter().all(|attr| neutral(attr))
         {

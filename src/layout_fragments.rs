@@ -22,6 +22,8 @@ pub(super) struct Decoration {
     pub(super) background: Option<u32>,
     pub(super) border: [i32; 4],
     pub(super) padding: [i32; 4],
+    /// Whether the element begins on its right side.
+    pub(super) rtl: bool,
     pub(super) colors: [u32; 4],
     pub(super) alpha: [u8; 4],
     // Only admitted single replaced-image decorations use a circular curve.
@@ -99,22 +101,29 @@ impl Engine<'_> {
             if remaining == 0 {
                 break;
             }
-            let mut lines: BTreeMap<usize, (i32, i32, i32, i32)> = BTreeMap::new();
+            let mut lines: BTreeMap<usize, Vec<&Atom>> = BTreeMap::new();
             for atom in &self.atoms[decoration.start..decoration.end] {
-                if atom.context != decoration.context {
-                    continue;
-                }
-                let bounds = lines.entry(atom.line).or_insert((atom.x, atom.y, atom.x + atom.width, atom.y + atom.height));
-                bounds.0 = bounds.0.min(atom.x);
-                bounds.1 = bounds.1.min(atom.y);
-                bounds.2 = bounds.2.max(atom.x + atom.width);
-                bounds.3 = bounds.3.max(atom.y + atom.height);
+                if atom.context == decoration.context { lines.entry(atom.line).or_default().push(atom); }
             }
             let first = lines.keys().next().copied();
             let last = lines.keys().next_back().copied();
             let padding = decoration.padding;
-            for (line, (left, top, right, bottom)) in lines {
-                let (opens, closes) = (Some(line) == first, Some(line) == last);
+            let rtl = decoration.rtl;
+            let parts = lines.into_iter().flat_map(|(line, atoms)| {
+                let groups = bidi_order::neighbors(atoms.into_iter());
+                let count = groups.len();
+                groups.into_iter().enumerate().map(move |(at, group)| {
+                    // The element begins and ends at the outer sides of its
+                    // first and of its last line.
+                    let [left, right] = [at == 0, at + 1 == count];
+                    let [begins, ends] = [Some(line) == first, Some(line) == last];
+                    let edges = if rtl { (left && ends, right && begins) } else { (left && begins, right && ends) };
+                    let bounds = group.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |bounds, atom| (
+                        bounds.0.min(atom.x), bounds.1.min(atom.y), bounds.2.max(atom.x + atom.width), bounds.3.max(atom.y + atom.height)));
+                    (edges, bounds)
+                })
+            });
+            for ((opens, closes), (left, top, right, bottom)) in parts {
                 let mut border = decoration.border;
                 if !closes { border[1] = 0; }
                 if !opens { border[3] = 0; }

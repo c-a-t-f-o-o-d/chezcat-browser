@@ -119,3 +119,43 @@ fn bidi_depth_and_length_are_bounded() {
     assert_eq!(order(&levels(&isolates, None)).len(), 40_002);
     assert!(begun.elapsed().as_secs() < 10);
 }
+
+#[test]
+fn bidi_classes_are_those_of_unicode() {
+    for (character, expected) in [
+        ('a', L), ('\u{e4}', L), ('\u{915}', L), ('\u{4e00}', L), ('\u{2488}', EN), ('5', EN), ('\u{6f5}', EN), ('\u{665}', AN), ('\u{600}', AN),
+        ('+', ES), ('$', ET), ('\u{20b9}', ET), (',', CS), ('\u{a0}', CS), ('\u{301}', NSM), ('\u{5b8}', NSM), ('\u{94d}', NSM),
+        ('\u{ad}', BN), ('\u{200d}', BN), ('\n', B), ('\u{2029}', B), ('\t', S), (' ', WS), ('\u{2028}', WS), ('!', ON), ('(', ON), ('\u{2190}', ON),
+        ('\u{5d0}', R), ('\u{200f}', R), ('\u{7ca}', R), ('\u{1e900}', R), ('\u{627}', AL), ('\u{710}', AL), ('\u{fef5}', AL),
+        // The word separator among the letters of Phoenician is neutral.
+        ('\u{10900}', R), ('\u{1091f}', ON),
+        // Characters that no one has assigned follow their block.
+        ('\u{5ff}', R), ('\u{1efff}', R), ('\u{1eeff}', AL), ('\u{20cf}', ET), ('\u{378}', L), ('\u{fffe}', BN),
+        (control::LRE, LRE), (control::RLO, RLO), (control::PDF, PDF), (control::FSI, FSI), (control::PDI, PDI),
+    ] {
+        assert_eq!(class(character), expected, "U+{:04X}", character as u32);
+    }
+    assert!(BIDI_CLASSES.windows(2).all(|pair| pair[0].1 < pair[1].0) && BIDI_CLASSES.iter().all(|range| range.0 <= range.1 && usize::from(range.2) < CLASSES.len()));
+    // Mirrored characters belong to each other in both directions.
+    for &(from, to) in MIRRORED.iter().filter(|pair| BRACKETS.iter().any(|bracket| bracket.0 == pair.0)) {
+        assert!(MIRRORED.contains(&(to, from)), "{from:x}");
+    }
+    assert_eq!([bracket('\u{2329}'), bracket('\u{3009}'), bracket('<')], [Some((0x3008, true)), Some((0x3008, false)), None]);
+}
+
+#[test]
+fn bidi_ends_match_their_begins_beyond_the_last_level() {
+    // 63 begins reach the last level. The others only wait for their ends.
+    for (begin, end) in [(control::RLE, control::PDF), (control::RLI, control::PDI)] {
+        let begins = std::iter::repeat_n(begin, 100);
+        let ends = |count| std::iter::repeat_n(end, count);
+        let chars: Vec<char> = begins.chain(['\u{5d0}']).chain(ends(37)).chain(['\u{5d0}']).chain(ends(1)).chain(['\u{5d0}']).chain(ends(62)).chain(['a']).collect();
+        let levels = levels(&chars, Some(false));
+        let letters: Vec<u8> = chars.iter().zip(&levels).filter(|(character, _)| **character == '\u{5d0}' || **character == 'a').map(|(_, level)| *level).collect();
+        assert_eq!(letters, [125, 125, 123, 0]);
+    }
+    // The end of an isolate also ends the embeddings in it.
+    let chars = [control::RLI, control::LRE, control::RLE, 'a', control::PDI, 'b', control::PDF, 'c'];
+    let levels = levels(&chars, Some(false));
+    assert_eq!([levels[3], levels[5], levels[7]], [4, 0, 0]);
+}

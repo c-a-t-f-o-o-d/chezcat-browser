@@ -39,8 +39,13 @@ impl Engine<'_> {
     }
 
     pub(super) fn spaced_shape(&self, text: &str, style: &Style, word: i32) -> Option<Shape> {
+        self.shape_from(text, style, word, self.places_right_to_left())
+    }
+
+    /// Shape text of one direction with its word and letter spacing.
+    pub(super) fn shape_from(&self, text: &str, style: &Style, word: i32, rtl: bool) -> Option<Shape> {
         let letter = self.letter_spacing(style);
-        self.font_spec(style).map(|font| font.shape(text).with_word_spacing(word))
+        self.font_spec(style).map(|font| font.with_right_to_left(rtl).shape(text).with_word_spacing(word))
             .or_else(|| (word != 0 || letter != 0).then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic)))
             .map(|shape| shape.with_letter_spacing(letter))
     }

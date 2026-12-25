@@ -1,6 +1,6 @@
 //! Text in a font with its own rules: ligatures, kerning and marks.
 use super::*;
-use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, pairs, table};
+use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, pairs, single, table};
 use crate::font::tests::fixture_font_with;
 
 const MORE: [(u32, u32); 4] = [(0x66, 6), (0x69, 4), (0x301, 5), (0x416, 2)];
@@ -162,4 +162,67 @@ fn pages_measure_and_break_the_words_that_they_paint() {
         assert_eq!(lines(style, "ofio"), [run("ofio", 0, 0, width)], "{style}");
     }
     assert_eq!(lines("overflow-wrap:anywhere;width:100px", "ofio"), [run("o", 0, 0, 60), run("fi", 1, 0, 70), run("o", 2, 0, 60)]);
+}
+
+/// Beh has forms for its place in the word, alef only one for the end.
+fn joining_font() -> FontSpec {
+    let map = [(0x628, 6), (0x627, 4), (0x64e, 5), (0x5d0, 2), (0x28, 1), (0x29, 3)];
+    let forms = table(b"arab", &[(b"fina", &[2]), (b"init", &[0]), (b"medi", &[1])], vec![
+        lookup(1, 0, vec![single(&[(6, 2)])]), lookup(1, 0, vec![single(&[(6, 3)])]), lookup(1, 0, vec![single(&[(4, 1), (6, 7)])]),
+    ]);
+    font_of(&[("Joining", fixture_font_with(&map, vec![(*b"GSUB", forms)]))])
+}
+
+#[test]
+fn letters_from_right_to_left_take_the_form_for_their_place() {
+    let font = joining_font().with_right_to_left(true);
+    let of = |text: &str| glyphs(&font.shape(text)).iter().map(|glyph| glyph.0).collect::<Vec<_>>();
+    assert_eq!(of("\u{628}"), [6]);
+    assert_eq!(of("\u{628}\u{628}\u{628}"), [2, 3, 7]);
+    // Alef joins to the letter before it, and never to the one after it.
+    assert_eq!(of("\u{628}\u{627}\u{628}"), [2, 1, 6]);
+    assert_eq!(of("\u{628}\u{200c}\u{628}"), [6, 6]);
+    assert_eq!(of("\u{628}\u{200d}"), [2]);
+    // A word of any length joins as a whole.
+    let long = of(&"\u{628}".repeat(100));
+    assert_eq!((long[0], long[99], long[1..99].iter().all(|glyph| *glyph == 3)), (2, 7, true));
+    // Brackets show their partner, with or without rules for the word.
+    assert_eq!(of("(\u{5d0})"), [3, 2, 1]);
+    assert_eq!(glyphs(&joining_font().shape("()")).iter().map(|glyph| glyph.0).collect::<Vec<_>>(), [1, 3]);
+}
+
+#[test]
+fn places_from_right_to_left_count_from_the_right_side() {
+    let font = joining_font().with_right_to_left(true);
+    let text = "\u{628}\u{628}\u{627} \u{5d0}(";
+    let shape = font.shape(text);
+    let along: Vec<i32> = (0..=shape.len()).map(|at| shape.along(at)).collect();
+    assert_eq!((shape.width(), font.measure(text)), (along[shape.len()], along[shape.len()]));
+    assert!(along.windows(2).all(|pair| pair[0] < pair[1]), "{along:?}");
+    assert_eq!(places(&shape), along.iter().map(|along| shape.width() - along).collect::<Vec<_>>());
+    for at in 0..=shape.len() { assert_eq!(shape.hit(shape.x(at)), at); }
+    // Every glyph stands on the left side of its own part.
+    let drawn: Vec<i32> = shape.glyphs.iter().map(|glyph| shape.left(glyph)).collect();
+    assert_eq!(drawn, (1..=shape.len()).map(|at| shape.x(at)).collect::<Vec<_>>());
+    assert_eq!(shape.fitting_count(0, along[2]), 2);
+    // Two parts of the text give the picture of the whole.
+    let paint = |ranges: &[[usize; 2]]| {
+        let mut canvas = canvas();
+        for range in ranges { shape.draw_range(&mut canvas, 4, 5, 0, range[0], range[1]); }
+        canvas.pixels
+    };
+    assert!(paint(&[[0, 2], [2, 6]]) == paint(&[[0, 6]]) && paint(&[[0, 2]]) != paint(&[[0, 6]]));
+}
+
+#[test]
+fn fonts_without_joining_rules_use_their_joined_characters() {
+    // The forms on its own, at the end, at the begin and in the middle.
+    let map = [(0x628, 6), (0xfe90, 7), (0xfe91, 2), (0xfe92, 3), (0x627, 4), (0x644, 5), (0xfefb, 1)];
+    let font = font_of(&[("Older", fixture_font_with(&map, Vec::new()))]).with_right_to_left(true);
+    let of = |text: &str| glyphs(&font.shape(text)).iter().map(|glyph| glyph.0).collect::<Vec<_>>();
+    assert_eq!(of("\u{628}\u{628}\u{628}"), [2, 3, 7]);
+    // Lam and alef are one picture with a place for each of them.
+    let both = font.shape("\u{644}\u{627}");
+    assert_eq!((glyphs(&both).len(), both.glyphs[0].id, both.glyphs[0].count), (1, 1, 2));
+    assert!(both.x(1) < both.x(0) && both.x(2) < both.x(1));
 }

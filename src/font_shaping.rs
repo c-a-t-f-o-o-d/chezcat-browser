@@ -3,11 +3,14 @@
 //! https://learn.microsoft.com/en-us/typography/script-development/standard
 use crate::font::layout::{Hidden, Plan, Slot, Tag};
 use crate::font::Font;
+use crate::text_joining::{join, places, script_joins, Form, Place};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const ALWAYS: u32 = 1;
 const LIGATURES: u32 = 2;
+/// The forms of joining letters, in the order in which fonts replace them.
+const FORMS: [(&Tag, Place, u32); 4] = [(b"isol", Place::Alone, 4), (b"fina", Place::Last, 8), (b"medi", Place::Middle, 16), (b"init", Place::First, 32)];
 /// Words that a face remembers, and the longest one of them.
 const MAX_WORDS: usize = 4096;
 const MAX_REMEMBERED: usize = 32;
@@ -38,10 +41,14 @@ impl Word {
     pub(crate) fn width(&self) -> f32 { self.edges.last().copied().unwrap_or(0.0) }
 }
 
-/// The rules for a script, if the font has some, and the words in it without
-/// and with ligatures.
+/// The rules for a script, if the font has some, and the words in it, apart by
+/// ligatures and direction.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, plan: Option<Plan>, words: [HashMap<Box<[char]>, Arc<Word>>; 2] }
+struct Rules { script: Option<Tag>, plan: Option<Plan>, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+
+/// How a word is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Manner { pub(crate) ligatures: bool, pub(crate) rtl: bool }
 
 #[derive(Debug, Default)]
 struct State { rules: Vec<Rules>, count: usize }
@@ -67,42 +74,58 @@ impl Shaper {
     fn rules(state: &mut State, font: &Font, script: Option<Tag>) -> usize {
         if let Some(at) = state.rules.iter().position(|rules| rules.script == script) { return at; }
         let every = |tags: &[&Tag]| tags.iter().map(|tag| (**tag, ALWAYS)).collect::<Vec<_>>();
-        let mut second = every(&[b"locl", b"ccmp", b"rlig", b"calt", b"rclt"]);
-        second.extend([(*b"liga", LIGATURES), (*b"clig", LIGATURES)]);
-        let plan = font.layout().plan(&tags(script), &[], &[every(&[b"rvrn"]), second], &every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]), font.place());
-        state.rules.push(Rules { script, plan: (!plan.is_empty()).then_some(plan), words: Default::default() });
+        let late = [(*b"liga", LIGATURES), (*b"clig", LIGATURES)];
+        let joining = script.is_some_and(|script| script_joins(&script));
+        let mut stages = vec![every(&[b"rvrn"])];
+        if joining {
+            // Each form is complete before the next one, and ligatures come
+            // after all of them.
+            stages.push(every(&[b"locl", b"ccmp"]));
+            stages.extend(FORMS.iter().map(|(tag, _, bit)| vec![(**tag, *bit)]));
+            stages.extend([every(&[b"rlig"]), every(&[b"calt"]), late.into_iter().chain(every(&[b"rclt", b"mset"])).collect()]);
+        } else {
+            stages.push(every(&[b"locl", b"ccmp", b"rlig", b"calt", b"rclt"]).into_iter().chain(late).collect());
+        }
+        let plan = font.layout().plan(&tags(script), &[], &stages, &every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]), font.place());
+        state.rules.push(Rules { script, plan: (joining || !plan.is_empty()).then_some(plan), words: Default::default() });
         state.rules.len() - 1
     }
 
     /// Whether the font has rules for text of this script.
     pub(crate) fn active(&self, font: &Font, script: Option<Tag>) -> bool { 
-        font.has_layout() && self.state.lock().is_ok_and(|mut state| {
+        (font.has_layout() || script.is_some_and(|script| script_joins(&script))) && self.state.lock().is_ok_and(|mut state| {
             let at = Self::rules(&mut state, font, script);
             state.rules[at].plan.is_some()
         })
     }
 
     /// The glyphs of a word that the font has pictures for.
-    pub(crate) fn word(&self, font: &Font, script: Option<Tag>, text: &[char], ligatures: bool) -> Option<Arc<Word>> {
-        if !font.has_layout() { return None; }
+    pub(crate) fn word(&self, font: &Font, script: Option<Tag>, text: &[char], manner: Manner) -> Option<Arc<Word>> {
+        if !self.active(font, script) { return None; }
+        let kind = usize::from(manner.ligatures) + 2 * usize::from(manner.rtl);
         let mut state = self.state.lock().ok()?;
         let at = Self::rules(&mut state, font, script);
         let own = &state.rules[at];
-        if let Some(word) = own.words[usize::from(ligatures)].get(text) { return Some(word.clone()); }
-        let word = Arc::new(shape(font, own.plan.as_ref()?, text, ligatures));
+        if let Some(word) = own.words[kind].get(text) { return Some(word.clone()); }
+        let word = Arc::new(shape(font, own.plan.as_ref()?, script, text, manner));
         if text.len() > MAX_REMEMBERED { return Some(word); }
         if state.count >= MAX_WORDS {
             for rules in &mut state.rules { rules.words = Default::default(); }
             state.count = 0;
         }
         state.count += 1;
-        state.rules[at].words[usize::from(ligatures)].insert(text.into(), word.clone());
+        state.rules[at].words[kind].insert(text.into(), word.clone());
         Some(word)
     }
 }
 
-fn shape(font: &Font, plan: &Plan, text: &[char], ligatures: bool) -> Word {
-    let features = if ligatures { ALWAYS | LIGATURES } else { ALWAYS };
+fn shape(font: &Font, plan: &Plan, script: Option<Tag>, text: &[char], manner: Manner) -> Word {
+    let features = if manner.ligatures { ALWAYS | LIGATURES } else { ALWAYS };
+    let rtl = manner.rtl;
+    let joining = script.filter(script_joins);
+    let places = joining.map(|_| places(text)).unwrap_or_default();
+    // Older fonts have the joined forms of Arabic as characters.
+    let old = joining.filter(|script| script == b"arab" && !(2..6).any(|stage| plan.uses(stage))).map(|_| join(text)).unwrap_or_default();
     let mut run: Vec<Slot> = Vec::with_capacity(text.len());
     let mut before = None;
     for (cluster, &character) in text.iter().enumerate() {
@@ -113,28 +136,44 @@ fn shape(font: &Font, plan: &Plan, text: &[char], ligatures: bool) -> Word {
             continue;
         }
         before = Some(character);
+        let has = |character: &char| font.glyph_index(*character) != 0;
+        let mut shown = Some(character).filter(|_| rtl).map(crate::bidi::mirrored).filter(has).unwrap_or(character);
+        match old.get(cluster) {
+            Some(Form::Joined(form)) if has(form) => shown = *form,
+            // The letter before it has the picture of both.
+            Some(Form::Merged) if run.last().is_some_and(|slot| slot.glyph != 0) => continue,
+            _ => {}
+        }
+        let form = places.get(cluster).and_then(|place| FORMS.iter().find(|form| form.1 == *place)).map_or(0, |form| form.2);
         let hidden = if !unseen { Hidden::No } else if character == '\u{200c}' { Hidden::Barrier } else { Hidden::Clear };
         let mut slot = Slot::default();
-        (slot.glyph, slot.cluster, slot.features) = (font.glyph_index(character), cluster, features);
+        (slot.glyph, slot.cluster, slot.features) = (font.glyph_index(shown), cluster, features | form);
         (slot.hidden, slot.mark) = (hidden, crate::bidi::mark(character));
         run.push(slot);
     }
     let tables = font.layout();
-    tables.substitute(plan, &mut run, false, |_, _| {});
+    tables.substitute(plan, &mut run, rtl, |_, _| {});
     for slot in run.iter_mut().filter(|slot| slot.hidden == Hidden::No) { slot.advance = font.advance_units(slot.glyph); }
     if !plan.kerning {
         let mut left: Option<usize> = None;
         for at in 0..run.len() {
             if run[at].mark || run[at].hidden != Hidden::No { continue; }
-            if let Some(left) = left { run[left].advance += font.kerning_units(run[left].glyph, run[at].glyph); }
+            if let Some(before) = left {
+                // The table has the glyph on the left first. The space is the
+                // one in front of the later glyph.
+                if rtl { run[at].advance += font.kerning_units(run[at].glyph, run[before].glyph); }
+                else { run[before].advance += font.kerning_units(run[before].glyph, run[at].glyph); }
+            }
             left = Some(at);
         }
     }
-    tables.position(plan, &mut run, false);
+    tables.position(plan, &mut run, rtl);
 
     let units = font.units() as f32;
     let mut word = Word { glyphs: Vec::with_capacity(run.len()), edges: Vec::with_capacity(text.len()), free: Vec::with_capacity(text.len()) };
     let mut start = 0.0;
+    // From right to left, the word ends at zero.
+    let all: f32 = if rtl { run.iter().filter(|slot| slot.hidden == Hidden::No).map(|slot| slot.advance / units).sum() } else { 0.0 };
     for cluster in run.chunk_by(|a, b| a.cluster == b.cluster) {
         let first = word.edges.len();
         let end = cluster.last().and_then(|last| run.get(run.partition_point(|slot| slot.cluster <= last.cluster))).map_or(text.len(), |next| next.cluster);
@@ -142,7 +181,8 @@ fn shape(font: &Font, plan: &Plan, text: &[char], ligatures: bool) -> Word {
         let mut pen = start;
         let mut own = 0.0;
         for slot in cluster.iter().filter(|slot| slot.hidden == Hidden::No) {
-            word.glyphs.push(Placed { glyph: slot.glyph, x: pen + slot.x / units, y: slot.y / units, first, count });
+            let left = if rtl { all - pen - slot.advance / units } else { pen };
+            word.glyphs.push(Placed { glyph: slot.glyph, x: left + slot.x / units, y: slot.y / units, first, count });
             pen += slot.advance / units;
             if slot.advance != 0.0 { own += font.advance_units(slot.glyph) / units; }
         }

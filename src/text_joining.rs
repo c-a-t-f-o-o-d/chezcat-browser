@@ -3,6 +3,47 @@
 //! its own, at the end, at the begin and in the middle of a word.
 //! https://www.unicode.org/versions/latest/core-spec/chapter-9/
 
+use crate::text_unicode_data::{DUAL_JOINING, JOIN_CAUSING, LEFT_JOINING, RIGHT_JOINING, TRANSPARENT};
+
+/// The form that a letter takes from its neighbors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place { None, Alone, First, Middle, Last }
+
+/// Whether a letter joins to the one before it and to the one after it.
+/// Transparent characters have no part in this.
+fn sides(character: char) -> Option<[bool; 2]> {
+    let code = character as u32;
+    let within = |ranges: &[(u32, u32)]| ranges.binary_search_by(|&(first, last)| {
+        if last < code { std::cmp::Ordering::Less } else if code < first { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }
+    }).is_ok();
+    match code {
+        0x200c => Some([false; 2]),
+        _ if within(TRANSPARENT) => None,
+        _ if within(DUAL_JOINING) || within(JOIN_CAUSING) => Some([true; 2]),
+        _ if within(RIGHT_JOINING) => Some([true, false]),
+        _ if within(LEFT_JOINING) => Some([false, true]),
+        _ => Some([false; 2]),
+    }
+}
+
+/// The place of every letter in its joined group.
+pub(crate) fn places(text: &[char]) -> Vec<Place> {
+    let mut out = vec![Place::None; text.len()];
+    let letters: Vec<(usize, [bool; 2])> = text.iter().enumerate().filter_map(|(at, &character)| Some((at, sides(character)?))).collect();
+    for (index, &(at, [before, after])) in letters.iter().enumerate() {
+        if !before && !after { continue; }
+        let before = before && index.checked_sub(1).is_some_and(|index| letters[index].1[1]);
+        let after = after && letters.get(index + 1).is_some_and(|next| next.1[0]);
+        out[at] = match (before, after) { (false, false) => Place::Alone, (false, true) => Place::First, (true, true) => Place::Middle, (true, false) => Place::Last };
+    }
+    out
+}
+
+/// Whether letters of a script join, by its code in ISO 15924.
+pub(crate) fn script_joins(script: &[u8; 4]) -> bool {
+    [b"arab", b"syrc", b"nkoo", b"mand", b"mong", b"phag", b"mani", b"phlp", b"rohg", b"sogd", b"sogo", b"adlm", b"chrs", b"ougr", b"gara"].contains(&script)
+}
+
 /// What the picture of a character becomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
@@ -83,6 +124,21 @@ mod tests {
 
     fn codes(text: &str) -> Vec<u32> {
         join(&text.chars().collect::<Vec<_>>()).into_iter().map(|form| match form { Form::Same => 0, Form::Merged => 1, Form::Joined(c) => c as u32 }).collect()
+    }
+
+    #[test]
+    fn letters_have_places_by_the_joining_types_of_all_scripts() {
+        use Place::*;
+        let of = |text: &str| places(&text.chars().collect::<Vec<_>>());
+        assert_eq!(of("\u{628}\u{64e}\u{628}\u{627}\u{628} a"), [First, None, Middle, Last, Alone, None, None]);
+        assert_eq!(of("\u{628}\u{200c}\u{628}\u{200d}\u{621}"), [Alone, None, First, Last, None]);
+        // Syriac, N'Ko, Mongolian with a selector, Phags-pa and Adlam.
+        assert_eq!(of("\u{712}\u{710}\u{712}"), [First, Last, Alone]);
+        assert_eq!(of("\u{7ca}\u{7eb}\u{7cb}\u{7cc}"), [First, None, Middle, Last]);
+        assert_eq!(of("\u{1820}\u{180b}\u{1821}\u{1822}"), [First, None, Middle, Last]);
+        assert_eq!(of("\u{a840}\u{a872}\u{a840}"), [Alone, First, Last]);
+        assert_eq!(of("\u{1e900}\u{1e943}"), [First, Last]);
+        for ranges in [DUAL_JOINING, RIGHT_JOINING, LEFT_JOINING, JOIN_CAUSING, TRANSPARENT] { assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0) && ranges.iter().all(|range| range.0 <= range.1)); }
     }
 
     #[test]
