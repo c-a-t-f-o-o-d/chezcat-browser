@@ -21,6 +21,8 @@ pub struct FontSpec {
     italic: bool,
     pub size: f32,
     pub scale: i32,
+    /// Show the italic letters of mathematics, as text-transform: math-auto.
+    math_auto: bool,
 }
 
 #[derive(Debug)]
@@ -77,7 +79,20 @@ impl FontSpec {
             italic,
             size,
             scale: (size / 8.0).round().clamp(1.0, 16.0) as i32,
+            math_auto: false,
         })
+    }
+
+    pub(crate) fn with_math_auto(mut self, math_auto: bool) -> Self {
+        self.math_auto = math_auto;
+        self
+    }
+
+    /// The character that is drawn. The text itself keeps the original, which
+    /// also shows where no font has the italic letter.
+    fn shown(&self, character: char) -> char {
+        if !self.math_auto { return character; }
+        crate::mathml::italic_letter(character).filter(|letter| self.face(*letter).is_some()).unwrap_or(character)
     }
 
     /// Reuse the selected faces and glyph caches at another text size.
@@ -102,7 +117,7 @@ impl FontSpec {
 
     pub fn metrics(&self) -> (i32, i32) {
         if let Some(face) = self.book.select(&self.families, self.weight, self.italic) {
-            let metrics = face.font.metrics(self.size);
+            let metrics = face.metrics(self.size);
             (
                 metrics.ascent.ceil().max(1.0) as i32,
                 metrics.descent.ceil().max(0.0) as i32,
@@ -121,7 +136,6 @@ impl FontSpec {
         self.height()
             + self
                 .primary
-                .font
                 .metrics(self.size)
                 .line_gap
                 .ceil()
@@ -129,6 +143,7 @@ impl FontSpec {
     }
 
     pub fn advance_pen(&self, pen: &mut Pen, character: char) -> i32 {
+        let character = self.shown(character);
         if let Some(face) = self.face(character) {
             let id = face.font.glyph_index(character);
             if let Some((before, glyph)) = &pen.previous {
@@ -195,10 +210,11 @@ impl FontSpec {
         let mut positions = vec![0];
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
-            let face = self.face(character);
+            let shown = self.shown(character);
+            let face = self.face(shown);
             let id = face
                 .as_ref()
-                .map_or(0, |face| face.font.glyph_index(character));
+                .map_or(0, |face| face.font.glyph_index(shown));
             if let (Some(face), Some(previous)) = (&face, glyphs.last()) {
                 if previous
                     .face
@@ -212,7 +228,7 @@ impl FontSpec {
                 }
             }
             let advance = if let Some(face) = &face {
-                let metrics = face.font.metrics(self.size);
+                let metrics = face.metrics(self.size);
                 ascent = ascent.max(metrics.ascent.ceil() as i32);
                 descent = descent.max(metrics.descent.ceil() as i32);
                 face.font.advance(id, self.size).clamp(0.0, 8192.0)

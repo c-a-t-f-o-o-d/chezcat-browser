@@ -66,6 +66,11 @@ fn mathml_letters_and_shifts_have_their_defaults() {
     assert!(!of("<math><mi mathvariant=normal id=t>x</mi></math>").math.auto);
     assert!(!of("<style>mi{text-transform:none}</style><math><mi id=t>x</mi></math>").math.auto);
     assert!(of("<style>mn{--a:math-auto;text-transform:var(--a)}</style><math><mn id=t>x</mn></math>").math.auto);
+    // The properties apply to and inherit through every element.
+    assert!(of("<style>p{text-transform:math-auto}</style><p><b id=t>x</b></p>").math.auto);
+    assert!(!of("<style>p{text-transform:math-auto}b{text-transform:none}</style><p><b id=t>x</b></p>").math.auto);
+    let deep = of("<style>p{math-depth:2;math-style:compact}</style><p><b id=t>x</b></p>");
+    assert_eq!((deep.math.depth, deep.math.compact, deep.font_size), (2, true, 100.0), "only MathML text shrinks by itself");
     let cramped = |source: &str| of(&format!("<math>{source}</math>")).math.cramped;
     assert!(cramped("<msqrt><mi id=t>x</mi></msqrt>"));
     assert!(cramped("<mfrac><mi>x</mi><mi id=t>x</mi></mfrac>") && !cramped("<mfrac><mi id=t>x</mi><mi>x</mi></mfrac>"));

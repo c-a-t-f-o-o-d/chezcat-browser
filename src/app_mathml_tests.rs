@@ -1,5 +1,6 @@
 //! MathML formulas in pages, through the real App cascade, layout and paint.
 use super::*;
+use crate::fonts::Book;
 
 fn open(css: &str, body: &str) -> App {
     let mut app = App::new();
@@ -408,4 +409,67 @@ fn mathml_page_formulas_in_formulas_show_their_pictures() {
         let shown = area(&app, 0x0000ff).unwrap_or_else(|| panic!("nothing shows: {inner}"));
         assert_eq!((shown[2] - shown[0] + 1, shown[3] - shown[1] + 1), (30, 20), "{inner}");
     }
+}
+
+/// A page with a font in which x is 34 wide and its italic form 30.
+fn open_letters(style: &str, body: &str, mapped: &[(u32, u32)]) -> App {
+    let mut app = App::new();
+    app.resize(600, 300);
+    app.fonts = Book::empty();
+    app.fonts.add("Plain".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font_mapping(mapped)).unwrap())).unwrap();
+    app.document = crate::html::parse(&format!("<!doctype html><style>body{{margin:0;font:50px Plain}}{style}</style>{body}"));
+    app.reflow();
+    app
+}
+
+#[test]
+fn math_auto_changes_page_text_of_one_letter() {
+    let italic = [(0x78, 2), (0x1d465, 4)];
+    let width = |app: &App, id: &str| {
+        let text = app.document.nodes[node(app, id)].children[0];
+        app.page.runs.iter().filter(|run| run.node == text).map(|run| (run.text.clone(), run.width())).collect::<Vec<_>>()
+    };
+    let body = "<p><i id=one>x</i> <i id=two>xx</i> <i id=off>x</i> <i id=other>1</i> <i id=outer><b id=part>x</b>x</i></p><p id=plain>x</p>";
+    let app = open_letters("i,b{font-style:normal;font-weight:400}p{text-transform:math-auto}#off,#plain{text-transform:none}", body, &italic);
+    let plain = width(&app, "plain")[0].1;
+    let one = width(&app, "one");
+    assert_eq!(one[0].0, "x", "the text keeps its letter");
+    assert_ne!(one[0].1, plain);
+    assert_eq!(width(&app, "part"), one, "each text counts for itself");
+    assert_eq!(width(&app, "off"), width(&app, "plain"));
+    assert_eq!(width(&app, "two"), [("xx".to_string(), 2 * plain)]);
+    assert_eq!(width(&app, "other")[0].0, "1");
+    // Search and copy read the original letters.
+    let mut app = open_letters("p{text-transform:math-auto}", "<p>x</p>", &italic);
+    app.search("x");
+    assert_eq!(app.matches.len(), 1);
+    app.selection = app.matches.first().copied();
+    assert_eq!(app.selected_text(), "x");
+    app.search("\u{1d465}");
+    assert!(app.matches.is_empty());
+    // Boxes that fit their text use the width of the shown letter.
+    let app = open_letters("div{display:inline-block;text-transform:math-auto}", "<div id=w>x</div>", &italic);
+    assert_eq!(app.page.border_rects[node(&app, "w")].unwrap().width, one[0].1);
+    // Without an italic letter in any font the original stays, not slanted.
+    let app = open_letters("p{text-transform:math-auto}", "<p id=one>x</p>", &italic[..1]);
+    assert_eq!(width(&app, "one"), [("x".to_string(), plain)]);
+    for body in ["<p class=a>x</p>", "<math style='font-family:Plain'><mi class=a>x</mi></math>"] {
+        let drawn = |value: &str| open_letters(&format!(".a{{text-transform:{value}}}"), body, &italic[..1]).draw().pixels;
+        assert!(drawn("math-auto") == drawn("none"), "{body}");
+        let drawn = |value: &str| open_letters(&format!(".a{{text-transform:{value}}}"), body, &italic).draw().pixels;
+        assert!(drawn("math-auto") != drawn("none"), "{body}");
+    }
+}
+
+#[test]
+fn page_text_can_use_the_math_font() {
+    let book = Book::system();
+    let Some(math) = book.math() else { return };
+    let spec = |family: &str| crate::text::FontSpec::new(&book, &[family.into()], 400, false, 100.0).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&book.select(&["math".into()], 400, false).unwrap(), &math));
+    // Letters of mathematics show in other text as well.
+    assert!(book.select(&["serif".into()], 400, false).is_some_and(|face| !std::sync::Arc::ptr_eq(&face, &math)));
+    assert!(book.resolve(&["serif".into()], 400, false, '\u{1d465}').is_some_and(|face| face.supports('\u{1d465}')));
+    let (ascent, descent) = spec("math").metrics();
+    assert!((90..180).contains(&(ascent + descent)), "the height of text, not of the tallest glyph: {ascent} {descent}");
 }

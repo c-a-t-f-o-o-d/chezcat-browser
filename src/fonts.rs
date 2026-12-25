@@ -34,6 +34,22 @@ impl Face {
             && self.font.glyph_index(character) != 0
     }
 
+    /// Typographic height and depth of a font with mathematical data. Such
+    /// fonts declare their tallest glyphs in the general line metrics.
+    pub(crate) fn math_line(&self) -> Option<[f64; 2]> {
+        self.font.math_data()?;
+        Some([self.font.os2(68)?, -self.font.os2(70)?]).filter(|line| line[0] > 0.0 && line[1] >= 0.0)
+    }
+
+    /// Line metrics for text of the page.
+    pub(crate) fn metrics(&self, size: f32) -> crate::font::Metrics {
+        let metrics = self.font.metrics(size);
+        match self.math_line().filter(|_| !self.web) {
+            Some([ascent, descent]) => crate::font::Metrics { ascent: ascent as f32 * size, descent: descent as f32 * size, line_gap: 0.0 },
+            None => metrics,
+        }
+    }
+
     pub fn glyph(&self, glyph: u16, size: f32) -> Result<Arc<GlyphBitmap>, String> {
         if !size.is_finite() || !(0.25..=512.0).contains(&size) {
             return Err("Font raster size is outside the supported range.".into());
@@ -245,7 +261,11 @@ impl Book {
     pub(crate) fn select_math(
         &self, families: &[String], weight: u16, italic: bool, character: Option<char>,
     ) -> Option<Arc<Face>> {
-        for family in families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]) {
+        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), weight, italic, character)
+    }
+
+    fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, weight: u16, italic: bool, character: Option<char>) -> Option<Arc<Face>> {
+        for family in families {
             if let Some(face) = self.best(family, weight, italic, character, false) {
                 return Some(face);
             }
@@ -272,17 +292,8 @@ impl Book {
         italic: bool,
         character: Option<char>,
     ) -> Option<Arc<Face>> {
-        for family in
-            families
-                .iter()
-                .map(String::as_str)
-                .chain(["serif", "sans-serif", "monospace"])
-        {
-            if let Some(face) = self.best(family, weight, italic, character, false) {
-                return Some(face);
-            }
-        }
-        None
+        // Only the math font has most mathematical letters and symbols.
+        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), weight, italic, character)
     }
 
     fn best(

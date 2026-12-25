@@ -1970,6 +1970,11 @@ fn format_from(
     // Recursive walks retain small shared handles rather than copying an entire
     // Style into every native stack frame. Used-style overrides remain distinct.
     let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, start, budget.as_deref_mut())?;
+    // math-auto changes a text of one letter only.
+    for (node, style) in styles.iter_mut().enumerate().filter(|(_, style)| style.math.auto) {
+        let letter = matches!(&doc.nodes[node].kind, NodeKind::Text(text) | NodeKind::Cdata(text) if text.chars().nth(1).is_none());
+        if !letter && crate::mathml::element(doc, node).is_none() { std::sync::Arc::make_mut(style).math.auto = false; }
+    }
     let formula_starts = crate::mathml::starts(doc, &styles, &parents);
     for &node in &formula_starts {
         if styles[node].display != Display::Block { std::sync::Arc::make_mut(&mut styles[node]).display = Display::Block; }
@@ -2975,7 +2980,7 @@ impl<'a> Engine<'a> {
             style.font_weight,
             style.italic,
             style.font_size * self.zoom,
-        )
+        ).map(|font| font.with_math_auto(style.math.auto))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

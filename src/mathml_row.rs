@@ -133,7 +133,7 @@ impl Formula<'_> {
                 if let Some(frame) = self.display_form(character, style) { return frame; }
             }
         }
-        self.line_of_text(&text, style, style.italic)
+        self.line_of_text(&text, style)
     }
 
     fn display_form(&mut self, character: char, style: &Style) -> Option<Frame> {

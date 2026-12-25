@@ -366,11 +366,7 @@ impl Metrics {
     fn line(&self) -> [f64; 2] {
         let Some(face) = &self.face else { return [0.8 * self.size, 0.2 * self.size] };
         let metrics = face.font.metrics(1.0);
-        // Fonts with tall glyph variants declare them in their general line
-        // metrics. Text needs their typographic height.
-        let typographic = face.font.math_data().and_then(|_| Some([face.font.os2(68)?, -face.font.os2(70)?]))
-            .filter(|line| line[0] > 0.0 && line[1] >= 0.0);
-        typographic.unwrap_or([f64::from(metrics.ascent), f64::from(metrics.descent)]).map(|value| value * self.size)
+        face.math_line().unwrap_or([f64::from(metrics.ascent), f64::from(metrics.descent)]).map(|value| value * self.size)
     }
 }
 
@@ -658,17 +654,16 @@ impl<'a> Formula<'a> {
     fn token(&mut self, node: usize) -> Frame {
         let style = self.style(node);
         let mut text = self.text(node);
-        let mut slanted = style.italic;
         let mut chars = text.chars();
         if let (Some(letter), None, true) = (chars.next(), chars.next(), style.math.auto) {
             if let Some(italic) = italic_letter(letter) {
-                if self.face(style, style.italic, italic).is_some() { text = italic.to_string(); } else { slanted = true; }
+                if self.face(style, style.italic, italic).is_some() { text = italic.to_string(); }
             }
         }
-        self.line_of_text(&text, style, slanted)
+        self.line_of_text(&text, style)
     }
 
-    fn line_of_text(&mut self, text: &str, style: &Style, slanted: bool) -> Frame {
+    fn line_of_text(&mut self, text: &str, style: &Style) -> Frame {
         let metrics = self.metrics(style);
         let size = metrics.size;
         let [ascent, descent] = metrics.line();
@@ -680,7 +675,7 @@ impl<'a> Formula<'a> {
             // Invisible operators, joiners and variation selectors.
             if matches!(character as u32, 0x200b..=0x200f | 0x2060..=0x2064 | 0xfe00..=0xfe0f | 0xfeff) { continue; }
             count += 1;
-            let Some(face) = self.face(style, slanted, character) else {
+            let Some(face) = self.face(style, style.italic, character) else {
                 previous = None;
                 self.missing(&mut frame, character, size, color);
                 continue;
@@ -797,7 +792,7 @@ impl<'a> Formula<'a> {
 }
 
 /// text-transform: math-auto.
-fn italic_letter(letter: char) -> Option<char> {
+pub(crate) fn italic_letter(letter: char) -> Option<char> {
     let code = letter as u32;
     char::from_u32(match code {
         0x41..=0x5a => code + 0x1d3f3,

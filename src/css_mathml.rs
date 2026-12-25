@@ -158,9 +158,9 @@ pub(super) fn property(name: &str) -> bool {
     matches!(name, "math-style" | "math-shift" | "math-depth" | "text-transform")
 }
 
-/// Author declarations in ascending priority. The font size follows a changed
-/// depth here, so a later font-size declaration still wins.
-pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl Iterator<Item = &'a Declaration>,
+/// Author declarations in ascending priority. The font size of a MathML element
+/// follows a changed depth here, so a later font-size declaration still wins.
+pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, sized: bool, declarations: impl Iterator<Item = &'a Declaration>,
     variables: &custom_properties::Variables, budget: &mut custom_properties::Budget) {
     let depth = style.math.depth;
     let base = style.math;
@@ -200,7 +200,7 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl 
         }
         math.depth = math.depth.clamp(-MAX_DEPTH, MAX_DEPTH);
     }
-    if style.math.depth != depth { resize(style, parent); }
+    if sized && style.math.depth != depth { resize(style, parent); }
 }
 
 #[cfg(test)]
