@@ -12,7 +12,7 @@ pub(super) fn picture_with(attributes: &str, content: &str, zoom: f32) -> Pictur
     let doc = crate::html::parse(&format!("<!doctype html><style>math{{font:100px Test}}</style><math {attributes}>{content}</math>"));
     let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(std::sync::Arc::new).collect();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).expect("a math element");
-    layout(&doc, &styles, &book(), zoom, root)
+    layout(&doc, &styles, &book(), zoom, root, &HashMap::new())
 }
 pub(super) fn picture(content: &str) -> Picture { picture_with("", content, 1.0) }
 pub(super) fn block(content: &str) -> Picture { picture_with("display=block", content, 1.0) }
@@ -147,7 +147,7 @@ fn mathml_operators_stretch_over_their_row() {
     let mut plain = Book::empty();
     plain.add("Plain".into(), 400, false, Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
     let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
-    let scaled = layout(&doc, &styles, &plain, 1.0, root);
+    let scaled = layout(&doc, &styles, &plain, 1.0, root, &HashMap::new());
     let [(2, _, _, height)] = glyphs(&scaled)[..] else { panic!("{:?}", glyphs(&scaled)) };
     assert!((height - 200.0 / 0.7).abs() < 0.1, "{height}");
 }

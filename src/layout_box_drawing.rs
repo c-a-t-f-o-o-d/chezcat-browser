@@ -193,7 +193,10 @@ impl Engine<'_> {
     /// the place that it took during layout.
     pub(super) fn write_display_list(&mut self) {
         let (runs, controls, mut images) = self.finish_leaves();
-        let mut runs = runs.into_iter().enumerate().peekable();
+        // Text around other content of a formula lies below all of it.
+        let mut runs: Vec<_> = runs.into_iter().enumerate().collect();
+        runs.sort_by_key(|&(_, place)| place);
+        let mut runs = runs.into_iter().peekable();
         let mut controls = controls.into_iter().enumerate().peekable();
         let mut order: Vec<_> = self.boxes.all().iter()
             .filter(|item| item.drawing.count > 0)

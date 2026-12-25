@@ -37,7 +37,7 @@ impl LayoutLimit {
             Self::PositionedBoxes => "2,048 positioned boxes",
             Self::FlexItems => "2,048 items in one flex container",
             Self::FlexWork => "the work for flexible sizes",
-            Self::FlexRepeat => "the work for wrapped columns",
+            Self::FlexRepeat => "the work for repeated layout",
             Self::Controls => "the number of form controls",
             Self::TableSize => "the size of one table",
             Self::Measurements => "40,000 measured boxes",

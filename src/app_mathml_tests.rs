@@ -245,3 +245,98 @@ fn mathml_page_elements_have_a_class_list() {
     eval(&mut app, "var a=document.getElementById('a');a.classList.add('on','x');a.classList.remove('x');if(a.getAttribute('class')!=='on'||!a.classList.contains('on'))throw new Error('class');");
     assert_eq!(red(&app), 400);
 }
+
+/// An empty box of 40 by 20 that stands on the baseline.
+const BOX: &str = "<b class=box></b>";
+const BOX_STYLE: &str = "<style>.box{display:inline-block;width:40px;height:20px}math{line-height:0}mspace{height:auto}</style>";
+
+#[test]
+fn mathml_page_html_takes_its_place_between_the_symbols() {
+    let source = format!("{BOX_STYLE}<p style='text-align:right'><math id=m><mspace id=a width=30px height=50px /><mtext id=t style='margin:0 5px'>{BOX}</mtext>\
+        <mfrac id=f><mtext id=u>{BOX}</mtext><mspace width=100px height=10px /></mfrac><mspace id=e width=10px /></math></p>");
+    let mut app = open_file("html-place", &source);
+    eval(&mut app, "function r(e){return e.getBoundingClientRect()}
+var ids=['m','a','t','u','f','e'],b=document.getElementsByTagName('b'),q={};ids.forEach(function(i){q[i]=r(document.getElementById(i))});
+var one=r(b[0]),two=r(b[1]);
+var got=[q.t.left-q.a.right,q.t.width,q.t.height,q.t.bottom-q.a.bottom,one.left-q.t.left,one.top-q.t.top,one.width,one.height,q.f.left-q.t.right,q.f.right-q.e.left,(two.left-q.f.left)-(q.f.right-two.right),two.top-q.u.top,q.e.right-q.m.right].join();
+if(got!=='5,40,20,0,0,0,40,20,5,0,0,0,0')throw new Error(got);");
+}
+
+#[test]
+fn mathml_page_html_lines_grow_the_brackets_around_them() {
+    let lines = |count: usize| format!("<math id=m><mo id=o stretchy=true>A</mo><mtext id=t>{}</mtext></math>", vec![BOX; count].join("<br>"));
+    let height = |source: &str, id: &str| {
+        let app = open(".box{display:inline-block;width:40px;height:20px}math{line-height:0}", source);
+        let rect = app.page.border_rects[node(&app, id)].unwrap();
+        (rect.width, rect.height)
+    };
+    assert_eq!(height(&lines(3), "t"), (40, 60));
+    assert_eq!(height(&lines(1), "t"), (40, 20));
+    let (tall, short) = (height(&lines(3), "o"), height(&lines(1), "o"));
+    assert!(tall.1 > short.1, "{tall:?} {short:?}");
+}
+
+#[test]
+fn mathml_page_html_in_a_formula_works_like_on_the_page() {
+    let source = "<math id=m><mtext><a id=a href='#x'>AAA</a></mtext><mo>+</mo><mtext><input id=i style='width:60px;height:20px'></mtext>\
+        <mtext><img id=p width=30 height=20 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'></mtext><mtext><math id=n><mspace id=s width=20px height=20px /></math></mtext></math>";
+    let app = open_file("html-use", source);
+    let rects: Vec<_> = ["a", "i", "p", "s"].iter().map(|id| app.page.border_rects[node(&app, id)].unwrap()).collect();
+    let middle = |index: usize| (rects[index].x + rects[index].width / 2, rects[index].y + rects[index].height / 2);
+    let ((ax, ay), (ix, iy), (px, py), (sx, sy)) = (middle(0), middle(1), middle(2), middle(3));
+    assert_eq!(app.page.link_node_at(ax, ay), Some(node(&app, "a")));
+    assert_eq!(app.page.control_at(ix, iy), Some(node(&app, "i")));
+    assert_eq!(app.page.element_node_at(px, py), Some(node(&app, "p")));
+    assert_eq!(app.page.element_node_at(sx, sy), Some(node(&app, "s")));
+    assert!(rects.windows(2).all(|pair| pair[0].x + pair[0].width <= pair[1].x), "{rects:?}");
+}
+
+#[test]
+fn mathml_page_html_keeps_the_text_order_and_lies_on_the_background() {
+    let app = open("b{color:#0000ff}", "o<math id=m><mstyle mathbackground='#ff0000'><mn>1</mn><mtext>V<b>o</b></mtext><mn>1</mn></mstyle></math>o");
+    let text: String = app.page.runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(text, "o1Vo1o");
+    assert!(app.page.runs.iter().all(|run| !run.separator_before.contains('\n')));
+    assert!(app.page.runs.windows(2).all(|pair| pair[0].x + pair[0].width() <= pair[1].x), "{:?}", app.page.runs);
+    // The picture lies above the plain symbols and below the other content.
+    let order: Vec<Option<usize>> = app.page.items.iter().filter_map(|item| match item {
+        layout::PaintItem::Text(run) => Some(Some(*run)), layout::PaintItem::Image { .. } => Some(None), _ => None }).collect();
+    assert_eq!(order, [Some(0), Some(1), Some(4), None, Some(2), Some(3), Some(5)]);
+    assert!(area(&app, 0x0000ff).is_some(), "the bold letter shows on the background");
+}
+
+#[test]
+fn mathml_page_html_sizes_containers_that_fit_their_content() {
+    let formula = format!("<math><mspace width=30px height=10px /><mtext>{BOX}</mtext></math>");
+    for style in ["display:inline-block", "display:inline-flex", "display:inline-flex;flex-flow:column wrap;height:50px", "position:absolute"] {
+        let app = open_file("html-fit", &format!("{BOX_STYLE}<div id=w style='{style}'>{formula}</div>"));
+        assert_eq!(app.page.border_rects[node(&app, "w")].unwrap().width, 70, "{style}");
+        let first = app.page.border_rects[app.document.nodes.iter().position(|node| matches!(&node.kind, crate::html::NodeKind::Element { tag, .. } if tag == "b")).unwrap()].unwrap();
+        assert_eq!((first.width, first.height), (40, 20), "{style}");
+    }
+    let app = open_file("html-grid", &format!("{BOX_STYLE}<div style='display:grid;grid-template-columns:max-content 1fr'><div id=w>{formula}</div><i>A</i></div>"));
+    assert_eq!(app.page.border_rects[node(&app, "w")].unwrap().width, 70);
+}
+
+#[test]
+fn mathml_page_scripts_change_html_in_a_formula() {
+    let mut app = open_file("html-change", &format!("{BOX_STYLE}<math id=m><mtext id=t>{BOX}</mtext><mspace id=e width=10px height=10px /></math>"));
+    let left = |app: &App| app.page.border_rects[node(app, "e")].unwrap().x - app.page.border_rects[node(app, "t")].unwrap().x;
+    assert_eq!(left(&app), 40);
+    eval(&mut app, "document.getElementsByTagName('b')[0].style.width='90px'");
+    app.reflow_preserving_drag();
+    assert_eq!(left(&app), 90);
+    // An element of the page as a direct part of a row.
+    eval(&mut app, "var s=document.createElement('span');s.style.display='inline-block';s.style.width='25px';s.style.height='5px';document.getElementById('m').insertBefore(s,document.getElementById('e'))");
+    app.reflow_preserving_drag();
+    assert_eq!(left(&app), 115);
+}
+
+#[test]
+fn mathml_page_deeply_nested_formulas_and_html_end() {
+    let source = format!("{BOX_STYLE}{}{BOX}{}", "<math><mtext>".repeat(60), "</mtext></math>".repeat(60));
+    let started = std::time::Instant::now();
+    let app = open("", &source);
+    assert!(!app.page.items.is_empty());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

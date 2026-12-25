@@ -552,6 +552,7 @@ impl Engine<'_> {
         if self.drawn >= MAX_ITEMS {
             return;
         }
+        if self.math(node) { self.measure_formula(node, depth); }
         let available = (self.flow.right - self.flow.left).max(1);
         let mut margin = self.edges(style.margin, available, style, true);
         let padding = self.edges(style.padding, available, style, false);
@@ -609,7 +610,8 @@ impl Engine<'_> {
         self.flow.x += margin[3] + border[3] + padding[3];
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
-        let words = if self.math(node) { self.formula_words(node, x, y, style, link) } else { 0 };
+        // The text of a formula is drawn below its picture, for selections.
+        let words = if self.math(node) { self.formula_text_places(node) } else { 0..0 };
         let before = self.drawn;
         let html_image = self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img");
@@ -640,9 +642,10 @@ impl Engine<'_> {
             radius,
         });
         self.used_margins.insert(node,margin);
+        let content = self.math(node).then(|| self.lay_out_formula_content(node, [x, y], words, style, link, depth));
         self.atoms.push(Atom {
             hanging_barrier_after: false,
-            kind: AtomKind::Image { image, node, words: (self.leaves.runs.len() - words, words) },
+            kind: AtomKind::Image { image, node, content },
             x,
             y,
             width,

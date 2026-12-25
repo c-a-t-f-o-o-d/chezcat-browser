@@ -70,6 +70,30 @@ pub(crate) fn script_scales(families: &[String]) -> Option<[f32; 2]> {
 
 pub(crate) fn is_root(doc: &Document, node: usize) -> bool { element(doc, node) == Some("math") }
 
+/// The margin box of an element that the page lays out inside of a formula.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageBox { pub(crate) width: f64, pub(crate) ascent: f64, pub(crate) descent: f64 }
+
+fn token(tag: &str) -> bool { matches!(tag, "mi" | "mn" | "mo" | "ms" | "mtext") }
+
+/// The elements of a formula that the page lays out, in document order: token
+/// elements with more than text, and elements of other languages.
+/// https://www.w3.org/TR/mathml-core/#layout-of-mtext
+pub(crate) fn page_boxes(doc: &Document, styles: &[Arc<Style>], root: usize) -> Vec<usize> {
+    let shown = |node: usize| matches!(doc.nodes[node].kind, NodeKind::Element { .. })
+        && styles.get(node).is_some_and(|style| style.display != Display::None && !matches!(style.position, Position::Absolute | Position::Fixed));
+    let (mut found, mut stack) = (Vec::new(), vec![root]);
+    while let Some(node) = stack.pop() {
+        let children = doc.nodes[node].children.iter().copied().filter(|&child| shown(child));
+        match element(doc, node) {
+            Some(tag) if token(tag) => if children.into_iter().next().is_some() { found.push(node); },
+            Some(_) => stack.extend(children.rev()),
+            None => found.push(node),
+        }
+    }
+    found
+}
+
 /// Ink of one formula at its final size.
 #[derive(Debug)]
 pub(crate) struct Picture {
@@ -108,6 +132,8 @@ pub(crate) struct Word {
     pub(crate) width: i32,
     pub(crate) ascent: i32,
     pub(crate) descent: i32,
+    /// The page lays out this element itself. The place is its margin box.
+    pub(crate) page: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -117,7 +143,7 @@ enum Ink {
     Glyph { font: Arc<Font>, glyph: u16, size: [f64; 2], tie: Option<f64> },
     Rule { width: f64, height: f64 },
     /// The place of a token. It paints nothing.
-    Token { node: usize, width: f64, line: [f64; 2] },
+    Token { node: usize, width: f64, line: [f64; 2], page: bool },
     /// The border box of an element. It paints nothing either.
     Part(Box<Part>),
 }
@@ -323,13 +349,14 @@ struct Formula<'a> {
     cores: HashMap<usize, Option<usize>>,
     blanks: HashMap<usize, bool>,
     operators: HashMap<usize, Operator>,
+    page: &'a HashMap<usize, PageBox>,
     marks: usize,
     nesting: usize,
 }
 
-pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: f32, root: usize) -> Picture {
+pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: f32, root: usize, page: &HashMap<usize, PageBox>) -> Picture {
     let mut formula = Formula { doc, styles, fonts, zoom: f64::from(zoom), cores: HashMap::new(), blanks: HashMap::new(),
-        operators: HashMap::new(), marks: 0, nesting: 0 };
+        operators: HashMap::new(), page, marks: 0, nesting: 0 };
     let frame = formula.content(root, Stretch::None);
     // Slanted letters and large operators can reach outside of their box.
     let (left, right) = frame.marks.iter().map(Mark::extent).fold((0.0f64, frame.width), |(a, b), (c, d)| (a.min(c), b.max(d)));
@@ -354,7 +381,7 @@ impl<'a> Formula<'a> {
     fn style(&self, node: usize) -> &'a Style { &self.styles[node] }
 
     fn children(&self, node: usize) -> Vec<usize> {
-        self.doc.nodes[node].children.iter().copied().filter(|&child| element(self.doc, child).is_some()
+        self.doc.nodes[node].children.iter().copied().filter(|&child| (element(self.doc, child).is_some() || self.page.contains_key(&child))
             && self.style(child).display != Display::None
             && !matches!(self.style(child).position, Position::Absolute | Position::Fixed)).collect()
     }
@@ -448,6 +475,10 @@ impl<'a> Formula<'a> {
     }
 
     fn frame(&mut self, node: usize, stretch: Stretch) -> Frame {
+        if let Some(&PageBox { width, ascent, descent }) = self.page.get(&node) {
+            let ink = Ink::Token { node, width, line: [ascent, descent], page: true };
+            return Frame { width, ascent, descent, ink: Some([ascent, descent]), marks: vec![Mark { ink, x: 0.0, y: 0.0, color: 0 }], ..Frame::default() };
+        }
         let content = self.content(node, stretch);
         self.boxed(node, content)
     }
@@ -473,9 +504,9 @@ impl<'a> Formula<'a> {
             self.sized(node, &mut frame, matches!(self.tag(node), "mfrac" | "munder" | "mover" | "munderover"));
         }
         let style = self.style(node);
-        if matches!(self.tag(node), "mi" | "mn" | "mo" | "ms" | "mtext") && style.visible && !self.text(node).is_empty() {
+        if token(self.tag(node)) && style.visible && !self.text(node).is_empty() {
             let line = self.metrics(style).line();
-            frame.marks.push(Mark { ink: Ink::Token { node, width: frame.width, line }, x: 0.0, y: 0.0, color: 0 });
+            frame.marks.push(Mark { ink: Ink::Token { node, width: frame.width, line, page: false }, x: 0.0, y: 0.0, color: 0 });
         }
         frame
     }
@@ -632,14 +663,15 @@ impl<'a> Formula<'a> {
         let places: HashMap<usize, &Mark> = tokens.iter().filter_map(|mark| match mark.ink { Ink::Token { node, .. } => Some((node, mark)), _ => None }).collect();
         let (mut words, mut stack) = (Vec::with_capacity(tokens.len()), vec![root]);
         while let Some(at) = stack.pop() {
-            let Some(Mark { ink: Ink::Token { width, line: [ascent, descent], .. }, x, y, .. }) = places.get(&at) else {
+            let Some(Mark { ink: Ink::Token { width, line: [ascent, descent], page, .. }, x, y, .. }) = places.get(&at) else {
                 stack.extend(self.doc.nodes[at].children.iter().rev());
                 continue;
             };
             let pixel = |value: f64| value.round().clamp(-MAX_SIDE, MAX_SIDE) as i32;
             let node = self.doc.nodes[at].children.iter().copied().find(|&child| matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)));
-            words.push(Word { node: node.unwrap_or(at), text: self.text(at), x: pixel(*x), y: pixel(above + y - ascent),
-                width: pixel(x + width) - pixel(*x), ascent: pixel(*ascent), descent: pixel(*descent) });
+            let (node, text) = if *page { (at, String::new()) } else { (node.unwrap_or(at), self.text(at)) };
+            words.push(Word { node, text, x: pixel(*x), y: pixel(above + y - ascent),
+                width: pixel(x + width) - pixel(*x), ascent: pixel(*ascent), descent: pixel(*descent), page: *page });
         }
         words
     }
