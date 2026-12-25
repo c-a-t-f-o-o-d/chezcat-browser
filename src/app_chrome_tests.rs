@@ -84,10 +84,10 @@ fn reload_pixels(app: &App) -> Vec<u32> {
 fn hold_native_page(app: &mut App) -> std::sync::mpsc::Sender<()> {
     use std::sync::mpsc;
     use std::time::Duration;
-    let origin = app.native_page_origin().unwrap();
+    let page_key = app.native_page_key().unwrap();
     let (entered, running) = mpsc::channel();
     let (release, wait) = mpsc::channel();
-    app.try_native_page_command(page_worker::Command::ObserveDocument(origin, Box::new(move |_| {
+    app.try_native_page_command(page_worker::Command::ObserveDocument(page_key, Box::new(move |_| {
         entered.send(()).unwrap();
         wait.recv_timeout(Duration::from_secs(10)).unwrap();
     }))).map_err(|(reason, _)| reason).unwrap();

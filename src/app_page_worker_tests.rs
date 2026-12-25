@@ -56,18 +56,18 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     let installed = submit(&mut worker, install(1, "Pointer", None));
     assert_eq!(next(&mut worker, &wake).ticket, installed);
     assert_eq!(frames.try_recv().unwrap(), None);
-    let origin = installed.origin;
+    let page_key = installed.page_key;
     let (release, wait) = channel();
-    let barrier = submit(&mut worker, Command::ObserveDocument(origin, Box::new(move |_| {
+    let barrier = submit(&mut worker, Command::ObserveDocument(page_key, Box::new(move |_| {
         wait.recv_timeout(WATCHDOG).unwrap();
     })));
     let view = Arc::new(AtomicBool::new(true));
     let retired = Arc::new(AtomicBool::new(true));
-    let hover = |sequence, node, view: &Arc<AtomicBool>| Command::NativeInput(origin,
-        InputRequest::hover_for_test(origin, sequence, node, view));
+    let hover = |sequence, node, view: &Arc<AtomicBool>| Command::NativeInput(page_key,
+        InputRequest::hover_for_test(page_key, sequence, node, view));
     let burst: Vec<_> = (0..12).map(|i| submit(&mut worker,
         hover(i, Some(1 + (i % 2) as usize), &view))).collect();
-    let keyboard = submit(&mut worker, Command::Keyboard(origin, KeyboardInput::default()));
+    let keyboard = submit(&mut worker, Command::Keyboard(page_key, KeyboardInput::default()));
     let leave = submit(&mut worker, hover(12, None, &view));
     let stale = submit(&mut worker, hover(13, Some(1), &retired));
     retired.store(false, Ordering::Release);
@@ -86,8 +86,8 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     assert!(!worker.busy());
 }
 
-fn deliver_content_ready<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, origin: Origin) {
-    let ticket = submit(worker, Command::Startup(origin));
+fn deliver_content_ready<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey) {
+    let ticket = submit(worker, Command::Startup(page_key));
     let event = next(worker, wake);
     assert_eq!(event.ticket, ticket);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
@@ -116,23 +116,23 @@ setTimeout(function(){document.title+=' timer';},0);
     assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint");
 
-    submit(&mut worker, Command::FinishLoading(installed.origin));
+    submit(&mut worker, Command::FinishLoading(installed.page_key));
     assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint");
 
-    submit(&mut worker, Command::Startup(installed.origin));
+    submit(&mut worker, Command::Startup(installed.page_key));
     let content = next(&mut worker, &wake);
     assert!(matches!(content.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(content.timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint");
 
-    submit(&mut worker, Command::Startup(installed.origin));
+    submit(&mut worker, Command::Startup(installed.page_key));
     assert!(!next(&mut worker, &wake).startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load");
-    submit(&mut worker, Command::Startup(installed.origin));
+    submit(&mut worker, Command::Startup(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(None)));
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load");
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert_eq!(next(&mut worker, &wake).timer_update, Some(None));
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load timer");
 }
@@ -149,20 +149,20 @@ document.addEventListener('DOMContentLoaded',function(){document.title+=' conten
 window.addEventListener('load',function(){document.title+=' load';});
 "#)));
     assert!(next(&mut worker, &wake).startup_task_pending);
-    submit(&mut worker, Command::FinishLoading(installed.origin));
+    submit(&mut worker, Command::FinishLoading(installed.page_key));
     assert!(next(&mut worker, &wake).startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "Before");
 
     // Exercise the same-document handback used after an unsuccessful admission.
-    assert!(worker.stop(installed.origin));
-    let resumed = submit(&mut worker, Command::ResumeCommitted(installed.origin));
+    assert!(worker.stop(installed.page_key));
+    let resumed = submit(&mut worker, Command::ResumeCommitted(installed.page_key));
     let event = next(&mut worker, &wake);
     assert!(matches!(event.completion, Completion::Resumed));
     assert!(event.startup_task_pending && event.timer_update.flatten().is_some());
-    assert_ne!(resumed.origin, installed.origin);
-    assert_eq!(refused(&mut worker, Command::Startup(installed.origin)), Refusal::Stale);
+    assert_ne!(resumed.page_key, installed.page_key);
+    assert_eq!(refused(&mut worker, Command::Startup(installed.page_key)), Refusal::Stale);
     for title in ["Before content", "Before content load"] {
-        submit(&mut worker, Command::Startup(resumed.origin));
+        submit(&mut worker, Command::Startup(resumed.page_key));
         assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
         assert_eq!(worker.take_presentation().unwrap().value, title);
     }
@@ -198,9 +198,9 @@ document.getElementById('d').ontoggle=function(e){
     assert!(matches!(event.completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     assert!(event.timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "ready");
-    deliver_content_ready(&mut worker, &wake, installed.origin);
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
     assert_eq!(worker.take_presentation().unwrap().value, "ready content");
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     let event = next(&mut worker, &wake);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(event.timer_update, Some(None));
@@ -239,24 +239,24 @@ document.addEventListener('DOMContentLoaded',function(){
     });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "ready");
-    assert!(worker.stop(installed.origin));
-    let command = if committed { Command::ResumeCommitted(installed.origin) } else { Command::Resume(installed.origin) };
+    assert!(worker.stop(installed.page_key));
+    let command = if committed { Command::ResumeCommitted(installed.page_key) } else { Command::Resume(installed.page_key) };
     let resumed = submit(&mut worker, command);
-    assert_ne!(resumed.origin, installed.origin);
+    assert_ne!(resumed.page_key, installed.page_key);
     let event = next(&mut worker, &wake);
     assert!(matches!(event.completion, Completion::Resumed));
     assert_eq!(event.timer_update.flatten().is_some(), committed);
-    assert_eq!(refused(&mut worker, Command::Timer(installed.origin)), Refusal::Stale);
+    assert_eq!(refused(&mut worker, Command::Timer(installed.page_key)), Refusal::Stale);
     if !committed {
-        submit(&mut worker, Command::Timer(resumed.origin));
+        submit(&mut worker, Command::Timer(resumed.page_key));
         let event = next(&mut worker, &wake);
         assert!(matches!(event.completion, Completion::Timer(None)));
         assert_eq!(worker.take_presentation().unwrap().value, "ready");
         return;
     }
-    deliver_content_ready(&mut worker, &wake, resumed.origin);
+    deliver_content_ready(&mut worker, &wake, resumed.page_key);
     assert_eq!(worker.take_presentation().unwrap().value, "ready content");
-    submit(&mut worker, Command::Timer(resumed.origin));
+    submit(&mut worker, Command::Timer(resumed.page_key));
     let event = next(&mut worker, &wake);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(event.timer_update, Some(None));
@@ -285,14 +285,14 @@ fn stopped_install_receipt_cannot_republish_pending_content_ready() {
     )));
     // Wait for the completed install to enter the mailbox, without reading it.
     wake.recv_timeout(WATCHDOG).unwrap();
-    assert!(worker.stop(installed.origin));
+    assert!(worker.stop(installed.page_key));
     let retired = next(&mut worker, &wake);
     assert_eq!(retired.ticket, installed);
     assert!(matches!(retired.completion, Completion::Retired));
     assert_eq!(retired.timer_update, None);
     assert!(!retired.startup_task_pending);
 
-    let resumed = submit(&mut worker, Command::Resume(installed.origin));
+    let resumed = submit(&mut worker, Command::Resume(installed.page_key));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, resumed);
     assert!(!event.startup_task_pending);
@@ -310,15 +310,15 @@ fn exhausted_credits_reserve_one_resume_before_the_first_new_gesture() {
         "var presses=0; document.addEventListener('keydown',function(e){if(e.isTrusted)document.title=e.key+' '+(++presses);});"
     )));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::Present(first.origin)); // Credit is held until observed.
-    assert!(worker.stop(first.origin));
-    let resume = submit(&mut worker, Command::Resume(first.origin));
-    assert_eq!(worker.active_origin(), Some(resume.origin));
-    assert_eq!(resume.origin.document, first.origin.document);
-    assert_ne!(resume.origin.generation, first.origin.generation);
+    submit(&mut worker, Command::Present(first.page_key)); // Credit is held until observed.
+    assert!(worker.stop(first.page_key));
+    let resume = submit(&mut worker, Command::Resume(first.page_key));
+    assert_eq!(worker.active_page_key(), Some(resume.page_key));
+    assert_eq!(resume.page_key.document, first.page_key.document);
+    assert_ne!(resume.page_key.generation, first.page_key.generation);
     assert_eq!(worker.outstanding, 1);
-    assert_eq!(refused(&mut worker, Command::Present(first.origin)), Refusal::Stale);
-    let fresh = match worker.try_submit(Command::Keyboard(resume.origin, KeyboardInput {
+    assert_eq!(refused(&mut worker, Command::Present(first.page_key)), Refusal::Stale);
+    let fresh = match worker.try_submit(Command::Keyboard(resume.page_key, KeyboardInput {
         down: true, key: "x".into(), code: "KeyX".into(), key_code: 88, ..Default::default()
     })) {
         Err((Refusal::Busy, intact)) => intact,
@@ -344,14 +344,14 @@ fn another_stop_retires_the_reserved_generation_without_accepting_its_input() {
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let first = submit(&mut worker, install(1, "Original", None));
     next(&mut worker, &wake);
-    submit(&mut worker, Command::Present(first.origin));
-    assert!(worker.stop(first.origin));
-    let discarded = submit(&mut worker, Command::Resume(first.origin));
-    assert!(worker.stop(discarded.origin));
-    let kept = submit(&mut worker, Command::Resume(discarded.origin));
-    assert_ne!(kept.origin, discarded.origin);
+    submit(&mut worker, Command::Present(first.page_key));
+    assert!(worker.stop(first.page_key));
+    let discarded = submit(&mut worker, Command::Resume(first.page_key));
+    assert!(worker.stop(discarded.page_key));
+    let kept = submit(&mut worker, Command::Resume(discarded.page_key));
+    assert_ne!(kept.page_key, discarded.page_key);
     assert_eq!(worker.outstanding, 1);
-    assert_eq!(refused(&mut worker, Command::Keyboard(discarded.origin, KeyboardInput::default())), Refusal::Stale);
+    assert_eq!(refused(&mut worker, Command::Keyboard(discarded.page_key, KeyboardInput::default())), Refusal::Stale);
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, kept);
     assert!(matches!(event.completion, Completion::Resumed));
@@ -359,10 +359,10 @@ fn another_stop_retires_the_reserved_generation_without_accepting_its_input() {
     assert!(!worker.busy());
 
     // With no new gesture, Stop retires the reserved resume without restarting the VM.
-    submit(&mut worker, Command::Present(kept.origin));
-    assert!(worker.stop(kept.origin));
-    let cancelled = submit(&mut worker, Command::Resume(kept.origin));
-    assert!(worker.stop(cancelled.origin));
+    submit(&mut worker, Command::Present(kept.page_key));
+    assert!(worker.stop(kept.page_key));
+    let cancelled = submit(&mut worker, Command::Resume(kept.page_key));
+    assert!(worker.stop(cancelled.page_key));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, cancelled);
     assert!(matches!(event.completion, Completion::Retired));
@@ -386,16 +386,16 @@ fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
         "var script=document.createElement('script');script.src='/later.js';document.body.appendChild(script);"
     )));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::CollectRequests(installed.origin));
+    submit(&mut worker, Command::CollectRequests(installed.page_key));
     let Completion::Requests(Some(mut requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 1);
     let request = requests.scripts.pop_front().unwrap();
     assert_eq!(request.target.display(), "https://example.test/later.js");
     assert!(request.error.is_none());
-    submit(&mut worker, Command::CollectRequests(installed.origin));
+    submit(&mut worker, Command::CollectRequests(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Requests(Some(batch), _) if batch.scripts.is_empty()));
     let delivery = || Command::DynamicScript {
-        origin: installed.origin,
+        page_key: installed.page_key,
         request: request.clone(),
         result: Ok(Script { node: request.node, label: "Local response".into(), source: "document.title='Executed';".into() }),
         storage: None,
@@ -433,17 +433,17 @@ for(var n=1;n<=2;n++){
 window.addEventListener('load',function(){document.title=trace+' window';});
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::CollectRequests(installed.origin));
+    submit(&mut worker, Command::CollectRequests(installed.page_key));
     let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 2);
-    deliver_content_ready(&mut worker, &wake, installed.origin);
-    submit(&mut worker, Command::FinishLoading(installed.origin));
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
+    submit(&mut worker, Command::FinishLoading(installed.page_key));
     next(&mut worker, &wake);
 
     let delivery = |index: usize, source: &str| {
         let request = requests.scripts[index].clone();
         Command::DynamicScript {
-            origin: installed.origin,
+            page_key: installed.page_key,
             result: Ok(Script { node: request.node, label: "Local ordered response".into(), source: source.into() }),
             request, storage: None,
         }
@@ -487,16 +487,16 @@ for(var n=1;n<=2;n++){
 window.addEventListener('load',function(){document.title=trace+' window';});
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::CollectRequests(installed.origin));
+    submit(&mut worker, Command::CollectRequests(installed.page_key));
     let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 2);
-    deliver_content_ready(&mut worker, &wake, installed.origin);
-    submit(&mut worker, Command::FinishLoading(installed.origin));
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
+    submit(&mut worker, Command::FinishLoading(installed.page_key));
     next(&mut worker, &wake);
     let delivery = |index: usize, source: &str| {
         let request = requests.scripts[index].clone();
         Command::DynamicScript {
-            origin: installed.origin,
+            page_key: installed.page_key,
             result: Ok(Script { node: request.node, label: "Local interrupted response".into(), source: source.into() }),
             request, storage: None,
         }
@@ -510,15 +510,15 @@ window.addEventListener('load',function(){document.title=trace+' window';});
         thread::sleep(Duration::from_millis(1));
     }
     assert!(worker.interrupt_turn());
-    submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
     let interrupted = next(&mut worker, &wake);
     assert_eq!(interrupted.ticket, running);
     assert!(interrupted.timer_update.flatten().is_some(), "The ready tail must request a fresh turn");
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
-    assert_eq!(worker.active_origin(), Some(installed.origin));
+    assert_eq!(worker.active_page_key(), Some(installed.page_key));
     assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
 
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "first second window");
 }
@@ -569,12 +569,12 @@ window.addEventListener('pageshow',function(event){
 "#.replace("interrupt-here", phase);
     let installed = submit(&mut worker, install(1, "Waiting", Some(&source)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    deliver_content_ready(&mut worker, &wake, installed.origin);
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
     if phase == "unadmitted" {
         // Stage interruption before the owner admits the terminal event task.
         worker.interrupted.store(worker.sequence + 1, Ordering::Release);
     }
-    let finishing = submit(&mut worker, Command::FinishLoading(installed.origin));
+    let finishing = submit(&mut worker, Command::FinishLoading(installed.page_key));
     let deadline = Instant::now() + WATCHDOG;
     let entered = format!("terminal={phase}");
     if phase != "unadmitted" {
@@ -585,41 +585,41 @@ window.addEventListener('pageshow',function(event){
         if !stop { assert!(worker.interrupt_turn()); }
     }
     if stop {
-        assert!(worker.stop(installed.origin));
-        let resume = submit(&mut worker, Command::Resume(installed.origin));
+        assert!(worker.stop(installed.page_key));
+        let resume = submit(&mut worker, Command::Resume(installed.page_key));
         // try_event drops the old generation's completion before exposing Resume.
         let resumed = next(&mut worker, &wake);
         assert_eq!(resumed.ticket, resume);
         assert!(matches!(resumed.completion, Completion::Resumed));
         assert!(resumed.timer_update.flatten().is_none());
-        assert_eq!(refused(&mut worker, Command::Timer(installed.origin)), Refusal::Stale);
-        submit(&mut worker, Command::FinishLoading(resume.origin));
+        assert_eq!(refused(&mut worker, Command::Timer(installed.page_key)), Refusal::Stale);
+        submit(&mut worker, Command::FinishLoading(resume.page_key));
         let finished = next(&mut worker, &wake);
         assert!(finished.timer_update.flatten().is_none());
         assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
         // Inspector evaluation does not grant transient user activation.
-        submit(&mut worker, Command::Inspector(resume.origin,
+        submit(&mut worker, Command::Inspector(resume.page_key,
             InspectorCommand::Evaluate("location.assign('/after-stop');".into())));
         next(&mut worker, &wake);
-        submit(&mut worker, Command::CollectRequests(resume.origin));
+        submit(&mut worker, Command::CollectRequests(resume.page_key));
         let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
         let navigation = requests.navigation.expect("Expected unactivated navigation after Stop");
         assert_eq!(navigation.target.display(), "https://example.test/after-stop");
         assert!(!navigation.replace);
         return;
     }
-    submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
     let interrupted = next(&mut worker, &wake);
     assert_eq!(interrupted.ticket, finishing);
     assert!(interrupted.timer_update.flatten().is_some());
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
-    assert_eq!(worker.active_origin(), Some(installed.origin));
+    assert_eq!(worker.active_page_key(), Some(installed.page_key));
     assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
 
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "1/1/1");
-    submit(&mut worker, Command::FinishLoading(installed.origin));
+    submit(&mut worker, Command::FinishLoading(installed.page_key));
     let finished = next(&mut worker, &wake);
     assert!(finished.timer_update.flatten().is_none());
     assert_eq!(worker.take_presentation().unwrap().value, "1/1/1");
@@ -646,12 +646,12 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
     assert_eq!(snapshot.ticket, first);
     assert_eq!(snapshot.value, "Started");
     assert!(arrived.timer_update.flatten().is_some());
-    deliver_content_ready(&mut worker, &wake, first.origin);
+    deliver_content_ready(&mut worker, &wake, first.page_key);
 
-    let finished = submit(&mut worker, Command::FinishLoading(first.origin));
-    let timer = submit(&mut worker, Command::Timer(first.origin));
-    let key = submit(&mut worker, Command::Keyboard(first.origin, KeyboardInput::default()));
-    assert_eq!(refused(&mut worker, Command::Timer(first.origin)), Refusal::Busy);
+    let finished = submit(&mut worker, Command::FinishLoading(first.page_key));
+    let timer = submit(&mut worker, Command::Timer(first.page_key));
+    let key = submit(&mut worker, Command::Keyboard(first.page_key, KeyboardInput::default()));
+    assert_eq!(refused(&mut worker, Command::Timer(first.page_key)), Refusal::Busy);
     let load_event = next(&mut worker, &wake);
     assert_eq!(load_event.ticket, finished);
     assert!(matches!(load_event.completion, Completion::Finished(Some(_))));
@@ -664,10 +664,10 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
     assert_eq!(worker.take_presentation().unwrap().value, "Timer ran");
 
     let replacement = submit(&mut worker, install(12, "Replacement", None));
-    assert_ne!(replacement.origin, first.origin);
-    assert_eq!(refused(&mut worker, Command::Keyboard(first.origin, KeyboardInput::default())), Refusal::Stale);
-    assert!(!worker.stop(first.origin));
-    let foreign = Origin { tab: second, ..replacement.origin };
+    assert_ne!(replacement.page_key, first.page_key);
+    assert_eq!(refused(&mut worker, Command::Keyboard(first.page_key, KeyboardInput::default())), Refusal::Stale);
+    assert!(!worker.stop(first.page_key));
+    let foreign = PageKey { tab: second, ..replacement.page_key };
     assert!(!worker.stop(foreign));
     assert_eq!(refused(&mut worker, Command::FinishLoading(foreign)), Refusal::Stale);
     assert_eq!(next(&mut worker, &wake).ticket, replacement);
@@ -695,9 +695,9 @@ fn timer_remains_scheduled_when_frame_projection_fails() {
     assert!(event.presentation_error.is_some());
     assert!(event.timer_update.flatten().is_some_and(|due| due <= Instant::now()));
     assert!(worker.take_presentation().is_none());
-    deliver_content_ready(&mut worker, &wake, first.origin);
+    deliver_content_ready(&mut worker, &wake, first.page_key);
 
-    let timer = submit(&mut worker, Command::Timer(first.origin));
+    let timer = submit(&mut worker, Command::Timer(first.page_key));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, timer);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
@@ -738,7 +738,7 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
     let first = submit(&mut worker, command);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
-    deliver_content_ready(&mut worker, &wake, first.origin);
+    deliver_content_ready(&mut worker, &wake, first.page_key);
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
 
     let update = crate::loader::ImageUpdate {
@@ -746,14 +746,14 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
         events: Vec::new(), skipped: 0,
     };
     let command = ResourceCommand::Initial { update, budget: App::new().image_budget_snapshot(), dispatch_events: true };
-    let delivery = submit(&mut worker, Command::Resource(first.origin, Box::new(command)));
+    let delivery = submit(&mut worker, Command::Resource(first.page_key, Box::new(command)));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, delivery);
     assert!(matches!(event.completion, Completion::Resource(ResourceResult::Images { parser: true, .. })));
     assert!(event.timer_update.flatten().is_some_and(|due| due <= Instant::now()));
     assert!(worker.take_presentation().is_none());
 
-    let timer = submit(&mut worker, Command::Timer(first.origin));
+    let timer = submit(&mut worker, Command::Timer(first.page_key));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, timer);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
@@ -770,20 +770,20 @@ fn page_worker_stop_bypasses_exhausted_credits_and_resume_cannot_rebind_queued_i
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let first = submit(&mut worker, install(1, "First", None));
     next(&mut worker, &wake);
-    let pending = submit(&mut worker, Command::Timer(first.origin));
+    let pending = submit(&mut worker, Command::Timer(first.page_key));
     let replacement = match worker.try_submit(install(2, "Next", None)) {
         Err((Refusal::Busy, request)) => request,
         _ => panic!("Expected intact installation request while the only credit is occupied"),
     };
-    assert!(worker.stop(first.origin));
+    assert!(worker.stop(first.page_key));
     assert!(worker.take_presentation().is_none());
-    assert_eq!(refused(&mut worker, Command::Timer(first.origin)), Refusal::Stopped);
+    assert_eq!(refused(&mut worker, Command::Timer(first.page_key)), Refusal::Stopped);
     let retired = next(&mut worker, &wake);
     assert_eq!(retired.ticket, pending);
     assert!(matches!(retired.completion, Completion::Retired));
-    let resumed = submit(&mut worker, Command::Resume(first.origin));
-    assert_ne!(first.origin, resumed.origin);
-    assert!(!worker.stop(first.origin));
+    let resumed = submit(&mut worker, Command::Resume(first.page_key));
+    assert_ne!(first.page_key, resumed.page_key);
+    assert!(!worker.stop(first.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
     let last = submit(&mut worker, replacement);
     assert_eq!(next(&mut worker, &wake).ticket, last);
@@ -808,7 +808,7 @@ fn navigation_interrupt_retires_only_queued_paints_before_preflight() {
     let owner = submit(&mut worker, install(1, "Original", Some(r#"
         setTimeout(function(){document.title='Timer';},60000);
         document.addEventListener('keydown',function(e){document.title='Input '+e.key;});
-    "#))).origin;
+    "#))).page_key;
     assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
     let active = submit(&mut worker, Command::ObserveDocument(owner, Box::new(move |_| {
@@ -866,8 +866,8 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
         "var calls=0;setTimeout(function(){calls++;document.cookie='entered=yes';while(true){}},0);
          setTimeout(function(){document.title='retained '+calls;},0);")));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    deliver_content_ready(&mut worker, &wake, installed.origin);
-    let timer = submit(&mut worker, Command::Timer(installed.origin));
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
+    let timer = submit(&mut worker, Command::Timer(installed.page_key));
     let deadline = Instant::now() + WATCHDOG;
     while cookies.document(&url) != "entered=yes" {
         assert!(Instant::now() < deadline, "The first callback never started");
@@ -876,11 +876,11 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
     assert!(worker.interrupt_turn());
     // This fixture has no transferable browser history authority. Its checked
     // navigation must fail and leave the current document installed.
-    submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
     assert_eq!(next(&mut worker, &wake).ticket, timer);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
-    assert_eq!(worker.active_origin(), Some(installed.origin));
-    submit(&mut worker, Command::Timer(installed.origin));
+    assert_eq!(worker.active_page_key(), Some(installed.page_key));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "retained 1");
 }
@@ -911,20 +911,20 @@ fn page_worker_visibility_delivery_survives_interrupted_projection_and_refused_n
            queueMicrotask(function(){document.title=document.visibilityState+' once';});
          },{once:true});")));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    let changed = submit(&mut worker, Command::Visibility(installed.origin, false));
+    let changed = submit(&mut worker, Command::Visibility(installed.page_key, false));
     projecting.recv_timeout(WATCHDOG).unwrap();
     let interrupted = worker.interrupt_turn();
     release.send(()).unwrap();
     assert!(interrupted);
-    let refused = submit(&mut worker, Command::BeginNavigation(installed.origin, 1, Navigation::New));
+    let refused = submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
     let delivered = next(&mut worker, &wake);
     assert_eq!(delivered.ticket, changed);
     assert!(matches!(delivered.completion, Completion::Visibility));
     let rejected = next(&mut worker, &wake);
     assert_eq!(rejected.ticket, refused);
     assert!(matches!(rejected.completion, Completion::Failed(_)));
-    assert_eq!(worker.active_origin(), Some(installed.origin));
-    let observed = submit(&mut worker, Command::Present(installed.origin));
+    assert_eq!(worker.active_page_key(), Some(installed.page_key));
+    let observed = submit(&mut worker, Command::Present(installed.page_key));
     assert_eq!(next(&mut worker, &wake).ticket, observed);
     assert_eq!(worker.take_presentation().unwrap().value, "hidden once");
 }
@@ -1001,15 +1001,15 @@ fn beforeunload_after_stop_delivers_prompt_and_history_without_outgoing_paint() 
         policy: PolicySet::default(), context: history_event_context(&url, 1),
     });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::Keyboard(installed.origin, KeyboardInput {
+    submit(&mut worker, Command::Keyboard(installed.page_key, KeyboardInput {
         down: true, key: "a".into(), code: "KeyA".into(), key_code: 65, ..Default::default()
     }));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Keyboard(_)));
     assert!(worker.take_presentation().is_some());
     let before = paints.load(Ordering::Relaxed);
-    assert!(worker.stop(installed.origin));
-    let resumed = submit(&mut worker, Command::ResumeForNavigation(installed.origin));
-    let check = submit(&mut worker, Command::BeforeUnload(resumed.origin, ExecutionInterrupt::new()));
+    assert!(worker.stop(installed.page_key));
+    let resumed = submit(&mut worker, Command::ResumeForNavigation(installed.page_key));
+    let check = submit(&mut worker, Command::BeforeUnload(resumed.page_key, ExecutionInterrupt::new()));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
     let result = next(&mut worker, &wake);
     assert_eq!(result.ticket, check);
@@ -1021,7 +1021,7 @@ fn beforeunload_after_stop_delivers_prompt_and_history_without_outgoing_paint() 
     assert_eq!(paints.load(Ordering::Relaxed), before);
     assert!(worker.take_presentation().is_none());
     // Declining the navigation lets the retained owner paint its changes.
-    let refresh = submit(&mut worker, Command::Present(resumed.origin));
+    let refresh = submit(&mut worker, Command::Present(resumed.page_key));
     assert_eq!(next(&mut worker, &wake).ticket, refresh);
     assert_eq!(worker.take_presentation().unwrap().value.page, "Retained");
     assert_eq!(paints.load(Ordering::Relaxed), before + 1);
@@ -1058,31 +1058,31 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     let back = worker.take_presentation().unwrap().value.history.unwrap().controls.select(-1).unwrap();
 
-    submit(&mut worker, Command::BeginNavigation(initial.origin, 1, Navigation::Traverse(back)));
+    submit(&mut worker, Command::BeginNavigation(initial.page_key, 1, Navigation::Traverse(back)));
     let Completion::NavigationPending(first, controls) = next(&mut worker, &wake).completion else { panic!("Back not admitted") };
-    submit(&mut worker, Command::BeginNavigation(initial.origin, 2, Navigation::Traverse(controls.select(1).unwrap())));
+    submit(&mut worker, Command::BeginNavigation(initial.page_key, 2, Navigation::Traverse(controls.select(1).unwrap())));
     let Completion::NavigationPending(second, _) = next(&mut worker, &wake).completion else { panic!("pending Forward not admitted") };
     submit(&mut worker, Command::CancelNavigation(first));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationCancelled(false, _)));
     submit(&mut worker, Command::CancelNavigation(second));
     let Completion::NavigationCancelled(true, Some(controls)) = next(&mut worker, &wake).completion else { panic!("pending history not cancelled") };
-    submit(&mut worker, Command::BeginNavigation(initial.origin, 3, Navigation::Traverse(controls.select(-1).unwrap())));
+    submit(&mut worker, Command::BeginNavigation(initial.page_key, 3, Navigation::Traverse(controls.select(-1).unwrap())));
     let Completion::NavigationPending(approved, _) = next(&mut worker, &wake).completion else { panic!("fresh Back not admitted") };
 
     // An unredirected history completion cannot silently exchange the original POST for a GET.
     submit(&mut worker, Command::install_navigation(approved, history_event_context(&target, 12), history_event_document(false),
         vec![], PolicySet::default(), Request::Get, false, 88));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationRejected(_)));
-    assert_eq!(worker.active_origin(), Some(initial.origin));
-    let resumed = submit(&mut worker, Command::ResumeCommitted(initial.origin));
+    assert_eq!(worker.active_page_key(), Some(initial.page_key));
+    let resumed = submit(&mut worker, Command::ResumeCommitted(initial.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
     let view = worker.take_presentation().unwrap().value.history.unwrap();
     assert_eq!(view.address, current.display());
-    deliver_content_ready(&mut worker, &wake, resumed.origin);
-    submit(&mut worker, Command::Timer(resumed.origin));
+    deliver_content_ready(&mut worker, &wake, resumed.page_key);
+    submit(&mut worker, Command::Timer(resumed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value.page, "original 11");
-    submit(&mut worker, Command::BeginNavigation(resumed.origin, 4, Navigation::Traverse(view.controls.select(-1).unwrap())));
+    submit(&mut worker, Command::BeginNavigation(resumed.page_key, 4, Navigation::Traverse(view.controls.select(-1).unwrap())));
     let Completion::NavigationPending(approved, _) = next(&mut worker, &wake).completion else { panic!("fresh navigation not admitted") };
 
     let sources = vec![Script { node: 0, label: "restored history".into(), source:
@@ -1090,27 +1090,27 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     let admitted = submit(&mut worker, Command::AdmitNavigation { pending: approved, document_epoch: 12,
         location: target.clone(), request: post.clone(), redirected: false, prior_scroll: 88 });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationAdmitted(_)));
-    assert!(matches!(worker.try_submit(Command::Timer(admitted.origin)), Err((Refusal::Busy, _))));
+    assert!(matches!(worker.try_submit(Command::Timer(admitted.page_key)), Err((Refusal::Busy, _))));
     assert!(worker.take_presentation().is_none());
-    let installed = submit(&mut worker, Command::StartAdmitted { origin: admitted.origin, document: history_event_document(true),
+    let installed = submit(&mut worker, Command::StartAdmitted { page_key: admitted.page_key, document: history_event_document(true),
         sources, policy: PolicySet::default(), context: history_event_context(&target, 12) });
-    assert_eq!(installed.origin, admitted.origin);
+    assert_eq!(installed.page_key, admitted.page_key);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     let view = worker.take_presentation().unwrap();
     assert_eq!(view.ticket, installed);
     assert_eq!(view.value.page, "restored");
     let history = view.value.history.unwrap();
     assert!(history.address.ends_with("#landed"));
-    submit(&mut worker, Command::SelectHistory(installed.origin, history.controls.select(-1).unwrap()));
+    submit(&mut worker, Command::SelectHistory(installed.page_key, history.controls.select(-1).unwrap()));
     let Completion::HistorySelection(Some(sibling)) = next(&mut worker, &wake).completion else { panic!("sibling was lost") };
     assert_eq!(sibling.location, previous);
     assert!(sibling.is_same_document(12, &target));
-    submit(&mut worker, Command::TraverseSameDocument(installed.origin, sibling.selection, 26));
+    submit(&mut worker, Command::TraverseSameDocument(installed.page_key, sibling.selection, 26));
     let Completion::HistoryTraversed(Some(HistoryCommit { target: committed, controls: moved, .. })) = next(&mut worker, &wake).completion else { panic!("same-document Back did not commit") };
     assert_eq!(committed.location, previous);
-    submit(&mut worker, Command::TraverseSameDocument(installed.origin, sibling.selection, 99));
+    submit(&mut worker, Command::TraverseSameDocument(installed.page_key, sibling.selection, 99));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::HistoryTraversed(None)));
-    submit(&mut worker, Command::TraverseSameDocument(installed.origin, moved.select(1).unwrap(), 17));
+    submit(&mut worker, Command::TraverseSameDocument(installed.page_key, moved.select(1).unwrap(), 17));
     let Completion::HistoryTraversed(Some(HistoryCommit { target: committed, .. })) = next(&mut worker, &wake).completion else { panic!("same-document Forward did not commit") };
     assert_eq!(committed.restored_scroll, Some(26));
     assert!(committed.location.display().ends_with("#landed"));
@@ -1149,20 +1149,20 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
             source: "document.addEventListener('beforematch',function(){history.scrollRestoration='manual';document.title+=' revealed';});".into() }],
         policy: PolicySet::default(), context: history_event_context(&start, 9) });
     assert!(matches!(worker.try_submit(Command::InitialFragment(
-        installed.origin, start.clone(), ExecutionInterrupt::new(),
+        installed.page_key, start.clone(), ExecutionInterrupt::new(),
     )), Err((Refusal::Busy, _))));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    deliver_content_ready(&mut worker, &wake, installed.origin);
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
 
     let (entered, observing) = channel();
     let (release, observation_release) = channel();
-    let observed = submit(&mut worker, Command::ObserveDocument(installed.origin, Box::new(move |_| {
+    let observed = submit(&mut worker, Command::ObserveDocument(installed.page_key, Box::new(move |_| {
         entered.send(()).unwrap();
         observation_release.recv_timeout(WATCHDOG).unwrap();
     })));
     observing.recv_timeout(WATCHDOG).unwrap();
     let interest = ExecutionInterrupt::new();
-    let initial = submit(&mut worker, Command::InitialFragment(installed.origin, start.clone(), interest.clone()));
+    let initial = submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone(), interest.clone()));
     interest.cancel();
     release.send(()).unwrap();
     assert_eq!(next(&mut worker, &wake).ticket, observed);
@@ -1172,17 +1172,17 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready");
 
     let replace = |worker: &mut _, name| {
-        submit(worker, Command::Inspector(installed.origin, InspectorCommand::Evaluate(
+        submit(worker, Command::Inspector(installed.page_key, InspectorCommand::Evaluate(
             format!("history.replaceState(null,'','#{name}');"),
         )));
         assert!(matches!(next(worker, &wake).completion, Completion::Inspector { evaluated: true, .. }));
     };
     replace(&mut worker, "elsewhere");
-    submit(&mut worker, Command::InitialFragment(installed.origin, start.clone(), ExecutionInterrupt::new()));
+    submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone(), ExecutionInterrupt::new()));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::InitialFragment(None)));
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready");
     replace(&mut worker, "target");
-    submit(&mut worker, Command::InitialFragment(installed.origin, start.clone(), ExecutionInterrupt::new()));
+    submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone(), ExecutionInterrupt::new()));
     let Completion::InitialFragment(Some(InitialFragmentCommit { target: Ok(IndicatedPart::Element(node)), history, selection_entry_revision: revision })) =
         next(&mut worker, &wake).completion else { panic!("Expected selected fragment") };
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed");
@@ -1191,12 +1191,12 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
 
     let (entered, observing) = channel();
     let (release, observation_release) = channel();
-    let observed = submit(&mut worker, Command::ObserveDocument(installed.origin, Box::new(move |doc| {
+    let observed = submit(&mut worker, Command::ObserveDocument(installed.page_key, Box::new(move |doc| {
         entered.send(doc.scripting.as_ref().and_then(Page::dom_commit_generation)).unwrap();
         observation_release.recv_timeout(WATCHDOG).unwrap();
     })));
     let dom_generation = observing.recv_timeout(WATCHDOG).unwrap();
-    let request = |interest, previous_focus, entry_revision| Command::FocusFragment(installed.origin, FragmentFocusRequest {
+    let request = |interest, previous_focus, entry_revision| Command::FocusFragment(installed.page_key, FragmentFocusRequest {
         location: start.clone(), entry_revision, node, interest, previous_focus, dom_generation, focusable: false,
     });
     let interest = ExecutionInterrupt::new();
@@ -1212,7 +1212,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(false)));
     submit(&mut worker, request(ExecutionInterrupt::new(), None, revision));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(true)));
-    submit(&mut worker, Command::Inspector(installed.origin, InspectorCommand::Evaluate(
+    submit(&mut worker, Command::Inspector(installed.page_key, InspectorCommand::Evaluate(
         "history.pushState(1,'','#target');".into(),
     )));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Inspector { evaluated: true, .. }));
@@ -1265,12 +1265,12 @@ window.onhashchange=function(){document.title+=' hashchange';};
 "#.into() }], policy: PolicySet::default(), context: history_event_context(&start, 9) });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     let controls = worker.take_presentation().unwrap().value.history.unwrap().controls;
-    deliver_content_ready(&mut worker, &wake, installed.origin);
-    let reveal = submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 0));
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
+    let reveal = submit(&mut worker, Command::Fragment(installed.page_key, controls, fragment.clone(), false, 0));
     projecting.recv_timeout(WATCHDOG).unwrap();
     assert!(worker.interrupt_turn());
     release.send(()).unwrap();
-    let refused = submit(&mut worker, Command::BeginNavigation(installed.origin, 0, Navigation::New));
+    let refused = submit(&mut worker, Command::BeginNavigation(installed.page_key, 0, Navigation::New));
     let delivered = next(&mut worker, &wake);
     assert_eq!(delivered.ticket, reveal);
     let Completion::HistoryFragment(Some(commit)) = delivered.completion else { panic!("The fragment must stay committed") };
@@ -1279,8 +1279,8 @@ window.onhashchange=function(){document.title+=' hashchange';};
     let rejected = next(&mut worker, &wake);
     assert_eq!(rejected.ticket, refused);
     assert!(matches!(rejected.completion, Completion::Failed(_)));
-    assert_eq!(worker.active_origin(), Some(installed.origin));
-    let timer = submit(&mut worker, Command::Timer(installed.origin));
+    assert_eq!(worker.active_page_key(), Some(installed.page_key));
+    let timer = submit(&mut worker, Command::Timer(installed.page_key));
     assert_eq!(next(&mut worker, &wake).ticket, timer);
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed hashchange");
 }
@@ -1328,9 +1328,9 @@ document.title='ready';
     let view = worker.take_presentation().unwrap().value;
     assert_eq!(view.page, "ready");
     let controls = view.history.unwrap().controls;
-    deliver_content_ready(&mut worker, &wake, installed.origin);
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
 
-    submit(&mut worker, Command::Fragment(installed.origin, controls, fragment.clone(), false, 11));
+    submit(&mut worker, Command::Fragment(installed.page_key, controls, fragment.clone(), false, 11));
     let event = next(&mut worker, &wake);
     let Completion::HistoryFragment(Some(HistoryCommit { target: committed, controls: pre_handler, updated, .. })) = event.completion else {
         panic!("fragment navigation did not commit");
@@ -1344,23 +1344,23 @@ document.title='ready';
     assert!(history.controls.revision() > pre_handler.revision());
     assert_eq!(updated.unwrap().controls, history.controls);
 
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     let view = worker.take_presentation().unwrap().value;
     assert_eq!(view.page, "Pnull#nextmH>#next");
 
-    submit(&mut worker, Command::TraverseSameDocument(installed.origin, history.controls.select(-1).unwrap(), 21));
+    submit(&mut worker, Command::TraverseSameDocument(installed.page_key, history.controls.select(-1).unwrap(), 21));
     let event = next(&mut worker, &wake);
     let Completion::HistoryTraversed(Some(HistoryCommit { target, controls, .. })) = event.completion else { panic!("Back did not commit") };
     assert_eq!(target.location, start);
     assert!(event.timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value.page, "Pnull#nextmH>#nextP7m");
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     let view = worker.take_presentation().unwrap().value;
     assert_eq!(view.page, "Pnull#nextmH>#nextP7mH#updated>");
 
-    submit(&mut worker, Command::TraverseSameDocument(installed.origin, controls.select(0).unwrap(), 21));
+    submit(&mut worker, Command::TraverseSameDocument(installed.page_key, controls.select(0).unwrap(), 21));
     let event = next(&mut worker, &wake);
     assert!(matches!(event.completion, Completion::HistoryTraversed(Some(_))));
     assert_eq!(event.timer_update, Some(None));
@@ -1403,9 +1403,9 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(None)));
     let view = worker.take_presentation().unwrap().value.history.unwrap();
     let selection = view.controls.select(-1).unwrap();
-    let foreign = Origin { tab: other_tab, ..installed.origin };
+    let foreign = PageKey { tab: other_tab, ..installed.page_key };
     assert!(matches!(worker.try_submit(Command::SelectHistory(foreign, selection)), Err((Refusal::Stale, _))));
-    let ticket = submit(&mut worker, Command::SelectHistory(installed.origin, selection));
+    let ticket = submit(&mut worker, Command::SelectHistory(installed.page_key, selection));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, ticket);
     let Completion::HistorySelection(Some(target)) = event.completion else { panic!("history target lost") };
@@ -1497,7 +1497,7 @@ document.title='calls '+descend(64);
     assert!(matches!(event.completion, Completion::Installed(Some(Outcome { errors: 0, .. }))),
         "{:?}", event.completion);
     assert_eq!(worker.take_presentation().unwrap().value, "calls 65");
-    submit(&mut worker, Command::ObserveDocument(installed.origin, Box::new(|doc| {
+    submit(&mut worker, Command::ObserveDocument(installed.page_key, Box::new(|doc| {
         assert_eq!(doc.document.title, "calls 65");
     })));
     next(&mut worker, &wake);
@@ -1518,20 +1518,20 @@ setTimeout(function(){document.title='timer '+descend(64);},0);
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "micro 65");
-    submit(&mut worker, Command::FinishLoading(installed.origin));
+    submit(&mut worker, Command::FinishLoading(installed.page_key));
     next(&mut worker, &wake);
     worker.take_presentation();
-    submit(&mut worker, Command::Startup(installed.origin));
+    submit(&mut worker, Command::Startup(installed.page_key));
     let content = next(&mut worker, &wake);
     assert!(matches!(content.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(content.startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "ready 65");
-    submit(&mut worker, Command::Startup(installed.origin));
+    submit(&mut worker, Command::Startup(installed.page_key));
     let load = next(&mut worker, &wake);
     assert!(matches!(load.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(!load.startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "ready 65");
-    submit(&mut worker, Command::Timer(installed.origin));
+    submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "timer 65");
 }

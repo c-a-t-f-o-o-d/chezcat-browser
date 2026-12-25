@@ -296,8 +296,8 @@ mod tests {
     fn native_page_translated_units_are_matched_fifo_and_surrogate_halves_keep_one_key(){
         let (_session,window,tab)=owners();
         let owner=InputOwner{window,tab,inspector:false};
-        let origin=crate::app::page_worker::Origin{tab,document:7,generation:2};
-        let ticket=|sequence|crate::app::page_input::InputId{origin,sequence};
+        let page_key=crate::app::page_worker::PageKey{tab,document:7,generation:2};
+        let ticket=|sequence|crate::app::page_input::InputId{page_key,sequence};
         let mut routes=InputRoutes::new();
         for (sequence,text) in [(1,"a"),(2,"A"),(3,"𐐷")] {
             routes.translated_for_page(9,0x1e0001,owner,Some(crate::app::page_input::Translation{

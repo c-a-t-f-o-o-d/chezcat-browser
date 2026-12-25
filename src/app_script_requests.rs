@@ -97,8 +97,8 @@ impl App {
         true
     }
     fn finish_native_script_request(&mut self, completion: Completion) {
-        if let Some(origin) = self.native_page_origin() {
-            self.queue_native_completion(page_worker::Command::NetworkResult(origin, completion));
+        if let Some(page_key) = self.native_page_key() {
+            self.queue_native_completion(page_worker::Command::NetworkResult(page_key, completion));
             return;
         }
         let Some(page) = &mut self.scripting else {

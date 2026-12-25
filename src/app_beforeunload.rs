@@ -1,6 +1,6 @@
 //! Browser-owned preflight before replacing or closing a top-level document.
 use super::{App, Location, NavigationKind};
-use super::page_worker::{Command, Origin, Refusal, Ticket};
+use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use crate::javascript::ExecutionInterrupt;
 use crate::http::{FetchMode, Request};
 use crate::session_history::{Traversal, TraversalTarget};
@@ -23,10 +23,10 @@ enum Stage {
     Waiting,
     AwaitingCloseAdmission(Ticket),
     Checking(Ticket),
-    Prompt { owner: Option<Origin>, offered: bool },
+    Prompt { owner: Option<PageKey>, offered: bool },
     ValidateHistory(Traversal),
     ValidatingHistory(Ticket),
-    CloseReady(Option<Origin>),
+    CloseReady(Option<PageKey>),
 }
 
 enum Intent {
@@ -96,7 +96,7 @@ impl App {
 
     fn continue_checked_navigation(&mut self, check: BeforeUnload) {
         let Intent::Navigate(request) = &check.intent else {
-            self.beforeunload = Some(BeforeUnload { stage: Stage::CloseReady(self.native_page_origin()), ..check });
+            self.beforeunload = Some(BeforeUnload { stage: Stage::CloseReady(self.native_page_key()), ..check });
             (self.wake)();
             return;
         };
@@ -192,7 +192,7 @@ impl App {
         let stage = if let Some(admission) = self.prepare_navigation_for_close() {
             Stage::AwaitingCloseAdmission(admission)
         } else if !self.scripts_enabled || !self.document.scripting_enabled {
-            Stage::CloseReady(self.native_page_origin())
+            Stage::CloseReady(self.native_page_key())
         } else if self.native_page_active() {
             // Close must reach the unsaved-work check even when the page
             // is busy. Interrupt the old turn, keeping the document and
@@ -230,9 +230,9 @@ impl App {
             return CloseCheck::Invalid;
         };
         match check.stage {
-            Stage::CloseReady(owner) if owner == self.native_page_origin() && !self.native_navigation_pending() => CloseCheck::Allowed,
+            Stage::CloseReady(owner) if owner == self.native_page_key() && !self.native_navigation_pending() => CloseCheck::Allowed,
             Stage::CloseReady(_) => CloseCheck::Invalid,
-            Stage::Prompt { owner, .. } if owner != self.native_page_origin() => CloseCheck::Invalid,
+            Stage::Prompt { owner, .. } if owner != self.native_page_key() => CloseCheck::Invalid,
             _ => CloseCheck::Pending,
         }
     }
@@ -250,10 +250,10 @@ impl App {
     pub(super) fn take_close_after_rejected_admission(&mut self, ticket: Ticket) -> Option<BeforeUnload> {
         // The worker restores the old owner before delivering a rejection.
         // Keep only the undispatched close waiting for this exact ticket.
-        let owner = self.native_page_origin()?;
+        let owner = self.native_page_key()?;
         let check = self.beforeunload.as_ref()?;
         if !check.is_close() || check.document != self.script_epoch || owner.document != check.document
-            || owner.tab != ticket.origin.tab || owner.generation >= ticket.origin.generation
+            || owner.tab != ticket.page_key.tab || owner.generation >= ticket.page_key.generation
             || !matches!(check.stage, Stage::AwaitingCloseAdmission(expected) if expected == ticket)
         {
             return None;
@@ -270,8 +270,8 @@ impl App {
         if let Some(BeforeUnload { stage: Stage::AwaitingCloseAdmission(ticket), .. }) = &self.beforeunload {
             // No check was dispatched on the old document. Only the exact
             // irrevocable replacement may receive this fresh close check.
-            let owner = ticket.origin;
-            if owner.document != self.script_epoch || self.native_page_origin() != Some(owner) {
+            let owner = ticket.page_key;
+            if owner.document != self.script_epoch || self.native_page_key() != Some(owner) {
                 self.cancel_beforeunload();
                 return true;
             }
@@ -304,7 +304,7 @@ impl App {
         }
         let signal = self.beforeunload.as_ref().unwrap().signal.clone();
         let Some(owner) = self.resume_for_native_input().filter(|owner| owner.document == self.script_epoch) else {
-            if self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch)
+            if self.native_page_key().is_some_and(|owner| owner.document == self.script_epoch)
                 && self.native_page_busy()
             {
                 return false;
@@ -340,13 +340,13 @@ impl App {
         {
             return false;
         }
-        if self.native_page_origin() != Some(ticket.origin) || self.script_epoch != ticket.origin.document {
+        if self.native_page_key() != Some(ticket.page_key) || self.script_epoch != ticket.page_key.document {
             self.cancel_beforeunload();
             return true;
         }
         match result {
             Some(Ok(true)) if self.visibility.visible || self.holding_close_preflight() => {
-                self.beforeunload.as_mut().unwrap().stage = Stage::Prompt { owner: Some(ticket.origin), offered: false };
+                self.beforeunload.as_mut().unwrap().stage = Stage::Prompt { owner: Some(ticket.page_key), offered: false };
             }
             Some(Ok(_)) => {
                 let check = self.beforeunload.take().unwrap();
@@ -368,7 +368,7 @@ impl App {
             return;
         }
         let check = self.beforeunload.as_ref().unwrap();
-        if self.native_page_origin() == Some(ticket.origin) && self.script_epoch == ticket.origin.document
+        if self.native_page_key() == Some(ticket.page_key) && self.script_epoch == ticket.page_key.document
             && target.is_some_and(|target| matches!(&check.intent, Intent::Navigate(request)
                 if matches!(request.kind, NavigationKind::History(index, _) if target.index == index)
                     && target.location == request.location && target.request == request.request)
@@ -396,14 +396,14 @@ impl App {
     pub(super) fn close_preflight_prompt_current(&self, id: u64) -> bool {
         self.beforeunload.as_ref().is_some_and(|check| check.is_close() && check.id == id
             && check.document == self.script_epoch
-            && matches!(check.stage, Stage::Prompt { owner, offered: true } if owner == self.native_page_origin()))
+            && matches!(check.stage, Stage::Prompt { owner, offered: true } if owner == self.native_page_key()))
     }
 
     fn offer_beforeunload_prompt(&mut self, id: u64) -> Option<u64> {
         let check = self.beforeunload.as_ref()?;
         if check.id != id { return None; }
         let Stage::Prompt { owner, offered: false } = check.stage else { return None };
-        if check.document != self.script_epoch || owner != self.native_page_origin() {
+        if check.document != self.script_epoch || owner != self.native_page_key() {
             self.cancel_beforeunload();
             return None;
         }
@@ -419,7 +419,7 @@ impl App {
             return;
         }
         if accepted && (self.visibility.visible || check.is_close())
-            && check.document == self.script_epoch && owner == self.native_page_origin() {
+            && check.document == self.script_epoch && owner == self.native_page_key() {
             let check = self.beforeunload.take().unwrap();
             self.continue_checked_navigation(check);
         } else {

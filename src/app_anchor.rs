@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 /// An opaque, one-shot snapshot of an actual rendered anchor before author code.
 pub(crate) struct AnchorHit {
-    worker:Option<(super::page_worker::Origin,u64,Option<u64>)>,
+    worker:Option<(super::page_worker::PageKey,u64,Option<u64>)>,
     scope:Rc<()>,geometry:Rc<()>,document:u64,source:Location,base:Location,
     node:usize,href:String,download:Option<String>,x:i32,y:i32,
     width:i32,height:i32,scroll:i32,zoom:u32,button:Option<u8>,
@@ -75,7 +75,7 @@ impl App {
             let frame=self.native_input_frame()?;
             let node=frame.viewport.link_node_at(x,page_y)?;
             let href=frame.viewport.link_at(x,page_y)?.to_owned();
-            return Some(AnchorHit{worker:Some((self.native_page_origin()?,frame.revision,frame.dom_generation)),
+            return Some(AnchorHit{worker:Some((self.native_page_key()?,frame.revision,frame.dom_generation)),
                 scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone(),document:self.script_epoch,
                 source:self.location.clone(),base:self.base_location.clone(),node,href,download:None,x,y,width:self.width,height:self.height,
                 scroll:self.scroll,zoom:self.zoom.to_bits(),button});
@@ -111,8 +111,8 @@ impl App {
     }
     pub(crate) fn anchor_context_valid(&self,context:&AnchorContext)->bool{
         let hit=&context.0;
-        if let Some((origin,revision,generation))=hit.worker{
-            return self.native_page_origin()==Some(origin) && self.anchor_source_unchanged(hit,&hit.scope)
+        if let Some((page_key,revision,generation))=hit.worker{
+            return self.native_page_key()==Some(page_key) && self.anchor_source_unchanged(hit,&hit.scope)
                 && Rc::ptr_eq(&hit.geometry,&self.anchor_geometry_scope) && self.base_location==hit.base
                 && (self.width,self.height,self.scroll,self.zoom.to_bits())==(hit.width,hit.height,hit.scroll,hit.zoom)
                 && self.anchor_surface(hit.x,hit.y) && self.native_input_frame().is_some_and(|f|{
@@ -126,9 +126,9 @@ impl App {
     pub(super) fn enqueue_worker_anchor_context(&mut self,context:AnchorContext)->Option<super::page_input::InputId>{
         if !self.anchor_context_valid(&context){return None;}
         let hit=context.0;
-        let (origin,_,generation)=hit.worker?;
+        let (page_key,_,generation)=hit.worker?;
         self.invalidate_platform_requests();
-        self.queue_native_context_link(origin,generation,hit.node,hit.href)
+        self.queue_native_context_link(page_key,generation,hit.node,hit.href)
     }
     pub(crate) fn anchor_context_origin(&self)->AnchorContextOrigin{
         AnchorContextOrigin{scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone()}

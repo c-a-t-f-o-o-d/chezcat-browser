@@ -336,8 +336,8 @@ fn hidden_native_final_close_pumps_messages_until_the_page_owner_retires() {
         edit(|b| b.session.with_tab(owner.tab, |app| {
             app.open(&page);
             app.test_wait_for_native_page();
-            let origin = app.native_page_origin().unwrap();
-            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+            let page_key = app.native_page_key().unwrap();
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |_| {
                 entered.send(()).unwrap();
                 blocked.recv_timeout(Duration::from_secs(5)).unwrap();
             }))).map_err(|(reason, _)| format!("Observation refused: {reason:?}"))

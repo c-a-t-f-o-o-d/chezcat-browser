@@ -2,7 +2,7 @@
 use super::{App, SecretText};
 use crate::app::page_document::PageDocument;
 use crate::app::page_presentation::ViewportRequest;
-use crate::app::page_worker::{Command, Origin, Ticket};
+use crate::app::page_worker::{Command, PageKey, Ticket};
 use crate::javascript::ExecutionInterrupt;
 use crate::navigation::Location;
 use crate::password_forms::FillTarget;
@@ -108,7 +108,7 @@ impl App {
             secret,
             guard: guard.clone(),
         };
-        let command = Command::PasswordFill(basis.origin, Box::new(fill), Box::new(view));
+        let command = Command::PasswordFill(basis.page_key, Box::new(fill), Box::new(view));
         let ticket = self
             .try_native_page_command(command)
             .map_err(|_| "The document is busy. Choose the saved password again.")?;
@@ -197,7 +197,7 @@ impl AuthorizedFill {
             || painted.paint_refused
             || painted.scroll != self.prepared.scroll
             || painted.revision != self.prepared.revision
-            || painted.document_epoch != self.prepared.basis.origin.document
+            || painted.document_epoch != self.prepared.basis.page_key.document
         {
             return Err("The form moved or changed. Choose the saved password again.".into());
         }
@@ -213,12 +213,12 @@ impl AuthorizedFill {
 
     pub(in crate::app) fn apply(
         self,
-        origin: Origin,
+        page_key: PageKey,
         doc: &mut PageDocument,
         mut view: Box<ViewportRequest>,
         signal: &ExecutionInterrupt,
     ) -> Result<(), String> {
-        if origin != self.prepared.basis.origin {
+        if page_key != self.prepared.basis.page_key {
             return Err("The password belongs to another document.".into());
         }
         self.verify(doc, &mut view, signal, None)?;

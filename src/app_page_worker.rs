@@ -21,8 +21,10 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::Instant;
 
+/// Which document of which tab a command or a result is for. This is not the
+/// origin of the document, which decides what its scripts may reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Origin {
+pub(crate) struct PageKey {
     pub(crate) tab: TabId,
     pub(crate) document: u64,
     pub(crate) generation: u64,
@@ -30,7 +32,7 @@ pub(crate) struct Origin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket {
-    pub(crate) origin: Origin,
+    pub(crate) page_key: PageKey,
     pub(crate) sequence: u64,
 }
 
@@ -44,25 +46,25 @@ pub(crate) enum Command<C> {
         policy: PolicySet,
         context: C,
     },
-    FinishLoading(Origin),
-    Timer(Origin),
-    Startup(Origin),
-    Visibility(Origin, bool),
-    BeforeUnload(Origin, ExecutionInterrupt),
-    ValidateBeforeUnloadHistory(Origin, Traversal),
-    Present(Origin),
+    FinishLoading(PageKey),
+    Timer(PageKey),
+    Startup(PageKey),
+    Visibility(PageKey, bool),
+    BeforeUnload(PageKey, ExecutionInterrupt),
+    ValidateBeforeUnloadHistory(PageKey, Traversal),
+    Present(PageKey),
     // Explicit visual input on a stopped page. This has its own paint
     // cancellation token and never changes the document's stopped token.
-    PaintStopped(Origin),
+    PaintStopped(PageKey),
     /// Paint only the moving pictures of the last frame again.
-    Animate(Origin, Box<super::page_motion::Request>),
-    SelectHistory(Origin, Traversal),
-    ScriptHistory(Origin, i32, i32),
-    TraverseSameDocument(Origin, Traversal, i32),
-    Fragment(Origin, TraversalView, crate::navigation::Location, bool, i32),
-    InitialFragment(Origin, crate::navigation::Location, ExecutionInterrupt),
-    FocusFragment(Origin, FragmentFocusRequest),
-    BeginNavigation(Origin, u64, Navigation),
+    Animate(PageKey, Box<super::page_motion::Request>),
+    SelectHistory(PageKey, Traversal),
+    ScriptHistory(PageKey, i32, i32),
+    TraverseSameDocument(PageKey, Traversal, i32),
+    Fragment(PageKey, TraversalView, crate::navigation::Location, bool, i32),
+    InitialFragment(PageKey, crate::navigation::Location, ExecutionInterrupt),
+    FocusFragment(PageKey, FragmentFocusRequest),
+    BeginNavigation(PageKey, u64, Navigation),
     CancelNavigation(PendingNavigation),
     AdmitNavigation {
         pending: PendingNavigation,
@@ -73,36 +75,36 @@ pub(crate) enum Command<C> {
         prior_scroll: i32,
     },
     StartAdmitted {
-        origin: Origin,
+        page_key: PageKey,
         document: Box<Document>,
         sources: Vec<Script>,
         policy: PolicySet,
         context: C,
     },
     InstallNavigation(Box<NavigationInstall<C>>),
-    CollectRequests(Origin),
+    CollectRequests(PageKey),
     Background(Ticket, bool),
-    Media(Origin, super::media_ui::PageMediaCommand),
-    Resource(Origin, Box<super::page_resource_events::ResourceCommand>),
-    NetworkResult(Origin, crate::script_request_core::Completion),
-    FetchBodyReadResult(Origin, u64),
+    Media(PageKey, super::media_ui::PageMediaCommand),
+    Resource(PageKey, Box<super::page_resource_events::ResourceCommand>),
+    NetworkResult(PageKey, crate::script_request_core::Completion),
+    FetchBodyReadResult(PageKey, u64),
     DynamicScript {
-        origin: Origin,
+        page_key: PageKey,
         request: crate::scripting::DynamicScript,
         result: Result<Script, String>,
         storage: Option<crate::script_storage::Lease>,
     },
-    Keyboard(Origin, KeyboardInput),
-    Inspector(Origin, InspectorCommand),
-    NativeInput(Origin, InputRequest),
-    PasswordFill(Origin, Box<super::browser_ui::password_ui::native_fill::AuthorizedFill>, Box<super::page_presentation::ViewportRequest>),
-    Resume(Origin),
+    Keyboard(PageKey, KeyboardInput),
+    Inspector(PageKey, InspectorCommand),
+    NativeInput(PageKey, InputRequest),
+    PasswordFill(PageKey, Box<super::browser_ui::password_ui::native_fill::AuthorizedFill>, Box<super::page_presentation::ViewportRequest>),
+    Resume(PageKey),
     // A stopped document must be able to run its leave check without first
     // painting a viewport the user may never see.
-    ResumeForNavigation(Origin),
-    ResumeCommitted(Origin),
+    ResumeForNavigation(PageKey),
+    ResumeCommitted(PageKey),
     #[cfg(test)]
-    ObserveDocument(Origin, Box<dyn FnOnce(&PageDocument) + Send>),
+    ObserveDocument(PageKey, Box<dyn FnOnce(&PageDocument) + Send>),
 }
 
 pub(crate) struct FragmentFocusRequest {
@@ -389,14 +391,14 @@ impl PageWorkers {
         mut present: impl FnMut(&PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> io::Result<PageWorker<C, P>> {
         self.spawn_local(tab, queue_capacity, wake, |_, _| {}, move || Some((
-            move |context: C, page: &mut Page, document: &Document, _: Origin| configure(context, page, document),
-            move |doc: &mut PageDocument, signal: &ExecutionInterrupt, _: Origin| present(doc, signal),
+            move |context: C, page: &mut Page, document: &Document, _: PageKey| configure(context, page, document),
+            move |doc: &mut PageDocument, signal: &ExecutionInterrupt, _: PageKey| present(doc, signal),
             None,
         )))
     }
 
-    pub(super) fn broadcast_deadline(&self, origin: Origin) -> Option<Instant> {
-        self.0.broadcasts.native_deadline(BroadcastDocument { tab: origin.tab, epoch: origin.document })
+    pub(super) fn broadcast_deadline(&self, page_key: PageKey) -> Option<Instant> {
+        self.0.broadcasts.native_deadline(BroadcastDocument { tab: page_key.tab, epoch: page_key.document })
     }
 
     /// Starts a persistent per-tab history authority on the page thread. A
@@ -444,22 +446,22 @@ impl PageWorkers {
             let history = WorkerHistory::new(shared);
             let traversal_history = history.clone();
             Some((
-                move |context: PageStartup<'static>, page: &mut Page, doc: &Document, origin: Origin| {
-                    if context.document_epoch() != origin.document {
+                move |context: PageStartup<'static>, page: &mut Page, doc: &Document, page_key: PageKey| {
+                    if context.document_epoch() != page_key.document {
                         return Err("Startup context belongs to another document.".into());
                     }
-                    if !page_history.borrow().current().is_some_and(|entry| entry.document == origin.document) {
+                    if !page_history.borrow().current().is_some_and(|entry| entry.document == page_key.document) {
                         return Err("Page history has no committed entry for this document.".into());
                     }
                     context.bind(page, doc, &page_history);
                     page.attach_session_broadcast(broadcasts.document(
-                        BroadcastDocument { tab: origin.tab, epoch: origin.document }, broadcast_wake.clone(),
+                        BroadcastDocument { tab: page_key.tab, epoch: page_key.document }, broadcast_wake.clone(),
                     ));
                     Ok(())
                 },
-                move |doc: &mut PageDocument, signal: &ExecutionInterrupt, origin: Origin| {
+                move |doc: &mut PageDocument, signal: &ExecutionInterrupt, page_key: PageKey| {
                     let page = present(doc, signal)?;
-                    let history = history.presentation(origin);
+                    let history = history.presentation(page_key);
                     if history.is_some() {
                         // This owner has projected the committed stack. Leaving
                         // the inline host-change flag set invents a due Timer
@@ -483,8 +485,8 @@ impl PageWorkers {
     where
         C: Send + 'static,
         P: Send + 'static,
-        F: FnMut(C, &mut Page, &Document, Origin) -> Result<(), String> + 'static,
-        G: FnMut(&mut PageDocument, &ExecutionInterrupt, Origin) -> Result<P, String> + 'static,
+        F: FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String> + 'static,
+        G: FnMut(&mut PageDocument, &ExecutionInterrupt, PageKey) -> Result<P, String> + 'static,
     {
         if queue_capacity == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The page command capacity is zero."));
@@ -546,13 +548,13 @@ impl PageWorkers {
                     turn
                 };
                 let stopped_paint = matches!(command, Command::PaintStopped(_));
-                if let Some(page) = live.as_mut().filter(|(epoch, _)| !stopped_paint && *epoch == ticket.origin.document)
+                if let Some(page) = live.as_mut().filter(|(epoch, _)| !stopped_paint && *epoch == ticket.page_key.document)
                     .and_then(|(_, doc)| doc.scripting.as_mut()) {
                     // A committed event still observes generation Stop.
                     page.set_execution_interrupt(if committed_event { signal.clone() } else { turn.clone() });
                 }
-                let mut bind = |context, page: &mut Page, document: &Document, origin| {
-                    configure(context, page, document, origin)?;
+                let mut bind = |context, page: &mut Page, document: &Document, page_key| {
+                    configure(context, page, document, page_key)?;
                     page.set_execution_interrupt(turn.clone());
                     Ok(())
                 };
@@ -579,7 +581,7 @@ impl PageWorkers {
                         if !view.load(Ordering::Acquire) { return true; }
                         pending = incoming.try_recv().ok();
                         pending.as_ref().is_some_and(|next| match &next.command {
-                            Command::NativeInput(origin, input) if *origin == ticket.origin =>
+                            Command::NativeInput(page_key, input) if *page_key == ticket.page_key =>
                                 input.hover_basis().is_some_and(|(next_generation, next_view)|
                                     generation == next_generation && Arc::ptr_eq(view, next_view)),
                             _ => false,
@@ -593,19 +595,19 @@ impl PageWorkers {
                     Command::NativeInput(_, input) => input.key_down_for_text(),
                     _ => None,
                 };
-                if let Command::NativeInput(origin, input) = &mut command {
+                if let Command::NativeInput(page_key, input) = &mut command {
                     // The same gesture stays in FIFO order. The latest frame
                     // of this worker can supply a current hit without another
                     // layout or a round trip, also after the window took the
                     // frame. The ordinary input view and DOM checks follow.
-                    let generation = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document)
+                    let generation = live.as_ref().filter(|(epoch, _)| *epoch == ticket.page_key.document)
                         .and_then(|(_, doc)| doc.scripting.as_ref())
                         .filter(|page| !page.has_navigation_request())
                         .and_then(Page::dom_commit_generation);
                     if let Some(generation) = generation.filter(|generation| {
-                        *origin == ticket.origin && !turn.is_cancelled() && input.background_needs_fresh_hit(*generation)
+                        *page_key == ticket.page_key && !turn.is_cancelled() && input.background_needs_fresh_hit(*generation)
                     }) {
-                        if last_frame.is_some_and(|frame| frame.origin == ticket.origin) {
+                        if last_frame.is_some_and(|frame| frame.page_key == ticket.page_key) {
                             refresh_hit(input, generation);
                         }
                     }
@@ -622,7 +624,7 @@ impl PageWorkers {
                 if committed_event {
                     // Navigation can still preempt this task's frame projection.
                     active_turn.store(ticket.sequence, Ordering::Release);
-                    if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document)
+                    if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.page_key.document)
                         .and_then(|(_, doc)| doc.scripting.as_mut()) {
                         page.set_execution_interrupt(turn.clone());
                     }
@@ -638,7 +640,7 @@ impl PageWorkers {
                 // this unchanged keydown can publish the next frame itself.
                 let project_with_text = key_for_text.is_some_and(|key| {
                     if !needs_presentation || turn.is_cancelled()
-                        || last_frame.is_none_or(|frame| frame.origin != ticket.origin)
+                        || last_frame.is_none_or(|frame| frame.page_key != ticket.page_key)
                         || !matches!(&completion, Completion::NativeInput(result)
                             if !result.outcome.prevented && !result.outcome.layout_changed
                                 && result.outcome.errors == 0 && result.effect.is_none())
@@ -650,7 +652,7 @@ impl PageWorkers {
                     pending = incoming.try_recv().ok();
                     pending.as_ref().is_some_and(|next| {
                         !next.signal.is_cancelled() && matches!(&next.command,
-                            Command::NativeInput(origin, input) if *origin == ticket.origin
+                            Command::NativeInput(page_key, input) if *page_key == ticket.page_key
                                 && input.is_text_for_key(key))
                     })
                 });
@@ -659,8 +661,8 @@ impl PageWorkers {
                         doc.scripting.as_ref().and_then(Page::next_timer_deadline)
                     });
                 } else if needs_presentation && !skipped_paint && !turn.is_cancelled() {
-                    if let Some((_, doc)) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.origin.document) {
-                        match present(doc, &turn, ticket.origin) {
+                    if let Some((_, doc)) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.page_key.document) {
+                        match present(doc, &turn, ticket.page_key) {
                             Ok(value) if !turn.is_cancelled() => {
                                 timer_update = Some(doc.scripting.as_ref().and_then(Page::next_timer_deadline));
                                 let view = Presentation { ticket, value };
@@ -682,7 +684,7 @@ impl PageWorkers {
                 )) {
                     // Handlers may schedule or cancel callbacks. A deferred
                     // projection must not lose a timer on the retained page.
-                    if let Some((_, doc)) = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document) {
+                    if let Some((_, doc)) = live.as_ref().filter(|(epoch, _)| *epoch == ticket.page_key.document) {
                         timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
                     }
                 }
@@ -698,7 +700,7 @@ impl PageWorkers {
                     // A navigation gesture may only interrupt this turn. If
                     // it is refused, the same owner can resume unstarted work.
                     if !signal.is_cancelled() {
-                        timer_update = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document)
+                        timer_update = live.as_ref().filter(|(epoch, _)| *epoch == ticket.page_key.document)
                             .and_then(|(_, doc)| doc.scripting.as_ref())
                             .and_then(|page| {
                                 if committed_event {
@@ -712,7 +714,7 @@ impl PageWorkers {
                 // Admission reserves space for this exact event before sending a command.
                 active_turn.store(0, Ordering::Release);
                 let startup_task_pending = !signal.is_cancelled() && live.as_ref()
-                    .filter(|(epoch, _)| *epoch == ticket.origin.document)
+                    .filter(|(epoch, _)| *epoch == ticket.page_key.document)
                     .and_then(|(_, doc)| doc.scripting.as_ref())
                     .is_some_and(Page::native_startup_task_pending);
                 sent.fetch_add(1, Ordering::Release);
@@ -777,17 +779,17 @@ pub(crate) struct PageWorker<C, P> {
     // credits still belong to cancelled work. Payloads remain in the input FIFO.
     deferred_resume: Option<Envelope<C>>,
     pending_install: Option<Ticket>,
-    prior_document: Option<(Origin, ExecutionInterrupt)>,
-    starting_admitted: Option<Origin>,
+    prior_document: Option<(PageKey, ExecutionInterrupt)>,
+    starting_admitted: Option<PageKey>,
     sequence: u64,
     initial_generation: Option<u64>,
-    active: Option<(Origin, ExecutionInterrupt)>,
+    active: Option<(PageKey, ExecutionInterrupt)>,
 }
 
 impl<C, P> PageWorker<C, P> {
     pub(super) fn retire_on_close(self, document: u64) -> Option<Receiver<()>> {
-        let owns_document = self.active_origin().is_some_and(|origin| origin.document == document)
-            || self.prior_document.as_ref().is_some_and(|(origin, _)| origin.document == document);
+        let owns_document = self.active_page_key().is_some_and(|page_key| page_key.document == document)
+            || self.prior_document.as_ref().is_some_and(|(page_key, _)| page_key.document == document);
         if !owns_document {
             return None;
         }
@@ -839,12 +841,12 @@ impl<C, P> PageWorker<C, P> {
     pub(super) fn busy_besides(&self, idle: usize) -> bool { self.outstanding > idle || self.deferred_resume.is_some() }
     pub(super) fn result_waits(&self) -> bool { self.waiting.load(Ordering::Acquire) != 0 }
     pub(super) fn outstanding(&self) -> usize { self.outstanding }
-    pub(crate) fn active_origin(&self) -> Option<Origin> {
-        self.active.as_ref().map(|(origin, _)| *origin)
+    pub(crate) fn active_page_key(&self) -> Option<PageKey> {
+        self.active.as_ref().map(|(page_key, _)| *page_key)
     }
 
-    pub(crate) fn stop(&self, origin: Origin) -> bool {
-        if let Some((_, signal)) = self.active.as_ref().filter(|(current, _)| *current == origin) {
+    pub(crate) fn stop(&self, page_key: PageKey) -> bool {
+        if let Some((_, signal)) = self.active.as_ref().filter(|(current, _)| *current == page_key) {
             signal.cancel();
             if let Some((_, paint)) = &self.stopped_paint { paint.cancel(); }
             return true;
@@ -861,8 +863,8 @@ impl<C, P> PageWorker<C, P> {
         if self.pending_install.is_some() && matches!(&command, Command::InitialFragment(..)) {
             return Err((Refusal::Busy, command));
         }
-        if let Some(origin) = self.starting_admitted {
-            if self.pending_install.is_some() || !matches!(&command, Command::StartAdmitted { origin: next, .. } if *next == origin) {
+        if let Some(page_key) = self.starting_admitted {
+            if self.pending_install.is_some() || !matches!(&command, Command::StartAdmitted { page_key: next, .. } if *next == page_key) {
                 return Err((Refusal::Busy, command));
             }
         } else if starting { return Err((Refusal::Stale, command)); }
@@ -872,54 +874,54 @@ impl<C, P> PageWorker<C, P> {
         let replacing = installed || resume;
         let document = match &command {
             Command::AdmitNavigation { pending, document_epoch, .. } => {
-                if self.active_origin() != Some(pending.origin) || *document_epoch <= pending.origin.document {
+                if self.active_page_key() != Some(pending.page_key) || *document_epoch <= pending.page_key.document {
                     return Err((Refusal::Stale, command));
                 }
                 if self.pending_install.is_some() { return Err((Refusal::Busy, command)); }
                 *document_epoch
             }
-            Command::StartAdmitted { origin, .. } => origin.document,
+            Command::StartAdmitted { page_key, .. } => page_key.document,
             #[cfg(test)]
-            Command::ObserveDocument(origin, _) => {
-                if self.active_origin() != Some(*origin) { return Err((Refusal::Stale, command)); }
-                origin.document
+            Command::ObserveDocument(page_key, _) => {
+                if self.active_page_key() != Some(*page_key) { return Err((Refusal::Stale, command)); }
+                page_key.document
             }
             Command::InstallNavigation(next) => {
-                if self.active_origin() != Some(next.pending.origin) || next.epoch <= next.pending.origin.document {
+                if self.active_page_key() != Some(next.pending.page_key) || next.epoch <= next.pending.page_key.document {
                     return Err((Refusal::Stale, command));
                 }
                 if self.pending_install.is_some() { return Err((Refusal::Busy, command)); }
                 next.epoch
             }
             Command::Install { document_epoch, .. } => {
-                if self.active_origin().is_some_and(|origin| *document_epoch <= origin.document) {
+                if self.active_page_key().is_some_and(|page_key| *document_epoch <= page_key.document) {
                     return Err((Refusal::Stale, command));
                 }
                 // A parsed document can be large. Admit only one pending installation per tab.
                 if self.pending_install.is_some() { return Err((Refusal::Busy, command)) }
                 *document_epoch
             }
-            Command::FinishLoading(origin) | Command::Timer(origin) | Command::Startup(origin)
-            | Command::Visibility(origin, _) | Command::CollectRequests(origin)
-            | Command::Present(origin) | Command::PaintStopped(origin) | Command::Animate(origin, _) | Command::BeforeUnload(origin, _)
-            | Command::ValidateBeforeUnloadHistory(origin, _)
-            | Command::NetworkResult(origin, _) | Command::FetchBodyReadResult(origin, _)
-            | Command::DynamicScript { origin, .. } | Command::SelectHistory(origin, _)
-            | Command::Background(Ticket { origin, .. }, _) | Command::Resource(origin, _) | Command::Media(origin, _)
-            | Command::ScriptHistory(origin, _, _) | Command::TraverseSameDocument(origin, _, _)
-            | Command::Fragment(origin, ..) | Command::InitialFragment(origin, ..) | Command::FocusFragment(origin, ..)
-            | Command::BeginNavigation(origin, _, _) | Command::CancelNavigation(PendingNavigation { origin, .. })
-            | Command::Keyboard(origin, _) | Command::Inspector(origin, _) | Command::NativeInput(origin, _) | Command::PasswordFill(origin, _, _)
-            | Command::Resume(origin) | Command::ResumeForNavigation(origin) | Command::ResumeCommitted(origin) => {
+            Command::FinishLoading(page_key) | Command::Timer(page_key) | Command::Startup(page_key)
+            | Command::Visibility(page_key, _) | Command::CollectRequests(page_key)
+            | Command::Present(page_key) | Command::PaintStopped(page_key) | Command::Animate(page_key, _) | Command::BeforeUnload(page_key, _)
+            | Command::ValidateBeforeUnloadHistory(page_key, _)
+            | Command::NetworkResult(page_key, _) | Command::FetchBodyReadResult(page_key, _)
+            | Command::DynamicScript { page_key, .. } | Command::SelectHistory(page_key, _)
+            | Command::Background(Ticket { page_key, .. }, _) | Command::Resource(page_key, _) | Command::Media(page_key, _)
+            | Command::ScriptHistory(page_key, _, _) | Command::TraverseSameDocument(page_key, _, _)
+            | Command::Fragment(page_key, ..) | Command::InitialFragment(page_key, ..) | Command::FocusFragment(page_key, ..)
+            | Command::BeginNavigation(page_key, _, _) | Command::CancelNavigation(PendingNavigation { page_key, .. })
+            | Command::Keyboard(page_key, _) | Command::Inspector(page_key, _) | Command::NativeInput(page_key, _) | Command::PasswordFill(page_key, _, _)
+            | Command::Resume(page_key) | Command::ResumeForNavigation(page_key) | Command::ResumeCommitted(page_key) => {
                 if replacing && self.prior_document.is_some() {
                     return Err((Refusal::Busy, command));
                 }
-                let Some((_, signal)) = self.active.as_ref().filter(|(active, _)| active == origin) else {
+                let Some((_, signal)) = self.active.as_ref().filter(|(active, _)| active == page_key) else {
                     return Err((Refusal::Stale, command));
                 };
                 if (replacing || stopped_paint) && !signal.is_cancelled() { return Err((Refusal::AlreadyRunning, command)) }
                 if !replacing && !stopped_paint && signal.is_cancelled() { return Err((Refusal::Stopped, command)) }
-                origin.document
+                page_key.document
             }
         };
         // Only a fresh resume of the stopped owner may replace an unsent,
@@ -930,17 +932,17 @@ impl<C, P> PageWorker<C, P> {
         let defer = self.outstanding == self.capacity || self.deferred_resume.is_some();
         if defer && (!resume || self.pending_install.is_some()) { return Err((Refusal::Busy, command)) }
         let Some(sequence) = self.sequence.checked_add(1) else { return Err((Refusal::Exhausted, command)) };
-        let (origin, signal) = if replacing {
+        let (page_key, signal) = if replacing {
             let generation = match self.initial_generation.take().map_or_else(|| self.pool.next_generation(), Ok) {
                 Ok(id) => id, Err(reason) => return Err((reason, command)),
             };
-            (Origin { tab: self.tab, document, generation }, ExecutionInterrupt::new())
+            (PageKey { tab: self.tab, document, generation }, ExecutionInterrupt::new())
         } else if stopped_paint {
-            (self.active_origin().expect("Checked stopped owner"), ExecutionInterrupt::new())
+            (self.active_page_key().expect("Checked stopped owner"), ExecutionInterrupt::new())
         } else {
             self.active.as_ref().expect("Checked active page").clone()
         };
-        let ticket = Ticket { origin, sequence };
+        let ticket = Ticket { page_key, sequence };
         #[cfg(test)]
         let label = command.trace_label();
         if defer {
@@ -950,7 +952,7 @@ impl<C, P> PageWorker<C, P> {
             if let Some((_, paint)) = self.stopped_paint.take() { paint.cancel(); }
             // Resume's source signal was already cancelled and its generation
             // validated. Subsequent fresh input can now use its real successor.
-            self.active = Some((origin, signal));
+            self.active = Some((page_key, signal));
             self.sequence = sequence;
             return Ok(ticket);
         }
@@ -965,13 +967,13 @@ impl<C, P> PageWorker<C, P> {
                     self.stopped_paint = Some((ticket, signal.clone()));
                 }
                 if replacing {
-                    if let Some(previous) = self.active.replace((origin, signal)) {
+                    if let Some(previous) = self.active.replace((page_key, signal)) {
                         previous.1.cancel();
                         if installed { self.prior_document = Some(previous); }
                     }
                 }
                 if installed || starting { self.pending_install = Some(ticket) }
-                if admitting { self.starting_admitted = Some(origin); }
+                if admitting { self.starting_admitted = Some(page_key); }
                 if starting { self.starting_admitted = None; }
                 self.sequence = sequence;
                 self.outstanding += 1;
@@ -1008,13 +1010,13 @@ impl<C, P> PageWorker<C, P> {
                 self.pending_install = None;
                 let prior = self.prior_document.take();
                 if matches!(event.completion, Completion::NavigationRejected(_))
-                    && self.active_origin() == Some(event.ticket.origin) {
+                    && self.active_page_key() == Some(event.ticket.page_key) {
                     self.starting_admitted = None;
                     self.active = prior;
                     return Ok(Some(event));
                 }
             }
-            if let Some((_, signal)) = self.active.as_ref().filter(|(origin, _)| *origin == event.ticket.origin) {
+            if let Some((_, signal)) = self.active.as_ref().filter(|(page_key, _)| *page_key == event.ticket.page_key) {
                 if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted(_)) {
                     // An explicit redraw has its own cancellation token. Keep
                     // its result (including rendering errors), never its jobs.
@@ -1033,9 +1035,9 @@ impl<C, P> PageWorker<C, P> {
     }
 
     pub(crate) fn take_presentation(&self) -> Option<Presentation<P>> {
-        let (origin, signal) = self.active.as_ref()?;
+        let (page_key, signal) = self.active.as_ref()?;
         self.published.try_lock().ok()?.take()
-            .filter(|view| view.ticket.origin == *origin && (!signal.is_cancelled()
+            .filter(|view| view.ticket.page_key == *page_key && (!signal.is_cancelled()
                 || self.stopped_paint.as_ref().is_some_and(|(ticket, paint)|
                     *ticket == view.ticket && !paint.is_cancelled())))
     }
@@ -1049,7 +1051,7 @@ impl<C, P> Drop for PageWorker<C, P> {
 }
 
 fn commit_history_location(
-    doc: &mut PageDocument, history: &WorkerHistory, origin: Origin, mut target: TraversalTarget,
+    doc: &mut PageDocument, history: &WorkerHistory, page_key: PageKey, mut target: TraversalTarget,
     controls: TraversalView, changed: bool, fragment_navigation: bool, signal: &ExecutionInterrupt,
 ) -> HistoryCommit {
     if let Some(page) = &mut doc.scripting {
@@ -1074,7 +1076,7 @@ fn commit_history_location(
     };
     // A handler can mutate the active entry before App sees this completion,
     // even when the separate viewport projection fails.
-    let updated = history.presentation(origin)
+    let updated = history.presentation(page_key)
         .filter(|view| view.controls.revision() > controls.revision());
     HistoryCommit { target, controls, updated, fragment_target }
 }
@@ -1100,46 +1102,46 @@ fn retire_replaced_document(
 
 fn run<C>(
     live: &mut Option<(u64, PageDocument)>,
-    admitted: &mut Option<(Origin, Option<u64>)>,
+    admitted: &mut Option<(PageKey, Option<u64>)>,
     ticket: Ticket,
     signal: &ExecutionInterrupt,
     command: Command<C>,
-    configure: &mut impl FnMut(C, &mut Page, &Document, Origin) -> Result<(), String>,
+    configure: &mut impl FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String>,
     history: Option<&WorkerHistory>,
     input_state: &mut InputState,
 ) -> Result<Completion, String> {
-    let origin = ticket.origin;
+    let page_key = ticket.page_key;
     let (command, retag, history_committed) = match command {
         Command::AdmitNavigation { pending, location, request, redirected, prior_scroll, .. } => {
-            if signal.is_cancelled() || !live.as_ref().is_some_and(|(epoch, _)| *epoch == pending.origin.document) {
+            if signal.is_cancelled() || !live.as_ref().is_some_and(|(epoch, _)| *epoch == pending.page_key.document) {
                 return Ok(Completion::NavigationRejected("The source document retired before navigation admission.".into()));
             }
             let Some(history) = history else { return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into())); };
-            let committed = match history.commit(pending, origin, &location, &request, redirected, prior_scroll, |mode| {
+            let committed = match history.commit(pending, page_key, &location, &request, redirected, prior_scroll, |mode| {
                 retire_replaced_document(live.as_mut().unwrap(), mode)
             }) {
                 Ok(committed) => committed,
                 Err(error) => return Ok(Completion::NavigationRejected(error)),
             };
             *live = None;
-            *admitted = Some((origin, committed.previous_document));
+            *admitted = Some((page_key, committed.previous_document));
             return Ok(Completion::NavigationAdmitted(committed.reload_mode));
         }
-        Command::StartAdmitted { origin: expected, document, sources, policy, context } => {
-            if !admitted.as_ref().is_some_and(|(identity, _)| *identity == expected && expected == origin) {
+        Command::StartAdmitted { page_key: expected, document, sources, policy, context } => {
+            if !admitted.as_ref().is_some_and(|(identity, _)| *identity == expected && expected == page_key) {
                 return Err("The startup belongs to another admitted navigation.".into());
             }
-            let (_, previous) = admitted.take().expect("checked admitted origin");
-            (Command::Install { document_epoch: origin.document, document, sources, policy, context }, previous, true)
+            let (_, previous) = admitted.take().expect("checked admitted page");
+            (Command::Install { document_epoch: page_key.document, document, sources, policy, context }, previous, true)
         }
         Command::InstallNavigation(next) => {
-            if signal.is_cancelled() || !live.as_ref().is_some_and(|(epoch, _)| *epoch == next.pending.origin.document) {
+            if signal.is_cancelled() || !live.as_ref().is_some_and(|(epoch, _)| *epoch == next.pending.page_key.document) {
                 return Ok(Completion::NavigationRejected("The source document retired before navigation commit.".into()));
             }
             let Some(history) = history else {
                 return Ok(Completion::NavigationRejected("This tab has no worker-owned session history.".into()));
             };
-            let committed = match history.commit(next.pending, origin, &next.location, &next.request, next.redirected, next.prior_scroll, |mode| {
+            let committed = match history.commit(next.pending, page_key, &next.location, &next.request, next.redirected, next.prior_scroll, |mode| {
                 retire_replaced_document(live.as_mut().unwrap(), mode)
             }) {
                 Ok(committed) => committed,
@@ -1160,7 +1162,7 @@ fn run<C>(
         let scripting = if next.document.scripting_enabled { next.start_scripting() } else { None };
         let outcome = if let Some(mut page) = scripting {
             page.set_execution_interrupt(signal.clone());
-            configure(context, &mut page, &next.document, origin)?;
+            configure(context, &mut page, &next.document, page_key)?;
             if signal.is_cancelled() {
                 next.scripting = Some(page);
                 None
@@ -1171,12 +1173,12 @@ fn run<C>(
             next.autofocus = policy.check_script_sandbox().is_ok();
             None
         };
-        *live = Some((origin.document, next));
-        if let (Some(previous), Some(history)) = (retag, history) { history.finish(previous, origin.document)?; }
+        *live = Some((page_key.document, next));
+        if let (Some(previous), Some(history)) = (retag, history) { history.finish(previous, page_key.document)?; }
         if signal.is_cancelled() { return Ok(Completion::Retired); }
         return Ok(Completion::Installed(outcome));
     }
-    let (_, doc) = live.as_mut().filter(|(epoch, _)| *epoch == origin.document)
+    let (_, doc) = live.as_mut().filter(|(epoch, _)| *epoch == page_key.document)
         .ok_or("The page did not finish installing.")?;
     match command {
         Command::Resume(_) | Command::ResumeForNavigation(_) | Command::ResumeCommitted(_) => {
@@ -1215,7 +1217,7 @@ fn run<C>(
             if preflight.is_cancelled() { return Ok(Completion::Retired); }
             // A handler can change same-document history. Supply the exact
             // committed view for revalidation independently of layout.
-            let view = history.and_then(|history| history.presentation(origin));
+            let view = history.and_then(|history| history.presentation(page_key));
             Ok(Completion::BeforeUnload(result, view))
         }
         Command::Present(_) | Command::PaintStopped(_) => Ok(Completion::Presented { projected: false }),
@@ -1228,13 +1230,13 @@ fn run<C>(
         Command::ScriptHistory(_, delta, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let result = if delta == 0 {
-                history.presentation(origin).map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::Reload)
+                history.presentation(page_key).map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::Reload)
             } else {
-                match history.select_delta(origin, delta)? {
+                match history.select_delta(page_key, delta)? {
                     Some((target, _, true)) => {
-                        let commit = history.traverse_same_document(origin, target.selection, scroll)?
+                        let commit = history.traverse_same_document(page_key, target.selection, scroll)?
                             .map(|(target, controls, changed)| {
-                                commit_history_location(doc, history, origin, target, controls, changed, false, signal)
+                                commit_history_location(doc, history, page_key, target, controls, changed, false, signal)
                             });
                         commit.map_or(ScriptHistoryResult::Noop, ScriptHistoryResult::SameDocument)
                     }
@@ -1246,31 +1248,31 @@ fn run<C>(
         }
         Command::SelectHistory(_, selection) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
-            let target = history.select(origin, selection)?;
+            let target = history.select(page_key, selection)?;
             Ok(Completion::HistorySelection(target))
         }
         Command::ValidateBeforeUnloadHistory(_, selection) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
-            Ok(Completion::BeforeUnloadHistory(history.select(origin, selection)?))
+            Ok(Completion::BeforeUnloadHistory(history.select(page_key, selection)?))
         }
         Command::TraverseSameDocument(_, selection, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
-            let target = history.traverse_same_document(origin, selection, scroll)?;
+            let target = history.traverse_same_document(page_key, selection, scroll)?;
             Ok(Completion::HistoryTraversed(target.map(|(target, controls, changed)| {
-                commit_history_location(doc, history, origin, target, controls, changed, false, signal)
+                commit_history_location(doc, history, page_key, target, controls, changed, false, signal)
             })))
         }
         Command::Fragment(_, observed, location, replace, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
-            let target = history.fragment(origin, observed, location, replace, scroll)?;
+            let target = history.fragment(page_key, observed, location, replace, scroll)?;
             Ok(Completion::HistoryFragment(target.map(|(target, controls, changed)| {
-                commit_history_location(doc, history, origin, target, controls, changed, true, signal)
+                commit_history_location(doc, history, page_key, target, controls, changed, true, signal)
             })))
         }
         Command::FocusFragment(_, request) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             if signal.is_cancelled() || request.interest.is_cancelled()
-                || history.active_entry_revision(origin, &request.location) != Some(request.entry_revision)
+                || history.active_entry_revision(page_key, &request.location) != Some(request.entry_revision)
                 || doc.document.fragment_target.get() != Some(request.node)
                 || doc.document.native_focus.get() != request.previous_focus
                 || doc.scripting.as_ref().and_then(Page::dom_commit_generation) != request.dom_generation
@@ -1301,16 +1303,16 @@ fn run<C>(
             let history = history.ok_or("This page worker has no session history authority.")?;
             let Some(fragment) = location.fragment.as_deref() else { return Ok(Completion::InitialFragment(None)); };
             if interest.is_cancelled() { return Ok(Completion::InitialFragment(None)); }
-            let Some(selection_entry_revision) = history.active_entry_revision(origin, &location) else {
+            let Some(selection_entry_revision) = history.active_entry_revision(page_key, &location) else {
                 return Ok(Completion::InitialFragment(None));
             };
             let target = reveal_fragment(doc, Some(fragment), signal);
-            let commit = history.presentation(origin).map(|history| InitialFragmentCommit { target, history, selection_entry_revision });
+            let commit = history.presentation(page_key).map(|history| InitialFragmentCommit { target, history, selection_entry_revision });
             Ok(Completion::InitialFragment(commit))
         }
         Command::BeginNavigation(_, request, action) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
-            let (token, controls) = history.begin(origin, request, action)?;
+            let (token, controls) = history.begin(page_key, request, action)?;
             Ok(Completion::NavigationPending(token, controls))
         }
         Command::Media(_, command) => Ok(Completion::Media(super::media_ui::run_page_media(doc, command))),
@@ -1318,14 +1320,14 @@ fn run<C>(
         Command::CancelNavigation(token) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
             let cancelled = history.cancel(token);
-            Ok(Completion::NavigationCancelled(cancelled, history.presentation(origin).map(|view| view.controls)))
+            Ok(Completion::NavigationCancelled(cancelled, history.presentation(page_key).map(|view| view.controls)))
         }
         Command::CollectRequests(_) => {
             let requests = doc.scripting.as_mut().map(Page::take_worker_browser_requests);
             // Author navigation can follow a synchronous history mutation even
             // when the viewport cannot publish a new frame.
             let committed = requests.as_ref().filter(|batch| batch.navigation.is_some())
-                .and_then(|_| history.and_then(|owner| owner.presentation(origin)));
+                .and_then(|_| history.and_then(|owner| owner.presentation(page_key)));
             Ok(Completion::Requests(requests, committed))
         }
         Command::NetworkResult(_, result) => {
@@ -1345,7 +1347,7 @@ fn run<C>(
         Command::PasswordFill(source, fill, view) => {
             let committed = history.and_then(|owner| owner.presentation(source));
             let result = if committed.is_some_and(|p| p.address == fill.current().display()) {
-                fill.apply(origin,doc,view,signal)
+                fill.apply(page_key,doc,view,signal)
             } else {
                 Err("The sign-in page has changed.".into())
             };

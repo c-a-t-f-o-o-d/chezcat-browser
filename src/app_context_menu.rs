@@ -11,7 +11,7 @@ pub(crate) struct PageContext {
     origin: AnchorContextOrigin,
     document: u64,
     location: Location,
-    worker: Option<page_worker::Origin>,
+    worker: Option<page_worker::PageKey>,
     back: Option<Traversal>,
     forward: Option<Traversal>,
     loading: bool,
@@ -56,13 +56,13 @@ impl App {
         }
         let history = self.history_controls();
         Some(PageContext { origin, document: self.script_epoch, location: self.location.clone(),
-            worker: self.native_page_origin(), back: history.select(-1), forward: history.select(1),
+            worker: self.native_page_key(), back: history.select(-1), forward: history.select(1),
             loading })
     }
 
     pub(crate) fn run_page_context(&mut self, context: PageContext, command: PageCommand) -> bool {
         if !self.anchor_context_origin_valid(&context.origin) || self.script_epoch != context.document
-            || self.location != context.location || self.native_page_origin() != context.worker
+            || self.location != context.location || self.native_page_key() != context.worker
             || self.view != View::Page || self.menu || self.browser_panel.is_some()
             || self.downloads_open() || self.bookmark_popup_open() || self.select_popup.is_some() {
             return false;

@@ -1,6 +1,6 @@
 //! Synchronize displayed App metadata after already committed same-document history changes.
 use super::*;
-use super::page_worker::{Command, FragmentFocusRequest, HistoryCommit, HistoryReturn, InitialFragmentCommit, Origin, Refusal, Ticket};
+use super::page_worker::{Command, FragmentFocusRequest, HistoryCommit, HistoryReturn, InitialFragmentCommit, PageKey, Refusal, Ticket};
 use super::page_worker_history::Navigation;
 use super::session::TabId;
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
@@ -14,11 +14,11 @@ pub(super) enum HistorySlot {
 pub(super) struct RemoteHistory {
     tab: TabId,
     identity: Arc<()>,
-    origin: Option<Origin>,
+    page_key: Option<PageKey>,
     controls: TraversalView,
     action: Option<HistoryAction>,
     selection: Option<(Ticket, bool)>,
-    destination: Option<(Origin, usize, Traversal, bool)>,
+    destination: Option<(PageKey, usize, Traversal, bool)>,
     scroll_when_laid_out: Option<(u64, DeferredScroll)>,
     initial_fragment: Option<InitialFragment>,
     fragment_focus: Option<FragmentFocus>,
@@ -27,7 +27,7 @@ pub(super) struct RemoteHistory {
 enum DeferredScroll { Offset(i32), Fragment(String, Option<IndicatedPart>) }
 
 struct FragmentFocus {
-    origin: Origin,
+    page_key: PageKey,
     location: Location,
     entry_revision: u64,
     node: usize,
@@ -79,7 +79,7 @@ impl App {
         let current = state.current().filter(|entry| entry.document == self.script_epoch)
             .ok_or("The installed document does not own the current session entry.")?;
         let controls = state.traversal_view(current.document, None, None);
-        let remote = RemoteHistory { tab, identity: state.identity(), origin: None, controls, action: None,
+        let remote = RemoteHistory { tab, identity: state.identity(), page_key: None, controls, action: None,
             selection: None, destination: None, scroll_when_laid_out: None, initial_fragment: None, fragment_focus: None };
         drop(state);
         let HistorySlot::Local(local) = std::mem::replace(&mut self.history, HistorySlot::Worker(remote)) else {
@@ -112,30 +112,30 @@ impl App {
         Ok(true)
     }
 
-    pub(crate) fn set_history_worker_origin(&mut self, origin: Origin) -> bool {
+    pub(crate) fn set_history_worker_key(&mut self, page_key: PageKey) -> bool {
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
-        if remote.tab != origin.tab || origin.document != self.script_epoch ||
-            remote.origin.is_some_and(|old| old != origin && old.generation >= origin.generation) {
+        if remote.tab != page_key.tab || page_key.document != self.script_epoch ||
+            remote.page_key.is_some_and(|old| old != page_key && old.generation >= page_key.generation) {
             return false;
         }
-        if remote.origin.is_none_or(|old| old.document != origin.document) {
+        if remote.page_key.is_none_or(|old| old.document != page_key.document) {
             Self::retire_initial_fragment(remote);
             remote.action = None;
             remote.selection = None;
             remote.destination = None;
             remote.scroll_when_laid_out = None;
             remote.initial_fragment = None;
-        } else if remote.origin != Some(origin) && matches!(remote.initial_fragment, Some(InitialFragment::Submitted { .. })) {
+        } else if remote.page_key != Some(page_key) && matches!(remote.initial_fragment, Some(InitialFragment::Submitted { .. })) {
             Self::retire_initial_fragment(remote);
         }
-        if remote.origin != Some(origin) { Self::retire_fragment_focus(remote); }
-        remote.origin = Some(origin);
+        if remote.page_key != Some(page_key) { Self::retire_fragment_focus(remote); }
+        remote.page_key = Some(page_key);
         true
     }
 
-    pub(crate) fn observe_worker_history(&mut self, origin: Origin, view: HistoryPresentation) -> bool {
+    pub(crate) fn observe_worker_history(&mut self, page_key: PageKey, view: HistoryPresentation) -> bool {
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
-        if remote.origin != Some(origin) || self.script_epoch != origin.document
+        if remote.page_key != Some(page_key) || self.script_epoch != page_key.document
             || view.controls.revision() < remote.controls.revision() { return false; }
         let old = self.location.display();
         if !view.update_location(&mut self.location) { return false; }
@@ -154,9 +154,9 @@ impl App {
         true
     }
 
-    pub(crate) fn observe_history_controls(&mut self, origin: Origin, controls: TraversalView) -> bool {
+    pub(crate) fn observe_history_controls(&mut self, page_key: PageKey, controls: TraversalView) -> bool {
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
-        if remote.origin != Some(origin) || self.script_epoch != origin.document
+        if remote.page_key != Some(page_key) || self.script_epoch != page_key.document
             || controls.revision() < remote.controls.revision() { return false; }
         remote.controls = controls;
         true
@@ -164,18 +164,18 @@ impl App {
 
     pub(crate) fn poll_native_history_input(&mut self) -> bool {
         let HistorySlot::Worker(remote) = &self.history else { return false };
-        let (Some(origin), Some(action)) = (remote.origin, &remote.action) else { return false };
-        if self.native_page_origin() != Some(origin) { return false; }
+        let (Some(page_key), Some(action)) = (remote.page_key, &remote.action) else { return false };
+        if self.native_page_key() != Some(page_key) { return false; }
         let restore_stop = match action {
             HistoryAction::Select(_, stopped) => Some(*stopped),
             _ => None,
         };
         let traversing = matches!(action, HistoryAction::Traverse(..));
         let command = match action {
-            HistoryAction::Select(selection, _) => Command::SelectHistory(origin, *selection),
-            HistoryAction::Traverse(selection, scroll) => Command::TraverseSameDocument(origin, *selection, *scroll),
+            HistoryAction::Select(selection, _) => Command::SelectHistory(page_key, *selection),
+            HistoryAction::Traverse(selection, scroll) => Command::TraverseSameDocument(page_key, *selection, *scroll),
             HistoryAction::Fragment(observed, location, replace, scroll) =>
-                Command::Fragment(origin, *observed, location.clone(), *replace, *scroll),
+                Command::Fragment(page_key, *observed, location.clone(), *replace, *scroll),
         };
         let accepted = match self.try_native_page_command(command) {
             Ok(ticket) => Some(ticket),
@@ -222,24 +222,24 @@ impl App {
 
     pub(super) fn native_history_selection_pending(&self) -> bool {
         let HistorySlot::Worker(remote) = &self.history else { return false };
-        let Some(owner) = remote.origin else { return false };
-        owner.document == self.script_epoch && self.native_page_origin() == Some(owner)
+        let Some(owner) = remote.page_key else { return false };
+        owner.document == self.script_epoch && self.native_page_key() == Some(owner)
             && (matches!(remote.action, Some(HistoryAction::Select(..)))
-                || remote.selection.is_some_and(|(ticket, _)| ticket.origin == owner))
+                || remote.selection.is_some_and(|(ticket, _)| ticket.page_key == owner))
     }
 
     pub(super) fn history_selection_restores_stop(&self) -> bool {
         matches!(&self.history, HistorySlot::Worker(remote) if
-            remote.origin.is_some_and(|origin| origin.document == self.script_epoch)
-                && (remote.selection.is_some_and(|(ticket, stopped)| stopped && Some(ticket.origin) == remote.origin)
+            remote.page_key.is_some_and(|page_key| page_key.document == self.script_epoch)
+                && (remote.selection.is_some_and(|(ticket, stopped)| stopped && Some(ticket.page_key) == remote.page_key)
                     || matches!(remote.action, Some(HistoryAction::Select(_, true)))))
     }
 
     pub(super) fn route_worker_history_selection(&mut self, selection: Traversal) -> bool {
         let restore_stop = self.navigation_restores_stop();
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
-        if let Some(origin) = remote.origin {
-            if selection.resolve(remote.controls).is_some() && origin.document == self.script_epoch {
+        if let Some(page_key) = remote.page_key {
+            if selection.resolve(remote.controls).is_some() && page_key.document == self.script_epoch {
                 if remote.action.is_none() {
                     remote.selection = None;
                     remote.action = Some(HistoryAction::Select(selection, restore_stop));
@@ -263,8 +263,8 @@ impl App {
             NavigationKind::ScriptReplace(_) => Navigation::Replace,
             NavigationKind::Reload { .. } => Navigation::Reload,
             NavigationKind::History(index, _) => {
-                let (origin, selected, selection, _) = remote.destination?;
-                if remote.origin != Some(origin) || origin.document != self.script_epoch || selected != index { return None; }
+                let (page_key, selected, selection, _) = remote.destination?;
+                if remote.page_key != Some(page_key) || page_key.document != self.script_epoch || selected != index { return None; }
                 Navigation::Traverse(selection)
             }
         })
@@ -273,8 +273,8 @@ impl App {
     pub(super) fn history_traversal_restores_stop(&self, kind: NavigationKind) -> bool {
         matches!((&self.history, kind),
             (HistorySlot::Worker(remote), NavigationKind::History(index, _))
-            if remote.destination.is_some_and(|(origin, selected, _, restore_stop)|
-                restore_stop && selected == index && remote.origin == Some(origin) && origin.document == self.script_epoch))
+            if remote.destination.is_some_and(|(page_key, selected, _, restore_stop)|
+                restore_stop && selected == index && remote.page_key == Some(page_key) && page_key.document == self.script_epoch))
     }
 
     pub(super) fn route_native_fragment(&mut self, location: &Location, replace: bool) -> bool {
@@ -288,18 +288,18 @@ impl App {
         true
     }
 
-    fn accept_history_commit(&mut self, origin: Origin, commit: HistoryCommit) -> Option<(TraversalTarget, Result<Option<IndicatedPart>, String>)> {
+    fn accept_history_commit(&mut self, page_key: PageKey, commit: HistoryCommit) -> Option<(TraversalTarget, Result<Option<IndicatedPart>, String>)> {
         let HistorySlot::Worker(remote) = &self.history else { return None };
         let HistoryCommit { target, controls, updated, fragment_target } = commit;
-        if remote.origin != Some(origin) || self.script_epoch != origin.document
-            || !target.is_same_document(origin.document, &self.location)
+        if remote.page_key != Some(page_key) || self.script_epoch != page_key.document
+            || !target.is_same_document(page_key.document, &self.location)
         {
             return None;
         }
         if let Some(updated) = updated {
-            self.observe_worker_history(origin, updated);
+            self.observe_worker_history(page_key, updated);
         }
-        if self.observe_history_controls(origin, controls) {
+        if self.observe_history_controls(page_key, controls) {
             self.location = target.location.clone();
             self.history_index = controls.index();
             if self.base_is_document_url { self.base_location = self.location.clone(); }
@@ -309,9 +309,9 @@ impl App {
         Some((target, fragment_target))
     }
 
-    pub(crate) fn accept_native_fragment(&mut self, origin: Origin, commit: HistoryCommit) {
+    pub(crate) fn accept_native_fragment(&mut self, page_key: PageKey, commit: HistoryCommit) {
         let entry_revision = commit.controls.active_entry_revision();
-        if let Some((target, part)) = self.accept_history_commit(origin, commit) {
+        if let Some((target, part)) = self.accept_history_commit(page_key, commit) {
             if let (Some(fragment), Ok(Some(selected))) = (&target.location.fragment, &part) {
                 if let Some(pending) = self.pending.as_mut().filter(|pending| pending.committed
                     && pending.location == target.location && matches!(pending.scroll_target, Some(LoadingScroll::Fragment)))
@@ -320,7 +320,7 @@ impl App {
                 }
             }
             if let Ok(Some(IndicatedPart::Element(node))) = &part {
-                self.arm_native_fragment_focus(origin, &target.location, entry_revision, *node);
+                self.arm_native_fragment_focus(page_key, &target.location, entry_revision, *node);
             }
             self.show_fragment(target.location.fragment, false, part);
         }
@@ -369,11 +369,11 @@ impl App {
         }))
     }
 
-    pub(super) fn pump_native_initial_fragment(&mut self, origin: Origin) -> bool {
+    pub(super) fn pump_native_initial_fragment(&mut self, page_key: PageKey) -> bool {
         if self.view != View::Page { return false; }
         let HistorySlot::Worker(remote) = &self.history else { return false; };
         let Some(InitialFragment::Waiting(location)) = &remote.initial_fragment else { return false };
-        if remote.origin != Some(origin) { return false; }
+        if remote.page_key != Some(page_key) { return false; }
         if self.location != *location {
             if let HistorySlot::Worker(remote) = &mut self.history { Self::retire_initial_fragment(remote); }
             return true;
@@ -381,7 +381,7 @@ impl App {
         let location = location.clone();
         if location.fragment.is_none() { return false; }
         let interest = crate::javascript::ExecutionInterrupt::new();
-        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(origin, location.clone(), interest.clone())) else {
+        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(page_key, location.clone(), interest.clone())) else {
             return false;
         };
         if let HistorySlot::Worker(remote) = &mut self.history {
@@ -392,7 +392,7 @@ impl App {
 
     pub(super) fn complete_native_initial_fragment(&mut self, ticket: Ticket, result: Option<InitialFragmentCommit>) {
         let HistorySlot::Worker(remote) = &mut self.history else { return };
-        if remote.origin != Some(ticket.origin) || ticket.origin.document != self.script_epoch
+        if remote.page_key != Some(ticket.page_key) || ticket.page_key.document != self.script_epoch
             || !matches!(&remote.initial_fragment, Some(InitialFragment::Submitted { ticket: sent, .. }) if *sent == ticket)
         {
             return;
@@ -402,7 +402,7 @@ impl App {
         };
         let Some(InitialFragmentCommit { target, history, selection_entry_revision }) = result else { return; };
         let Some(name) = location.fragment.clone() else { return; };
-        if !self.observe_worker_history(ticket.origin, history) { return; }
+        if !self.observe_worker_history(ticket.page_key, history) { return; }
         match target {
             Ok(part) => {
                 if let HistorySlot::Worker(remote) = &mut self.history {
@@ -410,7 +410,7 @@ impl App {
                 }
                 if self.view == View::Page {
                     if let IndicatedPart::Element(node) = part {
-                        self.arm_native_fragment_focus(ticket.origin, &location, selection_entry_revision, node);
+                        self.arm_native_fragment_focus(ticket.page_key, &location, selection_entry_revision, node);
                     }
                     self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(name, Some(part))));
                 }
@@ -419,13 +419,13 @@ impl App {
         }
     }
 
-    fn arm_native_fragment_focus(&mut self, origin: Origin, location: &Location, entry_revision: u64, node: usize) {
+    fn arm_native_fragment_focus(&mut self, page_key: PageKey, location: &Location, entry_revision: u64, node: usize) {
         if self.location != *location { return; }
         let HistorySlot::Worker(remote) = &mut self.history else { return; };
-        if remote.origin != Some(origin) || remote.controls.active_entry_revision() != entry_revision { return; }
+        if remote.page_key != Some(page_key) || remote.controls.active_entry_revision() != entry_revision { return; }
         Self::retire_fragment_focus(remote);
         remote.fragment_focus = Some(FragmentFocus {
-            origin, location: location.clone(), entry_revision, node,
+            page_key, location: location.clone(), entry_revision, node,
             interest: crate::javascript::ExecutionInterrupt::new(), stage: FocusStage::AwaitingScroll,
         });
     }
@@ -438,10 +438,10 @@ impl App {
         matches!(&self.history, HistorySlot::Worker(remote) if remote.fragment_focus.is_some())
     }
 
-    pub(super) fn pump_native_fragment_focus(&mut self, origin: Origin) -> bool {
+    pub(super) fn pump_native_fragment_focus(&mut self, page_key: PageKey) -> bool {
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
         let Some(focus) = &remote.fragment_focus else { return false; };
-        if self.view != View::Page || self.location != focus.location || focus.origin != origin
+        if self.view != View::Page || self.location != focus.location || focus.page_key != page_key
             || remote.controls.active_entry_revision() != focus.entry_revision
         {
             Self::retire_fragment_focus(remote);
@@ -453,7 +453,7 @@ impl App {
             node: focus.node, interest: focus.interest.clone(),
             focusable, previous_focus, dom_generation,
         };
-        let result = self.try_native_page_command(Command::FocusFragment(origin, request));
+        let result = self.try_native_page_command(Command::FocusFragment(page_key, request));
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
         match result {
             Ok(ticket) => {
@@ -548,32 +548,32 @@ impl App {
         if expected != ticket { return; }
         remote.selection = None;
         if let Some(target) = target {
-            self.apply_native_history_selection(ticket.origin, target, restore_stop);
-        } else if restore_stop && self.native_page_origin() == Some(ticket.origin) {
+            self.apply_native_history_selection(ticket.page_key, target, restore_stop);
+        } else if restore_stop && self.native_page_key() == Some(ticket.page_key) {
             self.stop_native_page();
         }
     }
 
-    pub(crate) fn apply_native_history_target(&mut self, origin: Origin, target: TraversalTarget) {
-        self.apply_native_history_selection(origin, target, false);
+    pub(crate) fn apply_native_history_target(&mut self, page_key: PageKey, target: TraversalTarget) {
+        self.apply_native_history_selection(page_key, target, false);
     }
 
-    fn apply_native_history_selection(&mut self, origin: Origin, target: TraversalTarget, restore_stop: bool) {
+    fn apply_native_history_selection(&mut self, page_key: PageKey, target: TraversalTarget, restore_stop: bool) {
         let HistorySlot::Worker(remote) = &mut self.history else { return };
-        if remote.origin != Some(origin) || self.script_epoch != origin.document
+        if remote.page_key != Some(page_key) || self.script_epoch != page_key.document
             || target.selection.resolve(remote.controls) != Some(target.index) { return; }
-        if target.is_same_document(origin.document, &self.location) {
+        if target.is_same_document(page_key.document, &self.location) {
             remote.action = Some(HistoryAction::Traverse(target.selection, self.scroll));
             self.poll_native_history_input();
         } else {
-            remote.destination = Some((origin, target.index, target.selection, restore_stop));
+            remote.destination = Some((page_key, target.index, target.selection, restore_stop));
             self.invalidate_platform_requests();
             self.open_history_destination(target.index, target.location, target.request, target.restored_scroll);
         }
     }
 
-    pub(crate) fn accept_native_history_traversal(&mut self, origin: Origin, commit: HistoryCommit) {
-        let Some((target, _)) = self.accept_history_commit(origin, commit) else { return };
+    pub(crate) fn accept_native_history_traversal(&mut self, page_key: PageKey, commit: HistoryCommit) {
+        let Some((target, _)) = self.accept_history_commit(page_key, commit) else { return };
         // A Home/address request can start between traversal and delivery.
         // Apply the outgoing document's history, leaving the newer check,
         // provisional loader and browser controls alone.
@@ -709,11 +709,11 @@ mod native_history_tests {
         let controls = stack.presentation(3).unwrap().controls;
         let back = controls.select(-1).unwrap();
         let target = || stack.traversal_target(back, controls).unwrap().unwrap();
-        let origin = Origin { tab, document: 3, generation: 5 };
-        assert!(app.set_history_worker_origin(origin));
-        app.apply_native_history_target(Origin { tab: other, ..origin }, target());
+        let page_key = PageKey { tab, document: 3, generation: 5 };
+        assert!(app.set_history_worker_key(page_key));
+        app.apply_native_history_target(PageKey { tab: other, ..page_key }, target());
         assert!(app.take_resubmission_prompt().is_none());
-        app.apply_native_history_target(origin, target());
+        app.apply_native_history_target(page_key, target());
         let (token, destination) = app.take_resubmission_prompt().unwrap();
         assert_eq!(destination, saved.display());
         assert!(app.pending.is_none());
@@ -766,27 +766,27 @@ mod native_history_tests {
         assert_eq!(app.location.fragment.as_deref(), Some("one"));
         assert_eq!(app.history_index, 3);
         assert!(app.pending.is_none());
-        let origin = app.native_page_origin().unwrap();
-        app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(
+        let page_key = app.native_page_key().unwrap();
+        app.try_native_page_command(Command::Inspector(page_key, page_worker::InspectorCommand::Evaluate(
             "history.go(-2);history.forward();".into(),
         ))).map_err(|(reason, _)| reason).unwrap();
         let (token, destination) = history_resubmission(&mut app, &wake);
         assert_eq!(destination, previous.display());
         assert!(app.pending.is_none());
-        assert_eq!(app.native_page_origin(), Some(origin));
+        assert_eq!(app.native_page_key(), Some(page_key));
         assert_eq!(app.location.fragment.as_deref(), Some("one"));
         app.confirm_resubmission(token, false);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         assert_eq!(app.history_index, 4);
         assert_eq!(app.document.title, "initial:1#one!:null!:1#one!:2#two!");
 
-        app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(
+        app.try_native_page_command(Command::Inspector(page_key, page_worker::InspectorCommand::Evaluate(
             "history.go();".into(),
         ))).map_err(|(reason, _)| reason).unwrap();
         let (token, destination) = history_resubmission(&mut app, &wake);
         assert_eq!(destination, format!("{}#two", location.display()));
         assert!(app.pending.is_none());
-        assert_eq!(app.native_page_origin(), Some(origin));
+        assert_eq!(app.native_page_key(), Some(page_key));
         app.confirm_resubmission(token, false);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         assert_eq!(app.history_index, 4);
@@ -820,10 +820,10 @@ mod native_history_tests {
         loaded.raw = raw.into();
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.document.title == "Scroll History");
-        let origin = app.native_page_origin().unwrap();
+        let page_key = app.native_page_key().unwrap();
         let inspect = |app: &mut App, source: &str| {
             let command = page_worker::InspectorCommand::Evaluate(source.into());
-            app.try_native_page_command(Command::Inspector(origin, command)).map_err(|(reason, _)| reason).unwrap();
+            app.try_native_page_command(Command::Inspector(page_key, command)).map_err(|(reason, _)| reason).unwrap();
         };
         app.set_scroll(120);
         settle(&mut app, &wake, |app| app.native_page_frame().is_some_and(|frame| frame.scroll == 120));
@@ -850,7 +850,7 @@ mod native_history_tests {
         settle(&mut app, &wake, |app| app.document.title == "Manual during event");
         assert_eq!(app.scroll, 240);
         assert_eq!(app.location.fragment.as_deref(), Some("updated"));
-        assert_eq!(app.native_page_origin(), Some(origin));
+        assert_eq!(app.native_page_key(), Some(page_key));
 
         inspect(&mut app, "window.onpopstate=null;history.scrollRestoration='auto';history.forward();");
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("second"));
@@ -894,12 +894,12 @@ mod native_history_tests {
             "#.into() }];
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
-        let first = app.native_page_origin().unwrap();
+        let first = app.native_page_key().unwrap();
         let epoch = app.script_epoch;
         app.stop_loading();
         app.history_move(-1);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("one"));
-        assert_ne!(app.native_page_origin().unwrap().generation, first.generation);
+        assert_ne!(app.native_page_key().unwrap().generation, first.generation);
         app.history_move(1);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("two"));
         let mut target = location;
@@ -1083,7 +1083,7 @@ if (stillHidden && triggerRevealed && wasOpened && !openedDetails.hasAttribute('
     document.title+=' checked';
 }
 "#.into());
-        let owner = app.native_page_origin().unwrap();
+        let owner = app.native_page_key().unwrap();
         app.try_native_page_command(Command::Inspector(owner, inspect)).map_err(|(reason, _)| reason).unwrap();
         settle(&mut app, &wake, |app| app.document.title.ends_with(" checked"));
     }
@@ -1145,7 +1145,7 @@ document.addEventListener('beforematch',function(e){
         loaded.initial_viewport = None;
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.document.title == "Reveal");
-        let owner = app.native_page_origin().unwrap();
+        let owner = app.native_page_key().unwrap();
         assert!(app.native_page_frame().unwrap().viewport.controls.is_empty());
 
         app.navigate_location(navigation::resolve("#target", &base).unwrap(), true);
@@ -1159,7 +1159,7 @@ document.addEventListener('beforematch',function(e){
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("blocked") && app.native_scroll_fragment().is_none());
         assert_eq!(app.document.title, "Reveal inner outer blocked");
         assert_eq!(app.scroll, scroll);
-        assert_eq!(app.native_page_origin(), Some(owner));
+        assert_eq!(app.native_page_key(), Some(owner));
 
         let inspect = |app: &mut App, source: &str| {
             let command = page_worker::InspectorCommand::Evaluate(source.into());
@@ -1257,7 +1257,7 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
         }];
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.location == base);
-        let owner = app.native_page_origin().unwrap();
+        let owner = app.native_page_key().unwrap();
         let settle_timers = |app: &mut App, expected: &str| {
             let deadline = Instant::now() + Duration::from_secs(12);
             while app.document.title != expected || app.native_page_busy() {
@@ -1291,7 +1291,7 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
         assert!(!app.native_fragment_focus_pending());
         app.navigate_location(navigation::resolve("#hidePrior", &base).unwrap(), true);
         settle_timers(&mut app, "Settled hidePrior 3");
-        assert_eq!(app.native_page_origin(), Some(owner));
+        assert_eq!(app.native_page_key(), Some(owner));
     }
 
     #[test]
@@ -1318,8 +1318,8 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
             ("var body=document.createElement('body');body.textContent='After';document.documentElement.append(body);document.title='New';", "New", false),
             ("document.documentElement.textContent='';", "", true),
         ] {
-            let origin = app.native_page_origin().unwrap();
-            app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
+            let page_key = app.native_page_key().unwrap();
+            app.try_native_page_command(Command::Inspector(page_key, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
             settle(&mut app, &wake, |app| app.document.title == title && painted(app).is_some_and(|count| (count == 0) == empty));
             assert_eq!(app.native_page_frame().unwrap().script_errors, 0, "{source}");
         }
@@ -1352,8 +1352,8 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
             ("var added=document.createElement('style');document.head.append(added);added.append('p{display:none}');", false),
             ("document.body.append(added.firstChild);", true),
         ] {
-            let origin = app.native_page_origin().unwrap();
-            app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
+            let page_key = app.native_page_key().unwrap();
+            app.try_native_page_command(Command::Inspector(page_key, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
             settle(&mut app, &wake, |app| painted(app) == shown);
             assert_eq!(app.native_page_frame().unwrap().script_errors, 0, "{source}");
         }
@@ -1377,8 +1377,8 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.base_location.display() == "https://history.test/one/");
         let run = |app: &mut App, source: &str, base: &str| {
-            let origin = app.native_page_origin().unwrap();
-            app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
+            let page_key = app.native_page_key().unwrap();
+            app.try_native_page_command(Command::Inspector(page_key, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
             settle(app, &wake, |app| app.base_location.display() == base);
         };
         run(&mut app, "document.querySelector('base').setAttribute('href','two/');", "https://history.test/dir/two/");
@@ -1420,7 +1420,7 @@ window.onhashchange=function(e) {
         }];
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.location == base);
-        let owner = app.native_page_origin();
+        let owner = app.native_page_key();
 
         for (location, scroll) in [(empty.clone(), 0), (base.clone(), 400)] {
             app.scroll_by(400 - app.scroll);
@@ -1439,7 +1439,7 @@ window.onhashchange=function(e) {
             assert_eq!(app.location, location);
             assert_eq!(app.address.text(), location.display());
             assert_eq!(app.scroll, scroll);
-            assert_eq!(app.native_page_origin(), owner);
+            assert_eq!(app.native_page_key(), owner);
         }
     }
 
@@ -1470,7 +1470,7 @@ window.onhashchange=function(e) {
         loaded.initial_viewport = None;
         assert!(app.finish_navigation(NavigationKind::New, loaded, false));
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("legacy") && (700..1000).contains(&app.scroll));
-        let owner = app.native_page_origin().unwrap();
+        let owner = app.native_page_key().unwrap();
 
         app.navigate_location(navigation::resolve("#choice", &base).unwrap(), true);
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -1495,7 +1495,7 @@ window.onhashchange=function(e) {
         app.navigate_location(navigation::resolve("#blocked", &base).unwrap(), true);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("blocked"));
         assert_eq!(app.scroll, id_scroll, "A selected hidden ID cannot fall back to a visible anchor name");
-        assert_eq!(app.native_page_origin(), Some(owner));
+        assert_eq!(app.native_page_key(), Some(owner));
 
         app.navigate_location(navigation::resolve("#ToP", &base).unwrap(), true);
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("ToP") && app.scroll == 0);
@@ -1503,7 +1503,7 @@ window.onhashchange=function(e) {
         assert_eq!(app.native_scroll_fragment(), Some(("choice", None)));
         let mut home = crate::app::page_input::InputResult::default();
         home.effect = Some(crate::app::page_input::Effect::Scroll { key: 0x24, shift: false });
-        app.apply_native_input_result(Ticket { origin: owner, sequence: 0 }, home);
+        app.apply_native_input_result(Ticket { page_key: owner, sequence: 0 }, home);
         assert_eq!(app.native_scroll_fragment(), None);
         settle(&mut app, &wake, |app| app.scroll == 0);
 
@@ -1511,6 +1511,6 @@ window.onhashchange=function(e) {
         app.scroll_by(50);
         settle(&mut app, &wake, |app| app.scroll == 50);
         assert_eq!(app.native_scroll_fragment(), None);
-        assert_eq!(app.native_page_origin(), Some(owner));
+        assert_eq!(app.native_page_key(), Some(owner));
     }
 }

@@ -1,5 +1,5 @@
 //! Resume the already committed document on a fresh input after toolbar Stop.
-use super::{App, Command, NativePageFrame, Origin, Refusal, Ticket};
+use super::{App, Command, NativePageFrame, PageKey, Refusal, Ticket};
 
 #[derive(Default)]
 pub(super) struct Recovery {
@@ -9,14 +9,14 @@ pub(super) struct Recovery {
 }
 
 struct ResumeTransition {
-    source: Origin,
+    source: PageKey,
     accepted: Ticket,
     committed: bool,
 }
 
 impl App {
     pub(in crate::app) fn preempt_native_navigation(&mut self) {
-        if self.native_page.stopped || self.native_page_origin().is_none_or(|o| o.document != self.script_epoch) {
+        if self.native_page.stopped || self.native_page_key().is_none_or(|o| o.document != self.script_epoch) {
             return;
         }
         if self.native_page.worker.as_ref().is_some_and(|worker| worker.interrupt_for_navigation()) {
@@ -31,10 +31,10 @@ impl App {
             return (frame.revision == self.native_page.revision && frame.scroll == self.scroll
                 && frame.scroll_x == self.scroll_x).then_some(frame);
         }
-        let owner = self.native_page_origin()?;
+        let owner = self.native_page_key()?;
         let (ticket, frame) = self.native_page.frame.as_ref()?;
         (self.native_page.recovery.input_basis == Some(*ticket)
-            && ticket.origin.tab == owner.tab && ticket.origin.document == owner.document
+            && ticket.page_key.tab == owner.tab && ticket.page_key.document == owner.document
             && owner.document == self.script_epoch && frame.document_epoch == self.script_epoch
             && self.native_page.display_area == Some((self.view, self.content_top(), self.content_bottom()))
             && frame.revision == self.native_page.revision && frame.scroll == self.scroll
@@ -43,25 +43,25 @@ impl App {
             .then_some(frame)
     }
 
-    pub(crate) fn resume_for_native_input(&mut self) -> Option<Origin> {
-        let origin = self.native_page_origin().filter(|o| o.document == self.script_epoch)?;
-        if !self.native_page.stopped || self.native_page.resuming { return Some(origin); }
+    pub(crate) fn resume_for_native_input(&mut self) -> Option<PageKey> {
+        let page_key = self.native_page_key().filter(|o| o.document == self.script_epoch)?;
+        if !self.native_page.stopped || self.native_page.resuming { return Some(page_key); }
         let committed = self.native_committed_recovery_pending();
-        self.submit_native_resume(origin, committed).ok().map(|t| t.origin)
+        self.submit_native_resume(page_key, committed).ok().map(|t| t.page_key)
     }
 
     pub(super) fn native_committed_recovery_pending(&self) -> bool {
         self.native_page.recovery.resume_committed
     }
 
-    pub(super) fn submit_native_resume(&mut self, source: Origin, committed: bool) -> Result<Ticket, Refusal> {
-        if self.native_page_origin() != Some(source) || source.document != self.script_epoch {
+    pub(super) fn submit_native_resume(&mut self, source: PageKey, committed: bool) -> Result<Ticket, Refusal> {
+        if self.native_page_key() != Some(source) || source.document != self.script_epoch {
             return Err(Refusal::Stale);
         }
         // Only a frame actually shown for the cancelled owner can supply a hit
         // for the new physical gesture while its fresh frame is in flight.
         let basis = self.native_input_frame().and_then(|_| self.native_page.frame.as_ref())
-            .filter(|(ticket, _)| ticket.origin == source).map(|(ticket, _)| *ticket);
+            .filter(|(ticket, _)| ticket.page_key == source).map(|(ticket, _)| *ticket);
         let command = if committed {
             Command::ResumeCommitted(source)
         } else if self.beforeunload.is_some() || self.native_history_selection_pending() || self.native_navigation_pending() {
@@ -83,7 +83,7 @@ impl App {
         let transition = &mut self.native_page.recovery.transition;
         if !transition.as_ref().is_some_and(|t| t.accepted == ticket) { return false; }
         let transition = transition.take().expect("checked resume ticket");
-        if self.native_page_origin() != Some(ticket.origin) || self.script_epoch != ticket.origin.document {
+        if self.native_page_key() != Some(ticket.page_key) || self.script_epoch != ticket.page_key.document {
             return false;
         }
         self.native_page.resuming = false;
@@ -98,10 +98,10 @@ impl App {
         }
         if transition.committed {
             if succeeded {
-                self.resume_native_resources(transition.source, ticket.origin);
-                if let Some(Command::DynamicScript { origin, .. } | Command::NetworkResult(origin, _) |
-                    Command::FetchBodyReadResult(origin, _)) = &mut self.native_page.pending_command {
-                    if *origin == transition.source { *origin = ticket.origin; }
+                self.resume_native_resources(transition.source, ticket.page_key);
+                if let Some(Command::DynamicScript { page_key, .. } | Command::NetworkResult(page_key, _) |
+                    Command::FetchBodyReadResult(page_key, _)) = &mut self.native_page.pending_command {
+                    if *page_key == transition.source { *page_key = ticket.page_key; }
                 }
             } else {
                 self.cancel_script_requests();
@@ -110,7 +110,7 @@ impl App {
             if let Some((owner, batch)) = self.native_page.paused_requests.as_mut() {
                 if *owner == transition.source {
                     if succeeded {
-                        *owner = ticket.origin;
+                        *owner = ticket.page_key;
                         batch.history_delta = None;
                         batch.more_history = false;
                     } else { self.native_page.paused_requests = None; }
@@ -133,11 +133,11 @@ impl App {
 
     pub(super) fn poll_native_recovery(&mut self) -> bool {
         if !self.native_page.recovery.resume_committed || self.native_page.resuming { return false; }
-        let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else {
+        let Some(page_key) = self.native_page_key().filter(|o| o.document == self.script_epoch) else {
             self.clear_native_recovery();
             return false;
         };
-        match self.submit_native_resume(origin, true) {
+        match self.submit_native_resume(page_key, true) {
             Ok(_) => {}
             Err(Refusal::Busy) => return false,
             Err(Refusal::AlreadyRunning) => { self.native_page.stopped = false; }
@@ -212,7 +212,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(app.location, original);
-            assert_ne!(app.native_page_origin().unwrap().generation, shown.origin.generation);
+            assert_ne!(app.native_page_key().unwrap().generation, shown.page_key.generation);
             assert_eq!(app.native_page.frame.as_ref().unwrap().0, shown);
             assert_eq!(app.address.text(), Location::home().display());
             app.test_wait_for_native_page();
@@ -231,7 +231,7 @@ mod tests {
             let window = session.window_ids().next().unwrap();
             session.with_active(window, |app| {
                 install_committed_page_at(app, &base);
-                let owner = app.native_page_origin().unwrap();
+                let owner = app.native_page_key().unwrap();
                 let initial_controls = app.history_controls();
                 let script = if same_document {
                     "addEventListener('hashchange',()=>document.title='Hash changed');history.replaceState(17,'','/renamed');location.hash='target';"
@@ -251,7 +251,7 @@ mod tests {
                     app.test_wait_for_native_page();
                     let target = crate::navigation::resolve("#target", &renamed).unwrap();
                     assert!(app.pending.is_none());
-                    assert_eq!(app.native_page_origin(), Some(owner));
+                    assert_eq!(app.native_page_key(), Some(owner));
                     assert_eq!(app.location, target);
                     assert_eq!(app.address.text(), target.display());
                     assert_eq!(app.history_controls().index(), initial_controls.index() + 1);
@@ -267,7 +267,7 @@ mod tests {
                     assert!(!pending.committed);
                     assert_eq!(pending.location, crate::navigation::resolve("#target", &base).unwrap());
                     assert_eq!(app.location, renamed);
-                    assert_eq!(app.native_page_origin(), Some(owner));
+                    assert_eq!(app.native_page_key(), Some(owner));
                     app.stop_loading();
                 }
             }).unwrap();
@@ -284,7 +284,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             let base = install_committed_page(app);
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             assert!(app.history_controls().select(-2).is_none());
             let script = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                 "history.pushState(1,'','#saved');".into()
@@ -301,14 +301,14 @@ mod tests {
                 request: Request::Get, redirected: false, prior_scroll: 0,
             }).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, admit).completion, Completion::NavigationRejected(_)));
-            assert_eq!(app.native_page_origin(), Some(source));
+            assert_eq!(app.native_page_key(), Some(source));
             assert_eq!(app.location, base);
             app.resume_rejected_navigation();
             assert!(app.poll_native_recovery());
 
             // This FIFO observation runs after the resumed frame was published
             // and its acknowledgement sent. It does not publish another frame.
-            let restored = app.native_page_origin().unwrap();
+            let restored = app.native_page_key().unwrap();
             let (send, barrier) = mpsc::channel();
             app.try_native_page_command(Command::ObserveDocument(restored, Box::new(move |_| {
                 send.send(()).unwrap();
@@ -328,12 +328,12 @@ mod tests {
                 if Instant::now() >= deadline {
                     let page = &app.native_page;
                     panic!(concat!("Idle history recovery did not settle: status={}, projection={}, address={}, history={:?}, ",
-                        "origin={:?}, stopped={}, resuming={}, worker_busy={}, finish={}, requests={}, collection={:?}, ",
+                        "page_key={:?}, stopped={}, resuming={}, worker_busy={}, finish={}, requests={}, collection={:?}, ",
                         "scripts={}, paused_requests={}, command={}, present={}, navigation={}, loader_tail={}, ",
                         "native_resources={}, native_input={}, pending={}, dynamic={}, styles={}, images={}, ",
                         "responsive={}, backgrounds={}, embedded_video={}, page_timer={:?}, actor={:?}"),
                         app.status, projection_arrived, app.address.text(), app.history_controls(),
-                        app.native_page_origin(), page.stopped, page.resuming, page.worker.as_ref().is_some_and(|w|w.busy()),
+                        app.native_page_key(), page.stopped, page.resuming, page.worker.as_ref().is_some_and(|w|w.busy()),
                         page.finish, page.requests, page.collection, page.scripts.is_some(), page.paused_requests.is_some(),
                         page.pending_command.is_some(), page.present, app.native_navigation_pending(), page.loader_tail.is_some(),
                         app.native_resources_pending(), app.native_input_pending(), app.pending.is_some(), app.dynamic_pending,
@@ -343,7 +343,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            assert_eq!(app.native_page_origin(), Some(restored));
+            assert_eq!(app.native_page_key(), Some(restored));
             assert_eq!(restored.document, source.document);
             assert_ne!(restored.generation, source.generation);
             assert_eq!(app.address.text(), format!("{}#saved", base.display()));
@@ -361,18 +361,18 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             let location = install_committed_page(app);
-            let origin = app.native_page_origin().unwrap();
-            let evaluate = app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(
+            let page_key = app.native_page_key().unwrap();
+            let evaluate = app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(
                 "var s=document.createElement('script');s.src='/held.js';document.body.appendChild(s);".into()
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-            let collect = app.try_native_page_command(Command::CollectRequests(origin)).map_err(|(reason, _)| reason).unwrap();
+            let collect = app.try_native_page_command(Command::CollectRequests(page_key)).map_err(|(reason, _)| reason).unwrap();
             let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No lease") };
             let request = batch.scripts[0].clone();
 
             let mut observations = Vec::new();
             loop {
-                match app.try_native_page_command(Command::ObserveDocument(origin, Box::new(|_| {}))) {
+                match app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(|_| {}))) {
                     Ok(ticket) => observations.push(ticket),
                     Err((Refusal::Busy, _)) => break,
                     Err((reason, _)) => panic!("Cannot fill the Page mailbox: {reason:?}"),
@@ -381,7 +381,7 @@ mod tests {
             let result = Ok(crate::loader::Script {
                 node: request.node, source: "document.title='Classic result';".into(), label: "held.js".into(),
             });
-            assert!(app.queue_native_completion(Command::DynamicScript { origin, request, result, storage: None }));
+            assert!(app.queue_native_completion(Command::DynamicScript { page_key, request, result, storage: None }));
             assert!(app.native_page_completion_pending());
             for ticket in observations { receive(app, ticket); }
 
@@ -422,7 +422,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             install_committed_page_at(app, &location);
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                 "var xhr=new XMLHttpRequest();xhr.open('GET','/owned');xhr.onload=()=>document.title=xhr.responseText;xhr.send();".into(),
             ))).map_err(|(reason, _)| reason).unwrap();
@@ -458,7 +458,7 @@ mod tests {
                 app.confirm_resubmission(token, false);
             }
             assert!(app.pending.is_none());
-            assert_eq!(app.native_page_origin(), Some(source));
+            assert_eq!(app.native_page_key(), Some(source));
             assert!(app.native_script_result_ready());
             assert_eq!(app.document.title, "Committed");
         }).unwrap();
@@ -523,7 +523,7 @@ mod tests {
             let window = session.window_ids().next().unwrap();
             session.with_active(window, |app| {
                 install_committed_page_at(app, &location);
-                let source = app.native_page_origin().unwrap();
+                let source = app.native_page_key().unwrap();
                 let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                     "var loadedResources=0;function loadedResource(){document.title=String(++loadedResources)};                     var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.onload=loadedResource;                     sheet.href='/owned.css';document.head.appendChild(sheet);                     var picture=document.createElement('img');picture.onload=loadedResource;                     picture.src='/owned.ppm';document.body.appendChild(picture);".into(),
                 ))).map_err(|(reason, _)| reason).unwrap();
@@ -567,7 +567,7 @@ mod tests {
                     });
                     app.poll_load();
                     assert!(app.pending.is_none());
-                    assert_eq!(app.native_page_origin(), Some(source));
+                    assert_eq!(app.native_page_key(), Some(source));
                     assert!(app.native_stylesheet_result_ready());
                     assert!(app.native_image_result_ready());
                 }
@@ -603,7 +603,7 @@ mod tests {
 
             session.with_active(window, |app| {
                 let location = install_committed_page(app);
-                let source = app.native_page_origin().unwrap();
+                let source = app.native_page_key().unwrap();
                 for label in [first, second] {
                     app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
                         images: Default::default(), animations: Default::default(),
@@ -636,7 +636,7 @@ mod tests {
                     app.poll_load();
                     assert!(app.pending.is_none(), "The held Page work must not block loader failure");
                 }
-                assert_eq!(app.native_page_origin(), Some(source));
+                assert_eq!(app.native_page_key(), Some(source));
                 assert!(app.native_resource_delivery_ready());
                 assert!(deliveries(app).is_empty(), "No delivery may begin while the navigation is paused");
             }).unwrap();
@@ -668,7 +668,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             let location = install_committed_page(app);
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                 "var picture=document.createElement('img');picture.onerror=()=>document.title='retired image callback';\
                  picture.src='/retired.ppm';document.body.appendChild(picture);".into(),
@@ -691,7 +691,7 @@ mod tests {
             app.set_javascript_enabled(false);
             let (token, _) = app.take_resubmission_prompt().unwrap();
             app.confirm_resubmission(token, false);
-            assert_eq!(app.native_page_origin(), Some(source));
+            assert_eq!(app.native_page_key(), Some(source));
             assert!(app.native_resource_delivery_ready());
             app.test_wait_for_native_page();
             assert!(!app.native_resources_pending());
@@ -717,7 +717,7 @@ mod tests {
         assert!(app.finish_navigation(NavigationKind::New, loaded, true));
         app.test_wait_for_native_page();
 
-        let source = app.native_page_origin().unwrap();
+        let source = app.native_page_key().unwrap();
         let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
             "window.addEventListener('load',function(){document.title=document.title+' load';});\
              document.title=document.readyState;".into(),
@@ -850,7 +850,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             install_committed_page_at(app, &location);
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                 "var xhr=new XMLHttpRequest();xhr.open('GET','/owned');xhr.onload=()=>document.title=xhr.responseText;xhr.send();location.hash='next';".into(),
             ))).map_err(|(reason, _)| reason).unwrap();
@@ -864,7 +864,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(app.location, crate::navigation::resolve("#next", &location).unwrap());
-            assert_eq!(app.native_page_origin(), Some(source));
+            assert_eq!(app.native_page_key(), Some(source));
         }).unwrap();
         server.join().unwrap();
     }
@@ -879,7 +879,7 @@ mod tests {
             let window = session.window_ids().next().unwrap();
             session.with_active(window, |app| {
                 let location = install_committed_page(app);
-                let source = app.native_page_origin().unwrap();
+                let source = app.native_page_key().unwrap();
                 let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                     "var xhr=new XMLHttpRequest();xhr.open('GET','/held');xhr.ontimeout=()=>{document.title+=' timed-out';queueMicrotask(()=>document.title+=' checkpoint');};xhr.send();".into(),
                 ))).map_err(|(reason, _)| reason).unwrap();
@@ -898,7 +898,7 @@ mod tests {
                 app.cancel_provisional_script_requests();
                 app.retry_pending_native_completion();
                 assert!(app.script_requests.is_some());
-                assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(origin, _)) if *origin == source));
+                assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(page_key, _)) if *page_key == source));
                 assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Committed");
 
                 if stop {
@@ -914,13 +914,13 @@ mod tests {
                     app.resume_rejected_navigation();
                     assert!(app.poll_native_recovery());
                     let accepted = app.native_page.recovery.transition.as_ref().unwrap().accepted;
-                    assert_ne!(accepted.origin, source);
+                    assert_ne!(accepted.page_key, source);
                     app.retry_pending_native_completion();
-                    assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(origin, _)) if *origin == source));
+                    assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(page_key, _)) if *page_key == source));
                     assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
                     assert!(app.finish_native_resume(accepted, true));
-                    assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(origin, held))
-                        if *origin == accepted.origin && std::sync::Arc::ptr_eq(&held.request, &request)));
+                    assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(page_key, held))
+                        if *page_key == accepted.page_key && std::sync::Arc::ptr_eq(&held.request, &request)));
                 }
                 app.test_wait_for_native_page();
                 assert!(!app.native_page_completion_pending());
@@ -936,7 +936,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         session.with_active(window, |app| {
             install_committed_page(app);
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             let evaluate = app.try_native_page_command(Command::Inspector(source, InspectorCommand::Evaluate(
                 "var s=document.createElement('script');s.src='/leased.js';document.body.appendChild(s);history.back();history.forward();".into()
             ))).map_err(|(reason, _)| reason).unwrap();
@@ -949,7 +949,7 @@ mod tests {
             let request = original.scripts[0].clone();
             app.native_page.paused_requests = Some((source, original));
             app.native_page.pending_command = Some(Command::DynamicScript {
-                origin: source, request: request.clone(), result: Err("held classic response".into()), storage: None,
+                page_key: source, request: request.clone(), result: Err("held classic response".into()), storage: None,
             });
 
             // A rejected admission restores this cancelled committed owner. No
@@ -958,22 +958,22 @@ mod tests {
             app.resume_rejected_navigation();
             assert!(app.poll_native_recovery());
             let accepted = app.native_page.recovery.transition.as_ref().unwrap().accepted;
-            assert_ne!(accepted.origin, source);
+            assert_ne!(accepted.page_key, source);
             assert!(!app.finish_native_resume(Ticket { sequence: collect.sequence, ..accepted }, true));
             assert_eq!(app.native_page.paused_requests.as_ref().unwrap().0, source);
             app.retry_pending_native_completion();
-            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { origin, .. }) if *origin == source));
+            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { page_key, .. }) if *page_key == source));
             assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
             assert!(app.finish_native_resume(accepted, true));
             assert!(!app.finish_native_resume(accepted, true));
             let (owner, rebound) = app.native_page.paused_requests.take().unwrap();
-            assert_eq!(owner, accepted.origin);
+            assert_eq!(owner, accepted.page_key);
             assert!(std::sync::Arc::ptr_eq(&request, &rebound.scripts[0]));
             assert_eq!(rebound.history_delta, None);
             assert!(!rebound.more_history);
             assert_eq!(request.target.display(), "https://recovery.example.test/leased.js");
-            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { origin, request: held, .. })
-                if *origin == owner && std::sync::Arc::ptr_eq(held, &request)));
+            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { page_key, request: held, .. })
+                if *page_key == owner && std::sync::Arc::ptr_eq(held, &request)));
 
             app.native_page.paused_requests = Some((owner, rebound));
             assert!(app.stop_native_page());
@@ -992,13 +992,13 @@ mod tests {
             }));
             app.dynamic_pending = 1;
             app.native_page.pending_command = Some(Command::DynamicScript {
-                origin: fresh.origin, request, result: Err("held classic response".into()), storage: None,
+                page_key: fresh.page_key, request, result: Err("held classic response".into()), storage: None,
             });
-            assert!(app.native_page.worker.as_ref().unwrap().stop(fresh.origin));
+            assert!(app.native_page.worker.as_ref().unwrap().stop(fresh.page_key));
             app.resume_rejected_navigation();
             assert!(app.poll_native_recovery());
             let failed = app.native_page.recovery.transition.as_ref().unwrap().accepted;
-            assert!(app.native_page.worker.as_ref().unwrap().stop(failed.origin));
+            assert!(app.native_page.worker.as_ref().unwrap().stop(failed.page_key));
             assert!(matches!(receive(app, failed).completion, Completion::Retired));
             assert!(app.finish_native_resume(failed, false));
             assert!(!app.native_resources_pending());

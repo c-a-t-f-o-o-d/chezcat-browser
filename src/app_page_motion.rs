@@ -3,7 +3,7 @@
 //! view for input.
 use super::page_document::PageDocument;
 use super::page_presentation::RasterInputs;
-use super::page_worker::{Command, Origin, Refusal, Ticket};
+use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::svg_animation::{show, visible_pictures, Films, Layer, Motions, Pictures};
 use super::*;
 use crate::javascript::ExecutionInterrupt;
@@ -142,9 +142,9 @@ impl NativeMotion {
 
     /// A new frame shows every picture as it was when the frame was requested.
     /// A request to an earlier worker or document is not waited for.
-    pub(super) fn follow(&mut self, due: Option<Instant>, origin: Origin, continued: bool) {
+    pub(super) fn follow(&mut self, due: Option<Instant>, page_key: PageKey, continued: bool) {
         if !continued { self.pictures.clear(); }
-        if self.ticket.is_some_and(|ticket| ticket.origin != origin) { self.ticket = None; }
+        if self.ticket.is_some_and(|ticket| ticket.page_key != page_key) { self.ticket = None; }
         self.wait(due);
     }
 
@@ -176,12 +176,12 @@ impl App {
 
     pub(super) fn poll_native_motion(&mut self, now: Instant) {
         if self.native_motion_due().is_none_or(|due| due > now) { return; }
-        let Some((origin, frame)) = self.native_page_origin().zip(self.native_page_frame()) else { return };
+        let Some((page_key, frame)) = self.native_page_key().zip(self.native_page_frame()) else { return };
         let pictures = self.native_page.motion.pictures.iter().map(|(node, shown)| {
             (*node, Bitmap { width: shown.width, height: shown.height, pixels: shown.pixels.clone() })
         }).collect();
         let request = Request { revision: frame.revision, pictures };
-        match self.try_native_page_command(Command::Animate(origin, Box::new(request))) {
+        match self.try_native_page_command(Command::Animate(page_key, Box::new(request))) {
             Ok(ticket) => {
                 self.native_page.motion.pictures.clear();
                 self.native_page.motion.ticket = Some(ticket);
@@ -198,7 +198,7 @@ impl App {
     }
 
     pub(super) fn accept_native_motion(&mut self, ticket: Ticket, moved: Moved) {
-        let Some(frame) = self.native_page.shown_frame(ticket.origin).filter(|frame| frame.revision == moved.revision) else { return };
+        let Some(frame) = self.native_page.shown_frame(ticket.page_key).filter(|frame| frame.revision == moved.revision) else { return };
         let (width, height) = (frame.canvas.width, frame.canvas.height);
         for (area, pixels) in moved.areas {
             let (left, right) = (area.left as usize, area.right as usize);
