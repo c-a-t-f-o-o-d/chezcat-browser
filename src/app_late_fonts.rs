@@ -256,7 +256,9 @@ impl App {
 
     /// Paint again, because text need not wait for its font any longer.
     pub(super) fn show_unseen_text(&mut self) {
-        if self.native_page_active() { self.request_visual_update(); }
+        if self.native_page_active() { self.request_visual_update(); return; }
+        // Pages draw their text anew each time, but keep their pictures.
+        if self.alternate.is_none() && self.sync_inline_svg_viewports(Instant::now()) { self.sync_svg_motions(); }
     }
 
     /// When text without its font has to be shown.

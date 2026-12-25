@@ -26,6 +26,8 @@ pub(super) struct Source {
     formula: Option<std::sync::Arc<crate::mathml::Picture>>,
     /// The document time, which outlives changes of the content.
     clock: Clock,
+    /// What the pixels leave out until its font is there or the time is over.
+    unseen: Vec<crate::fonts::Wait>,
 }
 
 // Count each admitted source once per traversal. Previously every SVG root
@@ -711,6 +713,12 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
                 source.viewport = None;
                 images.remove(&node);
             }
+            if source.unseen.iter().any(|wait| !wait.hides()) {
+                source.unseen.clear();
+                (source.viewport, source.formula) = (None, None);
+                source.drawing = source.drawing.as_ref().map(Drawing::turned);
+                images.remove(&node);
+            }
             let formula = page.formulas.get(&node);
             // The button is the target of its icon, which only moves.
             if formula.is_none() && (matches!(item, layout::PaintItem::Image { .. }) || source.content.moves) {
@@ -733,6 +741,8 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
             source.viewport = None;
             images.remove(&node);
             source.formula = None;
+            around.fonts.page_fonts.take_unseen();
+            source.unseen = formula.map(|formula| formula.unseen()).unwrap_or_default();
             let bitmap = if let Some(formula) = formula {
                 formula.paint(&|| !interrupt.is_some_and(|signal| signal.is_cancelled())
                     && started.elapsed() <= std::time::Duration::from_secs(45))
@@ -749,6 +759,7 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
                     }
                 },
             ) };
+            if formula.is_none() { source.unseen = around.fonts.page_fonts.take_unseen(); }
             match bitmap {
                 Ok(bitmap) => {
                     let used = images.values().try_fold(0usize, |n, image| {
@@ -917,6 +928,7 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                             id,
                             Source {
                                 insets: if unchanged { old.as_ref().map(|old| old.insets.clone()).unwrap_or_default() } else { Default::default() },
+                                unseen: if unchanged { old.as_ref().map(|old| old.unseen.clone()).unwrap_or_default() } else { Vec::new() },
                                 drawing: old.and_then(|old| old.drawing),
                                 content,
                                 intrinsic,
@@ -938,7 +950,7 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                 // Layout supplies the picture. This entry only owns its pixels.
                 let source = previous.remove(&id).filter(|source| source.formula.is_some()).unwrap_or_else(|| {
                     images.remove(&id);
-                    Source { content: Default::default(), drawing: None, insets: Default::default(), intrinsic: None, viewport: None, formula: None, clock: Clock::new(started) }
+                    Source { content: Default::default(), drawing: None, insets: Default::default(), intrinsic: None, viewport: None, formula: None, clock: Clock::new(started), unseen: Vec::new() }
                 });
                 if sources.try_reserve(1).is_err() {
                     images.remove(&id);

@@ -87,10 +87,11 @@ fn turn(app: &mut App) {
 }
 
 /// The limit only ends a run that hangs.
+#[track_caller]
 fn wait(app: &mut App, what: &str, condition: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(40);
     while !condition(app) {
-        assert!(Instant::now() < deadline, "{what}: {} {:?}", app.document.title, app.events.iter().rev().take(12).collect::<Vec<_>>());
+        assert!(Instant::now() < deadline, "{what}: {} {} {:?}", red(app), app.document.title, app.events.iter().rev().take(12).collect::<Vec<_>>());
         turn(app);
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -633,5 +634,92 @@ fn pages_choose_glyphs_and_axes_by_language_and_settings() {
         site.open(app, "/page");
         wait(app, "the first widths", |app| app.document.title == "136 146 152 120 140 146 146");
         wait(app, "the new widths", |app| app.document.title == "156 146 152 140 120 146 146");
+    });
+}
+
+/// Pictures with red text, each alone on a page.
+const PICTURES: [&str; 5] = [
+    "<svg width=300 height=60 fill=#ff0000><text y=40 font-size=40 font-family=Late,Known>AVAVAV</text></svg>",
+    // It moves only at first and then stays.
+    "<svg width=300 height=60 fill=#ff0000><text y=40 font-size=40 font-family=Late,Known>AVAVAV</text><rect width=9 height=9 y=50 fill=blue><animate attributeName=x to=90 dur=.1s fill=freeze /></rect></svg>",
+    "<math><mtext><svg width=300 height=60 fill=#ff0000><text y=40 font-size=40 font-family=Late,Known>AVAVAV</text></svg></mtext></math>",
+    "<math style='color:#ff0000;font-size:40px;font-family:Late,Known'><mtext>AVAVAV</mtext></math>",
+    "<math style='color:#ff0000;font-size:40px'><mtext><math style='font-family:Late,Known'><mtext>AVAVAV</mtext></math></mtext></math>",
+];
+
+fn embedded() -> String { fixture_font().iter().map(|byte| format!("%{byte:02x}")).collect() }
+
+/// The other font of the page has smaller letters.
+fn pictured(face: &str, picture: &str) -> String {
+    let known = embedded();
+    format!("<!doctype html><title>Page</title><style>@font-face{{font-family:Late;{face}}}@font-face{{font-family:Known;size-adjust:50%;src:url(data:,{known})}}</style><p style='height:120px'></p><p>{picture}</p>")
+}
+
+/// How much red the picture has with its font.
+fn finished(app: &mut App, picture: &str) -> usize {
+    let site = Site::new(&[("/ready", "", &pictured(&format!("src:url(data:,{})", embedded()), picture))]);
+    site.open(app, "/ready");
+    wait(app, picture, |app| !app.is_loading() && red(app) > 100);
+    poll(app, 150);
+    red(app)
+}
+
+#[test]
+fn text_of_pictures_waits_unseen_for_its_font() {
+    both(|app| for picture in PICTURES {
+        let ready = finished(app, picture);
+        let site = Site::new(&[("/page", "", &pictured("src:url(/held.ttf)", picture))]);
+        site.open(app, "/page");
+        wait(app, picture, |_| site.count("/held.ttf") == 1);
+        poll(app, 200);
+        assert_eq!(red(app), 0, "{picture}");
+        site.release();
+        wait(app, picture, |app| red(app) == ready && !app.is_loading());
+        assert_eq!(site.count("/held.ttf"), 1);
+    });
+}
+
+#[test]
+fn text_of_pictures_appears_when_the_time_is_over() {
+    let all = PICTURES.concat();
+    both(|app| {
+        let ready = finished(app, &all);
+        let site = Site::new(&[("/page", "", &pictured("src:url(/held.ttf)", &all)), ("/missing", "", &pictured("src:url(/missing.ttf)", &all))]);
+        site.open(app, "/missing");
+        wait(app, "the pictures without the font", |app| app.location.display().ends_with("/missing") && !app.is_loading() && red(app) != ready && red(app) > 100);
+        poll(app, 150);
+        let other = red(app);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.count("/held.ttf") == 1);
+        let start = Instant::now();
+        poll(app, 200);
+        assert_eq!(red(app), 0);
+        wait(app, "all pictures in the other font", |app| red(app) == other);
+        assert!(start.elapsed() > Duration::from_millis(2500), "{:?}", start.elapsed());
+        site.release();
+        wait(app, "all pictures with the font", |app| red(app) == ready && !app.is_loading());
+    });
+}
+
+#[test]
+fn text_of_pictures_follows_the_display_of_its_face() {
+    both(|app| for picture in PICTURES {
+        let ready = finished(app, picture);
+        let site = Site::new(&[("/swap", "", &pictured("font-display:swap;src:url(/held.ttf)", picture)), ("/missing", "", &pictured("src:url(/missing.ttf)", picture)),
+            ("/other", "", &pictured("src:url(/held-too.ttf);unicode-range:U+58", picture))]);
+        // Without a request, or after one that failed, nothing waits.
+        for path in ["/other", "/missing"] {
+            let start = Instant::now();
+            site.open(app, path);
+            wait(app, picture, |app| app.location.display().ends_with(path) && !app.is_loading() && red(app) > 100);
+            assert!(start.elapsed() < Duration::from_millis(2500), "{picture} {path}");
+        }
+        assert_eq!((site.count("/missing.ttf"), site.count("/held-too.ttf")), (1, 0));
+        site.open(app, "/swap");
+        wait(app, picture, |app| site.count("/held.ttf") == 1 && red(app) > 100);
+        poll(app, 60);
+        assert_ne!(red(app), ready, "{picture}");
+        site.release();
+        wait(app, picture, |app| red(app) == ready && !app.is_loading());
     });
 }

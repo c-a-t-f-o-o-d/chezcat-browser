@@ -75,6 +75,8 @@ pub(crate) struct Drawing {
     clock: Clock,
     /// The time of the frame that the page shows, if it moves.
     shown: Mutex<Option<f64>>,
+    /// How often waiting text has got its glyphs since.
+    turn: u32,
     aim: Mutex<Option<Aim>>,
 }
 
@@ -90,14 +92,20 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(
 
 impl Drawing {
     pub(crate) fn new(source: Arc<DrawnSource>, view: View, clock: Clock, insets: Arc<Insets>) -> Self {
-        Self { source, view, insets, clock, shown: Mutex::new(None), aim: Mutex::new(None) }
+        Self { source, view, insets, clock, shown: Mutex::new(None), turn: 0, aim: Mutex::new(None) }
+    }
+
+    /// The same drawing, after text that waited for a font can be painted.
+    pub(crate) fn turned(self: &Arc<Self>) -> Arc<Self> {
+        let next = Self::new(self.source.clone(), self.view.clone(), self.clock, self.insets.clone());
+        Arc::new(Self { shown: Mutex::new(*lock(&self.shown)), turn: self.turn.wrapping_add(1), ..next })
     }
 
     pub(crate) fn moves(&self) -> bool { self.source.moves }
 
     /// Whether two drawings have the same frames.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        self.view == other.view && self.clock == other.clock
+        self.turn == other.turn && self.view == other.view && self.clock == other.clock
             && (Arc::ptr_eq(&self.insets, &other.insets) || self.insets == other.insets) && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
     }
 

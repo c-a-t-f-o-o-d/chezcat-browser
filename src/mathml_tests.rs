@@ -312,3 +312,16 @@ fn mathml_italic_letters_follow_the_table_of_the_standard() {
     let mapped = (0..=0x10ffffu32).filter_map(char::from_u32).filter(|letter| italic_letter(*letter).is_some()).count();
     assert_eq!(mapped, 112, "no other character changes");
 }
+
+#[test]
+fn text_and_operators_of_formulas_ask_for_their_fonts() {
+    for (content, wanted) in [("<mi>x</mi>", 1), ("<mrow><mo>(</mo><mfrac><mi>a</mi><mi>b</mi></mfrac></mrow>", 1), ("<mtext>12</mtext>", 0), ("<mspace width='1em' /><mfrac><mrow /><mrow /></mfrac>", 0)] {
+        let fonts = crate::fonts::tests::unloaded("@font-face{font-family:F;src:url(a);unicode-range:U+28-2F,U+61-7A}");
+        let doc = crate::html::parse(&format!("<style>math{{font-family:F}}</style><math>{content}</math>"));
+        let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Arc::new).collect();
+        let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
+        layout(&doc, &styles, &fonts, 1.0, root, &HashMap::new());
+        assert_eq!(fonts.page_fonts.take_wanted().len(), wanted, "{content}");
+        assert!(fonts.page_fonts.take_wanted().is_empty());
+    }
+}

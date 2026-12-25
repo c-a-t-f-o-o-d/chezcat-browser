@@ -465,3 +465,20 @@ fn svg_text_has_the_axes_that_it_asks_for() {
     assert!(heavy != plain);
     BOOK.with(|slot| *slot.borrow_mut() = None);
 }
+
+#[test]
+fn only_svg_text_with_a_place_asks_for_its_font() {
+    for (content, wanted) in [
+        ("<text font-family='F'>a</text>", 1), ("<text font-family='F'>\n <tspan font-family='G'>a</tspan>\n</text>", 0), ("<text font-family='F' xml:space='preserve'> </text>", 1),
+        ("<text font-family='F'>1</text>", 0), ("<text font-family='F' display='none'>a</text>", 0), ("<defs><text font-family='F'>a</text></defs>", 0),
+        ("<text font-family='G, F'>a<tspan font-weight='700'>b</tspan></text>", 1),
+    ] {
+        let book = crate::fonts::tests::unloaded("@font-face{font-family:F;src:url(a);unicode-range:U+20,U+61-7A}");
+        BOOK.with(|slot| *slot.borrow_mut() = Some(book.clone()));
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'>{content}</svg>");
+        super::super::decode(source.as_bytes()).unwrap();
+        BOOK.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(book.page_fonts.take_wanted().len(), wanted, "{content}");
+        assert_eq!(book.page_fonts.take_unseen().len(), wanted, "{content}");
+    }
+}

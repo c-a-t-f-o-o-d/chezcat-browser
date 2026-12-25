@@ -3,7 +3,7 @@
 use super::text_path::Track;
 use super::text_style::{Anchor, Baseline, Flow, Shift};
 use super::*;
-use crate::fonts::{Book, Face};
+use crate::fonts::{Book, Face, Wait};
 use std::ops::Range;
 
 const MAX_CHARACTERS: usize = 16 * 1024;
@@ -60,6 +60,8 @@ pub(super) struct Character {
     pub(super) rotate: f64,
     /// Past the end of a path.
     pub(super) hidden: bool,
+    /// Its font is on the way.
+    wait: Option<Wait>,
     absolute: (Option<f64>, Option<f64>),
 }
 
@@ -146,6 +148,7 @@ impl Renderer<'_> {
         while build.characters.last().is_some_and(|last| last.space && !build.spans[last.span].style.text.preserve) {
             build.characters.pop();
         }
+        build.ask();
         for lists in &mut build.lists {
             lists.range.end = lists.range.end.min(build.characters.len());
             lists.range.start = lists.range.start.min(lists.range.end);
@@ -277,6 +280,17 @@ pub(super) struct Build {
 }
 
 impl Build {
+    /// Ask for fonts that are not here yet. Only text with a place needs them.
+    fn ask(&mut self) {
+        for run in self.characters.chunk_by_mut(|a, b| a.span == b.span) {
+            let text = &self.spans[run[0].span].style.text;
+            let shown: String = run.iter().map(|character| if character.space { ' ' } else { character.source }).collect();
+            let waits = self.book.want(&text.families, &text.wanted, &shown);
+            if waits.is_empty() { continue; }
+            for (character, shown) in run.iter_mut().zip(shown.chars()) { character.wait = waits.get(&shown).cloned(); }
+        }
+    }
+
     fn control(&mut self, characters: &[char]) {
         self.controls.extend(characters.iter().map(|control| (self.characters.len(), *control)));
     }
@@ -321,7 +335,7 @@ impl Build {
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
                 span, source: character, face, glyph, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
-                x: 0., y: 0., advance: 0., kern: 0., natural: 0., stretch: 1., rotate: 0., hidden: false, absolute: (None, None),
+                x: 0., y: 0., advance: 0., kern: 0., natural: 0., stretch: 1., rotate: 0., hidden: false, wait: None, absolute: (None, None),
             });
         }
         Ok(())
@@ -544,6 +558,11 @@ impl Build {
                     if lines.underline { rectangle(size * 0.1, size * 0.1 + thick, right, &mut below, work)?; }
                     if lines.overline { rectangle(-ascent * size, thick - ascent * size, right, &mut below, work)?; }
                     if lines.through { rectangle(-size * 0.3 - thick / 2., thick / 2. - size * 0.3, right, &mut above, work)?; }
+                }
+                // Text that waits for its font keeps its place unseen.
+                if let Some(wait) = character.wait.as_ref().filter(|wait| wait.hides()) {
+                    self.book.page_fonts.leave_out(wait);
+                    continue;
                 }
                 let Some(face) = &character.face else { continue };
                 let slant = f64::from(face.shear(&style.text.wanted));
