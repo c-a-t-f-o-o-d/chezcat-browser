@@ -4361,7 +4361,7 @@ pub(crate) fn declaration_priority(value: &str) -> (&str, bool) {
 /// A font inside of its rule and a path are as long as the sheet allows.
 fn value_limit(name: &str, value: &str) -> usize {
     let embeds = name == "src" && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
-    if embeds || name == "d" { StylesheetLimits::default().sheet_bytes } else { 2_048 }
+    if embeds || matches!(name, "d" | "clip-path") { StylesheetLimits::default().sheet_bytes } else { 2_048 }
 }
 
 fn parse_declarations_bounded(source:&str,maximum:usize)->Vec<Declaration> {

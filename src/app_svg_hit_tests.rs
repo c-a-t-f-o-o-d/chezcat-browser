@@ -47,6 +47,10 @@ fn svg_hits_follow_transforms_viewports_and_clips() {
     let clip = "<clipPath id=c><circle cx=50 cy=50 r=20 /></clipPath>";
     check("", &format!("{clip}<rect id=a width=100 height=100 clip-path='url(#c)'/>"), &[(50, 50, "a"), (50, 28, "svg"), (69, 50, "a"), (66, 66, "svg")]);
     check("", &format!("{clip}<g clip-path='url(#c)'><rect id=a width=50 height=100 /></g>"), &[(40, 50, "a"), (60, 50, "svg"), (10, 50, "svg")]);
+    check("rect{clip-path:circle(20px)}", "<rect id=a width=100 height=100 />", &[(50, 50, "a"), (50, 28, "svg"), (69, 50, "a"), (66, 66, "svg")]);
+    check("", "<g clip-path='inset(0 50% 0 0) view-box'><rect id=a x=20 width=80 height=100 /></g>", &[(40, 50, "a"), (60, 50, "svg"), (10, 50, "svg")]);
+    // The outermost element has a box in page pixels.
+    check("svg{clip-path:inset(0 50px 0 0)}", "<rect id=a width=100 height=100 />", &[(40, 50, "a"), (60, 50, "svg")]);
     // A nested viewport scales its content and cuts it off.
     let inner = |more: &str| format!("<svg x=20 y=20 width=40 height=40 viewBox='0 0 10 10' {more}><rect id=a x=5 width=20 height=10 /></svg>");
     check("", &inner(""), &[(30, 30, "svg"), (40, 30, "a"), (59, 30, "a"), (60, 30, "svg")]);

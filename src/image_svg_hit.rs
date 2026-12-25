@@ -266,9 +266,9 @@ impl Collector<'_, '_> {
             matrix.multiply(renderer.placement(index, &style, matrix, &mut Vec::new(), size)?)?
         };
         renderer.active.push(index);
-        if let Some(id) = &style.clip {
+        if style.clip.is_some() {
             let bounds = renderer.object_bounds(index, &style, matrix, size)?;
-            if let Some(clip) = renderer.clip_reference(id, bounds, matrix)? {
+            if let Some(clip) = renderer.clip_of(index, &style, bounds, matrix, size)? {
                 context.clip = self.targets.clip(clip, context.clip)?;
             }
         }

@@ -309,11 +309,11 @@ impl Renderer<'_> {
 
     /// Cut a box to the clip of its element, if a script asked for that.
     pub(super) fn clipped_bounds(&mut self, index: usize, style: &Style, matrix: Matrix, device: Matrix, size: Option<UseSize>, found: Option<Bounds>) -> ImageResult<Option<Bounds>> {
-        let (Some(boxes), Some(id), Some(all)) = (self.boxes.filter(|boxes| boxes.parts.clipped), &style.clip, found) else { return Ok(found) };
+        let (Some(boxes), Some(_), Some(all)) = (self.boxes.filter(|boxes| boxes.parts.clipped), &style.clip, found) else { return Ok(found) };
         // The clip refers to the box of the fill.
         self.boxes = None;
         let fill = self.object_bounds(index, style, device.multiply(matrix)?, size);
-        let clip = fill.and_then(|fill| self.clip_reference(id, fill, matrix));
+        let clip = fill.and_then(|fill| self.clip_of(index, style, fill, matrix, size));
         self.boxes = Some(boxes);
         match clip? {
             Some(clip) => Ok(clip.bounds().and_then(|clip| common(all, clip))),

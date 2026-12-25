@@ -159,7 +159,7 @@ fn svg_presentation_invalid_values_keep_the_previous_value() {
         assert_eq!(pixel(&img, 10, 10), color, "{text}");
     }
     // Valid but unavailable features stay explicit.
-    for (attrs, message) in [("clip-path='circle(4px)'", "not implemented")] {
+    for (attrs, message) in [("clip-path='circle(4lh)'", "not implemented")] {
         let source = format!("<svg width='4' height='4'><rect width='4' height='4' {attrs}/></svg>");
         let error = super::decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains(message), "{error}");

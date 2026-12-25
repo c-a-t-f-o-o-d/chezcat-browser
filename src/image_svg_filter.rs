@@ -101,7 +101,7 @@ fn sepia(amount: f32) -> [f32; 20] {
 }
 
 /// Split at spaces outside parentheses.
-fn words(text: &str) -> Option<Vec<&str>> {
+pub(super) fn words(text: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let (mut start, mut depth) = (None, 0usize);
     for (at, c) in text.char_indices() {

@@ -39,6 +39,7 @@ impl Pinned {
         let parts: &[&str] = match key {
             "font" => &["font", "font-size", "font-family", "font-weight", "font-style"],
             "marker" => &["marker", "marker-start", "marker-mid", "marker-end"],
+            "mask" => &["mask", "mask-image", "mask-mode", "mask-composite"],
             _ => &[key],
         };
         if bit(key).is_none() || !valid(key, value) { return; }
