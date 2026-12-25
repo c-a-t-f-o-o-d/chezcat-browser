@@ -335,7 +335,7 @@ fn textarea_fragment_later_refused_member_keeps_prior_native_handles_and_state_a
     for suffix in [
         "<input type=file>",
         "<input type=radio>",
-        "<select multiple><option>x</option></select>",
+        "<select multiple><option>x</option></select><template></template>",
         "<link rel=stylesheet href=/never.css>",
         "<iframe></iframe>",
     ] {
@@ -382,14 +382,15 @@ fn textarea_fragment_native_interiors_associations_and_contexts_remain_guarded()
     let before = Snapshot::capture(&doc, &forms, &page);
     for source in [
         "area.innerHTML='\\udfff\\ud800new default';",
-        "area.firstChild.data='new default';",
-        "area.firstChild.nodeValue='new default';",
-        "area.firstChild.textContent='new default';",
         "document.getElementById('foreign').innerHTML='<textarea>text</textarea>';",
     ] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}\n{}", page.report());
         assert_eq!(Snapshot::capture(&doc, &forms, &page), before, "{source}");
+        no_effects(&mut page);
+    }
+    for (at, source) in ["area.firstChild.data='new 0';", "area.firstChild.nodeValue='new 1';", "area.firstChild.textContent='new 2';"].iter().enumerate() {
+        eval(&mut doc, &mut forms, &mut page, &format!("{source}if(area.defaultValue!=='new {at}'||area.value!=='edited')throw 'text of the text area';"));
         no_effects(&mut page);
     }
     let controls=forms.controls.len();

@@ -51,8 +51,9 @@ if(a.nextSibling!==template||a.nextElementSibling!==template||template.nextEleme
     template.content.firstChild.id!=='inert'||document.getElementById('inert')!==null||
     foreignText.nodeType!==3||text.data!=='kept')throw 'template host and real namespace boundaries';
 "#);
+    run(&mut doc, &mut forms, &mut page, "var object=blocked.nextElementSibling;if(object.localName!=='object'||object.previousElementSibling!==blocked||object.nextElementSibling.id!=='other'||document.querySelector('object')!==object||document.getElementById('hidden')!==null)throw 'object host between its siblings';");
     let snapshot=format!("{:?}",doc.nodes);
-    for source in ["blocked.nextElementSibling;","before.nextElementSibling;","foreign.nextElementSibling;","foreignText.nextElementSibling;"] {
+    for source in ["before.nextElementSibling;","foreign.nextElementSibling;","foreignText.nextElementSibling;"] {
         page.clear_console();let out=page.console_eval(&mut doc,&mut forms,source);
         assert_eq!(out.errors,1,"{source}\n{}",page.report());
         assert_eq!(format!("{:?}",doc.nodes),snapshot,"{source}");

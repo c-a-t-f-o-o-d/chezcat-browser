@@ -28,6 +28,8 @@ include!("scripting_modules_bindings.rs");
 pub(crate) use script_interface_tables::{installation as described_installation, members_of as described_members};
 #[path = "script_content_removal.rs"]
 mod script_content_removal;
+#[path = "script_form_content.rs"]
+mod script_form_content;
 #[path = "script_resource_text.rs"]
 mod script_resource_text;
 #[path = "script_document_base.rs"]
@@ -3952,45 +3954,16 @@ impl Bridge<'_> {
     }
 
     fn set_text_content(&mut self, node: usize, text: DomString) -> Result<(), String> {
-        if tag(self.doc,node)!="title" {return self.replace_main_text_content(node,text);}
-        self.state.rebuild(self.doc)?;
-        if self.state.title_element(self.doc)?!=Some(node) {return self.replace_main_text_content(node,text);}
-        let display=self.normalized_title(&text)?.into_parts().0;
-        let old=self.doc.title.capacity().min(self.state.retained);
-        let new=display.capacity();
-        self.state.replace_storage(old,new,0)?;
-        if let Err(message)=self.replace_main_text_content(node,text) {
-            self.state.retained=self.state.retained-new+old;
-            return Err(message);
-        }
-        self.doc.title=display;
-        Ok(())
-    }
-
-    fn replace_main_text_content(&mut self, node: usize, text: DomString) -> Result<(), String> {
         self.state.work(1)?;
         if self.state.execution_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err("DOM computation time limit reached.".into());
         }
-        if self.doc.nodes[node].namespace == crate::html::Namespace::Html && tag(self.doc,node) == "optgroup" {
-            self.state.rebuild(self.doc)?;
-            self.mutation_ancestors(node)?;
-        }
-        if self.doc.nodes[node].namespace == crate::html::Namespace::Html && tag(self.doc,node) == "option" { self.state.rebuild(self.doc)?; }
-        let textarea_default = self.prepare_textarea_default_content(node,&text)?;
-        let option_content = self.prepare_option_content(node,&text)?;
-        let option_bytes = option_content.as_ref().map_or(0,|plan|plan.bytes).checked_add(textarea_default.as_ref().map_or(0,|plan|plan.bytes)).ok_or("Content native scratch overflow.")?;
+        if matches!(tag(self.doc, node), "optgroup" | "option" | "textarea") { self.state.rebuild(self.doc)?; }
         let resource = self.text_resource(node);
         let passive_noscript = self.movable_noscript_host(node)?;
-        if !self.text_content_container(node) && !passive_noscript && textarea_default.is_none() && !self.title_receiver(node_handle(node)) && !resource && !matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment) {
-            // The parts of a control have their own rules.
-            if !matches!(tag(self.doc, node), "link" | "select" | "video" | "audio" | "iframe" | "input") {
-                self.state.rebuild(self.doc)?;
-                return self.replace_content_with_text(node, text);
-            }
-            return Err(
-                "textContent replacement requires an ordinary text container, button, style or script element.".into(),
-            );
+        if !self.text_content_container(node) && !passive_noscript && !self.owned_native_textarea(node) && !self.title_receiver(node_handle(node)) && !resource && !matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment) {
+            self.state.rebuild(self.doc)?;
+            return self.replace_content_with_text(node, text);
         }
         // Complete validation before touching any node. Control models and
         // already-loaded script/style/image resources must never become stale.
@@ -3998,20 +3971,20 @@ impl Bridge<'_> {
         let mut descendants = Vec::new();
         let mut stack = Vec::new();
         let mut plain = true;
-        for &child in &self.doc.nodes[node].children {
-            script_text_replacement::push(self.state,&mut stack,child,text.capacity().checked_add(option_bytes).ok_or("OPTION content traversal overflow.")?)?;
+        for &child in self.doc.nodes[node].children.iter().rev() {
+            script_text_replacement::push(self.state,&mut stack,child,text.capacity())?;
         }
         while let Some(child) = stack.pop() {
             self.state.work(1)?;
             let passive_noscript = self.movable_noscript_host(child)?;
             if !self.doc.nodes[child].children.is_empty() { self.own_template_children(child)?; }
             if let NodeKind::Element { tag, .. } = &self.doc.nodes[child].kind {
-                if !self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button"|"option") { plain = false; break; }
+                if !self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button") { plain = false; break; }
             }
-            let other=script_text_replacement::bytes(&[&stack],text.capacity().checked_add(option_bytes).ok_or("OPTION content traversal overflow.")?)?;
+            let other=script_text_replacement::bytes(&[&stack],text.capacity())?;
             script_text_replacement::push(self.state,&mut descendants,child,other)?;
-            for &nested in &self.doc.nodes[child].children {
-                let other=script_text_replacement::bytes(&[&descendants],text.capacity().checked_add(option_bytes).ok_or("OPTION content traversal overflow.")?)?;
+            for &nested in self.doc.nodes[child].children.iter().rev() {
+                let other=script_text_replacement::bytes(&[&descendants],text.capacity())?;
                 script_text_replacement::push(self.state,&mut stack,nested,other)?;
             }
         }
@@ -4024,7 +3997,7 @@ impl Bridge<'_> {
             self.state.work(1)?;
             if tag(self.doc, index) == "button" {
                 self.state.work(self.doc.nodes.len())?;
-                let other=script_text_replacement::bytes(&[&descendants],text.capacity().checked_add(option_bytes).ok_or("OPTION content traversal overflow.")?)?;
+                let other=script_text_replacement::bytes(&[&descendants],text.capacity())?;
                 script_text_replacement::push(self.state,&mut captions,index,other)?;
             }
             current = self.doc.nodes.parent(index);
@@ -4036,7 +4009,7 @@ impl Bridge<'_> {
         // Text, while the empty string creates no child at all.
         let detached_parent = self.state.detached_nodes.contains(&node);
         let text_bytes = if text.is_empty() { 0 } else { text.capacity() };
-        let scratch=script_text_replacement::bytes(&[&descendants,&captions],if text.is_empty(){text.capacity()}else{0})?.checked_add(option_bytes).ok_or("OPTION content scratch overflow.")?;
+        let scratch=script_text_replacement::bytes(&[&descendants,&captions],if text.is_empty(){text.capacity()}else{0})?;
         let count = usize::from(!text.is_empty());
         let minimum = self.main_node_minimum(count)?;
         let (child_growth, child_bytes) = if text.is_empty() { (None, 0) } else {
@@ -4053,12 +4026,11 @@ impl Bridge<'_> {
         let retained = text_bytes.checked_add(child_bytes).and_then(|bytes|bytes.checked_add(node_bytes)).ok_or("textContent retained storage overflow.")?;
         let work = text.len().checked_add(if text.is_empty(){0}else{size_of::<usize>()}).ok_or("textContent copy work overflow.")?;
         self.state.prepare_range_changes(1,descendants.len())?;
-        let styles = self.prepare_style_updates(&[], Some(node))?;
-        if option_bytes!=0 && self.state.retained.checked_add(retained).and_then(|n|n.checked_add(scratch)).is_none_or(|n|n>self.state.retained_limit){return Err("textContent combined scratch allowance exhausted.".into());}
+        let followers = self.prepare_followers(&forms::ContentChange { nodes: &descendants, leaving: descendants.len(), parent: Some(node), text: Some(&text), ..Default::default() })?;
         self.state.replace_storage(0, retained, work)?;
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&descendants);
         self.commit_main_nodes(node_growth);
-        self.state.detached_nodes.extend(descendants);
+        self.state.detached_nodes.extend(descendants.iter().copied());
         self.doc.nodes.clear_children(node);
         self.doc.nodes.grow_children(node, child_growth);
         if !text.is_empty() {
@@ -4072,11 +4044,9 @@ impl Bridge<'_> {
                 control.caption = forms::caption(self.doc, index, control.kind);
             }
         }
-        if let Some(plan) = option_content { plan.commit(self.forms); }
-        if let Some(plan) = textarea_default { plan.commit(self.forms); }
         self.state.dirty = true;
         self.state.dom_committed();
-        self.commit_style_updates(styles);
+        self.commit_followers(followers, &descendants);
         if self.doc.active(node) {
             self.state.layout_changed();
         }

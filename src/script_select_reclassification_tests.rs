@@ -13,9 +13,9 @@ fn reclassification_complete_category_management_keeps_live_native_identity(){
  let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let c=&f.controls[&s];let state=c.select.as_ref().unwrap();assert_eq!(c.owner,Some(id(&d,"f")));assert_eq!(c.caption,"Beta");assert_eq!(state.options.len(),3);assert_eq!(state.options[0].group,Some(g));assert_eq!(state.options[1].group,Some(g));assert_eq!(state.options[2].group,Some(h));assert!(!state.options[1].disabled);assert!(state.options[2].disabled);
 }
 #[test]
-fn reclassification_preserves_dirty_defaults_empty_selection_and_recomputes_disabledness(){
+fn reclassification_preserves_dirty_defaults_fills_an_empty_selection_and_recomputes_disabledness(){
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"a.selected=true;h.appendChild(a);if(s.value!=='a'||selected[0]!==a||s.selectedIndex!==2||!a.selected||!b.defaultSelected||b.selected)throw 'dirty choice';");let s=id(&d,"s");let state=f.controls[&s].select.as_ref().unwrap();assert!(state.options[2].disabled&&state.options[2].dirty_selected);assert_eq!(state.options[2].group,Some(id(&d,"h")));
- run(&mut d,&mut f,&mut p,"s.selectedIndex=-1;s.appendChild(a);g.insertBefore(a,b);if(s.selectedIndex!==-1||s.value!==''||selected.length||a.selected||b.selected)throw 'empty transfer';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==1)throw 'authored reset';");assert!(!f.controls[&s].select.as_ref().unwrap().options[0].disabled);
+ run(&mut d,&mut f,&mut p,"s.selectedIndex=-1;s.appendChild(a);g.insertBefore(a,b);if(s.value!=='b'||selected[0]!==b||a.selected)throw 'a list without a choice takes the first option that stays';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==1)throw 'authored reset';");assert!(!f.controls[&s].select.as_ref().unwrap().options[0].disabled);
 }
 #[test]
 fn reclassification_detached_native_groups_connect_with_their_real_owner(){
@@ -32,24 +32,24 @@ fn reclassification_budget_refusal_is_atomic_and_funded_retry_recovers(){
  }}
 }
 #[test]
-fn reclassification_cross_select_complex_foreign_and_model_guards_remain_atomic(){
- for (markup,setup,operation)in [
-  (format!("{SELECT}<select id=other multiple><optgroup id=foreign><option>X</option></optgroup></select>"),"","document.getElementById('foreign').appendChild(b);"),
-  (SELECT.to_string(),"","document.getElementById('f').appendChild(b);"),
-  (SELECT.to_string(),"var x=document.createElement('optgroup');","g.appendChild(x);"),
-  (SELECT.to_string(),"var x=document.createElementNS('urn:foreign','option');","h.appendChild(x);"),
-  (SELECT.replace(">Beta</option>",">Beta<!--complex--></option>"),"","h.appendChild(b);"),
-  (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"","h.appendChild(b);"),
-  (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"","s.appendChild(b);")
- ]{let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,if markup.contains("multiple")||markup.contains("size=3"){"var s=document.getElementById('s'),g=document.getElementById('g'),h=document.getElementById('h'),b=document.getElementById('b');"}else{SETUP});if !setup.is_empty(){run(&mut d,&mut f,&mut p,setup);}let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(operation,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{operation}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+fn reclassification_foreign_options_stay_out_and_other_moves_follow(){
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','option');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("h.appendChild(x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ for (markup,operation)in [
+  (format!("{SELECT}<select id=other multiple><optgroup id=foreign><option>X</option></optgroup></select>"),"document.getElementById('foreign').appendChild(b);if(!b.selected||s.value!=='a'||options.length!==2)throw 'into a list box';"),
+  (SELECT.to_string(),"document.getElementById('f').appendChild(b);if(!b.selected||s.value!=='a'||options.length!==2||b.index!==0)throw 'into the form';"),
+  (SELECT.to_string(),"g.appendChild(document.createElement('optgroup'));if(options.length!==3||s.value!=='b')throw 'group in a group';"),
+  (SELECT.replace(">Beta</option>",">Beta<!--complex--></option>"),"h.appendChild(b);if(options[2]!==b||s.value!=='b')throw 'option with a comment';"),
+ ]{let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,operation);}
+ for (attribute,operation) in [("multiple","h.appendChild(b);if(h.lastChild!==b||!b.selected)throw 'within a multiple list';"),("size=3","s.appendChild(b);if(s.lastChild!==b||!b.selected)throw 'within a list box';")]{let(mut d,mut f,mut p)=fixture(&SELECT.replace("id=s name=choice",&format!("id=s name=choice {attribute}")));run(&mut d,&mut f,&mut p,&SETUP.replace(",options=s.options,selected=s.selectedOptions",""));let native=snapshot(&f);run(&mut d,&mut f,&mut p,operation);assert_eq!(snapshot(&f),native);}
 }
 #[test]
-fn reclassification_native_identity_and_invalid_joint_projections_refuse(){
- let(mut d,mut f,mut p)=fixture(SELECT);let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let b=id(&d,"b");let a=id(&d,"a");let z=id(&d,"z");assert!(f.prepare_select_option_reparent(&d,s,h,g,b,&[b,z,b]).is_err());assert!(f.prepare_select_option_reparent(&d,s,h,h,b,&[b,z]).is_err());assert!(f.prepare_select_option_reparent(&d,s,g,h,b,&[a,b]).is_err());run(&mut d,&mut f,&mut p,SETUP);f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[1].group=None;let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("h.appendChild(b);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+fn reclassification_follows_the_tree_and_not_an_older_list(){
+ let(mut d,mut f,mut p)=fixture(SELECT);let s=id(&d,"s");let h=id(&d,"h");let b=id(&d,"b");run(&mut d,&mut f,&mut p,SETUP);f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[1].group=None;run(&mut d,&mut f,&mut p,"h.appendChild(b);");
+ let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.iter().filter(|o|o.node==b).map(|o|o.group).collect::<Vec<_>>(),[Some(h)]);assert!(state.options.iter().all(|o|o.group==d.nodes.parent(o.node).filter(|&n|n!=s)));
 }
 #[test]
 fn reclassification_at_native_capacity_moves_without_duplicate_or_option_growth(){
- let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup><optgroup id=h label=Empty disabled></optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let child=d.nodes[g].children[0];let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let plan=bridge.prepare_select_option_change(h,child,"appendChild",None).unwrap().unwrap();let state=plan.additions[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(state.options.last().unwrap().group,Some(h));assert!(state.options.last().unwrap().disabled);assert_eq!(bridge.doc.nodes[g].children[0],child);assert_eq!(bridge.forms.controls[&s].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);
+ let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup><optgroup id=h label=Empty disabled></optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let child=d.nodes[g].children[0];run(&mut d,&mut f,&mut p,"var g=document.getElementById('g');document.getElementById('h').appendChild(g.firstChild);");let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);let last=state.options.last().unwrap();assert_eq!((last.node,last.group,last.disabled),(child,Some(h),true));assert_eq!(state.options.iter().filter(|o|o.node==child).count(),1);
 }
 
 
@@ -92,21 +92,19 @@ fn allocation_refusal_preserves_both_states_and_funded_retry_recovers(){
 }
 
 #[test]
-fn allocation_native_identity_conflicts_refuse_before_either_owner_changes(){
- for broken in ["s","t"]{let(mut d,mut f,mut p)=fixture(ALLOCATION);run(&mut d,&mut f,&mut p,ALLOCATION_SETUP);let owner=id(&d,broken);f.controls.get_mut(&owner).unwrap().select.as_mut().unwrap().options[0].node=id(&d,"neighbor");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("t.insertBefore(a,x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+fn allocation_follows_the_tree_and_not_older_lists(){
+ for broken in ["s","t"]{let(mut d,mut f,mut p)=fixture(ALLOCATION);run(&mut d,&mut f,&mut p,ALLOCATION_SETUP);let owner=id(&d,broken);f.controls.get_mut(&owner).unwrap().select.as_mut().unwrap().options[0].node=id(&d,"neighbor");run(&mut d,&mut f,&mut p,"t.insertBefore(a,x);");
+  for (list,expected) in [("s",["b","c"].as_slice()),("t",&["a","x","y"])]{let state=f.controls[&id(&d,list)].select.as_ref().unwrap();assert_eq!(state.options.iter().map(|o|d.attr(o.node,"id").unwrap()).collect::<Vec<_>>(),expected,"{broken} {list}");}}
 }
 
 #[test]
-fn allocation_invalid_joint_projections_and_unsupported_source_keep_guards(){
- let(mut d,mut f,mut p)=fixture(ALLOCATION);let s=id(&d,"s");let t=id(&d,"t");let a=id(&d,"a");let x=id(&d,"x");let h=id(&d,"h");let g=id(&d,"g");assert!(f.prepare_select_option_transfer(&d,t,t,s,s,a,&[a,x,h,a]).is_err());assert!(f.prepare_select_option_transfer(&d,s,s,s,s,a,&[a]).is_err());assert!(f.prepare_select_option_transfer(&d,t,t,s,g,a,&[a,x,h]).is_err());
- for markup in [ALLOCATION.replace("id=s name=available","id=s name=available multiple"),ALLOCATION.replace("id=s name=available","id=s name=available size=3"),ALLOCATION.replace(">Alpha</option>",">Alpha<!--complex--></option>")]{let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var a=document.getElementById('a'),t=document.getElementById('t');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("t.appendChild(a);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
- // The first fixture remains unchanged by the native projection probes.
- run(&mut d,&mut f,&mut p,ALLOCATION_SETUP);run(&mut d,&mut f,&mut p,"if(s.value!=='a'||t.value!=='x'||a.parentNode!==s)throw 'invalid projection mutated';");
+fn allocation_takes_an_option_from_a_list_box_and_one_with_a_comment(){
+ for markup in [ALLOCATION.replace("id=s name=available","id=s name=available multiple"),ALLOCATION.replace("id=s name=available","id=s name=available size=3"),ALLOCATION.replace(">Alpha</option>",">Alpha<!--complex--></option>")]{let(mut d,mut f,mut p)=fixture(&markup);let t=id(&d,"t");let a=id(&d,"a");run(&mut d,&mut f,&mut p,"var a=document.getElementById('a'),t=document.getElementById('t');t.appendChild(a);if(a.parentNode!==t||t.options[t.options.length-1]!==a||a.index!==t.options.length-1||a.text!=='Alpha')throw 'moved option';");let state=f.controls[&t].select.as_ref().unwrap();assert_eq!(state.options.last().map(|o|(o.node,o.label.as_str())),Some((a,"Alpha")));}
 }
 
 #[test]
 fn allocation_destination_capacity_uses_final_option_count_without_duplication(){
- for count in [forms::MAX_SELECT_OPTIONS-1,forms::MAX_SELECT_OPTIONS]{let markup=format!("<select id=s><option id=a value=a selected>Alpha</option></select><select id=t>{}</select>","<option value=x>X</option>".repeat(count));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let t=id(&d,"t");let a=id(&d,"a");let native=snapshot(&f);let tree=format!("{:?}",d.nodes);let plan=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}.prepare_select_option_change(t,a,"appendChild",None);if count==forms::MAX_SELECT_OPTIONS{assert!(plan.is_err());}else{let plan=plan.unwrap().unwrap();assert_eq!(plan.additions.len(),2);assert!(plan.additions[&s].select.as_ref().unwrap().options.is_empty());assert_eq!(plan.additions[&t].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(plan.additions[&t].value.text(),"a");}assert_eq!(snapshot(&f),native);assert_eq!(format!("{:?}",d.nodes),tree);}
+ for count in [forms::MAX_SELECT_OPTIONS-1,forms::MAX_SELECT_OPTIONS]{let markup=format!("<select id=s><option id=a value=a selected>Alpha</option></select><select id=t>{}</select>","<option value=x>X</option>".repeat(count));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let t=id(&d,"t");let a=id(&d,"a");let native=snapshot(&f);let tree=format!("{:?}",d.nodes);p.begin_job();let moved=p.runtime.execute("document.getElementById('t').appendChild(document.getElementById('a'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state});if count==forms::MAX_SELECT_OPTIONS{assert!(moved.is_err());assert_eq!(snapshot(&f),native);assert_eq!(format!("{:?}",d.nodes),tree);}else{moved.unwrap();assert!(f.controls[&s].select.as_ref().unwrap().options.is_empty());let state=f.controls[&t].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(state.options.last().unwrap().node,a);assert_eq!(f.controls[&t].value.text(),"a");}}
 }
 
 #[test]

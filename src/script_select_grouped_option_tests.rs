@@ -53,21 +53,18 @@ fn grouped_option_construction_and_text_budget_refusals_are_atomic_and_recover()
 }
 
 #[test]
-fn grouped_option_value_bound_and_native_group_mismatch_preserve_atomic_guards(){
+fn grouped_option_value_bound_is_atomic_and_groups_follow_the_tree(){
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"a.selected=true;var edge='';for(var i=0;i<4096;i++)edge+='a';a.firstChild.data=edge;");let s=id(&d,"s");assert_eq!(f.controls[&s].value.chars.len(),4096);assert_eq!(f.controls[&s].caption,"a".repeat(256));let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();let error=p.runtime.execute("a.firstChild.data=edge+'b';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("4096"));assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
- f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[1].group=None;let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("t.data='Blocked';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[1].group=None;p.begin_job();run(&mut d,&mut f,&mut p,"t.data='Follows';if(b.text!=='Follows'||b.value!=='b')throw 'text of a grouped option';");let entry=&f.controls[&s].select.as_ref().unwrap().options[1];assert_eq!((entry.label.as_str(),entry.group),("Follows",Some(id(&d,"g"))));
 }
 
 #[test]
-fn grouped_option_connected_group_edits_nested_groups_foreign_and_multiple_remain_guarded(){
- for code in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElementNS('urn:foreign','option'));"]{let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{code}");assert_eq!(snapshot(&f),native);}
- let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(document.createElementNS('urn:foreign','option'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(snapshot(&f),native);
- // Detached passive topology may be constructed without native admission.
- // The checked SELECT edge, not that earlier author effect, must refuse it.
- for setup in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElement('span'));"]{let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);run(&mut d,&mut f,&mut p,setup);let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{setup}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
- // Unsupported select models come from markup; their attribute writers have
- // separate guards and must not masquerade as insertion-test setup.
- for markup in ["<select id=s multiple></select>","<select id=s size=3></select>"]{let(mut d,mut f,mut p)=fixture(markup);run(&mut d,&mut f,&mut p,&CREATED.replace("document.createElement('select')","document.getElementById('s')"));run(&mut d,&mut f,&mut p,"g.appendChild(a);");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{markup}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+fn grouped_option_nested_groups_and_list_boxes_change_and_foreign_options_stay_out(){
+ for (markup,setup) in [(SELECT,SETUP),("",CREATED)]{let(mut d,mut f,mut p)=fixture(markup);run(&mut d,&mut f,&mut p,setup);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(document.createElementNS('urn:foreign','option'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(snapshot(&f),native);}
+ // The options of a group inside of a group belong to no list.
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var inner=document.createElement('optgroup'),deep=document.createElement('option');deep.value='deep';inner.appendChild(deep);g.appendChild(inner);if(options.length!==3||s.value!=='b'||inner.parentNode!==g||deep.selected)throw 'nested group';s.appendChild(inner);if(options.length!==4||options[3]!==deep||s.value!=='b')throw 'group of the list';");
+ for setup in ["g.appendChild(document.createElement('optgroup'));","g.appendChild(document.createElement('span'));"]{let(mut d,mut f,mut p)=fixture("");run(&mut d,&mut f,&mut p,CREATED);run(&mut d,&mut f,&mut p,setup);run(&mut d,&mut f,&mut p,"g.appendChild(a);g.appendChild(b);s.appendChild(g);if(s.options.length!==2||s.value!=='a'||g.childNodes.length!==3)throw 'group with other content';");}
+ for markup in ["<select id=s multiple></select>","<select id=s size=3></select>"]{let(mut d,mut f,mut p)=fixture(markup);run(&mut d,&mut f,&mut p,&CREATED.replace("document.createElement('select')","document.getElementById('s')"));let native=snapshot(&f);run(&mut d,&mut f,&mut p,"g.appendChild(a);s.appendChild(g);if(g.parentNode!==s||a.parentNode!==g||a.selected)throw 'group of a list box';");assert_eq!(snapshot(&f),native,"A list box keeps its placeholder");}
 }
 
 #[test]

@@ -22,9 +22,9 @@ fn group_structure_empty_detached_owner_retains_rows_and_connects_then_empties()
 }
 
 #[test]
-fn group_structure_move_preserves_dirty_defaults_empty_selection_and_reset(){
+fn group_structure_move_preserves_dirty_defaults_and_reset_and_fills_an_empty_selection(){
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);
- run(&mut d,&mut f,&mut p,"a.selected=true;s.appendChild(g);if(selected[0]!==a||s.value!=='a'||s.selectedIndex!==1||!b.defaultSelected||b.selected)throw 'dirty identity';s.selectedIndex=-1;s.insertBefore(g,h);if(s.selectedIndex!==-1||selected.length)throw 'explicit empty move';document.getElementById('f').reset();if(selected[0]!==b||s.selectedIndex!==1)throw 'reset moved default';s.insertBefore(g,g);if(selected[0]!==b||g.parentNode!==s)throw 'self no-op';s.removeChild(h);if(selected[0]!==b||options.length!==2)throw 'unselected removal';s.removeChild(g);if(s.selectedIndex!==-1||options.length||selected.length||s.value!=='')throw 'empty control';");
+ run(&mut d,&mut f,&mut p,"a.selected=true;s.appendChild(g);if(selected[0]!==a||s.value!=='a'||s.selectedIndex!==1||!b.defaultSelected||b.selected)throw 'dirty identity';s.selectedIndex=-1;s.insertBefore(g,h);if(selected[0]!==z||s.selectedIndex!==2||a.selected||b.selected)throw 'a list without a choice takes the first option that stays';document.getElementById('f').reset();if(selected[0]!==b||s.selectedIndex!==1)throw 'reset moved default';s.insertBefore(g,g);if(selected[0]!==b||g.parentNode!==s)throw 'self no-op';s.removeChild(h);if(selected[0]!==b||options.length!==2)throw 'unselected removal';s.removeChild(g);if(s.selectedIndex!==-1||options.length||selected.length||s.value!=='')throw 'empty control';");
 }
 
 #[test]
@@ -41,25 +41,28 @@ fn group_structure_budget_refusals_are_atomic_with_funded_retry(){
 }
 
 #[test]
-fn group_structure_invalid_content_cross_parent_and_models_remain_atomic(){
- for (markup,setup,operation)in [
-  (SELECT.to_string(),"var x=document.createElement('select');","x.appendChild(g);"),
-  (SELECT.to_string(),"var x=document.createElement('optgroup');c.appendChild(x);","s.appendChild(c);"),
-  (SELECT.to_string(),"var x=document.createElementNS('urn:foreign','optgroup');","s.appendChild(x);"),
-  (SELECT.to_string(),"var x=document.createElement('script');c.appendChild(x);","s.appendChild(c);"),
-  (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"","s.removeChild(g);"),
-  (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"","s.removeChild(g);"),
-  (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"","s.appendChild(c);")
- ]{let(mut d,mut f,mut p)=fixture(&markup);let setup_base=if markup.contains("multiple")||markup.contains("size=3"){SETUP.replace(",options=s.options,selected=s.selectedOptions","")}else{SETUP.into()};run(&mut d,&mut f,&mut p,&setup_base);if !setup.is_empty(){run(&mut d,&mut f,&mut p,setup);}let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(operation,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{operation}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);}
+fn group_structure_foreign_groups_stay_out_and_other_content_moves(){
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','optgroup');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ for (markup,operation)in [
+  (SELECT.to_string(),"var x=document.createElement('select');x.appendChild(g);if(x.options.length!==2||x.value!=='b'||s.value!=='z'||options.length!==1)throw 'group of another list';"),
+  (SELECT.to_string(),"var x=document.createElement('optgroup');c.appendChild(x);s.appendChild(c);if(s.lastChild!==c||options.length!==3||s.value!=='b')throw 'nested group';"),
+  (SELECT.to_string(),"var x=document.createElement('script');c.appendChild(x);s.appendChild(c);if(x.parentNode!==c||options.length!==3||s.value!=='b')throw 'script in a group';"),
+  (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"s.removeChild(g);if(options.length!==1||s.value!=='z'||!b.selected)throw 'option with a comment';"),
+ ]{let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,operation);let s=id(&d,"s");assert_eq!(f.controls[&s].select.as_ref().unwrap().rows.iter().filter(|row|matches!(row,crate::forms::SelectRow::Group{..})).count(),d.nodes[s].children.iter().filter(|&&n|tag(&d,n)=="optgroup").count());}
+ for (attribute,operation) in [("multiple","s.removeChild(g);if(g.parentNode!==null||!b.selected)throw 'group leaves a list box';"),("size=3","s.appendChild(c);if(s.lastChild!==c)throw 'group of a list box';")]{let(mut d,mut f,mut p)=fixture(&SELECT.replace("id=s name=choice",&format!("id=s name=choice {attribute}")));run(&mut d,&mut f,&mut p,&SETUP.replace(",options=s.options,selected=s.selectedOptions",""));let native=snapshot(&f);run(&mut d,&mut f,&mut p,operation);assert_eq!(snapshot(&f),native);}
 }
 
 #[test]
-fn group_structure_native_identity_and_invalid_projection_refuse(){
- let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let mut bad=d.nodes[s].children.clone();bad[2]=g;assert!(f.prepare_select_option_change(&d,s,g,&bad).is_err());let bad=vec![h,g,h];assert!(f.prepare_select_option_change(&d,s,g,&bad).is_err());f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[0].group=None;let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.removeChild(g);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+fn group_structure_follows_the_tree_and_not_an_older_list(){
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let s=id(&d,"s");let g=id(&d,"g");
+ // Whatever the list said before, its options come from the tree.
+ f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[0].group=None;run(&mut d,&mut f,&mut p,"s.removeChild(g);s.insertBefore(g,s.firstChild);");
+ let state=f.controls[&s].select.as_ref().unwrap();let options:Vec<_>=state.options.iter().map(|o|o.node).collect();let mut expected=Vec::new();let mut stack=vec![s];while let Some(n)=stack.pop(){if tag(&d,n)=="option"{expected.push(n);}stack.extend(d.nodes[n].children.iter().rev().copied());}
+ assert_eq!(options,expected);assert!(state.options.iter().all(|o|o.group==d.nodes.parent(o.node).filter(|&n|n!=s)));assert_eq!(state.options.iter().filter(|o|o.group==Some(g)).count(),d.nodes[g].children.iter().filter(|&&n|tag(&d,n)=="option").count());
 }
 
 #[test]
 fn group_structure_row_and_option_capacity_are_checked_before_commit(){
  let markup=format!("<select id=s>{}</select>","<optgroup label=Empty></optgroup>".repeat(1024));let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),g=s.firstChild,c=document.createElement('optgroup');s.appendChild(g);");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(c);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
- let markup=format!("<select id=s><optgroup id=g>{}</optgroup><optgroup id=h></optgroup></select>","<option>X</option>".repeat(forms::MAX_SELECT_OPTIONS));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let plan=bridge.prepare_select_option_change(s,g,"appendChild",None).unwrap().unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);let plan=bridge.prepare_select_option_change(s,g,"removeChild",None).unwrap().unwrap();assert!(plan.additions[&s].select.as_ref().unwrap().options.is_empty());
+ let markup=format!("<select id=s><optgroup id=g>{}</optgroup><optgroup id=h></optgroup></select>","<option>X</option>".repeat(forms::MAX_SELECT_OPTIONS));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),g=document.getElementById('g');s.appendChild(g);");assert_eq!(f.controls[&s].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);run(&mut d,&mut f,&mut p,"s.removeChild(g);");assert!(f.controls[&s].select.as_ref().unwrap().options.is_empty());
 }

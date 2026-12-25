@@ -1551,7 +1551,7 @@ document.normalize();document.title='normalize-ok';
 
 #[test]
 fn node_normalize_quota_and_late_resource_guard_failures_leave_all_text_unchanged() {
-    let (mut doc,mut forms,mut page,outcome)=page("<title id=t>x</title><div id=p></div>",&[r#"
+    let (mut doc,mut forms,mut page,outcome)=page("<div id=p></div><button id=t type=button>x</button>",&[r#"
 var p=document.getElementById('p');p.appendChild(document.createTextNode('left'));p.appendChild(document.createTextNode('right'));
 "#]);
     assert_eq!(outcome.errors,0,"{}",page.report());

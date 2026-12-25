@@ -15,9 +15,9 @@ fn group_update_add_reorder_remove_retains_native_identity_and_live_views(){
 }
 
 #[test]
-fn group_update_dirty_defaults_empty_selection_and_reset_survive_moves(){
+fn group_update_dirty_defaults_and_reset_survive_moves_and_an_empty_selection_is_filled(){
  let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);
- run(&mut d,&mut f,&mut p,"a.selected=true;g.appendChild(a);if(s.value!=='a'||s.selectedIndex!==1||selected[0]!==a||!b.defaultSelected||b.selected)throw 'dirty move';s.selectedIndex=-1;g.insertBefore(a,b);if(s.selectedIndex!==-1||selected.length||a.selected||b.selected)throw 'empty move';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==1)throw 'reset';c.defaultSelected=true;g.insertBefore(c,a);if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==2||!c.defaultSelected)throw 'existing later selection';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b)throw 'last authored default';");
+ run(&mut d,&mut f,&mut p,"a.selected=true;g.appendChild(a);if(s.value!=='a'||s.selectedIndex!==1||selected[0]!==a||!b.defaultSelected||b.selected)throw 'dirty move';s.selectedIndex=-1;g.insertBefore(a,b);if(s.selectedIndex!==1||selected[0]!==b||a.selected)throw 'a list without a choice takes the first option that stays';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b||s.selectedIndex!==1)throw 'reset';c.defaultSelected=true;g.insertBefore(c,a);if(s.value!=='c'||selected[0]!==c||s.selectedIndex!==0||b.selected||!c.defaultSelected)throw 'a selected option that comes in';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b)throw 'last authored default';");
 }
 
 #[test]
@@ -45,29 +45,26 @@ fn group_update_budget_refusals_are_atomic_and_funded_retry_recovers(){
 }
 
 #[test]
-fn group_update_cross_parent_foreign_resource_complex_and_model_guards_are_atomic(){
- for (markup,setup,operation)in [
-  (SELECT.to_string(),"var x=document.createElement('optgroup');","g.appendChild(x);"),
-  (SELECT.to_string(),"var x=document.createElementNS('urn:foreign','option');","g.appendChild(x);"),
-  (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"","g.appendChild(c);"),
-  (SELECT.to_string(),"var x=document.createElement('script');","g.appendChild(x);"),
-  (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"","g.appendChild(c);"),
-  (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"","g.appendChild(c);")
- ]{
-  let(mut d,mut f,mut p)=fixture(&markup);let setup_base=if markup.contains("multiple")||markup.contains("size=3"){SETUP.replace(",options=s.options,selected=s.selectedOptions","")}else{SETUP.into()};run(&mut d,&mut f,&mut p,&setup_base);if !setup.is_empty(){run(&mut d,&mut f,&mut p,setup);}let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute(operation,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{operation}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
- }
+fn group_update_foreign_options_stay_out_and_other_content_moves(){
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','option');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ for (markup,operation)in [
+  (SELECT.to_string(),"g.appendChild(document.createElement('optgroup'));if(options.length!==3||s.value!=='b')throw 'group in a group';"),
+  (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"g.appendChild(c);if(options[2]!==c||s.value!=='b'||a.text!=='Alpha')throw 'option beside one with a comment';"),
+  (SELECT.to_string(),"g.appendChild(document.createElement('script'));if(options.length!==3||g.childNodes.length!==3)throw 'script in a group';"),
+ ]{let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,operation);}
+ for attribute in ["multiple","size=3"]{let(mut d,mut f,mut p)=fixture(&SELECT.replace("id=s name=choice",&format!("id=s name=choice {attribute}")));run(&mut d,&mut f,&mut p,&SETUP.replace(",options=s.options,selected=s.selectedOptions",""));let native=snapshot(&f);run(&mut d,&mut f,&mut p,"g.appendChild(c);if(g.lastChild!==c||c.selected||!b.selected)throw 'option of a list box';");assert_eq!(snapshot(&f),native);}
 }
 
 #[test]
-fn group_update_native_group_identity_mismatch_refuses_before_commit(){
- let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let s=id(&d,"s");f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[0].group=None;let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(c);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+fn group_update_follows_the_tree_and_not_an_older_list(){
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let(s,g)=(id(&d,"s"),id(&d,"g"));f.controls.get_mut(&s).unwrap().select.as_mut().unwrap().options[0].group=None;run(&mut d,&mut f,&mut p,"g.appendChild(c);if(options.length!==4||options[2]!==c||s.value!=='b')throw 'group update';");
+ let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.iter().map(|o|o.group==Some(g)).collect::<Vec<_>>(),[true,true,true,false]);
 }
 
 #[test]
 fn group_update_capacity_move_and_projection_shape_do_not_duplicate_native_choices(){
  let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));
  let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let child=d.nodes[g].children[0];
- let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let plan=bridge.prepare_select_option_change(g,child,"appendChild",None).unwrap().unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);
- let mut bad=bridge.doc.nodes[g].children.clone();bad.rotate_left(2);bad.swap(2,4);assert!(bridge.forms.prepare_select_group_option_change(bridge.doc,s,g,child,&bad).is_err());let mut duplicate=bridge.doc.nodes[g].children.clone();duplicate[2]=child;assert!(bridge.forms.prepare_select_group_option_change(bridge.doc,s,g,child,&duplicate).is_err());
+ run(&mut d,&mut f,&mut p,"var g=document.getElementById('g');g.appendChild(g.firstChild);");let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(state.options.last().unwrap().node,child);assert_eq!(state.options.iter().filter(|o|o.node==child).count(),1);
  run(&mut d,&mut f,&mut p,"var g=document.getElementById('g'),c=document.createElement('option');c.textContent='extra';");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(c);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
 }

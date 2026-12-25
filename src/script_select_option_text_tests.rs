@@ -40,11 +40,12 @@ fn option_character_data_detached_native_select_connects_without_losing_state(){
 }
 
 #[test]
-fn option_character_data_unsupported_topologies_keep_atomic_guards(){
+fn option_character_data_changes_in_list_boxes_and_beside_other_text(){
  for markup in [SELECT.replace("id=s name=choice","id=s name=choice multiple"),SELECT.replace("id=s name=choice","id=s name=choice size=3")]{
-  let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),t=b.firstChild;");let before=format!("{:?}",d.nodes);let native=snapshot(&f);let commits=p.state.dom_commits;p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);assert_eq!(p.state.dom_commits,commits);
+  let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),b=document.getElementById('b'),t=b.firstChild;");let native=snapshot(&f);run(&mut d,&mut f,&mut p,"t.data='Changed';if(b.text!=='Changed'||b.value!=='b'||!b.selected)throw 'text in a list box';");assert_eq!(snapshot(&f),native);
  }
- let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);let b=id(&d,"b");let extra=d.nodes.len();d.nodes.push(Node{kind:NodeKind::Text(DomString::from("Extra")),children:Vec::new(),namespace:crate::html::Namespace::None});d.nodes[b].children.push(extra);p.state.rebuild(&d).unwrap();let before=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("t.data='Refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(snapshot(&f),native);
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"b.appendChild(document.createTextNode('Extra'));t.data='Two ';if(b.text!=='Two Extra'||s.value!=='b')throw 'two texts of an option';");
+ let s=id(&d,"s");let control=&f.controls[&s];assert_eq!(control.select.as_ref().unwrap().options[1].label,"Two Extra");assert_eq!(control.caption,"Two Extra");
 }
 
 #[test]

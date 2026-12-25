@@ -30,11 +30,11 @@ fn option_move_preserves_selected_identity_live_views_and_default_reset() {
 }
 
 #[test]
-fn option_move_keeps_dirty_selection_and_explicit_empty_selection() {
+fn option_move_keeps_dirty_selection_and_fills_an_empty_selection() {
     let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);
     run(&mut d,&mut f,&mut p,"a.selected=true;var old=a.selected;s.appendChild(a);if(!old||s.value!=='a'||s.selectedIndex!==2||selected[0]!==a||b.defaultSelected!==true||b.selected)throw 'dirty identity';");
     let s=id(&d,"s");assert!(f.controls[&s].select.as_ref().unwrap().options[2].dirty_selected);
-    run(&mut d,&mut f,&mut p,"s.selectedIndex=-1;s.insertBefore(a,b);if(s.selectedIndex!==-1||s.value!==''||selected.length!==0||a.selected||b.selected)throw 'empty selection';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b)throw 'reset after empty';");
+    run(&mut d,&mut f,&mut p,"s.selectedIndex=-1;s.insertBefore(a,b);if(s.selectedIndex!==1||s.value!=='b'||selected[0]!==b||a.selected)throw 'a list without a choice takes the first option that stays';document.getElementById('f').reset();if(s.value!=='b'||selected[0]!==b)throw 'reset after empty';");
 }
 
 #[test]
@@ -54,17 +54,15 @@ fn option_move_uses_existing_observers_ranges_and_silent_script_selection() {
 }
 
 #[test]
-fn option_move_cross_parent_multiple_and_group_guards_preserve_state() {
+fn option_move_reaches_list_boxes_and_their_groups() {
     for (markup,script) in [
-        (format!("{SELECT}<select id=other multiple><option value=x>X</option></select>"),"document.getElementById('other').appendChild(b);"),
-        (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"s.appendChild(b);"),
-        (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"s.appendChild(b);"),
-        (format!("{SELECT}<select id=other multiple><optgroup id=foreign><option value=x>X</option></optgroup></select>"),"document.getElementById('foreign').appendChild(b);")
+        (format!("{SELECT}<select id=other multiple><option value=x>X</option></select>"),"var other=document.getElementById('other');other.appendChild(b);if(other.lastChild!==b||!b.selected||s.value!=='a'||s.options.length!==2)throw 'into a list box';"),
+        (SELECT.replace("id=s name=choice","id=s name=choice multiple"),"s.appendChild(b);if(b.nextSibling!==null||!b.selected)throw 'within a multiple list';"),
+        (SELECT.replace("id=s name=choice","id=s name=choice size=3"),"s.appendChild(b);if(b.nextSibling!==null||!b.selected)throw 'within a list box';"),
+        (format!("{SELECT}<select id=other multiple><optgroup id=foreign><option value=x>X</option></optgroup></select>"),"var foreign=document.getElementById('foreign');foreign.appendChild(b);if(foreign.lastChild!==b||!b.selected||s.value!=='a')throw 'into a group';")
     ] {
-        let(mut d,mut f,mut p)=fixture(&markup);run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');");
-        let before=format!("{:?}",d.nodes);let controls=native_snapshot(&f);let commits=p.state.dom_commits;p.begin_job();
-        assert!(p.runtime.execute(script,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());
-        assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(native_snapshot(&f),controls);assert_eq!(p.state.dom_commits,commits);
+        let(mut d,mut f,mut p)=fixture(&markup);let count=f.controls.len();run(&mut d,&mut f,&mut p,"var s=document.getElementById('s'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');");
+        run(&mut d,&mut f,&mut p,script);assert_eq!(f.controls.len(),count);
     }
 }
 
@@ -88,14 +86,10 @@ fn option_move_at_native_capacity_neither_duplicates_choices_nor_admits_other_pe
     let mut d=crate::html::parse(&format!("<!doctype html><body>{markup}</body>"));d.scripting_enabled=true;
     let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
     let s=id(&d,"s");let child=d.nodes[s].children[0];
-    let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};
-    let plan=bridge.prepare_select_option_change(s,child,"appendChild",None).unwrap().unwrap();
-    assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),forms::MAX_SELECT_OPTIONS);
-    assert_eq!(bridge.doc.nodes[s].children[0],child);
-    let mut bad=bridge.doc.nodes[s].children.clone();bad.rotate_left(2);bad.swap(2,4);
-    assert!(bridge.forms.prepare_select_option_change(bridge.doc,s,child,&bad).is_err());
-    let mut duplicate=bridge.doc.nodes[s].children.clone();duplicate[2]=child;
-    assert!(bridge.forms.prepare_select_option_change(bridge.doc,s,child,&duplicate).is_err());
+    let before:Vec<_>=f.controls[&s].select.as_ref().unwrap().options.iter().map(|o|o.node).collect();
+    run(&mut d,&mut f,&mut p,"var s=document.getElementById('s');s.appendChild(s.firstChild);");
+    let after:Vec<_>=f.controls[&s].select.as_ref().unwrap().options.iter().map(|o|o.node).collect();
+    assert_eq!(after.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(after.last(),Some(&child));assert_eq!(after[..after.len()-1],before[1..]);
 }
 
 fn native_snapshot(forms:&Forms)->String {

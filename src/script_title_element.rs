@@ -130,15 +130,6 @@ impl Bridge<'_> {
         Ok(parts)
     }
 
-    pub(super) fn normalized_title(&mut self, value: &DomString) -> Result<DomString, String> {
-        self.state.work(value.logical_bytes())?;
-        let count = value.utf16_len();
-        self.state
-            .copies(count.checked_mul(2).ok_or("Title unit count overflow.")?)?;
-        let units = normalized_units(value.code_units(), count)?;
-        self.finish_normalized_title(&units)
-    }
-
     fn finish_normalized_title(&mut self, units: &[u16]) -> Result<DomString, String> {
         let (bytes, raw) = DomString::projected_size(units)?;
         let logical = if raw { units.len() * 2 } else { bytes };
@@ -166,6 +157,17 @@ impl Bridge<'_> {
         let node = self.dom_node(object)?;
         self.set_text_content(node, text)
     }
+}
+
+/// The title of the page that this element gives.
+pub(super) fn displayed_title(doc: &Document, node: usize) -> String {
+    let texts = || doc.nodes[node].children.iter().filter_map(|&child| match &doc.nodes[child].kind {
+        NodeKind::Text(text) | NodeKind::Cdata(text) => Some(text),
+        _ => None,
+    });
+    let count = texts().map(DomString::utf16_len).sum();
+    let units = normalized_units(texts().flat_map(DomString::code_units), count).unwrap_or_default();
+    String::from_utf16_lossy(&units)
 }
 
 fn normalized_units(input: impl Iterator<Item = u16>, count: usize) -> Result<Vec<u16>, String> {

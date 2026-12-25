@@ -53,15 +53,13 @@ impl Bridge<'_>{
   if !self.option_selected_receiver(object){return Err(("TypeError","Option selectedness requires a genuine HTML option element.".into()));}
   self.native_node_access(object)?;
   if self.is_frame_handle(object)||self.inert_node_type(object).is_some(){return Err(("NotSupportedError","Option selectedness requires the admitted main-document native model.".into()));}
-  if self.native_option_owner(object).is_none(){return Err(("NotSupportedError","Option selectedness requires an option in the supported native single-select model.".into()));}Ok(())
+  Ok(())
  }
- // The admitted native model contains direct options and one optgroup level.
- // This bounded provenance check classifies unsupported reads before execution.
+ // The list that offers this option. A list box offers none here.
  fn native_option_owner(&self,object:u32)->Option<usize>{
-  let node=node_index(object)?;let parent=self.doc.nodes.parent(node)?;
-  let owner=if self.doc.nodes.get(parent)?.namespace==crate::html::Namespace::Html&&tag(self.doc,parent)=="optgroup"{self.doc.nodes.parent(parent)?}else{parent};
-  self.forms.controls.get(&owner)?.select.as_ref()?;Some(owner)
+  let node=node_index(object)?;if !self.forms.offered_option(self.doc,node){return None;}forms::option_list(self.doc,node)
  }
+ fn option_state_work(&mut self)->Result<(),String>{self.state.work(forms::MAX_SELECT_OPTIONS.saturating_add(dom_tree::MAX_DOM_DEPTH))}
  fn native_option_selected_target(&mut self,object:u32)->Result<(usize,usize),String>{
   self.validate_option_selected(object).map_err(|(_,message)|message)?;let node=self.node(object)?;
   let owner=self.native_option_owner(object).ok_or("Native option selection owner is unavailable.")?;
@@ -69,8 +67,13 @@ impl Bridge<'_>{
   let index=state.options.iter().position(|entry|entry.node==node);script_text_content::deadline(self.state)?;
   index.map(|index|(owner,index)).ok_or_else(||"Option selectedness requires an option in the supported native single-select model.".into())
  }
- pub(super) fn option_selected_get(&mut self,object:u32)->Result<Value,String>{let(owner,index)=self.native_option_selected_target(object)?;Ok(Value::Bool(self.forms.controls[&owner].select.as_ref().unwrap().selected==Some(index)))}
+ pub(super) fn option_selected_get(&mut self,object:u32)->Result<Value,String>{
+  self.validate_option_selected(object).map_err(|(_,message)|message)?;self.option_state_work()?;
+  if self.native_option_owner(object).is_none(){let node=self.node(object)?;return Ok(Value::Bool(self.forms.option_state(self.doc,node).0));}
+  let(owner,index)=self.native_option_selected_target(object)?;Ok(Value::Bool(self.forms.controls[&owner].select.as_ref().unwrap().selected==Some(index)))}
  pub(super) fn option_selected_set(&mut self,object:u32,value:&Value)->Result<(),String>{
+  self.validate_option_selected(object).map_err(|(_,message)|message)?;self.option_state_work()?;
+  if self.native_option_owner(object).is_none(){let node=self.node(object)?;self.forms.choose_loose_option(node,value.truthy());return Ok(());}
   let(owner,index)=self.native_option_selected_target(object)?;let control=&self.forms.controls[&owner];let state=control.select.as_ref().unwrap();
   let selected=if value.truthy(){Some(index)}else{state.selected.filter(|current|*current!=index).or_else(||state.options.iter().position(|entry|!entry.disabled))};
   let replacement=if selected!=state.selected{

@@ -314,8 +314,7 @@ impl Bridge<'_> {
                 if item.namespace != crate::html::Namespace::Html && !foreign && !style
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
-                    || name == "title" && !foreign
-                    || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "template" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
+                    || matches!(name.as_str(), "base" | "meta" | "template" | "iframe" | "source" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
                 if style {
@@ -371,7 +370,7 @@ impl Bridge<'_> {
             .and_then(|available|available.checked_sub(bytes)).ok_or("HTML node/payload backing allowance exhausted.")?;
         let (node_growth, node_bytes) = self.prepare_main_nodes(count, available)?;
         self.state.prepare_range_changes(1,old.len())?;
-        let followers = self.prepare_followers(&old, Some(node))?;
+        let followers = self.prepare_followers(&forms::ContentChange { nodes: &old, leaving: old.len(), parent: Some(node), staged: Some(&staged), ..Default::default() })?;
         if connected { self.reserve_style_updates(styles.len())?; } else { styles.clear(); }
         self.state.replace_storage(released, bytes.checked_add(node_bytes).ok_or("HTML node/payload storage overflow.")?, bytes)?;
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&old);

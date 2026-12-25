@@ -350,3 +350,27 @@ fn dynamic_options_actual_popup_selection_and_get_post_submission(){
   if method=="get"{assert_eq!(actual,"GET");assert_eq!(path,&format!("/result?{encoded}"));assert!(body.is_empty());}else{assert_eq!(actual,"POST");assert_eq!(path,"/result?old=1");assert_eq!(body,encoded);}
  }}
 }
+
+#[test]
+fn a_list_that_a_script_fills_shows_its_new_options_in_the_window() {
+    let (file, _) = opened("");
+    let mut app = App::new();
+    std::fs::write(&file.0, "<title>Before</title><style>body{margin:20px}</style><form><select id=s><option value=a>Alpha</select></form><button id=go>Go</button><script>document.getElementById('go').onclick=function(){var s=document.getElementById('s'),o=document.createElement('option');s.innerHTML='<option value=b>Beta<option value=c selected>Gamma';o.append('Delta');o.value='d';s.prepend(o);document.querySelector('title').textContent='After';};</script>").unwrap();
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed, "{}", app.status);
+    let _ = app.draw();
+    let go = id(&app, "go");
+    let rect = app.page.controls.iter().find(|rect| rect.node == go).unwrap();
+    let (x, y) = (rect.x + 8, rect.y + app.content_top() - app.scroll + rect.height / 2);
+    click(&mut app, x, y);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", app.scripting.as_ref().unwrap().report());
+    let s = id(&app, "s");
+    assert_eq!(app.document.title, "After");
+    assert_eq!((app.forms.controls[&s].caption.as_str(), app.forms.controls[&s].value.text().as_str()), ("Gamma", "c"));
+    open_popup(&mut app);
+    assert_eq!(app.forms.controls[&s].select.as_ref().unwrap().options.len(), 3);
+    let _ = app.draw();
+    click_row(&mut app, 0);
+    assert_eq!((app.forms.controls[&s].caption.as_str(), app.forms.controls[&s].value.text().as_str()), ("Delta", "d"));
+}

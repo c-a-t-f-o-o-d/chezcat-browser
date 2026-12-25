@@ -88,7 +88,7 @@ fn select_fragment_guard_and_budget_refusals_keep_original_tree_controls_and_res
     let children = doc.nodes[host].children.clone();
     let controls: Vec<_> = forms.controls.keys().copied().collect();
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-    for source in ["<select><option>safe<iframe src=x></iframe></select>", "<select><option>x</select><fieldset></fieldset>", "<select multiple><option>x</select>", "<input type=hidden>", "<select><option>x</select><link rel=stylesheet href=x>"] {
+    for source in ["<select><option>safe<iframe src=x></iframe></select>", "<select><option>x</select><fieldset><template></template></fieldset>", "<select multiple><option>x</select><template></template>", "<input type=hidden>", "<select><option>x</select><link rel=stylesheet href=x>"] {
         assert!(bridge.set_inner_html(host, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), nodes);
         assert_eq!(bridge.doc.nodes[host].children, children);

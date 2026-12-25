@@ -28,10 +28,16 @@ impl Forms {
                 .filter(|control| matches!(control.kind,Kind::TextArea|Kind::Text))
                 .ok_or("Cloning requires an existing native HTML text editor.")?;
             let input=original.kind==Kind::Text;
+            let written;
             let child_text=if input {
                 if !fragment_text_input(doc,source)||!doc.nodes[source].children.is_empty(){return Err("Cloning requires an empty default/text INPUT.".into());}
                 doc.attr(source,"value").unwrap_or("")
-            }else{textarea_content(doc,source).ok_or("Cloning this textarea child shape is not implemented.")?};
+            }else{
+                // The default value is the text of the children.
+                written=doc.nodes[source].children.iter().filter_map(|&child|match &doc.nodes[child].kind{
+                    NodeKind::Text(text)|NodeKind::Cdata(text)=>Some(&**text),_=>None}).collect::<String>();
+                written.as_str()
+            };
             if destination < doc.nodes.len()
                 || self.controls.contains_key(&destination)
                 || plan.additions.contains_key(&destination)

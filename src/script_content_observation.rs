@@ -46,15 +46,8 @@ impl Bridge<'_> {
             return Ok(None);
         };
         if property != "innerHTML" { self.own_template_children(node)?; }
-        let passive_noscript = property == "textContent" && self.movable_noscript_host(node)?;
-        let item = &self.doc.nodes[node];
-        let supported = if property == "innerHTML" {
-            matches!(item.kind, NodeKind::Element { .. })
-        } else {
-            self.text_content_container(node) || passive_noscript || self.owned_native_textarea(node) || self.title_receiver(object)
-                || self.text_resource(node)
-                || matches!(item.kind, NodeKind::DocumentFragment)
-        };
+        let kind = &self.doc.nodes[node].kind;
+        let supported = matches!(kind, NodeKind::Element { .. }) || property != "innerHTML" && matches!(kind, NodeKind::DocumentFragment);
         Ok(supported.then_some(object))
     }
     pub(super) fn content_observation_changes(

@@ -162,170 +162,6 @@ impl Forms {
         Ok(plan)
     }
 
-    // Stage one direct OPTION or OPTGROUP edge, or same-parent relocation.
-    // Live selectedness and dirty/default state survive by native node identity.
-    pub(crate) fn prepare_select_option_change(&self, doc:&Document, parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
-        self.prepare_select_projected_change(doc, parent, parent, child, children, None)
-    }
-
-    pub(crate) fn prepare_select_group_option_change(&self, doc:&Document, select:usize, group:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
-        if tag(doc,group)!="optgroup" || doc.nodes[group].namespace!=crate::html::Namespace::Html
-            || !doc.nodes[select].children.contains(&group) || !self.controls.contains_key(&select) {
-            return Err("Grouped OPTION change requires its existing native SELECT owner.".into());
-        }
-        self.prepare_select_projected_change(doc, select, group, child, children, None)
-    }
-
-    // Reclassify one existing option inside its genuine one-level SELECT.
-    // Both old and new parent lists are projected before either DOM edge changes.
-    pub(crate) fn prepare_select_option_reparent(&self, doc:&Document, select:usize, destination:usize, source:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
-        let member=|node:usize|node==select || doc.nodes.get(node).is_some_and(|n|
-            n.namespace==crate::html::Namespace::Html && tag(doc,node)=="optgroup" && doc.nodes[select].children.iter().filter(|&&n|n==node).count()==1);
-        if doc.nodes.get(select).is_none() || !self.controls.get(&select).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some())
-            || source==destination || !member(source) || !member(destination)
-            || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,child)!="option")
-            || doc.nodes[source].children.iter().filter(|&&n|n==child).count()!=1
-            || doc.nodes[destination].children.contains(&child) {
-            return Err("OPTION reclassification requires two parents in one native SELECT.".into());
-        }
-        self.prepare_select_projected_change(doc,select,destination,child,children,Some(source))
-    }
-
-    /// Stage both native owners before an OPTION or whole OPTGROUP edge commits.
-    pub(crate) fn prepare_select_option_transfer(&self, doc:&Document, destination:usize, destination_parent:usize, source:usize, source_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
-        self.prepare_select_option_transfer_inner(doc,destination,destination_parent,source,source_parent,child,children,false)
-    }
-
-    // Bridge additionally proves this is an original, detached, empty SELECT.
-    pub(crate) fn prepare_select_option_transfer_admission(&self, doc:&Document, destination:usize, source:usize, source_parent:usize, child:usize, children:&[usize])->Result<SelectFormPlan,String>{
-        self.prepare_select_option_transfer_inner(doc,destination,destination,source,source_parent,child,children,true)
-    }
-
-    fn prepare_select_option_transfer_inner(&self, doc:&Document, destination:usize, destination_parent:usize, source:usize, source_parent:usize, child:usize, children:&[usize], admission:bool)->Result<SelectFormPlan,String>{
-        let birth=admission && destination==destination_parent && !self.controls.contains_key(&destination)
-            && doc.nodes.get(destination).is_some_and(|n|n.children.is_empty()) && doc.attr(destination,"form").is_none();
-        if admission&&!birth{return Err("First SELECT transfer requires an empty unowned destination.".into());}
-        let whole_group=!admission && destination_parent==destination && source_parent==source
-            && doc.nodes.get(child).is_some_and(|n|n.namespace==crate::html::Namespace::Html && tag(doc,child)=="optgroup");
-        let member=|owner:usize,parent:usize|parent==owner || doc.nodes.get(parent).is_some_and(|n|
-            n.namespace==crate::html::Namespace::Html && tag(doc,parent)=="optgroup" && doc.nodes[owner].children.iter().filter(|&&n|n==parent).count()==1);
-        if source==destination || [source,destination].iter().any(|&owner|
-            doc.nodes.get(owner).is_none_or(|n|n.namespace!=crate::html::Namespace::Html||tag(doc,owner)!="select")
-            || !(birth&&owner==destination) && !self.controls.get(&owner).is_some_and(|c|c.kind==Kind::Select&&c.select.is_some()))
-            || !member(source,source_parent) || !member(destination,destination_parent)
-            || doc.nodes.get(child).is_none_or(|n|n.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || whole_group))
-            || doc.nodes[source_parent].children.iter().filter(|&&n|n==child).count()!=1
-            || doc.nodes[destination_parent].children.contains(&child) {
-            return Err("OPTION transfer requires two genuine native SELECT owners.".into());
-        }
-        let prior=self.controls[&source].select.as_ref().unwrap();
-        if !whole_group && !prior.options.iter().any(|o|o.node==child) {
-            return Err("OPTION transfer has no source native identity.".into());
-        }
-        let mut remaining=Vec::new();remaining.try_reserve_exact(doc.nodes[source_parent].children.len()).map_err(|_|"Cannot reserve OPTION transfer source.")?;
-        remaining.extend(doc.nodes[source_parent].children.iter().copied().filter(|n|*n!=child));
-        // Check the joint final totals, not an intermediate duplicated option.
-        let mut source_plan=self.prepare_select_projected_change_inner(doc,source,source_parent,child,&remaining,None,None,None,true)?;
-        let mut plan=self.prepare_select_projected_change_inner(doc,destination,destination_parent,child,children,None,Some(&source_plan),Some((prior,child)),false)?;
-        plan.retained_bytes=plan.retained_bytes.checked_add(source_plan.retained_bytes).ok_or("Joint SELECT backing overflow.")?;
-        plan.additions.append(&mut source_plan.additions);Ok(plan)
-    }
-
-    fn prepare_select_projected_change(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>)->Result<SelectFormPlan,String>{
-        self.prepare_select_projected_change_inner(doc,parent,mutation_parent,child,children,source_parent,None,None,false)
-    }
-
-    fn prepare_select_projected_change_inner(&self, doc:&Document, parent:usize, mutation_parent:usize, child:usize, children:&[usize], source_parent:Option<usize>, projected_other:Option<&SelectFormPlan>, incoming:Option<(&SelectState,usize)>, joint_source:bool)->Result<SelectFormPlan,String>{
-        let grouped=mutation_parent!=parent;
-        if self.limited || self.controls.contains_key(&child)
-            || self.controls.get(&parent).is_some_and(|c|c.kind!=Kind::Select||c.select.is_none())
-            || !self.controls.contains_key(&parent)&&self.controls.len()>=MAX_CONTROLS {
-            return Err("Native form limit or identity conflict before SELECT change.".into());
-        }
-        let before=&doc.nodes.get(mutation_parent).ok_or("Invalid SELECT edge identity.")?.children;
-        let mut source_children=Vec::new();
-        if let Some(source)=source_parent {
-            source_children.try_reserve_exact(doc.nodes[source].children.len()).map_err(|_|"Cannot reserve SELECT source projection.")?;
-            source_children.extend(doc.nodes[source].children.iter().copied().filter(|n|*n!=child));
-        }
-        let roots=if grouped{if source_parent==Some(parent){source_children.as_slice()}else{doc.nodes[parent].children.as_slice()}}else{children};
-        let projected_groups=[(mutation_parent,children),(source_parent.unwrap_or(parent),source_children.as_slice())];
-        let group_options=|node|projected_groups.iter().find(|(group,_)|*group==node).map_or(doc.nodes[node].children.as_slice(),|(_,children)|*children);
-        let inserting=children.len()==before.len()+1 && !before.contains(&child)
-            && children.iter().copied().filter(|n|*n!=child).eq(before.iter().copied());
-        let removing=children.len()+1==before.len() && before.contains(&child)
-            && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied());
-        let moving=children.len()==before.len() && before.iter().filter(|&&n|n==child).count()==1
-            && children.iter().filter(|&&n|n==child).count()==1
-            && before.iter().copied().filter(|n|*n!=child).eq(children.iter().copied().filter(|n|*n!=child));
-        if doc.nodes[parent].namespace!=crate::html::Namespace::Html || tag(doc,parent)!="select"
-            || doc.attr(parent,"multiple").is_some() || doc.attr(parent,"size").is_some_and(|v|v!="1")
-            || !inserting&&!removing&&!moving || doc.nodes.get(child).is_none_or(|node|node.namespace!=crate::html::Namespace::Html|| !(tag(doc,child)=="option" || !grouped && tag(doc,child)=="optgroup")) {return Err("SELECT change requires a direct OPTION or one-level OPTGROUP edge.".into());}
-        // Validate both old and prospective leaves, including removed choices.
-        for &root in doc.nodes[parent].children.iter().chain(roots) {
-            let item=doc.nodes.get(root).ok_or("Invalid SELECT child identity.")?;
-            if item.namespace==crate::html::Namespace::None && item.children.is_empty() && matches!(item.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
-            let group=item.namespace==crate::html::Namespace::Html && tag(doc,root)=="optgroup";
-            let options=if group{group_options(root)}else{std::slice::from_ref(&root)};
-            for option in options.iter().copied().chain((grouped && root==mutation_parent).then_some(before.as_slice()).into_iter().flatten().copied()) {
-                let node=doc.nodes.get(option).ok_or("Invalid OPTION identity.")?;
-                if group && node.namespace==crate::html::Namespace::None && node.children.is_empty() && matches!(node.kind,NodeKind::Text(_)|NodeKind::Comment(_)){continue;}
-                if node.namespace!=crate::html::Namespace::Html || tag(doc,option)!="option" || node.children.len()>1
-                    || node.children.iter().any(|&n|doc.nodes.get(n).is_none_or(|n|n.namespace!=crate::html::Namespace::None||!n.children.is_empty()||!matches!(n.kind,NodeKind::Text(_)))) {
-                    return Err("SELECT change accepts OPTION text and one OPTGROUP level only.".into());
-                }
-            }
-        }
-        let old_control=self.controls.get(&parent);let old=old_control.and_then(|c|c.select.as_ref());
-        let option_nodes=||doc.nodes[parent].children.iter().flat_map(|node|{
-            let group=(tag(doc,*node)=="optgroup").then_some(*node);
-            let options=if group.is_some(){doc.nodes[*node].children.as_slice()}else{std::slice::from_ref(node)};
-            options.iter().copied().filter(|&node|tag(doc,node)=="option").map(move|node|(node,group))
-        });
-        if old.is_some_and(|s|s.options.len()!=option_nodes().count()||s.options.iter().zip(option_nodes()).any(|(o,(n,group))|o.node!=n || o.group!=group)) {
-            return Err("Existing SELECT option identities differ from the DOM.".into());
-        }
-        let others=self.controls.iter().filter(|(n,_)|**n!=parent).map(|(n,c)|(n,projected_other.and_then(|p|p.additions.get(n)).unwrap_or(c)));
-        let count=roots.iter().flat_map(|node|if tag(doc,*node)=="optgroup"{group_options(*node)}else{std::slice::from_ref(node)}).filter(|&&node|tag(doc,node)=="option").count();
-        let options=others.clone().filter_map(|(_,c)|c.select.as_ref()).fold(count,|n,s|n.saturating_add(s.options.len()));
-        if !joint_source&&options>MAX_TOTAL_OPTIONS||count>MAX_SELECT_OPTIONS{return Err("Native SELECT option limit reached before change.".into());}
-        let bytes=others.fold(0usize,|n,(_,c)|n.saturating_add(c.name.len()).saturating_add(c.initial.len().max(c.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>())).saturating_add(select_bytes(c)));
-        let(mut selected,limited,_)=select_state_for_projection(doc,roots,&projected_groups);if limited{return Err("Prospective SELECT state exceeds native limits.".into());}
-        if old.is_some()||incoming.is_some() {
-            let mut last=None;let mut incoming_selected=None;
-            for (index,next) in selected.options.iter_mut().enumerate() {
-                if let Some((at,prior))=old.and_then(|old|old.options.iter().enumerate().find(|(_,o)|o.node==next.node)) {
-                    next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
-                    if old.is_some_and(|old|old.selected==Some(at)){last=Some(index);}
-                } else if let Some((prior,is_selected))=incoming.and_then(|(state,root)|
-                    state.options.iter().enumerate().find(|(_,o)|o.node==next.node && (o.node==root || o.group==Some(root)))
-                        .map(|(at,o)|(o,state.selected==Some(at)))) {
-                    next.dirty_selected=prior.dirty_selected;next.default_selected=prior.default_selected;
-                    if is_selected{incoming_selected=Some(index);}
-                } else if inserting&&next.default_selected {last=Some(index);}
-            }
-            // A move changes order, not selectedness, including an explicitly
-            // empty selection. Insertion/removal retain their normalization.
-            let last=incoming_selected.or(last);
-            selected.selected=if moving||source_parent.is_some(){last}else{last.or_else(||selected.options.iter().position(|o|!o.disabled))};
-            selected.initially_selected=selected.options.iter().rposition(|o|o.default_selected);
-        }
-        let backing=16usize.checked_mul(std::mem::size_of::<(usize,Control)>())
-            .and_then(|n|n.checked_add(selected.options.capacity().checked_mul(std::mem::size_of::<SelectOption>())?))
-            .and_then(|n|n.checked_add(selected.rows.capacity().checked_mul(std::mem::size_of::<SelectRow>())?)).ok_or("SELECT backing overflow.")?;
-        let(mut control,extra,retained)=native_select_control(doc,parent,parent,selected)?;
-        if let Some(old)=old_control {
-            control.owner=old.owner;control.group_root=old.group_root;control.disabled=old.disabled;
-            control.readonly=old.readonly;control.required=old.required;control.tab_index=old.tab_index;
-            control.dirty_value=old.dirty_value;control.last_value_change_user=old.last_value_change_user;
-            control.checked=old.checked;control.indeterminate=old.indeterminate;control.dirty_checked=old.dirty_checked;
-            control.initially_checked=old.initially_checked;control.image_point=old.image_point;control.max_length=old.max_length;
-        }
-        if !joint_source&&bytes.checked_add(extra).is_none_or(|n|n>MAX_TOTAL_VALUE_BYTES){return Err("Prospective SELECT payload exceeds native limits.".into());}
-        let mut plan=SelectFormPlan::default();plan.retained_bytes=backing.checked_add(retained).ok_or("SELECT retained backing overflow.")?;
-        plan.additions.insert(parent,control);Ok(plan)
-    }
-
     pub(crate) fn prepare_selects(&self, fragment: Option<(&Document, usize)>) -> Result<SelectFormPlan, String> {
         if self.limited { return Err("Native form limits already exceeded; no select was admitted.".into()); }
         let mut plan = SelectFormPlan { additions: BTreeMap::new(), metadata: Vec::new(), radio_checked: Vec::new(), retained_bytes: 0 };
@@ -375,11 +211,18 @@ impl Forms {
                     continue;
                 }
                 if name != "select" { continue; }
-                if doc.nodes[local].namespace != crate::html::Namespace::Html || kind(doc, local) != Some(Kind::Select) {
-                    return Err("Dynamic select currently requires a conventional single-select control.".into());
-                }
                 if self.controls.len().saturating_add(plan.additions.len()) >= MAX_CONTROLS {
                     return Err("Native form control limit reached before select admission.".into());
+                }
+                if kind(doc, local) != Some(Kind::Select) {
+                    // A list box has no choices here, like one of a parsed page.
+                    let name = doc.attr(local, "name").unwrap_or("");
+                    bytes = bytes.checked_add(name.len()).ok_or("Select payload accounting overflow.")?;
+                    if name.len() > MAX_QUERY || bytes > MAX_TOTAL_VALUE_BYTES { return Err("Dynamic select value, option or form payload limit reached.".into()); }
+                    let (control, extra) = fragment_editor_control(doc, local, Kind::Unsupported, name, "")?;
+                    plan.retained_bytes = plan.retained_bytes.checked_add(extra).ok_or("Select retained payload overflow.")?;
+                    plan.additions.insert(base + local - 1, control);
+                    continue;
                 }
                 let (mut selected, limited, payload) = select_state(doc, local);
                 let name = doc.attr(local, "name").unwrap_or("");
@@ -439,30 +282,6 @@ impl Forms {
 }
 
 #[cfg(test)]
-mod select_option_construction_capacity_tests {
-    use super::*;
-    #[test]
-    fn select_option_construction_accounts_real_owned_capacities() {
-        let value = "😀".repeat(2046) + "ab";
-        let doc = crate::html::parse(&format!("<select id=s></select><option id=o value='{value}'>Label</option>"));
-        let select = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("s")).unwrap();
-        let option = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("o")).unwrap();
-        let mut forms = Forms::new(&doc); forms.controls.remove(&select);
-        let plan = forms.prepare_select_option_change(&doc,select,option,&[option]).unwrap();
-        let control = &plan.additions[&select]; let state = control.select.as_ref().unwrap();
-        assert!(control.value.chars.capacity() > control.value.chars.len(), "fixture must exercise real iterator allocation slack");
-        let payload = control.name.capacity() + control.initial.capacity() + control.caption.capacity()
-            + control.value.chars.capacity() * std::mem::size_of::<char>()
-            + state.options.iter().map(|o| o.value.capacity()+o.label.capacity()).sum::<usize>()
-            + state.rows.iter().map(|row| match row { SelectRow::Group { label,.. } => label.capacity(), _ => 0 }).sum::<usize>();
-        let backing = 16 * std::mem::size_of::<(usize,Control)>()
-            + state.options.capacity() * std::mem::size_of::<SelectOption>()
-            + state.rows.capacity() * std::mem::size_of::<SelectRow>();
-        assert!(plan.retained_bytes >= backing + payload);
-    }
-}
-
-#[cfg(test)]
 #[path = "forms_select_fragment_tests.rs"]
 mod tests;
 
@@ -480,36 +299,4 @@ mod created_textarea_native_limits_tests {
         for n in count..MAX_CONTROLS {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
         assert_eq!(forms.controls.len(),MAX_CONTROLS);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
     }
-}
-
-
-#[cfg(test)]
-mod formatted_options_capacity_tests {
- use super::*;
- #[test]
- fn formatted_options_count_native_choices_instead_of_text_children(){
-  for count in [MAX_SELECT_OPTIONS-1,MAX_SELECT_OPTIONS]{
-   let doc=crate::html::parse(&format!("<select id=s>\n{}</select><option id=new value=new>New</option>","<option value=x>X</option>\n".repeat(count)));
-   let s=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("s")).unwrap();let new=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("new")).unwrap();let forms=Forms::new(&doc);assert!(!forms.limited);assert!(doc.nodes[s].children.len()>MAX_SELECT_OPTIONS);
-   let mut children=doc.nodes[s].children.clone();children.insert(0,new);let plan=forms.prepare_select_option_change(&doc,s,new,&children);
-   if count<MAX_SELECT_OPTIONS{let plan=plan.unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),MAX_SELECT_OPTIONS);}else{assert!(plan.is_err());}
-   assert_eq!(forms.controls[&s].select.as_ref().unwrap().options.len(),count);
-  }
- }
-}
-
-
-#[cfg(test)]
-mod comment_anchored_options_capacity_tests {
- use super::*;
- #[test]
- fn comment_anchors_do_not_consume_native_option_capacity(){
-  for count in [MAX_SELECT_OPTIONS-1,MAX_SELECT_OPTIONS]{
-   let doc=crate::html::parse(&format!("<select id=s>\n{}</select><option id=new value=new>New</option>","<option value=x>X</option><!--anchor-->".repeat(count)));
-   let s=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("s")).unwrap();let new=(0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("new")).unwrap();let forms=Forms::new(&doc);assert!(!forms.limited);assert!(doc.nodes[s].children.len()>MAX_SELECT_OPTIONS);
-   let mut children=doc.nodes[s].children.clone();children.insert(0,new);let plan=forms.prepare_select_option_change(&doc,s,new,&children);
-   if count<MAX_SELECT_OPTIONS{let plan=plan.unwrap();assert_eq!(plan.additions[&s].select.as_ref().unwrap().options.len(),MAX_SELECT_OPTIONS);}else{assert!(plan.is_err());}
-   assert_eq!(forms.controls[&s].select.as_ref().unwrap().options.len(),count);
-  }
- }
 }

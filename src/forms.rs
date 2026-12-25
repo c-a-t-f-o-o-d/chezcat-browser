@@ -197,26 +197,6 @@ impl OptionValuePlan {
     }
 }
 
-/// Prepared fallback changes for one real OPTION child replacement.
-pub(crate) struct OptionContentPlan {
-    pub(crate) select: usize, pub(crate) option: usize,
-    pub(crate) value: Option<String>, pub(crate) label: Option<String>,
-    pub(crate) caption: Option<String>, pub(crate) editor: Option<Editor>, pub(crate) bytes: usize,
-}
-impl OptionContentPlan {
-    pub(crate) fn commit(self, forms: &mut Forms) {
-        let control = forms.controls.get_mut(&self.select).expect("Prepared OPTION content owner");
-        let option = &mut control.select.as_mut().expect("Prepared SELECT state").options[self.option];
-        if let Some(value) = self.value {
-            option.placeholder = self.option == 0 && option.group.is_none() && value.is_empty();
-            option.value = value;
-        }
-        if let Some(label) = self.label { option.label = label; }
-        if let Some(caption) = self.caption { control.caption = caption; }
-        if let Some(editor) = self.editor { control.value = editor; }
-    }
-}
-
 #[derive(Debug)]
 pub enum SelectRow {
     Group { node: usize, label: String },
@@ -293,20 +273,14 @@ fn option_text(doc: &Document, node: usize) -> (String, bool) {
 }
 
 fn select_state(doc: &Document, node: usize) -> (SelectState, bool, usize) {
-    select_state_for_children(doc, &doc.nodes[node].children)
-}
-fn select_state_for_children(doc: &Document, children: &[usize]) -> (SelectState, bool, usize) {
-    select_state_for_projection(doc, children, &[])
-}
-// Borrow checked group projections while the authoritative DOM is unchanged.
-fn select_state_for_projection(doc: &Document, children: &[usize], group_children: &[(usize, &[usize])]) -> (SelectState, bool, usize) {
     let mut state = SelectState {
         options: Vec::new(),
         rows: Vec::new(),
         selected: None,
         initially_selected: None,
     };
-    let mut stack: Vec<_> = children
+    let mut stack: Vec<_> = doc.nodes[node]
+        .children
         .iter()
         .rev()
         .map(|&node| (node, None))
@@ -315,7 +289,7 @@ fn select_state_for_projection(doc: &Document, children: &[usize], group_childre
     let mut limited = false;
     while let Some((child, group)) = stack.pop() {
         walked += 1;
-        if walked > MAX_SELECT_WALK || state.rows.len() >= MAX_SELECT_ROWS {
+        if walked > MAX_SELECT_WALK || state.rows.len() >= MAX_SELECT_ROWS && matches!(tag(doc, child), "option" | "optgroup") {
             limited = true;
             break;
         }
@@ -325,20 +299,9 @@ fn select_state_for_projection(doc: &Document, children: &[usize], group_childre
                     limited = true;
                     break;
                 }
-                let (text, text_limited) = option_text(doc, child);
-                let (value, value_limited) = doc
-                    .attr(child, "value")
-                    .map(bounded_value)
-                    .unwrap_or_else(|| (text.clone(), text_limited));
-                let label: String = doc
-                    .attr(child, "label")
-                    .filter(|label| !label.is_empty())
-                    .unwrap_or(&text)
-                    .chars()
-                    .take(256)
-                    .collect();
+                let (value, label, entry_limited) = option_entry(doc, child);
                 bytes += value.len() + label.len();
-                limited |= value_limited || text_limited || bytes > MAX_TOTAL_VALUE_BYTES;
+                limited |= entry_limited || bytes > MAX_TOTAL_VALUE_BYTES;
                 if limited {
                     break;
                 }
@@ -360,24 +323,18 @@ fn select_state_for_projection(doc: &Document, children: &[usize], group_childre
                     state.initially_selected = Some(index);
                 }
             }
-            "optgroup" => {
-                let label: String = doc
-                    .attr(child, "label")
-                    .unwrap_or("")
-                    .chars()
-                    .take(256)
-                    .collect();
+            "optgroup" if group.is_none() => {
+                let label = group_label(doc, child);
                 bytes += label.len();
                 if bytes > MAX_TOTAL_VALUE_BYTES {
                     limited = true;
                     break;
                 }
                 state.rows.push(SelectRow::Group { node: child, label });
-                let children = group_children.iter().find(|(node, _)| *node == child)
-                    .map_or(doc.nodes[child].children.as_slice(), |(_, children)| *children);
-                stack.extend(children.iter().rev().map(|&node| (node, Some(child))));
+                stack.extend(doc.nodes[child].children.iter().rev().map(|&node| (node, Some(child))));
             }
-            "select" | "script" | "style" | "template" | "datalist" | "iframe" | "object" => {}
+            // The options of a second group or of a separator belong to no list.
+            "optgroup" | "hr" | "select" | "script" | "style" | "template" | "datalist" | "iframe" | "object" => {}
             "noscript" if doc.scripting_enabled => {}
             _ => stack.extend(
                 doc.nodes[child]
@@ -392,6 +349,28 @@ fn select_state_for_projection(doc: &Document, children: &[usize], group_childre
         .initially_selected
         .or_else(|| state.options.iter().position(|option| !option.disabled));
     (state, limited, bytes)
+}
+
+/// The value and the label of an option, and whether a limit cut them.
+fn option_entry(doc: &Document, node: usize) -> (String, String, bool) {
+    let (text, text_limited) = option_text(doc, node);
+    let (value, value_limited) = doc
+        .attr(node, "value")
+        .map(bounded_value)
+        .unwrap_or_else(|| (text.clone(), text_limited));
+    let label = doc
+        .attr(node, "label")
+        .filter(|label| !label.is_empty())
+        .unwrap_or(&text)
+        .chars()
+        .take(256)
+        .collect();
+    // The label is cut anyway, so only the value has a limit.
+    (value, label, value_limited)
+}
+
+fn group_label(doc: &Document, node: usize) -> String {
+    doc.attr(node, "label").unwrap_or("").chars().take(256).collect()
 }
 
 pub fn label_targets(doc: &Document) -> HashMap<usize, usize> {
@@ -598,29 +577,19 @@ fn normalized_chars(text: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
+/// The default text is the text of the direct children.
+/// https://html.spec.whatwg.org/multipage/form-elements.html#the-textarea-element:children-changed-steps
 fn textarea_initial(doc: &Document, node: usize) -> (String, bool) {
     let mut text = String::new();
-    let mut stack: Vec<_> = doc.nodes[node].children.iter().rev().copied().collect();
-    let (mut walked, mut units) = (0, 0);
-    while let Some(child) = stack.pop() {
-        walked += 1;
-        if walked > MAX_SELECT_WALK {
-            return (text, true);
-        }
-        match &doc.nodes[child].kind {
-            NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentType(_) => {},
-            NodeKind::Text(value) | NodeKind::Cdata(value) => {
-                for ch in value.chars() {
-                    units += ch.len_utf16();
-                    if units > MAX_VALUE_UNITS {
-                        return (text, true);
-                    }
-                    text.push(ch);
-                }
+    let mut units = 0;
+    for &child in &doc.nodes[node].children {
+        let (NodeKind::Text(value) | NodeKind::Cdata(value)) = &doc.nodes[child].kind else { continue };
+        for ch in value.chars() {
+            units += ch.len_utf16();
+            if units > MAX_VALUE_UNITS {
+                return (text, true);
             }
-            NodeKind::Element { .. } | NodeKind::DocumentFragment => {
-                stack.extend(doc.nodes[child].children.iter().rev().copied());
-            }
+            text.push(ch);
         }
     }
     (normalized_chars(&text).collect(), false)
@@ -678,6 +647,9 @@ pub struct Forms {
     limited: bool,
     /// A control may find its form by the `form` attribute.
     pub(crate) explicit: bool,
+    /// The options that no list offers and whose selectedness and dirtiness
+    /// do not follow from their attributes.
+    loose_options: BTreeMap<usize, (bool, bool)>,
 }
 
 impl Forms {
@@ -701,19 +673,12 @@ impl Forms {
     }
 
     pub(crate) fn check_option_value_payload(&self, select: usize, option: usize, new: usize) -> Result<(), String> {
-        self.check_option_content_payload(select,option,Some(new),None)
-    }
-    pub(crate) fn check_option_content_payload(&self, select: usize, option: usize, value: Option<usize>, label: Option<usize>) -> Result<(), String> {
         let control = &self.controls[&select]; let state = control.select.as_ref().unwrap();
-        let mut bytes = self.text_payload(None)?;
-        if let Some(new) = value {
-            bytes = bytes.checked_sub(state.options[option].value.len()).and_then(|n| n.checked_add(new)).ok_or("Native OPTION value payload overflow.")?;
-            if state.selected == Some(option) {
-                let old = control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
-                bytes = bytes.checked_sub(control.initial.len().max(old)).and_then(|n| n.checked_add(control.initial.len().max(new))).ok_or("Native selected OPTION payload overflow.")?;
-            }
+        let mut bytes = self.text_payload(None)?.checked_sub(state.options[option].value.len()).and_then(|n| n.checked_add(new)).ok_or("Native OPTION value payload overflow.")?;
+        if state.selected == Some(option) {
+            let old = control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
+            bytes = bytes.checked_sub(control.initial.len().max(old)).and_then(|n| n.checked_add(control.initial.len().max(new))).ok_or("Native selected OPTION payload overflow.")?;
         }
-        if let Some(new) = label { bytes = bytes.checked_sub(state.options[option].label.len()).and_then(|n|n.checked_add(new)).ok_or("Native OPTION label payload overflow.")?; }
         if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB; no OPTION content or value was changed.".into()); }
         Ok(())
     }
@@ -795,6 +760,7 @@ impl Forms {
             controls: BTreeMap::new(),
             limited: false,
             explicit: false,
+            loose_options: BTreeMap::new(),
         };
         let mut parents = vec![None; doc.nodes.len()];
         for (index, node) in doc.nodes.iter().enumerate() {
@@ -1831,6 +1797,12 @@ fn visit_crlf_normalized(
 
 #[path = "forms_select_fragments.rs"]
 mod select_fragments;
+
+#[path = "forms_select_content.rs"]
+mod select_content;
+pub(crate) use select_content::{option_list, ContentChange, ContentPlan};
+/// What the control of a new list is charged with.
+pub(crate) const LIST_BYTES: usize = 16 * std::mem::size_of::<(usize, Control)>();
 
 #[path = "forms_multipart.rs"]
 mod multipart;
@@ -2978,9 +2950,6 @@ impl Forms{
  }
 }
 
-#[path="forms_textarea_defaults.rs"]
-mod textarea_defaults;
-pub(crate) use textarea_defaults::TextareaDefaultPlan;
 
 /// Reflected textarea limits share HTML prefixes, with an independent native cap.
 pub(crate) fn textarea_max_length(value:Option<&str>)->usize{value.and_then(crate::decimal_number::html_long).filter(|n|*n>=0).map_or(MAX_VALUE_UNITS,|n|n as usize).min(MAX_VALUE_UNITS)}

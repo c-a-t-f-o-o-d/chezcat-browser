@@ -9,17 +9,18 @@ mod import_controls;
 pub(super) const CLONE_METHOD: &str = "\0Node.cloneNode";
 
 pub(super) fn ordinary_clone_element(name:&str)->bool{
-    // Built-in HTML local names are lowercase ASCII alphanumerics. Other
-    // valid spellings retain pure element data rather than built-in state.
-    name.bytes().any(|byte|!byte.is_ascii_lowercase()&&!byte.is_ascii_digit())
-        ||crate::html::valid_custom_element_name(name)
-        ||TEXT_CONTAINERS.iter().any(|tag|!matches!(*tag,"button"|"legend")&&tag.eq_ignore_ascii_case(name))
-        ||["q","data","progress","meter","nav","main","section","article","aside","header","footer","address","figure","figcaption","dir","menu","ol","ul","dl","table","caption","col","colgroup","thead","tbody","tfoot","tr","td","th","hr","time","slot"].iter().any(|tag|tag.eq_ignore_ascii_case(name))
+    // Every element has only its attributes and children, except for these.
+    // They have native state, a resource or a place of their own in a page.
+    ![
+        "html","head","body","frameset","title","base","meta","link","style","script","noscript","template",
+        "form","fieldset","legend","input","button","select","optgroup","option","datalist","textarea","output",
+        "img","picture","source","track","area","audio","video","canvas","iframe","frame","object","embed","param",
+    ].iter().any(|tag|tag.eq_ignore_ascii_case(name))
 }
 
-// AREA, LEGEND, PARAM, DATALIST and OPTGROUP have no private control payload.
+// AREA, LEGEND, PARAM, TRACK, DATALIST and OPTGROUP have no private control payload.
 // Connection and adoption retain their separate lifecycle admission.
-fn cloneable_html_element(name:&str)->bool{matches!(name,"picture"|"area"|"legend"|"param"|"datalist"|"optgroup")||ordinary_clone_element(name)}
+fn cloneable_html_element(name:&str)->bool{matches!(name,"picture"|"area"|"legend"|"param"|"track"|"datalist"|"optgroup")||ordinary_clone_element(name)}
 
 pub(super) fn copy_text(text:&str)->Result<String,String>{
     let mut copied=String::new();copied.try_reserve_exact(text.len()).map_err(|_|"Cannot reserve copied DOM text.")?;
@@ -280,6 +281,10 @@ impl Bridge<'_> {
         let mut staged = Vec::new();
         let mut textareas = Vec::new();
         let mut checkables = Vec::new();
+        // The copy of a list gets its options from its own content, and some
+        // inputs are only their attributes.
+        let mut lists = Vec::new();
+        let mut fieldsets = false;
         let mut templates = Vec::new();
         let mut bytes = 0usize;
         while staged.len() < plan.len() {
@@ -321,10 +326,24 @@ impl Bridge<'_> {
                 self.state.work(attrs.len())?;
                 let textarea = tag == "textarea" && self.owned_native_textarea(source);
                 let text_input = tag == "input" && self.native_text_input(source) && forms::fragment_text_input(self.doc,source) && item.children.is_empty();
+                if item.namespace == crate::html::Namespace::Html {
+                    if tag == "select" || tag == "input" && self.forms.controls.contains_key(&source) && self.forms.copies_from_attributes(source)
+                        && !self.created_file_input(source) { lists.push(base + offset); }
+                    fieldsets |= tag == "fieldset";
+                }
                 let radio = tag == "input" && self.owned_native_radio(source);
                 let checkbox = tag == "input" && self.owned_native_checkbox(source);
                 let foreign=item.namespace==crate::html::Namespace::Svg||svg_dom::foreign_data(item);
-                if !foreign&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())) {
+                // A copy starts like a created element with the same attributes.
+                // Only these have native state that has to come along.
+                let copied = match tag.as_str() {
+                    "input" => text_input || radio || checkbox || self.forms.copies_from_attributes(source),
+                    "textarea" => textarea,
+                    "noscript" => passive_noscript,
+                    "script" => script.is_some(),
+                    _ => true,
+                };
+                if !foreign && (item.namespace != crate::html::Namespace::Html || !copied) {
                     return Err("Cloning this element or its native state is not implemented.".into());
                 }
                 if textarea || text_input || radio || checkbox {
@@ -417,8 +436,19 @@ impl Bridge<'_> {
             }
         }
         let bytes = bytes.checked_add(form_plan.as_ref().map_or(0, |plan| plan.retained_bytes))
+            .and_then(|bytes| bytes.checked_add(lists.len().checked_mul(forms::LIST_BYTES)?))
             .ok_or("DOM/native control clone size overflow.")?;
-        self.publish_template_copies(&templates, deep, staged, bytes, form_plan)
+        if !lists.is_empty() {
+            self.state.work(self.forms.default_scan_work().saturating_add(staged.len()))?;
+            let sources: Vec<usize> = plan.iter().map(|&(source, _, _)| source).collect();
+            let controls = form_plan.as_ref().map_or(0, |plan| plan.additions.len());
+            self.forms.admit_lists(self.doc, lists.len(), controls, &sources)?;
+        }
+        if fieldsets { self.state.work(self.doc.nodes.len().saturating_add(staged.len()).saturating_add(self.forms.controls.len().saturating_mul(16)))?; }
+        let copy = self.publish_template_copies(&templates, deep, staged, bytes, form_plan)?;
+        for list in lists { self.forms.add_list(self.doc, list); }
+        if fieldsets { self.forms.refresh_disabled(self.doc); }
+        Ok(copy)
     }
 
     fn publish_detached_copy(&mut self, staged: Vec<DetachedCopy>, bytes: usize,

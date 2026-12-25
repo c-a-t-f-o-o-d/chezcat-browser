@@ -6,12 +6,16 @@ use super::*;
 pub(super) struct Followers {
     /// The base element in charge before the change, if a base is involved.
     base: Option<Option<usize>>,
-    /// The texts of all titles that the page can have after the change.
-    titles: Option<Vec<(usize, String)>>,
+    /// The change can give the page another title.
+    title: bool,
     /// The style elements whose text changes.
     styles: Vec<usize>,
     /// The page's player is among the nodes and was in the document.
     video: bool,
+    /// The lists and text areas whose content changes.
+    content: Option<forms::ContentPlan>,
+    /// Which legend is the first of a fieldset can change.
+    legend: bool,
 }
 
 impl Bridge<'_> {
@@ -51,41 +55,48 @@ impl Bridge<'_> {
         self.leaving_subtree(child)
     }
 
-    /// Runs before a change of the tree with the nodes that move and the parent
-    /// that they get or that gets new children. This is the last step for
-    /// elements that count for the whole page that can fail.
-    pub(super) fn prepare_followers(&mut self, nodes: &[usize], parent: Option<usize>) -> Result<Followers, String> {
+    /// Runs before a change of the tree or of a text. This is the last step for
+    /// the elements that follow their content that can fail.
+    pub(super) fn prepare_followers(&mut self, change: &forms::ContentChange) -> Result<Followers, String> {
+        let (nodes, parent) = (change.nodes, change.parent);
         self.state.work(nodes.len())?;
         let base = if nodes.iter().any(|&node| self.doc.base_address(node).is_some()) { Some(self.prepare_base_change()?) } else { None };
-        let titles = if nodes.iter().any(|&node| self.names_page(node)) { Some(self.possible_titles(nodes)?) } else { None };
+        let title = nodes.iter().any(|&node| self.names_page(node)) || self.renames_page(change);
+        if title { self.admit_titles(change)?; }
         let video = self.state.embedded_video.as_ref().is_some_and(|video| self.doc.nodes.connected(video.node) && nodes.contains(&video.node));
         let styles = self.prepare_style_updates(nodes, parent)?;
-        Ok(Followers { base, titles, styles, video })
+        let content = self.prepare_form_content(change)?;
+        let legend = self.moves_legend(change);
+        if legend { self.state.work(self.doc.nodes.len().saturating_add(self.forms.controls.len().saturating_mul(16)))?; }
+        Ok(Followers { base, title, styles, video, content, legend })
     }
 
     /// Runs after the change. Nothing here can fail.
     pub(super) fn commit_followers(&mut self, followers: Followers, nodes: &[usize]) {
         if let Some(old) = followers.base { self.commit_base_change(old, nodes); }
-        if let Some(mut titles) = followers.titles {
+        if followers.title {
             let current = self.doc.title_element(&mut |_| Ok(())).unwrap_or(None);
-            let title = titles.iter().position(|(node, _)| Some(*node) == current).map_or_else(String::new, |at| titles.swap_remove(at).1);
+            let title = current.map_or_else(String::new, |node| script_title_element::displayed_title(self.doc, node));
             self.state.retained = self.state.retained.saturating_sub(self.doc.title.capacity()) + title.capacity();
             self.doc.title = title;
         }
+        if let Some(content) = followers.content { self.commit_form_content(content); }
+        if followers.legend { self.forms.refresh_disabled(self.doc); }
         self.commit_style_updates(followers.styles);
         if followers.video { self.bound_video_left(); }
     }
 
     /// A title of the kind that names this document, wherever it is.
-    fn names_page(&self, node: usize) -> bool {
+    pub(super) fn names_page(&self, node: usize) -> bool {
         tag(self.doc, node) == "title" && self.doc.nodes[node].namespace
             == if self.doc.drawing().is_some() { crate::html::Namespace::Svg } else { crate::html::Namespace::Html }
     }
 
-    fn possible_titles(&mut self, nodes: &[usize]) -> Result<Vec<(usize, String)>, String> {
+    /// Checks the allowances for each title that the page can have afterwards.
+    fn admit_titles(&mut self, change: &forms::ContentChange) -> Result<(), String> {
         // One walk here and one after the change.
         self.state.work(self.doc.nodes.len().saturating_mul(2))?;
-        let mut found: Vec<usize> = nodes.iter().copied().filter(|&node| self.names_page(node)).collect();
+        let mut found: Vec<usize> = change.nodes.iter().copied().filter(|&node| self.names_page(node)).collect();
         if let Some(root) = self.doc.drawing() {
             found.extend(self.doc.nodes[root].children.iter().copied().filter(|&node| self.names_page(node)));
         } else {
@@ -97,15 +108,23 @@ impl Bridge<'_> {
         }
         found.sort_unstable();
         found.dedup();
-        let (mut titles, mut bytes) = (Vec::new(), 0usize);
-        titles.try_reserve_exact(found.len()).map_err(|_| "Cannot reserve the titles.")?;
+        let text = |doc: &Document, node: usize| match &doc.nodes[node].kind { NodeKind::Text(text) | NodeKind::Cdata(text) => text.used_bytes(), _ => 0 };
+        let mut bytes = 0usize;
         for node in found {
-            let title = self.title_child_text(node_handle(node), true)?.into_parts().0;
-            bytes = bytes.saturating_add(title.capacity());
-            titles.push((node, title));
+            let mut title = self.title_child_text(node_handle(node), true)?.logical_bytes();
+            if change.parent == Some(node) {
+                // The new text can be all of the title or join what stays.
+                let new = change.nodes[change.leaving..].iter().map(|&node| text(self.doc, node)).sum::<usize>()
+                    .saturating_add(change.text.map_or(0, DomString::used_bytes));
+                self.state.copies(new.saturating_mul(2))?;
+                title = title.saturating_add(new);
+                if new > self.state.limits.host.string_bytes { return Err("Document title exceeds the host string allowance.".into()); }
+            }
+            bytes = bytes.saturating_add(title);
         }
+        if let Some(staged) = change.staged { bytes = bytes.saturating_add((1..staged.nodes.len()).map(|node| text(staged, node)).sum()); }
         if self.state.retained.saturating_add(bytes) > self.state.retained_limit { return Err("Title storage allowance exhausted.".into()); }
-        Ok(titles)
+        Ok(())
     }
 
     /// Runs after the nodes have left. Nothing here can fail.
@@ -121,9 +140,6 @@ impl Bridge<'_> {
         // Refuse before the new nodes exist.
         if self.doc.nodes[node].namespace == crate::html::Namespace::UnknownForeign {
             return Err("Text replacement requires a known namespace; no tree was changed.".into());
-        }
-        if matches!(tag(self.doc, node), "link" | "iframe" | "select" | "option" | "optgroup") {
-            return Err("Replacing the native control or resource content of this element is not implemented; no tree was changed.".into());
         }
         let caption = self.caption_owner_at(Some(node))?;
         self.checked_replacement_ancestors(node, false, caption)?;
