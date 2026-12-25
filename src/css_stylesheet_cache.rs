@@ -34,11 +34,16 @@ const MAX_FACES: usize = 128;
 fn faces_of<'a>(
     sources: impl Iterator<Item = (usize, &'a str)>, limits: StylesheetLimits, environment: Option<MediaEnvironment>,
 ) -> SheetFaces {
-    let names_one = |source: &str| source.match_indices('@')
-        .any(|(at, _)| source.as_bytes().get(at..at + 10).is_some_and(|name| name.eq_ignore_ascii_case(b"@font-face")));
-    std::sync::Arc::new(sources.filter(|(_, source)| names_one(source))
-        .flat_map(|(owner, source)| font_faces_for(source, limits, environment).into_iter().map(move |face| (owner, std::sync::Arc::new(face))))
-        .take(MAX_FACES).collect())
+    let (mut faces, mut displays) = (Vec::new(), Vec::new());
+    for (owner, source) in sources {
+        if faces.len() < MAX_FACES && font_displays::names_rule(source, b"@font-face") {
+            faces.extend(font_faces_for(source, limits, environment).into_iter().map(|face| (owner, face)));
+            faces.truncate(MAX_FACES);
+        }
+        font_displays::read(source, limits, environment, &mut displays);
+    }
+    font_displays::apply(&mut faces, &displays);
+    std::sync::Arc::new(faces.into_iter().map(|(owner, face)| (owner, std::sync::Arc::new(face))).collect())
 }
 
 /// The font faces that the page has now. `cache` holds the sheets of the last

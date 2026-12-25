@@ -104,3 +104,13 @@ fn only_embedded_fonts_have_long_addresses() {
     assert!(found[0].error.is_none() && found[0].sources.len() == 1);
     assert!(faces(face(&format!("url({}.ttf)", "a".repeat(2_100))))[0].error.is_some());
 }
+
+#[test]
+fn svg_file_text_has_the_size_of_its_rule() {
+    let draw = |size: u32, rule: &str| {
+        let style = format!("<style>{}</style>", embedded().replace("}", &format!(";{rule}}}")));
+        decode(file(&style, TEXT).replace("font-size='100'", &format!("font-size='{size}'")).as_bytes()).unwrap()
+    };
+    assert!(draw(50, "size-adjust:200%").pixels == draw(100, "").pixels);
+    assert!(draw(50, "size-adjust:200%").pixels != draw(50, "").pixels);
+}

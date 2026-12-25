@@ -39,6 +39,8 @@ mod custom_properties;
 mod font_values;
 #[path="css_font_choice.rs"]
 mod font_choice;
+#[path="css_font_displays.rs"]
+mod font_displays;
 pub(crate) use font_choice::{shorthand_angle as font_shorthand_angle, slant as font_slant, synthesis as font_synthesis, synthesis_style as font_synthesis_style, synthesis_text, synthesis_words, SYNTHESIS_NAMES, width as font_width, FontChoice};
 #[path="css_mathml.rs"]
 mod mathml;
@@ -2541,12 +2543,21 @@ pub struct FontFace {
     pub sources: Vec<FontSource>,
     pub ranges: Vec<(u32, u32)>,
     pub(crate) display: crate::fonts::Display,
+    /// What the family has for faces without a value of their own. Faces that
+    /// have one say "auto" here, so that no other value takes this place.
+    pub(crate) family_display: Option<crate::fonts::Display>,
+    pub(crate) measures: crate::fonts::Measures,
     pub error: Option<String>,
 }
 
 impl FontFace {
     pub(crate) fn extent(&self) -> crate::fonts::Extent {
         crate::fonts::Extent { weights: (self.weight, self.heaviest), widths: self.widths, slants: self.slants }
+    }
+
+    /// The value of font-display that counts for this face.
+    pub(crate) fn shown(&self) -> crate::fonts::Display {
+        if self.display == Default::default() { self.family_display.unwrap_or_default() } else { self.display }
     }
 
     /// The installed face that a local() source stands for.
@@ -2575,6 +2586,8 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                 sources: Vec::new(),
                 ranges: Vec::new(),
                 display: Default::default(),
+                family_display: None,
+                measures: Default::default(),
                 error: None,
             };
             for declaration in parse_declarations(body) {
@@ -2602,7 +2615,12 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                         }
                     }
                     // Another value is passed over like an unknown descriptor.
-                    "font-display" => face.display = crate::fonts::Display::named(value).unwrap_or(face.display),
+                    "font-display" => if let Some(display) = crate::fonts::Display::named(value) {
+                        (face.display, face.family_display) = (display, Some(Default::default()));
+                    },
+                    "ascent-override" | "descent-override" | "line-gap-override" | "size-adjust" => {
+                        font_choice::measure(&mut face.measures, &declaration.name, value);
+                    }
                     "src" => match font_sources(value) {
                         Some(sources) => face.sources = sources,
                         None => {

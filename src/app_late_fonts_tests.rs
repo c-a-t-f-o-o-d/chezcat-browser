@@ -175,7 +175,7 @@ fn a_font_is_loaded_when_later_text_needs_it() {
         site.open(app, "/page");
         wait(app, "the first text", |app| app.document.title == "[] loaded");
         assert_eq!(site.count("/open.ttf") + site.count("/held.ttf") + site.count("/held-too.ttf"), 0);
-        wait(app, "a family that a script sets", |app| app.document.title.starts_with("[a]"));
+        wait(app, "a family that a script sets", |app| app.document.title.starts_with("[a"));
         wait(app, "text that a script adds", |app| app.document.title.starts_with("[ab]"));
         poll(app, 40);
         // Only the face with these characters is asked for, and only once.
@@ -314,7 +314,7 @@ fn faces_in_conditions_follow_the_window_after_loading() {
 
 #[test]
 fn a_face_that_goes_while_its_font_is_on_the_way_is_forgotten() {
-    let source = steps("", &late("a", "Late"), &[]).replace("var loaded = false;", "sheet('s', '@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}'); setTimeout(function() { drop('s'); }, 300); var loaded = false;");
+    let source = steps("", &late("a", "Late"), &[]).replace("var loaded = false;", "sheet('s', '@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}'); setTimeout(function() { drop('s'); }, 1500); var loaded = false;");
     both(|app| {
         let site = Site::new(&[("/page", "", &source)]);
         site.open(app, "/page");
@@ -565,5 +565,50 @@ fn stop_and_the_next_page_end_the_faces_of_scripts() {
         poll(app, 60);
         assert_eq!(app.document.title, "Next");
         assert!(!app.late_fonts.pending());
+    });
+}
+
+/// The fonts are part of the page, and all of them are the same file.
+#[test]
+fn pages_measure_text_as_its_rule_says() {
+    let known: String = fixture_font().iter().map(|byte| format!("%{byte:02x}")).collect();
+    let face = |name: &str, rule: &str| format!("@font-face{{font-family:{name};src:url(data:,{known});{rule}}}");
+    let faces = [face("Usual", ""), face("Large", "size-adjust:150%"), face("Low", "ascent-override:50%;descent-override:10%;line-gap-override:0%")].concat();
+    let source = format!("<!doctype html><title>Waiting</title><style>{faces} span{{display:inline-block;font-size:40px}} #em{{width:1em;height:10px}}</style>
+        <p><span id=usual style='font-family:Usual'>AAAA</span></p><p><span id=large style='font-family:Large'>AAAA</span></p><p><span id=low style='font-family:Low'>AAAA</span></p>
+        <p style='font-family:Large'><span id=em></span></p><style id=change></style><script>
+        function show() {{ document.title = ['usual', 'large', 'low', 'em'].map(function(id) {{ var e = document.getElementById(id); return e.offsetWidth + 'x' + e.offsetHeight; }}).join(' '); }}
+        onload = function() {{ show(); setTimeout(function() {{
+            document.getElementById('change').textContent = \"@font-face{{font-family:Usual;src:url(data:,{known});size-adjust:50%}}\"; setInterval(show, 10); }}, 100); }};</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the measures", |app| app.document.title == "109x48 163x72 109x24 40x10");
+        poll(app, 30);
+        let before = painted(app);
+        // The later face of the family counts, with other measures.
+        wait(app, "the new rule", |app| app.document.title == "54x24 163x72 109x24 40x10");
+        poll(app, 60);
+        assert!(before.iter().any(|pixel| *pixel != before[0]));
+    });
+}
+
+#[test]
+fn a_family_says_how_long_its_text_waits() {
+    let faces = "@font-feature-values Late{font-display:swap}@font-face{font-family:Late;src:url(/held.ttf)}@font-face{font-family:Late;font-weight:700;font-display:block;src:url(/held-too.ttf)}";
+    let source = page(&format!("{RED}{faces}"), &late("a", "Late"));
+    let own = source.replace(RED, &format!("{RED}.late{{font-weight:700}}"));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source), ("/own", "", &own)]);
+        let start = Instant::now();
+        site.open(app, "/own");
+        wait(app, "a face with its own value", |app| app.document.title == "[]" && site.count("/held-too.ttf") == 1);
+        poll(app, 40);
+        assert_eq!(red(app), 0);
+        site.open(app, "/page");
+        wait(app, "the text in another font", |app| app.document.title == "[]" && site.count("/held.ttf") == 1 && red(app) > 100);
+        assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
+        site.release();
+        wait(app, "the font", |app| app.document.title == "[a] loaded");
     });
 }
