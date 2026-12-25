@@ -5,11 +5,12 @@ use crate::css::{font_faces_for, FontFace, StylesheetLimits};
 use crate::fonts::{Display, Slants, USUAL_ANGLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Descriptor { Family, Style, Weight, Stretch, UnicodeRange, Display }
+pub(crate) enum Descriptor { Family, Style, Weight, Stretch, UnicodeRange, Display, Ascent, Descent, LineGap, Size }
 
 impl Descriptor {
-    pub(crate) const COUNT: usize = 6;
-    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Family, Self::Style, Self::Weight, Self::Stretch, Self::UnicodeRange, Self::Display];
+    pub(crate) const COUNT: usize = 10;
+    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Family, Self::Style, Self::Weight, Self::Stretch, Self::UnicodeRange, Self::Display,
+        Self::Ascent, Self::Descent, Self::LineGap, Self::Size];
 
     /// The name in the rule, and two values that differ.
     fn rule(self) -> (&'static str, [&'static str; 2]) {
@@ -20,11 +21,21 @@ impl Descriptor {
             Self::Stretch => ("font-stretch", ["50%", "200%"]),
             Self::UnicodeRange => ("unicode-range", ["U+1", "U+2"]),
             Self::Display => ("font-display", ["block", "swap"]),
+            Self::Ascent => ("ascent-override", ["1%", "2%"]),
+            Self::Descent => ("descent-override", ["1%", "2%"]),
+            Self::LineGap => ("line-gap-override", ["1%", "2%"]),
+            Self::Size => ("size-adjust", ["1%", "2%"]),
         }
     }
 
     pub(crate) fn initial(self) -> &'static str {
-        match self { Self::Family => "", Self::Style | Self::Weight | Self::Stretch => "normal", Self::UnicodeRange => "U+0-10FFFF", Self::Display => "auto" }
+        match self {
+            Self::Family => "",
+            Self::Style | Self::Weight | Self::Stretch | Self::Ascent | Self::Descent | Self::LineGap => "normal",
+            Self::UnicodeRange => "U+0-10FFFF",
+            Self::Display => "auto",
+            Self::Size => "100%",
+        }
     }
 }
 
@@ -86,7 +97,12 @@ pub(crate) fn set(face: &mut FontFace, descriptor: Descriptor, text: &str) -> bo
         Descriptor::Weight => (face.weight, face.heaviest) = (read.weight, read.heaviest),
         Descriptor::Stretch => face.widths = read.widths,
         Descriptor::UnicodeRange => face.ranges = read.ranges,
-        Descriptor::Display => face.display = read.display,
+        // Also "auto" is a value of the face itself. The one of its family no longer counts.
+        Descriptor::Display => (face.display, face.family_display) = (read.display, read.family_display),
+        Descriptor::Ascent => face.measures.lines[0] = read.measures.lines[0],
+        Descriptor::Descent => face.measures.lines[1] = read.measures.lines[1],
+        Descriptor::LineGap => face.measures.lines[2] = read.measures.lines[2],
+        Descriptor::Size => face.measures.size = read.measures.size,
     }
     true
 }
@@ -104,6 +120,9 @@ pub(crate) fn from_bytes() -> FontFace {
 /// A descriptor as its attribute shows it.
 pub(crate) fn text(face: &FontFace, descriptor: Descriptor) -> String {
     let tenths = |value: i32| if value % 10 == 0 { (value / 10).to_string() } else { format!("{}.{}", value / 10, (value % 10).abs()) };
+    // No more digits than CSS writes, and no negative zero.
+    let percent = |value: f64| format!("{}%", if value < 1e9 { (value * 1e6).round() / 1e6 + 0.0 } else { value });
+    let line = |at: usize| face.measures.lines[at].map_or_else(|| "normal".into(), percent);
     match descriptor {
         Descriptor::Family => face.family.clone(),
         Descriptor::Style => match face.slants {
@@ -129,6 +148,10 @@ pub(crate) fn text(face: &FontFace, descriptor: Descriptor) -> String {
         Descriptor::Display => match face.display {
             Display::Auto => "auto", Display::Block => "block", Display::Swap => "swap", Display::Fallback => "fallback", Display::Optional => "optional",
         }.into(),
+        Descriptor::Ascent => line(0),
+        Descriptor::Descent => line(1),
+        Descriptor::LineGap => line(2),
+        Descriptor::Size => percent(face.measures.size),
     }
 }
 

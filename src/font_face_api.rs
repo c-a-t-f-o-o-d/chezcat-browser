@@ -25,7 +25,7 @@ pub(super) fn keeps_no_argument(operation: &str) -> bool {
 }
 
 /// What an object takes, with its descriptors.
-pub(super) const BYTES: usize = 512;
+pub(super) const BYTES: usize = 640;
 
 /// What a script does to a face of the page.
 pub(crate) enum FaceChange {
@@ -167,11 +167,13 @@ const fn optional(name: &'static str, value: &'static str) -> Field { Field::or(
 static DESCRIPTORS: Dictionary = Dictionary {
     name: "FontFaceDescriptors",
     parent: None,
-    fields: &[optional("display", "auto"), optional("stretch", "normal"), optional("style", "normal"), optional("unicodeRange", "U+0-10FFFF"),
+    fields: &[optional("ascentOverride", "normal"), optional("descentOverride", "normal"), optional("display", "auto"), optional("lineGapOverride", "normal"),
+        optional("sizeAdjust", "100%"), optional("stretch", "normal"), optional("style", "normal"), optional("unicodeRange", "U+0-10FFFF"),
         optional("weight", "normal"), Field::new("width", TEXT)],
 };
 
-const FIELDS: [(&str, Descriptor); 6] = [("display", Descriptor::Display), ("stretch", Descriptor::Stretch), ("style", Descriptor::Style),
+const FIELDS: [(&str, Descriptor); 10] = [("ascentOverride", Descriptor::Ascent), ("descentOverride", Descriptor::Descent), ("display", Descriptor::Display),
+    ("lineGapOverride", Descriptor::LineGap), ("sizeAdjust", Descriptor::Size), ("stretch", Descriptor::Stretch), ("style", Descriptor::Style),
     ("unicodeRange", Descriptor::UnicodeRange), ("weight", Descriptor::Weight), ("width", Descriptor::Stretch)];
 
 macro_rules! descriptor {
@@ -201,6 +203,10 @@ pub(super) static INTERFACE: Interface<Objects> = Interface {
         descriptor!("width", Descriptor::Stretch),
         descriptor!("unicodeRange", Descriptor::UnicodeRange),
         descriptor!("display", Descriptor::Display),
+        descriptor!("ascentOverride", Descriptor::Ascent),
+        descriptor!("descentOverride", Descriptor::Descent),
+        descriptor!("lineGapOverride", Descriptor::LineGap),
+        descriptor!("sizeAdjust", Descriptor::Size),
         Member::read_only("status", STATUSES, Run::Member(|runtime, id, _, _| Ok(Value::String(runtime.font_data(id).status.name().into())))),
         Member::read_only("loaded", PROMISE, Run::Member(|runtime, id, _, _| runtime.font_promise(id))),
         Member::operation("load", &[Signature::new(&[], PROMISE)], Run::Member(|runtime, id, _, host| {
