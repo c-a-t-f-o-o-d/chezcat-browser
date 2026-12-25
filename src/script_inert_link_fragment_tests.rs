@@ -324,7 +324,7 @@ fn inert_link_fragment_later_attributes_use_checked_dynamic_stylesheet_path() {
 }
 
 #[test]
-fn inert_link_fragment_active_and_retired_sources_never_lose_history() {
+fn inert_link_fragment_active_and_retired_sources_leave_without_a_late_answer() {
     for retired in [false, true] {
         let (mut doc, mut forms, mut page) = fixture("", "var loads=0,holder=document.getElementById('holder');holder.innerHTML='<link>';var sheet=holder.firstChild;sheet.onload=function(){loads++;};sheet.rel='stylesheet';sheet.href='/pending.css';");
         let request = page.take_dynamic_stylesheets().pop_front().unwrap();
@@ -339,8 +339,6 @@ fn inert_link_fragment_active_and_retired_sources_never_lose_history() {
             assert!(page.state.stylesheets.entries[&request.node].generation > 0);
             assert!(page.state.stylesheets.entries[&request.node].key.is_none());
         }
-        page.state.rebuild(&doc).unwrap();
-        let before = Snapshot::capture(&doc, &forms, &page);
         let holder = id(&doc, "holder");
         let result = Bridge {
             doc: &mut doc,
@@ -348,8 +346,9 @@ fn inert_link_fragment_active_and_retired_sources_never_lose_history() {
             state: &mut page.state,
         }
         .set_inner_html(holder, "<p>replacement</p>");
-        assert!(result.unwrap_err().contains("stylesheet/frame"));
-        assert_eq!(Snapshot::capture(&doc, &forms, &page), before);
+        result.unwrap();
+        assert!(!doc.nodes.connected(request.node));
+        assert!(page.state.stylesheets.entries[&request.node].key.is_none());
         let mut styles = HashMap::new();
         let result = page.complete_dynamic_stylesheet(
             &mut doc,
@@ -359,26 +358,18 @@ fn inert_link_fragment_active_and_retired_sources_never_lose_history() {
             Ok("#holder{color:red}".into()),
         );
         assert_eq!(result.errors, 0, "{}", page.report());
-        if retired {
-            assert!(styles.is_empty());
-        } else {
-            assert!(styles.contains_key(&request.node));
-        }
+        assert!(styles.is_empty());
         eval(
             &mut doc,
             &mut forms,
             &mut page,
-            if retired {
-                "if(loads!==0)throw Error('retired callback');"
-            } else {
-                "if(loads!==1)throw Error('preserved current callback');"
-            },
+            "if(loads!==0)throw Error('retired callback');",
         );
     }
 }
 
 #[test]
-fn inert_link_fragment_pristine_empty_entry_is_retained_and_removal_notifications_refuse() {
+fn inert_link_fragment_pristine_empty_entry_is_retained_and_a_notified_link_leaves() {
     let (mut doc, mut forms, mut page) = fixture("", "var holder=document.getElementById('holder'),sheet=document.createElement('link');holder.appendChild(sheet);");
     let node = doc.nodes[id(&doc, "holder")].children[0];
     let entry = &page.state.stylesheets.entries[&node];
@@ -393,8 +384,6 @@ fn inert_link_fragment_pristine_empty_entry_is_retained_and_removal_notification
     );
     let current = doc.nodes[id(&doc, "holder")].children[0];
     page.state.stylesheets.removed.insert(current);
-    page.state.rebuild(&doc).unwrap();
-    let before = Snapshot::capture(&doc, &forms, &page);
     let holder = id(&doc, "holder");
     let result = Bridge {
         doc: &mut doc,
@@ -402,6 +391,7 @@ fn inert_link_fragment_pristine_empty_entry_is_retained_and_removal_notification
         state: &mut page.state,
     }
     .set_inner_html(holder, "");
-    assert!(result.is_err());
-    assert_eq!(Snapshot::capture(&doc, &forms, &page), before);
+    result.unwrap();
+    assert!(!doc.nodes.connected(current));
+    assert!(page.state.stylesheets.removed.contains(&current));
 }

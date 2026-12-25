@@ -84,6 +84,11 @@ impl Bridge<'_> {
         }
         Ok(())
     }
+    /// A style element of a drawing is read with the drawing.
+    fn html_style(&self, node: usize) -> bool {
+        tag(self.doc, node) == "style" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+    }
+
     pub(in crate::scripting) fn prepare_style_transfers(
         &mut self,
         incoming: &[usize],
@@ -93,7 +98,7 @@ impl Bridge<'_> {
         let count = incoming
             .iter()
             .chain(outgoing)
-            .filter(|&&node| tag(self.doc, node) == "style")
+            .filter(|&&node| self.html_style(node))
             .count();
         let mut changes = Vec::new();
         changes
@@ -102,12 +107,12 @@ impl Bridge<'_> {
         self.state
             .work(incoming.len().saturating_add(outgoing.len()))?;
         for &node in outgoing {
-            if tag(self.doc, node) == "style" {
+            if self.html_style(node) {
                 changes.push((node, false));
             }
         }
         for &node in incoming {
-            if tag(self.doc, node) == "style" {
+            if self.html_style(node) {
                 changes.push((node, connected));
             }
         }

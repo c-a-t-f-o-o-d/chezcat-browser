@@ -282,17 +282,9 @@ impl Bridge<'_> {
         let connected = self.doc.nodes.connected(node);
         let mut old = Vec::new();
         for child in self.doc.nodes[node].children.clone() {
-            if !connected && self.created_html_style(child) {
-                old.extend(self.checked_mutation_subtree(child, true, true)?.0);
-            } else {
-                old.extend(self.mutation_subtree_for_fragment(child, true)?.0);
-            }
+            old.extend(self.leaving_subtree(child)?);
         }
-        for &old in &old {
-            if tag(self.doc, old) == "iframe" || tag(self.doc, old) == "link" && !self.removable_fragment_link(old)? {
-                return Err("HTML replacement of stylesheet/frame resource contexts is not implemented.".into());
-            }
-        }
+        let sheets = self.prepare_style_transfers(&[], &old, connected)?;
         let mut bytes = 0usize;
         let mut scripts = Vec::new();
         let mut images = Vec::new();
@@ -380,10 +372,14 @@ impl Bridge<'_> {
         let (node_growth, node_bytes) = self.prepare_main_nodes(count, available)?;
         self.state.prepare_range_changes(1,old.len())?;
         self.state.replace_storage(released, bytes.checked_add(node_bytes).ok_or("HTML node/payload storage overflow.")?, bytes)?;
+        let departure = match self.admit_departure(&old) {
+            Ok(departure) => departure,
+            Err(message) => { self.state.retained = self.state.retained - bytes - node_bytes + released; return Err(message); }
+        };
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&old);
         self.commit_main_nodes(node_growth);
         // No fallible operation follows publication of the new child list.
-        for old in old { self.state.detached_nodes.insert(old); }
+        for &old in &old { self.state.detached_nodes.insert(old); }
         self.add_empty_main_nodes(count);
         self.doc.nodes.replace_children(node, children);
         for (offset, mut item) in staged.nodes.into_iter().skip(1).enumerate() {
@@ -396,6 +392,8 @@ impl Bridge<'_> {
         self.state.dom.fragment_scripts.extend(scripts);
         self.doc.nonce_unsafe_nodes.extend(staged.nonce_unsafe_nodes.into_iter().map(|local| base + local - 1));
         form_plan.commit(self.forms);
+        self.commit_inline_sheet_batch(sheets);
+        self.commit_departure(&old, departure);
         self.commit_image_connections(image_plans);
         self.state.dom_committed();
         self.state.dirty = true;

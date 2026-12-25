@@ -26,6 +26,8 @@ include!("scripting_modules_window.rs");
 include!("scripting_modules_network.rs");
 include!("scripting_modules_bindings.rs");
 pub(crate) use script_interface_tables::{installation as described_installation, members_of as described_members};
+#[path = "script_content_removal.rs"]
+mod script_content_removal;
 #[path = "script_document_write.rs"]
 mod script_document_write;
 
@@ -3960,6 +3962,11 @@ impl Bridge<'_> {
             && !self.doc.nodes.connected(node);
         let passive_noscript = self.movable_noscript_host(node)?;
         if !self.text_content_container(node) && !passive_noscript && textarea_default.is_none() && !self.title_receiver(node_handle(node)) && !detached_style && !matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment) {
+            // Script, style and the parts of a control have their own rules.
+            if !matches!(tag(self.doc, node), "script" | "style" | "link" | "select" | "video" | "audio" | "iframe" | "input") {
+                self.state.rebuild(self.doc)?;
+                return self.replace_content_with_text(node, text);
+            }
             return Err(
                 "textContent replacement requires an ordinary text container, button or detached created HTML style element.".into(),
             );
@@ -3969,6 +3976,7 @@ impl Bridge<'_> {
         self.own_template_children(node)?;
         let mut descendants = Vec::new();
         let mut stack = Vec::new();
+        let mut plain = true;
         for &child in &self.doc.nodes[node].children {
             script_text_replacement::push(self.state,&mut stack,child,text.capacity().checked_add(option_bytes).ok_or("OPTION content traversal overflow.")?)?;
         }
@@ -3977,9 +3985,7 @@ impl Bridge<'_> {
             let passive_noscript = self.movable_noscript_host(child)?;
             if !self.doc.nodes[child].children.is_empty() { self.own_template_children(child)?; }
             if let NodeKind::Element { tag, .. } = &self.doc.nodes[child].kind {
-                if !self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button"|"option") {
-                    return Err("textContent cannot remove controls, resources, scripts or structural elements.".into());
-                }
+                if !self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button"|"option") { plain = false; break; }
             }
             let other=script_text_replacement::bytes(&[&stack],text.capacity().checked_add(option_bytes).ok_or("OPTION content traversal overflow.")?)?;
             script_text_replacement::push(self.state,&mut descendants,child,other)?;
@@ -3989,6 +3995,7 @@ impl Bridge<'_> {
             }
         }
         drop(stack);
+        if !plain { return self.replace_content_with_text(node, text); }
         if !text.is_empty() { self.check_node_limit(1)?; }
         let mut captions = Vec::new();
         let mut current = Some(node);
@@ -14498,25 +14505,25 @@ window.addEventListener('load',()=>{order+='-load';});"#],
     }
 
     #[test]
-    fn text_replacement_is_atomic_reachable_and_preserves_superseded_text_identities() {
+    fn text_replacement_is_reachable_and_preserves_superseded_text_identities() {
         let (doc, forms, page, result) = setup_with_limits(
             "<body><div id=unsafe><span>Keep</span><input id=edit value=original></div><div id=safe><span id=removed>Old</span></div><p id=result></p><p id=loop>0</p></body>",
             &[
-                "document.getElementById('unsafe').textContent='must not replace';",
+                "document.getElementById('unsafe').textContent='Replaced';",
                 "var safe=document.getElementById('safe'),removed=document.getElementById('removed');safe.textContent='new'; document.getElementById('result').textContent=String(document.getElementById('removed') === null);if(removed.parentNode!==null||removed.textContent!=='Old')throw 'saved removed subtree';var loop=document.getElementById('loop'),children=loop.childNodes,original=children[0],previous=original;var i=0;while(i<1000){var oldData=previous.data;loop.textContent=String(i);var current=children[0];if(current===previous||previous.data!==oldData||previous.parentNode!==null||previous.isConnected)throw 'saved replaced Text';previous=current;i++;}if(original.data!=='0'||original.parentNode!==null||original.isConnected||children.length!==1)throw 'original Text retention';",
             ],
             None,
             crate::javascript::limits::BROWSER,
         );
-        assert_eq!(result.errors, 1, "{}", page.report());
-        assert_eq!(text(&doc, id(&doc, "unsafe")), "Keep");
+        assert_eq!(result.errors, 0, "{}", page.report());
+        assert_eq!(text(&doc, id(&doc, "unsafe")), "Replaced");
         assert!(forms.controls.contains_key(&id(&doc, "edit")));
         assert_eq!(text(&doc, id(&doc, "safe")), "new");
         assert_eq!(text(&doc, id(&doc, "result")), "true");
         assert_eq!(text(&doc, id(&doc, "loop")), "999");
         let before = html::parse("<body><div id=unsafe><span>Keep</span><input id=edit value=original></div><div id=safe><span id=removed>Old</span></div><p id=result></p><p id=loop>0</p></body>").nodes.len();
-        assert_eq!(doc.nodes.len(), before + 1002, "Safe/result replacements and all 1000 loop replacements create fresh Text");
-        assert_eq!(page.state.detached_nodes.len(),1002,"Removed safe subtree and superseded loop Texts remain retained");
+        assert_eq!(doc.nodes.len(), before + 1004, "A text and the node that carries it, safe/result replacements and all 1000 loop replacements create fresh Text");
+        assert_eq!(page.state.detached_nodes.len(),1006,"The removed control, span, its text and the carrier, removed safe subtree and superseded loop Texts remain retained");
         assert!(page.state.retained>=2897,"Every new payload remains charged after old Text becomes detached");
         assert!(page.state.retained<=page.state.retained_limit);
         assert!(doc.nodes.len()<=page.state.node_limit);

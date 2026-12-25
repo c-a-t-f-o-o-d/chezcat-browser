@@ -467,8 +467,8 @@ var log='';Promise.resolve().then(function(){try{p.replaceChild(orphan,orphan);}
 #[test]
 fn replace_child_rejects_unsupported_native_subtrees_before_editing_either_parent() {
     // A submit INPUT has an editable value and remains outside the supported native move cases.
-    for (old,new) in [("<span id=old>old</span>","<section id=incoming><input id=field type=submit value=original></section>"),
-        ("<span id=old><input id=field type=submit value=original></span>","<section id=incoming>new</section>")] {
+    for (old,new,leaves) in [("<span id=old>old</span>","<section id=incoming><input id=field type=submit value=original></section>",false),
+        ("<span id=old><input id=field type=submit value=original></span>","<section id=incoming>new</section>",true)] {
         let html=format!("<div id=p>{old}</div><div id=q>{new}</div>");
         let (mut doc,mut forms,mut page,outcome)=page(&html,&["document.getElementById('field').value='edited';"]);
         assert_eq!(outcome.errors,0,"{}",page.report());
@@ -477,7 +477,14 @@ fn replace_child_rejects_unsupported_native_subtrees_before_editing_either_paren
         let before=(doc.nodes[parent].children.clone(),doc.nodes[source].children.clone());
         {
             let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-            assert!(bridge.call(node_handle(parent),"replaceChild",&[Value::Host(node_handle(incoming)),Value::Host(node_handle(old))]).is_err());
+            // A control of any kind can leave. Only bringing this one in is refused.
+            assert_eq!(bridge.call(node_handle(parent),"replaceChild",&[Value::Host(node_handle(incoming)),Value::Host(node_handle(old))]).is_ok(),leaves);
+        }
+        if leaves {
+            assert_eq!((doc.nodes[parent].children.clone(),doc.nodes[source].children.len()),(vec![incoming],0));
+            let field=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("field")).unwrap();
+            assert_eq!((forms.controls[&field].value.text(),forms.controls[&field].owner),("edited".into(),None));
+            continue;
         }
         assert_eq!((doc.nodes[parent].children.clone(),doc.nodes[source].children.clone()),before);
         let result=page.console_eval(&mut doc,&mut forms,"if(document.getElementById('field').value!=='edited'||document.getElementById('old').parentNode!==document.getElementById('p')||document.getElementById('incoming').parentNode!==document.getElementById('q'))throw 'partial replacement';");
@@ -4264,16 +4271,16 @@ document.title='nonce lookup passed';
 }
 
 #[test]
-fn parsed_script_tree_mutation_is_rejected_without_partial_source_changes() {
+fn parsed_script_keeps_its_source_when_it_leaves_the_tree() {
     let (doc, _, page, outcome) = page(
         "<head><script id=seed nonce=YWJj>original()</script></head><body></body>",
         &[
             "var seed=document.querySelector('script[nonce]');seed.appendChild(document.createTextNode('changed()'));",
             "document.head.removeChild(seed);",
-            "if(seed.textContent!=='original()'||seed.parentNode!==document.head||!seed.isConnected)throw 'source changed';document.title='parsed script protected';",
+            "if(seed.textContent!=='original()'||seed.parentNode!==null||seed.isConnected||document.head.childNodes.length)throw 'source changed';document.title='parsed script protected';",
         ],
     );
-    assert_eq!(outcome.errors, 2, "{}", page.report());
+    assert_eq!(outcome.errors, 1, "{}", page.report());
     assert_eq!(doc.title, "parsed script protected");
 }
 
