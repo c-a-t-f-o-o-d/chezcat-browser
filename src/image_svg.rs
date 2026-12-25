@@ -58,6 +58,9 @@ pub(crate) use animation::{animates, clock as timing, Film, Timeline};
 pub(super) use animation::decode_file;
 #[path = "image_svg_text_path.rs"]
 mod text_path;
+#[path = "image_svg_text_measure.rs"]
+mod text_measure;
+pub(crate) use text_measure::{placed_text, PlacedText};
 #[path="image_svg_geometry.rs"]
 mod geometry;
 #[path = "image_svg_blend.rs"]
@@ -3649,6 +3652,8 @@ mod presentation_tests;
 #[cfg(test)]
 #[path="image_svg_text_tests.rs"]
 mod text_tests;
+#[cfg(test)]
+pub(crate) use text_tests::{with_font as with_text_font, LETTERS as TEXT_LETTERS};
 #[cfg(test)]
 #[path="image_svg_servers_tests.rs"]
 mod servers_tests;

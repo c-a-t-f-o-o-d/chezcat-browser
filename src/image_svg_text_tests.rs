@@ -13,17 +13,22 @@ thread_local! {
 
 fn decode(body: &str) -> ImageResult<Bitmap> { decode_mapping(&[], body) }
 
-/// With glyphs of the font for further characters.
-fn decode_mapping(more: &[(u32, u32)], body: &str) -> ImageResult<Bitmap> {
+/// Run with this font as the only one that SVG text can use.
+pub(crate) fn with_font<T>(more: &[(u32, u32)], run: impl FnOnce() -> T) -> T {
     let font = Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font_mapping(more)).unwrap());
     let mut book = crate::fonts::Book::empty();
     book.add("Fixture".into(), 400, false, font.clone()).unwrap();
     book.add("serif".into(), 400, false, font).unwrap();
     BOOK.with(|slot| *slot.borrow_mut() = Some(book));
-    let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='100'>{body}</svg>");
-    let result = super::decode(source.as_bytes(), &|| Ok(()));
+    let result = run();
     BOOK.with(|slot| *slot.borrow_mut() = None);
     result
+}
+
+/// With glyphs of the font for further characters.
+fn decode_mapping(more: &[(u32, u32)], body: &str) -> ImageResult<Bitmap> {
+    let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='100'>{body}</svg>");
+    with_font(more, || super::decode(source.as_bytes(), &|| Ok(())))
 }
 fn image(body: &str) -> Bitmap {
     decode(body).unwrap_or_else(|error| panic!("{error}: {body}"))
@@ -305,7 +310,7 @@ fn svg_text_paths_keep_the_surrounding_text_flow() {
 
 /// Hebrew letters as V, A and o with a mark, Arabic letters whose forms are
 /// V, a symbol and o, brackets as A and V, and an ideograph as V.
-const LETTERS: &[(u32, u32)] = &[(0x28, 2), (0x29, 3), (0x5b8, 5), (0x5d0, 3), (0x5d1, 2), (0x5d2, 4), (0x627, 4), (0x628, 2), (0x644, 2), (0x4e2d, 3),
+pub(crate) const LETTERS: &[(u32, u32)] = &[(0x28, 2), (0x29, 3), (0x5b8, 5), (0x5d0, 3), (0x5d1, 2), (0x5d2, 4), (0x627, 4), (0x628, 2), (0x644, 2), (0x4e2d, 3),
     (0xfe90, 4), (0xfe91, 3), (0xfe92, 7), (0xfefb, 3)];
 
 #[track_caller]

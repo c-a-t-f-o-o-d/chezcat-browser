@@ -128,6 +128,11 @@ impl Type {
         }
     }
 
+    /// The value of an integer type for a converted number.
+    pub(crate) fn integer(self, number: f64) -> Option<f64> {
+        match self { Self::Integer(integer) => integer.convert(number), _ => None }
+    }
+
     /// The type below any nullable wrapper, and whether there was one.
     pub(crate) fn inner(self) -> (Self, bool) {
         match self { Self::Nullable(inner) => (*inner, true), other => (other, false) }

@@ -3,8 +3,17 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) struct Data { values: [f64; 4], mutable: bool }
+pub(super) struct Data { values: [f64; 4], mutable: bool, shape: Shape }
+
+/// What the four numbers of an object describe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shape { Rect, Point }
+
 impl Data {
+    pub(super) fn shape(self) -> Shape { self.shape }
+
+    pub(super) fn set(&mut self, index: usize, value: f64) { self.values[index] = value; }
+
     pub(super) fn snapshot(self) -> ([f64; 4], bool) { (self.values, self.mutable) }
 
     fn get(self, index: usize) -> f64 {
@@ -102,10 +111,10 @@ log='';caught=false;try{DOMRect.fromRect({get height(){throw marker;},get width(
     }
 }
 #[derive(Default)]
-pub(super) struct Roots { readonly: Option<usize>, rect: Option<usize> }
+pub(super) struct Roots { readonly: Option<usize>, rect: Option<usize>, points: Option<[usize; 2]> }
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
-        for id in [self.readonly, self.rect].into_iter().flatten() { add(super::function_reachability::Edge::Object(id)); }
+        for id in [self.readonly, self.rect].into_iter().flatten().chain(self.points.into_iter().flatten()) { add(super::function_reachability::Edge::Object(id)); }
     }
 }
 #[derive(Clone, Copy)]
@@ -117,7 +126,7 @@ impl Runtime {
     pub(super) fn initialize_rect_api(&mut self) -> Result<(), Fault> {
         let readonly = self.new_object(None)?;
         let rect = self.new_object(None)?;
-        self.rect_roots = Roots { readonly: Some(readonly), rect: Some(rect) };
+        self.rect_roots = Roots { readonly: Some(readonly), rect: Some(rect), points: None };
         self.objects[rect].prototype = Some(Ordinary::Object(readonly));
         let mut constructors = [0; 2];
         for (index, name, mutable, prototype) in [(0, "DOMRectReadOnly", false, readonly), (1, "DOMRect", true, rect)] {
@@ -143,17 +152,28 @@ impl Runtime {
             }
         }
         let json = self.native_function(Builtin::Rect(Op::ToJson), "toJSON")?;
-        self.store_property(readonly, "toJSON".into(), json, Some((true, true, true)))
+        self.store_property(readonly, "toJSON".into(), json, Some((true, true, true)))?;
+        // [LegacyWindowAlias]
+        self.put_binding(self.global_environment, "SVGRect".into(), Some(Value::Function(constructors[1])), Declaration::Var, false)?;
+        self.rect_roots.points = Some(self.initialize_point_api()?);
+        Ok(())
     }
 
-    pub(super) fn new_rect_value(&mut self, values: [f64; 4], mutable: bool) -> Result<Value, Fault> {
+    pub(super) fn new_rect_value(&mut self, values: [f64; 4], mutable: bool) -> Result<Value, Fault> { self.new_shape_value(values, mutable, Shape::Rect) }
+
+    pub(super) fn new_shape_value(&mut self, values: [f64; 4], mutable: bool, shape: Shape) -> Result<Value, Fault> {
         self.ensure_global_intrinsics("DOMRect")?;
         self.work(32)?;
         let retained = self.value_bytes.checked_add(32).ok_or_else(|| Fault::new("DOMRect retained accounting overflow."))?;
         if retained > self.limits.heap.retained_values { return Err(Fault::new("DOMRect retained-value limit reached.")); }
         let object = self.new_object(None)?;
-        self.objects[object].rect = Some(Data { values, mutable });
-        self.objects[object].prototype = if mutable { self.rect_roots.rect } else { self.rect_roots.readonly }.map(Ordinary::Object);
+        self.objects[object].rect = Some(Data { values, mutable, shape });
+        let roots = &self.rect_roots;
+        self.objects[object].prototype = match (shape, mutable) {
+            (Shape::Rect, false) => roots.readonly,
+            (Shape::Rect, true) => roots.rect,
+            (Shape::Point, _) => roots.points.map(|points| points[usize::from(mutable)]),
+        }.map(Ordinary::Object);
         self.value_bytes = retained;
         Ok(Value::Object(object))
     }
@@ -165,17 +185,24 @@ impl Runtime {
     }
     fn rect_receiver(&self, this: &Value, mutable: bool) -> Result<usize, Fault> {
         if let Value::Object(id) = this {
-            if self.object(*id)?.rect.as_ref().is_some_and(|data| !mutable || data.mutable) { return Ok(*id); }
+            if self.object(*id)?.rect.as_ref().is_some_and(|data| data.shape == Shape::Rect && (!mutable || data.mutable)) { return Ok(*id); }
         }
         Err(Fault::exception("TypeError", "DOMRect accessor or method has an incompatible receiver."))
     }
-    pub(super) fn rect_construct(&mut self, mutable: bool, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    /// A number of a geometry object. Its conversion can run page code.
+    pub(super) fn coordinate(&mut self, value: &Value, host: &mut dyn Host) -> Result<f64, Fault> {
+        self.geometry_call(|runtime| runtime.rect_number(value, host))
+    }
+    pub(super) fn geometry_call<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T, Fault>) -> Result<T, Fault> {
         self.step()?;
-        self.check_native_call_stack("DOMRect callback call")?;
+        self.check_native_call_stack("Geometry callback call")?;
         self.call_depth += 1;
-        let result = self.rect_construct_inner(mutable, args, host);
+        let result = run(self);
         self.call_depth -= 1;
         result
+    }
+    pub(super) fn rect_construct(&mut self, mutable: bool, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+        self.geometry_call(|runtime| runtime.rect_construct_inner(mutable, args, host))
     }
     fn rect_construct_inner(&mut self, mutable: bool, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         let mut values = [0.0; 4];
@@ -185,12 +212,7 @@ impl Runtime {
         self.new_rect_value(values, mutable)
     }
     pub(super) fn rect_builtin(&mut self, op: Op, args: &[Value], this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
-        self.step()?;
-        self.check_native_call_stack("DOMRect callback call")?;
-        self.call_depth += 1;
-        let result = self.rect_builtin_inner(op, args, this, host);
-        self.call_depth -= 1;
-        result
+        self.geometry_call(|runtime| runtime.rect_builtin_inner(op, args, this, host))
     }
     fn rect_builtin_inner(&mut self, op: Op, args: &[Value], this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
         match op {

@@ -19,12 +19,14 @@ pub(super) struct Layout {
 
 pub(super) struct Span {
     /// The element that directly contains the characters.
-    element: usize,
+    pub(super) element: usize,
+    /// The characters inside the element, also in elements within it.
+    pub(super) range: Range<usize>,
     pub(super) style: Style,
     /// Downward offset from the text position to the alphabetic baseline.
     offset: f64,
     /// The part of it that does not come from an alignment.
-    shift: f64,
+    pub(super) shift: f64,
     underline: bool,
     overline: bool,
     through: bool,
@@ -50,6 +52,10 @@ pub(super) struct Character {
     pub(super) x: f64,
     pub(super) y: f64,
     pub(super) advance: f64,
+    /// Kerning after it, which the advance does not contain.
+    pub(super) kern: f64,
+    /// Its advance with kerning, before the length of the text is adjusted.
+    pub(super) natural: f64,
     stretch: f64,
     pub(super) rotate: f64,
     /// Past the end of a path.
@@ -119,10 +125,17 @@ impl Renderer<'_> {
     }
 
     fn layout(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Layout> {
-        let book = fonts();
         // Glyph outlines have their own bounds. They use the shared work
         // allowance but not the author path segment count.
         let segments = self.work.segments;
+        let layout = self.lay_out(index, style, matrix)?.outline(matrix, &mut self.work, segments)?;
+        self.work.segments = segments;
+        Ok(layout)
+    }
+
+    /// Place the characters of a text element.
+    pub(super) fn lay_out(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Build> {
+        let book = fonts();
         // Text on a path is horizontal text.
         let tracked = self.nodes[index].children.iter().any(|&child| self.nodes[child].name == "textPath");
         let mut build = Build {
@@ -141,12 +154,14 @@ impl Renderer<'_> {
             track.range.end = track.range.end.min(build.characters.len());
             track.range.start = track.range.start.min(track.range.end);
         }
+        for span in &mut build.spans {
+            span.range.end = span.range.end.min(build.characters.len());
+            span.range.start = span.range.start.min(span.range.end);
+        }
         self.work.tick(build.characters.len().saturating_mul(4 + build.lists.len()))?;
         build.arrange(&style.text);
         build.position();
-        let layout = build.outline(matrix, &mut self.work, segments)?;
-        self.work.segments = segments;
-        Ok(layout)
+        Ok(build)
     }
 
     /// Append an element's characters. `inherited` carries the accumulated
@@ -177,7 +192,8 @@ impl Renderer<'_> {
         let [underline, overline, through] = inherited.1;
         let lines = [underline || text.underline, overline || text.overline, through || text.through];
         let span = build.spans.len();
-        build.spans.push(Span { element: index, style: style.clone(), offset: shift + align * size, shift, underline: lines[0], overline: lines[1], through: lines[2] });
+        let start = build.characters.len();
+        build.spans.push(Span { element: index, range: start..start, style: style.clone(), offset: shift + align * size, shift, underline: lines[0], overline: lines[1], through: lines[2] });
         let segments = self.work.segments;
         let node = &self.nodes[index];
         let node_name = node.name.clone();
@@ -238,6 +254,7 @@ impl Renderer<'_> {
             }
         }
         build.control(close);
+        build.spans[span].range.end = build.characters.len();
         if let Some(slot) = slot {
             build.lists[slot].range.end = build.characters.len();
         }
@@ -303,7 +320,7 @@ impl Build {
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_index(character));
             self.characters.push(Character {
                 span, source: character, face, glyph, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
-                x: 0., y: 0., advance: 0., stretch: 1., rotate: 0., hidden: false, absolute: (None, None),
+                x: 0., y: 0., advance: 0., kern: 0., natural: 0., stretch: 1., rotate: 0., hidden: false, absolute: (None, None),
             });
         }
         Ok(())
@@ -312,17 +329,23 @@ impl Build {
     fn position(&mut self) {
         let Self { spans, characters, lists, tracks, visual, flow, .. } = self;
         // Natural advances with kerning inside one face and size.
+        for character in characters.iter_mut() { character.natural = character.advance; }
         let mut pen = 0.;
         let mut before: Option<usize> = None;
         for &at in visual.iter() {
             if characters[at].attached && characters[at].right { continue; }
-            if let Some((before, now)) = before.map(|before| (&characters[before], &characters[at])) {
+            if let Some(last) = before {
+                let (before, now) = (&characters[last], &characters[at]);
                 let size = spans[now.span].style.font_size;
+                let mut kern = 0.;
                 if let (Some(a), Some(b)) = (&before.face, &now.face) {
                     if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size && !(before.upright || now.upright) {
-                        pen += f64::from(b.font.kerning(before.glyph, now.glyph, 1.)) * size;
+                        kern = f64::from(b.font.kerning(before.glyph, now.glyph, 1.)) * size;
                     }
                 }
+                pen += kern;
+                characters[last].kern = kern;
+                characters[last].natural += kern;
             }
             characters[at].x = pen;
             pen += characters[at].advance;
@@ -394,6 +417,7 @@ impl Build {
                 for character in &mut characters[range.clone()] {
                     character.x = left + (character.x - left) * factor;
                     character.advance *= factor;
+                    character.kern *= factor;
                     character.stretch *= factor;
                 }
             } else {
@@ -429,8 +453,12 @@ impl Build {
         while start < characters.len() {
             let end = (start + 1..characters.len()).find(|&at| characters[at].absolute != (None, None)).unwrap_or(characters.len());
             let chunk = &mut characters[start..end];
-            let left = chunk.iter().map(|c| c.x.min(c.x + c.advance)).fold(f64::INFINITY, f64::min);
-            let right = chunk.iter().map(|c| c.x.max(c.x + c.advance)).fold(f64::NEG_INFINITY, f64::max);
+            // A mark over its letter has no part in the width of the line.
+            let over = |c: &Character| c.attached && c.right;
+            let bare = chunk.iter().all(over);
+            let line = || chunk.iter().filter(|c| bare || !over(c));
+            let left = line().map(|c| c.x.min(c.x + c.advance)).fold(f64::INFINITY, f64::min);
+            let right = line().map(|c| c.x.max(c.x + c.advance)).fold(f64::NEG_INFINITY, f64::max);
             let origin = chunk[0].x;
             let text = &spans[chunk[0].span].style.text;
             // The start is the right edge in a right-to-left context.
@@ -456,11 +484,20 @@ impl Build {
         }
     }
 
+    /// The corners of the cell of a character with a width.
+    pub(super) fn cell(&self, character: &Character, turn: f64, width: f64) -> [Point; 4] {
+        let span = &self.spans[character.span];
+        let (sin, cos) = (character.rotate + turn).to_radians().sin_cos();
+        let (ascent, descent) = ascent_descent(character.face.as_ref());
+        let [top, bottom] = [-ascent, descent].map(|y| y * span.style.font_size + span.offset);
+        [(0., top), (width, top), (width, bottom), (0., bottom)].map(|(x, y)| (character.x + x * cos - y * sin, character.y + x * sin + y * cos))
+    }
+
     fn outline(&mut self, matrix: Matrix, work: &mut Work<'_>, segments: usize) -> ImageResult<Layout> {
         let characters = std::mem::take(&mut self.characters);
         let spans = self.spans.iter().map(|span| (span.element, span.style.clone())).collect();
         let mut layout = Layout { pieces: Vec::new(), cells: Vec::new(), owners: Vec::new(), spans };
-        let turn = match self.flow { Flow::Horizontal => 0., Flow::SidewaysLeft => -90., _ => 90. };
+        let turn = self.turn();
         let line: Vec<usize> = self.visual.iter().copied().filter(|&at| !(characters[at].attached && characters[at].right)).collect();
         // Decorations join neighbors so that a line has no seams.
         let level = |character: &Character| if turn == 0. { character.y } else { character.x };
@@ -491,7 +528,7 @@ impl Build {
                 let mut rectangle = |top: f64, bottom: f64, right: f64, target: &mut Path, work: &mut Work<'_>| {
                     polygon(vec![place(0., top), place(right, top), place(right, bottom), place(0., bottom)], target, work)
                 };
-                rectangle(-ascent * size, descent * size, character.advance, &mut layout.cells, work)?;
+                polygon(self.cell(character, turn, character.advance).to_vec(), &mut layout.cells, work)?;
                 layout.owners.push(span);
                 if !style.visible {
                     continue;

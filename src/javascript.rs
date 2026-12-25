@@ -575,6 +575,10 @@ mod url_api;
 mod engine_interface_tables;
 #[path = "headers_api.rs"]
 mod headers_api;
+#[path = "point_api.rs"]
+mod point_api;
+pub(crate) use point_api::POINT_INIT;
+pub(crate) use rect_api::Shape;
 #[path = "element_attribute_operations.rs"]
 mod element_attribute_operations;
 pub(crate) use element_attribute_operations::ScriptedOperation;
@@ -1636,6 +1640,8 @@ pub trait Host {
     /// The document time when an SVG animation element begins.
     fn animation_start(&mut self, _object: u32) -> Result<Option<f64>, String> { Ok(None) }
     fn animation_duration(&self, _object: u32) -> Option<f64> { None }
+    /// The placed characters of an SVG text, and the part inside an element.
+    fn svg_text(&mut self, _object: u32) -> Result<Option<(std::sync::Arc<crate::image::PlacedText>, std::ops::Range<usize>)>, String> { Ok(None) }
     fn native_method_owner(&self, _object:u32, _method:&str) -> Option<u32> { None }
     /// Trusted zero-argument getter with a native receiver: no author calls,
     /// VM-arena results, argument conversion or collection-inhibition escape.

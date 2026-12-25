@@ -381,7 +381,10 @@ pub(super) fn interface(tag: &str) -> &'static str {
         "animateTransform" => "SVGAnimateTransformElement",
         "discard" => "SVGDiscardElement",
         "a" | "circle" | "defs" | "ellipse" | "foreignObject" | "g" | "image" | "line" | "path" | "polygon" | "polyline" | "rect" | "switch"
-            | "symbol" | "text" | "textPath" | "tspan" | "unknown" | "use" => "SVGGraphicsElement",
+            | "symbol" | "unknown" | "use" => "SVGGraphicsElement",
+        "text" => "SVGTextElement",
+        "tspan" => "SVGTSpanElement",
+        "textPath" => "SVGTextPathElement",
         _ => "SVGElement",
     }
 }
