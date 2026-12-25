@@ -244,3 +244,7 @@ mod tests;
 #[cfg(test)]
 #[path = "app_focusable_tests.rs"]
 mod focusable_tests;
+
+#[cfg(test)]
+#[path = "app_autofocus_tests.rs"]
+mod autofocus_tests;

@@ -17,8 +17,6 @@ pub(crate) struct BrowserRequests {
     pub(crate) native: Option<(Arc<crate::script_request_core::Request>, Arc<AtomicUsize>, usize)>,
     pub(crate) more_native: bool,
     pub(crate) fetch_body_read: Option<u64>,
-    pub(crate) focus: Option<usize>,
-    pub(crate) blur: Option<usize>,
     pub(crate) validation: Option<Option<usize>>,
     pub(crate) navigation: Option<Navigation>,
     pub(crate) history_delta: Option<i32>,
@@ -30,8 +28,6 @@ pub(crate) struct BrowserRequests {
 impl std::fmt::Debug for BrowserRequests {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserRequests")
-            .field("has_focus_request", &self.focus.is_some())
-            .field("has_blur_request", &self.blur.is_some())
             .field("has_validation_report", &self.validation.is_some())
             .field("has_navigation", &self.navigation.is_some())
             .field("has_history_traversal", &self.history_delta.is_some())
@@ -150,8 +146,6 @@ impl Page {
             native: None,
             more_native: false,
             fetch_body_read: None,
-            focus: self.take_focus_request(),
-            blur: self.take_blur_request(),
             validation: self.take_validation_report(),
             navigation,
             history_delta,
@@ -162,6 +156,8 @@ impl Page {
     }
 
     pub(crate) fn take_worker_browser_requests(&mut self) -> BrowserRequests {
+        // The next frame tells the window which element has the focus.
+        self.take_focus_move();
         let mut requests = self.collect_browser_requests(true);
         if requests.navigation.is_some() {
             // Location may start a replacement before the App can admit
@@ -252,7 +248,7 @@ impl Page {
         self.clear_image_requests();
         self.discard_script_load_tasks();
         self.state.navigation = None;
-        self.state.dom.pending_focus = None;
+        self.take_focus_move();
     }
 
     pub(super) fn discard_script_load_tasks(&mut self) {

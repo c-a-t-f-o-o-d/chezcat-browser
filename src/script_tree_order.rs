@@ -125,8 +125,7 @@ impl State {
         if !std::mem::take(&mut self.dirty) { return Ok(()); }
         if doc.native_hover.get().is_some_and(|node| !doc.nodes.connected(node)) { doc.native_hover.set(None); self.layout_changed(); }
         if doc.native_focus.get().is_some_and(|node| !doc.nodes.connected(node)) {
-            doc.native_focus.set(None);
-            self.dom.native_focus_removed = true;
+            self.drop_focus(doc);
             self.layout_changed();
         }
         Ok(())

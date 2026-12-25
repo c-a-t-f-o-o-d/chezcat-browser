@@ -139,6 +139,11 @@ impl Bridge<'_> {
         self.scroll_element_into_view_block_with_behavior(object, block, inline, nearest_container, smooth)
     }
 
+    /// Show an element that got the focus, unless it is seen already.
+    pub(super) fn scroll_to_focus(&mut self, object: u32) -> Result<Value, String> {
+        self.scroll_element_into_view_block(object, ScrollIntoViewBlock::Focused, ScrollIntoViewBlock::Focused, false)
+    }
+
     fn scroll_element_into_view_block(
         &mut self,
         object: u32,

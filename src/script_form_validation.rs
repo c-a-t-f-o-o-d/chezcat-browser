@@ -102,7 +102,7 @@ impl Bridge<'_>{
         let form=pending.form;let report=pending.report;let unhandled=pending.unhandled;let valid=pending.snapshot.nodes.is_empty();
         self.validation_dispatch_authority(form).map_err(|(_,e)|e)?;script_text_content::deadline(self.state)?;
         if report{self.state.validation_report=Some(unhandled);if let Some(node)=unhandled{
-            if self.doc.nodes.connected(node)&&self.forms.controls.get(&node).is_some_and(|c|c.focusable()){self.state.dom.pending_focus=Some(node);}
+            if self.doc.nodes.connected(node)&&self.forms.controls.get(&node).is_some_and(|c|c.focusable()){self.state.dom.focus.invalid=Some(node);}
         }}
         Ok(valid)
     }

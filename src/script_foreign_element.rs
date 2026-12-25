@@ -1,14 +1,22 @@
-//! The interfaces of SVG and MathML elements, with the members that they
-//! share with HTML elements.
+//! The interfaces of SVG and MathML elements, and the members that HTML
+//! elements have as well.
 //! https://html.spec.whatwg.org/multipage/dom.html#htmlorsvgelement
 use super::script_interface_tables::{Act, Behavior, ChildDocuments, Handles, Refusal};
 use super::*;
-use crate::interface_description::{Argument, Exposure, Interface, LiveProperties, Member, Mixin, Parent, Signature, Type};
+use crate::interface_description::{Argument, DefaultValue, Exposure, Interface, LiveProperties, Member, Mixin, Parent, Signature, Type};
+use crate::javascript::{ScriptedOperation, FOCUS_OPTIONS};
 
 type Check = fn(&Bridge<'_>, u32, &[Value]) -> Result<(), Refusal>;
 type Method = fn(&mut Bridge<'_>, u32, &[Value]) -> Result<Value, String>;
 
 const fn method(check: Check, act: Method) -> Behavior { Behavior { child_documents: ChildDocuments::Refused, check, act: Act::Native(act) } }
+
+const fn scripted(operation: ScriptedOperation) -> Behavior { Behavior { child_documents: ChildDocuments::Refused, check: readable, act: Act::Scripted(operation) } }
+
+/// A property that tells whether an attribute is there.
+const fn flag(name: &'static str, get: Method, set: Method) -> Member<Handles> {
+    Member::attribute(name, Type::Boolean, method(readable, get), method(readable, set))
+}
 
 fn readable(bridge: &Bridge<'_>, object: u32, _: &[Value]) -> Result<(), Refusal> { bridge.native_node_access(object) }
 
@@ -19,21 +27,40 @@ fn page_element(bridge: &Bridge<'_>, object: u32, _: &[Value]) -> Result<(), Ref
     Err(("NotSupportedError", "Elements of a document without a window have no style or data objects yet.".into()))
 }
 
-/// `nonce` is not implemented. SVG elements have their `dataset` elsewhere.
-static SHARED: Mixin<Handles> = Mixin {
+/// `nonce` is not implemented. The other members are described or installed
+/// for each kind of element.
+static FOCUS: Mixin<Handles> = Mixin {
     name: "HTMLOrSVGOrMathMLElement",
     members: &[
-        Member::attribute("autofocus", Type::Boolean, method(readable, |bridge, object, _| {
-            bridge.foreign_attribute(object, "autofocus").map(|value| Value::Bool(value.is_some()))
-        }), method(readable, |bridge, object, args| bridge.set_foreign_attribute(object, "autofocus", args[0].truthy().then(String::new)))),
+        flag("autofocus", |bridge, object, _| bridge.foreign_attribute(object, "autofocus").map(|value| Value::Bool(value.is_some())),
+            |bridge, object, args| bridge.set_foreign_attribute(object, "autofocus", args[0].truthy().then(String::new))),
+        Member::operation("focus",
+            &[Signature::new(&[Argument::or("options", Type::Dictionary(&FOCUS_OPTIONS), DefaultValue::EmptyDictionary).converts_itself()], Type::Undefined)],
+            scripted(ScriptedOperation::FOCUS)),
+        Member::operation("blur", &[Signature::new(&[], Type::Undefined)], scripted(ScriptedOperation::BLUR)),
+    ],
+};
+
+static TAB_INDEX: Mixin<Handles> = Mixin {
+    name: "HTMLOrSVGOrMathMLElement",
+    members: &[
         Member::attribute("tabIndex", Type::LONG, method(readable, |bridge, object, _| bridge.foreign_tab_index(object)),
             method(readable, |bridge, object, args| bridge.set_foreign_attribute(object, "tabindex", Some(args[0].to_number().to_string())))),
-        // The options have no effect yet, so nothing reads them.
-        Member::operation("focus", &[Signature::new(&[Argument::optional("options", Type::Any)], Type::Undefined)],
-            method(readable, |bridge, object, _| bridge.move_foreign_focus(object, "focus"))),
-        Member::operation("blur", &[Signature::new(&[], Type::Undefined)],
-            method(readable, |bridge, object, _| bridge.move_foreign_focus(object, "blur"))),
     ],
+};
+
+/// The other members of HTMLElement have no description yet.
+pub(super) static HTML: Interface<Handles> = Interface {
+    name: "HTMLElement",
+    parent: Parent::Described(&script_element_attribute_methods::ELEMENT),
+    exposed: Exposure::WINDOW,
+    secure_context: false,
+    is: |bridge, object| bridge.html_reflection_receiver(object),
+    constructor: None,
+    mixins: &[&FOCUS],
+    members: &[flag("inert", |bridge, object, _| bridge.foreign_attribute(object, "inert").map(|value| Value::Bool(value.is_some())),
+        |bridge, object, args| bridge.set_foreign_attribute(object, "inert", args[0].truthy().then(String::new)))],
+    live: LiveProperties::NONE,
 };
 
 /// The other members of SVGElement have no description yet.
@@ -44,7 +71,7 @@ pub(super) static SVG: Interface<Handles> = Interface {
     secure_context: false,
     is: |bridge, object| bridge.foreign_node(object).is_some_and(|node| node.namespace == crate::html::Namespace::Svg),
     constructor: None,
-    mixins: &[&SHARED],
+    mixins: &[&FOCUS, &TAB_INDEX],
     members: &[],
     live: LiveProperties::NONE,
 };
@@ -56,7 +83,7 @@ pub(super) static MATHML: Interface<Handles> = Interface {
     secure_context: false,
     is: |bridge, object| bridge.mathml_element(object),
     constructor: None,
-    mixins: &[&SHARED],
+    mixins: &[&FOCUS, &TAB_INDEX],
     members: &[
         // An assignment goes to the text of the declarations.
         Member::attribute("style", Type::DomString, method(page_element, |bridge, object, _| {
@@ -108,11 +135,6 @@ impl Bridge<'_> {
         let own = self.foreign_attribute(object, "tabindex")?.as_deref().and_then(forms::parse_tab_index);
         let link = self.foreign_node(object).is_some_and(|node| matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "a"));
         Ok(Value::Number(f64::from(own.unwrap_or(if link { 0 } else { -1 }))))
-    }
-
-    fn move_foreign_focus(&mut self, object: u32, method: &str) -> Result<Value, String> {
-        if self.inert_node_type(object).is_some() { return Ok(Value::Undefined); }
-        Ok(self.dom_call(object, method, &[])?.unwrap_or(Value::Undefined))
     }
 }
 

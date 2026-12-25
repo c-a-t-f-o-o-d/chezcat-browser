@@ -480,6 +480,7 @@ impl Runtime {
                     }
                 }
                 if name == "HTMLElement" {
+                    self.define_described_members(prototype, window, name)?;
                     self.define_host_attribute(prototype,window,"innerText","\0HTMLElement.get.innerText",Some("\0HTMLElement.set.innerText"))?;
                     self.define_host_attribute(prototype,window,"dataset","\0HTMLElement.get.dataset",None)?;
                     for &(key,get,set) in html_reflection_interface::ATTRIBUTES{self.define_host_attribute(prototype,window,key,get,Some(set))?;}
@@ -631,6 +632,18 @@ impl Runtime {
     }
 
     /// An interface that a page cannot construct, with its described members.
+    fn define_described_members(&mut self, prototype: usize, window: u32, interface: &'static str) -> Result<(), Fault> {
+        for (member, attribute) in crate::scripting::described_members(interface) {
+            if attribute {
+                self.define_described_attribute(prototype, window, interface, member)?;
+            } else {
+                let (member, operation, length) = described_method(interface, member);
+                self.deferred_host_method(prototype, window, member, operation, length)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn define_described_interface(&mut self, window: u32, name: &'static str, parent: &'static str) -> Result<usize, Fault> {
         let parent = *self.native_constructor_prototypes.get(&(window, parent))
             .ok_or_else(|| Fault::new(format!("{name} requires the canonical {parent} interface.")))?;
@@ -650,14 +663,7 @@ impl Runtime {
         self.store_property(self.function_properties[allocation.id], "prototype".into(), Value::Object(prototype), Some((false, false, false)))?;
         let tag = self.symbol_to_string_tag.ok_or_else(|| Fault::new(format!("Missing {name} class-tag symbol.")))?;
         self.store_symbol_property(prototype, tag, Value::String(name.into()), Some((false, false, true)))?;
-        for (member, attribute) in crate::scripting::described_members(name) {
-            if attribute {
-                self.define_described_attribute(prototype, window, name, member)?;
-            } else {
-                let (member, operation, length) = described_method(name, member);
-                self.deferred_host_method(prototype, window, member, operation, length)?;
-            }
-        }
+        self.define_described_members(prototype, window, name)?;
         self.native_constructor_prototypes.insert((window, name), prototype);
         self.put_binding(self.global_environment, name.into(), Some(constructor), super::Declaration::Var, false)?;
         self.global_attributes.insert(name.into(), (false, true, true));

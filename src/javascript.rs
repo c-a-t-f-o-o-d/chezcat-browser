@@ -582,7 +582,7 @@ pub(crate) use point_api::POINT_INIT;
 pub(crate) use rect_api::Shape;
 #[path = "element_attribute_operations.rs"]
 mod element_attribute_operations;
-pub(crate) use element_attribute_operations::ScriptedOperation;
+pub(crate) use element_attribute_operations::{FocusOptions, ScriptedOperation, FOCUS_OPTIONS};
 #[path = "response_api.rs"]
 mod response_api;
 #[path = "fetch_body.rs"]
@@ -1310,6 +1310,13 @@ pub trait Host {
     fn complete_form_validation(&mut self,_token:usize)->Result<bool,String>{Err("Form validation is unavailable.".into())}
     /// Release the held snapshot even after fatal callback or job exhaustion.
     fn finish_form_validation(&mut self,_token:usize){}
+    /// Start to give the focus to an element or to take it away.
+    fn begin_focus_change(&mut self, _object: u32, _gain: bool) -> Result<Option<usize>, String> { Err("The focus is unavailable.".into()) }
+    fn next_focus_event(&mut self, _token: usize) -> Result<Option<usize>, String> { Err("The focus is unavailable.".into()) }
+    fn finish_focus_change(&mut self, _token: usize) {}
+    fn show_focus(&mut self, _object: u32, _options: FocusOptions) -> Result<(), String> { Ok(()) }
+    /// The control that a validation report gives the focus to.
+    fn take_invalid_control(&mut self) -> Option<u32> { None }
     fn begin_form_reset(&mut self,_object:u32)->Result<Option<usize>,String>{Err("Form reset is not authorized by this host.".into())}
     fn prepare_form_reset(&mut self,_object:u32)->Result<(),String>{Err("Form reset is not authorized by this host.".into())}
     fn next_form_reset_output(&mut self,_object:u32)->Result<Option<u32>,String>{Err("Form reset is not authorized by this host.".into())}
@@ -12021,7 +12028,11 @@ impl Runtime {
             }
             host.complete_form_validation(token).map_err(Fault::new)
         })();
-        host.finish_form_validation(token);result
+        host.finish_form_validation(token);
+        if let Some(control) = host.take_invalid_control().filter(|_| result.is_ok()) {
+            self.give_focus(control, FocusOptions::default(), host)?;
+        }
+        result
     }
 
     fn call_host(

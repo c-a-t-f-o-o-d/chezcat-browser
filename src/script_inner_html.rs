@@ -367,7 +367,7 @@ impl Bridge<'_> {
             for child in &mut item.children { *child += base - 1; }
             self.doc.nodes.swap_record(id, &mut item);
             self.state.dom.created.insert(id);
-            if !connected { self.state.detached_nodes.insert(id); }
+            if !connected { self.state.detached_nodes.insert(id); } else { self.state.note_autofocus(self.doc, id); }
         }
         self.state.dom.fragment_scripts.extend(scripts);
         self.doc.nonce_unsafe_nodes.extend(staged.nonce_unsafe_nodes.into_iter().map(|local| base + local - 1));

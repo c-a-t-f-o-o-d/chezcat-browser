@@ -48,8 +48,8 @@ fn focused_control_blur_method_original_site_refusal() {
     doc.native_focus.set(Some(node));
     let outcome = page.console_eval(&mut doc, &mut forms, "if(a.blur()!==undefined)throw 'blur return';");
     assert_eq!(outcome.errors, 0, "{}", page.report());
-    assert_eq!(page.take_blur_request(), Some(node));
-    assert_eq!(page.focus_transition(&mut doc, &mut forms, Some(node), None).errors, 0);
+    assert_eq!(doc.native_focus.get(), None);
+    assert!(page.take_focus_move());
 }
 #[test]
 fn focus_event_constructor_real_slots_descriptors_and_ordinary_prototypes() {

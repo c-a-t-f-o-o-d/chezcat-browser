@@ -42,9 +42,7 @@ pub(super) const MAX_DOM_DEPTH: usize = 128;
 #[derive(Default)]
 pub(super) struct DomState {
     pub(super) created: node_sets::NodeSet,
-    pub(super) pending_focus: Option<usize>,
-    pub(super) pending_blur: Option<usize>,
-    pub(super) native_focus_removed:bool,
+    pub(super) focus: script_focus_events::FocusState,
     pub(super) collections: Vec<dom_collections::TagCollection>,
     pub(super) child_lists: identity_map::IdentityMap<usize>,
     pub(super) inert_child_lists: identity_map::IdentityMap<u32>,
@@ -101,16 +99,6 @@ fn script_attribute(property: &str) -> Option<&'static str> {
 
 fn boolean_script_attribute(name: &str) -> bool {
     matches!(name, "async" | "defer" | "nomodule")
-}
-
-impl Page {
-    pub fn take_focus_request(&mut self) -> Option<usize> {
-        self.state.dom.pending_focus.take()
-    }
-
-    pub fn take_blur_request(&mut self) -> Option<usize> {
-        self.state.dom.pending_blur.take()
-    }
 }
 
 impl Bridge<'_> {
@@ -423,7 +411,7 @@ impl Bridge<'_> {
                 _ => {}
             }
         }
-        let node = node_index(object).filter(|&node| node < self.doc.nodes.len())?;
+        node_index(object).filter(|&node| node < self.doc.nodes.len())?;
         match property {
             "getBoundingClientRect" if self.class_list_element_receiver(object) => Some("getBoundingClientRect"),
             "scrollIntoView" if self.class_list_element_receiver(object) => Some("scrollIntoView"),
@@ -435,9 +423,6 @@ impl Bridge<'_> {
             "insertBefore" => Some("insertBefore"),
             "replaceChild" => Some("replaceChild"),
             "removeChild" => Some("removeChild"),
-            "focus" | "blur" if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) => {
-                Some(if property == "focus" { "focus" } else { "blur" })
-            }
             _ => None,
         }
     }
@@ -1368,7 +1353,7 @@ impl Bridge<'_> {
             self.state.ranges_insert(parent,position,1);
             let focus_removed=self.doc.native_focus.get().is_some_and(|node|incoming_nodes.contains(&node));
             if focus_removed {
-                self.doc.native_focus.set(None);self.state.dom.native_focus_removed=true;
+                self.state.drop_focus(self.doc);
             }
             self.commit_details_insertions(details);
             self.state.dom_committed();self.state.dirty=true;
@@ -1376,6 +1361,7 @@ impl Bridge<'_> {
                 self.apply_referrer_meta_change(referrer_policy);
             }
             if focus_removed || connected { self.state.layout_changed(); }
+            if connected { self.note_inserted_autofocus(&incoming_nodes); }
             if connected && !scripts_staged {
                 self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
             }
@@ -1445,6 +1431,7 @@ impl Bridge<'_> {
             if connected { self.state.detached_nodes.remove(&node); }
             else { self.state.detached_nodes.insert(node); }
         }
+        if connected { self.note_inserted_autofocus(&incoming_nodes); }
         form_plan.commit(self.forms);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
@@ -1705,6 +1692,7 @@ impl Bridge<'_> {
                 self.state.detached_nodes.insert(node);
             }
         }
+        if connected { self.note_inserted_autofocus(&descendants); }
         form_plan.commit(self.forms);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_inline_sheet_batch(sheets);
@@ -2005,25 +1993,6 @@ impl Bridge<'_> {
         }
         if matches!(method, "scrollTo" | "scrollBy") {
             return self.element_scroll_method(object, method, args, None).map(Some);
-        }
-        if matches!(method, "focus" | "blur") {
-            let node = self.node(object)?;
-            if method == "blur" {
-                if self.doc.native_focus.get() == Some(node) || self.state.dom.pending_focus == Some(node) {
-                    self.state.dom.pending_focus = None;
-                    self.state.dom.pending_blur = Some(node);
-                }
-            } else if self.doc.active(node)
-                && self
-                    .forms
-                    .controls
-                    .get(&node)
-                    .is_some_and(|control| control.focusable())
-            {
-                self.state.dom.pending_blur = None;
-                self.state.dom.pending_focus = Some(node);
-            }
-            return Ok(Some(Value::Undefined));
         }
         Ok(None)
     }

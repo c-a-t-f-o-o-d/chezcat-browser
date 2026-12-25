@@ -164,6 +164,8 @@ pub(crate) enum ScrollIntoViewBlock {
     Center,
     End,
     Nearest,
+    /// In the middle, if it is not seen as a whole.
+    Focused,
 }
 
 impl Geometry {
@@ -256,7 +258,8 @@ impl Geometry {
             let end = position + size - viewport;
             match mode {
                 ScrollIntoViewBlock::Start => start,
-                ScrollIntoViewBlock::Center => (start + end) / 2.0,
+                ScrollIntoViewBlock::Focused if position >= 0.0 && position + size <= viewport => 0.0,
+                ScrollIntoViewBlock::Center | ScrollIntoViewBlock::Focused => (start + end) / 2.0,
                 ScrollIntoViewBlock::End => end,
                 ScrollIntoViewBlock::Nearest => {
                     let far = position + size;

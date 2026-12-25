@@ -715,6 +715,8 @@ pub(crate) struct ViewportRequest {
     document_scroll: std::cell::Cell<i32>,
     find: find::FindRequest,
     scroll_fragment: Option<(String, Option<IndicatedPart>)>,
+    /// The fragment of the address, for a page that sees to `autofocus` now.
+    fragment: Option<String>,
     media_node: Option<usize>,
     previous_svg: std::collections::HashSet<usize>,
     background_bindings: backgrounds::RasterBindings,
@@ -932,6 +934,7 @@ impl App {
             resolved_scroll_x: std::cell::Cell::new(None),
             document_scroll: std::cell::Cell::new(self.page_scroll),
             find: find::FindRequest::from_app(self),
+            fragment: self.location.fragment.clone(),
             scroll_fragment: self.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part)),
             media_node: self.media_owner_node(),
             previous_svg: self.native_page.background.inline_nodes.clone(),
@@ -1082,6 +1085,26 @@ impl ViewportRequest {
             page.stylesheet_cache.as_ref().filter(|_| alternate.is_none()),
             shared_cascade,
         )?;
+        let shown = |node: usize| layout.focus_areas.contains(&node) || layout.controls.iter().any(|rect| rect.node == node);
+        if let Some(node) = document.native_focus.get().filter(|_| alternate.is_none() && !self.password_verification) {
+            // An element that can no longer hold the focus loses it without
+            // an event. The Tab key goes on from its place.
+            if !(shown(node) || page.scripting.as_mut().is_some_and(|realm| realm.shows(document, &page.forms, node)))
+                || !crate::focusable::holds(document, &page.forms, node) {
+                document.native_focus.set(None);
+                document.fragment_focus_start.set(Some(node));
+                if let Some(realm) = page.scripting.as_mut() { realm.invalidate_geometry(); }
+                return self.render(page, interrupt);
+            }
+        }
+        if alternate.is_none() && std::mem::take(&mut page.autofocus) && document.native_focus.get().is_none()
+            && !crate::focusable::has_target(document, self.fragment.as_deref()) {
+            // The parser numbers the elements in the order of their insertion.
+            let first = layout.controls.iter().map(|rect| rect.node).chain(layout.focus_areas.iter().copied())
+                .filter(|&node| document.attr(node, "autofocus").is_some() && crate::focusable::holds(document, &page.forms, node)).min();
+            // The styles of the page can depend on the focus.
+            if first.is_some() { document.native_focus.set(first); return self.render(page, interrupt); }
+        }
         if let Some(node) = self.inspection.as_ref().filter(|_| alternate.is_some()).and_then(|query| query.selected()) {
             // The alternate view has its own layout. The selected element still
             // belongs to the live document; compute its style on that same owner.
@@ -1096,6 +1119,7 @@ impl ViewportRequest {
         let mut scroll_request = None;
         let mut scroll_x_request = None;
         if let Some(realm) = page.scripting.as_mut() {
+            if let Some(shown) = realm.take_focus_shown() { page.keyboard_focus = shown; }
             let sizes = svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes).clone();
             if alternate.is_none() {
                 realm.sync_geometry(raster.width - 12, height, self.zoom, sizes, &layout);

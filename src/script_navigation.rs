@@ -56,7 +56,7 @@ impl Page {
             || !self.state.stylesheets.pending.is_empty()
             || !self.state.stylesheets.removed.is_empty()
             || self.state.images.has_changes()
-            || self.state.dom.pending_focus.is_some()
+            || self.state.focus_moved()
     }
 
     pub fn host_error(&mut self, label: &str, error: &str) {
