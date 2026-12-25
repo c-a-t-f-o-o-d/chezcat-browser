@@ -3613,7 +3613,7 @@ mod local_network_ui_tests {
         let target = closed_loopback_device();
         let trace = crate::network_trace::Trace::default();
         trace.set_local_network_owner(app.local_network_access.clone()).unwrap();
-        trace.bind_document_address(origin, crate::http::AddressSpace::Public).unwrap();
+        trace.bind_document_address(origin.origin(), crate::http::AddressSpace::Public).unwrap();
         let cancel = AtomicBool::new(false);
         let trust = crate::trust::Store::unconfigured();
         let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
@@ -3692,7 +3692,7 @@ mod local_network_ui_tests {
             std::thread::sleep(Duration::from_millis(1));
         };
         assert_eq!(prompt.target, crate::http::AddressSpace::Loopback);
-        assert_eq!(prompt.origin.host, "public.example");
+        assert_eq!(prompt.origin.to_string(), "https://public.example");
         app.confirm_local_network_prompt(prompt.token, false);
         app.wait_for_load();
         assert!(app.failed, "denied local navigation must fail");

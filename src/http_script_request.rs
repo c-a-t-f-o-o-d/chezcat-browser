@@ -447,7 +447,7 @@ impl<'a> Pool<'a> {
         &self,
         target: &HttpUrl,
         actual: &ScriptRequest,
-        origin: &HttpUrl,
+        origin: &Origin,
         cors: &media_cors::State<'_>,
         force: bool,
         deadline: Deadline<'a>,
@@ -477,7 +477,7 @@ impl<'a> Pool<'a> {
 
         let options = Request::Script {
             request: ScriptRequest { method: ScriptMethod::Options, headers: Vec::new(), body: Vec::new() },
-            origin: copy_url(origin)?,
+            origin: origin.clone(),
             origin_header: ScriptOriginHeader::Owner,
         };
         let mut wire = request(target, &options, FetchMode::Normal)?;
@@ -539,7 +539,7 @@ impl<'a> Pool<'a> {
         url: &HttpUrl,
         request: &ScriptRequest,
         limit: usize,
-        origin: &HttpUrl,
+        origin: &Origin,
         credentials: ScriptCredentials,
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
@@ -555,7 +555,7 @@ impl<'a> Pool<'a> {
         url: &HttpUrl,
         request: &ScriptRequest,
         limit: usize,
-        origin: &HttpUrl,
+        origin: &Origin,
         credentials: ScriptCredentials,
         policy: &crate::csp::PolicySet,
         guard: &ResourceFilter<'_>,
@@ -564,7 +564,8 @@ impl<'a> Pool<'a> {
         cache_mode: FetchMode,
         redirect: ScriptRedirect,
         origin_header: ScriptOriginHeader,
-        referrer: Option<&super::script_referrer::Spec>,
+        // With the address of the document that `about:client` stands for.
+        referrer: Option<(&super::script_referrer::Spec, &HttpUrl)>,
         mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
         body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Response, ScriptResponseKind), String> {
@@ -601,7 +602,7 @@ impl<'a> Pool<'a> {
             } else {
                 policy.allows_connect_redirected(&location, redirected)?;
             }
-            if !origin.same_origin(target) {
+            if !origin.owns(target) {
                 if no_cors && redirect != ScriptRedirect::Follow {
                     return Err("A foreign no-cors request requires follow redirect mode.".into());
                 }
@@ -617,7 +618,7 @@ impl<'a> Pool<'a> {
         };
         let outgoing = Request::Script {
             request: request.try_copy()?,
-            origin: copy_url(origin)?,
+            origin: origin.clone(),
             origin_header,
         };
         let config = media_cors::Config {
@@ -658,7 +659,7 @@ impl<'a> Pool<'a> {
             no_cors,
             script_mode,
             redirect,
-            referrer: referrer.map(|spec| spec.hops(origin)),
+            referrer: referrer.map(|(spec, document)| spec.hops(document)),
             response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
             body_sent,
         };

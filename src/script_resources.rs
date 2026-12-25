@@ -619,11 +619,9 @@ impl Bridge<'_> {
                 .url
                 .as_ref()
                 .ok_or("Dynamic scripts currently require HTTP or HTTPS URLs.")?;
-            let origin_url = origin
-                .url
-                .as_ref()
+            let own = self.state.origin.as_ref().filter(|_| origin.url.is_some())
                 .ok_or("Local pages do not automatically fetch network scripts.")?;
-            crate::http::check_classic_script_origin(origin_url, url)?;
+            crate::http::check_classic_script_origin(own, url)?;
             self.state
                 .dynamic
                 .policy

@@ -59,7 +59,7 @@ pub struct Plan {
     audio_limits: Option<crate::audio::Limits>,
     kind: SourceKind,
     muted: bool,
-    document_origin: Option<crate::url::HttpUrl>,
+    pub(crate) document_origin: Option<crate::url::Origin>,
     pub(crate) cors_mode: Option<crate::http::MediaCredentials>,
     network: Option<crate::network_media::Context>,
 }
@@ -126,7 +126,8 @@ impl Plan {
         // use-credentials keyword selects anonymous/same-origin credentials.
         // Do not trim: whitespace is an invalid value with that same default.
         let cors_mode = element.credentials;
-        let source = if let Some(origin) = &location.url {
+        let document_origin = policy.web_origin(location);
+        let source = if let Some(origin) = &document_origin {
             // Check the base before resolution: network documents must never
             // enter local canonicalization/opening, even for a malformed base.
             if base.url.is_none() || base.path.is_some() || base.root.is_some() {
@@ -139,10 +140,10 @@ impl Plan {
             if source.path.is_some() || source.root.is_some() {
                 return Err("A network video source cannot carry local-file authority.".into());
             }
-            if origin.secure && !target.secure {
+            if origin.is_secure() && !target.secure {
                 return Err("HTTPS media cannot use an unencrypted HTTP source.".into());
             }
-            if cors_mode.is_none() && !target.same_origin(origin) {
+            if cors_mode.is_none() && !origin.came_from(target) {
                 return Err("Network video without crossorigin requires the document's exact HTTP(S) origin.".into());
             }
             source
@@ -179,7 +180,7 @@ impl Plan {
             audio_limits: None,
             kind,
             muted: element.muted,
-            document_origin: location.url.clone(),
+            document_origin,
             cors_mode,
             network: None,
         })
@@ -203,15 +204,15 @@ impl Plan {
         }
         let origin = self.document_origin.as_ref()
             .ok_or("A local document cannot grant network video authority.")?;
-        if !context.origin.same_origin(origin) {
+        if context.origin != *origin {
             return Err("The network media context does not match the selecting document origin.".into());
         }
         if context.credentials != self.cors_mode {
             return Err("The network media context does not match the selected crossorigin mode.".into());
         }
         if self.source.path.is_some() || self.source.root.is_some()
-            || origin.secure && !source.secure
-            || self.cors_mode.is_none() && !source.same_origin(origin)
+            || origin.is_secure() && !source.secure
+            || self.cors_mode.is_none() && !origin.came_from(source)
         {
             return Err("The network media source violates its selecting document authority.".into());
         }
@@ -707,17 +708,17 @@ mod tests {
         };
         let other = crate::url::parse("https://other.example.test/").unwrap().0;
         let selected = plan("clip", &location, &policy).unwrap();
-        let context = make_context(&selected, other, policy.clone());
+        let context = make_context(&selected, other.origin(), policy.clone());
         assert!(selected.with_network_context(context).is_err());
         let selected = plan("clip", &location, &policy).unwrap();
-        let context = make_context(&selected, location.url.clone().unwrap(), denied);
+        let context = make_context(&selected, location.url.clone().unwrap().origin(), denied);
         assert!(selected.with_network_context(context).is_err());
         let selected = plan("clip", &location, &policy).unwrap();
-        let mut context = make_context(&selected, location.url.clone().unwrap(), policy.clone());
+        let mut context = make_context(&selected, location.url.clone().unwrap().origin(), policy.clone());
         context.retired = Arc::new(AtomicBool::new(false));
         assert!(selected.with_network_context(context).is_err());
         let selected = plan("clip", &location, &policy).unwrap();
-        let context = make_context(&selected, location.url.clone().unwrap(), policy);
+        let context = make_context(&selected, location.url.clone().unwrap().origin(), policy);
         assert!(selected.with_network_context(context).is_ok());
     }
     #[test]
@@ -744,7 +745,7 @@ mod tests {
         ] {
             let plan = selected(attribute, "https://foreign.example.test/clip", &policy).unwrap();
             assert_eq!(plan.cors_mode, Some(expected), "{attribute}");
-            assert!(plan.document_origin.as_ref().unwrap().same_origin(location.url.as_ref().unwrap()));
+            assert!(plan.document_origin.as_ref().unwrap().owns(location.url.as_ref().unwrap()));
             assert!(plan.network.is_none());
             assert!(plan.load(&AtomicBool::new(false)).err().unwrap().contains("no owning resource context"));
             assert!(selected(attribute, "http://foreign.example.test/clip", &policy)
@@ -755,7 +756,7 @@ mod tests {
                 .err().unwrap().contains("media-src/default-src"));
         }
         let make_context = |plan: &Plan| crate::network_media::Context {
-            origin: location.url.clone().unwrap(), credentials: plan.cors_mode,
+            origin: location.url.clone().unwrap().origin(), credentials: plan.cors_mode,
             retired: plan.retired.clone(),
             trust: Arc::new(crate::trust::Store::unconfigured()),
             cookies: Arc::new(crate::cookies::Session::default()),
@@ -765,7 +766,7 @@ mod tests {
         };
         let foreign = "https://foreign.example.test/clip";
         let plan = selected("crossorigin", foreign, &policy).unwrap();
-        let mut context = make_context(&plan); context.origin = plan.source.url.clone().unwrap();
+        let mut context = make_context(&plan); context.origin = plan.source.url.clone().unwrap().origin();
         assert!(plan.with_network_context(context).err().unwrap().contains("document origin"));
         for mode in [None, Some(Include)] {
             let plan = selected("crossorigin", foreign, &policy).unwrap();

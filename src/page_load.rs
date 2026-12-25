@@ -307,7 +307,7 @@ pub(super) fn load(
         started.elapsed().as_millis()
     ));
     let base = loaded.base.clone();
-    let origin = loaded.location.url.clone();
+    let origin = loaded.csp.web_origin(&loaded.location);
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
     if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty()) {

@@ -31,17 +31,17 @@ impl std::fmt::Display for StylesheetFailure {
 }
 
 pub(crate) fn check_request(
-    origin: &HttpUrl,
+    origin: &Origin,
     target: &HttpUrl,
 ) -> Result<(), String> {
-    if origin.secure && !target.secure {
+    if origin.is_secure() && !target.secure {
         return Err("HTTPS stylesheets cannot use an unencrypted HTTP source.".into());
     }
     Ok(())
 }
 
 pub(super) struct State<'a> {
-    origin: &'a HttpUrl,
+    origin: &'a Origin,
     cors: Option<media_cors::State<'a>>,
     cookies: crate::cookies::NavigationContext<'a>,
     hops: Vec<HttpUrl>,
@@ -53,14 +53,14 @@ pub(super) struct State<'a> {
 }
 
 impl<'a> State<'a> {
-    pub(super) fn new(origin: &'a HttpUrl, mode: StylesheetMode, limit: usize) -> Result<Self, String> {
+    pub(super) fn new(origin: &'a Origin, mode: StylesheetMode, limit: usize) -> Result<Self, String> {
         let cors = mode.cors_config(origin).map(media_cors::State::new).transpose()?;
         Ok(Self { origin, cors,
             cookies: crate::cookies::NavigationContext::new(Some(origin), None),
             hops: Vec::new(), cross_origin: false, require_corp: false, credentialless: false, limit, received_bytes: 0 })
     }
 
-    pub(super) fn origin(&self) -> &'a HttpUrl {
+    pub(super) fn origin(&self) -> &'a Origin {
         self.origin
     }
 
@@ -82,7 +82,7 @@ impl<'a> State<'a> {
         }
         let target = copy_url(target)?;
         self.hops.try_reserve(1).map_err(|_| "Cannot retain stylesheet redirect provenance.")?;
-        self.cross_origin |= !self.origin.same_origin(&target);
+        self.cross_origin |= !self.origin.owns(&target);
         self.hops.push(target);
         Ok(())
     }
@@ -139,7 +139,7 @@ impl<'a> State<'a> {
         if self.require_corp {
             return check_embedder_corp(self.origin, target, headers);
         }
-        if self.origin.same_origin(target) { return Ok(()); }
+        if self.origin.owns(target) { return Ok(()); }
         let mut values = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cross-origin-resource-policy"));
         let Some((_, value)) = values.next() else { return Ok(()); };
         // Fetch combines repeated fields; a combined/unknown token is not a
@@ -148,7 +148,7 @@ impl<'a> State<'a> {
         if values.next().is_some() { return Ok(()); }
         match value.trim() {
             "same-origin" => Err("Cross-Origin-Resource-Policy same-origin blocked this stylesheet response.".into()),
-            "same-site" if !crate::cookies::same_site(self.origin, target) =>
+            "same-site" if !self.origin.same_site(target) =>
                 Err("Cross-Origin-Resource-Policy same-site blocked this stylesheet response.".into()),
             _ => Ok(()),
         }

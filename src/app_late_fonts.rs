@@ -169,7 +169,7 @@ impl Loader {
         if limit == 0 { return Err("Page font source budget is full (16 MiB).".into()); }
         let bytes = match target {
             None => crate::image_data::open(source)?.bytes(&|| self.check())?,
-            Some(target) => match (&target.url, &job.origin.url) {
+            Some(target) => match (&target.url, &job.policy.web_origin(&job.origin)) {
                 (Some(url), Some(origin)) => {
                     let filter = |url: &crate::url::HttpUrl| { self.check()?; job.blocking.check(url) };
                     let pool = crate::http::Pool::new(&self.cancel, &self.trust).with_cookie_session(self.cookies.clone(), Some(origin.clone()))

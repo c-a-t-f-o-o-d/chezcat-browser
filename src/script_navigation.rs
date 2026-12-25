@@ -101,7 +101,7 @@ impl Bridge<'_> {
         if !origin.same_origin(destination) {
             if !matches!(operation, LocationOperation::Assign | LocationOperation::Replace)
                 || self.state.navigation_incumbent != Some(WINDOW)
-                || !crate::navigation::secure_location_target(origin, destination)
+                || !crate::navigation::secure_location_target(origin.secure, destination)
             {
                 return Err(
                     "Cross-origin Location navigation requires an eligible top-level HTTPS request."

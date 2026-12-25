@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::url::HttpUrl;
+use crate::url::{HttpUrl, Origin};
 use crate::{compression, network_trace, random, tls, trust};
 use network_trace::PhaseKind;
 
@@ -63,11 +63,11 @@ pub(crate) use script_request::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NavigationInitiator {
     Direct,
-    Origin(HttpUrl),
-    /// A native page-link activation; the optional URL is the source top URL.
-    ActivatedLink(Option<HttpUrl>),
+    Origin(Origin),
+    /// A native page-link activation with the origin of the page of the link.
+    ActivatedLink(Option<Origin>),
     /// An accepted native form input default action, separate from script forms.
-    ActivatedForm(Option<HttpUrl>),
+    ActivatedForm(Option<Origin>),
     Opaque,
 }
 
@@ -92,10 +92,10 @@ fn document_fetch_site(initiator: &NavigationInitiator, target: &HttpUrl) -> Opt
         | NavigationInitiator::ActivatedForm(None) => Some(FetchSite::CrossSite),
         NavigationInitiator::Origin(origin) | NavigationInitiator::ActivatedLink(Some(origin))
         | NavigationInitiator::ActivatedForm(Some(origin))
-            if origin.same_origin(target) => Some(FetchSite::SameOrigin),
+            if origin.owns(target) => Some(FetchSite::SameOrigin),
         NavigationInitiator::Origin(origin) | NavigationInitiator::ActivatedLink(Some(origin))
         | NavigationInitiator::ActivatedForm(Some(origin))
-            if crate::cookies::same_site(origin, target) => Some(FetchSite::SameSite),
+            if origin.same_site(target) => Some(FetchSite::SameSite),
         NavigationInitiator::Origin(_) | NavigationInitiator::ActivatedLink(Some(_))
         | NavigationInitiator::ActivatedForm(Some(_)) => Some(FetchSite::CrossSite),
     }
@@ -127,14 +127,14 @@ impl ScriptFetchMode {
 fn append_resource_fetch_metadata(
     request: &mut String,
     target: &HttpUrl,
-    origin: &HttpUrl,
+    origin: &Origin,
     mode: &str,
     destination: &str,
     worst_site: &mut FetchSite,
 ) -> Result<(), String> {
-    let site = if origin.same_origin(target) {
+    let site = if origin.owns(target) {
         FetchSite::SameOrigin
-    } else if crate::cookies::same_site(origin, target) {
+    } else if origin.same_site(target) {
         FetchSite::SameSite
     } else {
         FetchSite::CrossSite
@@ -155,7 +155,7 @@ fn append_resource_fetch_metadata(
 fn append_script_fetch_metadata(
     request: &mut String,
     target: &HttpUrl,
-    origin: &HttpUrl,
+    origin: &Origin,
     mode: ScriptFetchMode,
     worst_site: &mut FetchSite,
 ) -> Result<(), String> {
@@ -194,9 +194,9 @@ fn append_document_fetch_metadata(
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
-    Font(&'origin HttpUrl),
-    PublicImage(&'origin HttpUrl, bool),
-    SameOriginImage(&'origin HttpUrl),
+    Font(&'origin Origin),
+    PublicImage(&'origin Origin, bool),
+    SameOriginImage(&'origin Origin),
     Stylesheet(&'state mut stylesheet::State<'origin>, StylesheetMode),
     Script {
         config: media_cors::Config<'origin>,
@@ -327,7 +327,7 @@ impl std::fmt::Display for FormPostEncoding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Get,
-    Script { request: ScriptRequest, origin: HttpUrl, origin_header: ScriptOriginHeader },
+    Script { request: ScriptRequest, origin: Origin, origin_header: ScriptOriginHeader },
     FormPost {
         body: Vec<u8>,
         /// A local document has an opaque origin, serialized as `null`.
@@ -421,7 +421,7 @@ impl Response {
 pub fn fetch(
     url: &HttpUrl,
     limit: usize,
-    same_origin: Option<&HttpUrl>,
+    same_origin: Option<&Origin>,
     cancel: &AtomicBool,
     trust: &trust::Store,
     mode: FetchMode,
@@ -433,7 +433,7 @@ pub fn fetch_request(
     url: &HttpUrl,
     initial: &Request,
     limit: usize,
-    same_origin: Option<&HttpUrl>,
+    same_origin: Option<&Origin>,
     cancel: &AtomicBool,
     trust: &trust::Store,
     mode: FetchMode,
@@ -457,7 +457,7 @@ pub fn fetch_request(
 }
 
 struct ClassicScriptFetch<'a> {
-    origin: &'a HttpUrl,
+    origin: &'a Origin,
     require_corp: bool,
     credentialless: bool,
     muted_errors: std::cell::Cell<bool>,
@@ -465,7 +465,7 @@ struct ClassicScriptFetch<'a> {
 }
 
 impl<'a> ClassicScriptFetch<'a> {
-    fn new(origin: &'a HttpUrl, require_corp: bool, credentialless: bool) -> Self {
+    fn new(origin: &'a Origin, require_corp: bool, credentialless: bool) -> Self {
         Self { origin, require_corp, credentialless, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
     }
 
@@ -473,7 +473,7 @@ impl<'a> ClassicScriptFetch<'a> {
         check_classic_script_origin(self.origin, target)?;
         // Origin exit permanently mutes exception details and prevents
         // credential use, even if a later redirect returns to the origin.
-        let same_origin_chain = !self.muted_errors.get() && target.same_origin(self.origin);
+        let same_origin_chain = !self.muted_errors.get() && self.origin.owns(target);
         self.muted_errors.set(!same_origin_chain);
         Ok(same_origin_chain)
     }
@@ -503,7 +503,7 @@ fn fetch_in_pool(
     url: &HttpUrl,
     initial: &Request,
     limits: BodyLimits,
-    same_origin: Option<&HttpUrl>,
+    same_origin: Option<&Origin>,
     mode: FetchMode,
     retain: bool,
     kind: &'static str,
@@ -522,7 +522,7 @@ fn fetch_in_pool_upgraded(
     url: &HttpUrl,
     initial: &Request,
     limits: BodyLimits,
-    same_origin: Option<&HttpUrl>,
+    same_origin: Option<&Origin>,
     mode: FetchMode,
     retain: bool,
     kind: &'static str,
@@ -547,7 +547,7 @@ fn fetch_in_pool_upgraded(
     let mut outgoing = match initial {
         Request::Script { request, origin, origin_header } => Request::Script {
             request: request.try_copy()?,
-            origin: script_request::copy_url(origin)?,
+            origin: origin.clone(),
             origin_header: *origin_header,
         },
         _=>initial.clone(),
@@ -662,7 +662,7 @@ fn fetch_in_pool_upgraded(
                     return Err(error);
                 }
             }
-            if same_origin.is_some_and(|origin| !current.same_origin(origin)) {
+            if same_origin.is_some_and(|origin| !origin.came_from(&current)) {
                 pool.network.blocked(
                     &current.display(),
                     kind,
@@ -670,7 +670,7 @@ fn fetch_in_pool_upgraded(
                 );
                 return Err("Cross-origin resource navigation or redirect was blocked.".into());
             }
-            if script_origin.is_some_and(|origin| !current.same_origin(origin)) {
+            if script_origin.is_some_and(|origin| !origin.owns(&current)) {
                 pool.network.blocked(
                     &current.display(),
                     kind,
@@ -708,10 +708,7 @@ fn fetch_in_pool_upgraded(
                 if !matches!(script.method, ScriptMethod::Get | ScriptMethod::Head) {
                     match origin_header {
                         ScriptOriginHeader::Null => append_request_field(&mut request, "Origin", "null")?,
-                        ScriptOriginHeader::Owner => append_request_field(
-                            &mut request, "Origin",
-                            &format!("{}://{}", if origin.secure { "https" } else { "http" }, checked_host(origin)?),
-                        )?,
+                        ScriptOriginHeader::Owner => append_request_field(&mut request, "Origin", &origin.to_string())?,
                     }
                 }
             }
@@ -736,9 +733,7 @@ fn fetch_in_pool_upgraded(
                 // Resource requests have their own already-checked document
                 // origin. A top-level reload override must not affect them.
                 resource_credentials
-                    && same_origin.or(classic_origin).is_some_and(|origin| {
-                        crate::cookies::same_site(origin, &current)
-                    })
+                    && same_origin.or(classic_origin).is_some_and(|origin| origin.same_site(&current))
             };
             let resource_credentials_allowed = cors.as_ref().map_or_else(
                 || stylesheet.as_deref().map_or(resource_credentials, stylesheet::State::credentials_allowed),
@@ -746,11 +741,11 @@ fn fetch_in_pool_upgraded(
             );
             // Navigation selects the destination's partition at each hop.
             // Subresources retain the owning top-level site across redirects.
-            let top_level = if document { Some(&current) } else { resource_document };
             // Freeze the clear generation before constructing/sending this hop.
             let cookie_clear_generation = pool.cookies.as_deref()
                 .map(crate::cookies::Session::clear_generation).transpose()?;
-            let cookie_access = crate::cookies::Access::new(top_level, &current);
+            let cookie_access = if document { crate::cookies::Access::own(&current) }
+                else { crate::cookies::Access::new(resource_document, &current) };
             if let Some(cookies) = pool.cookies.as_ref().filter(|_| resource_credentials_allowed) {
                 let value = cookies.request_header_with_access(
                     &current,
@@ -775,7 +770,7 @@ fn fetch_in_pool_upgraded(
                 .map_or(limits, |stylesheet| limits.capped(stylesheet.remaining_bytes()));
             let can_store_cookies = resource_credentials_allowed
                 && (document || stylesheet.is_some() || cors.is_some()
-                    || same_origin.or(classic_origin).is_some_and(|origin| current.same_origin(origin)));
+                    || same_origin.or(classic_origin).is_some_and(|origin| origin.owns(&current)));
             let cookie_store = pool.cookies.as_deref().filter(|_| can_store_cookies);
             let mut cookie_counts = None;
             let observe_script_response = script_response.is_some();
@@ -1085,10 +1080,10 @@ fn append_request_field(request: &mut String, name: &str, value: &str) -> Result
 /// may include another secure origin. No scheme downgrade or local-file path
 /// can enter this API, and callers still enforce CSP and JavaScript MIME.
 pub(crate) fn check_classic_script_origin(
-    origin: &HttpUrl,
+    origin: &Origin,
     target: &HttpUrl,
 ) -> Result<(), String> {
-    if origin.same_origin(target) || origin.secure && target.secure {
+    if origin.owns(target) || origin.is_secure() && target.secure {
         Ok(())
     } else {
         Err("Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.".into())
@@ -1099,7 +1094,8 @@ pub(crate) fn check_classic_script_origin(
 /// including redirects, before following another URL or accepting cookies.
 /// Site equality uses checked-in public and private suffix boundaries; IPs and
 /// hosts without a registrable domain retain exact-host scope.
-fn corp_same_site(origin: &HttpUrl, target: &HttpUrl) -> bool {
+fn corp_same_site(origin: &Origin, target: &HttpUrl) -> bool {
+    let Some(origin) = origin.parts() else { return false };
     // A secure response never grants a non-secure initiator same-site access.
     if !origin.secure && target.secure {
         return false;
@@ -1113,7 +1109,7 @@ fn corp_same_site(origin: &HttpUrl, target: &HttpUrl) -> bool {
     // URL validation permits one DNS root dot; remove it before PSL lookup.
     // Otherwise unrelated private-suffix tenants can collapse to the same
     // apparent trailing label.
-    let origin_host = origin.host.strip_suffix('.').unwrap_or(&origin.host).to_ascii_lowercase();
+    let origin_host = origin.host.strip_suffix('.').unwrap_or(origin.host).to_ascii_lowercase();
     let target_host = target.host.strip_suffix('.').unwrap_or(&target.host).to_ascii_lowercase();
     match (
         crate::public_suffix::registrable_domain(&origin_host),
@@ -1125,11 +1121,11 @@ fn corp_same_site(origin: &HttpUrl, target: &HttpUrl) -> bool {
 }
 
 fn check_resource_corp(
-    origin: &HttpUrl,
+    origin: &Origin,
     target: &HttpUrl,
     headers: &[(String, String)],
 ) -> Result<(), String> {
-    if origin.same_origin(target) {
+    if origin.owns(target) {
         return Ok(());
     }
     let mut fields = headers
@@ -1157,11 +1153,11 @@ fn check_resource_corp(
 /// COEP require-corp needs an affirmative response grant for a foreign
 /// no-CORS resource, including each redirected response.
 fn check_embedder_corp(
-    origin: &HttpUrl,
+    origin: &Origin,
     target: &HttpUrl,
     headers: &[(String, String)],
 ) -> Result<(), String> {
-    if origin.same_origin(target) {
+    if origin.owns(target) {
         return Ok(());
     }
     let value = unique_header(headers, "cross-origin-resource-policy")?
@@ -1336,7 +1332,7 @@ pub(crate) struct LocalNetworkAccess {
 
 #[derive(Debug)]
 struct LocalAccessState {
-    decisions: Vec<(HttpUrl, AddressSpace, bool)>,
+    decisions: Vec<(Origin, AddressSpace, bool)>,
     prompts: std::collections::VecDeque<LocalAccessPrompt>,
     next: u64,
     generation: u64,
@@ -1345,7 +1341,7 @@ struct LocalAccessState {
 #[derive(Clone, Debug)]
 pub(crate) struct LocalAccessPrompt {
     pub(crate) token: u64,
-    pub(crate) origin: HttpUrl,
+    pub(crate) origin: Origin,
     pub(crate) target: AddressSpace,
     shown: bool,
     waiters: usize,
@@ -1409,7 +1405,7 @@ impl LocalNetworkAccess {
         let Ok(mut state) = self.state.lock() else { return; };
         if let Some(index) = state.prompts.iter().position(|prompt| prompt.token == token && prompt.shown) {
             let prompt = state.prompts.remove(index).unwrap();
-            state.decisions.retain(|(origin, target, _)| !origin.same_origin(&prompt.origin) || *target != prompt.target);
+            state.decisions.retain(|(origin, target, _)| *origin != prompt.origin || *target != prompt.target);
             state.decisions.push((prompt.origin, prompt.target, allow));
             self.ready.notify_all();
         }
@@ -1432,7 +1428,7 @@ impl LocalNetworkAccess {
         assert!(self.state.is_poisoned());
     }
 
-    fn check(&self, generation: u64, origin: &HttpUrl, source: AddressSpace, target: AddressSpace,
+    fn check(&self, generation: u64, origin: &Origin, source: AddressSpace, target: AddressSpace,
         cancel: &AtomicBool, deadline: Deadline<'_>) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|_| "Local-network permission is unavailable.")?;
         if state.generation != generation || generation == u64::MAX {
@@ -1441,15 +1437,20 @@ impl LocalNetworkAccess {
         // The connected destination needs consent only when it is less public
         // than the committed document's connected address space.
         if target >= source { return Ok(()); }
-        if !origin.secure {
+        // A decision is kept for an origin. An opaque one never comes back,
+        // and its text would not tell the user whom they answer.
+        if origin.is_opaque() {
+            return Err("A page without an origin of its own cannot access a more private network address.".into());
+        }
+        if !origin.is_secure() {
             return Err("An insecure page cannot access a more private network address.".into());
         }
         if let Some((_, _, allowed)) = state.decisions.iter().find(|(saved, space, _)|
-            saved.same_origin(origin) && *space == target) {
+            *saved == *origin && *space == target) {
             return if *allowed { Ok(()) } else { Err("Local-network permission was denied.".into()) };
         }
         let token = if let Some(existing) = state.prompts.iter_mut().find(|prompt|
-            prompt.origin.same_origin(origin) && prompt.target == target) {
+            prompt.origin == *origin && prompt.target == target) {
             existing.waiters = existing.waiters.saturating_add(1);
             existing.token
         } else {
@@ -1480,7 +1481,7 @@ impl LocalNetworkAccess {
                 return Err(error);
             }
             if let Some((_, _, allowed)) = state.decisions.iter().find(|(saved, space, _)|
-                saved.same_origin(origin) && *space == target) {
+                *saved == *origin && *space == target) {
                 return if *allowed { Ok(()) } else { Err("Local-network permission was denied.".into()) };
             }
             if !state.prompts.iter().any(|prompt| prompt.token == token) {
@@ -1497,7 +1498,7 @@ impl LocalNetworkAccess {
 #[derive(Clone, Debug)]
 pub(crate) struct DocumentAccess {
     pub(crate) owner: Arc<LocalNetworkAccess>,
-    pub(crate) origin: HttpUrl,
+    pub(crate) origin: Origin,
     pub(crate) source: AddressSpace,
     pub(crate) generation: u64,
 }
@@ -1520,10 +1521,10 @@ pub struct Pool<'a> {
     network: network_trace::Trace,
     hsts: Option<Arc<hsts::Store>>,
     cookies: Option<Arc<crate::cookies::Session>>,
-    cookie_origin: Option<HttpUrl>,
+    cookie_origin: Option<Origin>,
     cookie_context: Option<bool>,
     navigation_initiator: NavigationInitiator,
-    document_origin: Option<HttpUrl>,
+    document_origin: Option<Origin>,
     public_document: bool,
     document_peer_ip: Mutex<Option<IpAddr>>,
     document_filter: Option<&'a ResourceFilter<'a>>,
@@ -1609,7 +1610,7 @@ impl<'a> Pool<'a> {
     pub fn with_cookie_session(
         mut self,
         cookies: Arc<crate::cookies::Session>,
-        origin: Option<HttpUrl>,
+        origin: Option<Origin>,
     ) -> Self {
         self.cookies = Some(cookies);
         self.cookie_origin = origin;
@@ -1637,7 +1638,7 @@ impl<'a> Pool<'a> {
     /// Pin all document hops to the selected origin. A cross-origin
     /// Location GET additionally requires a public socket destination.
     /// The previous top-level URL for cookie policy stays unchanged.
-    pub fn with_document_origin(mut self, origin: Option<HttpUrl>, public_only: bool) -> Self {
+    pub fn with_document_origin(mut self, origin: Option<Origin>, public_only: bool) -> Self {
         self.document_origin = origin;
         self.public_document = public_only;
         self
@@ -1680,7 +1681,7 @@ impl<'a> Pool<'a> {
         &self,
         url: &HttpUrl,
         limit: usize,
-        same_origin: Option<&HttpUrl>,
+        same_origin: Option<&Origin>,
         mode: FetchMode,
     ) -> Result<Response, String> {
         self.fetch_kind(url, limit, same_origin, mode, "resource")
@@ -1692,7 +1693,7 @@ impl<'a> Pool<'a> {
         url: &HttpUrl,
         initial: &Request,
         limit: usize,
-        same_origin: Option<&HttpUrl>,
+        same_origin: Option<&Origin>,
         mode: FetchMode,
     ) -> Result<Response, String> {
         fetch_in_pool(
@@ -1715,7 +1716,7 @@ impl<'a> Pool<'a> {
         &self,
         url: &HttpUrl,
         limit: usize,
-        same_origin: Option<&HttpUrl>,
+        same_origin: Option<&Origin>,
         mode: FetchMode,
         kind: &'static str,
     ) -> Result<Response, String> {
@@ -1742,7 +1743,7 @@ impl<'a> Pool<'a> {
         &self,
         url: &HttpUrl,
         limit: usize,
-        origin: &HttpUrl,
+        origin: &Origin,
         mode: FetchMode,
         kind: &'static str,
         guard: &ResourceFilter<'_>,
@@ -1757,7 +1758,7 @@ impl<'a> Pool<'a> {
         &self,
         url: &HttpUrl,
         limit: usize,
-        origin: &HttpUrl,
+        origin: &Origin,
         mode: FetchMode,
         kind: &'static str,
         guard: &ResourceFilter<'_>,
@@ -1785,7 +1786,7 @@ impl<'a> Pool<'a> {
     /// sends nor accepts cookies and never sends the document origin.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_image(
-        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl, mode: FetchMode,
+        &self, url: &HttpUrl, limit: usize, origin: &Origin, mode: FetchMode,
         kind: &'static str, policy: &crate::csp::PolicySet, node: usize, unmarked: bool,
     ) -> Result<Response, String> {
         let seen_first_hop = AtomicBool::new(false);
@@ -1794,12 +1795,13 @@ impl<'a> Pool<'a> {
             policy.check_network_image_redirected(node, origin, target, unmarked, redirected)
         };
         let upgrade = policy.upgrades_insecure_requests(node)?;
-        if origin.same_origin(url) {
+        if origin.owns(url) {
             return fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit),
                 Some(origin), mode, true, kind, false, None, Some(&guard),
                 Some(ResourceFetch::SameOriginImage(origin)), upgrade);
         }
-        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), Some(url), mode,
+        // A page in a sandbox still shows the pictures of its own server.
+        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), Some(&url.origin()), mode,
             true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(
                 origin, policy.requires_corp_cross_origin_images())), upgrade)
     }
@@ -1808,7 +1810,7 @@ impl<'a> Pool<'a> {
     /// The per-element guard and Pool filter run before DNS on every hop.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_stylesheet(
-        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
+        &self, url: &HttpUrl, limit: usize, origin: &Origin,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
         self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false, false, false)
@@ -1816,7 +1818,7 @@ impl<'a> Pool<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_stylesheet_upgraded(
-        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
+        &self, url: &HttpUrl, limit: usize, origin: &Origin,
         mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
         upgrade_insecure: bool, require_corp: bool, credentialless: bool,
     ) -> Result<StylesheetResponse, StylesheetFailure> {
@@ -1838,7 +1840,7 @@ impl<'a> Pool<'a> {
     /// ordinary credential semantics; foreign/redirected responses require the
     /// actual CORS response checks and immutable per-element guard at every hop.
     pub(crate) fn fetch_cors_media(
-        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
+        &self, url: &HttpUrl, limit: usize, origin: &Origin,
         credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
     ) -> Result<Response, String> {
         self.fetch_cors_media_upgraded(url, limit, origin, credentials, mode, guard, false)
@@ -1848,7 +1850,7 @@ impl<'a> Pool<'a> {
     /// The caller supplies the already-upgraded initial request URL.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_cors_media_upgraded(
-        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl,
+        &self, url: &HttpUrl, limit: usize, origin: &Origin,
         credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
         upgrade_insecure: bool,
     ) -> Result<Response, String> {
@@ -1860,7 +1862,7 @@ impl<'a> Pool<'a> {
     /// only. The guard runs before every address, also after redirects.
     /// https://www.w3.org/TR/css-fonts-4/#font-fetching-requirements
     pub(crate) fn fetch_font(
-        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl, mode: FetchMode,
+        &self, url: &HttpUrl, limit: usize, origin: &Origin, mode: FetchMode,
         kind: &'static str, guard: &ResourceFilter<'_>, upgrade_insecure: bool,
     ) -> Result<Response, String> {
         fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, kind, false,
@@ -1878,7 +1880,7 @@ impl<'a> Pool<'a> {
         url: &HttpUrl,
         wire_limit: usize,
         decoded_limit: usize,
-        origin: &HttpUrl,
+        origin: &Origin,
         mode: FetchMode,
         cors_mode: CorsSettingsMode,
         guard: &ResourceFilter<'_>,
@@ -1893,7 +1895,7 @@ impl<'a> Pool<'a> {
         url: &HttpUrl,
         wire_limit: usize,
         decoded_limit: usize,
-        origin: &HttpUrl,
+        origin: &Origin,
         mode: FetchMode,
         cors_mode: CorsSettingsMode,
         guard: &ResourceFilter<'_>,
@@ -2101,7 +2103,7 @@ impl<'a> Pool<'a> {
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_response: Option<&mut ResponseObserver<'_>>,
-        public_image_origin: Option<(&HttpUrl, bool)>,
+        public_image_origin: Option<(&Origin, bool)>,
         discard_response_body: bool,
         redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
@@ -2109,7 +2111,7 @@ impl<'a> Pool<'a> {
         // Screen every resolved address, including retries and redirected
         // hops. A public-looking hostname alone cannot authorize a socket.
         let public_only = (document && self.public_document)
-            || (public_image_origin.is_some() && url.secure);
+            || public_image_origin.is_some_and(|(origin, _)| url.secure && !origin.came_from(url));
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.trace_method(), &url.display(), kind);
             let mut lease =
@@ -2970,7 +2972,7 @@ fn read_response_observed<'a, R: Read>(
     document: bool,
     head_response: bool,
     mut on_response: Option<&mut ResponseObserver<'_>>,
-    public_image: Option<(&HttpUrl, &HttpUrl, bool)>,
+    public_image: Option<(&Origin, &HttpUrl, bool)>,
     opaque_mime: Option<OpaqueMime>,
 ) -> Result<Message, ResponseFailure> {
     limits.validate().map_err(ResponseFailure::before_response)?;
@@ -3019,7 +3021,8 @@ fn read_response_observed<'a, R: Read>(
                         grant.as_ref().map_err(Clone::clone)?;
                     }
                 }
-                if unique_header(&headers, "access-control-allow-origin")? != Some("*")
+                if (require_corp || !origin.came_from(target))
+                    && unique_header(&headers, "access-control-allow-origin")? != Some("*")
                     && !corp_grant.as_ref().is_some_and(Result::is_ok)
                 {
                     if require_corp || !crate::csp::public_https_image(origin, target) {
@@ -3576,7 +3579,8 @@ mod tests {
     fn classic_error_visibility_stays_muted_after_a_secure_origin_exit_and_return() {
         let url = |text| crate::url::parse(text).unwrap().0;
         let origin = url("https://example.test/page");
-        let script = ClassicScriptFetch::new(&origin, false, false);
+        let own = origin.origin();
+        let script = ClassicScriptFetch::new(&own, false, false);
         assert!(script.admit_hop(&url("https://example.test/initial.js")).unwrap());
         assert!(!script.muted_errors.get());
         assert!(!script.admit_hop(&url("https://example.test:8443/foreign.js")).unwrap());
@@ -3601,16 +3605,16 @@ mod tests {
             "https://cdn.test/a.js",
             "https://cdn.test:8443/a.js",
         ] {
-            assert!(check_classic_script_origin(&secure, &url(target)).is_ok());
+            assert!(check_classic_script_origin(&secure.origin(), &url(target)).is_ok());
         }
-        assert!(check_classic_script_origin(&plain, &url("http://example.test/a.js")).is_ok());
+        assert!(check_classic_script_origin(&plain.origin(), &url("http://example.test/a.js")).is_ok());
         for (origin, target) in [
             (&secure, "http://example.test/a.js"),
             (&secure, "http://cdn.test/a.js"),
             (&plain, "http://cdn.test/a.js"),
             (&plain, "https://cdn.test/a.js"),
         ] {
-            assert!(check_classic_script_origin(origin, &url(target)).is_err());
+            assert!(check_classic_script_origin(&origin.origin(), &url(target)).is_err());
         }
         let cancel = AtomicBool::new(false);
         let trust = trust::Store::unconfigured();
@@ -3620,7 +3624,7 @@ mod tests {
             .fetch_kind(
                 &url("https://cdn.test/a.css"),
                 1024,
-                Some(&secure),
+                Some(&secure.origin()),
                 FetchMode::Normal,
                 "CSS",
             )
@@ -3636,16 +3640,16 @@ mod tests {
         let port = url("https://example.test:8443/app.js");
         let other = url("https://cdn.example.test/app.js");
         let headers = |value: &str| vec![("cross-origin-resource-policy".into(), value.into())];
-        assert!(check_resource_corp(&origin, &same, &headers("same-origin")).is_ok());
-        assert!(check_resource_corp(&origin, &port, &headers("same-origin")).is_err());
-        assert!(check_resource_corp(&origin, &port, &headers("same-site")).is_ok());
-        assert!(check_resource_corp(&origin, &other, &headers("same-site")).is_ok());
-        assert!(check_resource_corp(&origin, &other, &headers("cross-origin")).is_ok());
-        assert!(check_resource_corp(&origin, &other, &[]).is_ok());
-        assert!(check_resource_corp(&origin, &other, &headers("SAME-ORIGIN")).is_ok());
+        assert!(check_resource_corp(&origin.origin(), &same, &headers("same-origin")).is_ok());
+        assert!(check_resource_corp(&origin.origin(), &port, &headers("same-origin")).is_err());
+        assert!(check_resource_corp(&origin.origin(), &port, &headers("same-site")).is_ok());
+        assert!(check_resource_corp(&origin.origin(), &other, &headers("same-site")).is_ok());
+        assert!(check_resource_corp(&origin.origin(), &other, &headers("cross-origin")).is_ok());
+        assert!(check_resource_corp(&origin.origin(), &other, &[]).is_ok());
+        assert!(check_resource_corp(&origin.origin(), &other, &headers("SAME-ORIGIN")).is_ok());
         let mut duplicate = headers("cross-origin");
         duplicate.extend(headers("same-origin"));
-        assert!(check_resource_corp(&origin, &other, &duplicate).is_err());
+        assert!(check_resource_corp(&origin.origin(), &other, &duplicate).is_err());
     }
 
     #[test]
@@ -3682,7 +3686,7 @@ mod tests {
             read_response_observed(
                 wire.as_bytes(), BodyLimits::uniform(8192), &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(2), RedirectBody::SkipWithLocation,
-                None, false, false, None, Some((&origin, &target, require_corp)), None,
+                None, false, false, None, Some((&origin.origin(), &target, require_corp)), None,
             )
         };
         for mime in ["image/jpeg", "Image/PNG; name=\"one,two\"", "image/webp", "image/gif"] {
@@ -3715,14 +3719,14 @@ mod tests {
         let port = url("https://example.test:8443/image.ppm");
         let other = url("https://other.test/image.ppm");
         let header = |value: &str| vec![("Cross-Origin-Resource-Policy".into(), value.into())];
-        assert!(check_embedder_corp(&origin, &same, &[]).is_ok());
-        assert!(check_embedder_corp(&origin, &port, &header("same-site")).is_ok());
-        assert!(check_embedder_corp(&origin, &other, &header("cross-origin")).is_ok());
+        assert!(check_embedder_corp(&origin.origin(), &same, &[]).is_ok());
+        assert!(check_embedder_corp(&origin.origin(), &port, &header("same-site")).is_ok());
+        assert!(check_embedder_corp(&origin.origin(), &other, &header("cross-origin")).is_ok());
         for fields in [vec![], header("same-origin"), header("same-site"),
             header("Cross-Origin"), header("invalid"),
             vec![("Cross-Origin-Resource-Policy".into(), "cross-origin".into()),
                  ("Cross-Origin-Resource-Policy".into(), "cross-origin".into())]] {
-            assert!(check_embedder_corp(&origin, &other, &fields).is_err(), "{fields:?}");
+            assert!(check_embedder_corp(&origin.origin(), &other, &fields).is_err(), "{fields:?}");
         }
     }
 
@@ -3742,7 +3746,7 @@ mod tests {
             ("http://app.example.com/", "https://cdn.example.com/script.js", false),
             ("https://app.example.com/", "http://cdn.example.com/script.js", true),
         ] {
-            assert_eq!(check_resource_corp(&url(initiator), &url(resource), &field).is_ok(), accepted,
+            assert_eq!(check_resource_corp(&url(initiator).origin(), &url(resource), &field).is_ok(), accepted,
                 "{initiator} -> {resource}");
         }
     }
@@ -4465,7 +4469,7 @@ mod tests {
         assert!(fetch(
             &normal,
             0,
-            Some(&invalid),
+            Some(&invalid.origin()),
             &AtomicBool::new(false),
             &trust,
             FetchMode::Normal
@@ -4646,7 +4650,7 @@ mod tests {
         assert_eq!(site.requests.lock().unwrap().len(), 1);
         let done = site.url.resolve("/done").unwrap().0;
         assert_eq!(
-            pool.fetch_kind(&done, 1024, Some(&site.url), FetchMode::Normal, "CSS")
+            pool.fetch_kind(&done, 1024, Some(&site.url.origin()), FetchMode::Normal, "CSS")
                 .unwrap()
                 .status,
             200
@@ -4700,7 +4704,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let pool = Pool::new(&cancelled, &trust)
-            .with_cookie_session(cookies.clone(), Some(site.url.clone()));
+            .with_cookie_session(cookies.clone(), Some(site.url.origin()));
         let response = pool
             .fetch_document(&site.url, &Request::Get, FetchMode::Normal)
             .unwrap();
@@ -4720,7 +4724,7 @@ mod tests {
         // A user reload preserves that context: safe navigation can send
         // Lax cookies, while a reissued unsafe POST cannot.
         let pool = Pool::new(&cancelled, &trust)
-            .with_cookie_session(cookies.clone(), Some(site.url.clone()))
+            .with_cookie_session(cookies.clone(), Some(site.url.origin()))
             .with_cookie_context(Some(response.cookie_same_site));
         assert!(
             !pool
@@ -4751,7 +4755,7 @@ mod tests {
             pool.fetch_kind(
                 &site.url,
                 1024,
-                Some(&site.url),
+                Some(&site.url.origin()),
                 FetchMode::Normal,
                 "SCRIPT",
             )
@@ -4765,7 +4769,7 @@ mod tests {
         let mut origin = site.url.clone();
         origin.secure = true;
         let pool = Pool::new(&cancelled, &trust)
-            .with_cookie_session(cookies.clone(), Some(origin))
+            .with_cookie_session(cookies.clone(), Some(origin.origin()))
             .with_cookie_context(Some(true));
         assert!(
             !pool
@@ -4776,7 +4780,7 @@ mod tests {
         assert_eq!(cookie_fields(), ["lax=two"]);
         let mut origin = site.url.clone();
         origin.port = if origin.port == 80 { 81 } else { 80 };
-        let pool = Pool::new(&cancelled, &trust).with_cookie_session(cookies, Some(origin));
+        let pool = Pool::new(&cancelled, &trust).with_cookie_session(cookies, Some(origin.origin()));
         assert!(
             pool.fetch_document(&site.url, &Request::Get, FetchMode::Normal)
                 .unwrap()
@@ -4788,7 +4792,7 @@ mod tests {
         // whether the current jar has any cookie to serialize.
         let pool = Pool::new(&cancelled, &trust).with_cookie_session(
             Arc::new(crate::cookies::Session::default()),
-            Some(site.url.clone()),
+            Some(site.url.origin()),
         );
         assert!(
             pool.fetch_document(&site.url, &Request::Get, FetchMode::Normal)
@@ -5066,14 +5070,16 @@ mod tests {
         let origin = url("https://www.example.test/");
         let foreign = url("https://www.example.test:444/a.js");
         let plaintext = url("http://www.example.test/a.js");
-        assert!(check_classic_script_origin(&origin, &foreign).is_ok());
-        assert!(check_classic_script_origin(&origin, &plaintext).is_err());
-        assert!(CorsSettingsMode::NoCors.cors_config(&origin).is_none());
+        assert!(check_classic_script_origin(&origin.origin(), &foreign).is_ok());
+        assert!(check_classic_script_origin(&origin.origin(), &plaintext).is_err());
+        assert!(CorsSettingsMode::NoCors.cors_config(&origin.origin()).is_none());
+        let own = origin.origin();
         let mut anonymous = media_cors::State::new(
-            CorsSettingsMode::Anonymous.cors_config(&origin).unwrap(),
+            CorsSettingsMode::Anonymous.cors_config(&own).unwrap(),
         ).unwrap();
+        let own = origin.origin();
         let mut credentialed = media_cors::State::new(
-            CorsSettingsMode::UseCredentials.cors_config(&origin).unwrap(),
+            CorsSettingsMode::UseCredentials.cors_config(&own).unwrap(),
         ).unwrap();
         for state in [&mut anonymous, &mut credentialed] {
             state.prepare(&foreign).unwrap();

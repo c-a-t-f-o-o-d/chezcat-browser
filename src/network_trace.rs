@@ -137,7 +137,7 @@ impl Trace {
         Ok(())
     }
 
-    pub(crate) fn bind_document_address(&self, origin: crate::url::HttpUrl, source: crate::http::AddressSpace) -> Result<(), String> {
+    pub(crate) fn bind_document_address(&self, origin: crate::url::Origin, source: crate::http::AddressSpace) -> Result<(), String> {
         let mut access = self.0.access.lock().map_err(|_| "Local-network trace authority is unavailable.")?;
         if let Some(owner) = &access.owner {
             let generation = access.generation.ok_or("The document has no local-network generation.")?;
@@ -148,6 +148,14 @@ impl Trace {
                 owner: owner.clone(), origin, source, generation,
             });
         }
+        Ok(())
+    }
+
+    /// The policies of a document arrive after its address. A sandbox takes
+    /// the origin that its server gave it.
+    pub(crate) fn set_document_origin(&self, origin: crate::url::Origin) -> Result<(), String> {
+        let mut access = self.0.access.lock().map_err(|_| "Local-network trace authority is unavailable.")?;
+        if let Some(document) = &mut access.document { document.origin = origin; }
         Ok(())
     }
 

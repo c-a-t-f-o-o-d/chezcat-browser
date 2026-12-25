@@ -41,3 +41,25 @@ fn opaque_origins_have_one_text_and_equal_only_themselves() {
         assert_eq!(*origin, origin.clone(), "an inherited origin is the same one");
     }
 }
+
+#[test]
+fn a_sandbox_leaves_the_limits_of_a_server_and_none_of_its_rights() {
+    let secure = at("https://example.test/one");
+    let [own, sibling, plain] = ["https://example.test/two", "https://www.example.test/", "http://example.test/"]
+        .map(|address| at(address).url.unwrap());
+    let origin = Origin::sandboxed(&secure);
+    assert!(origin.is_opaque() && origin.is_secure() && origin.came_from(&own));
+    assert!(!origin.came_from(&sibling) && !origin.came_from(&plain));
+    for url in [&own, &sibling, &plain] { assert!(!origin.owns(url) && !origin.same_site(url)); }
+    assert_eq!(origin.to_string(), "null");
+    assert_ne!(origin, Origin::of(&secure));
+    assert_ne!(origin, Origin::sandboxed(&secure), "two loads do not trust each other");
+    assert_eq!(origin, origin.clone());
+
+    let kept = Origin::of(&secure);
+    assert!(kept.is_secure() && kept.came_from(&own) && kept.same_site(&own) && kept.same_site(&sibling));
+    assert!(!kept.same_site(&plain) && !kept.owns(&sibling));
+    assert!(!Origin::of(&at("http://example.test/")).is_secure());
+    let home = Origin::sandboxed(&Location::home());
+    assert!(home.is_opaque() && !home.is_secure() && !home.came_from(&own));
+}

@@ -108,8 +108,8 @@ fn stylesheet_native_foreign_get_includes_same_site_cookies_and_retains_hops() {
     cookies.set_http(&second.origin, "fixture=kept; Path=/; SameSite=Strict").unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
-    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies, Some(first.origin.clone()));
-    let result = pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies, Some(first.origin.origin()));
+    let result = pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert!(result.cross_origin);
     assert_eq!(result.response.body, CSS);
     assert_eq!(result.response.url, second.url("/assets/final.css"));
@@ -147,9 +147,9 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
     let trust = trust::Store::unconfigured();
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_http(&assets.origin, "original=1; Path=/").unwrap();
-    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.clone()));
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
     let fetch = |path: &str, p: &crate::csp::PolicySet, unmarked| pool.fetch_image(
-        &assets.url(path), 4096, &first.origin, FetchMode::Normal, "image", p, 1, unmarked,
+        &assets.url(path), 4096, &first.origin.origin(), FetchMode::Normal, "image", p, 1, unmarked,
     );
     assert_eq!(fetch("/start", &policy, true).unwrap().body, pixel);
     assert!(cookies.document(&assets.origin).contains("original=1"));
@@ -204,7 +204,7 @@ fn stylesheet_csp_bare_host_fetches_only_the_authorized_port_across_redirects() 
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let fetch = |url: &HttpUrl| pool.fetch_stylesheet(
-        url, 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &guard,
+        url, 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &guard,
     );
     let sheet = fetch(&first.url("/start")).unwrap();
     assert_eq!(sheet.hops, [first.url("/start"), assets.url("/sheet.css")]);
@@ -230,13 +230,13 @@ fn stylesheet_native_filter_element_guard_mixed_content_and_marked_mode_precede_
     let deny = |target: &HttpUrl| if target.host == "localhost" { Err("original stylesheet policy refusal".into()) } else { Ok(()) };
     let trace = network_trace::Trace::default();
     let pool = Pool::new(&cancel, &trust).with_resource_filter(&deny).with_network_trace(trace.clone());
-    assert!(pool.fetch_stylesheet(&forbidden.url("/sheet.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("policy refusal"));
-    assert!(pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("policy refusal"));
+    assert!(pool.fetch_stylesheet(&forbidden.url("/sheet.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("policy refusal"));
+    assert!(pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("policy refusal"));
     let plain = Pool::new(&cancel, &trust);
-    assert!(plain.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &deny).unwrap_err().message.contains("policy refusal"));
-    assert!(plain.fetch_stylesheet(&forbidden.url("/sheet.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::Anonymous, &deny).unwrap_err().message.contains("policy refusal"));
+    assert!(plain.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &deny).unwrap_err().message.contains("policy refusal"));
+    assert!(plain.fetch_stylesheet(&forbidden.url("/sheet.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::Anonymous, &deny).unwrap_err().message.contains("policy refusal"));
     let mut secure = first.origin.clone(); secure.secure = true;
-    assert!(plain.fetch_stylesheet(&forbidden.url("/sheet.css"), 4096, &secure, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("unencrypted"));
+    assert!(plain.fetch_stylesheet(&forbidden.url("/sheet.css"), 4096, &secure.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("unencrypted"));
     assert!(trace.snapshot().rows.iter().filter(|row| row.outcome == network_trace::Outcome::Blocked).count() >= 2);
     // Drain already queued accepts before the zero-contact assertion.
     assert_eq!(forbidden.finish(), 0);
@@ -253,14 +253,14 @@ fn stylesheet_cors_applies_response_and_cookie_rules_to_the_selected_mode() {
     cookies.set_http(&first.origin, "original=1; Path=/; SameSite=Strict").unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
-    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.clone()));
-    let anonymous = pool.fetch_stylesheet(&second.url("/anonymous"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap();
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
+    let anonymous = pool.fetch_stylesheet(&second.url("/anonymous"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap();
     assert!(anonymous.integrity_eligible);
     assert!(!cookies.document(&second.origin).contains("omitted="));
-    let wildcard = pool.fetch_stylesheet(&second.url("/anonymous"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::UseCredentials, &allow).unwrap_err();
+    let wildcard = pool.fetch_stylesheet(&second.url("/anonymous"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::UseCredentials, &allow).unwrap_err();
     assert!(wildcard.message.contains("wildcard"));
     assert_eq!(wildcard.received_bytes, CSS.len());
-    let include = pool.fetch_stylesheet(&second.url("/include"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::UseCredentials, &allow).unwrap();
+    let include = pool.fetch_stylesheet(&second.url("/include"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::UseCredentials, &allow).unwrap();
     assert!(include.integrity_eligible);
     assert!(cookies.document(&second.origin).contains("admitted=1"));
     let requests = second.take();
@@ -282,10 +282,10 @@ fn stylesheet_cors_requires_the_foreign_hop_and_null_origin_return_to_authorize(
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
-    let response = pool.fetch_stylesheet(&first.url("/start"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap();
+    let response = pool.fetch_stylesheet(&first.url("/start"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap();
     assert!(response.cross_origin && response.integrity_eligible);
     assert!(first.take().iter().any(|request| request.starts_with("GET /back ") && request.contains("\r\nOrigin: null\r\n")));
-    let refusal = pool.fetch_stylesheet(&second.url("/unauthorized"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap_err();
+    let refusal = pool.fetch_stylesheet(&second.url("/unauthorized"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap_err();
     assert!(refusal.message.contains("missing Access-Control-Allow-Origin"));
     assert!(first.take().is_empty());
 }
@@ -303,14 +303,14 @@ fn stylesheet_native_foreign_mime_is_unambiguous_and_taint_survives_return_home(
     first.jump("/out", &second.url("/back"), "");
     second.jump("/back", &first.url("/missing.css"), "");
     let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
-    assert!(!pool.fetch_stylesheet(&first.url("/missing.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().cross_origin);
+    assert!(!pool.fetch_stylesheet(&first.url("/missing.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().cross_origin);
     for path in ["/missing.css", "/wrong.css", "/duplicate.css"] {
-        let error = pool.fetch_stylesheet(&second.url(path), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
+        let error = pool.fetch_stylesheet(&second.url(path), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
         assert!(error.message.contains("Content-Type") || error.message.contains("content-type"), "{error}");
     }
-    assert_eq!(pool.fetch_stylesheet(&second.url("/mixedcase.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
-    assert_eq!(pool.fetch_stylesheet(&second.url("/final-valid.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
-    let error = pool.fetch_stylesheet(&first.url("/out"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
+    assert_eq!(pool.fetch_stylesheet(&second.url("/mixedcase.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
+    assert_eq!(pool.fetch_stylesheet(&second.url("/final-valid.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
+    let error = pool.fetch_stylesheet(&first.url("/out"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
     assert!(error.message.contains("Cross-origin stylesheets require"), "return-home must retain foreign taint: {error}");
 }
 
@@ -325,7 +325,7 @@ fn stylesheet_native_nosniff_requires_css_type_without_breaking_legacy_missing_t
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
-    let fetch = |path: &str| pool.fetch_stylesheet(&site.url(path), 4096, &site.origin,
+    let fetch = |path: &str| pool.fetch_stylesheet(&site.url(path), 4096, &site.origin.origin(),
         FetchMode::Normal, StylesheetMode::NoCors, &allow);
     assert_eq!(fetch("/legacy.css").unwrap().response.body, CSS);
     let blocked = fetch("/blocked.css").unwrap_err();
@@ -346,14 +346,14 @@ fn stylesheet_native_corp_cookie_effects_precede_refusal_and_redirect_following(
     second.jump("/blocked-jump", &untouched.url("/never.css"), "Cross-Origin-Resource-Policy: same-origin\r\n");
     let cookies = Arc::new(crate::cookies::Session::default());
     let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
-    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.clone()));
-    assert!(pool.fetch_stylesheet(&second.url("/blocked.css"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-origin blocked"));
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
+    assert!(pool.fetch_stylesheet(&second.url("/blocked.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-origin blocked"));
     assert!(cookies.request_header(&second.origin, true, false).contains("accepted=kept"));
     for path in ["/site.css", "/case.css", "/duplicate.css"] {
-        pool.fetch_stylesheet(&second.url(path), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+        pool.fetch_stylesheet(&second.url(path), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     }
-    assert!(pool.fetch_stylesheet(&second.url("/site.css"), 4096, &untouched.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-site blocked"));
-    assert!(pool.fetch_stylesheet(&second.url("/blocked-jump"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-origin blocked"));
+    assert!(pool.fetch_stylesheet(&second.url("/site.css"), 4096, &untouched.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-site blocked"));
+    assert!(pool.fetch_stylesheet(&second.url("/blocked-jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-origin blocked"));
     assert_eq!(untouched.finish(), 0);
 }
 
@@ -368,8 +368,8 @@ fn stylesheet_native_cross_site_cookies_and_redirect_history_remain_restricted()
     cookies.set_http(&first.origin, "home=held; SameSite=Strict; Path=/").unwrap();
     cookies.set_http(&second.origin, "old=held; SameSite=Strict; Path=/").unwrap();
     let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
-    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.clone()));
-    let result = pool.fetch_stylesheet(&first.url("/out"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
+    let result = pool.fetch_stylesheet(&first.url("/out"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert!(result.cross_origin);
     assert_eq!(result.hops, [first.url("/out"), second.url("/back"), first.url("/final.css")]);
     let home = first.take();
@@ -390,7 +390,8 @@ fn stylesheet_https_credentials_do_not_authorize_unpartitioned_third_party_cooki
     cookies.set_http(&first_party, "first=held; Secure; SameSite=None; Path=/").unwrap();
     assert_eq!(cookies.request_header(&third_party, false, false), "eligible=held");
     for mode in [StylesheetMode::NoCors, StylesheetMode::UseCredentials] {
-        let mut state = State::new(&origin, mode, 4096).unwrap();
+        let own = origin.origin();
+        let mut state = State::new(&own, mode, 4096).unwrap();
         state.prepare(&third_party).unwrap();
         assert!(state.credentials_allowed());
         let access = crate::cookies::Access::new(Some(state.origin()), &third_party);
@@ -436,10 +437,10 @@ fn stylesheet_native_complete_framing_encoding_status_and_small_limit_refuse_pub
     site.put("/missing.css", 404, "Content-Type: text/css\r\n", CSS);
     site.wire("/truncated.css", b"HTTP/1.1 200 Original\r\nContent-Type: text/css\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort".to_vec());
     let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
-    assert_eq!(pool.fetch_stylesheet(&site.url("/gzip.css"), 4096, &origin.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
-    assert!(pool.fetch_stylesheet(&site.url("/gzip.css"), CSS.len() - 1, &origin.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).is_err());
+    assert_eq!(pool.fetch_stylesheet(&site.url("/gzip.css"), 4096, &origin.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
+    assert!(pool.fetch_stylesheet(&site.url("/gzip.css"), CSS.len() - 1, &origin.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).is_err());
     for path in ["/partial.css", "/range.css", "/missing.css", "/truncated.css"] {
-        assert!(pool.fetch_stylesheet(&site.url(path), 4096, &origin.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).is_err(), "{path}");
+        assert!(pool.fetch_stylesheet(&site.url(path), 4096, &origin.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).is_err(), "{path}");
     }
 }
 
@@ -455,10 +456,10 @@ fn stylesheet_native_cancellation_before_redirect_contact_recovers_without_retry
         Ok(())
     };
     let pool = Pool::new(&cancel, &trust);
-    assert!(pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &cancel_next).unwrap_err().message.contains("cancelled"));
+    assert!(pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &cancel_next).unwrap_err().message.contains("cancelled"));
     assert!(second.take().is_empty());
     cancel.store(false, Ordering::Release);
-    assert_eq!(pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
+    assert_eq!(pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
     assert_eq!(second.take().len(), 1, "only the explicit fresh recovery request may arrive");
     assert_eq!(second.finish(), 1);
 }
@@ -469,7 +470,7 @@ fn stylesheet_native_provenance_stays_within_existing_http_redirect_bound() {
     for index in 0..MAX_REDIRECTS { site.jump(&format!("/{index}"), &site.url(&format!("/{}", index + 1)), ""); }
     site.put(&format!("/{MAX_REDIRECTS}"), 200, "Content-Type: text/css\r\n", CSS);
     let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
-    let result = pool.fetch_stylesheet(&site.url("/0"), 4096, &site.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+    let result = pool.fetch_stylesheet(&site.url("/0"), 4096, &site.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert_eq!(result.hops.len(), MAX_REDIRECTS + 1);
     for (index, hop) in result.hops.iter().enumerate() { assert_eq!(*hop, site.url(&format!("/{index}"))); }
     assert!(!result.cross_origin);
@@ -489,7 +490,7 @@ fn stylesheet_native_rejected_complete_bodies_retain_exact_page_budget_charges()
     let mut charged = 0usize;
     for path in ["/wrong-mime.css", "/corp.css", "/status.css"] {
         let remaining = budget.checked_sub(charged).unwrap();
-        let error = pool.fetch_stylesheet(&server.url(path), remaining.min(4096), &page.origin,
+        let error = pool.fetch_stylesheet(&server.url(path), remaining.min(4096), &page.origin.origin(),
             FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
         assert_eq!(error.received_bytes, CSS.len(), "{path}: {error}");
         charged = charged.checked_add(error.received_bytes).unwrap();
@@ -514,17 +515,17 @@ fn stylesheet_native_redirect_body_skip_and_final_failure_accounting_are_truthfu
     page.put("/corp-jump", 302, &format!("Location: {}\r\nCross-Origin-Resource-Policy: same-origin\r\n", server.url("/good.css").display()), &redirect_body);
     let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
-    let result = pool.fetch_stylesheet(&page.url("/good-jump"), CSS.len(), &page.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+    let result = pool.fetch_stylesheet(&page.url("/good-jump"), CSS.len(), &page.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert_eq!(result.received_bytes, CSS.len());
     assert_eq!(result.response.body, CSS);
     assert_eq!(result.hops.len(), 2);
-    let failure = pool.fetch_stylesheet(&page.url("/bad-jump"), CSS.len(), &page.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
+    let failure = pool.fetch_stylesheet(&page.url("/bad-jump"), CSS.len(), &page.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
     assert_eq!(failure.received_bytes, CSS.len());
     assert!(failure.message.contains("Content-Type"));
     // A redirect's body is deliberately not decoded/downloaded as CSS. Do not
     // fabricate charges from its declared Content-Length or prefetched wire.
     let foreign_page = Site::new("localhost");
-    let failure = pool.fetch_stylesheet(&page.url("/corp-jump"), CSS.len(), &foreign_page.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
+    let failure = pool.fetch_stylesheet(&page.url("/corp-jump"), CSS.len(), &foreign_page.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
     assert_eq!(failure.received_bytes, 0);
     assert!(failure.message.contains("same-origin blocked"));
 }
@@ -533,7 +534,8 @@ fn stylesheet_native_redirect_body_skip_and_final_failure_accounting_are_truthfu
 fn stylesheet_accounting_bounds_remaining_hop_allowance_and_checks_overflow() {
     // State arithmetic control, not invented network/transport observations.
     let origin = crate::url::parse("https://document.example.test/").unwrap().0;
-    let mut state = State::new(&origin, StylesheetMode::NoCors, 10).unwrap();
+    let own = origin.origin();
+    let mut state = State::new(&own, StylesheetMode::NoCors, 10).unwrap();
     assert_eq!(state.remaining_bytes(), 10);
     state.received(4).unwrap();
     assert_eq!(state.remaining_bytes(), 6);
@@ -541,7 +543,8 @@ fn stylesheet_accounting_bounds_remaining_hop_allowance_and_checks_overflow() {
     assert_eq!(state.remaining_bytes(), 0);
     assert!(state.received(1).unwrap_err().contains("aggregate body allowance"));
     assert_eq!(state.failure("observed rejection".into()).received_bytes, 11);
-    let mut state = State::new(&origin, StylesheetMode::NoCors, usize::MAX).unwrap();
+    let own = origin.origin();
+    let mut state = State::new(&own, StylesheetMode::NoCors, usize::MAX).unwrap();
     state.received(usize::MAX).unwrap();
     assert!(state.received(1).unwrap_err().contains("overflow"));
     assert_eq!(state.failure("overflow".into()).received_bytes, usize::MAX);
@@ -560,7 +563,8 @@ fn stylesheet_completed_body_charge_precedes_post_read_cancel_and_deadline() {
             Instant::now() + Duration::from_secs(2), true).unwrap();
         assert_eq!(message.body, CSS);
         assert!(message.reusable);
-        let mut state = State::new(&origin, StylesheetMode::NoCors, 4096).unwrap();
+        let own = origin.origin();
+        let mut state = State::new(&own, StylesheetMode::NoCors, 4096).unwrap();
         let deadline = if cancelled {
             cancel.store(true, Ordering::Release);
             Instant::now() + Duration::from_secs(2)
@@ -597,13 +601,13 @@ fn resource_fetch_metadata_image_and_stylesheet_wire() {
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
-    assert_eq!(pool.fetch_image(&owner.url("/own.ppm"), 4096, &owner.origin,
+    assert_eq!(pool.fetch_image(&owner.url("/own.ppm"), 4096, &owner.origin.origin(),
         FetchMode::Normal, "image", &policy, 1, true).unwrap().body, pixel);
-    assert_eq!(pool.fetch_image(&foreign.url("/foreign.ppm"), 4096, &owner.origin,
+    assert_eq!(pool.fetch_image(&foreign.url("/foreign.ppm"), 4096, &owner.origin.origin(),
         FetchMode::Normal, "image", &policy, 1, true).unwrap().body, pixel);
-    assert_eq!(pool.fetch_stylesheet(&foreign.url("/plain.css"), 4096, &owner.origin,
+    assert_eq!(pool.fetch_stylesheet(&foreign.url("/plain.css"), 4096, &owner.origin.origin(),
         FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
-    assert_eq!(pool.fetch_stylesheet(&foreign.url("/cors.css"), 4096, &owner.origin,
+    assert_eq!(pool.fetch_stylesheet(&foreign.url("/cors.css"), 4096, &owner.origin.origin(),
         FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap().response.body, CSS);
     let own = owner.take();
     let other = foreign.take();
@@ -634,7 +638,7 @@ fn resource_fetch_metadata_stylesheet_redirect_return_stays_cross_site() {
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let reply = pool.fetch_stylesheet(&owner.url("/start.css"), 4096,
-        &owner.origin, FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
+        &owner.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert_eq!(reply.response.body, CSS);
     let own = owner.take();
     let other = foreign.take();

@@ -2,7 +2,7 @@
 //! asks for bytes. The network side checks each address and each redirect
 //! itself and answers. Only plain data belongs in these messages.
 use super::*;
-use crate::url::HttpUrl;
+use crate::url::{HttpUrl, Origin};
 use std::sync::mpsc;
 
 #[cfg(test)]
@@ -177,6 +177,7 @@ pub(super) struct Network<'a, 'p> {
     mode: http::FetchMode,
     document: Location,
     policies: Option<Box<csp::PolicySet>>,
+    origin: Result<Origin, String>,
     progress: &'a dyn Fn(String),
 }
 
@@ -196,7 +197,8 @@ fn web(url: &HttpUrl) -> Location { Location { url: Some(url.clone()), path: Non
 
 impl<'a, 'p> Network<'a, 'p> {
     pub(super) fn new(pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String)) -> Self {
-        Self { pool, mode, document, policies: None, progress }
+        Self { pool, mode, document, policies: None, progress,
+            origin: Err("The page has not given its content policies.".into()) }
     }
 
     /// Run the page side on a thread of its own and answer it until it ends.
@@ -216,8 +218,20 @@ impl<'a, 'p> Network<'a, 'p> {
         })
     }
 
-    fn origin(&self) -> Result<&HttpUrl, String> {
-        self.document.url.as_ref().ok_or_else(|| "Local pages do not automatically fetch network resources. Follow a web link explicitly first.".into())
+    fn origin(&self) -> Result<&Origin, String> {
+        if self.document.url.is_none() {
+            return Err("Local pages do not automatically fetch network resources. Follow a web link explicitly first.".into());
+        }
+        self.origin.as_ref().map_err(Clone::clone)
+    }
+
+    /// The policies of a document decide about its origin as well.
+    fn take_policies(&mut self, policies: Box<csp::PolicySet>) {
+        self.origin = policies.document_origin(&self.document).and_then(|origin| {
+            if self.document.url.is_some() { self.pool.network_trace().set_document_origin(origin.clone())?; }
+            Ok(origin)
+        });
+        self.policies = Some(policies);
     }
 
     fn rules(&self) -> Result<&csp::PolicySet, String> {
@@ -226,7 +240,7 @@ impl<'a, 'p> Network<'a, 'p> {
 
     fn answer(&mut self, ask: Ask) -> Option<Answer> {
         Some(match ask {
-            Ask::Policies(policies) => { self.policies = Some(policies); return None }
+            Ask::Policies(policies) => { self.take_policies(policies); return None }
             Ask::Progress(message) => { (self.progress)(message); return None }
             Ask::Blocked { address, kind, reason } => { self.pool.network_trace().blocked(&address, kind.name(), &reason); return None }
             Ask::Reused { address, kind, failed } => { self.pool.network_trace().reused(&address, kind.name(), failed); return None }

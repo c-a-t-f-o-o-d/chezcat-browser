@@ -966,9 +966,9 @@ impl Bridge<'_> {
                 let accepts_body = Self::send_accepts_body(record)?;
                 let origin = self
                     .state
-                    .location
+                    .origin
                     .as_ref()
-                    .and_then(|view| view.source.url.as_ref())
+                    .filter(|_| self.state.location.as_ref().is_some_and(|view| view.source.url.is_some()))
                     .ok_or_else(|| {
                         exception("NotSupportedError", "XHR requires a web document origin.")
                     })?;
@@ -1045,7 +1045,7 @@ impl Bridge<'_> {
                 let copied = outgoing.payload_bytes()
                     + policy.owned_bytes()
                     + url_bytes(&target)
-                    + url_bytes(&origin);
+                    + origin.bytes();
                 self.state.copies(copied)?;
                 let limit = self.state.limits.capacity.script_storage_bytes;
                 let mut request = core::Request::prepare(
