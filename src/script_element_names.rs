@@ -73,6 +73,13 @@ impl Bridge<'_>{
         self.state.work(bytes)?;self.state.copies(bytes)?;
         copy_value(class,tag,expanded_name,property,self.doc.kind)
     }
+    /// The namespace, the tag and the names of an element of any document.
+    pub(super) fn element_name_parts(&self,object:u32)->Result<(Namespace,&str,&[ExpandedElementName]),String>{
+        if self.state.inert_documents.node(object).is_some(){return self.inert_name_parts(object);}
+        let node=node_index(object).and_then(|node|self.doc.nodes.get(node)).ok_or("Missing native named element.")?;
+        let NodeKind::Element{tag,expanded_name,..}=&node.kind else{return Err("Native names require an Element.".into());};
+        Ok((node.namespace,tag,expanded_name))
+    }
     fn inert_name_parts(&self,object:u32)->Result<(Namespace,&str,&[ExpandedElementName]),String>{
         let node=self.state.inert_documents.node(object).ok_or("Missing native named element.")?;
         match &node.kind {
@@ -106,7 +113,7 @@ fn namespace_matches(namespace:NamespaceRef<'_>,query:&Value)->bool{
 }
 fn namespace_bytes(namespace:NamespaceRef<'_>)->usize{match namespace{NamespaceRef::Null=>0,NamespaceRef::Static(s)=>s.len(),NamespaceRef::Owned(s)=>s.logical_bytes()}}
 impl Bridge<'_>{
-    fn namespace_parent_element(&self,object:u32)->Option<u32>{
+    pub(super) fn namespace_parent_element(&self,object:u32)->Option<u32>{
         let parent=if let Some(node)=self.state.inert_documents.node(object){node.parent}else{let node=node_index(object)?;self.doc.nodes.parent(node).filter(|&p|p!=0).map(node_handle)}?;
         (self.inert_node_type(parent)==Some(1)||node_index(parent).is_some_and(|node|matches!(self.doc.nodes.get(node).map(|n|&n.kind),Some(NodeKind::Element{..})))).then_some(parent)
     }
@@ -117,7 +124,7 @@ impl Bridge<'_>{
         let node=node_index(object).filter(|&node|self.dom_accessible(node)).ok_or("Namespace lookup requires a genuine accessible Node.")?;
         Ok(match self.doc.nodes[node].kind{NodeKind::Element{..}=>Some(object),NodeKind::DocumentType(_)|NodeKind::DocumentFragment=>None,_=>self.namespace_parent_element(object)})
     }
-    fn namespace_facts(&self,object:u32)->Result<(Namespace,&[ExpandedElementName],&[crate::html::Attribute]),String>{
+    pub(super) fn namespace_facts(&self,object:u32)->Result<(Namespace,&[ExpandedElementName],&[crate::html::Attribute]),String>{
         if self.state.inert_documents.node(object).is_some(){
             let(class,_,names)=self.inert_name_parts(object)?;let attrs=self.inert_element_attributes(object).ok_or("Missing namespace attribute source.")?;return Ok((class,names,attrs));
         }

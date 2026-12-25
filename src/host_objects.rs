@@ -1561,7 +1561,7 @@ impl Runtime {
         self.native_result(result, host)
     }
     /// What a native operation returned, or the exception that it ended with.
-    pub(super) fn native_result(&mut self, result: Result<Value, String>, host: &mut dyn Host) -> Result<Value, Fault> {
+    pub(super) fn native_result<T>(&mut self, result: Result<T, String>, host: &mut dyn Host) -> Result<T, Fault> {
         result.or_else(|message| Err(match host.raised_exception(&message) {
             Some(name) => Fault::thrown(self.native_dom_exception(name, &message)?),
             None => Fault::new(message),
@@ -1957,7 +1957,8 @@ impl Runtime {
         host.native_operation_caller(self.native_access_caller
             .unwrap_or_else(|| self.browser_global.map(|(window, _)| window)));
         host.begin_dynamic_script_candidates();
-        let result=if let Some((offset,removed,inserted))=splice{host.set_character_data_splice(handle,value,offset,removed,inserted)}else{host.set(handle,name,value)}.map_err(Fault::new);
+        let result=if let Some((offset,removed,inserted))=splice{host.set_character_data_splice(handle,value,offset,removed,inserted)}else{host.set(handle,name,value)};
+        let result=self.native_result(result,host);
         let script_candidates = host.take_dynamic_script_candidates();
         if tree_observation {
             self.finish_tree_observation(observation, host)?;

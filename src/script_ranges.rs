@@ -799,9 +799,12 @@ impl Bridge<'_> {
     // itself move this live Range. Parsing never mutates the context node.
     fn range_contextual_fragment(&mut self,record:Record,args:&[Value])->Result<Value,String>{
         self.native_node_access(record.start.node).map_err(|(_,message)|message)?;
-        if self.doc.kind!=crate::html::DocumentKind::Html
-            ||self.frame_contains_node(record.start.node).is_some()
-            ||self.inert_node_type(record.start.node).is_some()
+        if self.inert_node_type(record.start.node).is_some()||self.doc.kind==crate::html::DocumentKind::Xml&&self.frame_contains_node(record.start.node).is_none(){
+            self.state.rebuild(self.doc)?;
+            let source=self.dom_text(args.first().ok_or("Contextual fragment requires converted source.")?)?;
+            return self.contextual_fragment(record.start.node,source.view());
+        }
+        if self.frame_contains_node(record.start.node).is_some()
             ||self.range_attr_document(record.start.node).is_some_and(|owner|owner!=DOCUMENT){
             return Err("Contextual fragment parsing for this document owner is not implemented.".into());
         }
