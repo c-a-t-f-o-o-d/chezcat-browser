@@ -72,7 +72,7 @@ fn form_clone_radio_group_uses_cloned_form_before_connection() {
 
 #[test]
 fn form_clone_unsupported_descendants_and_limits_publish_nothing() {
-    let (mut d, mut f, mut p) = fixture("<html><body><form id=blocked><input type=checkbox checked><input type=file></form><form id=good><input type=checkbox checked></form><input id=explicit type=checkbox form=good><svg><form id=foreign></form></svg></body></html>");
+    let (mut d, mut f, mut p) = fixture("<html><body><form id=blocked><input type=checkbox checked><script type=application/json>{}</script></form><form id=good><input type=checkbox checked></form><input id=explicit type=checkbox form=good><svg><form id=foreign></form></svg></body></html>");
     for source in ["document.getElementById('blocked').cloneNode(true)"] {
         let before=snapshot(&d,&f,&p);
         assert_eq!(p.console_eval(&mut d,&mut f,source).errors,1,"{source}\n{}",p.report());

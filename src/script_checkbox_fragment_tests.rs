@@ -197,9 +197,9 @@ fn checkbox_fragment_later_unsupported_child_context_and_resource_failures_are_a
     let host = id(&doc, "host");
     for source in [
         "<input type=checkbox><input type=radio>", "<input type=checkbox><input type=hidden>",
-        "<input type=checkbox><input type=file>", "<input type=checkbox><select multiple><option>x</select>",
+        "<input type=checkbox><input type=file>", "<input type=checkbox><select><option>x</select><template></template>",
         "<input type=checkbox><link rel=stylesheet href=/never.css>", "<input type=checkbox><iframe></iframe>",
-        "<input type=checkbox><fieldset></fieldset>",
+        "<input type=checkbox><fieldset><template></template></fieldset>",
         "<input type=checkbox><svg><input></svg>",
     ] {
         let error = Bridge {doc: &mut doc, forms: &mut forms, state: &mut page.state}.set_inner_html(host, source);

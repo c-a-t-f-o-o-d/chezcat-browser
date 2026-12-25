@@ -57,7 +57,7 @@ impl Bridge<'_>{
   let mut ancestor=Some(parent);let mut parent_depth=0usize;
   while let Some(node)=ancestor{self.state.work(1)?;parent_depth=parent_depth.checked_add(1).ok_or("Native move depth overflow.")?;ancestor=self.doc.nodes.parent(node);}
   if parent_depth.saturating_add(depth)>dom_tree::MAX_DOM_DEPTH{return Err("Native move exceeds represented DOM depth.".into());}
-  self.validate_svg_edge(node_handle(parent),handle)?;self.validate_button_children(parent,&descendants)?;self.validate_resource_children(parent,&descendants)?;
+  self.validate_svg_edge(node_handle(parent),handle)?;self.validate_button_children(parent,&descendants)?;self.validate_resource_children(parent,&descendants)?;self.validate_source_parent(parent,&[child])?;
   let plan=self.prepare_select_form_change(None,&[(child,Some(parent))])?;
   let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(plan.retained_bytes).ok_or("Native move control storage exhausted.")?;
   let(growth,bytes)=if old==parent{(None,0)}else{retained_storage::grow(&self.doc.nodes[parent].children,1,available)?};
@@ -68,7 +68,7 @@ impl Bridge<'_>{
   let at=at-usize::from(old==parent&&old_slot<at);
   let copies=work.checked_add(if growth.is_some(){self.doc.nodes[parent].children.len()}else{0}).and_then(|n|n.checked_mul(size_of::<usize>())).and_then(|n|n.checked_add(plan.retained_bytes)).ok_or("Native move copy overflow.")?;
   self.state.prepare_range_changes(2,descendants.len())?;
-  let followers=self.prepare_followers(&descendants,Some(parent))?;
+  let followers=self.prepare_followers(&forms::ContentChange{nodes:&descendants,parent:Some(parent),source:Some(old),at_once:true,..Default::default()})?;
   self.state.replace_storage(0,bytes.checked_add(plan.retained_bytes).ok_or("Native move storage overflow.")?,copies)?;
   // All admission is complete. Preserve connected state, frame contexts,
   // loaded resources and editor identities; publish only topology and metadata.

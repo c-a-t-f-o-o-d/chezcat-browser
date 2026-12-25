@@ -73,7 +73,7 @@ fn form_tree_explicit_external_owner_and_duplicate_ids_remain_atomic_refusals() 
 }
 
 #[test]
-fn form_tree_keeps_foreign_and_unsupported_resource_descendants_guarded() {
+fn form_tree_keeps_foreign_forms_guarded_and_moves_grouping_descendants() {
     {
         let (mut doc,mut forms,mut page)=fixture(SOURCE);
         run(&mut doc,&mut forms,&mut page,"var blocked=document.createElementNS('urn:foreign','form');");
@@ -82,11 +82,8 @@ fn form_tree_keeps_foreign_and_unsupported_resource_descendants_guarded() {
         assert_eq!(format!("{:?}",doc.nodes),before);
     }
     for tag_name in ["object","fieldset","legend"] {
-        let (mut doc,mut forms,mut page)=fixture(&format!("<html><body><form id=blocked><{tag_name}></{tag_name}></form><div id=mount></div></body></html>"));
-        let before=format!("{:?}",doc.nodes);
-        let error=page.runtime.execute("document.getElementById('mount').appendChild(document.getElementById('blocked'));",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();
-        assert!(error.contains("DOM tree mutation"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);
-        page.begin_job();run(&mut doc,&mut forms,&mut page,"var fresh=document.createElement('form');document.getElementById('mount').appendChild(fresh);if(!fresh.isConnected)throw 'resource refusal recovery';");
+        let (mut doc,mut forms,mut page)=fixture(&format!("<html><body><form id=whole><{tag_name} id=inside></{tag_name}></form><div id=mount></div></body></html>"));
+        run(&mut doc,&mut forms,&mut page,"var whole=document.getElementById('whole'),inside=document.getElementById('inside'),mount=document.getElementById('mount');if(mount.appendChild(whole)!==whole||whole.parentNode!==mount||inside===null||inside.parentNode!==whole||document.getElementById('inside')!==inside)throw 'form with its content moves';mount.removeChild(whole);if(inside.isConnected||inside.parentNode!==whole)throw 'form with its content leaves';");
     }
 }
 

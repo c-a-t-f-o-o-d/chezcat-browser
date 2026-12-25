@@ -409,7 +409,7 @@ fn inner_html_rejection_keeps_tree_forms_resources_and_retained_storage() {
     let before = bridge.doc.nodes.len();
     let children = bridge.doc.nodes[root].children.clone();
     // Radio groups still need separate native admission and rollback semantics.
-    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<link rel=stylesheet href=x>","<iframe></iframe>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
+    for source in ["<input type=radio value=new>","<fieldset><template></template></fieldset>","<link rel=stylesheet href=x>","<iframe></iframe>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
         assert!(bridge.set_inner_html(root, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), before, "{source}");
         assert_eq!(bridge.doc.nodes[root].children, children, "{source}");
@@ -645,7 +645,7 @@ var detached=document.createElement('div'),connected=document.getElementById('ro
         page.begin_job();
         page.runtime.execute(&format!("var checked={target},retained=checked.firstChild,before=checked.innerHTML;"),
             &mut Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap();
-        for markup in ["<section><object>A</section>", "<button><object>A</object></button>"] {
+        for markup in ["<section><base>A</section>", "<button><base>A</button>"] {
             page.begin_job();let tree=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
             let error=page.runtime.execute(&format!("checked.innerHTML='{markup}';"),
                 &mut Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();
@@ -694,7 +694,7 @@ verify(detached);verify(connected);
             &mut Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap();
         let deep = format!("<span>A<section>B</span>C</section>D{}", "<div>".repeat(200));
         for (markup, expected) in [
-            ("<select><option><span>A</span></option></select><form></form>", "HTML fragment replacement of native controls/forms or unsupported resources is not implemented."),
+            ("<select><option><span>A</span></option></select><form><template></template></form>", "HTML fragment replacement of native controls/forms or unsupported resources is not implemented."),
             (deep.as_str(), "HTML fragment depth limit reached."),
         ] {
             page.begin_job();

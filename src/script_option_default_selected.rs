@@ -27,7 +27,7 @@ impl Bridge<'_>{
   if !script_attr::html_option_default_selected_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),name){return Ok(None);}
   self.state.work(self.forms.controls.len())?;let mut target=None;
   for (&select,control) in &self.forms.controls{if let Some(state)=&control.select{self.state.work(state.options.len())?;for(option,entry)in state.options.iter().enumerate(){if entry.node==node{target=Some((select,option));}}}}
-  script_text_content::deadline(self.state)?;let Some((select,option))=target else{return Ok(None);};
+  script_text_content::deadline(self.state)?;let Some((select,option))=target else{self.forms.settle_loose_option(node);return Ok(None);};
   self.state.work(self.forms.default_scan_work())?;
   let present=value.is_some();let control=&self.forms.controls[&select];let state=control.select.as_ref().unwrap();
   let selected=if state.options[option].dirty_selected||state.options[option].default_selected==present{state.selected}else if present{Some(option)}else if state.selected==Some(option){state.options.iter().position(|entry|!entry.disabled)}else{state.selected.or_else(||state.options.iter().position(|entry|!entry.disabled))};

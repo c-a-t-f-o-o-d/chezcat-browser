@@ -61,7 +61,7 @@ pub(super) fn exposes_inert_host(name: &str, namespace: crate::html::Namespace) 
 
 pub(super) fn exposes_query_host(name: &str, namespace: crate::html::Namespace) -> bool {
     exposes_inert_host(name, namespace)
-        || name == "noscript" && namespace == crate::html::Namespace::Html
+        || matches!(name, "noscript" | "object") && namespace == crate::html::Namespace::Html
 }
 
 fn common_node_property(name: &str) -> bool {
@@ -931,7 +931,14 @@ impl Bridge<'_> {
             script_text_content::deadline(self.state)?;
             Some(self.forms.prepare_created_textarea(node)?)
         } else { None };
-        let native_bytes = textarea.as_ref().map_or(0, |plan| plan.retained_bytes);
+        let list = namespace == crate::html::Namespace::Html && matches!(&kind, NodeKind::Element { tag, .. } if tag == "select");
+        if list {
+            self.state.work(self.forms.default_scan_work())?;
+            script_text_content::deadline(self.state)?;
+            self.forms.admit_lists(self.doc, 1, 0, &[])?;
+        }
+        let native_bytes = textarea.as_ref().map_or(0, |plan| plan.retained_bytes)
+            .saturating_add(if list { forms::LIST_BYTES } else { 0 });
         let bytes = bytes.checked_add(native_bytes).ok_or("DOM/native payload allowance overflow.")?;
         // Reserve every owner container before bytes or a native identity are published.
         let remaining = self.state.retained_limit.saturating_sub(self.state.retained);
@@ -953,6 +960,7 @@ impl Bridge<'_> {
         self.state.dom.created.insert(node);
         self.state.detached_nodes.insert(node);
         if let Some(plan) = textarea { plan.commit(self.forms); }
+        if list { self.forms.add_list(self.doc, node); }
         Ok(Value::Host(handle))
     }
 
@@ -992,21 +1000,12 @@ impl Bridge<'_> {
         let mut current = Some(node);
         while let Some(index) = current {
             self.state.work(1)?;
-            if self.forms.controls.contains_key(&index) && caption_owner != Some(index)
+            // Lists and text areas follow their content.
+            if self.forms.controls.contains_key(&index) && !matches!(tag(self.doc, index), "select" | "textarea") && caption_owner != Some(index)
                 && !(button_text_data && !crossed_noscript
                     && tag(self.doc, index) == "button")
                 || tag(self.doc, index) == "input"
-                || matches!(
-                    svg_dom::change_name(self.doc, index),
-                    "title"
-                        | "iframe"
-                        | "object"
-                        | "select"
-                        | "option"
-                        | "textarea"
-                        | "video" | "audio" | "source"
-                )
-                || tag(self.doc, index) == "optgroup" && self.doc.nodes[index].namespace != crate::html::Namespace::Html
+                || matches!(svg_dom::change_name(self.doc, index), "iframe" | "video" | "audio" | "source")
                 || tag(self.doc, index) == "noscript" && self.doc.scripting_enabled
                     && (!passive_text || !self.movable_noscript_host(index)?)
             {
@@ -1074,27 +1073,11 @@ impl Bridge<'_> {
                 self.state.work(work)?;self.state.copies(copy)?;
                 forms::validate_button_caption(self.doc,node)?;
             }
-            let select_branch = self.owned_select_member(root, node);
-            let owned_select = matches!(name, "select" | "option" | "optgroup") && select_branch;
-            let select_hr = name == "hr" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && self.doc.nodes[node].children.is_empty()
-                && self.doc.nodes.parent(node).is_some_and(|parent|tag(self.doc,parent)=="select"
-                    && self.doc.nodes[parent].namespace==crate::html::Namespace::Html);
-            if select_branch && matches!(&self.doc.nodes[node].kind, NodeKind::Element { .. })
-                && !matches!(name, "select" | "option" | "optgroup") && !select_hr {
-                return Err("Moving nonconventional select descendants or resources is not implemented.".into());
-            }
-            if forms::kind(self.doc, node).is_some() && !owned_select && !self.hidden_input(node) && !self.owned_fragment_text_input(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.fresh_text_input(node) && !self.created_file_input(node) && !self.native_button(node) && !self.fresh_button(node)
-                || matches!(
-                    name,
-                    "html"
-                        | "fieldset"
-                        | "legend"
-                        | "object"
-                        | "embed"
-                )
+            if forms::kind(self.doc, node).is_some() && !matches!(name, "select" | "textarea") && !self.hidden_input(node) && !self.owned_fragment_text_input(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.fresh_text_input(node) && !self.created_file_input(node) && !self.native_button(node) && !self.fresh_button(node)
+                || name == "html"
                 // The image of a picture depends on its sources.
-                || name == "source" && (node == root || !self.doc.nodes.parent(node).is_some_and(|parent| self.media_interface_receiver(node_handle(parent))))
+                || name == "source" && node != root && self.doc.nodes.parent(node).is_some_and(|parent| tag(self.doc, parent) == "picture"
+                    && self.doc.nodes[parent].children.iter().any(|&child| tag(self.doc, child) == "img"))
                 || name == "video" && self.unowned_created_video(node)
                 // Native form ownership is staged by the existing subtree
                 // transaction. Foreign hosts and explicit external form-ID
@@ -1103,7 +1086,6 @@ impl Bridge<'_> {
                 || name=="template"&&!self.doc.is_template(node)
                 || name == "meta" && !allow_referrer
                 || name == "style" && !direct_style
-                || (name=="option" || name=="optgroup" && self.doc.nodes[node].namespace!=crate::html::Namespace::Html) && !owned_select
                 || blocked_noscript
                 || name == "script" && !html_script_element(self.doc, node)
                 || name == "link" && !self.dom_stylesheet(node)
@@ -1255,6 +1237,7 @@ impl Bridge<'_> {
                     || tag(self.doc, node) == "link" || self.created_frame(node)) {
             return Err("replaceChild in foreign, script, stylesheet or frame contexts is not implemented; no tree was changed.".into());
         }
+        self.validate_source_parent(parent, &[child])?;
         if tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
             return Err("Dynamic picture image selection is not implemented.".into());
         }
@@ -1363,9 +1346,9 @@ impl Bridge<'_> {
         let scripts_staged = changed_scripts && self.stage_inserted_dynamic_scripts(connecting, &text_parents)?;
         let mut gone = outgoing_nodes.clone();
         gone.retain(|node| !incoming_set.contains(node));
-        let mut moved = outgoing_nodes.clone();
-        moved.extend(incoming_nodes.iter().copied().filter(|node| !outgoing_nodes.contains(node)));
-        let followers = self.prepare_followers(&moved, Some(parent))?;
+        let mut moved = gone.clone();
+        moved.extend(&incoming_nodes);
+        let followers = self.prepare_followers(&forms::ContentChange { nodes: &moved, leaving: gone.len(), parent: Some(parent), source: source_parent, ..Default::default() })?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if let (Some(source),Some(index))=(source_parent,source_position) {self.state.ranges_remove(source,index,1,&incoming_nodes);}
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
@@ -1504,49 +1487,25 @@ impl Bridge<'_> {
         }
         if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
         let old_parent = self.doc.nodes.parent(child);
-        let first_select = self.prepare_select_option_change(parent, child, method, reference)?;
-        let first_select_edge = first_select.is_some();
-        // Construct one original OPTION text leaf before admitting the option.
-        // No existing native option, connected/inert tree or resource is bypassed.
-        let fresh_option_text = matches!(method,"appendChild"|"insertBefore") && reference.is_none()
-            && self.doc.kind==crate::html::DocumentKind::Html
-            && self.doc.nodes[parent].namespace==crate::html::Namespace::Html && tag(self.doc,parent)=="option"
-            && self.state.dom.created.contains(&parent) && !self.doc.nodes.connected(parent)
-            && self.doc.nodes.parent(parent).is_none() && self.state.detached_nodes.contains(&parent)
-            && self.doc.nodes[parent].children.is_empty() && old_parent.is_none() && self.is_native_leaf_text(child)
-            && self.inert_node_type(node_handle(parent)).is_none();
-        let caption_owner = caption_owner.filter(|_| !first_select_edge && !fresh_option_text);
         if caption_owner.is_some() {
             self.checked_replacement_ancestors(parent, self.is_native_leaf_text(child), caption_owner)?;
-        } else if !first_select_edge && !fresh_option_text {
+        } else {
             self.text_child_mutation_ancestors(parent, child)?;
         }
         // Moving Text from an eligible script can run the original source
         // at the removal hook, before inserting at the destination.
-        if let Some(source) = old_parent.filter(|_| method != "removeChild" && !first_select_edge) {
-            // The native capability checked both source and destination for
-            // admitted OPTION/category moves. Other sources retain this guard.
+        if let Some(source) = old_parent.filter(|_| method != "removeChild") {
             if source != parent || caption_owner.is_none() {
                 self.text_child_mutation_ancestors(source, child)?;
             }
         }
-        let (descendants, depth, referrer_policy) = if first_select_edge {
-            // The prepared capability admits OPTION leaves or one OPTGROUP
-            // level. Every descendant participates in connection/range hooks.
-            let group=tag(self.doc,child)=="optgroup";
-            let leaves=&self.doc.nodes[child].children;
-            let count=1+leaves.len()+if group{leaves.iter().map(|&n|self.doc.nodes[n].children.len()).sum::<usize>()}else{0};
-            self.state.work(count)?;self.state.copies(count*size_of::<usize>())?;
-            let mut nodes=Vec::new();nodes.try_reserve_exact(count).map_err(|_|"Cannot reserve SELECT descendants.")?;
-            nodes.push(child);nodes.extend_from_slice(leaves);
-            if group{for &option in leaves{nodes.extend_from_slice(&self.doc.nodes[option].children);}}
-            (nodes, if group{3}else if leaves.is_empty(){1}else{2}, None)
-        } else if method == "removeChild" {
+        let (descendants, depth, referrer_policy) = if method == "removeChild" {
             (self.leaving_child(child)?, 0, None)
         } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_resource_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
+        if method != "removeChild" { self.validate_source_parent(parent, &[child])?; }
         if method != "removeChild" && tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
             return Err("Dynamic picture image selection is not implemented.".into());
         }
@@ -1569,8 +1528,7 @@ impl Bridge<'_> {
         let sheets=self.prepare_style_transfers(&descendants,&[],connected)?;
         let image_plans = self.prepare_image_connections(&descendants, connected)?;
         let frames = self.prepare_blank_frames(&descendants, connected, parent)?;
-        let form_plan = match first_select { Some(plan) => plan,
-            None => self.prepare_select_form_change(None, &[(child, if method == "removeChild" { None } else { Some(parent) })])? };
+        let form_plan = self.prepare_select_form_change(None, &[(child, if method == "removeChild" { None } else { Some(parent) })])?;
         let (child_growth, child_bytes) = if method=="removeChild" || old_parent==Some(parent) { (None, 0) } else {
             let available = self.state.retained_limit.saturating_sub(self.state.retained)
                 .checked_sub(form_plan.retained_bytes).and_then(|bytes| bytes.checked_sub(caption_growth))
@@ -1598,7 +1556,8 @@ impl Bridge<'_> {
         let connecting = if connected { descendants.as_slice() } else { &[] };
         let scripts_staged = changed_scripts && self.stage_inserted_dynamic_scripts(connecting, &text_parents)?;
         let player = if connected { self.created_player(&descendants) } else { None };
-        let followers = self.prepare_followers(&descendants, Some(parent))?;
+        let leaving = if method == "removeChild" { descendants.len() } else { 0 };
+        let followers = self.prepare_followers(&forms::ContentChange { nodes: &descendants, leaving, parent: Some(parent), source: old_parent, ..Default::default() })?;
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         self.doc.nodes.grow_children(parent, child_growth);
@@ -1705,18 +1664,12 @@ impl Bridge<'_> {
             }
             self.state.prepare_pi_invalidation()?;
             let renders_text = matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_));
-            let option = self.option_character_data_owner(node)?;
-            if option.is_none() { self.checked_replacement_ancestors(node, true, None)?; }
+            self.checked_replacement_ancestors(node, true, None)?;
             let text = if matches!(value, Value::Null) && property != "data" {
                 DomString::new()
             } else {
                 self.dom_text(value)?
             };
-            let option_content = option.map(|option|self.prepare_option_content(option,&text)).transpose()?.flatten();
-            let option_bytes = option_content.as_ref().map_or(0,|plan|plan.bytes);
-            if option_bytes!=0 && self.state.retained.checked_add(text.capacity()).and_then(|n|n.checked_add(option_bytes)).is_none_or(|n|n>self.state.retained_limit) {
-                return Err("CharacterData OPTION combined scratch allowance exhausted.".into());
-            }
             // The label of a native button is the text inside it.
             let mut labelled = false;
             let mut ancestor = if renders_text { self.doc.nodes.parent(node) } else { None };
@@ -1729,11 +1682,13 @@ impl Bridge<'_> {
                 ancestor = self.doc.nodes.parent(index);
             }
             self.state.prepare_range_changes(1,0)?;
-            let styles = self.prepare_style_updates(&[node], None)?;
+            let followers = if renders_text {
+                let change = forms::ContentChange { parent: self.doc.nodes.parent(node), text: Some(&text), edited: Some(node), ..Default::default() };
+                Some(self.prepare_followers(&change)?)
+            } else { None };
             self.state.replace_storage(old_bytes, text.capacity(), text.used_bytes())?;
             if let Some((offset,removed,inserted))=splice{self.state.ranges_splice_data(object,offset,removed,inserted);}else{self.state.ranges_replace_data(node);}
             self.doc.nodes.set_text(node, text).expect("character data was checked above");
-            if let Some(plan) = option_content { plan.commit(self.forms); }
             let mut ancestor = if labelled { self.doc.nodes.parent(node) } else { None };
             while let Some(index) = ancestor {
                 if self.native_button(index) {
@@ -1744,7 +1699,7 @@ impl Bridge<'_> {
             }
             self.state.dom_committed();
             self.state.invalidate_pi_attributes(object);
-            self.commit_style_updates(styles);
+            if let Some(followers) = followers { self.commit_followers(followers, &[]); }
             if self.doc.nodes.connected(node) && renders_text {
                 self.state.layout_changed();
                 if let Some(parent) =
@@ -1976,7 +1931,7 @@ mod button_text_mutation_tests {
     use super::*;
 
     #[test]
-    fn native_button_leaf_text_data_mutates_without_relaxing_textarea_guard() {
+    fn native_button_and_textarea_text_data_mutate_their_controls() {
         let mut doc = crate::html::parse("<html><body><button id=go type=button>Old<span>Nested</span></button><textarea id=guard>Text</textarea></body></html>");
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
@@ -1990,11 +1945,11 @@ mod button_text_mutation_tests {
         let spliced = page.console_eval(&mut doc, &mut forms, "leaf.replaceData(0,5,'Set ');nested.appendData('!');leaf.nodeValue+='to ';");
         assert_eq!(spliced.errors, 0, "{}", page.report());
         assert_eq!(forms.controls[&go].caption, "Set to Changed!");
-        let before = format!("{:?}", doc.nodes);
-        let refused = page.console_eval(&mut doc, &mut forms,
-            "document.getElementById('guard').firstChild.data='Changed';");
-        assert_eq!(refused.errors, 1);
-        assert_eq!(format!("{:?}", doc.nodes), before);
+        let area = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("guard")).unwrap();
+        let written = page.console_eval(&mut doc, &mut forms,
+            "var area=document.getElementById('guard'),text=area.firstChild;text.data='Changed';if(area.defaultValue!=='Changed'||area.value!=='Changed'||area.firstChild!==text)throw 'text area text';area.value='typed';text.data='Later';if(area.defaultValue!=='Later'||area.value!=='typed')throw 'edited text area';");
+        assert_eq!(written.errors, 0, "{}", page.report());
+        assert_eq!(forms.controls[&area].value.text(), "typed");
     }
 }
 

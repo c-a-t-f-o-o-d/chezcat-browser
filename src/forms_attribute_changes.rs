@@ -77,9 +77,11 @@ impl Forms {
             "required" => control.required = doc.attr(node, "required").is_some(),
             "multiple" | "size" if tag(doc, node) == "select" => {
                 let Some(kind) = kind(doc, node).filter(|&kind| kind != control.kind) else { return };
+                self.release_options(doc, node);
                 let Some(old) = self.controls.remove(&node) else { return };
                 let mut totals = (0, 0);
                 self.add_control(doc, node, kind, old.owner, doc.nodes.parents(), &mut totals);
+                self.collect_options(node);
                 if let Some(control) = self.controls.get_mut(&node) { control.group_root = old.group_root; }
             }
             _ => {}

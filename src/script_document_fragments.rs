@@ -66,7 +66,7 @@ impl Bridge<'_> {
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[parent]) && !self.fragment_receiver(node_handle(parent)) {
             return Err("Fragment insertion requires a known HTML, SVG or fragment container; no tree was changed.".into());
         }
-        if matches!(tag(self.doc,parent),"link"|"iframe"|"select"|"option"|"optgroup") {
+        if matches!(tag(self.doc,parent),"link"|"iframe") {
             return Err("Fragment insertion into resource or native-control interiors is not implemented; no tree was changed.".into());
         }
         let source_parent=if fragment{Some(donor)}else{self.doc.nodes.parent(donor)};
@@ -121,6 +121,7 @@ impl Bridge<'_> {
                 incoming.push(node);
             }
         }
+        self.validate_source_parent(parent, &roots)?;
         if tag(self.doc,parent)=="picture" && roots.iter().any(|&node|tag(self.doc,node)=="img") {
             return Err("Dynamic picture image selection is not implemented; no tree was changed.".into());
         }
@@ -184,7 +185,7 @@ impl Bridge<'_> {
         let mut moved = gone.clone();
         moved.try_reserve(incoming.len()).map_err(|_| "Cannot reserve the moved nodes.")?;
         moved.extend(&incoming);
-        let followers = self.prepare_followers(&moved, Some(parent))?;
+        let followers = self.prepare_followers(&forms::ContentChange { nodes: &moved, leaving: gone.len(), parent: Some(parent), source: source_parent, ..Default::default() })?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if all {self.state.ranges_remove(parent,0,old_count,&outgoing);}
         if fragment{self.state.ranges_remove(donor,0,roots.len(),&incoming);}

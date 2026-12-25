@@ -251,7 +251,8 @@ impl Bridge<'_> {
             } else {
                 0
             });
-            let styles = self.prepare_style_updates(&[], Some(parent)).map_err(storage)?;
+            let change = forms::ContentChange { parent: Some(parent), text: Some(&text), ..Default::default() };
+            let followers = self.prepare_followers(&change).map_err(storage)?;
             self.state
                 .replace_storage(0, bytes, moved.saturating_mul(size_of::<usize>()))
                 .map_err(storage)?;
@@ -271,7 +272,7 @@ impl Bridge<'_> {
                 self.state.layout_changed();
             }
             self.state.dirty = true;
-            self.commit_style_updates(styles);
+            self.commit_followers(followers, &[]);
         }
         self.state.ranges_insert_handle(dest.parent, dest.gap, 1);
         self.state.dom_committed();
