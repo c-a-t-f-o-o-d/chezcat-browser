@@ -38,7 +38,7 @@ const fn handler(index: usize) -> Member<Handles> {
 
 pub(super) static ANIMATION: Interface<Handles> = Interface {
     name: "SVGAnimationElement",
-    parent: Parent::Named("SVGElement"),
+    parent: Parent::Described(&script_foreign_element::SVG),
     exposed: Exposure::WINDOW,
     secure_context: false,
     is: |bridge, object| bridge.svg_element(object).is_some_and(|node| bridge.doc.is_animation(node)),

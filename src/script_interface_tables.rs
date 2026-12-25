@@ -6,7 +6,8 @@ use crate::javascript::ScriptedOperation;
 use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT,
-    &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT, &script_svg_text::CONTENT];
+    &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT, &script_svg_text::CONTENT,
+    &script_foreign_element::SVG, &script_foreign_element::MATHML];
 
 /// Interfaces whose objects are handles to nodes and other native objects.
 pub(super) struct Handles;
@@ -70,7 +71,7 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
         Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
-        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || integer(&value) || value.nullable).then_some("this conversion"),
+        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || value.nullable).then_some("this conversion"),
     }
 }
 
@@ -218,6 +219,13 @@ pub(super) struct Assigned { described: &'static Described, readonly: bool, valu
 impl Assigned {
     pub(super) fn text(&self) -> bool { self.value.is_some_and(|value| value.step == Step::String(Type::DomString)) }
 
+    /// The integer type that an assigned value is converted to.
+    fn integer(&self) -> Option<Type> {
+        match self.value?.step { Step::Number(ty @ Type::Integer(_)) => Some(ty), _ => None }
+    }
+
+    pub(super) fn number(&self) -> bool { self.integer().is_some() }
+
     pub(super) fn check(&self, bridge: &Bridge<'_>, object: u32, value: &Value) -> Result<(), Refusal> {
         if self.readonly { return Err(("TypeError", format!("{} is read-only.", self.described.entry.member.name))); }
         self.described.check(bridge, object, std::slice::from_ref(value))
@@ -225,6 +233,10 @@ impl Assigned {
 
     pub(super) fn run(&self, bridge: &mut Bridge<'_>, object: u32, value: Value) -> Result<(), String> {
         if self.readonly { return Err(format!("{} is read-only.", self.described.entry.member.name)); }
+        let value = match self.integer() {
+            Some(ty) => Value::Number(ty.integer(value.to_number()).ok_or_else(|| format!("{} requires a number in range.", self.described.entry.member.name))?),
+            None => value,
+        };
         self.described.run(bridge, object, &[value]).map(|_| ())
     }
 }

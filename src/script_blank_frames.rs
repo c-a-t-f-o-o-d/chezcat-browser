@@ -181,6 +181,7 @@ impl Bridge<'_> {
             if node.namespace==crate::html::Namespace::Html {
                 self.frame_concrete_html_interface(handle).unwrap_or("HTMLElement")
             } else if node.namespace==crate::html::Namespace::Svg {"SVGElement"}
+            else if crate::html::is_mathml(node) {"MathMLElement"}
             else {"Element"}
         } else {"Node"})
     }

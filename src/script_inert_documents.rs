@@ -364,6 +364,7 @@ impl Bridge<'_> {
                     NodeKind::Element { tag, .. } => match node.namespace {
                         crate::html::Namespace::Html => crate::javascript::ordinary_html_interface(tag).unwrap_or("HTMLElement"),
                         crate::html::Namespace::Svg => "SVGElement",
+                        _ if crate::html::is_mathml(node) => "MathMLElement",
                         _ => "Element",
                     },
                     NodeKind::Text(_) => "Text",

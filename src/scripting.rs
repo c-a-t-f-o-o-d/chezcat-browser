@@ -5042,7 +5042,7 @@ impl Host for Bridge<'_> {
             || self.canvas_context_receiver(object) || self.class_list_receiver(object)
             || self.video_interface_receiver(object) || self.audio_interface_receiver(object) || self.fragment_receiver(object)
             || self.node_list_receiver(object) || self.collection_receiver(object) || self.named_map_receiver(object) || self.concrete_html_interface(object).is_some()
-            || self.style_interface_receiver(object, true)
+            || self.style_interface_receiver(object, true) || self.mathml_element(object)
             || self.slottable(object) == Some(Slottable::Text)
             || self.comment_receiver(object)
             || self.processing_instruction_receiver(object) || self.doctype_receiver(object)
@@ -5148,7 +5148,7 @@ impl Host for Bridge<'_> {
                     else if tag(self.doc,node)=="img" {(IMAGE_FACTORY,"Image")} else {(WINDOW,"HTMLElement")}
                 } else if self.doc.nodes[node].namespace==crate::html::Namespace::Svg {
                     (WINDOW, script_svg_time::interface(tag(self.doc, node)))
-                } else {(WINDOW,"Element")}
+                } else if crate::html::is_mathml(&self.doc.nodes[node]) {(WINDOW,"MathMLElement")} else {(WINDOW,"Element")}
             } else if self.fragment_receiver(object) {(WINDOW,"DocumentFragment")}
             else if matches!(self.doc.nodes[node].kind,NodeKind::Text(_)) {(WINDOW,"Text")}
             else if matches!(self.doc.nodes[node].kind,NodeKind::Cdata(_)){(WINDOW,"CDATASection")}
@@ -6074,6 +6074,7 @@ impl Host for Bridge<'_> {
     fn run_native_microtask(&mut self,ticket:u64)->Result<(),String>{self.run_media_microtask(ticket)}
 
     fn number_setter(&self, object: u32, property: &str) -> bool {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.number(); }
         if self.li_value_member(object,property){return true;}
         if self.pre_width_member(object,property){return true;}
         if self.textarea_dimensions_member(object,property){return true;}
@@ -7339,7 +7340,7 @@ impl Host for Bridge<'_> {
         if method=="pause" && self.media_element_receiver(object) && (!self.state.enabled || !self.doc.scripting_enabled) {return Err(("InvalidStateError","Scripting is disabled.".into()));}
         if object==WINDOW && method=="requestAnimationFrame" && !matches!(args.first(),Some(Value::Function(_))) {return Err(("TypeError","requestAnimationFrame requires a callable callback.".into()));}
         if self.event_target_interface(object)
-            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent"|"TimeEvent")
+            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"MathMLElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent"|"TimeEvent")
                 || crate::javascript::SVG_INTERFACES.iter().any(|&(name, _)| name == method)
                 || crate::javascript::ORDINARY_HTML_SUBCLASSES.iter().any(|&(_, name)| name == method))
         {

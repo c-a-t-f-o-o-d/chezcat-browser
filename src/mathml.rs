@@ -42,15 +42,6 @@ pub(crate) fn element(doc: &Document, node: usize) -> Option<&str> {
     }
 }
 
-/// Elements that scripts may create as live page nodes.
-pub(crate) fn dom_name(tag: &str, names: &[crate::html::element_names::ExpandedElementName]) -> bool {
-    matches!(crate::html::element_names::namespace(Namespace::Other, names),
-        Ok(crate::html::element_names::NamespaceRef::Owned(uri)) if *uri == *NAMESPACE)
-        && matches!(tag, "annotation" | "annotation-xml" | "maction" | "math" | "menclose" | "merror" | "mfenced" | "mfrac" | "mi"
-            | "mmultiscripts" | "mn" | "mo" | "mover" | "mpadded" | "mphantom" | "mprescripts" | "mroot" | "mrow" | "ms" | "mspace"
-            | "msqrt" | "mstyle" | "msub" | "msubsup" | "msup" | "mtable" | "mtd" | "mtext" | "mtr" | "munder" | "munderover" | "none" | "semantics")
-}
-
 /// Attributes that only change how a formula is laid out or described.
 pub(crate) fn dom_attribute(doc: &Document, node: usize, name: &str) -> bool {
     element(doc, node).is_some() && matches!(name, "accent" | "accentunder" | "actiontype" | "align" | "alttext" | "bevelled" | "close"

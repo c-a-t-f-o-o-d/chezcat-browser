@@ -60,6 +60,7 @@ fn a_description_that_the_binding_calls_cannot_serve_is_refused() {
         Member::read_only("size", Type::DOUBLE, NOTHING),
         Member::attribute("width", Type::DOUBLE, NOTHING, NOTHING),
         Member::attribute("count", Type::LONG, NOTHING, NOTHING),
+        Member::attribute("perhaps", Type::Nullable(&Type::LONG), NOTHING, NOTHING),
         Member::attribute("title", Type::DomString, NOTHING, NOTHING),
         Member::attribute("hint", Type::Nullable(&Type::DomString), NOTHING, NOTHING),
         Member::attribute_with("list", Type::Interface("DOMTokenList"), NOTHING, Assignment::Forward("value")),
@@ -69,5 +70,5 @@ fn a_description_that_the_binding_calls_cannot_serve_is_refused() {
     let lacks = |member: &str, what: &str| format!("Sample.{member}: the binding calls lack {what}");
     assert_eq!(refused(&OPERATIONS), [lacks("A", "constants"), lacks("wide", "this conversion"), lacks("either", "this conversion"), lacks("optional", "this conversion"),
         lacks("overloads", "overloads and variadic arguments"), lacks("more", "overloads and variadic arguments"), lacks("numbers", "overloads and variadic arguments"), lacks("secure", "exposure"), lacks("fixed", "this place")]);
-    assert_eq!(refused(&ATTRIBUTES), [lacks("width", "this conversion"), lacks("count", "this conversion"), lacks("hint", "this conversion"), lacks("list", "this assignment"), lacks("self", "this assignment")]);
+    assert_eq!(refused(&ATTRIBUTES), [lacks("width", "this conversion"), lacks("perhaps", "this conversion"), lacks("hint", "this conversion"), lacks("list", "this assignment"), lacks("self", "this assignment")]);
 }

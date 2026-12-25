@@ -3,6 +3,8 @@
 #[cfg(test)]
 #[path="script_native_dom_string_tests.rs"]
 mod native_dom_string_tests;
+#[path = "script_foreign_element.rs"]
+mod script_foreign_element;
 #[path = "script_dom_compat.rs"]
 mod dom_compat;
 #[cfg(test)]
