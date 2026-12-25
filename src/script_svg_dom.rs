@@ -1,7 +1,7 @@
 //! Namespace-preserving passive SVG edges and shared transfer admission.
 use super::*;
 
-pub(super) use crate::html::{foreign_data, writable_foreign_attribute};
+pub(super) use crate::html::foreign_data;
 
 /// The name that decides how a change of the tree treats an element. The title
 /// of a drawing is ordinary text, unlike the title of the page.
@@ -66,8 +66,8 @@ impl Bridge<'_> {
         if !crate::html::svg_dom_transfer(&self.doc.nodes[node]) {
             // Unsupported graphics are inert data. They stay unpainted wherever
             // they go, so only active content prevents moving them.
-            let NodeKind::Element { tag, attrs, .. } = &self.doc.nodes[node].kind else { return Ok(()); };
-            if tag != "script" && !attrs.iter().any(|attr| crate::html::handler_name(&attr.name)) { return Ok(()); }
+            let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind else { return Ok(()); };
+            if tag != "script" { return Ok(()); }
             return Err("SVG transfer requires supported passive namespace/attributes and local references.".into());
         }
         if let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind {

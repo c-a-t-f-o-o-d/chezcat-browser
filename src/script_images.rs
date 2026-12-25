@@ -170,38 +170,39 @@ impl Page {
 impl Bridge<'_> {
     pub(super) fn validate_plain_image(&mut self, node: usize) -> Result<(), String> {
         self.state.rebuild(self.doc)?;
-        // Without any SOURCE children, a picture uses the IMG fallback.
-        // Keep responsive selection and foreign or inactive trees separate.
-        let mut needs_selection = false;
-        if let Some(parent) = self.doc.nodes.parent(node).filter(|&p| tag(self.doc, p) == "picture") {
-            let picture = &self.doc.nodes[parent];
-            self.state.work(picture.children.len())?;
-            needs_selection = picture.namespace != crate::html::Namespace::Html
-                || picture.children.iter().any(|&child| tag(self.doc, child) == "source");
-        }
-        if let Some(list) = self.doc.attr(node, "srcset") {
-            self.state.work(list.len())?;
-            needs_selection |= crate::image_selection::has_srcset_tokens(list);
-        }
-        if self.doc.nodes[node].namespace != crate::html::Namespace::Html
-            || self.doc.nodes.connected(node) && !self.doc.active(node)
-            || needs_selection {
-            return Err("Dynamic image source updates for foreign, srcset or picture selection are not implemented.".into());
+        if self.doc.nodes[node].namespace != crate::html::Namespace::Html || self.doc.nodes.connected(node) && !self.doc.active(node) {
+            return Err("Dynamic image source updates for foreign or inactive elements are not implemented.".into());
         }
         Ok(())
     }
 
-    pub(super) fn image_source_change(&mut self, node: usize, value: Option<String>) -> Result<(), String> {
+    /// Whether `srcset` or a picture chooses the file. An image that a script
+    /// made shows its `src` then. A parsed one keeps the file that was chosen.
+    fn chooses_image(&mut self, node: usize) -> Result<bool, String> {
+        if let Some(parent) = self.doc.nodes.parent(node).filter(|&p| tag(self.doc, p) == "picture") {
+            let picture = &self.doc.nodes[parent];
+            self.state.work(picture.children.len())?;
+            if picture.children.iter().any(|&child| tag(self.doc, child) == "source") { return Ok(true); }
+        }
+        let Some(list) = self.doc.attr(node, "srcset") else { return Ok(false) };
+        self.state.work(list.len())?;
+        Ok(crate::image_selection::has_srcset_tokens(list))
+    }
+
+    pub(super) fn image_source_change(&mut self, node: usize, value: Option<DomString>) -> Result<(), String> {
         self.state.rebuild(self.doc)?;
         let eligible = self.doc.nodes.connected(node) || self.state.images.entries.contains_key(&node);
         if !eligible {
-            self.attribute(node, "src", value)?;
+            self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
             self.state.declined_images = self.state.declined_images.saturating_add(1);
             return Ok(());
         }
         self.validate_plain_image(node)?;
+        if !self.state.dom.created.contains(&node) && self.chooses_image(node)? {
+            return self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value);
+        }
         let change = self.prepare_image_change(node, value.as_deref(), self.doc.attr(node, "crossorigin").is_none())?;
-        self.attribute(node, "src", value)?;
+        self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
         self.commit_image_change(node, change);
         Ok(())
     }

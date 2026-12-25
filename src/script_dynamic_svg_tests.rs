@@ -27,9 +27,9 @@ fn svg_root_version_is_passive_metadata_only() {
     run(&mut doc, &mut forms, &mut page,
         "var ns='http://www.w3.org/2000/svg',xl='http://www.w3.org/1999/xlink',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path'),use=document.createElementNS(ns,'use');svg.setAttribute('version','1.1');use.setAttributeNS(xl,'href','#ytp-id-1');if(svg.getAttribute('version')!=='1.1'||svg.attributes.getNamedItem('version').value!=='1.1'||use.getAttributeNS(xl,'href')!=='#ytp-id-1'||use.attributes.getNamedItemNS(xl,'href').value!=='#ytp-id-1')throw 'SVG passive data';");
     let out = page.console_eval(&mut doc, &mut forms, "svg.setAttribute('onclick','bad()');");
-    assert_eq!(out.errors, 1, "{}", page.report());
+    assert_eq!(out.errors, 0, "{}", page.report());
     run(&mut doc, &mut forms, &mut page,
-        "if(svg.getAttribute('version')!=='1.1'||path.getAttribute('version')!==null||svg.getAttribute('onclick')!==null||use.getAttributeNS(xl,'href')!=='#ytp-id-1')throw 'atomic refusal';svg.setAttribute('version','2.0');path.setAttribute('version','1.1');use.setAttributeNS(xl,'href','https://external.test/icon.svg#x');if(svg.getAttribute('version')!=='2.0'||path.getAttribute('version')!=='1.1'||use.getAttributeNS(xl,'href')!=='https://external.test/icon.svg#x')throw 'plain data';svg.appendChild(use);document.getElementById('target').appendChild(svg);if(!svg.isConnected)throw 'SVG connection';");
+        "if(svg.getAttribute('version')!=='1.1'||path.getAttribute('version')!==null||svg.getAttribute('onclick')!=='bad()'||use.getAttributeNS(xl,'href')!=='#ytp-id-1')throw 'stored handler text';svg.setAttribute('version','2.0');path.setAttribute('version','1.1');use.setAttributeNS(xl,'href','https://external.test/icon.svg#x');if(svg.getAttribute('version')!=='2.0'||path.getAttribute('version')!=='1.1'||use.getAttributeNS(xl,'href')!=='https://external.test/icon.svg#x')throw 'plain data';svg.appendChild(use);document.getElementById('target').appendChild(svg);if(!svg.isConnected)throw 'SVG connection';");
 }
 #[test]
 fn dynamic_svg_creation_attributes_namespace_identity_and_clone_are_real() {
@@ -71,15 +71,13 @@ fn dynamic_svg_resource_namespace_and_hierarchy_refusals_are_atomic() {
     run(&mut doc,&mut forms,&mut page,"for(var name of ['script','style','iframe']){var data=document.createElementNS(ns,name),before=document.getElementById('target').childNodes.length;if(!(data instanceof SVGElement)||data.localName!==name||data.namespaceURI!==ns||data.ownerDocument!==document||data.parentNode!==null||data.isConnected)throw 'genuine opaque SVG data';var refused=false;try{document.getElementById('target').appendChild(data);}catch(e){refused=e instanceof DOMException&&e.name==='NotSupportedError';}if(!refused||data.parentNode!==null||data.ownerDocument!==document||document.getElementById('target').childNodes.length!==before)throw 'opaque SVG data does not grant native activation';}for(var name of ['foreignObject','image','animate']){var data=document.createElementNS(ns,name),target=document.getElementById('target');data.setAttribute('href','https://unrequested.test/i.png');target.appendChild(data);if(data.parentNode!==target||!data.isConnected||data.getAttribute('href')!=='https://unrequested.test/i.png')throw 'unpainted data';target.removeChild(data);}");
     for code in [
         "document.createElementNS('urn:unrelated','xml:svg');",
-        "path.setAttribute('onclick','forbidden()');",
-        "document.getElementById('target').appendChild(path);",
     ] {
         let nodes = doc.nodes.len();
         let out = page.console_eval(&mut doc, &mut forms, code);
         assert_eq!(out.errors, 1, "{code}\n{}", page.report());
         assert_eq!(doc.nodes.len(), nodes);
     }
-    run(&mut doc,&mut forms,&mut page,"if(path.parentNode!==null||path.getAttribute('onclick')!==null||use.getAttribute('href')!=='#safe'||svg.childNodes.length)throw 'refusal changed actual data';svg.appendChild(path);document.getElementById('target').appendChild(svg);if(!path.isConnected||path.namespaceURI!==ns)throw 'recovery';");
+    run(&mut doc,&mut forms,&mut page,"if(path.parentNode!==null||use.getAttribute('href')!=='#safe'||svg.childNodes.length)throw 'refusal changed actual data';svg.appendChild(path);document.getElementById('target').appendChild(svg);if(!path.isConnected||path.namespaceURI!==ns)throw 'recovery';");
     run(&mut doc,&mut forms,&mut page,"var prefixed=document.createElementNS(ns,'svg:svg');if(prefixed.namespaceURI!==ns||prefixed.prefix!=='svg'||prefixed.localName!=='svg'||prefixed.tagName!=='svg:svg'||prefixed.cloneNode().prefix!=='svg')throw 'real prefixed SVG';");
     assert!(page.take_image_changes().2.is_empty());
     assert!(page.take_dynamic_scripts().is_empty());

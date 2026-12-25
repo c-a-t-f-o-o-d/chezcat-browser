@@ -42,12 +42,16 @@ fn custom_html_attributes_keep_native_guards_and_failure_atomicity(){
     forms.script_set_value(neighbor,"edited neighbor").unwrap();
     {let e=&mut forms.controls.get_mut(&neighbor).unwrap().value;e.cursor=5;e.anchor=2;e.offset=1;}
     let e=&forms.controls[&neighbor];let editor=(e.value.text(),e.value.cursor,e.value.anchor,e.value.offset,e.dirty_value,e.owner);
-    let snapshot=format!("{:?}",doc.nodes);let retained=page.state.retained;let limit=page.state.retained_limit;let commits=page.state.dom_commits;
-    for (node,name) in [(target,"src"),(target,"onclick"),(target,"is"),(target,"http-equiv"),(target,"accept-charset"),(vector,"onclick")]{
+    let limit=page.state.retained_limit;
+    {
         let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-        assert!(bridge.public_attribute(node,AttributeName::unqualified(name.into()),Some("refused".into())).is_err(),"{name}");
-        assert_eq!(format!("{:?}",bridge.doc.nodes),snapshot);assert_eq!(bridge.state.retained,retained);assert_eq!(bridge.state.dom_commits,commits);
+        for (node,name) in [(target,"src"),(target,"onclick"),(target,"is"),(target,"http-equiv"),(target,"accept-charset"),(vector,"onclick")]{
+            bridge.public_attribute(node,AttributeName::unqualified(name.into()),Some("stored".into())).unwrap();
+            assert_eq!(bridge.doc.attr(node,name),Some("stored"));
+        }
+        assert!(!bridge.state.images.has_changes()&&bridge.state.dynamic.pending.is_empty());
     }
+    let snapshot=format!("{:?}",doc.nodes);let retained=page.state.retained;let commits=page.state.dom_commits;
     let value="q".repeat(80);let old=doc.attr(target,"panel-mode").unwrap().len();
     page.state.retained_limit=retained+value.capacity()-old-1;
     assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.public_attribute(target,AttributeName::unqualified("panel-mode".into()),Some(value.clone())).is_err());
@@ -157,12 +161,10 @@ fn custom_html_component_metadata_keeps_native_sink_refusals_atomic() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc,&mut forms,&mut page,"var component=document.createElement('state-panel');component.id='component';document.body.appendChild(component);");
     let node=doc.nodes.iter().position(|node|matches!(&node.kind,NodeKind::Element{id:Some(id),..}if id=="component")).unwrap();
-    let snapshot=format!("{:?}",doc.nodes);
-    let retained=page.state.retained;let commits=page.state.dom_commits;
+    let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
     for name in ["src","href","srcdoc","onclick","is","http-equiv","accept-charset"] {
-        let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-        assert!(bridge.public_attribute(node,AttributeName::unqualified(name.into()),Some("refused".into())).is_err(),"{name}");
-        assert_eq!(format!("{:?}",bridge.doc.nodes),snapshot);
-        assert_eq!(bridge.state.retained,retained);assert_eq!(bridge.state.dom_commits,commits);
+        bridge.public_attribute(node,AttributeName::unqualified(name.into()),Some("stored".into())).unwrap();
+        assert_eq!(bridge.doc.attr(node,name),Some("stored"));
     }
+    assert!(!bridge.state.images.has_changes()&&bridge.state.dynamic.pending.is_empty());
 }

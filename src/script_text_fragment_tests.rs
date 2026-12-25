@@ -89,7 +89,7 @@ fn text_fragment_unsupported_types_contexts_and_associations_refuse_atomically()
     let original = controls(&forms);
     {
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-        for source in ["<input type=hidden>", "<input type=radio>", "<input type=file>", "<input form=a>", "<input onclick='x=1'>", "<svg><input></svg>", "<input><link rel=stylesheet href=x>"] {
+        for source in ["<input type=hidden>", "<input type=radio>", "<input type=file>", "<svg><input></svg>", "<input><link rel=stylesheet href=x>"] {
             assert!(bridge.set_inner_html(host, source).is_err(), "{source}");
             assert_eq!(bridge.doc.nodes.len(), node_count);
             assert_eq!(bridge.doc.nodes[host].children, children);
@@ -102,7 +102,7 @@ fn text_fragment_unsupported_types_contexts_and_associations_refuse_atomically()
     let fresh = id(&doc, "fresh");
     let host_children = doc.nodes[host].children.clone();
     let original = controls(&forms);
-    for source in ["document.getElementById('foreign').appendChild(fresh);", "document.getElementById('inert').appendChild(fresh);", "fresh.innerHTML='not native contents';", "document.getElementById('host').appendChild(document.getElementById('associated'));"] {
+    for source in ["document.getElementById('foreign').appendChild(fresh);", "document.getElementById('inert').appendChild(fresh);", "fresh.innerHTML='not native contents';"] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}: {}", page.report());
         assert_eq!(doc.nodes[host].children, host_children);

@@ -522,7 +522,7 @@ impl Bridge<'_> {
             self.text(value)?
         };
         if name == "src" {
-            self.image_source_change(node, Some(value))?;
+            self.image_source_change(node, Some(value.into()))?;
         } else { self.attribute(node, name, Some(value))?; }
         Ok(true)
     }

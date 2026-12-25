@@ -75,8 +75,8 @@ var p=document.getElementById('target'),list=p.classList,frame=document.createEl
 var svg=document.createElementNS('http://www.w3.org/2000/svg','g');svg.setAttribute('class','before');var sandbox=document.createElement('iframe').sandbox;
 if(svg.classList.toggle('after')!==true||svg.classList.toggle('before',false)!==false||sandbox.toggle('allow-forms',true)!==true||sandbox.supports('allow-scripts'))throw 'scalar token policies';
 "#);
-    let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
-    for source in ["svg.classList.toggle('A\\ud800z')","sandbox.toggle('allow-scripts\\ud800')"] {page.begin_job();let error=page.runtime.execute(source,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("UTF-16"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);}
+    run(&mut doc,&mut forms,&mut page,r#"svg.classList.toggle('A\ud800z');if(!svg.classList.contains('A\ud800z')||svg.getAttribute('class').indexOf('A\ud800z')<0)throw 'raw class of a drawing';sandbox.toggle('allow-scripts\ud800');if(!sandbox.contains('allow-scripts\ud800'))throw 'raw sandbox token';sandbox.remove('allow-scripts\ud800');"#);
+    let commits=page.state.dom_commits;
     page.set_location(&crate::navigation::address("https://foreign-toggle.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();let error=page.runtime.execute("toggle.call(list,probe)",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!(page.state.dom_commits,commits);
     page.set_location(&crate::navigation::address("https://token-native.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();run(&mut doc,&mut forms,&mut page,"if(calls!==0||!list.contains('A\\ud800z'))throw 'authority before toggle conversion';");
 }

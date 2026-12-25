@@ -73,8 +73,8 @@ fn token_list_exact_mutation_saved_child_origin_brand_and_other_token_policies_r
 var p=document.getElementById('target'),list=p.classList,frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var add=frame.contentWindow.DOMTokenList.prototype.add,calls=0,probe={toString:function(){calls++;return 'B\udfffz';}};add.call(list,'A\ud800z');
 var svg=document.createElementNS('http://www.w3.org/2000/svg','g');svg.setAttribute('class','before');var sandbox=document.getElementById('frame').sandbox;
 "#);
-    let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
-    for source in ["svg.classList.add('A\\ud800z')","sandbox.add('allow-scripts\\ud800')"] {page.begin_job();let error=page.runtime.execute(source,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("UTF-16"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);}
+    run(&mut doc,&mut forms,&mut page,r#"svg.classList.add('A\ud800z');if(!svg.classList.contains('A\ud800z')||svg.getAttribute('class').indexOf('A\ud800z')<0)throw 'raw class of a drawing';sandbox.add('allow-scripts\ud800');if(!sandbox.contains('allow-scripts\ud800'))throw 'raw sandbox token';sandbox.remove('allow-scripts\ud800');"#);
+    let commits=page.state.dom_commits;
     page.set_location(&crate::navigation::address("https://foreign-mutation.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();let error=page.runtime.execute("add.call(list,probe)",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!(page.state.dom_commits,commits);
     page.set_location(&crate::navigation::address("https://token-native.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();run(&mut doc,&mut forms,&mut page,"if(calls!==0||!list.contains('A\\ud800z')||sandbox.supports('allow-scripts'))throw 'authority before conversion';");
 }

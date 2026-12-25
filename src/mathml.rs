@@ -42,15 +42,6 @@ pub(crate) fn element(doc: &Document, node: usize) -> Option<&str> {
     }
 }
 
-/// Attributes that only change how a formula is laid out or described.
-pub(crate) fn dom_attribute(doc: &Document, node: usize, name: &str) -> bool {
-    element(doc, node).is_some() && matches!(name, "accent" | "accentunder" | "actiontype" | "align" | "alttext" | "bevelled" | "close"
-        | "columnalign" | "columnlines" | "columnspacing" | "columnspan" | "denomalign" | "depth" | "display" | "displaystyle"
-        | "encoding" | "fence" | "form" | "frame" | "framespacing" | "height" | "intent" | "arg" | "largeop" | "linethickness"
-        | "lquote" | "lspace" | "mathbackground" | "mathcolor" | "mathsize" | "mathvariant" | "maxsize" | "minsize" | "movablelimits"
-        | "notation" | "numalign" | "open" | "rowalign" | "rowlines" | "rowspacing" | "rowspan" | "rquote" | "rspace" | "scriptlevel"
-        | "selection" | "separator" | "separators" | "stretchy" | "subscriptshift" | "superscriptshift" | "symmetric" | "voffset" | "width")
-}
 
 /// Script sizes of the system math font, when it is the first of these
 /// families. The usual sizes apply to every other font.

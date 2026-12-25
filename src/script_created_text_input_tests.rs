@@ -187,7 +187,6 @@ fn created_text_input_unsupported_context_type_and_interior_changes_are_atomic()
     run(&mut doc, &mut forms, &mut page, "input.type='search';if(input.type!=='search'||input.value!=='edited'||input.defaultValue!=='default'||input.name!=='q')throw 'admitted search transition';input.type=' text ';if(input.type!=='text'||input.getAttribute('type')!==' text '||input.value!=='edited')throw 'invalid type default';input.removeAttribute('type');");
     assert_eq!(controls(&forms), original);
     for source in [
-        "input.type='hidden';", "input.type='range';",
         "document.getElementById('foreign').appendChild(input);",
         "document.getElementById('inert').appendChild(input);",
         "input.innerHTML='<span>not native contents</span>';",
@@ -203,19 +202,8 @@ fn created_text_input_unsupported_context_type_and_interior_changes_are_atomic()
         assert_eq!(doc.attr(node, "name"), Some("q"));
     }
     run(&mut doc, &mut forms, &mut page, "var associated=document.createElement('input');associated.id='associated';");
-    let associated = id(&doc, "associated");
-    // The public form-attribute policy already rejects this setup. Inject the
-    // content attribute as a fixture to exercise admission's independent guard.
-    if let NodeKind::Element { attrs, .. } = &mut doc.nodes[associated].kind {
-        attrs.push(crate::html::Attribute { name: crate::html::AttributeName::unqualified("form".into()), value: "f".into() });
-    }
-    let before = controls(&forms);
-    let children = doc.nodes[host].children.clone();
-    let result = page.console_eval(&mut doc, &mut forms, "document.getElementById('host').appendChild(associated);");
-    assert_eq!(result.errors, 1, "{}", page.report());
-    assert_eq!(controls(&forms), before);
-    assert_eq!(doc.nodes[host].children, children);
-    assert!(!forms.controls.contains_key(&associated));
+    run(&mut doc, &mut forms, &mut page, "associated.setAttribute('form','f');if(associated.form!==null)throw 'not in the page';document.getElementById('host').appendChild(associated);if(associated.form!==document.getElementById('f'))throw 'the named form';");
+    assert!(forms.controls.contains_key(&id(&doc, "associated")));
 }
 
 #[test]
@@ -399,10 +387,8 @@ if(typeCalls!==2||hidden.type!=='hidden'||hidden.getAttribute('type')!=='HIDDEN'
 var refusedCalls=0, refusedType={toString:function(){refusedCalls++;return 'hidden';}};
 "#);
     let before = controls(&forms);
-    let result = page.console_eval(&mut doc, &mut forms, "document.getElementById('neighbor').type=refusedType;");
-    assert_eq!(result.errors, 1, "{}", page.report());
-    assert_eq!(controls(&forms), before);
-    run(&mut doc, &mut forms, &mut page, "if(refusedCalls!==1||document.getElementById('neighbor').type!=='text')throw 'refused transition conversion';");
+    run(&mut doc, &mut forms, &mut page, "var neighbor=document.getElementById('neighbor'),shown=neighbor.value;neighbor.type=refusedType;if(refusedCalls!==1||neighbor.type!=='hidden'||neighbor.value!==shown)throw 'one conversion';neighbor.type='text';if(neighbor.value!==shown)throw 'back to text';");
+    assert_eq!(controls(&forms).len(), before.len());
 
     // Host string conversion has its own copy charge even when the VM has
     // already performed the observable toString hook. Compare with the prior
@@ -419,12 +405,10 @@ var refusedCalls=0, refusedType={toString:function(){refusedCalls++;return 'hidd
         let result = if use_hidden_dispatch {
             bridge.hidden_input_set(node_handle(node), "type", &value).map(|accepted| assert!(accepted))
         } else { bridge.set(node_handle(node), "type", value) };
-        assert_eq!(result.is_ok(), existing_hidden);
+        assert_eq!(result.is_ok(), existing_hidden || !use_hidden_dispatch);
         before - bridge.state.copy_work
     }
-    for existing_hidden in [true, false] {
-        assert_eq!(copy_cost(false,existing_hidden),copy_cost(true,existing_hidden), "Type dispatch must charge one converted RHS");
-    }
+    assert_eq!(copy_cost(false, true), copy_cost(true, true), "Type dispatch must charge one converted RHS");
 }
 
 #[test]

@@ -166,7 +166,6 @@ impl Bridge<'_> {
                 ImportSource::Parsed { node, .. } => {
                     let mut metadata = 0usize;
                     if let NodeKind::Element { tag, href, attrs, .. } = &node.kind {
-                        if attrs.iter().any(|attr|!script_attr::materializable_value(attr,node.namespace,tag)){return Err("Native import of unpaired attribute values requires its DOMString consumer integration.".into());}
                         let foreign=svg_dom::foreign_data(node);
                         if foreign{for attr in attrs{if attr.name.html_is("style"){validate_style(&attr.value,self.state.limits.host.string_bytes)?;}}}
                         // Copy a source only as inert data under its picture.
@@ -185,8 +184,8 @@ impl Bridge<'_> {
                         }
                         if tag=="style"&&self.template_import_children(handle).unwrap().iter().take(count).any(|&child|!matches!(self.inert_node_type(child),Some(3|4))){return Err("Imported STYLE requires plain direct text children.".into());}
                         if !foreign&&attrs.iter().any(|attr| !attr.name.namespace.is_empty()&&!attr.name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/")
-                            || script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")) {
-                            return Err("Import cannot transfer active handlers or unsupported namespaced attributes.".into());
+                            || tag!="style" && attr.name.html_is("is")) {
+                            return Err("Import of customized built-ins or unsupported namespaced attributes is not implemented.".into());
                         }
                         metadata = tag.len().saturating_add(href.as_ref().map_or(0, String::len));
                     }
@@ -325,13 +324,13 @@ impl Bridge<'_> {
             if let NodeKind::Element { tag, href, attrs, .. } = &item.kind {
                 self.state.work(attrs.len())?;
                 let textarea = tag == "textarea" && self.owned_native_textarea(source);
-                let text_input = tag == "input" && self.native_text_input(source) && forms::fragment_text_input(self.doc,source) && item.children.is_empty() && self.doc.attr(source,"form").is_none();
+                let text_input = tag == "input" && self.native_text_input(source) && forms::fragment_text_input(self.doc,source) && item.children.is_empty();
                 let radio = tag == "input" && self.owned_native_radio(source);
-                let checkbox = tag == "input" && self.owned_native_checkbox(source) && self.doc.attr(source,"form").is_none();
+                let checkbox = tag == "input" && self.owned_native_checkbox(source);
                 let foreign=item.namespace==crate::html::Namespace::Svg||svg_dom::foreign_data(item);
                 if !foreign&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())
                     || attrs.iter().any(|attr| attr.name.namespace.is_empty()
-                        && (script_element_properties::event_handler_content_attribute(tag,&attr.name) || tag!="style" && attr.name.html_is("is")))) {
+                        && tag!="style" && attr.name.html_is("is"))) {
                     return Err("Cloning this element or its native state is not implemented.".into());
                 }
                 if textarea || text_input || radio || checkbox {
@@ -419,9 +418,6 @@ impl Bridge<'_> {
                     }
                     ancestor = staged[offset].parent;
                 }
-                if owner.is_some() && self.doc.attr(plan[node - base].0, "form").is_some() {
-                    return Err("Cloning form descendants with explicit form associations is not implemented.".into());
-                }
                 control.owner = owner;
                 control.group_root = base;
             }
@@ -508,6 +504,8 @@ impl Bridge<'_> {
             }
         }
         if let Some(plan) = form_plan { plan.commit(self.forms); }
+        self.settle_form_owners(base..base + count)?;
+        self.copied_handlers(base..base + count, false);
         Ok(Value::Host(node_handle(base)))
     }
 }
@@ -560,7 +558,7 @@ impl Bridge<'_> {
                 self.state.work(attrs.len())?;
                 let foreign=svg_dom::foreign_data(&node);
                 if !foreign&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button")))
-                    ||attrs.iter().any(|attr|script_element_properties::event_handler_content_attribute(name,&attr.name)||attr.name.html_is("is")){
+                    ||attrs.iter().any(|attr|attr.name.html_is("is")){
                     return Err("Contextual fragment native controls, resources or active elements are not implemented.".into());
                 }
                 if let Some(style)=attrs.iter().find(|a|a.name.html_is("style")){validate_style(style.value.as_str(),self.state.limits.host.string_bytes)?;}

@@ -79,14 +79,6 @@ pub(super) enum InlineSheetPlan {
     Admitted { source: crate::css::StylesheetUsage, total: crate::css::StylesheetUsage },
 }
 
-pub(super) fn validate_inline_sheet_media(raw: Option<&str>) -> Result<(), String> {
-    if crate::css::stylesheet_media(raw.unwrap_or("")).is_some() {
-        Ok(())
-    } else {
-        Err("Style element media supports empty, all, screen, print, and single color preference or forced color conditions.".into())
-    }
-}
-
 /// The fragment slice admits no LINK attributes, including seemingly inert
 /// metadata. Later author mutations use the normal checked stylesheet path.
 pub(super) fn bare_fragment_link(doc: &Document, node: usize) -> bool {
@@ -301,6 +293,11 @@ impl Page {
     }
 }
 
+/// Attributes of a link that decide which file it needs and how it applies.
+pub(super) fn link_resource_attribute(name: &str) -> bool {
+    matches!(name, "href" | "rel" | "type" | "media" | "as" | "nonce" | "integrity" | "crossorigin" | "referrerpolicy" | "fetchpriority" | "disabled")
+}
+
 impl Bridge<'_> {
     // https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block
     // The node stays real on CSP/MIME refusal. Source-limit failures precede
@@ -320,7 +317,6 @@ impl Bridge<'_> {
             };
             bytes = bytes.checked_add(value.len()).ok_or("Stylesheet source size overflow.")?;
         }
-        validate_inline_sheet_media(self.doc.attr(node, "media"))?;
         if self.doc.attr(node, "type").is_some_and(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("text/css")) {
             self.reserve_inline_withheld(1)?;
             return Ok(InlineSheetPlan::Withheld(None));
@@ -402,38 +398,6 @@ impl Bridge<'_> {
         };
         self.attribute(node, attribute, value)?;
         if attribute != "charset" { self.queue_dynamic_stylesheet(node)?; }
-        Ok(true)
-    }
-
-    pub(super) fn stylesheet_attribute_change(
-        &mut self,
-        node: usize,
-        name: &str,
-        value: Option<&str>,
-    ) -> Result<bool, String> {
-        if !self.dom_stylesheet(node) {
-            return Ok(false);
-        }
-        if !matches!(
-            name,
-            "href"
-                | "charset"
-                | "rel"
-                | "type"
-                | "media"
-                | "as"
-                | "nonce"
-                | "integrity"
-                | "crossorigin"
-                | "referrerpolicy"
-                | "fetchpriority"
-                | "disabled"
-        ) {
-            return Ok(false);
-        }
-        self.state.copies(value.map_or(0, str::len))?;
-        self.attribute(node, name, value.map(str::to_owned))?;
-        if name != "charset" { self.queue_dynamic_stylesheet(node)?; }
         Ok(true)
     }
 
@@ -830,10 +794,12 @@ addSheet(batch);
         let connected = page.console_eval(&mut doc, &mut forms,
             "s.media='all';var mediaAttr=s.getAttributeNode('media');var other=document.createAttribute('media');other.value='(width: 300px)';");
         assert_eq!(connected.errors, 0, "{}", page.report());
+        // Every media text is stored.
+        let media = page.console_eval(&mut doc, &mut forms,
+            "s.media='screen and (width: 2px)';if(mediaAttr.value!=='screen and (width: 2px)')throw 'property';mediaAttr.value='(width: 300px)';if(s.media!=='(width: 300px)')throw 'node';s.setAttributeNS(null,'media','screen, print');if(s.media!=='screen, print')throw 'namespace';s.setAttributeNode(other);if(s.media!=='(width: 300px)'||mediaAttr.ownerElement!==null)throw 'another node';s.setAttributeNode(mediaAttr);s.media='all';");
+        assert_eq!(media.errors, 0, "{}", page.report());
         let connected_commits = page.state.dom_commits;
-        for source in ["s.media='screen and (width: 2px)';", "mediaAttr.value='(width: 300px)';",
-                       "s.setAttributeNode(other);", "s.setAttributeNS(null,'media','screen, print');",
-                       "t.data='body{display:none}';", "t.nodeValue='';", "s.textContent='';", "s.innerText='';",
+        for source in ["t.data='body{display:none}';", "t.nodeValue='';", "s.textContent='';", "s.innerText='';",
                        "s.appendChild(document.body);"] {
             let result = page.console_eval(&mut doc, &mut forms, source);
             assert_eq!(result.errors, 1, "{source}: {}", page.report());

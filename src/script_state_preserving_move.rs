@@ -75,6 +75,7 @@ impl Bridge<'_>{
   self.doc.nodes.grow_children(parent,growth);
   self.state.ranges_insert(parent,at,1);self.doc.nodes.place_before(child,parent,reference);
   plan.commit(self.forms);self.state.dom_committed();self.state.dirty=true;if self.doc.nodes.connected(child){self.state.layout_changed();}
+  self.settle_form_owners(descendants.iter().copied())?;
   Ok(Value::Undefined)
  }
 }

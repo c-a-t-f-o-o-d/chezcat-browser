@@ -557,13 +557,13 @@ impl Bridge<'_> {
                 (frame.event,serial)
             };
             if let Some(serial)=serial {
-                let Some((callback,target,options,property))=self.state.listeners.get(serial)
-                    .map(|listener|(listener.callback.clone(),listener.target,listener.options,listener.property)) else {continue;};
+                let Some((callback,target,options,property,waiting))=self.state.listeners.get(serial)
+                    .map(|listener|(listener.callback.clone(),listener.target,listener.options,listener.property,listener.waiting())) else {continue;};
                 if options.once {self.state.retain_listeners(|listener|listener.serial!=serial)?;}
                 self.state.synthetic_dispatches[token].property=property;
                 let event=&mut self.state.created_events[event_id];
                 event.passive=options.passive;
-                return Ok(Some(crate::javascript::EventCallback {callback,target,event:event.handle,property}));
+                return Ok(Some(crate::javascript::EventCallback {callback,target,event:event.handle,property,waiting}));
             }
             let frame=&mut self.state.synthetic_dispatches[token];
             let event=&mut self.state.created_events[event_id];

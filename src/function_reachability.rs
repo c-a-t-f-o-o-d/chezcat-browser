@@ -1431,6 +1431,9 @@ impl Runtime {
         for &(_,_,id) in &self.native_symbol_backings { graph.add(Edge::Object(id)); }
         graph.origin = "host method values";
         for value in self.host_method_values.values().chain(exported) { Edge::value(value, &mut |edge| graph.add(edge)); }
+        graph.origin = "handler attributes";
+        meter.charge(self.content_handlers.len())?;
+        for &id in &self.content_handlers { graph.add(Edge::Function(id)); }
         graph.origin = "history cache";
         if let Some(state) = &self.history_graph_cache { Edge::value(&state.value, &mut |edge| graph.add(edge)); }
         graph.origin = "exports";

@@ -132,10 +132,6 @@ fn iframe_src_preserves_protected_contexts_and_insertion_guards() {
         "#,
     );
     for source in [
-        "s.src='url';",
-        "d.setAttribute('src','url');",
-        "live.src='url';",
-        "live.setAttribute('src','url');",
         "document.body.appendChild(detached);",
     ] {
         let commits = page.state.dom_commits;
@@ -150,6 +146,17 @@ fn iframe_src_preserves_protected_contexts_and_insertion_guards() {
             live.contentDocument === null || detached.contentWindow !== null) throw 'frame side effect';
     "#);
     assert_eq!(out.errors, 0, "{}", page.report());
+    // An address on such a frame is stored. Nothing loads, and the document of
+    // the live frame stays.
+    let out = page.console_eval(&mut doc, &mut forms, r#"
+var kept = live.contentDocument;
+s.src = 'url'; d.setAttribute('src', 'url'); live.src = 'url'; live.setAttribute('src', 'url');
+if (s.getAttribute('src') !== 'url' || d.getAttribute('src') !== 'url' || live.getAttribute('src') !== 'url' ||
+    live.contentDocument !== kept) throw 'stored address';
+"#);
+    assert_eq!(out.errors, 0, "{}", page.report());
+    assert_eq!(page.state.blank_frames.len(), 1);
+    assert!(!page.has_host_tasks());
 }
 
 #[test]
@@ -169,16 +176,18 @@ fn iframe_src_rechecks_context_after_coercion_and_keeps_retired_owners_protected
         }};
     "#,
     );
-    assert_eq!(out.errors, 1, "{}", page.report());
+    assert_eq!(out.errors, 0, "{}", page.report());
     assert_eq!(page.state.blank_frames.len(), 1);
     let node = page.state.blank_frames[0].owner;
-    assert_eq!(doc.attr(node, "src"), None);
+    assert_eq!(doc.attr(node, "src"), Some("https://other.test/"));
+    assert!(!page.has_host_tasks());
     let out = page.console_eval(&mut doc,&mut forms,
         "if (conversions !== 1 || frame.contentWindow === null) throw 'conversion'; document.body.removeChild(frame);");
     assert_eq!(out.errors, 0, "{}", page.report());
     let out = page.console_eval(&mut doc, &mut forms, "frame.src='other';");
-    assert_eq!(out.errors, 1);
-    assert_eq!(doc.attr(node, "src"), None);
+    assert_eq!(out.errors, 0, "{}", page.report());
+    assert_eq!(doc.attr(node, "src"), Some("other"));
+    assert!(!page.has_host_tasks());
 }
 
 #[test]

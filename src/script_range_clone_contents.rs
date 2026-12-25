@@ -236,8 +236,8 @@ impl Bridge<'_> {
                             return Err("Range clone element lifecycle is not implemented.".into());
                         }
                         if attrs.iter().any(|attr|attr.name.namespace.is_empty()
-                            && (script_element_properties::event_handler_content_attribute(tag,&attr.name)||attr.name.html_is("is"))) {
-                            return Err("Range clone cannot transfer active handlers or customized built-ins.".into());
+                            && attr.name.html_is("is")) {
+                            return Err("Range clone of customized built-ins is not implemented.".into());
                         }
                     }
                     let kind=if let Some((offset,count))=item.units {

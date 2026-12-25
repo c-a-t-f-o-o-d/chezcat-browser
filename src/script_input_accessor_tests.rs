@@ -357,7 +357,6 @@ fn input_accessor_existing_native_mode_and_resource_limits_refuse_without_state_
         "getChecked.call(area);",
         "setValue.call(area,'textarea has a separate interface');",
         "box.innerHTML='<input>';",
-        "text.type='file';",
     ] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}\n{}", page.report());

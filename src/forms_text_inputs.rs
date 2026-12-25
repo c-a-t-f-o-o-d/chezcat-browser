@@ -106,8 +106,8 @@ fn copy_text(text: &str) -> Result<String, String> {
 /// bridge separately validates prospective ancestry and created-node ownership.
 pub(super) fn text_control(doc: &Document, node: usize, name: &str, initial: &str,
     live: Option<&str>) -> Result<(Control, usize), String> {
-    if !fragment_text_input(doc, node) || doc.attr(node, "form").is_some() || !doc.nodes[node].children.is_empty() {
-        return Err("Text INPUT admission requires an empty HTML default/text input without explicit form association.".into());
+    if !fragment_text_input(doc, node) || !doc.nodes[node].children.is_empty() {
+        return Err("Text INPUT admission requires an empty HTML default/text input.".into());
     }
     let text = live.unwrap_or(initial);
     if name.len() > MAX_QUERY || initial.encode_utf16().count() > MAX_VALUE_UNITS {
@@ -336,8 +336,8 @@ impl Forms {
             let name = doc.attr(node, "name").unwrap_or("");
             let (mut control, retained) = if doc.attr(node, "type").is_some_and(|s| s.eq_ignore_ascii_case("file")) {
                 if doc.nodes[node].namespace != crate::html::Namespace::Html || tag(doc, node) != "input"
-                    || !doc.nodes[node].children.is_empty() || doc.attr(node, "form").is_some() {
-                    return Err("File INPUT admission requires an empty HTML input without explicit form association.".into());
+                    || !doc.nodes[node].children.is_empty() {
+                    return Err("File INPUT admission requires an empty HTML input.".into());
                 }
                 // The native unsupported kind is non-focusable and refuses
                 // submission of a named control. Never copy a filename from markup.

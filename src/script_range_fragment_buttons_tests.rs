@@ -26,10 +26,10 @@ var r=document.createRange(),mount=document.getElementById('mount'),watch=new Mu
 #[test]
 fn range_fragment_buttons_active_caption_and_association_refusal_no_prefix(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var r=document.createRange(),mount=document.getElementById('mount'),watch=new MutationObserver(function(){});r.selectNodeContents(mount);watch.observe(mount,{childList:true});");let before=format!("{:?}",d.nodes);let controls=f.controls.len();let commits=p.state.dom_commits;
- for source in ["<button type=button>good</button><button onclick=bad>bad</button>","<button form=f>X</button>","<button command=show-modal commandfor=target>X</button>","<button popovertarget=target>X</button>","<button><input value=inside></button>","<button><svg><script></script></svg></button>","<button><img src=missing></button>"]{
+ for source in ["<button><input value=inside></button>","<button><svg><script></script></svg></button>","<button><img src=missing></button>"]{
   p.begin_job();let e=refusal(&mut d,&mut f,&mut p,&format!("r.createContextualFragment({source:?});"));assert!(!e.is_empty(),"{source}");assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(f.controls.len(),controls);assert_eq!(p.state.dom_commits,commits);
  }
- p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||mount.childNodes.length||r.startContainer!==mount||r.endOffset)throw 'no refused button prefix';var fresh=r.createContextualFragment('<button type=button>Fresh</button>');if(fresh.firstChild.type!=='button'||fresh.firstChild.ownerDocument!==document||fresh.firstChild.isConnected)throw 'fresh button recovery';");assert!(p.take_dynamic_scripts().is_empty());assert!(p.take_dynamic_stylesheets().is_empty());
+ p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||mount.childNodes.length||r.startContainer!==mount||r.endOffset)throw 'no refused button prefix';if(r.createContextualFragment('<button command=show-modal commandfor=target popovertarget=target>X</button>').firstChild.getAttribute('command')!=='show-modal')throw 'data of a button';var fresh=r.createContextualFragment('<button type=button>Fresh</button>');if(fresh.firstChild.type!=='button'||fresh.firstChild.ownerDocument!==document||fresh.firstChild.isConnected)throw 'fresh button recovery';");assert!(p.take_dynamic_scripts().is_empty());assert!(p.take_dynamic_stylesheets().is_empty());
 }
 #[test]
 fn range_fragment_buttons_quota_refusal_preserves_native_state_and_recovers(){

@@ -1178,13 +1178,9 @@ impl Bridge<'_> {
             }
             let frame = name == "iframe";
             let image = name == "img";
-            if frame { self.validate_blank_frame(node)?; }
+            // A live frame can leave the page whatever its attributes are now.
+            if frame && !self.live_blank_frame(node) { self.validate_blank_frame(node)?; }
             if image { self.validate_plain_image(node)?; }
-            if let Some(id)=self.doc.dom_attr(node,"id").filter(|id|!id.is_empty()) {
-                if form_id_guards::used(self.doc,self.forms,self.state,[Some(id),None])? {
-                    return Err("Moving an id used by an explicit form association is not implemented.".into());
-                }
-            }
             nodes.push(node);
             stack.extend(
                 self.doc.nodes[node]
@@ -1436,6 +1432,7 @@ impl Bridge<'_> {
         self.commit_details_insertions(details);
         self.state.dom_committed();
         self.state.dirty = true;
+        self.settle_form_owners(incoming_nodes.iter().copied())?;
         if connected {
             self.apply_referrer_meta_change(referrer_policy);
         }
@@ -1698,6 +1695,7 @@ impl Bridge<'_> {
         self.commit_image_connections(image_plans);
         self.commit_details_insertions(details);
         self.state.dom_committed();
+        self.settle_form_owners(descendants.iter().copied())?;
         if let Some(snapshot) = video_binding {
             self.state.embedded_video = Some(snapshot);
         }

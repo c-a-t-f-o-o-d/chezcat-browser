@@ -33,7 +33,7 @@ fn html_id_domstring_raw_write_resource_refusal_is_atomic_and_recovers(){
 }
 #[test]
 fn html_id_domstring_explicit_form_owner_guard_retains_conversion_effects(){
- let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,"var f=document.getElementById('owner'),field=document.getElementById('field'),calls=0;");let error=page.runtime.execute(r#"f.id={toString:function(){calls++;f.setAttribute('data-effect','yes');return 'A\ud800z';}};"#,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("explicit form association"),"{error}");page.begin_job();run(&mut doc,&mut forms,&mut page,"if(calls!==1||f.id!=='owner'||field.form!==f||f.getAttribute('data-effect')!=='yes')throw 'guard effects';");
+ let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,"var f=document.getElementById('owner'),field=document.getElementById('field'),calls=0;");run(&mut doc,&mut forms,&mut page,r#"f.id={toString:function(){calls++;f.setAttribute('data-effect','yes');return 'A\ud800z';}};if(calls!==1||f.id!=='A\ud800z'||field.form!==null)throw 'the id changed';f.id='owner';"#);page.begin_job();run(&mut doc,&mut forms,&mut page,"if(calls!==1||f.id!=='owner'||field.form!==f||f.getAttribute('data-effect')!=='yes')throw 'guard effects';");
 }
 #[test]
 fn html_id_domstring_retained_storage_tracks_raw_backing_and_scalar_mirror(){

@@ -21,7 +21,7 @@ fn select_fragment_plan_keeps_existing_editor_and_checks_native_caps_before_comm
     let oversized = crate::html::parse_fragment(&format!("<select>{}</select>", "<option value=x>X".repeat(MAX_SELECT_OPTIONS + 1)), "div", true).unwrap();
     assert!(forms.prepare_selects(Some((&oversized, doc.nodes.len()))).is_err());
     assert_eq!(forms.controls.len(), 1);
-    for source in ["<select multiple><option>x</select>", "<select form=external><option>x</select>"] {
+    for source in ["<select multiple><option>x</select>"] {
         let fragment = crate::html::parse_fragment(source, "div", true).unwrap();
         assert!(forms.prepare_selects(Some((&fragment, doc.nodes.len()))).is_err());
     }

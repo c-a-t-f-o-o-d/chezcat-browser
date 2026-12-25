@@ -88,9 +88,6 @@ impl Bridge<'_> {
     pub(super) fn html_class_element(&self,node:usize)->bool {
         self.doc.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html&&matches!(entry.kind,NodeKind::Element{..}))
     }
-    pub(super) fn html_class_attribute(&self,node:usize,name:&crate::html::AttributeName)->bool {
-        self.html_class_element(node)&&name.html_is("class")
-    }
     pub(super) fn html_class_set(&mut self,node:usize,value:&Value)->Result<(),String> {
         let value=self.dom_text(value)?;
         self.state.copies("class".len())?;
@@ -104,9 +101,6 @@ impl Bridge<'_> {
     }
     pub(super) fn class_list_receiver(&self, object: u32) -> bool {
         element(object).is_some_and(|element| (self.class_list_element_receiver(element)||self.inert_class_element_receiver(element)) && match attribute(object){Some("sandbox")=>self.iframe_element_receiver(element),Some("for")=>self.html_output_receiver(element),Some("rel")=>self.area_rel_receiver(element)||self.form_rel_receiver(element)||self.link_rel_receiver(element),Some("class")=>true,_=>false})
-    }
-    pub(super) fn exact_class_token_receiver(&self,object:u32)->bool {
-        self.class_list_receiver(object)&&matches!(attribute(object),Some("class"|"for"|"rel"))&&element(object).is_some_and(|owner|self.inert_class_element_receiver(owner)||node_index(owner).is_some_and(|node|self.html_class_element(node)))
     }
     fn class_list_node(&mut self, object: u32) -> Result<usize, String> {
         let element = element(object).ok_or("Invalid class token list.")?;
@@ -157,7 +151,6 @@ impl Bridge<'_> {
         if method=="supports" && supported_tokens(object).is_none(){return Err(("TypeError","This token attribute does not define supported tokens.".into()));}
         if method=="replace" {
             let args=args.get(..2).ok_or_else(||("TypeError","replace requires two converted DOMString tokens.".into()))?;
-            if !self.exact_class_token_receiver(object)&&args.iter().any(|value|!matches!(value,Value::String(_))){return Err(("TypeError","This token attribute requires scalar DOMString arguments.".into()));}
             let old=token_list_reads::argument(&args[0]).map_err(|message|("TypeError",message))?;
             let new=token_list_reads::argument(&args[1]).map_err(|message|("TypeError",message))?;
             // Both empty checks precede either whitespace check.
@@ -167,27 +160,9 @@ impl Bridge<'_> {
         }
         if matches!(method, "add" | "remove" | "toggle") {
             for value in args.iter().take(if method=="toggle"{1}else{usize::MAX}) {
-                if self.exact_class_token_receiver(object) {
-                    let token=token_list_reads::argument(value).map_err(|message|("TypeError",message))?;
-                    if token.is_empty(){return Err(("SyntaxError","Class token must not be empty.".into()));}
-                    if token.code_units().any(|unit|matches!(unit,0x09|0x0a|0x0c|0x0d|0x20)){return Err(("InvalidCharacterError","Class token contains ASCII whitespace.".into()));}
-                    continue;
-                }
-                let Value::String(token) = value else {
-                    return Err((
-                        "TypeError",
-                        "DOMTokenList requires converted DOMString arguments.".into(),
-                    ));
-                };
-                if token.is_empty() {
-                    return Err(("SyntaxError", "Class token must not be empty.".into()));
-                }
-                if token.chars().any(whitespace) {
-                    return Err((
-                        "InvalidCharacterError",
-                        "Class token contains ASCII whitespace.".into(),
-                    ));
-                }
+                let token=token_list_reads::argument(value).map_err(|message|("TypeError",message))?;
+                if token.is_empty(){return Err(("SyntaxError","Class token must not be empty.".into()));}
+                if token.code_units().any(|unit|matches!(unit,0x09|0x0a|0x0c|0x0d|0x20)){return Err(("InvalidCharacterError","Class token contains ASCII whitespace.".into()));}
             }
         }
         Ok(())
@@ -228,9 +203,10 @@ impl Bridge<'_> {
         if attribute == "rel" {
             return self.rel_list_value_set(node_handle(node), &value);
         }
-        if attribute=="class"&&self.html_class_element(node){return self.html_class_set(node,&value);}
-        let value = self.text(&value)?;
-        self.attribute(node, attribute, Some(value))
+        let value = self.dom_text(&value)?;
+        self.state.copies(attribute.len())?;
+        let name = crate::html::AttributeName::unqualified(script_clone_node::copy_text(attribute)?);
+        self.public_dom_attribute(node, name, Some(value), script_attr::InputPreparation::Pending)
     }
     pub(super) fn rel_list_value_set(&mut self, owner: u32, value: &Value) -> Result<(), String> {
         if self.link_rel_receiver(owner) {
@@ -272,8 +248,6 @@ impl Bridge<'_> {
             return self.class_value(node,attribute);
         }
         if method=="replace" {
-            let exact=self.exact_class_token_receiver(object);
-            if !exact&&self.doc.dom_attr(node,attribute).is_some_and(|value|value.raw_units().is_some()){return Err("Raw UTF-16 token mutation requires exact serialization integration for this attribute.".into());}
             let token=token_list_reads::argument(&args[0])?;
             let Value::Bool(present)=self.read_class_tokens(node,attribute,token_list_reads::Read::Contains(token))? else{unreachable!()};
             if !present{return Ok(Value::Bool(false));}
@@ -281,8 +255,7 @@ impl Bridge<'_> {
             let value=token_list_mutation::replace(self.state,source,&args[..2])?;
             self.state.copies(attribute.len())?;
             let name=crate::html::AttributeName::unqualified(script_clone_node::copy_text(attribute)?);
-            if exact{self.public_dom_attribute(node,name,Some(value),script_attr::InputPreparation::Pending)?;}
-            else{self.attribute_dom_named_prepared(node,name,Some(value),script_attr::InputPreparation::Pending)?;}
+            self.public_dom_attribute(node,name,Some(value),script_attr::InputPreparation::Pending)?;
             return Ok(Value::Bool(true));
         }
         if method=="toggle" {
@@ -307,7 +280,7 @@ impl Bridge<'_> {
             let index=if value.is_finite(){value.trunc().rem_euclid(4_294_967_296.0)as usize}else{0};
             return self.read_class_tokens(node,attribute,token_list_reads::Read::Index(index,false));
         }
-        if matches!(method,"add"|"remove")&&self.exact_class_token_receiver(object)
+        if matches!(method,"add"|"remove")
             &&(self.doc.dom_attr(node,attribute).is_some_and(|value|value.raw_units().is_some())||args.iter().any(|value|matches!(value,Value::StringUnits(_)))) {
             let source=self.doc.dom_attr(node,attribute).map(DomString::view).unwrap_or(crate::dom_string::DomStringRef::Scalar(""));
             let value=token_list_mutation::serialize(self.state,source,args,method=="add")?;
@@ -367,8 +340,8 @@ impl Bridge<'_> {
         self.state.copies(length)?;
         let serialized = tokens.join(" ");
         // A connected link must follow the same update path as setAttribute.
-        if attribute == "rel" && self.stylesheet_attribute_change(node, attribute, Some(&serialized))? {
-            return Ok(());
+        if attribute == "rel" && self.dom_stylesheet(node) {
+            return self.public_attribute(node, crate::html::AttributeName::unqualified("rel".into()), Some(serialized));
         }
         self.attribute(node, attribute, Some(serialized))
     }

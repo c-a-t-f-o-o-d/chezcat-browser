@@ -29,7 +29,7 @@ impl Forms {
                 .ok_or("Cloning requires an existing native HTML text editor.")?;
             let input=original.kind==Kind::Text;
             let child_text=if input {
-                if !fragment_text_input(doc,source)||doc.attr(source,"form").is_some()||!doc.nodes[source].children.is_empty(){return Err("Cloning requires an empty default/text INPUT without explicit form association.".into());}
+                if !fragment_text_input(doc,source)||!doc.nodes[source].children.is_empty(){return Err("Cloning requires an empty default/text INPUT.".into());}
                 doc.attr(source,"value").unwrap_or("")
             }else{textarea_content(doc,source).ok_or("Cloning this textarea child shape is not implemented.")?};
             if destination < doc.nodes.len()

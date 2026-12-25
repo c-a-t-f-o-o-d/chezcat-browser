@@ -70,7 +70,7 @@ impl Store {
             else {
                 self.slots[listener.serial]=None;
                 self.free.push(listener.serial);
-                released+=listener.event.capacity();
+                released+=listener.event.capacity()+super::script_content_handlers::text_bytes(&listener.callback);
                 false
             }
         });

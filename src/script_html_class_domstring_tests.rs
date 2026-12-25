@@ -38,11 +38,7 @@ p.className='A�z';rows=observer.takeRecords();if(rows.length!==1||rows[0].oldV
 fn html_class_domstring_raw_token_mutation_and_unapproved_attributes_preserve_exact_record(){
     let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,r#"var p=document.getElementById('target'),frame=document.getElementById('frame');p.className='A\ud800z plain';"#);
     run(&mut doc,&mut forms,&mut page,"p.classList.add('next');if(p.className!=='A\\ud800z plain next')throw 'exact supported token mutation';");
-    let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
-    for source in ["frame.setAttribute('sandbox','allow-scripts\\ud800')","p.setAttribute('style','color:red\\ud800')"] {
-        page.begin_job();let error=page.runtime.execute(source,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();
-        assert!(error.contains("UTF-16")||error.contains("Unpaired"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);
-    }
+    run(&mut doc,&mut forms,&mut page,r#"frame.setAttribute('sandbox','allow-scripts\ud800');p.setAttribute('style','color:red\ud800');if(frame.getAttribute('sandbox')!=='allow-scripts\ud800'||p.getAttribute('style')!=='color:red\ud800')throw 'raw values';"#);
     page.begin_job();run(&mut doc,&mut forms,&mut page,"p.className='plain';p.classList.add('next');if(p.className!=='plain next'||frame.sandbox.supports('allow-scripts'))throw 'fresh recovery and sandbox authority';");
 }
 
@@ -79,9 +75,5 @@ if(p.setAttributeNode(next)!==old||old.ownerElement!==null||next.ownerElement!==
 if(p.removeAttributeNode(next)!==next||next.ownerElement!==null||next.value!=='A\ud800z'||p.className!==''||p.classList.length!==0)throw 'removal exact detached value';
 var svg=document.createElementNS('http://www.w3.org/2000/svg','g');svg.setAttribute('class','before');
 "#);
-    let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
-    for source in ["svg.setAttribute('class','A\\ud800z')","svg.className='A\\ud800z'"] {
-        page.begin_job();let error=page.runtime.execute(source,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();
-        assert!(error.contains("Unpaired")||error.contains("UTF-16"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);
-    }
+    page.begin_job();run(&mut doc,&mut forms,&mut page,r#"svg.setAttribute('class','A\ud800z');if(svg.className.baseVal!=='A\ud800z'&&svg.className!=='A\ud800z')throw 'raw class of a drawing';svg.className='B\ud800z';if(svg.getAttribute('class')!=='B\ud800z')throw 'raw className of a drawing';"#);
 }

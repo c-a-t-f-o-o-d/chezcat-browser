@@ -338,7 +338,6 @@ fn textarea_fragment_later_refused_member_keeps_prior_native_handles_and_state_a
         "<select multiple><option>x</option></select>",
         "<link rel=stylesheet href=/never.css>",
         "<iframe></iframe>",
-        "<span onclick='x=1'>handler</span>",
     ] {
         let source = format!(
             "<textarea id=never name=q>safe &amp; <img src=/not-a-resource></textarea>{suffix}"
@@ -387,8 +386,6 @@ fn textarea_fragment_native_interiors_associations_and_contexts_remain_guarded()
         "area.firstChild.nodeValue='new default';",
         "area.firstChild.textContent='new default';",
         "document.getElementById('foreign').innerHTML='<textarea>text</textarea>';",
-        "host.innerHTML='<textarea form=a>text</textarea>';",
-        "host.appendChild(document.getElementById('associated'));",
     ] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}\n{}", page.report());

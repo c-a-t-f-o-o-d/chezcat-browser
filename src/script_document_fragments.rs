@@ -203,6 +203,7 @@ impl Bridge<'_> {
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_details_insertions(details);
         self.state.dom_committed();self.state.dirty=true;
+        self.settle_form_owners(incoming.iter().copied())?;
         if connected {
             self.apply_referrer_meta_change(referrer_policy);
         }

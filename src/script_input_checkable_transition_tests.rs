@@ -90,10 +90,10 @@ fn checkable_transition_all_native_type_writers_and_same_state() {
 fn checkable_transition_guarded_other_types() {
  for(setup,kind)in[("","hidden"),("","file"),("","submit"),("","button")]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,&format!("var x=document.createElement('input');x.id='guarded';x.value='kept';{setup}var watch=new MutationObserver(function(){{}});watch.observe(x,{{attributes:true,attributeOldValue:true}});"));
-  let node=id(&d,"guarded");let before=format!("{:?}",d.nodes);let native=(f.controls[&node].kind,f.controls[&node].value.text(),f.controls[&node].checked,f.controls[&node].owner);
-  let outcome=p.console_eval(&mut d,&mut f,&format!("x.type='{kind}';"));assert_eq!(outcome.errors,1,"{setup}/{kind}");assert_eq!(format!("{:?}",d.nodes),before);assert_eq!((f.controls[&node].kind,f.controls[&node].value.text(),f.controls[&node].checked,f.controls[&node].owner),native);
-  run(&mut d,&mut f,&mut p,"if(x.hasAttribute('type')||x.value!=='kept'||watch.takeRecords().length)throw 'unchanged guarded transition';");
- }
+  run(&mut d,&mut f,&mut p,&format!("x.type='{kind}';if(x.type!=='{kind}'||x.value!==('{kind}'==='file'?'':'kept')||watch.takeRecords().length!==1)throw x.value;"));
+        let want=match kind{"hidden"=>Kind::Hidden,"submit"=>Kind::Submit,"button"=>Kind::Button,_=>Kind::Unsupported};
+        assert_eq!(f.controls[&id(&d,"guarded")].kind,want,"{setup}/{kind}");
+    }
 }
 
 #[test]

@@ -12,9 +12,7 @@ fn form_owner_id_exact_raw_alias_can_change_without_changing_an_explicit_owner()
 #[test]
 fn form_owner_id_exact_projection_equal_identity_change_refuses_atomically(){
  let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,"var p=document.getElementsByTagName('p')[0],a=p.getAttributeNode('id'),observer=new MutationObserver(function(){});observer.observe(p,{attributes:true,attributeOldValue:true});");
- let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;let retained=page.state.retained;
- let error=page.runtime.execute("p.id='A�z';",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("explicit form association"),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);
- page.begin_job();run(&mut doc,&mut forms,&mut page,r#"if(p.id!=='A\ud800z'||a.value!==p.id||observer.takeRecords().length!==0)throw 'atomic id guard';p.id='fresh';if(p.id!=='fresh')throw 'fresh recovery';"#);
+ page.begin_job();run(&mut doc,&mut forms,&mut page,r#"p.id='A�z';var records=observer.takeRecords();if(p.id!=='A�z'||a.value!==p.id||records.length!==1||records[0].oldValue!=='A\ud800z')throw 'the exact id changes';p.id='fresh';if(p.id!=='fresh')throw 'fresh recovery';"#);
 }
 #[test]
 fn form_owner_id_exact_raw_alias_tree_move_preserves_literal_owner(){
@@ -24,6 +22,6 @@ fn form_owner_id_exact_raw_alias_tree_move_preserves_literal_owner(){
 #[test]
 fn form_owner_id_exact_native_guard_borrows_keys_and_work_refusal_recovers_without_mutation(){
  let(doc,forms,mut page)=fixture();let p=(0..doc.nodes.len()).find(|&n|tag(&doc,n)=="p").unwrap();let f=(0..doc.nodes.len()).find(|&n|tag(&doc,n)=="form").unwrap();let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;let retained=page.state.retained;
- page.state.host_work=0;assert!(form_id_guards::used(&doc,&forms,&mut page.state,[doc.dom_attr(p,"id"),None]).unwrap_err().contains("work"));page.begin_job();page.state.copy_work=0;
- assert!(!form_id_guards::used(&doc,&forms,&mut page.state,[doc.dom_attr(p,"id"),None]).unwrap());assert!(form_id_guards::used(&doc,&forms,&mut page.state,[doc.dom_attr(f,"id"),None]).unwrap());assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);
+ page.state.host_work=0;assert!(form_id_guards::associated(&doc,&forms,&mut page.state,[doc.dom_attr(p,"id"),None]).unwrap_err().contains("work"));page.begin_job();page.state.copy_work=0;
+ assert!(form_id_guards::associated(&doc,&forms,&mut page.state,[doc.dom_attr(p,"id"),None]).unwrap().is_empty());assert!(!form_id_guards::associated(&doc,&forms,&mut page.state,[doc.dom_attr(f,"id"),None]).unwrap().is_empty());assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);
 }

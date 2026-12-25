@@ -279,9 +279,9 @@ var audio=document.getElementById('audio');
 "#);
     assert!(Arc::ptr_eq(&source,&page.state.embedded_video.as_ref().unwrap().retired));
     assert!(!page.has_media_selection());
-    let refused=page.console_eval(&mut doc,&mut forms,"audio.setAttribute('controlslist','nodownload');");
-    assert_eq!(refused.errors,1,"{}",page.report());
-    evaluate(&mut page,&mut doc,&mut forms,"if(audio.hasAttribute('controlslist'))throw 'audio hint admitted';");
+    let stored=page.console_eval(&mut doc,&mut forms,"audio.setAttribute('controlslist','nodownload');");
+    assert_eq!(stored.errors,0,"{}",page.report());
+    evaluate(&mut page,&mut doc,&mut forms,"if(audio.getAttribute('controlslist')!=='nodownload')throw 'audio hint';");
 }
 
 #[test]

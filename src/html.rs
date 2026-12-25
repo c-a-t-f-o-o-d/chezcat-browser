@@ -712,7 +712,7 @@ pub(crate) fn svg_dom_name(name:&str)->bool{svg_namespace::dom_name(name)}
 pub(crate) fn svg_dom_attribute(tag:&str,name:&AttributeName,value:&str)->bool{svg_namespace::dom_attribute(tag,name,value)}
 pub(crate) fn svg_dom_transfer(node:&Node)->bool{node.namespace==Namespace::Svg&&match &node.kind{NodeKind::Element{tag,attrs,..}=>svg_dom_name(tag)&&attrs.iter().all(|attr|svg_dom_attribute(tag,&attr.name,&attr.value)),_=>false}}
 
-pub(crate) use foreign_content::{html_name, foreign_data, handler_name, is_mathml, resource_name, writable_foreign_attribute};
+pub(crate) use foreign_content::{html_name, foreign_data, is_mathml, resource_name};
 pub(crate) use crate::custom_element_name::valid as valid_custom_element_name;
 
 

@@ -57,20 +57,18 @@ impl Bridge<'_> {
             || (file || forms::input_kind(raw) == Kind::Text) && self.detached_file_input(node))
             && self.doc.nodes.parent(node).is_none()
             && self.doc.nodes[node].children.is_empty()
-            && self.doc.attr(node, "form").is_none()
             && self.inert_node_document(node_handle(node)).is_none()
     }
 
     pub(super) fn unadmitted_parentless_input_form(&self, object: u32) -> bool {
         self.input_receiver(object) && node_index(object).is_some_and(|node|
             (self.fresh_text_input(node) || self.detached_file_input(node))
-                && self.doc.nodes.parent(node).is_none()
-                && self.doc.attr(node,"form").is_none())
+                && self.doc.nodes.parent(node).is_none())
     }
 
     fn created_input_admission_guard(&mut self, node: usize) -> Result<usize, String> {
-        if !self.fresh_text_input(node) || self.doc.attr(node, "form").is_some() || !self.doc.nodes[node].children.is_empty() {
-            return Err("Native INPUT admission requires a fresh detached empty default/text input without explicit form association.".into());
+        if !self.fresh_text_input(node) || !self.doc.nodes[node].children.is_empty() {
+            return Err("Native INPUT admission requires a fresh detached empty default/text input.".into());
         }
         let mut ancestor = Some(node);
         let mut root = node;
@@ -239,7 +237,7 @@ impl Bridge<'_> {
             }
             // The hidden path owns the remaining finite type policy. Pass the
             // already-converted DOMString, rather than revisiting its setter.
-            return self.hidden_input_attribute(node,&name,&converted);
+            return self.hidden_input_attribute(node,&name,&converted.map(DomString::from));
         }
         if matches!(property, "value" | "defaultValue") && self.input_receiver(object) {
             let node = self.node(object)?;

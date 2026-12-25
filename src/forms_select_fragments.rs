@@ -350,9 +350,6 @@ impl Forms {
                     if !supported {
                         return Err("Fragment requires an ordinary HTML textarea or text/checkbox INPUT.".into());
                     }
-                    if doc.attr(local, "form").is_some() {
-                        return Err("Explicit form association on a new fragment control is not implemented.".into());
-                    }
                     if self.controls.len().saturating_add(plan.additions.len()) >= MAX_CONTROLS {
                         return Err("Native form control limit reached before fragment editor admission.".into());
                     }
@@ -380,11 +377,6 @@ impl Forms {
                 if name != "select" { continue; }
                 if doc.nodes[local].namespace != crate::html::Namespace::Html || kind(doc, local) != Some(Kind::Select) {
                     return Err("Dynamic select currently requires a conventional single-select control.".into());
-                }
-                // Explicit form reassociation depends on prospective document
-                // ID order; keep this separate rather than guess an owner.
-                if doc.attr(local, "form").is_some() {
-                    return Err("Explicit form association on a new fragment select is not implemented.".into());
                 }
                 if self.controls.len().saturating_add(plan.additions.len()) >= MAX_CONTROLS {
                     return Err("Native form control limit reached before select admission.".into());

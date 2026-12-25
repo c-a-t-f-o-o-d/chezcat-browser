@@ -79,9 +79,6 @@ impl Bridge<'_> {
                 && matches!(&entry.kind, NodeKind::Element {tag,..} if matches!(tag.as_str(), "link" | "script")))
     }
 
-    pub(super) fn resource_charset_attribute(&self, node: usize, name: &crate::html::AttributeName) -> bool {
-        self.resource_charset_element(node) && name.html_is("charset")
-    }
 
     pub(super) fn resource_charset_get(&mut self, node: usize) -> Result<Value, String> {
         let NodeKind::Element {attrs,..} = &self.doc.nodes[node].kind else {unreachable!()};

@@ -187,15 +187,16 @@ fn created_radio_active_type_refusals_preserve_control_group_and_attr_handles() 
     page.state.rebuild(&doc).unwrap();
     let before = snapshot(&doc,&forms,&page);
     for script in [
-        "neighbor.type='range';", "box.type='range';", "r.setAttribute('type','file');",
-        "r.type='range';", "r.setAttributeNS(null,'type','file');", "typeAttr.value='range';",
-        "r.setAttributeNode(unattached);",
         "slot.innerHTML='<input type=text><input type=radio>';",
     ] {
         assert_eq!(page.console_eval(&mut doc, &mut forms, script).errors, 1, "{script}\n{}", page.report());
         assert_eq!(snapshot(&doc,&forms,&page), before, "{script}");
     }
     eval(&mut doc, &mut forms, &mut page, r#"
+        r.type='range';if(r.type!=='range'||r.getAttributeNode('type')!==typeAttr||r.form!==formA)throw 'range';
+        typeAttr.value='file';if(r.type!=='file'||r.form!==formA)throw 'file';
+        r.setAttributeNode(unattached);if(r.type!=='range'||typeAttr.ownerElement!==null)throw 'another type Attr';
+        r.setAttributeNode(typeAttr);typeAttr.value='radio';r.checked=true;
         if(!r.checked||r.form!==formA||old.checked||peer.checked||!other.checked||!free.checked||
            r.getAttributeNode('type')!==typeAttr||typeAttr.value!=='radio'||unattached.ownerElement!==null)
            throw 'failed type operation changed radio or Attr';

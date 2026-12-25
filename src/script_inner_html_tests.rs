@@ -20,10 +20,6 @@ if(icon.namespaceURI!=='http://www.w3.org/2000/svg'||shape.namespaceURI!==icon.n
 "##);
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let before = format!("{:?}", doc.nodes);
-    let refused = page.console_eval(&mut doc, &mut forms,
-        "document.getElementById('mount').innerHTML='<svg><use onclick=\"bad()\"></use></svg>';" );
-    assert_eq!(refused.errors, 1, "{}", page.report());
-    assert_eq!(format!("{:?}", doc.nodes), before);
     page.begin_job();
     let refused = page.console_eval(&mut doc, &mut forms,
         "document.getElementById('mount').innerHTML='<svg><path><script></script></path></svg>';" );
@@ -301,7 +297,7 @@ var root=document.getElementById('root');
     let root=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("root")).unwrap();
     let children=doc.nodes[root].children.clone();
     let deep="<div>".repeat(200);
-    for source in ["<b>x</b><template>x</template>","<svg><script></script></svg>","<math onclick=x></math>",&deep] {
+    for source in ["<b>x</b><template>x</template>","<svg><script></script></svg>",&deep] {
         let nodes=doc.nodes.len();
         assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.set_inner_html(root,source).is_err(),"{source}");
         assert_eq!((doc.nodes.len(),&doc.nodes[root].children),(nodes,&children),"{source}");
@@ -414,7 +410,7 @@ fn inner_html_rejection_keeps_tree_forms_resources_and_retained_storage() {
     let before = bridge.doc.nodes.len();
     let children = bridge.doc.nodes[root].children.clone();
     // Radio groups still need separate native admission and rollback semantics.
-    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<div id=f>collision</div>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<p onclick='x()'>handler</p>","<div><svg><foreignObject onclick=x></foreignObject></svg></div>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
+    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
         assert!(bridge.set_inner_html(root, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), before, "{source}");
         assert_eq!(bridge.doc.nodes[root].children, children, "{source}");
@@ -488,7 +484,7 @@ fn fragment_comments_failed_later_admission_keeps_tree_native_editor_and_resourc
     let(mut doc,mut forms,mut page,outcome)=run("<html><body><input id=editor value=seed><div id=mount><span>old</span></div></body></html>","document.getElementById('editor').value='kept edit';");assert_eq!(outcome.errors,0);
     let mount=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("mount")).unwrap();let before=doc.nodes.len();let children=doc.nodes[mount].children.clone();let retained=page.state.retained;
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-    for markup in ["<!--prefix--><p onclick='bad()'>no</p>","<!--prefix--><iframe></iframe>"]{
+    for markup in ["<!--prefix--><iframe></iframe>"]{
         assert!(bridge.set_inner_html(mount,markup).is_err(), "{markup}");assert_eq!(bridge.doc.nodes.len(),before);assert_eq!(bridge.doc.nodes[mount].children,children);assert_eq!(bridge.state.retained,retained);assert!(!bridge.state.images.has_changes());
     }
     bridge.state.retained_limit=retained;assert!(bridge.set_inner_html(mount,"<!--needs real storage-->").is_err());assert_eq!(bridge.doc.nodes.len(),before);assert_eq!(bridge.doc.nodes[mount].children,children);assert_eq!(bridge.state.retained,retained);

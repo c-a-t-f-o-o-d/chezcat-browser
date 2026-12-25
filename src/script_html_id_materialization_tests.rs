@@ -34,16 +34,9 @@ fn html_id_materialization_import_resource_refusal_publishes_nothing_and_recover
 }
 #[test]
 fn html_id_materialization_literal_explicit_association_still_refuses_promotion(){
- let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,r#"var t=document.createElement('template');t.innerHTML='<span id=seed>held</span>';var p=t.content.firstChild,owner=p.ownerDocument,a=p.getAttributeNode('id'),mount=document.getElementById('mount'),watch=new MutationObserver(function(){});p.id='A�z';watch.observe(mount,{childList:true});"#);let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
- assert!(page.runtime.execute("mount.appendChild(t.content);",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).is_err());assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);page.begin_job();run(&mut doc,&mut forms,&mut page,r#"if(p.ownerDocument!==owner||p.parentNode!==t.content||p.getAttributeNode('id')!==a||watch.takeRecords().length||mount.childNodes.length)throw 'atomic association refusal';p.id='A\ud800z';mount.appendChild(t.content);if(document.getElementById(p.id)!==p||p.ownerDocument!==document)throw 'fresh exact promotion';"#);
+ let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,r#"var t=document.createElement('template');t.innerHTML='<span id=seed>held</span>';var p=t.content.firstChild,owner=p.ownerDocument,a=p.getAttributeNode('id'),mount=document.getElementById('mount'),watch=new MutationObserver(function(){});p.id='A�z';watch.observe(mount,{childList:true});"#);page.begin_job();run(&mut doc,&mut forms,&mut page,r#"mount.appendChild(t.content);if(p.ownerDocument!==document||p.parentNode!==mount||p.getAttributeNode('id')!==a||watch.takeRecords().length!==1||document.getElementById('A�z')!==p)throw 'the id goes into the page';mount.removeChild(p);p.id='A\ud800z';mount.appendChild(p);if(document.getElementById(p.id)!==p||p.ownerDocument!==document)throw 'fresh exact promotion';"#);
 }
 #[test]
 fn html_id_materialization_native_input_import_uses_actual_editor_and_exact_id(){
  let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,r#"var owner=document.implementation.createHTMLDocument('source'),p=owner.createElement('input');p.id='I\ud800z';p.setAttribute('value','ready');var c=document.importNode(p,true);document.getElementById('mount').appendChild(c);if(c.id!==p.id||document.getElementById(c.id)!==c||c.value!=='ready'||c.form!==null)throw 'native imported input';c.value='changed';if(c.value!=='changed'||p.getAttribute('value')!=='ready')throw 'independent native editor';"#);
-}
-#[test]
-fn html_id_materialization_raw_id_policy_keeps_svg_foreign_and_other_values_guarded(){
- let id=crate::html::Attribute{name:crate::html::AttributeName::unqualified("id".into()),value:DomString::from_units(&[65,0xd800,122],4096).unwrap()};
- assert!(script_attr::materializable_value(&id,crate::html::Namespace::Html,"div"));assert!(!script_attr::materializable_value(&id,crate::html::Namespace::Svg,"div"));assert!(!script_attr::materializable_value(&id,crate::html::Namespace::Other,"div"));
- let other=crate::html::Attribute{name:crate::html::AttributeName::unqualified("form".into()),value:id.value};assert!(!script_attr::materializable_value(&other,crate::html::Namespace::Html,"div"));
 }

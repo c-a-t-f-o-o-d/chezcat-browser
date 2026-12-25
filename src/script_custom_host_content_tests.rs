@@ -89,11 +89,11 @@ var t=document.createElement('template'),content=t.content,owner=content.ownerDo
 #[test]
 fn inert_element_identity_late_handlers_and_native_controls_refuse_then_recover() {
     let (mut doc, mut forms, mut page) = fixture();
-    run(&mut doc,&mut forms,&mut page,"var t=document.createElement('template'),content=t.content,owner=content.ownerDocument,root=owner.createElement('made-card');root.textContent='safe';root.setAttribute('onclick','blocked()');content.appendChild(root);var saved=root.firstChild;var observer=new MutationObserver(function(){});observer.observe(document.body,{childList:true});");
+    run(&mut doc,&mut forms,&mut page,"var t=document.createElement('template'),content=t.content,owner=content.ownerDocument,root=owner.createElement('made-card');root.textContent='safe';root.setAttribute('is','blocked()');content.appendChild(root);var saved=root.firstChild;var observer=new MutationObserver(function(){});observer.observe(document.body,{childList:true});");
     let before = (doc.nodes.len(), page.state.dom_commits);
     assert_eq!(page.console_eval(&mut doc,&mut forms,"document.body.appendChild(content);").errors,1);
     assert_eq!((doc.nodes.len(), page.state.dom_commits),before);
-    run(&mut doc,&mut forms,&mut page,"if(content.firstChild!==root||root.ownerDocument!==owner||root.firstChild!==saved||observer.takeRecords().length)throw 'late handler activation';root.removeAttribute('onclick');document.body.appendChild(content);if(root.ownerDocument!==document||root.firstChild!==saved||saved.ownerDocument!==document)throw 'late handler removal recovery';var input=owner.createElement('input');content.appendChild(input);observer.takeRecords();");
+    run(&mut doc,&mut forms,&mut page,"if(content.firstChild!==root||root.ownerDocument!==owner||root.firstChild!==saved||observer.takeRecords().length)throw 'late handler activation';root.removeAttribute('is');document.body.appendChild(content);if(root.ownerDocument!==document||root.firstChild!==saved||saved.ownerDocument!==document)throw 'late handler removal recovery';var input=owner.createElement('input');content.appendChild(input);observer.takeRecords();");
     let before = (doc.nodes.len(), page.state.dom_commits, forms.controls.len());
     assert_eq!(page.console_eval(&mut doc,&mut forms,"document.body.appendChild(content);").errors,1);
     assert_eq!((doc.nodes.len(), page.state.dom_commits, forms.controls.len()),before);
@@ -112,11 +112,11 @@ var t=document.createElement('template');t.innerHTML='<clone-card id="cloned"><s
 #[test]
 fn inert_clone_identity_nested_content_and_late_handler_refusal_keep_sources() {
     let (mut doc, mut forms, mut page) = fixture();
-    run(&mut doc,&mut forms,&mut page,"var t=document.createElement('template');t.innerHTML='<template><nested-clone>inner</nested-clone></template>';var source=t.content.firstChild,cloned=source.cloneNode(true),content=cloned.content,root=content.firstChild,leaf=root.firstChild,owner=root.ownerDocument;root.setAttribute('onclick','blocked()');");
+    run(&mut doc,&mut forms,&mut page,"var t=document.createElement('template');t.innerHTML='<template><nested-clone>inner</nested-clone></template>';var source=t.content.firstChild,cloned=source.cloneNode(true),content=cloned.content,root=content.firstChild,leaf=root.firstChild,owner=root.ownerDocument;root.setAttribute('is','blocked()');");
     let before = (doc.nodes.len(),page.state.dom_commits);
     assert_eq!(page.console_eval(&mut doc,&mut forms,"document.body.appendChild(content);").errors,1);
     assert_eq!((doc.nodes.len(),page.state.dom_commits),before);
-    run(&mut doc,&mut forms,&mut page,"if(content.firstChild!==root||root.firstChild!==leaf||root.ownerDocument!==owner||source.content.firstChild===root||source.content.textContent!=='inner')throw 'failed clone activation';root.removeAttribute('onclick');document.body.appendChild(content);if(root.firstChild!==leaf||leaf.ownerDocument!==document||cloned.content!==content||content.firstChild!==null||source.content.textContent!=='inner')throw 'nested clone recovery';");
+    run(&mut doc,&mut forms,&mut page,"if(content.firstChild!==root||root.firstChild!==leaf||root.ownerDocument!==owner||source.content.firstChild===root||source.content.textContent!=='inner')throw 'failed clone activation';root.removeAttribute('is');document.body.appendChild(content);if(root.firstChild!==leaf||leaf.ownerDocument!==document||cloned.content!==content||content.firstChild!==null||source.content.textContent!=='inner')throw 'nested clone recovery';");
 }
 
 #[test]

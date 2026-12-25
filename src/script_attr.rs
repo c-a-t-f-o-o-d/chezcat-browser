@@ -42,208 +42,19 @@ pub(super) fn index(handle: u32) -> Option<usize> {
     (ATTR_BASE..ATTR_BASE + ATTR_HANDLES as u32).contains(&handle).then(|| (handle - ATTR_BASE) as usize)
 }
 
-// Inert construction can retain any DOMString. Native materialization admits
-// exact IDs, common HTML metadata and ordinary names through native consumers.
-// These ordinary content names are not registered event handlers. Retain
-// their raw DOM data without granting handler IDL or execution authority.
-pub(super) fn passive_focus_attribute(namespace:crate::html::Namespace,name:&AttributeName)->bool{
-    namespace==crate::html::Namespace::Html && (name.html_is("onfocusin")||name.html_is("onfocusout"))
-}
-// Legacy feature probes use this ordinary content attribute; it is not the
-// class attribute or the className IDL member and has no native class effect.
-pub(super) fn passive_classname_attribute(namespace:crate::html::Namespace,name:&AttributeName)->bool{
-    namespace==crate::html::Namespace::Html && name.html_is("classname")
-}
-// An autonomous custom element has no built-in element-specific attribute
-// vocabulary. Ordinary component data uses the same native Attr transaction.
-// Keep handlers, native/global state and authority-bearing names on their
-// existing checked paths rather than granting them metadata treatment.
-pub(super) fn component_metadata_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool {
-    if namespace!=crate::html::Namespace::Html || !crate::html::valid_custom_element_name(tag)
-        || !name.namespace.is_empty() || !name.qualified.is_ascii() {return false;}
-    let key=name.qualified.as_str();
-    script_attribute_names::valid_attribute_name(key) && !key.contains(':')
-        && !key.bytes().any(|c|c.is_ascii_uppercase()) && !key.starts_with("on")
-        && !matches!(key,
-            "id"|"class"|"style"|"title"|"lang"|"dir"|"role"|"hidden"|"inert"|"disabled"
-            |"contenteditable"|"tabindex"|"accesskey"|"autofocus"|"draggable"|"spellcheck"
-            |"autocapitalize"|"autocorrect"|"inputmode"|"enterkeyhint"|"writingsuggestions"
-            |"name"|"slot"|"part"|"exportparts"|"popover"|"anchor"|"is"|"xmlns"
-            |"src"|"srcdoc"|"href"|"action"|"formaction"|"poster"|"background"|"data"
-            |"codebase"|"archive"|"ping"|"cite"|"usemap"|"longdesc"|"manifest"|"profile"
-            |"nonce"|"integrity"|"crossorigin"|"referrerpolicy"|"attributionsrc"
-            |"sandbox"|"allow"|"allowfullscreen"|"http-equiv"|"accept-charset"
-            |"form"|"type"|"value"|"checked"|"multiple"|"required"|"readonly"
-            |"width"|"height"|"open"|"controls"|"autoplay"|"loop"|"muted"|"preload")
-}
-pub(super) fn passive_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{
-    namespace==crate::html::Namespace::Html && name.html_is("name")
-        && !matches!(tag,"slot"|"meter"|"progress"|"data"|"q") && (matches!(tag,"output"|"fieldset"|"form")||script_clone_node::ordinary_clone_element(tag))
-}
-pub(super) fn html_label_or_output_for_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{
-    namespace==crate::html::Namespace::Html && matches!(tag,"label"|"output") && name.html_is("for")
-}
-pub(super) fn html_time_datetime_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="time"&&name.html_is("datetime")}
-pub(super) fn html_area_alt_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("alt")}
 pub(super) fn html_optgroup_label_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="optgroup"&&name.html_is("label")}
 pub(super) fn html_option_label_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="option"&&name.html_is("label")}
 pub(super) fn html_option_value_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="option"&&name.html_is("value")}
 pub(super) fn html_select_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="select"&&name.html_is("name")}
-pub(super) fn html_button_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("name")}
-pub(super) fn html_input_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("name")}
 pub(super) fn html_textarea_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("name")}
-pub(super) fn html_area_coords_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("coords")}
-pub(super) fn html_area_shape_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("shape")}
-pub(super) fn html_area_download_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("download")}
-pub(super) fn html_area_type_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("type")}
-pub(super) fn html_area_hreflang_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("hreflang")}
-pub(super) fn html_area_target_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("target")}
-pub(super) fn html_area_rel_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("rel")}
-pub(super) fn html_area_href_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("href")}
-pub(super) fn html_area_referrer_policy_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("referrerpolicy")}
-pub(super) fn html_area_ping_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("ping")}
-pub(super) fn html_map_or_details_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&matches!(tag,"map"|"details")&&name.html_is("name")}
-pub(super) fn html_param_metadata_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="param"&&(name.html_is("value")||name.html_is("type")||name.html_is("valuetype"))}
-pub(super) fn html_param_name_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="param"&&name.html_is("name")}
-pub(super) fn html_mod_datetime_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&matches!(tag,"ins"|"del")&&name.html_is("datetime")}
-pub(super) fn html_div_align_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="div"&&name.html_is("align")}
-pub(super) fn html_legend_align_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="legend"&&name.html_is("align")}
-pub(super) fn html_paragraph_align_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="p"&&name.html_is("align")}
-pub(super) fn html_hr_align_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="hr"&&name.html_is("align")}
-pub(super) fn html_hr_color_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="hr"&&name.html_is("color")}
-pub(super) fn html_font_size_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="font"&&name.html_is("size")}
-pub(super) fn html_font_face_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="font"&&name.html_is("face")}
-pub(super) fn html_font_color_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="font"&&name.html_is("color")}
-pub(super) fn html_br_clear_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="br"&&name.html_is("clear")}
-pub(super) fn html_hr_size_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="hr"&&name.html_is("size")}
-pub(super) fn html_hr_width_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="hr"&&name.html_is("width")}
-pub(super) fn html_ul_compact_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="ul"&&name.html_is("compact")}
-pub(super) fn html_dir_compact_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="dir"&&name.html_is("compact")}
-pub(super) fn html_menu_compact_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="menu"&&name.html_is("compact")}
-pub(super) fn html_ol_compact_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="ol"&&name.html_is("compact")}
-pub(super) fn html_hr_no_shade_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="hr"&&name.html_is("noshade")}
-pub(super) fn html_ol_reversed_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="ol"&&name.html_is("reversed")}
-pub(super) fn html_area_no_href_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="area"&&name.html_is("nohref")}
-pub(super) fn html_option_disabled_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="option"&&name.html_is("disabled")}
-pub(super) fn html_select_disabled_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="select"&&name.html_is("disabled")}
-pub(super) fn html_button_disabled_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("disabled")}
-pub(super) fn html_input_disabled_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("disabled")}
-pub(super) fn html_textarea_disabled_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("disabled")}
 pub(super) fn html_textarea_required_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("required")}
 pub(super) fn html_input_required_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("required")}
-pub(super) fn html_input_multiple_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("multiple")}
 pub(super) fn html_textarea_read_only_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("readonly")}
 pub(super) fn html_input_read_only_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("readonly")}
 pub(super) fn html_select_required_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="select"&&name.html_is("required")}
 pub(super) fn html_option_default_selected_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="option"&&name.html_is("selected")}
-pub(super) fn html_optgroup_disabled_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="optgroup"&&name.html_is("disabled")}
-pub(super) fn html_dl_compact_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="dl"&&name.html_is("compact")}
-pub(super) fn html_ul_type_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="ul"&&name.html_is("type")}
-pub(super) fn html_li_type_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="li"&&name.html_is("type")}
-pub(super) fn html_ol_type_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="ol"&&name.html_is("type")}
-pub(super) fn html_li_value_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="li"&&name.html_is("value")}
-pub(super) fn html_pre_width_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&matches!(tag,"pre"|"listing"|"xmp")&&name.html_is("width")}
-pub(super) fn html_textarea_dimensions_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&(name.html_is("cols")||name.html_is("rows"))}
 pub(super) fn html_textarea_max_length_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("maxlength")}
 pub(super) fn html_input_max_length_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("maxlength")}
-pub(super) fn html_textarea_min_length_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("minlength")}
-pub(super) fn html_input_min_length_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("minlength")}
-pub(super) fn html_textarea_wrap_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("wrap")}
-pub(super) fn html_button_value_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("value")}
-pub(super) fn html_button_type_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("type")}
-pub(super) fn html_input_step_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("step")}
-pub(super) fn html_input_max_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("max")}
-pub(super) fn html_input_min_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("min")}
-pub(super) fn html_input_pattern_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("pattern")}
-pub(super) fn html_textarea_autocomplete_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="textarea"&&name.html_is("autocomplete")}
-pub(super) fn html_select_autocomplete_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="select"&&name.html_is("autocomplete")}
-pub(super) fn html_input_autocomplete_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("autocomplete")}
-pub(super) fn html_input_form_action_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("formaction")}
-pub(super) fn html_input_form_method_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("formmethod")}
-pub(super) fn html_input_form_enctype_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("formenctype")}
-pub(super) fn html_button_form_action_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("formaction")}
-pub(super) fn html_button_form_method_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("formmethod")}
-pub(super) fn html_button_form_enctype_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("formenctype")}
-pub(super) fn html_form_autocomplete_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("autocomplete")}
-pub(super) fn html_form_method_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("method")}
-pub(super) fn html_form_action_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("action")}
-pub(super) fn html_form_enctype_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("enctype")}
-pub(super) fn html_form_accept_charset_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("accept-charset")}
-pub(super) fn html_form_rel_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("rel")}
-pub(super) fn html_form_target_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("target")}
-pub(super) fn html_button_form_target_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("formtarget")}
-pub(super) fn html_input_form_target_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("formtarget")}
-pub(super) fn html_form_no_validate_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="form"&&name.html_is("novalidate")}
-pub(super) fn html_button_form_no_validate_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="button"&&name.html_is("formnovalidate")}
-pub(super) fn html_input_form_no_validate_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="input"&&name.html_is("formnovalidate")}
-pub(super) fn html_ol_start_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="ol"&&name.html_is("start")}
-pub(super) fn html_heading_align_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&matches!(tag,"h1"|"h2"|"h3"|"h4"|"h5"|"h6")&&name.html_is("align")}
-pub(super) fn html_data_value_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="data"&&name.html_is("value")}
-pub(super) fn html_meter_number_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="meter"&&["value","min","max","low","high","optimum"].iter().any(|key|name.html_is(key))}
-pub(super) fn html_progress_number_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{namespace==crate::html::Namespace::Html&&tag=="progress"&&(name.html_is("value")||name.html_is("max"))}
-pub(super) fn html_output_form_attribute(namespace:crate::html::Namespace,tag:&str,name:&AttributeName)->bool{
-    namespace==crate::html::Namespace::Html && matches!(tag,"output"|"fieldset") && name.html_is("form")
-}
-pub(super) fn html_aria_attribute(namespace:crate::html::Namespace,name:&AttributeName)->bool{
-    namespace==crate::html::Namespace::Html
-        && crate::javascript::aria_reflection_interface::ATTRIBUTES.iter().any(|(_,key,_,_)|name.html_is(key))
-}
-pub(super) fn materializable_value(attr:&crate::html::Attribute,namespace:crate::html::Namespace,tag:&str)->bool{
-    attr.value.raw_units().is_none()
-        ||passive_classname_attribute(namespace,&attr.name)
-        ||passive_focus_attribute(namespace,&attr.name)
-        ||html_aria_attribute(namespace,&attr.name)
-        ||html_label_or_output_for_attribute(namespace,tag,&attr.name)
-        ||html_output_form_attribute(namespace,tag,&attr.name)
-        ||html_time_datetime_attribute(namespace,tag,&attr.name)
-        ||(html_area_alt_attribute(namespace,tag,&attr.name)||(html_optgroup_label_attribute(namespace,tag,&attr.name)||(html_option_label_attribute(namespace,tag,&attr.name)||(html_option_value_attribute(namespace,tag,&attr.name)||(((html_select_name_attribute(namespace,tag,&attr.name)||html_button_name_attribute(namespace,tag,&attr.name))||html_input_name_attribute(namespace,tag,&attr.name))||html_textarea_name_attribute(namespace,tag,&attr.name))))))
-        ||html_area_coords_attribute(namespace,tag,&attr.name)
-        ||html_area_shape_attribute(namespace,tag,&attr.name)
-        ||html_area_download_attribute(namespace,tag,&attr.name)
-        ||html_area_type_attribute(namespace,tag,&attr.name)
-        ||html_area_hreflang_attribute(namespace,tag,&attr.name)
-        ||html_area_target_attribute(namespace,tag,&attr.name)
-        ||html_area_rel_attribute(namespace,tag,&attr.name)
-        ||html_area_href_attribute(namespace,tag,&attr.name)
-        ||html_area_referrer_policy_attribute(namespace,tag,&attr.name)
-        ||html_area_ping_attribute(namespace,tag,&attr.name)
-        ||(html_map_or_details_name_attribute(namespace,tag,&attr.name)||(html_param_name_attribute(namespace,tag,&attr.name)||html_param_metadata_attribute(namespace,tag,&attr.name)))
-        ||html_mod_datetime_attribute(namespace,tag,&attr.name)
-        ||html_data_value_attribute(namespace,tag,&attr.name)
-        ||html_heading_align_attribute(namespace,tag,&attr.name)
-        ||html_ul_type_attribute(namespace,tag,&attr.name)
-        ||html_li_type_attribute(namespace,tag,&attr.name)
-        ||html_ol_type_attribute(namespace,tag,&attr.name)
-        ||html_li_value_attribute(namespace,tag,&attr.name)
-        ||(html_pre_width_attribute(namespace,tag,&attr.name)||(html_textarea_dimensions_attribute(namespace,tag,&attr.name)||((html_textarea_max_length_attribute(namespace,tag,&attr.name)||html_input_max_length_attribute(namespace,tag,&attr.name))||((html_textarea_min_length_attribute(namespace,tag,&attr.name)||html_input_min_length_attribute(namespace,tag,&attr.name))||(((((((html_textarea_wrap_attribute(namespace,tag,&attr.name)||html_button_value_attribute(namespace,tag,&attr.name))||html_button_type_attribute(namespace,tag,&attr.name))||html_input_step_attribute(namespace,tag,&attr.name))||html_input_max_attribute(namespace,tag,&attr.name))||html_input_min_attribute(namespace,tag,&attr.name))||html_input_pattern_attribute(namespace,tag,&attr.name))||(html_textarea_autocomplete_attribute(namespace,tag,&attr.name)||(html_select_autocomplete_attribute(namespace,tag,&attr.name)||((html_input_autocomplete_attribute(namespace,tag,&attr.name)||((html_input_form_action_attribute(namespace,tag,&attr.name)||(html_input_form_method_attribute(namespace,tag,&attr.name)||html_input_form_enctype_attribute(namespace,tag,&attr.name)))||(html_button_form_action_attribute(namespace,tag,&attr.name)||(html_button_form_method_attribute(namespace,tag,&attr.name)||html_button_form_enctype_attribute(namespace,tag,&attr.name)))))||(((html_form_autocomplete_attribute(namespace,tag,&attr.name)||((html_form_method_attribute(namespace,tag,&attr.name)||html_form_action_attribute(namespace,tag,&attr.name))||html_form_enctype_attribute(namespace,tag,&attr.name)))||((html_form_accept_charset_attribute(namespace,tag,&attr.name)||html_form_rel_attribute(namespace,tag,&attr.name))||((html_form_target_attribute(namespace,tag,&attr.name)||html_button_form_target_attribute(namespace,tag,&attr.name))||html_input_form_target_attribute(namespace,tag,&attr.name))))||((html_form_no_validate_attribute(namespace,tag,&attr.name)||html_button_form_no_validate_attribute(namespace,tag,&attr.name))||html_input_form_no_validate_attribute(namespace,tag,&attr.name)))))))))))
-        ||html_ol_start_attribute(namespace,tag,&attr.name)
-        ||html_ul_compact_attribute(namespace,tag,&attr.name)
-        ||html_dir_compact_attribute(namespace,tag,&attr.name)
-        ||html_menu_compact_attribute(namespace,tag,&attr.name)
-        ||html_ol_compact_attribute(namespace,tag,&attr.name)
-        ||html_hr_no_shade_attribute(namespace,tag,&attr.name)
-        ||html_ol_reversed_attribute(namespace,tag,&attr.name)
-        ||namespace==crate::html::Namespace::Html&&tag=="details"&&attr.name.html_is("open")
-        ||(html_area_no_href_attribute(namespace,tag,&attr.name)||(((html_option_disabled_attribute(namespace,tag,&attr.name)||((((html_select_disabled_attribute(namespace,tag,&attr.name)||html_button_disabled_attribute(namespace,tag,&attr.name))||html_input_disabled_attribute(namespace,tag,&attr.name))||(html_textarea_disabled_attribute(namespace,tag,&attr.name)||((html_textarea_required_attribute(namespace,tag,&attr.name)||(html_input_required_attribute(namespace,tag,&attr.name)||html_input_multiple_attribute(namespace,tag,&attr.name)))||(html_textarea_read_only_attribute(namespace,tag,&attr.name)||html_input_read_only_attribute(namespace,tag,&attr.name)))))||html_select_required_attribute(namespace,tag,&attr.name)))||html_option_default_selected_attribute(namespace,tag,&attr.name))||html_optgroup_disabled_attribute(namespace,tag,&attr.name)))
-        ||html_dl_compact_attribute(namespace,tag,&attr.name)
-        ||html_paragraph_align_attribute(namespace,tag,&attr.name)
-        ||html_hr_align_attribute(namespace,tag,&attr.name)
-        ||html_hr_color_attribute(namespace,tag,&attr.name)
-        ||html_font_size_attribute(namespace,tag,&attr.name)
-        ||html_font_face_attribute(namespace,tag,&attr.name)
-        ||html_font_color_attribute(namespace,tag,&attr.name)
-        ||html_br_clear_attribute(namespace,tag,&attr.name)
-        ||html_hr_size_attribute(namespace,tag,&attr.name)
-        ||html_hr_width_attribute(namespace,tag,&attr.name)
-        ||html_legend_align_attribute(namespace,tag,&attr.name)
-        ||html_div_align_attribute(namespace,tag,&attr.name)
-        ||html_meter_number_attribute(namespace,tag,&attr.name)
-        ||html_progress_number_attribute(namespace,tag,&attr.name)
-        ||namespace==crate::html::Namespace::Html&&["id","class","title","lang","dir"].iter().any(|name|attr.name.html_is(name))
-        ||passive_name_attribute(namespace,tag,&attr.name)
-        ||attr.name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/")
-        ||attr.name.namespace.is_empty()&&attr.name.qualified.starts_with("data-")
-}
 
 fn owned_name_bytes(name:&AttributeName)->usize {
     name.owned_bytes()
@@ -793,125 +604,41 @@ impl Bridge<'_> {
         Ok(Value::Host(handle))
     }
 
-    // Resolve a raw QName or expanded name before entering this policy boundary.
-    // Only real lower-case null-namespace HTML attributes have native effects.
-    pub(super) fn html_id_attribute(&self,node:usize,name:&AttributeName)->bool{
-        self.doc.nodes[node].namespace==crate::html::Namespace::Html && name.html_is("id")
-    }
-    pub(super) fn html_passive_name_attribute(&self,node:usize,name:&AttributeName)->bool{
-        passive_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),name)
-    }
+    /// Every attribute change of a script on an element of the page. Any name
+    /// is stored on any element. Some names also change what the element does,
+    /// and those that need more than the shared commit are sent on from here.
     pub(super) fn public_dom_attribute(&mut self,node:usize,name:AttributeName,value:Option<DomString>,input:InputPreparation)->Result<(),String>{
-        if component_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name){return self.attribute_dom_named_prepared(node,name,value,input);}
-        if value.as_ref().is_some_and(|v|v.raw_units().is_some()) {
-            if !passive_classname_attribute(self.doc.nodes[node].namespace,&name) && !passive_focus_attribute(self.doc.nodes[node].namespace,&name) && !self.html_id_attribute(node,&name) && !name.html_is("slot") && !self.html_passive_name_attribute(node,&name) && !self.meta_content_attribute(node,&name) && !self.resource_charset_attribute(node,&name) && !self.html_class_attribute(node,&name) && !self.html_text_reflection_attribute(node,&name) && !html_aria_attribute(self.doc.nodes[node].namespace,&name) && !html_label_or_output_for_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_output_form_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_time_datetime_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_area_alt_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_optgroup_label_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_option_label_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_option_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(((html_select_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_textarea_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))) && !html_area_coords_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_shape_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_download_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_hreflang_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_rel_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_href_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_referrer_policy_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_ping_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_map_or_details_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_param_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_param_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))) && !html_mod_datetime_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_data_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_heading_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ul_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_li_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ol_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_li_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_pre_width_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_textarea_dimensions_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_textarea_max_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_max_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||((html_textarea_min_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_min_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(((((((html_textarea_wrap_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_button_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_step_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_max_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_min_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_pattern_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(html_textarea_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_select_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_input_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_input_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_input_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||(html_button_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_button_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))||(((html_form_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||((html_form_accept_charset_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_form_rel_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||((html_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))))||((html_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))))))))))) && !html_ol_start_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ul_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_dir_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_menu_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ol_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_no_shade_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ol_reversed_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_area_no_href_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(((html_option_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((((html_select_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(html_textarea_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_textarea_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_multiple_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(html_textarea_read_only_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_read_only_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))||html_select_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||html_option_default_selected_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_optgroup_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))) && !html_dl_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_paragraph_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_color_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_font_size_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_font_face_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_font_color_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_br_clear_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_size_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_width_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_legend_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_div_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_meter_number_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_progress_number_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/") && (self.doc.nodes[node].namespace!=crate::html::Namespace::Html || !name.namespace.is_empty() || !name.qualified.starts_with("data-")) {return Err("Unpaired attribute DOMString integration currently requires supported HTML ID or passive metadata.".into());}
-            self.attribute_dom_named_prepared(node,name,value,input)
-        }else{self.public_attribute_prepared(node,name,value.map(|v|v.into_parts().0),input)}
-    }
-    pub(super) fn public_attribute(&mut self, node: usize, name: AttributeName, value: Option<String>) -> Result<(), String> {
-        self.public_attribute_prepared(node,name,value,InputPreparation::Pending)
-    }
-    fn public_attribute_prepared(&mut self,node:usize,name:AttributeName,value:Option<String>,input:InputPreparation)->Result<(),String>{
-        if component_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name){return self.attribute_named_prepared(node,name,value,input);}
-        if passive_classname_attribute(self.doc.nodes[node].namespace,&name)||passive_focus_attribute(self.doc.nodes[node].namespace,&name)||self.html_passive_name_attribute(node,&name){return self.attribute_named_prepared(node,name,value,input);}
-        if self.doc.nodes[node].namespace==crate::html::Namespace::Svg||crate::html::is_mathml(&self.doc.nodes[node]){
-            if let Some(value)=value.as_deref(){self.state.work(name.bytes().saturating_add(value.len()))?;if !svg_dom::writable_foreign_attribute(tag(self.doc,node),&name){return Err("This attribute of an SVG or MathML element is not implemented; no attribute was changed.".into());}if name.namespace.is_empty()&&name.qualified=="style"{validate_style(value,self.state.limits.host.string_bytes)?;}}
-            return self.attribute_named_prepared(node,name,value,input);
+        if name.html_is("style") {
+            if let Some(value) = &value { validate_style(value, self.state.limits.host.string_bytes)?; }
         }
-
-        // Non-ASCII spellings are ordinary data, including literal replacement
-        // characters. They cannot name any native ASCII attribute effect.
-        if !name.namespace.is_empty() || !name.qualified.is_ascii() || name.qualified.contains(':') || name.qualified.bytes().any(|c| c.is_ascii_uppercase()) {
-            return self.attribute_named_prepared(node, name, value,input);
+        if self.doc.nodes[node].namespace != crate::html::Namespace::Html || !name.namespace.is_empty() {
+            return self.attribute_dom_named_prepared(node, name, value, input);
         }
         let key = name.qualified.as_str();
-        if self.accepts_input_type(node, &name, value.as_deref()) { return self.attribute_named_prepared(node, name, value,input); }
-        if self.hidden_input_attribute(node,&name,&value)? {return Ok(());}
-        if key == "src" && self.iframe_srcdoc_property(node) {
-            return self.attribute_named_prepared(node, name, value, input);
+        if self.accepts_input_type(node, &name, value.as_deref()) { return self.attribute_dom_named_prepared(node, name, value, input); }
+        if key == "type" && self.input_receiver(node_handle(node)) && !self.plain_hidden_type(node, value.as_deref()) {
+            return self.change_input_type(node, name, value, input);
         }
-        let media_source=key=="src"&&self.media_element_receiver(node_handle(node));
-        let media_controls=key=="controls"&&self.media_interface_receiver(node_handle(node));
-        let style_metadata=matches!(key,"type"|"media")&&self.created_html_style(node);
-        if self.stylesheet_attribute_change(node, key, value.as_deref())? { return Ok(()); }
-        if self.resource_charset_attribute(node,&name) { return self.attribute_named_prepared(node,name,value,input); }
-        if self.supports_script_preparation(node) && matches!(key, "src" | "type" | "charset" | "nonce" | "integrity" | "crossorigin" | "referrerpolicy" | "fetchpriority" | "async" | "defer" | "nomodule" | "language" | "for" | "event") {
+        if self.hidden_input_attribute(node, &name, &value)? { return Ok(()); }
+        if self.dom_stylesheet(node) {
+            let resource = script_stylesheets::link_resource_attribute(key);
+            self.attribute_dom_named_prepared(node, name, value, input)?;
+            if resource { self.queue_dynamic_stylesheet(node)?; }
+            return Ok(());
+        }
+        if self.supports_script_preparation(node) && matches!(key, "src" | "async") {
             let queue = key == "src" && value.is_some() && self.doc.nodes.connected(node);
             let disable_force_async = key == "async" && value.is_some();
-            self.attribute_named_prepared(node, name, value,input)?;
+            self.attribute_dom_named_prepared(node, name, value, input)?;
             if disable_force_async { self.state.dom.force_async.remove(&node); }
             if queue { self.queue_dynamic_script(node)?; }
             return Ok(());
         }
-        let image_attribute = tag(self.doc, node) == "img" && matches!(key, "src" | "alt" | "width" | "height")
-            || key=="align" && self.html_text_reflection(node,"align").is_some()
-            || matches!(key, "loading" | "decoding" | "fetchpriority")
-                && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                && tag(self.doc, node) == "img"
-            || key=="usemap" && self.html_text_reflection(node,"useMap").is_some()
-            || self.html_spacing_property(node, key)
-            || key == "border" && self.html_border_property(node)
-            || key == "ismap" && self.html_image_map_property(node)
-            || key == "srcdoc" && self.iframe_srcdoc_property(node);
-        // Anchor content attributes carry no navigation authority. Only an
-        // accepted activation resolves their current raw values.
-        let anchor_attribute = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && tag(self.doc, node) == "a" && matches!(key, "href" | "download" | "rel" | "target");
-        let placeholder_attribute=key=="placeholder"&&self.placeholder_interface(node_handle(node)).is_some();
-        let input_attribute = key == "multiple" && self.input_receiver(node_handle(node))
-            || matches!(key,"name"|"value") && (self.native_text_input(node) || self.fresh_text_input(node))
-            || matches!(key,"name"|"value") && (self.owned_native_checkbox(node) || self.owned_native_radio(node))
-            || matches!(key, "name" | "value" | "accept") && self.created_file_input(node)
-            || key == "checked" && self.input_receiver(node_handle(node));
-        // Preserve text-entry hints as content attributes. They do not
-        // rewrite the editor value or invoke a keyboard or spelling service.
-        let editing_hint = matches!(key, "autocorrect" | "autocapitalize" | "spellcheck"
-                | "inputmode" | "enterkeyhint" | "writingsuggestions")
-            && self.doc.nodes[node].namespace == crate::html::Namespace::Html;
-        let button_attribute = matches!(key,"name"|"value"|"type") && (self.native_button(node) || self.fresh_button(node));
-        let content_editable = key == "contenteditable" && self.content_editable_receiver(node_handle(node));
-        let canvas_attribute = matches!(key, "width" | "height") && crate::html_canvas::element(self.doc, node);
-        let slot_name = key == "name" && self.html_slot_receiver(node_handle(node));
-        let slottable_slot = key == "slot" && self.slottable(node_handle(node)) == Some(Slottable::Element);
-        let sandbox_attribute=key=="sandbox"&&self.iframe_element_receiver(node_handle(node));
-        // Custom hyphenated HTML names are ordinary DOM data, including names
-        // used by attribute selectors. The standard hyphenated native names
-        // retain their explicit policy; foreign attributes retain their paths.
-        // https://html.spec.whatwg.org/multipage/indices.html#attributes-3
-        let custom_attribute = self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && key.contains('-') && !matches!(key,"accept-charset"|"http-equiv");
-        // Components reflect presentation state into ordinary content
-        // attributes for selectors and observers. These do not set inline CSS.
-        let presentation_attribute = matches!(key, "position" | "placement" | "alignment" | "orientation"
-                | "offset" | "horizontal" | "vertical" | "layout" | "fit" | "compact" | "theme"
-                | "active" | "focused" | "expanded" | "visible")
-            && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && (matches!(tag(self.doc, node), "div" | "span") || crate::html::valid_custom_element_name(tag(self.doc, node)));
-        // Nonce text follows existing CSP snapshots/queues; changing metadata
-        // does not rerun a parsed script. Attribution reporting is unavailable:
-        // preserve its content attribute without advertising an IDL API or
-        // generating an attribution/report request.
-        let tab_index=key=="tabindex"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html;
-        let disclosure_open = key == "open" && self.doc.is_details(node);
-        // Video control hints are inert content data. They do not select a
-        // media source or grant a second player binding.
-        if key == "controlslist" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && tag(self.doc, node) == "video" {
-            return self.attribute_named_prepared(node, name, value, input);
-        }
-        if !matches!(key, "id" | "class" | "style" | "title" | "hidden" | "disabled" | "role" | "lang" | "dir" | "nonce" | "attributionsrc")
-            && !inert_attribute_name(key) && !crate::mathml::dom_attribute(self.doc,node,key) && !placeholder_attribute && !image_attribute && !anchor_attribute && !input_attribute && !editing_hint && !button_attribute && !content_editable
-            && !canvas_attribute && !media_source && !media_controls && !style_metadata && !slot_name && !slottable_slot && !custom_attribute && !presentation_attribute && !sandbox_attribute && !tab_index && !disclosure_open && !self.meta_content_attribute(node, &name)
-            && !html_label_or_output_for_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_output_form_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_time_datetime_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_area_alt_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_optgroup_label_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_option_label_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_option_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(((html_select_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_textarea_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))) && !html_area_coords_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_shape_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_download_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_hreflang_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_rel_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_href_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_referrer_policy_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_area_ping_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_map_or_details_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_param_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_param_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))) && !html_mod_datetime_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_data_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_heading_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ul_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_li_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ol_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_li_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_pre_width_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_textarea_dimensions_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_textarea_max_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_max_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||((html_textarea_min_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_min_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(((((((html_textarea_wrap_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_button_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_step_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_max_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_min_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_pattern_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(html_textarea_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_select_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_input_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_input_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_input_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||(html_button_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(html_button_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))||(((html_form_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||((html_form_accept_charset_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_form_rel_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||((html_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))))||((html_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))))))))))) && !html_ol_start_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ul_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_dir_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_menu_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ol_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_no_shade_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_ol_reversed_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(html_area_no_href_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(((html_option_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((((html_select_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_button_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_input_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(html_textarea_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((html_textarea_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_multiple_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(html_textarea_read_only_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||html_input_read_only_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))||html_select_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||html_option_default_selected_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||html_optgroup_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))) && !html_dl_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_paragraph_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_color_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_font_size_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_font_face_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_font_color_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_br_clear_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_size_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_hr_width_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_legend_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_div_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_meter_number_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !html_progress_number_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) {
-            return Err(format!("Supported attributes exclude {key:?} on {} in this native/metadata subset; no attribute was changed.",tag(self.doc,node)));
-        }
-        if key == "src" && image_attribute {
-            return self.image_source_change(node, value);
-        }
-        if key == "style" {
-            if let Some(value) = value.as_ref() { validate_style(value, self.state.limits.host.string_bytes)?; }
-        }
-        self.attribute_named_prepared(node, name, value,input)
+        if key == "src" && tag(self.doc, node) == "img" { return self.image_source_change(node, value); }
+        self.attribute_dom_named_prepared(node, name, value, input)
+    }
+    pub(super) fn public_attribute(&mut self, node: usize, name: AttributeName, value: Option<String>) -> Result<(), String> {
+        self.public_dom_attribute(node, name, value.map(DomString::from), InputPreparation::Pending)
     }
 
     pub(super) fn attr_default_namespace(&mut self, object: u32) -> Option<Result<Option<&'static str>, String>> {
@@ -939,3 +666,7 @@ mod storage_tests;
 #[cfg(test)]
 #[path="script_custom_attribute_tests.rs"]
 mod custom_attribute_tests;
+
+#[cfg(test)]
+#[path = "script_any_attribute_tests.rs"]
+mod any_attribute_tests;
