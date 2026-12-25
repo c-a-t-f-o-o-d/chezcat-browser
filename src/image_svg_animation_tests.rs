@@ -180,6 +180,13 @@ fn svg_animation_transforms() {
     assert_eq!(film("translate(5)", "type='sideways' from='0' to='40'").left(1.), 5);
     let plain = Film::bar("<animate attributeName='transform' from='translate(0)' to='translate(40)' dur='2s'/>");
     assert_eq!(plain.left(1.), 0);
+    // Both names stand for the transform of a gradient or pattern.
+    for (tag, key) in [("linearGradient", "gradientTransform"), ("linearGradient", "transform"), ("pattern", "patternTransform"), ("pattern", "transform")] {
+        let content = if tag == "pattern" { "<rect width='10' height='20' fill='red'/>" } else { "<stop offset='.5' stop-color='red'/><stop offset='.5' stop-color='blue'/>" };
+        let film = Film::new(&format!("<{tag} id='g' gradientUnits='userSpaceOnUse' x2='20' patternUnits='userSpaceOnUse' width='100' height='20'>{content}
+            <animateTransform attributeName='{key}' type='scale' from='1' to='5' dur='2s'/></{tag}><rect width='100' height='20' fill='url(#g)'/>"));
+        assert_eq!([0., 1., 3.].map(|time| film.red(time)), [Some((0, 10)), Some((0, 30)), Some((0, 10))], "{tag} {key}");
+    }
 }
 
 #[test]

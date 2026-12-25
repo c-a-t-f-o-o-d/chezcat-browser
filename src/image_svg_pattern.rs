@@ -61,6 +61,7 @@ impl Renderer<'_> {
         // Attributes and content come from the first template that has them.
         let mut attrs = Attributes::new();
         let mut content = None;
+        let mut placed = None;
         // A reference that is missing, circular or of another kind ends the chain.
         let mut visited = std::collections::HashSet::new();
         let mut next = Some(index);
@@ -77,6 +78,9 @@ impl Renderer<'_> {
             let content_here = |&child: &usize| !matches!(self.nodes[child].name.as_str(), "#text" | "title" | "desc" | "metadata");
             if content.is_none() && node.children.iter().any(content_here) {
                 content = Some(at);
+            }
+            if placed.is_none() && self.has_transform(at, "patternTransform") {
+                placed = Some(at);
             }
             next = self.template(at);
         }
@@ -116,7 +120,8 @@ impl Renderer<'_> {
         if width <= 0. || height <= 0. || view_box.is_some_and(|[_, _, w, h]| w == 0. || h == 0.) {
             return Ok(Some(None));
         }
-        let space = matrix.multiply(transform(pattern.attr("patternTransform"))?)?.multiply(Matrix([1., 0., 0., 1., x, y]))?;
+        let size = units.filter(|_| object_tile).map_or(self.viewport, |Matrix([w, _, _, h, _, _])| (w, h));
+        let space = matrix.multiply(self.server_transform(placed, "patternTransform", size)?)?.multiply(Matrix([1., 0., 0., 1., x, y]))?;
         let Some(inverse) = space.inverse() else {
             return Ok(Some(None));
         };

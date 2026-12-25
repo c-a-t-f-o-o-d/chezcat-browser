@@ -78,6 +78,72 @@ var seen=[document.readyState,document.getElementById('box')===null,1 < 2 && 'ra
     same(&mut app, "[document.title,document.head.lastChild.namespaceURI,document.head.lastChild.localName]", &format!("Third,{XHTML},title"));
 }
 
+/// The element at a point of the page, by its identifier.
+fn hit(app: &App, x: i32, y: i32) -> &str {
+    app.page.element_node_at(x, y).and_then(|node| app.document.attr(node, "id")).unwrap_or("")
+}
+
+#[test]
+fn xhtml_page_drawings_and_formulas_have_pixels_hits_and_edits() {
+    let files = Files::new("foreign");
+    let source = format!("<html xmlns='{XHTML}' xmlns:s='http://www.w3.org/2000/svg' xmlns:x='http://www.w3.org/1999/xlink'><head><title>Mixed</title>
+<style><![CDATA[ body{{margin:0}} body>*{{position:absolute}} mspace{{background:#ff0000}} mspace.on{{background:#0000ff}} ]]></style></head><body>
+<math xmlns='http://www.w3.org/1998/Math/MathML' id='sum' style='left:20px;top:20px'><mrow id='row'><mspace id='one' width='20px' height='20px'/></mrow></math>
+<s:svg id='art' width='120' height='60' viewBox='0 0 60 30' style='left:20px;top:80px'><s:defs><s:linearGradient id='ramp'><s:stop id='stop' stop-color='#ff0000'/></s:linearGradient>
+<s:rect id='shape' width='10' height='10' fill='#00ff00'/></s:defs>
+<s:rect id='box' width='20' height='20' fill='url(#ramp)'/><s:use id='copy' x:href='#shape' x='30'/>
+<s:foreignObject x='45' width='15' height='15'><div xmlns='{XHTML}' id='inside' style='width:10px;height:10px;background:#0000ff'/></s:foreignObject><rect id='wrong' width='60' height='30'/></s:svg></body></html>");
+    let mut app = open(&files, "mixed.xhtml", &source);
+    // An element of XHTML with the name of a shape is no shape.
+    same(&mut app, "[document.getElementById('wrong').namespaceURI,document.getElementById('box').namespaceURI]", &format!("{XHTML},http://www.w3.org/2000/svg"));
+    assert_eq!([(30, 30), (30, 90), (90, 90), (115, 90), (70, 130)].map(|(x, y)| pixel(&app, x, y)), [0xff0000, 0xff0000, 0x00ff00, 0x0000ff, 0xffffff]);
+    assert_eq!([(30, 30), (30, 90), (90, 90), (115, 90), (70, 130)].map(|(x, y)| hit(&app, x, y)), ["one", "box", "copy", "inside", "art"]);
+    eval(&mut app, "var space=document.createElementNS('http://www.w3.org/1998/Math/MathML','mspace');space.setAttribute('width','30px');space.setAttribute('height','20px');space.setAttribute('class','on');space.id='two';
+        document.getElementById('row').appendChild(space);
+        var circle=document.createElementNS('http://www.w3.org/2000/svg','circle');circle.id='dot';for(var pair of [['cx',25],['cy',25],['r',5]])circle.setAttribute(pair[0],pair[1]);document.getElementById('art').appendChild(circle);
+        document.getElementById('stop').setAttribute('stop-color','#0000ff');document.getElementById('shape').setAttribute('fill','#ff0000')");
+    assert_eq!([(30, 30), (50, 30), (30, 90), (90, 90), (70, 130)].map(|(x, y)| pixel(&app, x, y)), [0xff0000, 0x0000ff, 0x0000ff, 0xff0000, 0x000000]);
+    assert_eq!([(50, 30), (70, 130), (100, 130)].map(|(x, y)| hit(&app, x, y)), ["two", "dot", "art"]);
+    eval(&mut app, "document.getElementById('one').remove();document.getElementById('dot').remove();document.getElementById('box').setAttribute('width','5')");
+    assert_eq!([(30, 30), (60, 30), (35, 90), (70, 130)].map(|(x, y)| (pixel(&app, x as usize, y as usize), hit(&app, x, y))), [(0x0000ff, "two"), (0xffffff, ""), (0xffffff, "art"), (0xffffff, "art")]);
+    clean(&app);
+}
+
+#[test]
+fn changes_of_definitions_reach_the_shapes_that_use_them() {
+    let files = Files::new("definitions");
+    let square = |at: usize, attrs: &str| format!("<rect x='{}' width='30' height='30' {attrs}/>", at * 40);
+    let source = format!("<html xmlns='{XHTML}'><head><title>Definitions</title><style>body{{margin:0}}.blue{{stop-color:#0000ff}}</style></head><body><svg xmlns='http://www.w3.org/2000/svg' style='display:block' width='320' height='40'><defs id='defs'>
+<linearGradient id='g'><stop id='g1' stop-color='#ff0000'/></linearGradient>
+<pattern id='p' width='1' height='1'><rect id='p1' width='30' height='30' fill='#ff0000'/></pattern>
+<marker id='m' markerUnits='userSpaceOnUse' markerWidth='30' markerHeight='30'><rect id='m1' width='30' height='30' fill='#ff0000'/></marker>
+<clipPath id='c'><rect id='c1' x='120' width='30' height='30'/></clipPath>
+<mask id='k'><rect id='k1' x='160' width='30' height='30' fill='#fff'/></mask>
+<rect id='u1' width='30' height='30' fill='#ff0000'/>
+<filter id='f' x='0' y='0' width='1' height='1'><feFlood id='f1' flood-color='#ff0000'/></filter></defs>{}{}<path d='M80 0h1' marker-start='url(#m)'/>{}{}<use id='u' href='#u1' x='200'/>{}</svg></body></html>",
+        square(0, "fill='url(#g)'"), square(1, "fill='url(#p)'"), square(3, "fill='#ff0000' clip-path='url(#c)'"), square(4, "fill='#ff0000' mask='url(#k)'"), square(6, "filter='url(#f)'"));
+    let mut app = open(&files, "definitions.xhtml", &source);
+    let colors = |app: &App| [0, 1, 2, 3, 4, 5, 6].map(|at| pixel(app, at * 40 + 15, 15));
+    const RED: u32 = 0xff0000;
+    const BLUE: u32 = 0x0000ff;
+    const WHITE: u32 = 0xffffff;
+    assert_eq!(colors(&app), [RED; 7]);
+    // Attributes, rules and the size of the content.
+    eval(&mut app, "function at(id){return document.getElementById(id)}
+        at('g1').setAttribute('class','blue');for(var id of ['p1','m1','u1'])at(id).setAttribute('fill','#0000ff');at('f1').setAttribute('flood-color','#0000ff');at('c1').setAttribute('width','5');at('k1').setAttribute('fill','#000')");
+    assert_eq!(colors(&app), [BLUE, BLUE, BLUE, WHITE, WHITE, BLUE, BLUE]);
+    // Definitions that go. A missing clip does not clip.
+    eval(&mut app, "var gone=['g','p','m','c','k','u1','f'].map(function(id){var node=at(id);node.remove();return node})");
+    assert_eq!(colors(&app), [WHITE, WHITE, WHITE, RED, WHITE, WHITE, 0]);
+    // They come back with other content.
+    eval(&mut app, "at0=gone[0].firstElementChild;at0.removeAttribute('class');at0.setAttribute('stop-color','#ff0000');gone[4].firstElementChild.setAttribute('fill','#fff');gone.forEach(function(node){at('defs').appendChild(node)})");
+    assert_eq!(colors(&app), [RED, BLUE, BLUE, WHITE, RED, BLUE, BLUE]);
+    // A reference to another definition.
+    eval(&mut app, "at('u').setAttribute('href','#k1');at('k1').id='other'");
+    assert_eq!(colors(&app)[5], WHITE);
+    clean(&app);
+}
+
 #[test]
 fn xhtml_page_scripts_cannot_write_into_the_parser() {
     let files = Files::new("write");

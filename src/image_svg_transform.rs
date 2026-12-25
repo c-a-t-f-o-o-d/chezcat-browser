@@ -199,6 +199,21 @@ impl Renderer<'_> {
         self.motions.get(&index).map_or(Ok(own), |motion| motion.multiply(own))
     }
 
+    /// Whether a gradient or pattern has a transform of its own, as a property
+    /// or by its attribute.
+    pub(super) fn has_transform(&self, index: usize, attribute: &str) -> bool {
+        self.styles[index].transform.list.is_some() || self.nodes[index].attr(attribute).is_some()
+    }
+
+    /// The transform of a gradient or pattern, which can come from a template.
+    /// The size is that of the box that its units refer to.
+    /// https://www.w3.org/TR/css-transforms-1/#transform-box
+    pub(super) fn server_transform(&self, index: Option<usize>, attribute: &str, size: Point) -> ImageResult<Matrix> {
+        let Some(index) = index else { return Ok(Matrix::ID) };
+        let style = &self.styles[index];
+        style.transform.matrix(self.nodes[index].attr(attribute), (0., 0.), size, "0 0", style.units())
+    }
+
     fn own_placement(&mut self, index: usize, style: &Style, device: Matrix, visited: &mut Vec<usize>, size: Option<UseSize>) -> ImageResult<Matrix> {
         let attribute = self.nodes[index].attr("transform");
         if style.transform.list.is_none() && (style.transform.origin.is_none() || attribute.is_none()) {

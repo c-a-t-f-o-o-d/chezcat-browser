@@ -241,7 +241,7 @@ fn fractions(text: &str) -> Option<Vec<f64>> {
 
 impl Track {
     /// None if the element has an error, and then no effect.
-    fn new(node: &Node, target: usize, paths: Option<PathSource>) -> Option<Self> {
+    fn new(node: &Node, target: usize, name: &str, paths: Option<PathSource>) -> Option<Self> {
         let motion = node.name == "animateMotion";
         let transform = node.name == "animateTransform";
         let key = match node.attr("attributeName").map(str::trim) {
@@ -251,6 +251,13 @@ impl Track {
             _ if motion => "",
             _ if node.name == "discard" => "display",
             _ => return None,
+        };
+        // The attributes of gradients and patterns stand for the same property.
+        // https://www.w3.org/TR/css-transforms-1/#svg-animation
+        let key = match (key, name) {
+            ("transform", "linearGradient" | "radialGradient") => "gradientTransform",
+            ("transform", "pattern") => "patternTransform",
+            _ => key,
         };
         let transforms = matches!(key, "transform" | "gradientTransform" | "patternTransform");
         if !motion && transform != transforms || matches!(key, "id" | "style" | "class") || key.starts_with("on") {
@@ -485,7 +492,7 @@ impl Timeline {
             if let Some(&child) = node.children.iter().find(|&&child| nodes[child].name == "mpath") {
                 path = Some(PathSource::Element(reference(&nodes[child]).and_then(named)?));
             }
-            Track::new(node, target, path)
+            Track::new(node, target, &nodes[target].name, path)
         }).collect();
         let find = |id: &str| ids.get(id).and_then(|at| elements.binary_search(at).ok());
         // The page counts elements only, not the text between them.
