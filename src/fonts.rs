@@ -2,8 +2,13 @@
 //! data; all parsing, measuring and rasterization belongs to our font module.
 use crate::font::{Font, GlyphBitmap};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+
+#[path = "font_matching.rs"]
+mod matching;
+pub(crate) use matching::{Extent, Slant, SlantSynthesis, Slants, Synthesis, Wanted, USUAL_ANGLE};
+use matching::Place;
 
 const MAX_WEB_FACES: usize = 24;
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -19,47 +24,51 @@ struct GlyphCache {
 pub struct Face {
     pub font: Arc<Font>,
     pub family: String,
-    pub weight: u16,
-    pub italic: bool,
+    /// The weight, width and slant of the pictures of this face.
+    place: Place,
     aliases: Vec<String>,
     ranges: Vec<(u32, u32)>,
     web: bool,
     cache: Mutex<GlyphCache>,
-    /// For a face with more than one weight: these, and the ones in use.
-    range: Option<(u16, u16)>,
-    instances: Mutex<Vec<(u16, Option<Arc<Face>>)>>,
+    /// All places that the font can have, and the ones in use.
+    extent: Extent,
+    instances: Mutex<Vec<(Place, Option<Arc<Face>>)>>,
 }
 
-/// Weights of one variable font that are kept. Text of further ones is drawn
+/// Places of one variable font that are kept. Text in further ones is drawn
 /// too, and makes its glyphs again.
 const MAX_INSTANCES: usize = 16;
 
 impl Face {
-    fn new(font: Arc<Font>, family: String, weight: u16, italic: bool) -> Self {
+    fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
-            font, family, weight, italic, aliases: Vec::new(), ranges: Vec::new(), web: false,
-            cache: Mutex::new(GlyphCache::default()), range: None, instances: Mutex::new(Vec::new()),
+            font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
+            cache: Mutex::new(GlyphCache::default()), extent, instances: Mutex::new(Vec::new()),
         }
     }
 
-    fn weights(&self) -> (u16, u16) { self.range.unwrap_or((self.weight, self.weight)) }
+    /// How far the painter has to slant upright pictures for this text, as the
+    /// change of x for each step up.
+    pub(crate) fn shear(&self, wanted: &Wanted) -> f32 { wanted.shear(self.place.slant) }
 
-    /// This face at the weight of a text, or as near as it gets.
-    fn at_weight(self: &Arc<Self>, weight: u16) -> Arc<Self> {
-        let Some((low, high)) = self.range else { return self.clone() };
-        let weight = weight.clamp(low, high);
-        if weight == self.weight { return self.clone(); }
+    /// Whether the painter has to make the pictures bold for this text.
+    pub(crate) fn embolden(&self, wanted: &Wanted) -> bool { wanted.embolden(self.place.weight) }
+
+    /// This face at the place that a text wants, or as near as it gets.
+    fn placed(self: &Arc<Self>, wanted: &Wanted) -> Arc<Self> {
+        let place = self.extent.nearest(wanted);
+        if place == self.place { return self.clone(); }
         let Ok(mut instances) = self.instances.lock() else { return self.clone() };
-        if let Some((_, face)) = instances.iter().find(|instance| instance.0 == weight) { return face.as_ref().unwrap_or(self).clone(); }
+        if let Some((_, face)) = instances.iter().find(|instance| instance.0 == place) { return face.as_ref().unwrap_or(self).clone(); }
         // Without the variation the text is the usual one, made bold by the
         // painter when it should be.
-        let face = instance(&self.font, weight, self.italic).ok().map(|font| {
-            let mut face = Self::new(font, self.family.clone(), weight, self.italic);
+        let face = instance(&self.font, place).ok().map(|font| {
+            let mut face = Self::new(font, self.family.clone(), self.extent, place);
             (face.aliases, face.ranges, face.web) = (self.aliases.clone(), self.ranges.clone(), self.web);
             Arc::new(face)
         });
         if instances.len() >= MAX_INSTANCES { instances.remove(0); }
-        instances.push((weight, face.clone()));
+        instances.push((place, face.clone()));
         face.unwrap_or_else(|| self.clone())
     }
 
@@ -139,12 +148,17 @@ impl Face {
     }
 }
 
-/// A variable font with the values for text of this weight. Other fonts are as
-/// they were.
+/// A variable font with the values of a place. Other fonts are as they were.
 /// https://www.w3.org/TR/css-fonts-4/#apply-font-matching-variations
-fn instance(font: &Arc<Font>, weight: u16, italic: bool) -> Result<Arc<Font>, String> {
-    if [b"wght", b"wdth", b"ital"].iter().all(|tag| font.axis(tag).is_none()) { return Ok(font.clone()); }
-    font.instance(&[(*b"wght", weight.into()), (*b"wdth", 100.0), (*b"ital", f64::from(u8::from(italic)))]).map(Arc::new)
+fn instance(font: &Arc<Font>, place: Place) -> Result<Arc<Font>, String> {
+    if [b"wght", b"wdth", b"ital", b"slnt"].iter().all(|tag| font.axis(tag).is_none()) { return Ok(font.clone()); }
+    // The axis for angles counts to the other side.
+    let (italic, angle) = match place.slant {
+        Slant::Italic => (1.0, None),
+        Slant::Oblique(angle) => (0.0, Some((*b"slnt", -f64::from(angle) / 10.0))),
+    };
+    let values = [(*b"wght", place.weight.into()), (*b"wdth", f64::from(place.width) / 10.0), (*b"ital", italic)];
+    font.instance(&values.into_iter().chain(angle).collect::<Vec<_>>()).map(Arc::new)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -163,8 +177,7 @@ pub(crate) struct PageFonts(Arc<Vec<PageFace>>);
 #[derive(Clone, Debug)]
 struct PageFace {
     family: String,
-    weights: (u16, u16),
-    italic: bool,
+    extent: Extent,
     ranges: Vec<(u32, u32)>,
     loaded: bool,
 }
@@ -179,10 +192,11 @@ impl PageFonts {
         if text.is_empty() {
             return Ok(true);
         }
+        let wanted = Wanted::new(weight, italic);
         for name in families {
             work(self.0.len().saturating_mul(2))?;
             let named = self.0.iter().filter(|face| face.family.eq_ignore_ascii_case(name));
-            let rank = |face: &PageFace| (face.italic != italic, range_rank(weight, face.weights));
+            let rank = |face: &PageFace| face.extent.rank(&wanted);
             let Some(best) = named.clone().map(rank).min() else { continue };
             for face in named.filter(|face| !face.loaded && rank(face) == best) {
                 if face.ranges.is_empty() {
@@ -223,7 +237,7 @@ impl Book {
     pub(crate) fn record_page_face(&mut self, face: crate::css::FontFace, loaded: bool) {
         if face.error.is_none() {
             Arc::make_mut(&mut self.page_fonts.0).push(PageFace {
-                family: face.family, weights: (face.weight, face.heaviest), italic: face.italic,
+                extent: face.extent(), family: face.family,
                 ranges: face.ranges, loaded,
             });
         }
@@ -233,14 +247,16 @@ impl Book {
         self.faces.len()
     }
 
-    /// This book, if the page added a font to those of the system.
+    /// This book, if the page added a font to those of the system or hides one.
     pub(crate) fn of_page(&self) -> Option<Arc<Self>> {
-        self.faces.iter().any(|face| face.web).then(|| Arc::new(self.clone()))
+        (!self.page_fonts.0.is_empty() || self.faces.iter().any(|face| face.web)).then(|| Arc::new(self.clone()))
     }
 
     pub(crate) fn same_faces(&self, other: &Self) -> bool {
         self.faces.len() == other.faces.len()
             && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))
+            // Families without a font in use still hide the installed ones.
+            && self.page_fonts.0.iter().map(|face| &face.family).eq(other.page_fonts.0.iter().map(|face| &face.family))
     }
 
     #[cfg(test)]
@@ -263,59 +279,57 @@ impl Book {
         font: Arc<Font>,
         ranges: Vec<(u32, u32)>,
     ) -> Result<(), String> {
-        self.add_face(family, (weight, weight), italic, font, ranges)
+        self.add_face(family, Extent::new(weight, italic), font, ranges)
     }
 
-    /// Add a font of the page with its lowest and highest weight.
-    pub(crate) fn add_face(&mut self, family: String, weights: (u16, u16), italic: bool, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
+    /// Add a font of the page with all of its weights, widths and slants.
+    pub(crate) fn add_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
         if self.faces.iter().filter(|face| face.web).count() >= MAX_WEB_FACES {
             return Err("Page font-face limit reached (24).".into());
         }
         if family.is_empty()
             || family.len() > 256
-            || weights.0 < 1 || weights.0 > weights.1 || weights.1 > 1000
+            || !extent.valid()
             || ranges.len() > 128
             || ranges.iter().any(|&(a, b)| a > b || b > 0x10ffff)
         {
             return Err("Invalid or oversized font-face descriptor.".into());
         }
-        // The usual weight is the one that is most likely to be needed.
-        let weight = 400.clamp(weights.0, weights.1);
-        let mut face = Face::new(instance(&font, weight, italic).unwrap_or(font), family, weight, italic);
-        (face.ranges, face.web, face.range) = (ranges, true, (weights.0 < weights.1).then_some(weights));
+        // The usual place is the one that is most likely to be needed.
+        let place = extent.nearest(&Wanted::new(400, false));
+        let mut face = Face::new(instance(&font, place).unwrap_or(font), family, extent, place);
+        (face.ranges, face.web) = (ranges, true);
         self.faces.push(Arc::new(face));
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn select(&self, families: &[String], weight: u16, italic: bool) -> Option<Arc<Face>> {
-        self.select_for(families, weight, italic, None)
+        self.find(families, &Wanted::new(weight, italic), None)
     }
 
-    pub fn resolve(
-        &self,
-        families: &[String],
-        weight: u16,
-        italic: bool,
-        character: char,
-    ) -> Option<Arc<Face>> {
-        self.select_for(families, weight, italic, Some(character))
+    #[cfg(test)]
+    pub fn resolve(&self, families: &[String], weight: u16, italic: bool, character: char) -> Option<Arc<Face>> {
+        self.find(families, &Wanted::new(weight, italic), Some(character))
     }
 
-    pub fn local(&self, name: &str, weight: u16, italic: bool) -> Option<Arc<Face>> {
-        self.best(name, weight, italic, None, true)
+    pub(crate) fn local(&self, name: &str, wanted: &Wanted) -> Option<Arc<Face>> { self.best(name, wanted, None, true) }
+
+    /// The face for a text, or for one character of it.
+    pub(crate) fn find(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
+        // Only the math font has most mathematical letters and symbols.
+        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), wanted, character)
     }
 
     /// Mathematical text uses the "math" family before the text families. A
     /// page font under one of these names wins over the system font.
-    pub(crate) fn select_math(
-        &self, families: &[String], weight: u16, italic: bool, character: Option<char>,
-    ) -> Option<Arc<Face>> {
-        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), weight, italic, character)
+    pub(crate) fn select_math(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
+        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character)
     }
 
-    fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, weight: u16, italic: bool, character: Option<char>) -> Option<Arc<Face>> {
+    fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         for family in families {
-            if let Some(face) = self.best(family, weight, italic, character, false) {
+            if let Some(face) = self.best(family, wanted, character, false) {
                 return Some(face);
             }
             if ["math", "Cambria Math"].iter().any(|name| name.eq_ignore_ascii_case(family)) {
@@ -334,26 +348,17 @@ impl Book {
         MATH.get_or_init(load_math).clone()
     }
 
-    fn select_for(
-        &self,
-        families: &[String],
-        weight: u16,
-        italic: bool,
-        character: Option<char>,
-    ) -> Option<Arc<Face>> {
-        // Only the math font has most mathematical letters and symbols.
-        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), weight, italic, character)
-    }
-
     fn best(
         &self,
         family: &str,
-        weight: u16,
-        italic: bool,
+        wanted: &Wanted,
         character: Option<char>,
         local_only: bool,
     ) -> Option<Arc<Face>> {
-        let has_web = !local_only && self.faces.iter().any(|face| face.web && face.named(family));
+        // A family of the page hides the installed one with its name, also when
+        // none of its fonts could be loaded.
+        let has_web = !local_only && (self.faces.iter().any(|face| face.web && face.named(family))
+            || self.page_fonts.0.iter().any(|face| face.family.eq_ignore_ascii_case(family)));
         self.faces
             .iter()
             .enumerate()
@@ -364,64 +369,10 @@ impl Book {
                     && character.is_none_or(|ch| face.supports(ch))
             })
             .min_by_key(|(index, face)| {
-                (
-                    face.italic != italic,
-                    range_rank(weight, face.weights()),
-                    std::cmp::Reverse(*index),
-                )
+                (face.extent.rank(wanted), std::cmp::Reverse(*index))
             })
-            .map(|(_, face)| face.at_weight(weight))
+            .map(|(_, face)| face.placed(wanted))
     }
-}
-
-// CSS searches 400..500 first upward to 500, then downward, then above 500.
-/// The rank of the weight in the range that is nearest by the rules.
-fn range_rank(requested: u16, (low, high): (u16, u16)) -> (u8, u16) {
-    if (low..=high).contains(&requested) { return (0, 0); }
-    weight_rank(requested, low).min(weight_rank(requested, high))
-}
-
-fn weight_rank(requested: u16, found: u16) -> (u8, u16) {
-    if (400..=500).contains(&requested) {
-        if (requested..=500).contains(&found) {
-            (0, found - requested)
-        } else if found < requested {
-            (1, requested - found)
-        } else {
-            (2, found - requested)
-        }
-    } else if requested < 400 {
-        if found <= requested {
-            (0, requested - found)
-        } else {
-            (1, found - requested)
-        }
-    } else if found >= requested {
-        (0, found - requested)
-    } else {
-        (1, requested - found)
-    }
-}
-
-fn system_face(
-    book: &mut Book,
-    directory: &Path,
-    filename: &str,
-    family: &str,
-    aliases: &[&str],
-    weight: u16,
-    italic: bool,
-) {
-    let path = directory.join(filename);
-    let Ok(bytes) = crate::navigation::read_limited(&path, 16 * 1024 * 1024) else {
-        return;
-    };
-    let Ok(font) = Font::parse(&bytes) else {
-        return;
-    };
-    let mut face = Face::new(Arc::new(font), family.into(), weight, italic);
-    face.aliases = aliases.iter().map(|alias| (*alias).to_owned()).collect();
-    book.faces.push(Arc::new(face));
 }
 
 fn load_math() -> Option<Arc<Face>> {
@@ -432,7 +383,8 @@ fn load_math() -> Option<Arc<Face>> {
     let (path, family) = (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"), "DejaVu Math TeX Gyre");
     let bytes = crate::navigation::read_limited(&path, 16 * 1024 * 1024).ok()?;
     let font = Font::parse_math(&bytes).ok()?;
-    let mut face = Face::new(Arc::new(font), family.into(), 400, false);
+    let extent = Extent::new(400, false);
+    let mut face = Face::new(Arc::new(font), family.into(), extent, extent.nearest(&Wanted::new(400, false)));
     face.aliases.push("math".into());
     Some(Arc::new(face))
 }
@@ -441,143 +393,20 @@ fn load_system() -> Book {
     let mut book = Book::empty();
     book.system = true;
     #[cfg(windows)]
-    {
-        let directory = std::env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join("Fonts");
-        for (family, aliases, files) in [
-            (
-                "Arial",
-                vec!["sans-serif", "ui-sans-serif", "Helvetica"],
-                ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
-            ),
-            (
-                "Times New Roman",
-                vec!["serif", "ui-serif", "Times"],
-                ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
-            ),
-            (
-                "Courier New",
-                vec!["monospace", "ui-monospace", "Courier"],
-                ["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"],
-            ),
-            (
-                "Segoe UI",
-                vec!["system-ui", "-apple-system", "BlinkMacSystemFont"],
-                [
-                    "segoeui.ttf",
-                    "segoeuib.ttf",
-                    "segoeuii.ttf",
-                    "segoeuiz.ttf",
-                ],
-            ),
-            (
-                "Verdana",
-                vec![],
-                [
-                    "verdana.ttf",
-                    "verdanab.ttf",
-                    "verdanai.ttf",
-                    "verdanaz.ttf",
-                ],
-            ),
-            (
-                "Georgia",
-                vec![],
-                [
-                    "georgia.ttf",
-                    "georgiab.ttf",
-                    "georgiai.ttf",
-                    "georgiaz.ttf",
-                ],
-            ),
-            ("Tahoma", vec![], ["tahoma.ttf", "tahomabd.ttf", "", ""]),
-            (
-                "Consolas",
-                vec![],
-                [
-                    "consola.ttf",
-                    "consolab.ttf",
-                    "consolai.ttf",
-                    "consolaz.ttf",
-                ],
-            ),
-            (
-                "Trebuchet MS",
-                vec![],
-                ["trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"],
-            ),
-            (
-                "Comic Sans MS",
-                vec!["cursive"],
-                ["comic.ttf", "comicbd.ttf", "comici.ttf", "comicz.ttf"],
-            ),
-        ] {
-            for (i, file) in files
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| !file.is_empty())
-            {
-                system_face(
-                    &mut book,
-                    &directory,
-                    file,
-                    family,
-                    &aliases,
-                    if i % 2 == 1 { 700 } else { 400 },
-                    i >= 2,
-                );
-            }
-        }
-    }
+    let directory = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts");
+    // Named, conventional data locations for headless QA. No directory scan.
     #[cfg(not(windows))]
-    {
-        // Named, conventional data locations for headless QA. No directory scan.
-        let directory = PathBuf::from("/usr/share/fonts/truetype/dejavu");
-        for (family, aliases, files) in [
-            (
-                "DejaVu Sans",
-                vec!["sans-serif", "ui-sans-serif", "system-ui"],
-                [
-                    "DejaVuSans.ttf",
-                    "DejaVuSans-Bold.ttf",
-                    "DejaVuSans-Oblique.ttf",
-                    "DejaVuSans-BoldOblique.ttf",
-                ],
-            ),
-            (
-                "DejaVu Serif",
-                vec!["serif", "ui-serif"],
-                [
-                    "DejaVuSerif.ttf",
-                    "DejaVuSerif-Bold.ttf",
-                    "DejaVuSerif-Italic.ttf",
-                    "DejaVuSerif-BoldItalic.ttf",
-                ],
-            ),
-            (
-                "DejaVu Sans Mono",
-                vec!["monospace", "ui-monospace"],
-                [
-                    "DejaVuSansMono.ttf",
-                    "DejaVuSansMono-Bold.ttf",
-                    "DejaVuSansMono-Oblique.ttf",
-                    "DejaVuSansMono-BoldOblique.ttf",
-                ],
-            ),
-        ] {
-            for (i, file) in files.iter().enumerate() {
-                system_face(
-                    &mut book,
-                    &directory,
-                    file,
-                    family,
-                    &aliases,
-                    if i % 2 == 1 { 700 } else { 400 },
-                    i >= 2,
-                );
-            }
+    let directory = PathBuf::from("/usr/share/fonts/truetype/dejavu");
+    for family in matching::SYSTEM {
+        for (index, file) in family.files.iter().enumerate().filter(|(_, file)| !file.is_empty()) {
+            // A file that is missing or damaged leaves the other ones in use.
+            let Ok(bytes) = crate::navigation::read_limited(&directory.join(file), 16 * 1024 * 1024) else { continue };
+            let Ok(font) = Font::parse(&bytes) else { continue };
+            let (weight, italic) = (if index % 2 == 1 { 700 } else { 400 }, index >= 2);
+            let extent = Extent::new(weight, italic);
+            let mut face = Face::new(Arc::new(font), family.name.into(), extent, extent.nearest(&Wanted::new(weight, italic)));
+            face.aliases = family.aliases.iter().map(|alias| (*alias).to_owned()).collect();
+            book.faces.push(Arc::new(face));
         }
     }
     book
@@ -596,7 +425,7 @@ mod tests {
         assert_eq!(
             book.select(&["missing".into(), "one".into()], 600, false)
                 .unwrap()
-                .weight,
+                .place.weight,
             700
         );
         assert_eq!(
@@ -614,48 +443,74 @@ mod tests {
             .resolve(&["One".into()], 400, false, 'A')
             .unwrap()
             .supports('A'));
-        assert_eq!(weight_rank(400, 500).0, 0);
-        assert_eq!(weight_rank(400, 300).0, 1);
-        assert_eq!(weight_rank(400, 600).0, 2);
     }
 
     #[test]
     fn a_face_with_a_range_has_an_instance_for_each_weight() {
         let font = Arc::new(Font::parse(&crate::font::tests::variable_fixture()).unwrap());
         let mut book = Book::empty();
-        book.add_face("One".into(), (200, 800), false, font.clone(), vec![(65, 90)]).unwrap();
+        let weights = |low, high| Extent { weights: (low, high), ..Extent::new(400, false) };
+        book.add_face("One".into(), weights(200, 800), font.clone(), vec![(65, 90)]).unwrap();
         let find = |weight| book.select(&["One".into()], weight, false).unwrap();
         let advance = |weight| (find(weight).font.advance(2, 100.0) * 10.0).round() / 10.0;
         assert_eq!([400, 650, 800].map(advance), [68.0, 73.0, 76.0]);
         // Weights outside of the range are those of its ends.
-        assert_eq!([100, 200, 900, 800].map(|weight| find(weight).weight), [200, 200, 800, 800]);
+        assert_eq!([100, 200, 900, 800].map(|weight| find(weight).place.weight), [200, 200, 800, 800]);
         assert!(Arc::ptr_eq(&find(650), &find(650)) && Arc::ptr_eq(&find(900), &find(800)) && Arc::ptr_eq(&find(400), &book.faces[0]));
         assert!(find(650).supports('A') && !find(650).supports('a') && find(650).web);
         // The number of instances has a limit, and text of any weight is drawn.
-        assert_eq!((200..=800).map(|weight| find(weight).weight).filter(|weight| (200..=800).contains(weight)).count(), 601);
+        assert_eq!((200..=800).map(|weight| find(weight).place.weight).filter(|weight| (200..=800).contains(weight)).count(), 601);
         assert_eq!(book.faces[0].instances.lock().unwrap().len(), MAX_INSTANCES);
         // One weight of a variable font is used too.
         book.add("Heavy".into(), 900, false, font.clone()).unwrap();
         assert_eq!(book.select(&["Heavy".into()], 400, false).unwrap().font.advance(2, 100.0), 78.0);
-        for weights in [(0, 400), (400, 1001), (500, 400)] { assert!(book.add_face("Bad".into(), weights, false, font.clone(), Vec::new()).is_err()); }
+        for (low, high) in [(0, 400), (400, 1001), (500, 400)] { assert!(book.add_face("Bad".into(), weights(low, high), font.clone(), Vec::new()).is_err()); }
         // Damaged variations leave the usual weight, which is made bold.
         let damaged = Arc::new(Font::parse(&crate::font::tests::damaged_variable_fixture()).unwrap());
-        book.add_face("Bad".into(), (100, 900), false, damaged, Vec::new()).unwrap();
+        book.add_face("Bad".into(), weights(100, 900), damaged, Vec::new()).unwrap();
         let bad = book.select(&["Bad".into()], 900, false).unwrap();
-        assert_eq!((bad.weight, bad.font.advance(2, 100.0)), (400, 68.0));
+        assert_eq!((bad.place.weight, bad.font.advance(2, 100.0)), (400, 68.0));
         assert_eq!(bad.instances.lock().unwrap().len(), 1);
     }
 
     #[test]
-    fn the_nearest_range_is_the_one_that_has_the_weight() {
-        assert_eq!(range_rank(450, (300, 600)), (0, 0));
-        // For a weight of 400 lighter faces come before bold ones, and up to
-        // 500 before both.
-        let order = |weight, ranges: [(u16, u16); 3]| (0..3).min_by_key(|at| range_rank(weight, ranges[*at])).unwrap();
-        assert_eq!(order(400, [(100, 300), (450, 500), (600, 900)]), 1);
-        assert_eq!(order(400, [(100, 300), (510, 550), (600, 900)]), 0);
-        assert_eq!(order(700, [(100, 600), (750, 800), (900, 900)]), 1);
-        assert_eq!(order(300, [(350, 900), (100, 200), (50, 60)]), 1);
+    fn a_variable_face_gets_the_width_and_the_angle_of_the_text() {
+        let font = Arc::new(Font::parse(&crate::font::tests::wide_and_slanted_fixture()).unwrap());
+        let mut book = Book::empty();
+        let extent = Extent { widths: (750, 1250), slants: Slants::Oblique(0, 200), ..Extent::new(400, false) };
+        book.add_face("One".into(), extent, font, Vec::new()).unwrap();
+        let find = |width, slant| book.find(&["One".into()], &Wanted { width, slant, ..Wanted::new(400, false) }, None).unwrap();
+        let advance = |width| find(width, Slant::UPRIGHT).font.advance(2, 100.0).round();
+        assert_eq!([500, 750, 875, 1000, 1125, 1250, 2000].map(advance), [58.0, 58.0, 63.0, 68.0, 78.0, 88.0, 88.0]);
+        let left = |slant| (find(1000, slant).font.contours(2).unwrap()[0][0].0 * 1000.0).round();
+        // An italic text gets the angle that is the nearest one to italics.
+        assert_eq!([Slant::UPRIGHT, Slant::Oblique(100), Slant::Oblique(200), Slant::Oblique(450), Slant::Oblique(-100), Slant::Italic].map(left), [30.0, 70.0, 110.0, 110.0, 30.0, 74.0]);
+        let slanted = Wanted { slant: Slant::Oblique(100), ..Wanted::new(400, false) };
+        assert_eq!(find(1000, slanted.slant).shear(&slanted), 0.0);
+        // The face stays upright to the other side, where the painter slants it.
+        let other = Wanted { slant: Slant::Oblique(-450), ..slanted };
+        assert!((find(1000, other.slant).shear(&other) + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_family_of_the_page_hides_the_installed_one() {
+        let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        let mut book = Book::empty();
+        let extent = Extent::new(400, false);
+        for name in ["Installed", "Other"] { book.faces.push(Arc::new(Face::new(font.clone(), name.into(), extent, extent.nearest(&extent.usual())))); }
+        let family = |book: &Book| book.select(&["installed".into(), "other".into()], 400, false).unwrap().family.clone();
+        assert_eq!(family(&book), "Installed");
+        let before = book.clone();
+        assert!(before.of_page().is_none() && before.same_faces(&book));
+        for face in crate::css::font_faces("@font-face{font-family:Installed;src:url(missing.ttf)}@font-face{font-family:Other}") { book.record_page_face(face, false); }
+        // Drawings of the page have to know that too.
+        assert!(!before.same_faces(&book));
+        assert_eq!(family(&book.of_page().unwrap()), "Other");
+        assert_eq!(family(&book), "Other");
+        // A font of the page can still name an installed face as its source.
+        let local = book.local("Installed", &extent.usual()).unwrap();
+        book.add_face("Installed".into(), extent, local.font.clone(), Vec::new()).unwrap();
+        assert_eq!(family(&book), "Installed");
     }
 
     #[test]

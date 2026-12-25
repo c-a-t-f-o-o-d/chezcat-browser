@@ -723,7 +723,7 @@ fn load_fonts(
             "{} {}{}",
             face.family,
             face.weight,
-            if face.italic { " italic" } else { "" }
+            if face.slants != fonts::Slants::Oblique(0, 0) { " italic" } else { "" }
         );
         let mut reused = false;
         let result = (|| -> Result<String, String> {
@@ -739,7 +739,7 @@ fn load_fonts(
                 let (font, description) = match source {
                     css::FontSource::Local(name) => {
                         let Some(local) =
-                            fonts::Book::system().local(name, face.weight, face.italic)
+                            fonts::Book::system().local(name, &face.wanted())
                         else {
                             failures.push(format!(
                                 "local({name}) is not in the available named font set"
@@ -893,8 +893,7 @@ fn load_fonts(
                 };
                 loaded.fonts.add_face(
                     face.family.clone(),
-                    (face.weight, face.heaviest),
-                    face.italic,
+                    face.extent(),
                     font,
                     face.ranges.clone(),
                 )?;

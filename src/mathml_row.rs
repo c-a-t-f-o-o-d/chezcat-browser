@@ -138,7 +138,7 @@ impl Formula<'_> {
 
     fn display_form(&mut self, character: char, style: &Style) -> Option<Frame> {
         let size = f64::from(style.font_size) * self.zoom;
-        let own = self.face(style, style.italic, character)?;
+        let own = self.face(style, character)?;
         for face in std::iter::once(own).chain(self.fonts.math()) {
             let glyph = face.font.glyph_index(character);
             if glyph == 0 { continue; }

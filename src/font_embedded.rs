@@ -21,7 +21,7 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
             for source in &face.sources {
                 check()?;
                 let font = match source {
-                    FontSource::Local(name) => Book::system().local(name, face.weight, face.italic).map(|face| face.font.clone()),
+                    FontSource::Local(name) => Book::system().local(name, &face.wanted()).map(|face| face.font.clone()),
                     FontSource::Url { unsupported_technology: true, .. } => None,
                     FontSource::Url { format: Some(format), .. } if !crate::font::known_format(format) => None,
                     FontSource::Url { url, .. } => read(url, &mut left, check)?,
@@ -29,7 +29,7 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
                 let Some(font) = font else { continue };
                 let book = book.get_or_insert_with(Book::system);
                 // A full book keeps the faces that came first.
-                if book.add_face(face.family.clone(), (face.weight, face.heaviest), face.italic, font, face.ranges.clone()).is_err() { return Ok(Some(book.clone())); }
+                if book.add_face(face.family.clone(), face.extent(), font, face.ranges.clone()).is_err() { return Ok(Some(book.clone())); }
                 break;
             }
         }

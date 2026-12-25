@@ -11,6 +11,37 @@ pub(crate) fn fixture() -> FontSpec {
 }
 
 #[test]
+fn bold_and_slanted_text_is_made_unless_the_style_forbids_it() {
+    use crate::fonts::{Slant, SlantSynthesis, Synthesis};
+    let mut book = Book::empty();
+    let font = Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap());
+    book.add("Geometry".into(), 400, false, font).unwrap();
+    let draw = |wanted: Wanted| {
+        let shape = FontSpec::matching(&book, &["Geometry".into()], wanted, 40.0).unwrap().shape("AV");
+        let mut canvas = Canvas::new(160, 60);
+        canvas.fill_rect(0, 0, 160, 60, 0xffffff);
+        shape.draw(&mut canvas, 40, 5, 0);
+        (canvas.pixels, shape.paint_bounds())
+    };
+    let made = |weight, slant, bold, style| draw(Wanted { slant, synthesis: Synthesis { weight: bold, style }, ..Wanted::new(weight, false) });
+    let (auto, none, oblique) = (SlantSynthesis::Auto, SlantSynthesis::None, SlantSynthesis::ObliqueOnly);
+    let plain = made(400, Slant::UPRIGHT, true, auto);
+    let bold = made(700, Slant::UPRIGHT, true, auto);
+    let italic = made(400, Slant::Italic, true, auto);
+    assert!(bold.0 != plain.0 && italic.0 != plain.0 && bold.0 != italic.0);
+    assert_eq!(made(700, Slant::UPRIGHT, false, auto).0, plain.0);
+    assert_eq!(made(700, Slant::Italic, false, auto).0, italic.0);
+    assert_eq!(made(700, Slant::Italic, true, none).0, bold.0);
+    assert_eq!(made(400, Slant::Italic, true, oblique).0, plain.0);
+    assert_eq!(made(400, Slant::Oblique(300), true, none).0, plain.0);
+    // The same slant with an angle, a steeper one, and one to the left.
+    assert_eq!(made(400, Slant::Oblique(113), true, oblique).0, italic.0);
+    let right = |slant| made(400, slant, true, auto).1.right;
+    assert!(right(Slant::Oblique(300)) > right(Slant::Italic) && right(Slant::Italic) > right(Slant::UPRIGHT));
+    assert!(made(400, Slant::Oblique(-300), true, auto).1.left < plain.1.left);
+}
+
+#[test]
 fn fitting_count_removes_kerning_across_the_requested_substring_boundary() {
     let mut book = Book::empty();
     book.add("Geometry".into(), 400, false,

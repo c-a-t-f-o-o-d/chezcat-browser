@@ -37,6 +37,9 @@ pub(crate) use math::{Calculation, Kind as MathKind, Percentages};
 mod custom_properties;
 #[path="css_font_values.rs"]
 mod font_values;
+#[path="css_font_choice.rs"]
+mod font_choice;
+pub(crate) use font_choice::{shorthand_angle as font_shorthand_angle, slant as font_slant, synthesis as font_synthesis, synthesis_style as font_synthesis_style, width as font_width, FontChoice};
 #[path="css_mathml.rs"]
 mod mathml;
 pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
@@ -649,6 +652,7 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub(crate) font_choice: FontChoice,
     pub(crate) math: MathStyle,
     pub align: Align,
     pub legacy_align: Option<Align>,
@@ -743,6 +747,7 @@ impl Default for Style {
             bold: false,
             italic: false,
             underline: false,
+            font_choice: FontChoice::default(),
             math: MathStyle::default(),
             align: Align::Left,
             legacy_align: None,
@@ -816,6 +821,7 @@ impl Style {
             bold: parent.bold,
             italic: parent.italic,
             underline: parent.underline,
+            font_choice: parent.font_choice,
             math: parent.math,
             align: parent.align,
             legacy_align: parent.legacy_align,
@@ -1653,6 +1659,19 @@ fn compute_cascade(
                 }
             }
         }
+        // The width is also reset by the font shorthand.
+        let mut choices = applicable.iter().filter(|(_, declaration)| font_choice::property(&declaration.name) || declaration.name == "font").peekable();
+        if choices.peek().is_some() && (parent.font_choice.width != 1000 || choices.any(|(_, declaration)| font_choice::property(&declaration.name) || declaration.value.contains(['d', 'D', '(']))) {
+            let mut resolve = |budget: &mut custom_properties::Budget| font_choice::cascade(&mut style, &parent,
+                applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+                meter.variables(&mut variable_budget, resolve)?;
+            } else if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+                meter.variables(&mut variable_budget, resolve)?;
+            } else { resolve(&mut variable_budget); }
+        }
         if applicable.iter().any(|(_, declaration)| mathml::property(&declaration.name)) {
             let mut resolve = |budget: &mut custom_properties::Budget| mathml::cascade(&mut style, &parent, math_tag.is_some(),
                 applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
@@ -2353,7 +2372,7 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
         style.font_weight = 700;
     }
     if matches!(tag, "em" | "i" | "cite" | "address") {
-        style.italic = true;
+        style.set_slant(crate::fonts::Slant::Italic);
     }
     if tag == "u" {
         style.underline = true;
@@ -2497,10 +2516,21 @@ pub struct FontFace {
     /// The lowest and the highest weight that the font has.
     pub weight: u16,
     pub heaviest: u16,
-    pub italic: bool,
+    /// The same for the width, in tenths of a percent.
+    pub widths: (u16, u16),
+    pub slants: crate::fonts::Slants,
     pub sources: Vec<FontSource>,
     pub ranges: Vec<(u32, u32)>,
     pub error: Option<String>,
+}
+
+impl FontFace {
+    pub(crate) fn extent(&self) -> crate::fonts::Extent {
+        crate::fonts::Extent { weights: (self.weight, self.heaviest), widths: self.widths, slants: self.slants }
+    }
+
+    /// The installed face that a local() source stands for.
+    pub(crate) fn wanted(&self) -> crate::fonts::Wanted { self.extent().usual() }
 }
 
 /// Descriptors retain source order and URL case; the loader supplies the URL of
@@ -2518,7 +2548,8 @@ pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace
                 family: String::new(),
                 weight: 400,
                 heaviest: 400,
-                italic: false,
+                widths: (1000, 1000),
+                slants: crate::fonts::Slants::Oblique(0, 0),
                 sources: Vec::new(),
                 ranges: Vec::new(),
                 error: None,
@@ -2539,17 +2570,13 @@ pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace
                             None => face.error = Some("Invalid font-face weight descriptor.".into()),
                         }
                     }
-                    "font-style" => match value.to_ascii_lowercase().as_str() {
-                        "normal" => face.italic = false,
-                        "italic" | "oblique" => face.italic = true,
-                        _ => {
-                            face.error =
-                                Some("Font-face style ranges/angles are not implemented.".into())
+                    "font-style" | "font-width" | "font-stretch" => {
+                        let mut extent = face.extent();
+                        if font_choice::descriptor(&mut extent, &declaration.name, value) {
+                            (face.widths, face.slants) = (extent.widths, extent.slants);
+                        } else {
+                            face.error = Some(format!("Invalid font-face {} descriptor.", declaration.name));
                         }
-                    },
-                    "font-stretch" if !value.eq_ignore_ascii_case("normal") && value != "100%" => {
-                        face.error =
-                            Some("Font-face width/stretch matching is not implemented.".into());
                     }
                     "src" => match font_sources(value) {
                         Some(sources) => face.sources = sources,
@@ -2945,16 +2972,17 @@ fn font_weight(value: &str, parent: u16) -> Option<u16> {
     }
 }
 
-type FontShorthand = (String, Option<String>, Vec<String>, u16, bool);
+/// Size, line height, families, weight, slant and width.
+type FontShorthand = (String, Option<String>, Vec<String>, u16, crate::fonts::Slant, u16);
 
 /// Use the same byte bound and finite shorthand grammar as a CSS declaration.
 pub(crate) fn font_check_query(value: &str) -> Option<(Vec<String>, u16, bool)> {
     if value.len() > 2048 {
         return None;
     }
-    let (size, _, families, weight, italic) = font_shorthand(value, 400)?;
+    let (size, _, families, weight, slant, _) = font_shorthand(value, 400)?;
     font_size_length(&size)?;
-    Some((families, weight, italic))
+    Some((families, weight, slant != crate::fonts::Slant::UPRIGHT))
 }
 
 fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
@@ -2968,7 +2996,8 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
     let mut weight_source = "normal";
     let mut style_source = "normal";
     let mut variant_source = "normal";
-    let mut italic = false;
+    let mut slant = crate::fonts::Slant::UPRIGHT;
+    let mut width = None;
     let mut weight_seen = false;
     let mut style_seen = false;
     let mut tokens = 0;
@@ -3043,16 +3072,24 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
                 "font-variant" => variant_source.to_owned(),
                 _ => unreachable!("checked font component"),
             });
-            return Some(((token, line, families, weight, italic), specified));
+            return Some(((token, line, families, weight, slant, width.unwrap_or(1000)), specified));
         }
         match token.as_str() {
             "normal" => {}
             "small-caps" => { variant_source = "small-caps"; }
             "italic" | "oblique" if !style_seen => {
-                italic = true;
+                slant = font_slant(&token)?;
+                if token == "oblique" {
+                    if let Some((angle, end)) = font_shorthand_angle(&value[position..]) {
+                        slant = crate::fonts::Slant::Oblique(angle);
+                        position += end;
+                    }
+                }
                 style_source = &value[start..position];
                 style_seen = true;
             }
+            // Percentages would be sizes here.
+            _ if width.is_none() && token.ends_with("ed") && font_width(&token).is_some() => width = font_width(&token),
             _ if !weight_seen && !matches!(token.as_str(), "inherit" | "unset" | "initial") => {
                 weight = font_weight(&token, parent_weight)?;
                 weight_source = &value[start..position];
@@ -4860,7 +4897,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
         style.font_families = parent.font_families.clone();
         style.font_weight = parent.font_weight;
         style.bold = parent.bold;
-        style.italic = parent.italic;
+        (style.italic, style.font_choice.angle) = (parent.italic, parent.font_choice.angle);
         style.line_height = parent.line_height;
     } else if value == "initial" {
         *known=true;
@@ -4868,16 +4905,16 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
         style.font_families = vec!["serif".into()];
         style.font_weight = 400;
         style.bold = false;
-        style.italic = false;
+        style.set_slant(crate::fonts::Slant::UPRIGHT);
         style.line_height = LineHeight::Normal;
-    } else if let Some((size, line, families, weight, italic)) =
+    } else if let Some((size, line, families, weight, slant, _)) =
         font_shorthand(&declaration.value, parent.font_weight)
     {
         *known=font_size_available(&size.to_ascii_lowercase(),parent_known,root_known);
         style.font_families = families;
         style.font_weight = weight;
         style.bold = weight >= 600;
-        style.italic = italic;
+        style.set_slant(slant);
         style.line_height = LineHeight::Normal;
         apply(style,parent,&Declaration {
             name: "font-size".into(), value: size, important: false,
@@ -5019,10 +5056,9 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         "font-style" => match value.as_str() {
-            "italic" | "oblique" => style.italic = true,
-            "normal" | "initial" => style.italic = false,
-            "inherit" | "unset" => style.italic = parent.italic,
-            _ => {}
+            "initial" => style.set_slant(crate::fonts::Slant::UPRIGHT),
+            "inherit" | "unset" => (style.italic, style.font_choice.angle) = (parent.italic, parent.font_choice.angle),
+            _ => if let Some(slant) = font_slant(&value) { style.set_slant(slant); },
         },
         // A line that is not named is reset, which leaves only the one that the
         // parent draws through its content.
@@ -5886,7 +5922,7 @@ mod tests {
         assert!(face.error.is_none());
         assert_eq!(face.family, "Page Font");
         assert_eq!((face.weight, face.heaviest), (700, 700));
-        assert!(face.italic);
+        assert_eq!(face.slants, crate::fonts::Slants::Italic);
         assert_eq!(face.ranges, [(65, 90), (233, 233), (0x1f600, 0x1f6ff)]);
         assert!(matches!(&face.sources[0],FontSource::Local(name) if name == "Local Font"));
         assert!(

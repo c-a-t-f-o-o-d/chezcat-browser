@@ -6,7 +6,7 @@ use crate::css::{MathKind, Percentages};
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
-const PROPERTIES: [(&str, bool); 58] = [
+const PROPERTIES: [(&str, bool); 63] = [
     ("d", false),
     ("opacity", false),
     ("fill-opacity", true),
@@ -51,6 +51,11 @@ const PROPERTIES: [(&str, bool); 58] = [
     ("font-family", true),
     ("font-weight", true),
     ("font-style", true),
+    ("font-width", true),
+    ("font-stretch", true),
+    ("font-synthesis", true),
+    ("font-synthesis-weight", true),
+    ("font-synthesis-style", true),
     ("letter-spacing", true),
     ("word-spacing", true),
     ("white-space", true),
@@ -69,7 +74,8 @@ const PROPERTIES: [(&str, bool); 58] = [
 
 /// Properties whose inherited page values arrive already computed.
 pub(super) fn page_text(key: &str) -> bool {
-    matches!(key, "font" | "font-family" | "font-weight" | "font-style" | "letter-spacing" | "word-spacing" | "white-space" | "direction")
+    matches!(key, "font" | "font-family" | "font-weight" | "font-style" | "font-width" | "font-stretch" | "font-synthesis" | "font-synthesis-weight"
+        | "font-synthesis-style" | "letter-spacing" | "word-spacing" | "white-space" | "direction")
 }
 
 pub(super) fn index(key: &str) -> Option<usize> {

@@ -1,5 +1,6 @@
 //! Inherited font and text properties for SVG text content.
 use super::*;
+use crate::fonts::{Slant, Wanted, USUAL_ANGLE};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Anchor {
@@ -58,8 +59,7 @@ pub(super) enum Order {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextStyle {
     pub(super) families: Vec<String>,
-    pub(super) weight: u16,
-    pub(super) italic: bool,
+    pub(super) wanted: Wanted,
     pub(super) anchor: Anchor,
     pub(super) letter: f64,
     pub(super) word: f64,
@@ -80,8 +80,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self {
             families: Vec::new(),
-            weight: 400,
-            italic: false,
+            wanted: Wanted::new(400, false),
             anchor: Anchor::Start,
             letter: 0.,
             word: 0.,
@@ -102,8 +101,8 @@ impl Default for TextStyle {
 
 impl ComputedValues {
     /// Text values from the page around the outermost element.
-    pub(crate) fn set_text(&mut self, families: &[String], weight: u16, italic: bool, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
-        self.text = Some(Arc::new(TextStyle { families: families.to_vec(), weight, italic, letter, word, preserve, rtl, ..TextStyle::default() }));
+    pub(crate) fn set_text(&mut self, families: &[String], wanted: Wanted, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
+        self.text = Some(Arc::new(TextStyle { families: families.to_vec(), wanted, letter, word, preserve, rtl, ..TextStyle::default() }));
     }
     /// Copied definitions keep the page values of their original image.
     pub(crate) fn share_text(&mut self, parent: Option<&Self>) {
@@ -137,12 +136,15 @@ impl TextStyle {
     fn copy(&mut self, from: &Self, key: &str) {
         match key {
             "font-family" => self.families = from.families.clone(),
-            "font-weight" => self.weight = from.weight,
-            "font-style" => self.italic = from.italic,
+            "font-weight" => self.wanted.weight = from.wanted.weight,
+            "font-style" => self.wanted.slant = from.wanted.slant,
+            "font-width" | "font-stretch" => self.wanted.width = from.wanted.width,
+            "font-synthesis" => self.wanted.synthesis = from.wanted.synthesis,
+            "font-synthesis-weight" => self.wanted.synthesis.weight = from.wanted.synthesis.weight,
+            "font-synthesis-style" => self.wanted.synthesis.style = from.wanted.synthesis.style,
             "font" => {
                 self.families = from.families.clone();
-                self.weight = from.weight;
-                self.italic = from.italic;
+                self.wanted = Wanted { synthesis: self.wanted.synthesis, ..from.wanted };
             }
             "text-anchor" => self.anchor = from.anchor,
             "letter-spacing" => self.letter = from.letter,
@@ -167,7 +169,8 @@ impl TextStyle {
 fn property(key: &str) -> bool {
     matches!(
         key,
-        "font-family" | "font-weight" | "font-style" | "font" | "text-anchor" | "letter-spacing" | "word-spacing"
+        "font-family" | "font-weight" | "font-style" | "font-width" | "font-stretch" | "font-synthesis" | "font-synthesis-weight"
+            | "font-synthesis-style" | "font" | "text-anchor" | "letter-spacing" | "word-spacing"
             | "dominant-baseline" | "white-space" | "xml:space" | "writing-mode" | "text-orientation"
             | "glyph-orientation-vertical" | "unicode-bidi" | "direction" | "alignment-baseline"
             | "baseline-shift" | "text-decoration" | "text-decoration-line"
@@ -230,18 +233,9 @@ fn weight(text: &str, parent: u16) -> Option<u16> {
     })
 }
 
-fn slant(text: &str) -> Option<bool> {
-    match text.split_ascii_whitespace().next()? {
-        "normal" => (text == "normal").then_some(false),
-        "italic" => (text == "italic").then_some(true),
-        "oblique" => Some(true),
-        _ => None,
-    }
-}
-
 fn shorthand(style: &mut Style, parent: &Style, value: &str) -> ImageResult<bool> {
     let mut text = TextStyle { ..(*style.text).clone() };
-    (text.weight, text.italic) = (400, false);
+    text.wanted = Wanted { synthesis: text.wanted.synthesis, ..Wanted::new(400, false) };
     let mut rest = value;
     let size = loop {
         rest = rest.trim_start();
@@ -250,11 +244,16 @@ fn shorthand(style: &mut Style, parent: &Style, value: &str) -> ImageResult<bool
         rest = &rest[end..];
         match word.as_str() {
             "" => return Ok(false),
-            "italic" | "oblique" => text.italic = true,
-            "normal" | "small-caps" | "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
-            | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => {}
-            word => match weight(word, parent.text.weight) {
-                Some(value) => text.weight = value,
+            "italic" => text.wanted.slant = Slant::Italic,
+            "oblique" => {
+                let (angle, end) = crate::css::font_shorthand_angle(rest).unwrap_or((USUAL_ANGLE, 0));
+                text.wanted.slant = Slant::Oblique(angle);
+                rest = &rest[end..];
+            }
+            "normal" | "small-caps" => {}
+            word if word.ends_with("ed") && crate::css::font_width(word).is_some() => text.wanted.width = crate::css::font_width(word).unwrap_or(1000),
+            word => match weight(word, parent.text.wanted.weight) {
+                Some(value) => text.wanted.weight = value,
                 None => break word.to_owned(),
             },
         }
@@ -337,17 +336,21 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
     };
     let mut text = (*style.text).clone();
     macro_rules! assign {
-        ($field:ident, $value:expr) => {
+        ($($field:ident).+, $value:expr) => {
             match $value {
-                Some(value) => text.$field = value,
+                Some(value) => text.$($field).+ = value,
                 None => return Ok(false),
             }
         };
     }
     match key {
         "font-family" => assign!(families, families(value)),
-        "font-weight" => assign!(weight, weight(&lower, parent.text.weight)),
-        "font-style" => assign!(italic, slant(&lower)),
+        "font-weight" => assign!(wanted.weight, weight(&lower, parent.text.wanted.weight)),
+        "font-style" => assign!(wanted.slant, crate::css::font_slant(&lower)),
+        "font-width" | "font-stretch" => assign!(wanted.width, crate::css::font_width(&lower)),
+        "font-synthesis" => assign!(wanted.synthesis, crate::css::font_synthesis(&lower)),
+        "font-synthesis-weight" => assign!(wanted.synthesis.weight, match lower.as_str() { "auto" => Some(true), "none" => Some(false), _ => None }),
+        "font-synthesis-style" => assign!(wanted.synthesis.style, crate::css::font_synthesis_style(&lower)),
         "text-anchor" => assign!(anchor, match lower.as_str() {
             "start" => Some(Anchor::Start),
             "middle" => Some(Anchor::Middle),

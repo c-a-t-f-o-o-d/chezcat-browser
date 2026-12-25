@@ -344,7 +344,7 @@ fn font_longhand_values_outside_the_finite_grammar_preserve_literal_winners() {
     for (property, unsupported) in [
         ("font-family", vec!["12", "Face,", ",Face", "url(Unrequested.ttf)", "'One' 'Two'"]),
         ("font-weight", vec!["0", "1001", "-1", "500.5", "5e2", "600px", "normal bold", "'var(--x)'"]),
-        ("font-style", vec!["oblique 12deg", "italic normal", "bold", "'var(--x)'"]),
+        ("font-style", vec!["oblique 12px", "italic normal", "bold", "'var(--x)'"]),
     ] {
         for source in unsupported { assert_target(property, &format!("{property}:{source}!important"), child()); }
     }

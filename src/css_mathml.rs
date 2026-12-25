@@ -51,7 +51,7 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
             style.font_families = vec!["math".into()];
             style.font_weight = 400;
             style.bold = false;
-            style.italic = false;
+            style.set_slant(crate::fonts::Slant::UPRIGHT);
             style.line_height = LineHeight::Normal;
             style.line_height_known = true;
             style.text_indent = TextIndent::default();
