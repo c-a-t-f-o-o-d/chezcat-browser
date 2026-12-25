@@ -1163,6 +1163,7 @@ fn math_table() -> Vec<u8> {
 
 /// The geometric font with mathematical data and a few operator characters.
 pub(crate) use super::variations::tests::{damaged_variable_fixture, variable_fixture, wide_and_slanted_fixture};
+pub(crate) use super::woff2::tests::fixture_woff2;
 
 pub(crate) fn math_fixture() -> Vec<u8> {
     let mut data = tables();

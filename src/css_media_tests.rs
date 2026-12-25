@@ -234,12 +234,13 @@ fn css_media_inactive_descendants_are_counted_and_refusal_has_no_applied_prefix(
 }
 
 #[test]
-fn css_media_conditional_font_faces_remain_deferred_without_flattening() {
+fn css_media_conditional_font_faces_follow_their_condition() {
     let source = "@font-face{font-family:Top;src:url('Fonts/Keep.TTF')}
         @media screen{@font-face{font-family:Conditional;src:url('Fonts/Never.TTF')}#target{width:83px}}
         @media print{@font-face{font-family:Print;src:url('Fonts/Print.TTF')}}";
     let faces = font_faces(source);
-    assert_eq!(faces.len(), 1, "conditional font-face discovery is explicitly deferred");
+    let families: Vec<&str> = faces.iter().map(|face| face.family.as_str()).collect();
+    assert_eq!(families, ["Top", "Conditional"], "a face for print is no face on a screen");
     assert_eq!(faces[0].family, "Top");
     match &faces[0].sources[0] {
         FontSource::Url { url, .. } => assert_eq!(url, "Fonts/Keep.TTF"),
@@ -251,8 +252,8 @@ fn css_media_conditional_font_faces_remain_deferred_without_flattening() {
     doc.media_environment = Some(environment(800, 600, Hover::Hover));
     let style = compute(&doc, &HashMap::new());
     assert_eq!(style[node(&doc, "target")].width, Length::Px(83.0),
-        "deferred nested face must not swallow adjacent active ordinary rules");
-    // This tests discovery only. Actual absence of font HTTP requests is an App/loader assertion.
+        "a nested face must not swallow adjacent active ordinary rules");
+    // This tests discovery only. The page font tests load the files.
 }
 
 #[test]

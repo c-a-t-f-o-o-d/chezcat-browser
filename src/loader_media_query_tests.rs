@@ -12,7 +12,7 @@ impl Fixture {
         std::fs::write(folder.join("original.ttf"),crate::font::tests::fixture_font()).unwrap();
         std::fs::write(folder.join("page.html"),r#"<style>
 @font-face{font-family:Narrow;src:url(original.ttf)}@font-face{font-family:Wide;src:url(original.ttf)}
-@media screen{@font-face{font-family:Nested;src:url(never-open.ttf)}}
+@media print{@font-face{font-family:Nested;src:url(never-open.ttf)}}
 p{font-family:Narrow}@media screen and (min-width:1024px){p{font-family:Wide}}
 </style><p>AV</p><span style='font-family:Nested'>AV</span>"#).unwrap();Self(folder)
     }
