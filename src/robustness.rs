@@ -31,6 +31,8 @@ mod css;
 mod fonts;
 #[path = "robustness_html.rs"]
 mod html;
+#[path = "robustness_http.rs"]
+mod http;
 #[path = "robustness_images.rs"]
 mod images;
 #[path = "robustness_scripts.rs"]
