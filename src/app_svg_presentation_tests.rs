@@ -59,7 +59,7 @@ fn svg_presentation_page_rules_cover_groups_stops_and_visibility() {
     let app = open(".group{clip-path:url(#half)}", shapes);
     assert_eq!((at(&app, 10, 10), at(&app, 30, 10)), (0xff0000ff, 0));
     // An unsupported page effect leaves the icon painted.
-    assert_eq!(at(&open(".group{clip-path:circle(3px);filter:blur(1px)}", shapes), 30, 10), 0xff0000ff);
+    assert_eq!(at(&open(".group{clip-path:circle(3lh);filter:blur(1px)}", shapes), 30, 10), 0xff0000ff);
 }
 
 #[test]
@@ -134,6 +134,40 @@ fn svg_presentation_page_drawings_read_lengths_like_image_files() {
         }
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[path = "image_svg_clip_cases.rs"]
+mod clip_cases;
+
+#[test]
+fn svg_presentation_page_drawings_clip_and_mask_like_image_files() {
+    let mut wrong = Vec::new();
+    for (body, points) in clip_cases::all() {
+        let app = open("", &format!("<svg id=icon width=40 height=20 style='font-size:10px'>{body}</svg>"));
+        let Some(image) = app.images.get(&node(&app, "icon")) else {
+            wrong.push(format!("refused: {body}\n      {}", app.status));
+            continue;
+        };
+        for &(x, y, color) in points {
+            let found = image.pixels[y * image.width + x];
+            if found != color { wrong.push(format!("{found:08x}, not {color:08x}, at {x},{y}: {body}")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn svg_presentation_page_clip_paths_can_be_long_and_keep_their_case() {
+    let body = "<svg id=icon width=40 height=20><rect class=a width=40 height=20 fill='#f00'/></svg>";
+    // Small teeth at the top, and then an edge at 30.
+    let teeth = (0..1_000).map(|at| format!("L{} {}", f64::from(at) * 0.03, at % 2)).collect::<String>();
+    for start in ["", "evenodd,"] {
+        let app = open(&format!(".a{{clip-path:PATH({start}'M0 0{teeth}L30 0V20H0Z')}}"), body);
+        assert_eq!([10, 28, 32].map(|x| at(&app, x, 10)), [RED, RED, 0]);
+    }
+    // Two shapes with absolute commands.
+    let app = open(".a{clip-path:path('M0 0H10V20H0ZM20 0H30V20H20Z')}", body);
+    assert_eq!([5, 15, 25, 35].map(|x| at(&app, x, 10)), [RED, 0, RED, 0]);
 }
 
 #[test]

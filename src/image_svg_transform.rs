@@ -11,8 +11,8 @@ pub(super) struct Transform {
 }
 
 /// The box of an element that its transform refers to.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Area {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Area {
     #[default]
     View,
     Fill,
@@ -209,11 +209,15 @@ impl Renderer<'_> {
         if style.transform.area != Area::View {
             reference = (0., 0.);
             visited.push(index);
-            // The caller may be measuring other parts.
-            let parts = std::mem::replace(&mut self.boxes, (style.transform.area == Area::Stroke).then(measure::Boxes::stroke));
-            let bounds = self.bounds_body(index, style, Matrix::ID, device, visited, size);
-            self.boxes = parts;
-            let bounds = bounds?;
+            let bounds = if style.transform.area == Area::Stroke {
+                self.stroke_bounds(index, style, device, visited, size)?
+            } else {
+                // The caller may be measuring other parts.
+                let parts = self.boxes.take();
+                let bounds = self.bounds_body(index, style, Matrix::ID, device, visited, size);
+                self.boxes = parts;
+                bounds?
+            };
             visited.pop();
             if let Some(bounds) = bounds {
                 corner = (bounds.left, bounds.top);

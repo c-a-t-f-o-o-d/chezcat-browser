@@ -28,6 +28,11 @@ mod supports;
 use stylesheet::declarations;
 #[path="image_svg_transform.rs"]
 mod transforms;
+#[path = "image_svg_clip_shape.rs"]
+mod clip_shape;
+use clip_shape::ClipPath;
+#[path = "image_svg_mask.rs"]
+mod masks;
 #[path="image_svg_filter.rs"]
 mod filter;
 #[path="image_svg_coverage.rs"]
@@ -584,10 +589,9 @@ struct Style {
     text: Arc<text_style::TextStyle>,
     even_odd: bool,
     clip_even_odd: bool,
-    clip: Option<Arc<str>>,
-    mask: Option<Arc<str>>,
+    clip: Option<ClipPath>,
+    masks: masks::Masks,
     mask_alpha: bool,
-    mask_mode: Option<bool>,
     cap: Cap,
     join: Join,
     miter: f64,
@@ -640,9 +644,8 @@ impl Default for Style {
             even_odd: false,
             clip_even_odd: false,
             clip: None,
-            mask: None,
+            masks: masks::Masks::default(),
             mask_alpha: false,
-            mask_mode: None,
             cap: Cap::Butt,
             join: Join::Miter,
             miter: 4.,
@@ -689,13 +692,8 @@ impl Style {
             "fill-rule" => self.even_odd = from.even_odd,
             "clip-rule" => self.clip_even_odd = from.clip_even_odd,
             "clip-path" => self.clip = from.clip.clone(),
-            "mask" => {
-                self.mask = from.mask.clone();
-                self.mask_mode = from.mask_mode;
-            }
-            "mask-image" => self.mask = from.mask.clone(),
             "mask-type" => self.mask_alpha = from.mask_alpha,
-            "mask-mode" => self.mask_mode = from.mask_mode,
+            "mask" | "mask-image" | "mask-mode" | "mask-composite" => self.masks.copy(&from.masks, key),
             "stroke-linecap" => self.cap = from.cap,
             "stroke-linejoin" => self.join = from.join,
             "stroke-miterlimit" => self.miter = from.miter,
@@ -819,22 +817,11 @@ fn style_property(
             };
             if key == "fill-rule" { assign!(style.even_odd, rule) } else { assign!(style.clip_even_odd, rule) }
         }
-        "clip-path" => assign!(style.clip, presentation::effect(key, value)?),
-        "mask" | "mask-image" => {
-            assign!(style.mask, presentation::effect(key, value)?);
-            if key == "mask" {
-                style.mask_mode = None;
-            }
-        }
+        "clip-path" if value.eq_ignore_ascii_case("none") => style.clip = None,
+        "clip-path" => assign!(style.clip, clip_shape::parse(value, units)?.map(Some)),
         "mask-type" => assign!(style.mask_alpha, match value {
             "alpha" => Some(true),
             "luminance" => Some(false),
-            _ => None,
-        }),
-        "mask-mode" => assign!(style.mask_mode, match value {
-            "match-source" => Some(None),
-            "alpha" => Some(Some(true)),
-            "luminance" => Some(Some(false)),
             _ => None,
         }),
         "stroke-linecap" => assign!(style.cap, match value {
@@ -883,13 +870,8 @@ fn style_property(
             "linearrgb" => Some(true),
             _ => None,
         }),
-        // One mask layer has nothing below it to combine with.
-        "mask-composite" => return Ok(matches!(value.to_ascii_lowercase().as_str(), "add" | "subtract" | "intersect" | "exclude")),
-        "mask-position"
-        | "mask-size"
-        | "mask-repeat"
-        | "mask-origin"
-        | "mask-clip" => return Err(format!("SVG property {key:?} is not implemented.")),
+        "mask" | "mask-image" | "mask-mode" | "mask-composite" | "mask-position" | "mask-size" | "mask-repeat"
+        | "mask-origin" | "mask-clip" => return style.masks.apply(key, value, units),
         _ => {}
     }
     Ok(true)
@@ -927,7 +909,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
         }
         None=>parent,
     };
-    let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.mask=None;style.mask_alpha=false;style.mask_mode=None;style.stop_color=ParsedColor::Solid(0xff000000);style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
+    let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.masks=masks::Masks::default();style.mask_alpha=false;style.stop_color=ParsedColor::Solid(0xff000000);style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
     style.non_scaling_stroke = false;
     style.blend_mode = BlendMode::Normal;
     style.isolate = false;
@@ -2246,9 +2228,9 @@ impl Renderer<'_> {
             silhouettes.push(self.clip_child(child, &style, matrix)?);
         }
         let mut clip = Clip::Union(silhouettes);
-        if let Some(id) = &style.clip {
+        if style.clip.is_some() {
             let bounds = self.object_bounds(index, &style, matrix, None)?;
-            if let Some(other) = self.clip_reference(id, bounds, matrix)? {
+            if let Some(other) = self.clip_of(index, &style, bounds, matrix, None)? {
                 clip = clip.intersect(other);
             }
         }
@@ -2294,9 +2276,9 @@ impl Renderer<'_> {
         };
         // Fill/stroke/opacity do not affect clipping silhouettes. Only the
         // inherited clip-rule and explicit descendant clipping apply.
-        if let Some(id) = &style.clip {
+        if style.clip.is_some() {
             let bounds = self.object_bounds(index, &style, matrix, None)?;
-            if let Some(other) = self.clip_reference(id, bounds, matrix)? {
+            if let Some(other) = self.clip_of(index, &style, bounds, matrix, None)? {
                 clip = clip.intersect(other);
             }
         }
@@ -2312,19 +2294,14 @@ impl Renderer<'_> {
         pixels: &mut [u32],
         size: Option<UseSize>,
     ) -> ImageResult<()> {
-        if style.clip.is_none() && style.mask.is_none() {
+        if style.clip.is_none() && !style.masks.used() {
             return Ok(());
         }
         let bounds = self.object_bounds(index, style, matrix, size)?;
-        if let Some(id) = &style.clip {
-            if let Some(mut clip) = self.clip_reference(id, bounds, matrix)? {
-                clip_pixels(&mut clip, self.work.damage, self.width, pixels, &mut self.work)?;
-            }
+        if let Some(mut clip) = self.clip_of(index, style, bounds, matrix, size)? {
+            clip_pixels(&mut clip, self.work.damage, self.width, pixels, &mut self.work)?;
         }
-        if let Some(id) = &style.mask {
-            self.apply_mask(id, style.mask_mode, bounds, matrix, pixels)?;
-        }
-        Ok(())
+        self.apply_masks(&style.masks, bounds, matrix, pixels)
     }
 
     fn apply_mask(
@@ -2816,7 +2793,7 @@ impl Renderer<'_> {
             self.active.pop();
             return Ok(());
         }
-        if style.opacity < 1. || style.clip.is_some() || style.mask.is_some()
+        if style.opacity < 1. || style.clip.is_some() || style.masks.used()
             || style.isolate || style.blend_mode != BlendMode::Normal
         {
             self.grouped(index, &style, matrix, pixels, size)?;
@@ -3528,8 +3505,8 @@ mod tests {
             assert_eq!(at(&bitmap, 5, 5), expected, "{definitions} {attribute}");
         }
         // Valid syntax that is not implemented stays explicit.
-        reject(r##"<rect width="32" height="32" mask="url(#a),url(#b)"/>"##, "not implemented");
-        reject(r#"<rect width="32" height="32" clip-path="circle(4px)"/>"#, "not implemented");
+        reject(r##"<rect width="32" height="32" mask="linear-gradient(red,blue)"/>"##, "not implemented");
+        reject(r#"<rect width="32" height="32" clip-path="circle(4lh)"/>"#, "not implemented");
         let definitions = (0..10)
             .map(|i| format!(r##"<mask id="m{i}" mask="url(#m{})"/>"##, i + 1))
             .collect::<String>();
@@ -3644,6 +3621,9 @@ mod viewport_tests;
 #[cfg(test)]
 #[path="image_svg_presentation_tests.rs"]
 mod presentation_tests;
+#[cfg(test)]
+#[path = "image_svg_clip_shape_tests.rs"]
+mod clip_shape_tests;
 #[cfg(test)]
 #[path="image_svg_text_tests.rs"]
 mod text_tests;

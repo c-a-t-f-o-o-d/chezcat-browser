@@ -6,7 +6,7 @@ use crate::css::{MathKind, Percentages};
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
-const PROPERTIES: [(&str, bool); 57] = [
+const PROPERTIES: [(&str, bool); 58] = [
     ("d", false),
     ("opacity", false),
     ("fill-opacity", true),
@@ -27,6 +27,7 @@ const PROPERTIES: [(&str, bool); 57] = [
     ("mask-image", false),
     ("mask-type", false),
     ("mask-mode", false),
+    ("mask-composite", false),
     ("display", false),
     ("overflow", false),
     ("visibility", true),
@@ -224,30 +225,6 @@ pub(super) fn path_of<'a>(node: &'a Node, style: &'a Style) -> &'a str {
         Some(data) => data.as_deref().unwrap_or(""),
         None => node.attr("d").unwrap_or(""),
     }
-}
-
-/// The target of clip-path, mask or mask-image. The outer None is invalid. A
-/// resource of another document is never requested and names no element.
-pub(super) fn effect(key: &str, text: &str) -> ImageResult<Option<Option<Arc<str>>>> {
-    if text.eq_ignore_ascii_case("none") {
-        return Ok(Some(None));
-    }
-    if let Some((id, "")) = crate::svg_reference::leading_url(text) {
-        return Ok(Some(Some(id.into())));
-    }
-    let lower = text.to_ascii_lowercase();
-    let known: &[&str] = if key == "clip-path" {
-        &["inset(", "circle(", "ellipse(", "polygon(", "path(", "rect(", "xywh(", "shape("]
-    } else {
-        &["gradient(", "image(", "image-set(", "cross-fade(", "element(", "paint("]
-    };
-    let boxes = ["border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"];
-    let boxed = key == "clip-path" && lower.split_ascii_whitespace().all(|word| boxes.contains(&word)) && !lower.is_empty();
-    let layered = key != "clip-path" && crate::svg_reference::leading_url(text).is_some();
-    if known.iter().any(|name| lower.contains(name)) && lower.ends_with(|c: char| c == ')' || c.is_ascii_alphanumeric() || c == '%') || boxed || layered {
-        return Err(format!("SVG {key} shapes, boxes and further layers are not implemented."));
-    }
-    Ok(None)
 }
 
 /// Whether a value refers to a resource of another document. A page keeps the

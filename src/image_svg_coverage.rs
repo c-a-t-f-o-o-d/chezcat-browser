@@ -573,11 +573,8 @@ impl Renderer<'_> {
 
     /// Paint an element on a canvas of its own and composite the result.
     pub(super) fn grouped(&mut self, index: usize, style: &Style, matrix: Matrix, pixels: &mut [u32], size: Option<UseSize>) -> ImageResult<()> {
-        let bounds = if style.clip.is_some() || style.mask.is_some() { self.object_bounds(index, style, matrix, size)? } else { None };
-        let mut clip = match &style.clip {
-            Some(id) => self.clip_reference(id, bounds, matrix)?,
-            None => None,
-        };
+        let bounds = if style.clip.is_some() || style.masks.used() { self.object_bounds(index, style, matrix, size)? } else { None };
+        let mut clip = self.clip_of(index, style, bounds, matrix, size)?;
         // Nothing outside of the clip can appear.
         let mut area = self.work.scissor;
         if let Some(clip) = &clip {
@@ -596,9 +593,7 @@ impl Renderer<'_> {
             clip.shift(left, top);
             clip_pixels(clip, self.work.damage, self.width, &mut layer, &mut self.work)?;
         }
-        if let Some(id) = &style.mask {
-            self.apply_mask(id, style.mask_mode, bounds, matrix, &mut layer)?;
-        }
+        self.apply_masks(&style.masks, bounds, matrix, &mut layer)?;
         let damage = self.leave(outer);
         let target = damage.moved(area.left, area.top);
         for y in damage.top..damage.bottom {

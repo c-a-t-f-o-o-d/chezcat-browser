@@ -102,6 +102,10 @@ fn svg_boxes_contain_the_parts_that_are_asked_for() {
     let clipped = "><clipPath id='c'><rect x='15' y='0' width='10' height='30'/></clipPath><g clip-path='url(#c)'><rect x='10' y='20' width='30' height='40'/></g></svg>";
     close(boxed(clipped, 3, BoxParts { clipped: true, ..fill }).unwrap(), [15., 20., 10., 10.], "clip");
     close(boxed(clipped, 3, fill).unwrap(), [10., 20., 30., 40.], "without the clip");
+    // The shape of a clip refers to the box of the stroke.
+    let shaped = "><rect x='10' y='20' width='30' height='40' stroke='red' stroke-width='10' clip-path='inset(10px 0 20px 15px)'/></svg>";
+    close(boxed(shaped, 1, BoxParts { clipped: true, ..fill }).unwrap(), [20., 25., 20., 20.], "shape");
+    close(boxed(shaped, 1, BoxParts { clipped: true, stroke: true, ..fill }).unwrap(), [20., 25., 25., 20.], "shape and stroke");
 }
 
 #[test]
