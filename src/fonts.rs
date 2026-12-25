@@ -3,6 +3,7 @@
 use crate::font::{Font, GlyphBitmap};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[path = "font_matching.rs"]
@@ -29,6 +30,8 @@ pub struct Face {
     aliases: Vec<String>,
     ranges: Vec<(u32, u32)>,
     web: bool,
+    /// The place in the plan of the page. Later faces win over equal ones.
+    order: usize,
     cache: Mutex<GlyphCache>,
     pub(crate) shaper: crate::font_shaping::Shaper,
     /// All places that the font can have, and the ones in use.
@@ -43,7 +46,7 @@ const MAX_INSTANCES: usize = 16;
 impl Face {
     fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
-            font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
+            font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false, order: 0,
             cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()),
         }
     }
@@ -170,20 +173,123 @@ pub struct Book {
     pub(crate) page_fonts: PageFonts,
 }
 
+/// How long text waits for its font, and how long it can change after that.
+/// https://www.w3.org/TR/css-fonts-4/#font-display-desc
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Display { #[default] Auto, Block, Swap, Fallback, Optional }
+
+impl Display {
+    pub(crate) fn named(value: &str) -> Option<Self> {
+        [("auto", Self::Auto), ("block", Self::Block), ("swap", Self::Swap), ("fallback", Self::Fallback), ("optional", Self::Optional)]
+            .into_iter().find(|(name, _)| value.eq_ignore_ascii_case(name)).map(|known| known.1)
+    }
+
+    /// Whether the page is shown only when the font has arrived.
+    pub(crate) fn waits(self) -> bool { matches!(self, Self::Auto | Self::Block) }
+
+    /// The time after the request in which an arrival still changes the text.
+    pub(crate) fn patience(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Fallback => Some(std::time::Duration::from_millis(3100)),
+            Self::Optional => Some(std::time::Duration::from_millis(100)),
+            _ => None,
+        }
+    }
+}
+
+/// What has happened to a face of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Progress {
+    /// Nothing needed it so far.
+    Unused,
+    /// Text needs it, and nobody has asked for it yet.
+    Wanted,
+    Loading,
+    Loaded,
+    Failed,
+    /// It came after the time in which text can change.
+    Late,
+}
+
 /// The document's bounded @font-face plan, including unused and failed faces.
-/// No font bytes, source URLs or system font list are exposed to script.
+/// No font bytes, source URLs or system font list are exposed to script. All
+/// copies share what happens to the faces.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct PageFonts(Arc<Vec<PageFace>>);
+pub(crate) struct PageFonts(Arc<Plan>);
+
+#[derive(Clone, Debug, Default)]
+struct Plan {
+    faces: Vec<PageFace>,
+    families: Vec<Family>,
+    wanted: Arc<AtomicBool>,
+    /// What the fonts took that came before the page was shown.
+    bytes: usize,
+}
+
+/// The faces with one name, and the lowest character of the unused ones.
+#[derive(Clone, Debug)]
+struct Family { name: String, faces: Vec<usize>, lowest: Arc<AtomicU32> }
 
 #[derive(Clone, Debug)]
 struct PageFace {
-    family: String,
+    face: Arc<crate::css::FontFace>,
     extent: Extent,
-    ranges: Vec<(u32, u32)>,
-    loaded: bool,
+    base: Option<crate::navigation::Location>,
+    progress: Arc<AtomicU8>,
 }
 
+impl PageFace {
+    fn progress(&self) -> Progress {
+        let value = self.progress.load(Ordering::Relaxed);
+        [Progress::Unused, Progress::Wanted, Progress::Loading, Progress::Loaded, Progress::Failed].into_iter()
+            .find(|known| *known as u8 == value).unwrap_or(Progress::Late)
+    }
+    fn covers(&self, character: char) -> bool {
+        self.face.ranges.is_empty() || self.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
+    }
+}
+
+/// The sources of a face, and the address that they are relative to.
+#[derive(Clone, Debug)]
+pub(crate) struct Order { pub(crate) index: usize, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location> }
+
 impl PageFonts {
+    fn family(&self, name: &str) -> Option<&Family> { self.0.families.iter().find(|family| family.name.eq_ignore_ascii_case(name)) }
+
+    fn set(&self, index: usize, progress: Progress) {
+        let Some(face) = self.0.faces.get(index) else { return };
+        face.progress.store(progress as u8, Ordering::Relaxed);
+        if let Some(family) = self.family(&face.face.family) {
+            let lowest = family.faces.iter().map(|&at| &self.0.faces[at]).filter(|face| face.progress() == Progress::Unused)
+                .map(|face| face.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
+            family.lowest.store(lowest.unwrap_or(u32::MAX), Ordering::Relaxed);
+        }
+    }
+
+    /// The faces that text needs and that nobody has asked for. The caller
+    /// asks for them now.
+    pub(crate) fn take_wanted(&self) -> Vec<Order> {
+        if !self.0.wanted.swap(false, Ordering::Relaxed) { return Vec::new(); }
+        (0..self.0.faces.len()).filter(|&index| self.0.faces[index].progress() == Progress::Wanted).map(|index| {
+            self.set(index, Progress::Loading);
+            let face = &self.0.faces[index];
+            Order { index, face: face.face.clone(), base: face.base.clone() }
+        }).collect()
+    }
+
+    pub(crate) fn source_bytes(&self) -> usize { self.0.bytes }
+
+    /// Requests that end without an answer are not made again.
+    pub(crate) fn give_up(&self) {
+        for index in 0..self.0.faces.len() {
+            if matches!(self.0.faces[index].progress(), Progress::Wanted | Progress::Loading) { self.set(index, Progress::Failed); }
+        }
+    }
+
+    pub(crate) fn failed(&self, index: usize) { self.set(index, Progress::Failed); }
+    pub(crate) fn late(&self, index: usize) { self.set(index, Progress::Late); }
+
     pub(crate) fn check(
         &self, families: &[String], weight: u16, italic: bool, text: &str,
         mut work: impl FnMut(usize) -> Result<(), String>,
@@ -195,17 +301,17 @@ impl PageFonts {
         }
         let wanted = Wanted::new(weight, italic);
         for name in families {
-            work(self.0.len().saturating_mul(2))?;
-            let named = self.0.iter().filter(|face| face.family.eq_ignore_ascii_case(name));
+            work(self.0.faces.len().saturating_mul(2))?;
+            let named = self.0.faces.iter().filter(|face| face.face.family.eq_ignore_ascii_case(name));
             let rank = |face: &PageFace| face.extent.rank(&wanted);
             let Some(best) = named.clone().map(rank).min() else { continue };
-            for face in named.filter(|face| !face.loaded && rank(face) == best) {
-                if face.ranges.is_empty() {
+            for face in named.filter(|face| !matches!(face.progress(), Progress::Loaded | Progress::Late) && rank(face) == best) {
+                if face.face.ranges.is_empty() {
                     return Ok(false);
                 }
                 for ch in text.chars() {
-                    work(face.ranges.len())?;
-                    if face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(ch as u32))) {
+                    work(face.face.ranges.len())?;
+                    if face.covers(ch) {
                         return Ok(false);
                     }
                 }
@@ -235,12 +341,64 @@ impl Book {
         self.page_fonts = other.page_fonts.clone();
     }
 
+    #[cfg(test)]
     pub(crate) fn record_page_face(&mut self, face: crate::css::FontFace, loaded: bool) {
-        if face.error.is_none() {
-            Arc::make_mut(&mut self.page_fonts.0).push(PageFace {
-                extent: face.extent(), family: face.family,
-                ranges: face.ranges, loaded,
-            });
+        self.plan_face(face, None, if loaded { Progress::Loaded } else { Progress::Failed });
+    }
+
+    /// Add a face to the plan of the page. Its sources are relative to `base`.
+    pub(crate) fn plan_face(&mut self, face: crate::css::FontFace, base: Option<&crate::navigation::Location>, progress: Progress) {
+        if face.error.is_some() { return; }
+        let plan = Arc::make_mut(&mut self.page_fonts.0);
+        let index = plan.faces.len();
+        match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(&face.family)) {
+            Some(family) => family.faces.push(index),
+            None => plan.families.push(Family { name: face.family.clone(), faces: vec![index], lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
+        }
+        plan.faces.push(PageFace { extent: face.extent(), face: Arc::new(face), base: base.cloned(), progress: Arc::new(AtomicU8::new(progress as u8)) });
+        self.page_fonts.set(index, progress);
+    }
+
+    pub(crate) fn record_source_bytes(&mut self, bytes: usize) { Arc::make_mut(&mut self.page_fonts.0).bytes = bytes; }
+
+    /// A font has arrived for a face of the plan.
+    pub(crate) fn settle(&mut self, order: &Order, font: Arc<Font>) -> Result<(), String> {
+        let face = &order.face;
+        let result = self.insert_face(face.family.clone(), face.extent(), font, face.ranges.clone(), order.index);
+        self.page_fonts.set(order.index, if result.is_ok() { Progress::Loaded } else { Progress::Failed });
+        result
+    }
+
+    /// Notice which unused faces of the page this text needs. Matching works
+    /// as for loaded faces: https://www.w3.org/TR/css-fonts-4/#cluster-matching
+    pub(crate) fn want(&self, families: &[String], wanted: &Wanted, text: &str) {
+        let plan = &self.page_fonts.0;
+        if plan.families.is_empty() { return; }
+        let Some(lowest) = plan.families.iter().filter(|family| families.iter().any(|name| name.eq_ignore_ascii_case(&family.name)))
+            .map(|family| family.lowest.load(Ordering::Relaxed)).min().filter(|lowest| *lowest != u32::MAX) else { return };
+        let mut before = None;
+        for character in text.chars().filter(|character| *character as u32 >= lowest) {
+            if before.replace(character) == Some(character) { continue; }
+            for name in families {
+                let named = || self.faces.iter().filter(|face| face.named(name) && face.supports(character));
+                let Some(family) = self.page_fonts.family(name) else {
+                    if named().next().is_some() { break; }
+                    continue;
+                };
+                let best = family.faces.iter().map(|&at| (&plan.faces[at], at))
+                    .filter(|(face, _)| matches!(face.progress(), Progress::Unused | Progress::Wanted | Progress::Loading) && face.covers(character))
+                    .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(*at)));
+                let here = named().filter(|face| face.web).map(|face| (face.extent.rank(wanted), std::cmp::Reverse(face.order))).min();
+                let Some((face, at)) = best.filter(|(face, at)| here.is_none_or(|here| (face.extent.rank(wanted), std::cmp::Reverse(*at)) < here)) else {
+                    if here.is_some() { break; }
+                    continue;
+                };
+                if face.progress() == Progress::Unused {
+                    self.page_fonts.set(at, Progress::Wanted);
+                    plan.wanted.store(true, Ordering::Relaxed);
+                }
+                break;
+            }
         }
     }
 
@@ -250,14 +408,14 @@ impl Book {
 
     /// This book, if the page added a font to those of the system or hides one.
     pub(crate) fn of_page(&self) -> Option<Arc<Self>> {
-        (!self.page_fonts.0.is_empty() || self.faces.iter().any(|face| face.web)).then(|| Arc::new(self.clone()))
+        (!self.page_fonts.0.faces.is_empty() || self.faces.iter().any(|face| face.web)).then(|| Arc::new(self.clone()))
     }
 
     pub(crate) fn same_faces(&self, other: &Self) -> bool {
         self.faces.len() == other.faces.len()
             && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))
             // Families without a font in use still hide the installed ones.
-            && self.page_fonts.0.iter().map(|face| &face.family).eq(other.page_fonts.0.iter().map(|face| &face.family))
+            && self.page_fonts.0.faces.iter().map(|face| &face.face.family).eq(other.page_fonts.0.faces.iter().map(|face| &face.face.family))
     }
 
     #[cfg(test)]
@@ -285,6 +443,11 @@ impl Book {
 
     /// Add a font of the page with all of its weights, widths and slants.
     pub(crate) fn add_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
+        let order = self.page_fonts.0.faces.len();
+        self.insert_face(family, extent, font, ranges, order)
+    }
+
+    fn insert_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>, order: usize) -> Result<(), String> {
         if self.faces.iter().filter(|face| face.web).count() >= MAX_WEB_FACES {
             return Err("Page font-face limit reached (24).".into());
         }
@@ -299,7 +462,7 @@ impl Book {
         // The usual place is the one that is most likely to be needed.
         let place = extent.nearest(&Wanted::new(400, false));
         let mut face = Face::new(instance(&font, place).unwrap_or(font), family, extent, place);
-        (face.ranges, face.web) = (ranges, true);
+        (face.ranges, face.web, face.order) = (ranges, true, order);
         self.faces.push(Arc::new(face));
         Ok(())
     }
@@ -359,7 +522,7 @@ impl Book {
         // A family of the page hides the installed one with its name, also when
         // none of its fonts could be loaded.
         let has_web = !local_only && (self.faces.iter().any(|face| face.web && face.named(family))
-            || self.page_fonts.0.iter().any(|face| face.family.eq_ignore_ascii_case(family)));
+            || self.page_fonts.family(family).is_some());
         self.faces
             .iter()
             .enumerate()
@@ -370,10 +533,23 @@ impl Book {
                     && character.is_none_or(|ch| face.supports(ch))
             })
             .min_by_key(|(index, face)| {
-                (face.extent.rank(wanted), std::cmp::Reverse(*index))
+                (face.extent.rank(wanted), std::cmp::Reverse((face.order, *index)))
             })
             .map(|(_, face)| face.placed(wanted))
     }
+}
+
+/// Whether a response can hold a font: its status and its media type.
+/// https://www.w3.org/TR/css-fonts-4/#font-fetching-requirements
+pub(crate) fn check_response(status: u16, headers: &[(String, String)]) -> Result<(), String> {
+    if !(200..300).contains(&status) { return Err(format!("HTTP {status}")); }
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) { return Ok(()); }
+    let mime = crate::loader::media_type(crate::http::response_content_type(headers).unwrap_or(""));
+    if mime.starts_with("font/") || matches!(mime.as_str(), "application/octet-stream" | "application/font-woff" | "application/x-font-woff"
+        | "application/font-woff2" | "application/x-font-woff2" | "application/x-font-ttf" | "application/x-font-opentype" | "application/vnd.ms-opentype") {
+        return Ok(());
+    }
+    Err(format!("Font source has unsupported media type {mime}."))
 }
 
 fn load_math() -> Option<Arc<Face>> {
@@ -491,6 +667,54 @@ mod tests {
         // The face stays upright to the other side, where the painter slants it.
         let other = Wanted { slant: Slant::Oblique(-450), ..slanted };
         assert!((find(1000, other.slant).shear(&other) + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn text_wants_the_unused_faces_that_match_it_best() {
+        let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        let mut book = Book::empty();
+        let source = "@font-face{font-family:F;src:url(a)}@font-face{font-family:F;font-weight:700;src:url(b)}
+            @font-face{font-family:F;src:url(c);unicode-range:U+56}@font-face{font-family:G;font-display:optional;src:url(d)}
+            @font-face{font-family:F;font-display:SWAP;font-display:later;src:url(e);unicode-range:U+100-200}";
+        let faces = crate::css::font_faces(source);
+        assert_eq!(faces.iter().map(|face| face.display).collect::<Vec<_>>(), [Display::Auto, Display::Auto, Display::Auto, Display::Optional, Display::Swap]);
+        for face in faces { book.plan_face(face, None, Progress::Unused); }
+        let plan = book.page_fonts.clone();
+        let asked = |book: &Book, families: &[&str], weight: u16, text: &str| {
+            let families: Vec<String> = families.iter().map(|name| (*name).into()).collect();
+            book.want(&families, &Wanted::new(weight, false), text);
+            plan.take_wanted()
+        };
+        let index = |orders: &[Order]| orders.iter().map(|order| order.index).collect::<Vec<_>>();
+        assert!(asked(&book, &["Other"], 400, "AV").is_empty() && asked(&book, &["F"], 400, "").is_empty());
+        let first = asked(&book, &["f", "G"], 400, "A");
+        assert_eq!(index(&first), [0]);
+        // It is on its way, and the next family is not needed.
+        assert!(asked(&book, &["F", "G"], 400, "AAA").is_empty());
+        book.settle(&first[0], font.clone()).unwrap();
+        // An equal face that comes later in the page wins for its characters.
+        crate::text::FontSpec::new(&book, &["F".into()], 400, false, 16.0).unwrap().shape("AV");
+        let second = plan.take_wanted();
+        assert_eq!(index(&second), [2]);
+        assert_eq!(index(&asked(&book, &["F"], 700, "A")), [1]);
+        // A face that fails leaves its text to the next family.
+        plan.failed(1);
+        assert_eq!(index(&asked(&book, &["F"], 400, "\u{150}")), [4]);
+        plan.failed(4);
+        assert_eq!(index(&asked(&book, &["F", "G"], 400, "\u{150}")), [3]);
+        plan.give_up();
+        assert!(asked(&book, &["F", "G"], 400, "AV\u{150}").is_empty());
+        // The late face keeps its place in the page.
+        let mut other = Book::empty();
+        for face in crate::css::font_faces("@font-face{font-family:F;src:url(a)}@font-face{font-family:F;src:url(b)}") { other.plan_face(face, None, Progress::Unused); }
+        other.want(&["F".into()], &Wanted::new(400, false), "A");
+        let last = other.page_fonts.take_wanted();
+        assert_eq!(index(&last), [1]);
+        let copy = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        other.settle(&last[0], copy.clone()).unwrap();
+        let first = Order { index: 0, ..last[0].clone() };
+        other.settle(&first, font).unwrap();
+        assert!(Arc::ptr_eq(&other.select(&["F".into()], 400, false).unwrap().font, &copy));
     }
 
     #[test]

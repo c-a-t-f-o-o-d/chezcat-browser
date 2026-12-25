@@ -45,7 +45,10 @@ impl Engine<'_> {
     /// Shape text of one direction with its word and letter spacing.
     pub(super) fn shape_from(&self, text: &str, style: &Style, word: i32, rtl: bool) -> Option<Shape> {
         let letter = self.letter_spacing(style);
-        self.font_spec(style).map(|font| font.with_right_to_left(rtl).shape(text).with_word_spacing(word))
+        let font = self.font_spec(style);
+        // Without any font so far, the page can still bring its own.
+        if font.is_none() { self.fonts.want(&style.font_families, &style.wanted_font(), text); }
+        font.map(|font| font.with_right_to_left(rtl).shape(text).with_word_spacing(word))
             .or_else(|| (word != 0 || letter != 0).then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic)))
             .map(|shape| shape.with_letter_spacing(letter))
     }

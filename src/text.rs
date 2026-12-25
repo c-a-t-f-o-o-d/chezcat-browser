@@ -402,6 +402,7 @@ impl FontSpec {
     }
 
     pub fn shape(&self, text: &str) -> Shape {
+        self.book.want(&self.families, &self.wanted, text);
         let (ascent, descent) = self.metrics();
         let mut shape = Shape {
             glyphs: Vec::new(), units: Vec::new(), positions: vec![0], size: self.size, scale: self.scale,

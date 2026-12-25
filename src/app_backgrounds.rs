@@ -68,6 +68,7 @@ impl App {
         }
         self.pending_backgrounds.clear();
         self.cancel_svg_sprites();
+        self.cancel_late_fonts();
         if let Some(page) = &mut self.scripting {
             page.set_background_pending(false);
         }
@@ -78,6 +79,7 @@ impl App {
         if self.alternate.is_some() {
             return;
         }
+        self.request_late_fonts();
         self.apply_selected_backgrounds(selected_backgrounds(&self.page));
     }
 
@@ -102,6 +104,7 @@ impl App {
                 self.status = notice;
             }
         }
+        if self.view == View::Page { self.request_late_fonts(); }
         if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
         let changed = files.is_some_and(|files| self.sync_svg_resources(files));
         self.acknowledge_native_backgrounds();

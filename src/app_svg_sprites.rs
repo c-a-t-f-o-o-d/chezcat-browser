@@ -112,9 +112,9 @@ fn file(location: &navigation::Location) -> String {
 }
 
 impl App {
-    /// Whether images that the page needs for its load event are missing.
+    /// Whether images or fonts that the page needs for its load event are missing.
     pub(super) fn page_images_pending(&self) -> bool {
-        !self.pending_backgrounds.is_empty() || self.svg_sprites.loading()
+        self.late_fonts.pending() || !self.pending_backgrounds.is_empty() || self.svg_sprites.loading()
     }
 
     /// Follow the references that the page has now. True if what can be drawn

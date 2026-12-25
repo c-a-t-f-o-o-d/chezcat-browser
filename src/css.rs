@@ -2540,6 +2540,7 @@ pub struct FontFace {
     pub slants: crate::fonts::Slants,
     pub sources: Vec<FontSource>,
     pub ranges: Vec<(u32, u32)>,
+    pub(crate) display: crate::fonts::Display,
     pub error: Option<String>,
 }
 
@@ -2573,6 +2574,7 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                 slants: crate::fonts::Slants::Oblique(0, 0),
                 sources: Vec::new(),
                 ranges: Vec::new(),
+                display: Default::default(),
                 error: None,
             };
             for declaration in parse_declarations(body) {
@@ -2599,6 +2601,8 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                             face.error = Some(format!("Invalid font-face {} descriptor.", declaration.name));
                         }
                     }
+                    // Another value is passed over like an unknown descriptor.
+                    "font-display" => face.display = crate::fonts::Display::named(value).unwrap_or(face.display),
                     "src" => match font_sources(value) {
                         Some(sources) => face.sources = sources,
                         None => {

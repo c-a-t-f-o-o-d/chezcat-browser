@@ -697,6 +697,18 @@ fn embedded_font(address: &str, loaded: &Loaded, cache: &mut FontCache, used: &m
     font.map(|font| (font, false))
 }
 
+/// Whether the first source of a face that can be used is on the network.
+fn remote(face: &css::FontFace) -> bool {
+    for source in &face.sources {
+        match source {
+            css::FontSource::Local(name) => if fonts::Book::system().local(name, &face.wanted()).is_some() { return false; },
+            css::FontSource::Url { unsupported_technology: true, .. } => {}
+            css::FontSource::Url { url, format, .. } => if format.as_deref().is_none_or(font::known_format) { return !crate::image_data::is_data(url); },
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_fonts(
     loaded: &mut Loaded,
@@ -722,7 +734,7 @@ fn load_fonts(
     // Further faces can name other fonts of the same file.
     let mut collections = HashMap::<ResourceKey, Vec<u8>>::new();
     let mut font_bytes = 0usize;
-    let mut unused = 0usize;
+    let (mut unused, mut later) = (0usize, 0usize);
     for (base, face) in plan {
         check_cancel(cancel)?;
         let characters = used.get(&face.family.to_ascii_lowercase());
@@ -735,8 +747,14 @@ fn load_fonts(
                             .any(|&(start, end)| (start..=end).contains(code))
                     }))
         {
-            loaded.fonts.record_page_face(face, false);
+            loaded.fonts.plan_face(face, Some(&base), fonts::Progress::Unused);
             unused += 1;
+            continue;
+        }
+        if !face.display.waits() && loaded.location.url.is_some() && remote(&face) {
+            // The layout finds out which ones the text needs.
+            loaded.fonts.plan_face(face, Some(&base), fonts::Progress::Unused);
+            later += 1;
             continue;
         }
         let label = format!(
@@ -860,30 +878,7 @@ fn load_fonts(
                                         refused.message
                                     })?;
                                     stats.network_bytes += response.received_bytes;
-                                    if !(200..300).contains(&response.status) {
-                                        return Err(format!("HTTP {}", response.status));
-                                    }
-                                    let has_content_type = response.headers.iter().any(|(name, _)|
-                                        name.eq_ignore_ascii_case("content-type"));
-                                    let mime = media_type(
-                                        http::response_content_type(&response.headers).unwrap_or("")
-                                    );
-                                    let supported_mime = mime.starts_with("font/") || matches!(
-                                        mime.as_str(),
-                                        "application/octet-stream"
-                                            | "application/font-woff"
-                                            | "application/x-font-woff"
-                                            | "application/font-woff2"
-                                            | "application/x-font-woff2"
-                                            | "application/x-font-ttf"
-                                            | "application/x-font-opentype"
-                                            | "application/vnd.ms-opentype"
-                                    );
-                                    if has_content_type && !supported_mime {
-                                        return Err(format!(
-                                            "Font source has unsupported media type {mime}."
-                                        ));
-                                    }
+                                    fonts::check_response(response.status, &response.headers)?;
                                     loaded.events.extend(response.events);
                                     response.body
                                 } else {
@@ -942,13 +937,17 @@ fn load_fonts(
                 failures.join("; ")
             })
         })();
-        loaded.fonts.record_page_face(face, result.is_ok());
+        loaded.fonts.plan_face(face, Some(&base), if result.is_ok() { fonts::Progress::Loaded } else { fonts::Progress::Failed });
         stats.record("FONT", &label, reused, result, &mut loaded.events);
     }
     if unused > 0 {
         loaded.events.push(format!("FONTS: {unused} face(s) not requested: family or Unicode range is unused by initial visible text."));
     }
-    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/CFF outlines, WOFF1/WOFF2; font-family, weight/style and Unicode-range selection. Shaping is not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
+    loaded.fonts.record_source_bytes(font_bytes);
+    if later > 0 {
+        loaded.events.push(format!("FONTS: {later} face(s) with font-display do not hold up the page."));
+    }
+    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. Unavailable glyphs fall back.", loaded.fonts.len()));
     Ok(())
 }
 

@@ -1063,6 +1063,7 @@ impl ViewportRequest {
                 CachedViewportCascade::capture(&self.cascade_request, key, document, cascade)
             });
         }
+        if let Some(realm) = page.scripting.as_mut().filter(|_| alternate.is_none()) { realm.update_fonts(&self.fonts); }
         let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,

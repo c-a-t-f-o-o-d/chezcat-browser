@@ -5,6 +5,11 @@ impl Page {
     pub(crate) fn set_page_fonts(&mut self, page_fonts: crate::fonts::PageFonts) {
         self.state.page_fonts = page_fonts;
     }
+
+    /// Scripts measure text with the fonts that the page shows.
+    pub(crate) fn update_fonts(&mut self, fonts: &crate::fonts::Book) {
+        if let Some(geometry) = &mut self.state.geometry { geometry.set_fonts(fonts); }
+    }
 }
 
 // Validation runs after DOMString conversions, before the infallible host

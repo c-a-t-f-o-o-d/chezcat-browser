@@ -169,6 +169,8 @@ pub(crate) mod anchor;
 mod svg_sprites;
 #[path = "app_inline_svg.rs"]
 mod inline_svg;
+#[path = "app_late_fonts.rs"]
+mod late_fonts;
 #[path = "app_images.rs"]
 mod image_jobs;
 #[path = "app_responsive_images.rs"]
@@ -450,6 +452,7 @@ pub struct App {
     dynamic_stylesheets: Option<style_jobs::Worker>,
     pending_stylesheets: usize,
     dynamic_images: Option<image_jobs::Worker>,
+    late_fonts: late_fonts::LateFonts,
     pending_images: HashMap<usize, u64>,
     script_epoch: u64,
     script_navigation_count: usize,
@@ -611,6 +614,7 @@ impl App {
             dynamic_stylesheets: None,
             pending_stylesheets: 0,
             dynamic_images: None,
+            late_fonts: Default::default(),
             pending_images: HashMap::new(),
             script_epoch: 0,
             script_navigation_count: 0,
@@ -796,6 +800,7 @@ impl App {
             worker.set_wake(wake.clone());
         }
         if let Some(worker) = &self.dynamic_images { worker.set_wake(wake.clone()); }
+        self.late_fonts.set_wake(&wake);
         if let Some(worker)=&self.script_requests{worker.set_wake(wake.clone());}
         self.wake = wake;
     }
@@ -1240,6 +1245,7 @@ impl App {
             | self.poll_dynamic_stylesheets()
             | self.process_stylesheet_requests()
             | self.poll_dynamic_images()
+            | self.poll_late_fonts()
             | self.process_image_requests();
         let script_changed = script_changed | self.resume_background_loading();
         let revision = self.network.revision();
@@ -2195,6 +2201,7 @@ impl App {
         self.background_requests.clear();
         self.pending_backgrounds.clear();
         self.svg_sprites = Default::default();
+        self.late_fonts = Default::default();
         self.background_generation = 0;
         self.fonts = self.base_fonts.clone();
         self.fonts.extend(&loaded.fonts);
