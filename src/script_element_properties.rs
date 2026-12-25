@@ -147,7 +147,7 @@ impl Bridge<'_> {
     pub(super) fn element_expando_receiver(&self, object: u32) -> bool {
         self.html_element_expando_receiver(object)
             || self.attr_element_receiver(object) && node_index(object).is_some_and(|node|
-                self.doc.nodes[node].namespace == crate::html::Namespace::Svg)
+                self.doc.nodes[node].namespace == crate::html::Namespace::Svg || crate::html::is_mathml(&self.doc.nodes[node]))
     }
 
     pub(super) fn html_element_expando_receiver(&self, object: u32) -> bool {

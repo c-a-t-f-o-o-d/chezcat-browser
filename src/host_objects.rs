@@ -501,6 +501,7 @@ impl Runtime {
                 parent=prototype;
             }
             self.define_svg_element_interfaces(window)?;
+            self.define_described_interface(window, "MathMLElement", "Element")?;
             self.define_concrete_html_node_interfaces(window, parent, image)?;
             self.define_canvas_2d_interface(window)?;
             // Text and Comment inherit CharacterData. Only Text includes Slottable.

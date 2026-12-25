@@ -2658,6 +2658,7 @@ var detached=document.createElement('input');if(detached.offsetLeft!==0||detache
 var effects=0,rhs={valueOf:function(){effects++;return 2;},toString:function(){effects++;return '2';}};
 if((detached.offsetLeft=rhs)!==rhs||detached.offsetLeft!==0||effects!==0)throw 'readonly offset';
 var caught=false;try{(function(){'use strict';detached.offsetTop=7;})();}catch(e){caught=e.name==='TypeError';}if(!caught||detached.offsetTop!==0)throw 'strict offset';
+var drawn=document.getElementById('foreign');if(drawn.tabIndex!==-1||!('tabIndex' in drawn)||Object.hasOwn(drawn,'tabIndex'))throw 'tab order of a drawing';
 "#]);
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let find = |id: &str| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
@@ -2666,6 +2667,11 @@ var caught=false;try{(function(){'use strict';detached.offsetTop=7;})();}catch(e
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
     for handle in invalid {
         for property in ["tabIndex", "offsetLeft", "offsetTop"] {
+            // SVG elements have no offsets. Their tab order comes from the prototype.
+            if handle == node_handle(foreign) && property == "tabIndex" {
+                assert!(matches!(bridge.get(handle, property), Ok(Value::Undefined)));
+                continue;
+            }
             assert!(bridge.get(handle, property).is_err());
             let has=bridge.has(handle, property);
             assert!(has.is_err(),"invalid handle={handle}, property={property}, result={has:?}");
