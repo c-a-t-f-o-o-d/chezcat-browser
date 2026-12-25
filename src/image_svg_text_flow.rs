@@ -1,9 +1,12 @@
 //! The order, forms and orientation of the characters of a text element.
 //! https://www.w3.org/TR/css-writing-modes-4/
-use super::text::Build;
+use super::text::{Build, Character};
 use super::text_style::{Flow, Order, Orientation, TextStyle};
 use crate::bidi::{self, control::*};
-use crate::text_joining::{join, Form};
+use crate::text::{FontSpec, Run};
+use crate::text_joining::{places, Place};
+use std::collections::HashMap;
+use std::ops::Range;
 
 /// The formatting characters that stand for the begin and end of an element.
 pub(super) fn controls(order: Order, right: bool) -> (&'static [char], &'static [char]) {
@@ -74,35 +77,100 @@ impl Build {
             let levels: Vec<u8> = own.iter().map(|&at| levels[at]).collect();
             self.visual = bidi::order(&levels);
             for (character, level) in self.characters.iter_mut().zip(&levels) { character.right = level % 2 == 1; }
-            self.forms();
         }
+        self.words();
         for at in 0..self.characters.len() { self.characters[at].advance = self.advance(at); }
     }
 
-    fn forms(&mut self) {
-        let sources: Vec<char> = self.characters.iter().map(|character| character.source).collect();
-        let mut lam = None;
-        for (at, form) in join(&sources).into_iter().enumerate() {
-            if self.characters[at].upright { continue; }
-            match form {
-                Form::Joined(form @ '\u{fef5}'..='\u{fefc}') => {
-                    lam = Some((at, self.show(at, form)));
-                    if lam == Some((at, false)) {
-                        // The begin or middle form, from the end of its own.
-                        self.show(at, if form as u32 % 2 == 1 { '\u{fedf}' } else { '\u{fee0}' });
-                    }
-                }
-                Form::Joined(form) => { self.show(at, form); }
-                Form::Merged if lam.is_some_and(|(_, common)| common) => {
-                    self.clear(at);
-                    self.characters[at].attached = true;
-                }
-                Form::Merged => {
-                    self.show(at, match sources[at] { '\u{622}' => '\u{fe82}', '\u{623}' => '\u{fe84}', '\u{625}' => '\u{fe88}', _ => '\u{fe8e}' });
-                }
-                Form::Same if self.characters[at].right => { self.show(at, bidi::mirrored(sources[at])); }
-                Form::Same => {}
+    /// Give words the glyphs that the rules of their font make. Characters of
+    /// other elements or after a position of their own have no part in a
+    /// ligature, but letters still join over them.
+    /// https://www.w3.org/TR/SVG2/text.html#LigaturesAndTextChunks
+    fn words(&mut self) {
+        let count = self.characters.len();
+        // Characters without a picture do not come between letters.
+        let sources: Vec<char> = self.characters.iter().map(|character| {
+            if bidi::ignorable(character.source) && !crate::text::unseen(character.source) { '\u{2060}' } else { character.source }
+        }).collect();
+        let mut placed = vec![false; count];
+        for list in &self.lists {
+            for at in list.range.clone().take(list.x.len().max(list.y.len())) { placed[at] = true; }
+        }
+        let joined = places(&sources);
+        let alone = |character: &Character| character.upright || matches!(character.source, ' ' | '\t' | '\n' | '\r');
+        let mut fonts: HashMap<(usize, bool), Option<FontSpec>> = HashMap::new();
+        let mut start = 0;
+        while start < count {
+            let (span, right) = (self.characters[start].span, self.characters[start].right);
+            let mut end = start + 1;
+            if alone(&self.characters[start]) { start = end; continue; }
+            while end < count && (!placed[end] || bidi::mark(sources[end])) {
+                let next = &self.characters[end];
+                if next.span != span || next.right != right || alone(next) { break; }
+                end += 1;
             }
+            let font = fonts.entry((span, right)).or_insert_with(|| {
+                let text = &self.spans[span].style.text;
+                Some(FontSpec::matching(&self.book, &text.families, text.wanted.clone(), 1.)?.with_settings(text.settings.clone()).with_ligatures(text.letter == 0.).with_right_to_left(right))
+            });
+            if let Some(font) = font {
+                let letters = || joined[start..end].iter().filter(|place| **place != Place::None);
+                let before = letters().next().is_some_and(|place| matches!(place, Place::Middle | Place::Last));
+                let after = letters().next_back().is_some_and(|place| matches!(place, Place::First | Place::Middle));
+                let word: Vec<char> = before.then_some('\u{200d}').into_iter().chain(sources[start..end].iter().copied()).chain(after.then_some('\u{200d}')).collect();
+                for run in font.runs(&word) { self.word(run, start, usize::from(before), &sources); }
+            }
+            start = end;
+        }
+    }
+
+    /// Put the glyphs of one font on their characters. The text begins at
+    /// `start`, after some characters that only stand for their neighbors.
+    fn word(&mut self, run: Run, start: usize, before: usize, sources: &[char]) {
+        let end = self.characters.len();
+        let own = |at: usize| (at >= before).then(|| start + at - before).filter(|&at| at < end);
+        let Some(word) = run.word else {
+            for at in (run.first..run.end).filter_map(own) {
+                if self.characters[at].empty { continue; }
+                if let Some(face) = &run.face {
+                    let next = sources.get(at + 1).copied();
+                    let character = &mut self.characters[at];
+                    character.glyph = face.font.glyph_before(sources[at], next);
+                    character.face = Some(face.clone());
+                }
+                if self.characters[at].right { self.show(at, bidi::mirrored(sources[at])); }
+            }
+            return;
+        };
+        for at in (run.first..run.end).filter_map(own) {
+            let character = &mut self.characters[at];
+            (character.word, character.empty, character.face) = (start + 1, true, None);
+        }
+        let whole = f64::from(word.width());
+        // A mark belongs to its letter: the first and last character of each
+        // group, and its first and last glyph.
+        let mut groups: Vec<(usize, usize, Range<usize>)> = Vec::new();
+        let mut done = 0;
+        for glyphs in word.glyphs.chunk_by(|a, b| a.first == b.first) {
+            let (first, last) = (glyphs[0].first, glyphs[0].first + glyphs[0].count.max(1) - 1);
+            let mark = own(run.first + first).is_some_and(|at| self.characters[at].attached);
+            done += glyphs.len();
+            match groups.last_mut().filter(|_| mark) {
+                Some(group) => (group.1, group.2.end) = (last, done),
+                None => groups.push((first, last, done - glyphs.len()..done)),
+            }
+        }
+        for (first, last, range) in groups {
+            let edge = |at: Option<usize>| at.and_then(|at| word.edges.get(at)).map_or(0., |edge| f64::from(*edge));
+            let (from, to) = (edge(first.checked_sub(1)), edge(Some(last)));
+            let left = if self.characters[start].right { whole - to } else { from };
+            let mut characters = (run.first + first..=run.first + last).filter_map(own);
+            let Some(head) = characters.next() else { continue };
+            for at in characters { self.characters[at].attached = true; }
+            let glyphs: Vec<_> = word.glyphs[range].iter().map(|glyph| (glyph.glyph, f64::from(glyph.x) - left, f64::from(glyph.y))).collect();
+            let character = &mut self.characters[head];
+            (character.glyph, character.empty, character.face) = (glyphs[0].0, false, run.face.clone());
+            character.shaped = Some((glyphs, to - from));
         }
     }
 
@@ -122,7 +190,7 @@ impl Build {
         let style = &self.spans[character.span].style;
         if character.empty { return 0.; }
         // Spacing follows the last mark of a letter.
-        let last = self.characters.get(at + 1).is_none_or(|next| !next.attached || next.right);
+        let last = character.shaped.is_some() || self.characters.get(at + 1).is_none_or(|next| !next.attached || next.right);
         let mut advance = if last && !(character.attached && character.right) { style.text.letter } else { 0. };
         if character.attached && character.right { return advance; }
         if matches!(character.source, ' ' | '\u{a0}') { advance += style.text.word; }

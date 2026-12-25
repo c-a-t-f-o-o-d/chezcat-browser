@@ -121,6 +121,12 @@ impl Track {
             character.y = point.1 - sin * back + cos * away;
             character.rotate += sin.atan2(cos).to_degrees();
         }
+        // The rest of a ligature goes with its first character.
+        let mut last = false;
+        for character in &mut characters[self.range.clone()] {
+            if character.attached && character.empty { character.hidden = last; }
+            last = character.hidden;
+        }
     }
 }
 
