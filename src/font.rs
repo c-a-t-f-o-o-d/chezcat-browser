@@ -1,7 +1,7 @@
 //! Our TrueType outline reader and grayscale rasterizer. Font files are data;
 //! no platform text renderer, shaping library or TrueType instruction VM runs.
 //! Formats: OpenType `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`,
-//! legacy horizontal `kern`, font collections, and the W3C WOFF 1.0 and 2.0
+//! CFF and CFF2 outlines, legacy horizontal `kern`, font collections, and the W3C WOFF 1.0 and 2.0
 //! containers.
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,6 +16,8 @@ const MAX_PIXELS: usize = 1024 * 1024;
 const MAX_SCAN_WORK: usize = 32 * 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
 
+#[path = "font_cff.rs"]
+mod cff;
 #[path = "font_woff2.rs"]
 mod woff2;
 #[cfg(test)]
@@ -84,6 +86,7 @@ fn collection_face(source: &[u8], name: Option<&str>) -> Result<usize> {
     Err(NO_FACE.into())
 }
 
+const CFF: u32 = u32::from_be_bytes(*b"OTTO");
 const NO_FACE: &str = "The font collection has no font of this name.";
 
 #[derive(Clone, Copy, Debug)]
@@ -125,10 +128,16 @@ impl Group {
 }
 
 #[derive(Debug)]
+enum Outlines {
+    /// The glyf table and the offsets of the glyphs in it.
+    TrueType(Table, Vec<u32>),
+    Cff(Table, cff::Face),
+}
+
+#[derive(Debug)]
 pub struct Font {
     bytes: Arc<[u8]>,
-    glyf: Table,
-    offsets: Vec<u32>,
+    outlines: Outlines,
     advances: Vec<u16>,
     units: u16,
     ascent: i16,
@@ -214,10 +223,8 @@ fn sfnt_search_fields(count: u16) -> Result<[u16; 3]> {
 fn decode_woff(data: &[u8]) -> Result<Vec<u8>> {
     bytes(data, 0, 44)?;
     let flavor = u32_at(data, 4)?;
-    if flavor != 0x00010000 && flavor != u32::from_be_bytes(*b"true") {
-        return Err(
-            "WOFF uses unsupported CFF/OpenType outlines; TrueType outlines are required.".into(),
-        );
+    if ![0x00010000, u32::from_be_bytes(*b"true"), CFF].contains(&flavor) {
+        return Err("Unrecognized WOFF font signature.".into());
     }
     if u32_at(data, 8)? as usize != data.len() || u16_at(data, 14)? != 0 {
         return Err("Invalid WOFF length or reserved field.".into());
@@ -382,10 +389,6 @@ impl Font {
         } else if signature == b"wOF2" {
             decoded = woff2::decode(source, name)?;
             decoded.as_slice()
-        } else if signature == b"OTTO" {
-            return Err(
-                "CFF/OpenType outlines are not implemented; TrueType outlines are required.".into(),
-            );
         } else if signature == b"ttcf" {
             return Self::parse_face(source, collection_face(source, name)?);
         } else {
@@ -397,11 +400,8 @@ impl Font {
     /// Table offsets count from the start of the file, also in a collection.
     fn parse_face(source: &[u8], directory: usize) -> Result<Self> {
         let version = u32_at(source, directory)?;
-        if version == u32::from_be_bytes(*b"OTTO") {
-            return Err("CFF/OpenType outlines are not implemented; TrueType outlines are required.".into());
-        }
-        if version != 0x00010000 && version != u32::from_be_bytes(*b"true") {
-            return Err("Unrecognized TrueType font signature.".into());
+        if ![0x00010000, u32::from_be_bytes(*b"true"), CFF].contains(&version) {
+            return Err("Unrecognized font signature.".into());
         }
         let count = u16_at(source, directory + 4)?;
         sfnt_search_fields(count)?;
@@ -449,7 +449,6 @@ impl Font {
         let maxp = get(b"maxp")?;
         let hhea = get(b"hhea")?;
         let hmtx = get(b"hmtx")?;
-        let loca = get(b"loca")?;
         bytes(head, 0, 54)?;
         bytes(hhea, 0, 36)?;
         if u32_at(head, 12)? != 0x5f0f3cf5 || i16_at(head, 52)? != 0 {
@@ -468,25 +467,16 @@ impl Font {
         let advances = (0..glyph_count)
             .map(|glyph| u16_at(hmtx, glyph.min(metric_count - 1) * 4))
             .collect::<Result<Vec<_>>>()?;
-        let long = match i16_at(head, 50)? {
-            0 => false,
-            1 => true,
-            _ => return Err("Invalid TrueType loca format.".into()),
+        let outlines = if version == CFF {
+            let (tag, two) = if tables.contains_key(b"CFF2") { (b"CFF2", true) } else { (b"CFF ", false) };
+            let face = cff::Face::parse(get(tag)?, two, glyph_count, units)?;
+            Outlines::Cff(tables[tag], face)
+        } else {
+            let loca = get(b"loca")?;
+            let long = i16_at(head, 50)?;
+            let glyf = *tables.get(b"glyf").ok_or("Missing TrueType glyf table.")?;
+            Outlines::TrueType(glyf, read_loca(loca, long, glyph_count, glyf.len)?)
         };
-        bytes(loca, 0, (glyph_count + 1) * if long { 4 } else { 2 })?;
-        let glyf = *tables.get(b"glyf").ok_or("Missing TrueType glyf table.")?;
-        let mut offsets = Vec::with_capacity(glyph_count + 1);
-        for glyph in 0..=glyph_count {
-            let offset = if long {
-                u32_at(loca, glyph * 4)?
-            } else {
-                u32::from(u16_at(loca, glyph * 2)?) * 2
-            };
-            if offset as usize > glyf.len || offsets.last().is_some_and(|&last| offset < last) {
-                return Err("Invalid TrueType glyph offsets.".into());
-            }
-            offsets.push(offset);
-        }
         let cmap = read_cmap(get(b"cmap")?, tables[b"cmap"].start)?;
         let kern = tables
             .get(b"kern")
@@ -509,8 +499,7 @@ impl Font {
         }
         Ok(Self {
             bytes: Arc::from(source),
-            glyf,
-            offsets,
+            outlines,
             advances,
             units,
             ascent,
@@ -542,8 +531,12 @@ impl Font {
     /// Left, bottom, right and top ink edges in em units, with y upward.
     pub(crate) fn bounds(&self, glyph: u16) -> Option<[f64; 4]> {
         let index = usize::from(glyph);
-        let (start, end) = (*self.offsets.get(index)? as usize, *self.offsets.get(index + 1)? as usize);
-        let data = self.bytes.get(self.glyf.start + start..self.glyf.start + end)?;
+        let Outlines::TrueType(glyf, offsets) = &self.outlines else {
+            let edges = self.outline(glyph, &mut Vec::new(), &mut 1).ok()?.edges()?;
+            return Some(edges.map(|edge| f64::from(edge) / f64::from(self.units))).filter(|e| e[0] < e[2] && e[1] < e[3]);
+        };
+        let (start, end) = (*offsets.get(index)? as usize, *offsets.get(index + 1)? as usize);
+        let data = self.bytes.get(glyf.start + start..glyf.start + end)?;
         let mut edges = [0.0; 4];
         for (slot, edge) in edges.iter_mut().enumerate() {
             *edge = f64::from(i16_at(data, 2 + 2 * slot).ok()?) / f64::from(self.units);
@@ -670,12 +663,16 @@ impl Font {
         if index >= self.advances.len() {
             return Err("Composite glyph index exceeds the font.".into());
         }
-        let start = self.offsets[index] as usize;
-        let end = self.offsets[index + 1] as usize;
+        let (glyf, offsets) = match &self.outlines {
+            Outlines::TrueType(glyf, offsets) => (glyf, offsets),
+            Outlines::Cff(table, face) => return face.outline(&self.bytes[table.start..table.start + table.len], glyph),
+        };
+        let start = offsets[index] as usize;
+        let end = offsets[index + 1] as usize;
         if start == end {
             return Ok(Outline::default());
         }
-        let data = &self.bytes[self.glyf.start + start..self.glyf.start + end];
+        let data = &self.bytes[glyf.start + start..glyf.start + end];
         bytes(data, 0, 10)?;
         let count = i16_at(data, 0)?;
         if count >= 0 {
@@ -781,6 +778,29 @@ impl Font {
         }
         Ok(result)
     }
+}
+
+/// The offsets of the glyphs and the end of the last one.
+fn read_loca(loca: &[u8], format: i16, glyph_count: usize, size: usize) -> Result<Vec<u32>> {
+    let long = match format {
+        0 => false,
+        1 => true,
+        _ => return Err("Invalid TrueType loca format.".into()),
+    };
+    bytes(loca, 0, (glyph_count + 1) * if long { 4 } else { 2 })?;
+    let mut offsets = Vec::with_capacity(glyph_count + 1);
+    for glyph in 0..=glyph_count {
+        let offset = if long {
+            u32_at(loca, glyph * 4)?
+        } else {
+            u32::from(u16_at(loca, glyph * 2)?) * 2
+        };
+        if offset as usize > size || offsets.last().is_some_and(|&last| offset < last) {
+            return Err("Invalid TrueType glyph offsets.".into());
+        }
+        offsets.push(offset);
+    }
+    Ok(offsets)
 }
 
 fn read_cmap(data: &[u8], source_start: usize) -> Result<Cmap> {
@@ -995,6 +1015,27 @@ struct Point {
 struct Outline {
     points: Vec<Point>,
     ends: Vec<usize>,
+}
+
+impl Outline {
+    /// Left, bottom, right and top edges of the curves. Control points can lie
+    /// outside of them. Only for contours that start on the curve and have a
+    /// point on it after each control point.
+    fn edges(&self) -> Option<[f32; 4]> {
+        let first = self.points.first()?;
+        let mut edges = [first.x, first.y, first.x, first.y];
+        let mut add = |x: f32, y: f32| edges = [edges[0].min(x), edges[1].min(y), edges[2].max(x), edges[3].max(y)];
+        for (at, point) in self.points.iter().enumerate() {
+            if point.on { add(point.x, point.y); continue; }
+            let (a, c) = (self.points[at - 1], self.points[at + 1]);
+            let turn = |a: f32, b: f32, c: f32| {
+                let t = ((a - b) / (a - 2.0 * b + c)).clamp(0.0, 1.0);
+                if t.is_finite() { (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c } else { a }
+            };
+            add(turn(a.x, point.x, c.x), turn(a.y, point.y, c.y));
+        }
+        Some(edges)
+    }
 }
 
 fn simple_outline(data: &[u8], count: usize) -> Result<Outline> {

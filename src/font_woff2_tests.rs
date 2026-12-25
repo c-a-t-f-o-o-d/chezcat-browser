@@ -328,6 +328,41 @@ fn woff2_collection_gives_the_font_that_is_named() {
 }
 
 #[test]
+fn woff2_and_plain_collections_share_cff_outlines() {
+    let want = Font::parse(&fixture_font()).unwrap();
+    for two in [false, true] {
+        let source = super::super::cff::tests::letter_font(two);
+        let mut all = tables(&source).into_iter().map(|(tag, data)| (tag, 0, data.len(), data)).collect::<Vec<Stored>>();
+        for glyph in [2, 3, 7] {
+            let font = Font::parse(&file(b"OTTO", &all, &[])).unwrap();
+            assert_eq!(font.contours(glyph).unwrap(), want.contours(glyph).unwrap());
+        }
+        // A second font of the collection has other advances and a name.
+        let place = |all: &[Stored], tag: &[u8; 4]| all.iter().position(|table| &table.0 == tag).unwrap();
+        let first = (0..all.len()).collect::<Vec<_>>();
+        let mut second = first.clone();
+        for (tag, at, value) in [(*b"hmtx", 12, 9), (*b"name", usize::MAX, b'Z')] {
+            let old = place(&all, &tag);
+            let mut table = all[old].clone();
+            let at = at.min(table.3.len() - 1);
+            table.3[at] = value;
+            second[old] = all.len();
+            all.push(table);
+        }
+        let mut faces = vec![0, 1, 0, 0, 2];
+        for tables in [&first, &second] {
+            faces.extend(short(tables.len()));
+            faces.extend(b"OTTO");
+            for &table in tables { faces.extend(short(table)); }
+        }
+        let packed = file(b"ttcf", &all, &faces);
+        let [one, other] = [None, Some("ChezCatGeometrZ")].map(|name| Font::parse_named(&packed, name).unwrap());
+        assert_eq!(one.contours(3).unwrap(), other.contours(3).unwrap());
+        assert_eq!((one.advance(3, 1000.0 / 2.0), other.advance(3, 1000.0 / 2.0)), (340.0, f32::from(u16::from_be_bytes([9, 0xa8])) / 2.0));
+    }
+}
+
+#[test]
 fn woff2_directory_rules_reject_a_file() {
     let source = fixture_font();
     let good = transformed(&source, false, false);
@@ -420,6 +455,7 @@ fn woff2_page_fonts_load_and_share_one_collection_file() {
     std::fs::create_dir_all(&folder.0).unwrap();
     std::fs::write(folder.0.join("one.woff2"), fixture_woff2()).unwrap();
     std::fs::write(folder.0.join("both.woff2"), collection()).unwrap();
+    std::fs::write(folder.0.join("cubic.otf"), super::super::cff::tests::letter_font(false)).unwrap();
     let page = folder.0.join("page.html");
     std::fs::write(&page, "<style>
         @font-face{font-family:One;src:url(one.woff2) format('woff2')}
@@ -427,18 +463,20 @@ fn woff2_page_fonts_load_and_share_one_collection_file() {
         @font-face{font-family:Math;src:url(both.woff2#ChezCatGeometrZ)}
         @font-face{font-family:Other;src:url(both.woff2#Other),url(one.woff2)}
         @font-face{font-family:Wrong;src:url('missing.woff2#not a name')}
-        </style><p style='font-family:One'>AV<p style='font-family:Plain'>AV<p style='font-family:Math'>AV
+        @font-face{font-family:Cubic;src:url(cubic.otf) format('opentype')}
+        </style><p style='font-family:Cubic'>AV<p style='font-family:One'>AV<p style='font-family:Plain'>AV<p style='font-family:Math'>AV
         <p style='font-family:Other'>AV<p style='font-family:Wrong'>AV").unwrap();
     let loaded = crate::loader::local(&crate::navigation::explicit(&page).unwrap()).unwrap();
     let face = |family: &str| loaded.fonts.select(&[family.into()], 400, false).map(|face| face.font.clone());
-    assert_eq!(loaded.fonts.len(), 4, "{:?}", loaded.events);
+    assert_eq!(loaded.fonts.len(), 5, "{:?}", loaded.events);
     same(&face("One").unwrap(), &Font::parse(&fixture_font()).unwrap());
+    assert_eq!(face("Cubic").unwrap().contours(3), face("One").unwrap().contours(3));
     assert!(face("Plain").unwrap().math_data().is_none());
     assert!(face("Math").unwrap().math_data().is_some());
     assert!(std::sync::Arc::ptr_eq(&face("One").unwrap(), &face("Other").unwrap()));
     let event = |text: &str| loaded.events.iter().any(|event| event.contains(text));
     assert!(event("no font of this name") && event("not a PostScript name"), "{:?}", loaded.events);
     // Each file is read once.
-    let bytes = fixture_woff2().len() + collection().len();
-    assert!(event(&format!("4 page face(s), {bytes} source bytes")), "{:?}", loaded.events);
+    let bytes = fixture_woff2().len() + collection().len() + super::super::cff::tests::letter_font(false).len();
+    assert!(event(&format!("5 page face(s), {bytes} source bytes")), "{:?}", loaded.events);
 }

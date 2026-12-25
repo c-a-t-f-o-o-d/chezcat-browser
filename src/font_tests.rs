@@ -50,7 +50,7 @@ fn polygon(points: &[(i16, i16)]) -> Vec<Vertex> {
     points.iter().map(|&(x, y)| (x, y, true)).collect()
 }
 
-fn tables() -> BTreeMap<[u8; 4], Vec<u8>> { tables_mapping(&[]) }
+pub(super) fn tables() -> BTreeMap<[u8; 4], Vec<u8>> { tables_mapping(&[]) }
 
 /// The glyphs also stand for further characters.
 fn tables_mapping(more: &[(u32, u32)]) -> BTreeMap<[u8; 4], Vec<u8>> {
@@ -273,7 +273,7 @@ pub(crate) fn positive_boundary_fixture() -> Vec<u8> {
     sfnt(data)
 }
 
-fn sfnt(tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
+pub(super) fn sfnt(tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
     let n = tables.len();
     let mut out = vec![0u8; 12 + n * 16];
     put32(&mut out, 0, 0x00010000);
@@ -313,7 +313,7 @@ pub(crate) fn fixture_font_mapping(more: &[(u32, u32)]) -> Vec<u8> {
     sfnt(tables_mapping(more))
 }
 
-fn woff_from_sfnt(font: &[u8]) -> Vec<u8> {
+pub(super) fn woff_from_sfnt(font: &[u8]) -> Vec<u8> {
     let n = usize::from(u16_at(font, 4).unwrap());
     let mut out = vec![0u8; 44 + n * 20];
     out[..4].copy_from_slice(b"wOFF");
@@ -476,6 +476,53 @@ fn font_directory_capacity_preserves_existing_required_table_and_raw_header_beha
     variable.remove(b"X000");
     variable.insert(*b"fvar", Vec::new());
     assert!(Font::parse(&sfnt(variable)).unwrap_err().contains("Variable TrueType fonts"));
+}
+
+/// A zlib stream of one zero byte and copies of 258 bytes of it.
+fn packed_zeros(copies: usize) -> Vec<u8> {
+    let mut bits = vec![true, true, false];
+    // The fixed codes of byte 0, length 258 with distance 1, and the end.
+    bits.extend([0, 0, 1, 1, 0, 0, 0, 0].map(|bit| bit == 1));
+    for _ in 0..copies { bits.extend([1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0].map(|bit| bit == 1)); }
+    bits.extend([false; 7]);
+    let mut out = vec![0x78, 1];
+    out.extend(bits.chunks(8).map(|bits| bits.iter().enumerate().map(|(at, bit)| u8::from(*bit) << at).sum::<u8>()));
+    out.extend((((1 + 258 * copies) as u32) << 16 | 1).to_be_bytes());
+    out
+}
+
+#[test]
+fn woff_restores_literal_and_compressed_tables() {
+    let mut all = tables();
+    all.insert(*b"ZERO", vec![0; 1 + 258 * 9]);
+    let source = sfnt(all);
+    let mut woff = woff_from_sfnt(&source);
+    let record = (0..12).map(|index| 44 + 20 * index).find(|at| woff[*at..].starts_with(b"ZERO")).unwrap();
+    let place = u32_at(&woff, record + 4).unwrap() as usize;
+    let packed = packed_zeros(9);
+    woff[place..place + packed.len()].copy_from_slice(&packed);
+    put32(&mut woff, record + 8, packed.len() as u32);
+    // One table is compressed, and the other ones are literal.
+    assert_eq!(decode_woff(&woff).unwrap(), source);
+    assert_eq!(Font::parse(&woff).unwrap().glyph_index('A'), 2);
+    for (at, value, expected) in [
+        (record + 8, packed.len() as u32 - 4, ""),
+        (record + 12, 2 + 258 * 9, ""),
+        (record + 12, 258 * 9, ""),
+        (record + 16, 1, "checksum"),
+        (place, 0x7802_0000, ""),
+        (place + 4, u32::MAX, ""),
+    ] {
+        let mut wrong = woff.clone();
+        put32(&mut wrong, at, value);
+        let error = Font::parse(&wrong).unwrap_err();
+        assert!(error.contains(expected), "{at}: {error}");
+    }
+    // A literal table is not decompressed, also when it looks like a stream.
+    let mut all = tables();
+    all.insert(*b"ZERO", packed.clone());
+    let source = sfnt(all);
+    assert_eq!(decode_woff(&woff_from_sfnt(&source)).unwrap(), source);
 }
 
 #[test]
@@ -974,7 +1021,7 @@ fn malformed_tables_and_composite_cycles_fail_without_panics() {
 #[test]
 fn unsupported_formats_and_raster_limits_are_explicit() {
     assert!(Font::parse(b"wOF2").unwrap_err().contains("WOFF2"));
-    assert!(Font::parse(b"OTTO").unwrap_err().contains("CFF"));
+    assert!(Font::parse(b"OTTO").unwrap_err().contains("Truncated"));
     assert!(Font::parse(b"ttcf").unwrap_err().contains("damaged font collection"));
     let mut variable = tables();
     variable.insert(*b"fvar", vec![0; 16]);
