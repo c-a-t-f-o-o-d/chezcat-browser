@@ -413,7 +413,6 @@ impl Bridge<'_> {
         }
         node_index(object).filter(|&node| node < self.doc.nodes.len())?;
         match property {
-            "getBoundingClientRect" if self.class_list_element_receiver(object) => Some("getBoundingClientRect"),
             "scrollIntoView" if self.class_list_element_receiver(object) => Some("scrollIntoView"),
             "scrollTo" | "scrollBy" if self.class_list_element_receiver(object) => Some(if property == "scrollTo" { "scrollTo" } else { "scrollBy" }),
             "removeAttributeNode" if self.attr_element_receiver(object) => Some("removeAttributeNode"),
@@ -639,7 +638,6 @@ impl Bridge<'_> {
             if self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign {return Err("HTML reflection requires a known namespace context.".into());}
             return Ok(Some(self.html_text_reflection(node,property).is_some()));
         }
-        if property == "getBoundingClientRect" { return Ok(Some(self.class_list_element_receiver(object))); }
         if property == "attributes" {
             if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return Ok(Some(false)); }
             if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other) { return Err("Attribute map requires known namespace provenance.".into()); }

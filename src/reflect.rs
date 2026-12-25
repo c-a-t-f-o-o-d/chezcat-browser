@@ -461,6 +461,7 @@ impl Runtime {
                 return Ok(false);
             }
             None if !self.objects[id].extensible => return Ok(false),
+            None if matches!(&key, PropertyKey::String(name) if self.rect_list_index(id, name).is_some()) => return Ok(false),
             _ => {}
         }
         let value = take_value(self)?;

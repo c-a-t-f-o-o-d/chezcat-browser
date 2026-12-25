@@ -21,7 +21,8 @@ const fn write(check: fn(&Bridge<'_>, u32, &[Value]) -> Result<(), Refusal>, act
     Behavior { child_documents: ChildDocuments::Refused, check, act: Act::Native(act) }
 }
 
-/// The other members of Element have no description yet.
+/// The attribute methods and the methods that measure. The other members of
+/// Element have no description yet.
 pub(super) static ELEMENT: Interface<Handles> = Interface {
     name: "Element",
     parent: Parent::Named("Node"),
@@ -56,6 +57,7 @@ pub(super) static ELEMENT: Interface<Handles> = Interface {
             write(unchecked, |bridge, object, args| bridge.get_attribute_node(object, args))).called("getAttributeNode"),
         Member::operation("getAttributeNodeNS", &[Signature::new(&[NAMESPACE, LOCAL_NAME], ATTRIBUTE)],
             write(unchecked, |bridge, object, args| bridge.get_attribute_node_ns(object, args))).called("getAttributeNodeNS"),
+        script_client_rects::CLIENT_RECTS, script_client_rects::BOUNDING_RECT,
     ],
     live: LiveProperties::NONE,
 };

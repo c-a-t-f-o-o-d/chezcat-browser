@@ -18,6 +18,8 @@ mod script_transform;
 mod script_font_set;
 #[path = "script_svg_time.rs"]
 mod script_svg_time;
+#[path = "script_client_rects.rs"]
+mod script_client_rects;
 #[path = "script_svg_shape.rs"]
 mod script_svg_shape;
 #[path = "script_svg_text.rs"]

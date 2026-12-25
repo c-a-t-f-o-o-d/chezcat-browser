@@ -478,6 +478,7 @@ impl Runtime {
                         described_method("Element", "removeAttributeNS"), described_method("Element", "getAttribute"), described_method("Element", "setAttribute"),
                         described_method("Element", "getAttributeNode"), described_method("Element", "hasAttribute"), described_method("Element", "removeAttribute"),
                         described_method("Element", "toggleAttribute"), described_method("Element", "getAttributeNames"),
+                        described_method("Element", "getClientRects"), described_method("Element", "getBoundingClientRect"),
                     ] {
                         self.deferred_host_method(prototype,window,key,operation,length)?;
                     }

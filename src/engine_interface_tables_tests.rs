@@ -43,10 +43,13 @@ fn a_description_that_the_engine_cannot_serve_is_refused() {
         Member::operation("tagged", &[Signature::new(&[], Type::Undefined)], MEMBER).symbol("asyncIterator"),
     ]);
     static ABSTRACT: Interface<Objects> = sample(None, &[]);
+    static MISTAKEN: Interface<Objects> = sample(Some((&[], MEMBER)), &[]);
     let refused = |interface| Tables::new(&[interface]).err().unwrap();
     let lacks = |member: &str, what: &str| format!("Sample.{member}: the engine lacks {what}");
     assert_eq!(refused(&MEMBERS), [lacks("A", "constants"), lacks("title", "this conversion"), lacks("self", "this assignment"), lacks("text", "this conversion"), lacks("maybe", "this conversion"),
         lacks("many", "overloads and variadic arguments"), lacks("made", "a constructor as a member"), lacks("fixed", "this place"), lacks("loose", "a receiver"),
         lacks("general", "this conversion"), lacks("reads", "this conversion"), lacks("tagged", "this place")]);
-    assert_eq!(refused(&ABSTRACT), [lacks("constructor", "interfaces without one")]);
+    assert_eq!(refused(&MISTAKEN), [lacks("constructor", "this constructor")]);
+    // The constructor of such an interface throws when it is called.
+    assert!(Tables::new(&[&ABSTRACT]).is_ok());
 }

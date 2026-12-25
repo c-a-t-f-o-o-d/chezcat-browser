@@ -16,6 +16,8 @@ pub(super) enum Geometry {
     Matrix(Matrix),
     /// The points of a quadrilateral.
     Quad([usize; 4]),
+    /// The number of rectangles in a list, which are its indexed properties.
+    List(usize),
 }
 
 impl Geometry {
@@ -403,6 +405,7 @@ impl Runtime {
         self.objects[object].prototype = match &geometry {
             Geometry::Matrix(matrix) => roots.matrices.map(|matrices| matrices[usize::from(matrix.mutable)]),
             Geometry::Quad(_) => roots.quad,
+            Geometry::List(_) => roots.list,
         }.map(Ordinary::Object);
         self.objects[object].geometry = Some(Box::new(geometry));
         // The new object can have started a collection.

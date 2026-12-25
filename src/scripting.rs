@@ -5569,6 +5569,7 @@ impl Host for Bridge<'_> {
                 .bounding_rect(self.doc, self.forms, node, &mut self.state.host_work, &mut self.state.copy_work)
         })())
     }
+    fn client_rects(&mut self, object: u32) -> Result<Vec<[f64; 4]>, String> { self.client_rects_of(object) }
     fn canvas_readback_source(
         &mut self,
         object: u32,
@@ -6473,7 +6474,6 @@ impl Host for Bridge<'_> {
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return Some(1);}
         if node_index(object).is_some() && method == "replaceChild" { return Some(2); }
         if object == HISTORY { return script_history::history_method_length(method); }
-        if method == "getBoundingClientRect" && self.class_list_element_receiver(object) { return Some(0); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) { return Some(0); }
         if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) { return Some(1); }
         if self.named_map_receiver(object) { return match method { "item" | "getNamedItem" | "setNamedItem" | "setNamedItemNS" | "removeNamedItem" => Some(1), "getNamedItemNS" | "removeNamedItemNS" => Some(2), _ => None }; }
@@ -8138,7 +8138,7 @@ impl Host for Bridge<'_> {
         }
         if object==DOCUMENT && matches!(method,"createAttribute"|"createAttributeNS"|"createElementNS") {return receiver==DOCUMENT;}
         if object == HISTORY { return receiver == HISTORY && script_history::history_method_length(method).is_some(); }
-        if matches!(method, "getBoundingClientRect" | "scrollIntoView" | "scrollTo" | "scrollBy") { return self.class_list_element_receiver(object) && self.class_list_element_receiver(receiver); }
+        if matches!(method, "scrollIntoView" | "scrollTo" | "scrollBy") { return self.class_list_element_receiver(object) && self.class_list_element_receiver(receiver); }
         if script_named_map::element(object).is_some() { return self.named_map_receiver(object) && self.named_map_receiver(receiver); }
         if method=="normalize" {return !self.is_frame_handle(object) && !self.is_frame_handle(receiver)
             && self.namespace_receiver(object) && self.namespace_receiver(receiver);}

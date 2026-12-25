@@ -584,6 +584,8 @@ mod matrix_api;
 pub(crate) use matrix_api::Matrix;
 #[path = "quad_api.rs"]
 mod quad_api;
+#[path = "rect_list_api.rs"]
+mod rect_list_api;
 pub(crate) use rect_api::Shape;
 #[path = "element_attribute_operations.rs"]
 mod element_attribute_operations;
@@ -1425,6 +1427,8 @@ pub trait Host {
     fn native_access_owner(&self, _object: u32) -> Option<u32> { None }
     /// Real renderer border-box snapshot, when the host implements this method.
     fn bounding_rect_snapshot(&mut self, _object: u32) -> Option<Result<[f64; 4], String>> { None }
+    /// The rectangles around an element or the content of a range.
+    fn client_rects(&mut self, _object: u32) -> Result<Vec<[f64; 4]>, String> { Err("Client rectangles require a document.".into()) }
     fn canvas_readback_source(
         &mut self,
         _object: u32,
@@ -9009,6 +9013,7 @@ impl Runtime {
         self.step()?;
         self.property_name(name)?;
         self.object(id)?;
+        if self.rect_list_index(id, name) == Some(true) { return Err(Fault::exception("TypeError", "The elements of a rectangle list are fixed.")); }
         if let Some(property) = self.objects[id].properties.remove(name) {
             if let Some(arguments) = self.objects[id].arguments.as_mut() {
                 arguments.mapped.remove(name);
@@ -11634,6 +11639,7 @@ impl Runtime {
                     .typed_numeric_key(id, &name)?
                     .is_some_and(|index| self.typed_index_valid(id, index))
                     || self.string_object_index(id, &name).is_some()
+                    || self.rect_list_index(id, &name) == Some(true)
                     || name == "length" && object.length.is_some()
                     || object
                         .properties
@@ -12419,7 +12425,7 @@ impl Runtime {
             let owner=self.browser_global.map(|(window,_)|window).ok_or_else(||Fault::new("Range factory requires its native realm."))?;
             return host.create_range_in_realm(owner,object,method==range_interface::RANGE).map_err(Fault::new);
         }
-        if let Some(operation) = host.scripted_operation(method) { return operation.run(self, object, args, host); }
+        if let Some(operation) = host.scripted_operation(method).or_else(|| ScriptedOperation::of_range(method)) { return operation.run(self, object, args, host); }
         if matches!(method,"\0NamedNodeMap.removeNamedItem"|"\0NamedNodeMap.removeNamedItemNS"){
             let(owner,attr)=host.named_map_removal_target(object,method=="\0NamedNodeMap.removeNamedItemNS",args).map_err(Fault::new)?;
             let Some(attr)=attr else{return Err(Fault::thrown(self.native_dom_exception("NotFoundError","The requested attribute is absent from this NamedNodeMap.")?));};
@@ -12526,17 +12532,6 @@ impl Runtime {
         }
         if let Some(result) = self.abort_native_operation(object, method, args, host) {
             return result;
-        }
-        if method == "getBoundingClientRect" {
-            if let Some(ancestry) = host.instance_ancestry(object) {
-                let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
-                if caller != Some(ancestry.window) { host.validate_window_access(caller, ancestry.window).map_err(Fault::new)?; }
-                if let Some(snapshot) = host.bounding_rect_snapshot(object) {
-                    let values = snapshot.map_err(Fault::new)?;
-                    let realm = self.window_realms.get(&ancestry.window).copied().ok_or_else(|| Fault::new("Rectangle owner realm is unavailable."))?;
-                    return self.with_intrinsic_realm(realm, |runtime| runtime.new_rect_value(values, true));
-                }
-            }
         }
         if host.indexed_for_each(object, method) {
             let callback = args.first().cloned().unwrap_or(Value::Undefined);

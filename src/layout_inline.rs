@@ -194,6 +194,9 @@ impl Engine<'_> {
             .x
             .saturating_add(padding[1] + border[1] + margin[1])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        if self.doc.scripting_enabled && start == self.atoms.len() && !self.finished() {
+            self.place_empty(index, style, std::array::from_fn(|side| padding[side] + border[side]), margin[1]);
+        }
         // Final atom positions include descendants of a nested inline. Use
         // their union for the inline's bounding readback, including wrappers
         // that contain only child elements and no direct text node.
@@ -236,6 +239,27 @@ impl Engine<'_> {
         self.last_inline_unforced = (unforced_subtree && !style.skip_contents
             && !self.closed_details.contains_key(&index) && !self.finished())
             .then_some((index, strut_only_subtree));
+    }
+
+    fn line_break(&self, node: usize) -> bool {
+        matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "br")
+    }
+
+    /// Keep where an inline element without content stands, for scripts. The
+    /// flow is behind the element.
+    fn place_empty(&mut self, node: usize, style: &Style, edges: [i32; 4], margin: i32) {
+        let (ascent, descent) = self.font_spec(style).as_ref()
+            .map_or_else(|| (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)), FontSpec::metrics);
+        let width = edges[1] + edges[3];
+        let space = if self.flow.space_pending { self.flow.pending_space_width } else { 0 };
+        let record = BoxRecord {
+            x: self.flow.x.saturating_add(space).saturating_sub(margin + width),
+            y: self.flow.y,
+            width, height: edges[0] + ascent + descent + edges[2],
+            ..BoxRecord::default()
+        };
+        let drawing = self.row_drawing(Vec::new(), Vec::new());
+        self.boxes.push_place(node, record, ascent + edges[0], self.inline_context, drawing);
     }
 
     pub(super) fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
@@ -761,6 +785,10 @@ impl Engine<'_> {
 
     pub(super) fn finish_line(&mut self, force: bool, minimum: i32) {
         if force { self.retain_inline_strut(); }
+        if force && self.doc.scripting_enabled && !self.finished() && self.line_break(self.current_node) {
+            let (node, style) = (self.current_node, self.styles[self.current_node].clone());
+            self.place_empty(node, &style, [0; 4], 0);
+        }
         let completed = force || !self.flow.atoms.is_empty();
         if completed { self.line_completions=self.line_completions.saturating_add(1); }
         if force && self.flow.atoms.is_empty() {
@@ -772,6 +800,11 @@ impl Engine<'_> {
             self.flow.first_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
         }
         if self.flow.atoms.is_empty() {
+            if self.boxes.has_open_places() {
+                let spare = self.flow.right.saturating_sub(self.flow.x).max(0);
+                let shift = match self.flow.align { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
+                self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x);
+            }
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
             }
@@ -786,6 +819,7 @@ impl Engine<'_> {
                 Align::Center => spare / 2,
                 Align::Right => spare,
             };
+            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x);
             let line_atoms = std::mem::take(&mut self.flow.atoms);
             for index in line_atoms {
                 let atom = &mut self.atoms[index];

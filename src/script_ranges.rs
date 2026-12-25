@@ -485,6 +485,10 @@ impl Bridge<'_> {
         if self.range_record(receiver).is_some_and(|record|record.fixed) && !snapshot_getter(method) {return Err(Exception("TypeError","A live Range receiver is required.".into()));}
         self.range_live_access(receiver,method,args)?;
         let record=*self.range_record(receiver).unwrap();
+        if matches!(method,CLIENT_RECTS|BOUNDING_RECT) {
+            if self.frame_contains_node(record.start.node).is_some() {return Err(Exception("NotSupportedError","The content of child documents cannot be measured yet.".into()));}
+            return Ok(());
+        }
         if matches!(method,CLONE_CONTENTS|EXTRACT_CONTENTS|DELETE_CONTENTS|INSERT_NODE|SURROUND_CONTENTS)
             && [record.start,record.end].iter().any(|point|self.frame_contains_node(point.node).is_some()) {
             return Err(Exception("NotSupportedError","Child Range content mutation and fragment producers are not implemented.".into()));

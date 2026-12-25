@@ -831,6 +831,9 @@ impl Runtime {
             }
             return Ok(());
         }
+        if self.rect_list_index(id, &name) == Some(false) {
+            return if self.strict { Err(Fault::exception("TypeError", "A rectangle list takes no other elements.")) } else { Ok(()) };
+        }
         if let Some(owner) = self.property_dispatch_owner(object, &name)? {
             if self.objects[owner].proxy.is_some() {
                 return self.assign_via_proxy(owner, PropertyKey::String(name), &value, &receiver, host);
@@ -2368,6 +2371,7 @@ impl Runtime {
             }
             return Ok(PropertyDefinition::Defined);
         }
+        if self.rect_list_index(id, &name).is_some() { return Ok(PropertyDefinition::Refused("The elements of a rectangle list are fixed.")); }
         if let Some(property) = self.objects[id].properties.get(&name) {
             if matches!(property.getter, Some(super::NativeGetter::ArgumentsCallee)) {
                 let callback = match property.value {
