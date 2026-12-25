@@ -843,11 +843,8 @@ fn load_fonts(
                                 }
                                 let limit = remaining.min(8 * 1024 * 1024);
                                 let bytes = if let Some(url) = &resolved.url {
-                                    let origin = loaded.location.url.as_ref().ok_or(
-                                        "Local pages do not automatically fetch network fonts.",
-                                    )?;
-                                    if !origin.same_origin(url) {
-                                        return Err("Automatic fonts must have the document's scheme, host and port in this build; cross-origin font loading/CORS is not implemented.".into());
+                                    if loaded.location.url.is_none() {
+                                        return Err("Local pages do not automatically fetch network fonts.".into());
                                     }
                                     let remaining = stats.remaining_bytes();
                                     if remaining == 0 {
@@ -951,7 +948,7 @@ fn load_fonts(
     if unused > 0 {
         loaded.events.push(format!("FONTS: {unused} face(s) not requested: family or Unicode range is unused by initial visible text."));
     }
-    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/CFF outlines, WOFF1/WOFF2; font-family, weight/style and Unicode-range selection. Shaping and cross-origin font fetches are not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
+    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/CFF outlines, WOFF1/WOFF2; font-family, weight/style and Unicode-range selection. Shaping is not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
     Ok(())
 }
 
@@ -1381,3 +1378,7 @@ fn image_batch(
 #[cfg(test)]
 #[path = "page_resources_font_tests.rs"]
 mod font_tests;
+
+#[cfg(test)]
+#[path = "font_cors_tests.rs"]
+mod font_cors_tests;

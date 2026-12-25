@@ -55,7 +55,7 @@ impl<'a> State<'a> {
             cookies:crate::cookies::NavigationContext::new(Some(config.origin),None)})
     }
     pub(super) fn prepare(&mut self,target:&HttpUrl)->Result<(),String> {
-        if self.origin.secure&&!target.secure {return Err("HTTPS media cannot use an unencrypted HTTP source.".into());}
+        if self.origin.secure&&!target.secure {return Err("An HTTPS page cannot load this from an unencrypted HTTP address.".into());}
         self.cors|=!self.origin.same_origin(target);
         Ok(())
     }

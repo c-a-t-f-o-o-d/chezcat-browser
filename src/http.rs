@@ -194,6 +194,7 @@ fn append_document_fetch_metadata(
 // Other callers retain the existing transport and exact-origin arguments.
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
+    Font(&'origin HttpUrl),
     PublicImage(&'origin HttpUrl, bool),
     SameOriginImage(&'origin HttpUrl),
     Stylesheet(&'state mut stylesheet::State<'origin>, StylesheetMode),
@@ -576,6 +577,11 @@ fn fetch_in_pool_upgraded(
         Some(ResourceFetch::Cors(config)) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None, None,
         ),
+        Some(ResourceFetch::Font(origin)) => {
+            let config = media_cors::Config { origin, credentials: MediaCredentials::SameOrigin, omit: false };
+            (Some(media_cors::State::new(config)?), None, Some(origin), None, None, None, ScriptRedirect::Follow, None,
+                Some((origin, "font", "cors")))
+        }
         Some(ResourceFetch::Stylesheet(state, mode)) => {
             let origin = state.origin();
             let request_mode = if mode == StylesheetMode::NoCors { "no-cors" } else { "cors" };
@@ -1848,6 +1854,17 @@ impl<'a> Pool<'a> {
     ) -> Result<Response, String> {
         fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, "media", false,
             None, Some(guard), Some(ResourceFetch::Cors(media_cors::Config { origin, credentials, omit:false })), upgrade_insecure)
+    }
+
+    /// A font of a page: a CORS request with credentials for the same origin
+    /// only. The guard runs before every address, also after redirects.
+    /// https://www.w3.org/TR/css-fonts-4/#font-fetching-requirements
+    pub(crate) fn fetch_font(
+        &self, url: &HttpUrl, limit: usize, origin: &HttpUrl, mode: FetchMode,
+        kind: &'static str, guard: &ResourceFilter<'_>, upgrade_insecure: bool,
+    ) -> Result<Response, String> {
+        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, kind, false,
+            None, Some(guard), Some(ResourceFetch::Font(origin)), upgrade_insecure)
     }
 
     /// Classic script inclusion only: same-origin HTTP(S), or HTTPS from an

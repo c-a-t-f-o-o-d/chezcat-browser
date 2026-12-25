@@ -273,7 +273,7 @@ impl<'a, 'p> Network<'a, 'p> {
     fn font(&self, url: &HttpUrl, limit: usize) -> Result<Fetched, Refused> {
         let (origin, rules, hops) = (self.origin()?, self.rules()?, Hops::default());
         let allowed = |target: &HttpUrl, redirected: bool| rules.allows_font_redirected(usize::MAX, &web(target), redirected);
-        let response = self.pool.fetch_kind_checked_upgraded(url, limit, origin, self.mode, ResourceKind::Font.name(),
+        let response = self.pool.fetch_font(url, limit, origin, self.mode, ResourceKind::Font.name(),
             &|target| allowed(target, hops.next()), rules.upgrades_insecure_requests(usize::MAX)?)?;
         allowed(&response.url, hops.redirected())
             .map_err(|message| Refused { message, received_bytes: response.body.len() })?;

@@ -2069,7 +2069,7 @@ mod tests {
                         continue;
                     }
                     if path == "/other/font-actual.ttf" || path == "/assets/page-font.ttf" || path == "/assets/first-html-last-font.ttf"
-                        || path == "/assets/first-font-last-html.ttf" || path == "/assets/invalid-font-type.ttf" {
+                        || path == "/assets/first-font-last-html.ttf" || path == "/assets/invalid-font-type.ttf" || path == "/other-origin.ttf" {
                         let bytes = crate::font::tests::fixture_font();
                         let types = match path.as_str() {
                             "/assets/first-html-last-font.ttf" => "Content-Type: text/html\r\nContent-Type: font/ttf\r\n",
@@ -2132,7 +2132,7 @@ mod tests {
                         "/image-csp-report" => { extra="Content-Security-Policy-Report-Only: img-src 'none'\r\n".into(); "<img src=/post-image.ppm>".into() },
                         "/font-blocked" => { extra="Content-Security-Policy: default-src 'self'; font-src 'none'; style-src-attr 'unsafe-inline'\r\n".into(); "<link rel=stylesheet href=/font-redirect.css><p style='font-family:Page'>AV</p>".into() },
                         "/font-redirect.css" => { status=302; extra="Location: /assets/font.css\r\n".into(); String::new() },
-                        "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/must-not-fetch.ttf)}}") },
+                        "/assets/font.css" => { mime="text/css"; format!("@font-face{{font-family:Page;src:url(page-font.ttf) format(truetype)}}@font-face{{font-family:Other;src:url(http://localhost:{port}/other-origin.ttf)}}") },
                         "/stylesheet-cors-modes" => format!("<link id=anonymous rel=stylesheet crossorigin href='http://localhost:{port}/shared-cors.css'><link id=include rel=stylesheet crossorigin=use-credentials href='http://localhost:{port}/shared-cors.css'>"),
                         "/shared-cors.css" => { mime="text/css"; extra="Access-Control-Allow-Origin: *\r\n".into(); "#target{display:block;width:153px}".into() },
                         "/stylesheet-integrity-page" => "<link id=plain rel=stylesheet href=/shared-integrity.css><link id=bad rel=stylesheet href=/shared-integrity.css integrity=sha256-wrong><link id=verified rel=stylesheet href=/shared-integrity.css integrity=sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=><link id=opaque rel=stylesheet href=/integrity-origin-exit.css integrity=sha256-nKaPGM82p6/kuikFzn96JE8H4kt1VAaQoNZP9qq0q/I=>".into(),
@@ -2890,7 +2890,7 @@ throw new Error('hidden detail');
         assert!(loaded
             .events
             .iter()
-            .any(|event| event.contains("cross-origin font loading/CORS is not implemented")));
+            .any(|event| event.contains("missing Access-Control-Allow-Origin")));
         let requests = site.requests.lock().unwrap().clone();
         assert_eq!(
             requests
@@ -2901,7 +2901,8 @@ throw new Error('hidden detail');
                 "/font-page",
                 "/font-redirect.css",
                 "/assets/font.css",
-                "/assets/page-font.ttf"
+                "/assets/page-font.ttf",
+                "/other-origin.ttf"
             ]
         );
         assert!(requests
@@ -3102,7 +3103,7 @@ throw new Error('hidden detail');
             .iter()
             .any(|event| event.contains("path:/assets/font.css")));
         site.requests.lock().unwrap().clear();
-        let loaded = load_path("/font-page", options(&["path:/assets/page-font.ttf"]));
+        let loaded = load_path("/font-page", options(&["path:/assets/page-font.ttf", "path:/other-origin.ttf"]));
         assert_eq!(
             paths(),
             ["/font-page", "/font-redirect.css", "/assets/font.css"]
@@ -3112,6 +3113,10 @@ throw new Error('hidden detail');
             .events
             .iter()
             .any(|event| event.contains("path:/assets/page-font.ttf")));
+        assert!(loaded
+            .events
+            .iter()
+            .any(|event| event.contains("path:/other-origin.ttf")));
         // Disable the policy and the same image/script/CSS now load normally.
         site.requests.lock().unwrap().clear();
         let loaded = load_path("/settings", LoadOptions::default());
