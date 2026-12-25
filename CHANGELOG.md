@@ -17,6 +17,13 @@
 
 ## 0.87.0-alpha.1
 
+Published [v0.87.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1)
+on December 25, 2026 at 2:18:45 PM CST from
+`3070b26db92347c771967a28dee7e152aa139ce9`. The [build-only workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/51841027998)
+compiled and packaged the release, then compared all four downloaded files
+with the originals. See the [asset table](docs/RELEASING.md#0870-alpha1-assets)
+and [checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.87.0-alpha.1/SHA256SUMS).
+
 ### What's new since 0.86.0-alpha.1
 
 This is a large source update. The list below is drawn from the changes merged

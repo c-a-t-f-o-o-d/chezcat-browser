@@ -10,13 +10,13 @@
 CSS processing, DOM operations, JavaScript execution, layout, rendering, and
 selected media decoding. Production builds use no third-party Cargo dependencies.*
 
-[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.86.0-alpha.1&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)
+[![Published prerelease](https://img.shields.io/static/v1?label=Published&message=0.87.0-alpha.1&color=0e7490&style=flat-square)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1)
 [![Windows x64](https://img.shields.io/static/v1?label=Platform&message=Windows%20x64&color=2563eb&style=flat-square)](docs/BUILDING.md)
 [![Production Cargo dependencies](https://img.shields.io/static/v1?label=Production%20Cargo%20dependencies&message=0&color=6d28d9&style=flat-square)](docs/ARCHITECTURE.md)
 [![Main source privacy and configuration](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml/badge.svg?branch=main&event=push)](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/workflows/offline.yml)
 [![License](https://img.shields.io/static/v1?label=License&message=CSAPUL%201.1&color=64748b&style=flat-square)](LICENSE)
 
-**[📦 Download](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)** · **[🗺️ Roadmap](docs/ROADMAP.md)** · **[🔨 Build](#build)** · **[🧪 Compatibility](docs/COMPATIBILITY.md)** · **[📖 Documentation](#documentation)**
+**[📦 Download](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1)** · **[🗺️ Roadmap](docs/ROADMAP.md)** · **[🔨 Build](#build)** · **[🧪 Compatibility](docs/COMPATIBILITY.md)** · **[📖 Documentation](#documentation)**
 
 </div>
 
@@ -49,7 +49,7 @@ tools still have their own roles and licensing obligations. See
 | 🔑 **Local passwords** | A [native password manager](docs/PASSWORDS.md) with encrypted local storage, explicit save/fill, and Windows account verification before revealing or copying saved passwords. |
 | 🧩 **Web platform** | Original HTML/DOM, a bounded JavaScript interpreter, events, CSS layout, and software painting. Compatibility is growing through shared fixes. |
 | 🔐 **Networking and trust** | Original HTTP(S), TLS/certificate handling, memory-only session cookies, redirects, and explicit resource/CSP boundaries. |
-| 🖼️ **Images and fonts** | Original raster decoders, supported GIF/APNG/WebP animation, static/inline SVG slices and TrueType/WOFF1 fonts. The [format matrix](docs/CAPABILITIES.md#image-and-font-formats) records supported families and exclusions. |
+| 🖼️ **Images and fonts** | Original raster decoders, supported GIF/APNG/WebP animation, SVG images and inline SVG, MathML formulas, and TrueType, OpenType, WOFF1 and WOFF2 fonts. The [format matrix](docs/CAPABILITIES.md#image-and-font-formats) records supported families and exclusions. |
 | 🎞️ **Selected media** | Original constrained VP8, PCM audio, and Matroska paths with finite playback interfaces—not general streaming or working YouTube playback. |
 | 🧪 **Compatibility workloads** | Original regressions plus separate, unmodified legacy and modern framework fixtures. Loading, startup, rendering, input, and async results remain distinct. |
 
@@ -63,7 +63,7 @@ These are **implemented slices, not complete standards support**. The
 
 | You want… | Start here | What you are getting |
 | :--- | :--- | :--- |
-| **The latest published prerelease** | [📦 0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1) | Windows x64 runtime and matching source ZIPs, with notices, published asset checksums, and build identity. |
+| **The latest published prerelease** | [📦 0.87.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1) | Windows x64 runtime and matching source ZIPs, with notices, published asset checksums, and build identity. |
 | **Newer integrated development** | Public `main` + [build instructions](#build) | Source changes that may not exist in the published executable. Check the current CI result. |
 | **Work under review** | [🔎 Open pull requests](https://github.com/c-a-t-f-o-o-d/chezcat-browser/pulls) | Feature-branch work with its own results and remaining checks; not necessarily in `main`. |
 
@@ -73,17 +73,19 @@ These are **implemented slices, not complete standards support**. The
 > Their manifests state the actual qualification status. The table above
 > distinguishes the published download from subsequent development on main.
 
-**[Download ChezCat™ 0.86.0-alpha.1 for Windows x64](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/ChezCat-windows-x64.zip)**
+**[Download ChezCat™ 0.87.0-alpha.1 for Windows x64](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.87.0-alpha.1/ChezCat-windows-x64.zip)**
 
 Extract the full ZIP and start `ChezCat.exe` or `Run.cmd`. This experimental
-prerelease includes [100 themes](docs/THEMES.md), a simpler default homepage,
-and improvements to CSS layout, style access from scripts, and form controls.
+prerelease adds string lights that hang behind the tabs with a dimmer, lower tab and tool bars,
+WOFF2, OpenType and variable web fonts with text shaping and right-to-left text,
+broader SVG, MathML formulas, XML documents, Web Crypto, and wider security checks.
+It keeps the [100 themes](docs/THEMES.md) of the previous release.
 
-The [release workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49574734101) built source
-`3844940eb17d3b8c1d812317144da0b15af27f82` and compared the four downloads with
+The [release workflow](https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/51841027998) built source
+`3070b26db92347c771967a28dee7e152aa139ce9` and compared the four downloads with
 the packaged bytes. **Tests and runtime qualification were skipped.**
 
-[Release notes](CHANGELOG.md#0860-alpha1) · [All assets](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1) · [Checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.86.0-alpha.1/SHA256SUMS) · [Release record](docs/RELEASING.md#current-verified-release)
+[Release notes](CHANGELOG.md#0870-alpha1) · [All assets](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1) · [Checksums](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/download/v0.87.0-alpha.1/SHA256SUMS) · [Release record](docs/RELEASING.md#current-verified-release)
 
 Commit-identified development downloads and a possible `dev` channel remain
 roadmap items, not advertised delivery options. The CI badge reports source
@@ -97,7 +99,7 @@ handling in supported DOM operations, and parser and fragment improvements.
 The [capability matrix](docs/CAPABILITIES.md) records the supported subsets and
 remaining limitations.
 
-*Published baseline: `0.86.0-alpha.1` · tagged source `3844940eb17d3b8c1d812317144da0b15af27f82`.
+*Published baseline: `0.87.0-alpha.1` · tagged source `3070b26db92347c771967a28dee7e152aa139ce9`.
 The highlights below describe current integrated source, which may advance
 between releases. The [changelog](CHANGELOG.md) identifies changes since the
 published download.*
@@ -115,15 +117,16 @@ The choices use installed font data; no font files are bundled or downloaded,
 and webpages retain their own typography. These appearance changes are included
 in the published download.
 
-Webpages can switch a hidden field into a text box, checkbox, or radio
-button. Flex and grid layouts support more alignment options. Scripts can read
-more inline and computed styles, and invalid CSS assignments preserve the
-previous style in more cases. Website support remains partial.
+The published download decodes WOFF2, OpenType and variable web fonts, shapes
+text by the tables of its font and orders right-to-left text. It draws far more
+of SVG, lays out MathML formulas, opens XHTML, SVG and XML files as pages, and
+adds Web Crypto, more Content Security Policy and cookie checks, and permission
+prompts for local network access. Website support remains partial.
 
 | Area | Integrated capabilities and boundaries |
 | :--- | :--- |
 | **JavaScript** | Supported async/await, generators, async iteration, BigInt and UTF-16/RegExp operations, with remaining syntax, built-in and host-API gaps. |
-| **Documents and DOM** | Native identity, templates, clone/import, mutations, observers, Range and event interfaces. XML parsing, native Custom Elements and Shadow DOM remain incomplete. |
+| **Documents and DOM** | Native identity, templates, clone/import, mutations, observers, Range and event interfaces. XHTML and XML documents open as pages, and `DOMParser` parses XML. Native Custom Elements and Shadow DOM remain incomplete. |
 | **Requests and resources** | Main-document asynchronous XHR, selected Window Fetch requests, native request/response bodies, and supported readable/writable streams with piping. Broader request modes and contexts, streaming uploads, and complete stream behavior remain unfinished. |
 | **Styles and presentation** | Supported sizing math, viewport units, flex and authored grid columns, relational selectors, interaction states and SVG styling share the renderer and input paths. Full CSS and graphics coverage remain incomplete. |
 
@@ -211,9 +214,10 @@ resource limits. The [image workshop](pages/image-workshop.html) demonstrates
 selected static and animated cases. Higher-depth samples convert to the browser's
 eight-bit RGBA output; this is not complete color-profile or HDR support.
 
-TrueType outlines and WOFF1 fonts have original parsing and rasterization.
-WOFF2/Brotli, CFF outlines and full text shaping remain gaps. AVIF, HEIF/HEIC and
-JPEG XL are not implemented. See the [format matrix](docs/CAPABILITIES.md#image-and-font-formats)
+TrueType and CFF outlines, WOFF1 and WOFF2 fonts, font collections and variable
+fonts have original parsing and rasterization, and text is shaped by the layout
+tables of its font. Hinting, color emoji and WOFF2 data that refers to the static
+Brotli dictionary remain gaps. AVIF, HEIF/HEIC and JPEG XL are not implemented. See the [format matrix](docs/CAPABILITIES.md#image-and-font-formats)
 for the supported variants and current limits.
 
 </details>

@@ -176,8 +176,8 @@ they are not production dependencies and are not required by `verify_offline.py`
 ## Source and runtime identity
 
 The current published Windows prerelease is
-[v0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1),
-source `3844940eb17d3b8c1d812317144da0b15af27f82`. Extract the Windows runtime ZIP
+[v0.87.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1),
+source `3070b26db92347c771967a28dee7e152aa139ce9`. Extract the Windows runtime ZIP
 with its resources together. See the
 [release record](RELEASING.md#current-verified-release) for published assets and
 the explicit unvalidated build status, and [release history](RELEASING.md#release-history) for earlier candidates.
