@@ -587,6 +587,8 @@ mod matrix_api;
 pub(crate) use matrix_api::Matrix;
 #[path = "quad_api.rs"]
 mod quad_api;
+#[path = "xml_serializer_api.rs"]
+mod xml_serializer_api;
 #[path = "rect_list_api.rs"]
 mod rect_list_api;
 pub(crate) use rect_api::Shape;
@@ -1190,6 +1192,11 @@ pub trait Host {
         Ok(self.finish_event_dispatch(token))
     }
     fn genuine_node_argument(&self,_object:u32)->bool{false}
+    /// The name of the DOMException for a native operation that has just ended
+    /// with this message. None means that it reached a limit.
+    fn raised_exception(&mut self, _message: &str) -> Option<&'static str> { None }
+    /// The XML serialization of a node.
+    fn xml_text(&mut self, _node: u32) -> Result<Value, String> { Err("Nodes have no XML text here.".into()) }
     fn parent_insertion_validity(&self,_parent:u32,_node:u32)->Result<(),(&'static str,String)>{Ok(())}
     fn prepare_pi_operation(&mut self,_object:u32,_method:&str,_args:&[Value])->Result<processing_instruction_interface::Prepared,String>{Err("Native PI operations are unavailable.".into())}
     fn finish_pi_operation(&mut self,_object:u32,_committed:bool){}
@@ -5511,6 +5518,8 @@ struct Object {
     stream_strategy: Option<Box<stream_queuing_strategies::Data>>,
     rect: Option<rect_api::Data>,
     geometry: Option<Box<matrix_api::Geometry>>,
+    /// A genuine XMLSerializer, which has no other data.
+    xml_serializer: bool,
     dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
     promise: Option<promises::Data>,
@@ -5715,6 +5724,7 @@ pub struct Runtime {
     body_read_tasks: fetch_body::BodyReadTasks,
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
+    xml_serializer_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
     string_prototype: Option<usize>,
     number_prototype: Option<usize>,
@@ -5790,8 +5800,8 @@ pub struct Runtime {
     job_failed_fatally: bool,
     diagnostics: runtime_diagnostics::Data,
     failed_window_realms: HashSet<u32>,
-    deferred_intrinsics: u16,
-    failed_intrinsics: u16,
+    deferred_intrinsics: u32,
+    failed_intrinsics: u32,
     array_to_string_intrinsic: Option<usize>,
     deferred_native_methods: Vec<deferred_native_methods::NativeMethod>,
     deferred_host_attributes: Vec<host_objects::HostAttribute>,
@@ -5910,6 +5920,7 @@ impl Runtime {
             body_read_tasks: fetch_body::BodyReadTasks::default(),
             rect_roots: rect_api::Roots::default(),
             image_data_prototype: None,
+            xml_serializer_prototype: None,
             dom_exception_roots: dom_exception::Roots::default(),
             string_prototype: None,
             number_prototype: None,
@@ -6060,6 +6071,7 @@ impl Runtime {
         if self.deferred_intrinsics & 8 == 0 { self.initialize_rect_api()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::RECT_GLOBALS)?; }
         self.reserve_deferred_global_orders(intrinsic_realms::MATRIX_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::XML_SERIALIZER_GLOBALS)?;
         if self.deferred_intrinsics & 16 == 0 { self.initialize_dom_exception()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::DOM_EXCEPTION_GLOBALS)?; }
         if self.deferred_intrinsics & 32 == 0 { self.initialize_image_data()?; }
@@ -12709,9 +12721,9 @@ impl Runtime {
             self.call_file_reader(object, method, args, host)
         } else if xhr_interface::operation(method).is_some(){self.call_request_operation(object,method,args,host)}else if xhr_interface::getter(method)==Some("response"){self.get_request_response(object,host)}else{
             host.begin_dynamic_script_candidates();
-            let result = host.call_with_dictionary(object, method, args, fields).map_err(Fault::new);
+            let result = host.call_with_dictionary(object, method, args, fields);
             script_candidates = host.take_dynamic_script_candidates();
-            result
+            self.native_result(result, host)
         };
         self.finish_tree_observation(observation, host)?;
         if result.is_ok() {

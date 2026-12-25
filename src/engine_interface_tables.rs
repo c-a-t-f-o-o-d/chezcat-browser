@@ -5,7 +5,8 @@ use crate::interface_description::{Assignment, Conversion, Exposure, Interface, 
 use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT,
-    &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE, &super::rect_list_api::INTERFACE];
+    &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE, &super::rect_list_api::INTERFACE,
+    &super::xml_serializer_api::INTERFACE];
 
 /// Interfaces whose objects are engine objects with native data.
 pub(super) struct Objects;

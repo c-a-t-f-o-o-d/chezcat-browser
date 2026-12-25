@@ -1557,7 +1557,15 @@ impl Runtime {
             return self.history_graph_value(&graph, host);
         }
         if name.starts_with("on") { self.settle_content_handler(handle, name, host)?; }
-        host.get_with_caller(caller,handle,name).map_err(Fault::new)
+        let result = host.get_with_caller(caller, handle, name);
+        self.native_result(result, host)
+    }
+    /// What a native operation returned, or the exception that it ended with.
+    pub(super) fn native_result(&mut self, result: Result<Value, String>, host: &mut dyn Host) -> Result<Value, Fault> {
+        result.or_else(|message| Err(match host.raised_exception(&message) {
+            Some(name) => Fault::thrown(self.native_dom_exception(name, &message)?),
+            None => Fault::new(message),
+        }))
     }
     pub(super) fn host_lookup_tail(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Option<Ordinary>,Fault> {
         if !host.ordinary_lookup_tail_property(handle,name) || host.owns_property_checked(handle,name).map_err(Fault::new)? { return Ok(None); }

@@ -93,6 +93,9 @@ pub(crate) fn name_part(ch: char) -> bool {
     name_start(ch) || matches!(ch, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
+/// https://www.w3.org/TR/xml/#NT-PubidChar
+pub(crate) fn public_character(ch: char) -> bool { ch.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(ch) }
+
 /// The prefix and local part of a name in a document with namespaces.
 fn split(name: &str) -> Outcome<(Option<&str>, &str)> {
     let Some((prefix, local)) = name.split_once(':') else { return Ok((None, name)) };
@@ -213,7 +216,7 @@ impl Scanner {
 
     fn public(&mut self) -> Outcome<String> {
         let text = self.quoted()?;
-        if text.bytes().any(|byte| !(byte.is_ascii_alphanumeric() || b" \r\n-'()+,./:=?;!*#@$_%".contains(&byte))) {
+        if !text.chars().all(public_character) {
             return bad("A public identifier contains a character that is not allowed.");
         }
         copy(text)

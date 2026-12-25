@@ -433,6 +433,7 @@ impl Object {
             form_data: None,
             rect: None,
             geometry: None,
+            xml_serializer: false,
             dom_exception: None,
             primitive: None,
             promise: None,

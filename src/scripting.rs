@@ -402,6 +402,8 @@ struct ParserPreparationTasks {
 }
 
 struct State {
+    /// The name and the message of the exception that a native operation ends with.
+    raised: Option<(&'static str, String)>,
     /// Compiled handlers of attributes whose slot has changed or is gone.
     released_handlers: Vec<usize>,
     background_pending: bool,
@@ -530,9 +532,17 @@ struct State {
 }
 
 impl State {
+    /// Ends a native operation with a DOMException. Returns its message, which
+    /// the operation gives back as its error.
+    fn exception(&mut self, name: &'static str, message: String) -> String {
+        self.raised = Some((name, message.clone()));
+        message
+    }
+
     fn new() -> Self {
         Self {
             released_handlers: Vec::new(),
+            raised: None,
             blank_frames: Vec::new(),
             pending_blank_frame_load: None,
             inert_documents: script_inert_documents::Arena::default(),
@@ -6791,6 +6801,10 @@ impl Host for Bridge<'_> {
     }
     fn rollback_unpublished_base_event(&mut self,event:u32)->Result<(),String>{self.rollback_base_event(event)}
     fn genuine_node_argument(&self,object:u32)->bool{self.get_root_receiver(object)}
+    fn raised_exception(&mut self, message: &str) -> Option<&'static str> {
+        self.state.raised.take().filter(|(_, raised)| raised == message).map(|(name, _)| name)
+    }
+    fn xml_text(&mut self, node: u32) -> Result<Value, String> { self.serialize_xml(node, script_inert_documents::xml_markup::Part::Whole) }
     fn parent_insertion_validity(&self,parent:u32,node:u32)->Result<(),(&'static str,String)>{
         self.native_node_access(parent)?;self.native_node_access(node)?;
         if !matches!(self.tree_walker_node_type(node),Some(1|3|4|7|8|11))&&!(self.inert_document_children_receiver(parent)&&self.tree_walker_node_type(node)==Some(10)){return Err(("HierarchyRequestError","This Node cannot be inserted into this parent.".into()));}
@@ -7916,7 +7930,7 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
-            return self.event_target_interface(object) && (self.attr_element_receiver(receiver) || self.template_receiver(receiver));
+            return self.event_target_interface(object) && (method == ELEMENT_INNER_HTML_GET && self.markup_receiver(receiver) || self.attr_element_receiver(receiver) || self.template_receiver(receiver));
         }
         if matches!(method,"\0HTMLElement.get.innerText"|"\0HTMLElement.set.innerText") {
             return self.event_target_interface(object) && self.html_inner_text_receiver(receiver);
@@ -9516,7 +9530,9 @@ impl Host for Bridge<'_> {
         if self.collection_receiver(object)&&self.collection_prototype_member(property){return Ok(Value::Undefined);}
         if parent_children::member(property) && self.parent_node_receiver(object) {return self.parent_node_get(object,property);}
 
-        if property == "innerHTML" && self.template_receiver(object) { return self.template_html(object); }
+        if matches!(property, "innerHTML" | "outerHTML") && (self.template_receiver(object) || self.inert_node_type(object) == Some(1)) {
+            return self.element_markup(object, property == "outerHTML");
+        }
         if self.inert_interface(object).is_some() { return self.inert_get(object, property); }
         if object == DOCUMENT && property == "implementation" {
             self.state.work(1)?;

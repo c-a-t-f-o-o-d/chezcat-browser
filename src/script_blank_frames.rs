@@ -65,6 +65,12 @@ fn frame_handle(handle: u32) -> Option<(usize, u32)> {
     (FRAME_BASE..FRAME_BASE + MAX_BLANK_FRAMES as u32 * FRAME_STRIDE).contains(&handle)
         .then(|| (((handle - FRAME_BASE) / FRAME_STRIDE) as usize, (handle - FRAME_BASE) % FRAME_STRIDE))
 }
+/// The node of a child document that a handle stands for.
+pub(super) fn frame_node(state: &State, handle: u32) -> Option<&Node> {
+    let (index, offset) = frame_handle(handle)?;
+    let node = match offset { 1 => 0, 4..=6 => (offset - 3) as usize, _ => return None };
+    state.blank_frames.get(index)?.document.nodes.get(node)
+}
 fn document_node(index: usize, node: usize) -> u32 {
     if node == 0 { window(index) + 1 } else { window(index) + 3 + node as u32 }
 }
@@ -205,6 +211,11 @@ impl Bridge<'_> {
         let frame=self.state.blank_frames.get(index).ok_or("Unknown child document.")?;
         if offset!=0||node>=frame.document.nodes.len()||node>3{return Err("Child node is outside the supported initial blank document.".into());}
         Ok(document_node(index,node))
+    }
+
+    pub(super) fn frame_node_child(&self, handle: u32, index: usize) -> Option<u32> {
+        let child = *frame_node(self.state, handle)?.children.get(index)?;
+        Some(document_node(frame_handle(handle)?.0, child))
     }
 
     pub(super) fn frame_contains_node(&self, handle: u32) -> Option<(u32, usize)> {
