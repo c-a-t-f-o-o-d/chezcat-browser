@@ -15,7 +15,11 @@ fn decode(body: &str) -> ImageResult<Bitmap> { decode_mapping(&[], body) }
 
 /// Run with this font as the only one that SVG text can use.
 pub(crate) fn with_font<T>(more: &[(u32, u32)], run: impl FnOnce() -> T) -> T {
-    let font = Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font_mapping(more)).unwrap());
+    with_font_file(&crate::font::tests::fixture_font_mapping(more), run)
+}
+
+fn with_font_file<T>(file: &[u8], run: impl FnOnce() -> T) -> T {
+    let font = Arc::new(crate::font::Font::parse(file).unwrap());
     let mut book = crate::fonts::Book::empty();
     book.add("Fixture".into(), 400, false, font.clone()).unwrap();
     book.add("serif".into(), 400, false, font).unwrap();
@@ -57,6 +61,17 @@ fn svg_text_paints_outlines_with_advances_and_kerning() {
     assert!(is_v(&small, 50., 100., 50.));
     assert_eq!(pixel(&small, 54., 67.), RED);
     assert!(image("<text/><text x='5'></text><text>  </text>").pixels.iter().all(|&p| p == 0));
+}
+
+#[test]
+fn svg_text_uses_the_glyphs_of_variation_sequences() {
+    // A with the first selector looks like V, and the other one is not known.
+    with_font_file(&crate::font::tests::sequence_fixture(false), || {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='100'><text x='10' y='100'>A\u{fe00}A\u{fe01}V</text></svg>";
+        let img = super::decode(source.as_bytes(), &|| Ok(())).unwrap();
+        assert!(is_v(&img, 10., 100., 100.) && !is_v(&img, 78., 100., 100.));
+        assert!(is_v(&img, 146., 100., 100.));
+    });
 }
 
 #[test]

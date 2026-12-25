@@ -301,7 +301,8 @@ impl Build {
     fn characters(&mut self, content: &str, span: usize, first: Option<&Arc<Face>>) -> ImageResult<()> {
         let style = &self.spans[span].style;
         let text = style.text.clone();
-        for source in content.chars() {
+        let mut rest = content.chars();
+        while let Some(source) = rest.next() {
             let space = matches!(source, ' ' | '\t' | '\n' | '\r');
             if space && !text.preserve {
                 // Collapse runs, including across elements and at the start.
@@ -317,7 +318,7 @@ impl Build {
             let face = first.filter(|face| face.supports(character)).cloned()
                 .or_else(|| self.book.resolve(&text.families, text.weight, text.italic, character))
                 .or_else(|| first.cloned());
-            let glyph = face.as_ref().map_or(0, |face| face.font.glyph_index(character));
+            let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
                 span, source: character, face, glyph, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
                 x: 0., y: 0., advance: 0., kern: 0., natural: 0., stretch: 1., rotate: 0., hidden: false, absolute: (None, None),

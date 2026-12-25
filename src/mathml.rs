@@ -757,7 +757,8 @@ impl<'a> Formula<'a> {
         let color = self.color(style);
         let mut previous: Option<(Arc<Face>, u16)> = None;
         let mut count = 0;
-        for character in text.chars() {
+        let mut rest = text.chars();
+        while let Some(character) = rest.next() {
             // Invisible operators, joiners and variation selectors.
             if matches!(character as u32, 0x200b..=0x200f | 0x2060..=0x2064 | 0xfe00..=0xfe0f | 0xfeff) { continue; }
             count += 1;
@@ -766,7 +767,7 @@ impl<'a> Formula<'a> {
                 self.missing(&mut frame, character, size, color);
                 continue;
             };
-            let glyph = face.font.glyph_index(character);
+            let glyph = face.font.glyph_before(character, rest.clone().next());
             if let Some((last, left)) = &previous {
                 if Arc::ptr_eq(last, &face) { frame.width += f64::from(face.font.kerning(*left, glyph, 1.0)) * size; }
             }

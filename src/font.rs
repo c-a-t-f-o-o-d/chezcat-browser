@@ -1,8 +1,10 @@
 //! Our TrueType outline reader and grayscale rasterizer. Font files are data;
 //! no platform text renderer, shaping library or TrueType instruction VM runs.
 //! Formats: OpenType `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`,
-//! CFF and CFF2 outlines, legacy horizontal `kern`, font collections, and the W3C WOFF 1.0 and 2.0
-//! containers.
+//! CFF and CFF2 outlines, `kern`, font collections, and the W3C WOFF 1.0 and
+//! 2.0 containers. `name`, `post` and `OS/2` are required and have a few
+//! consumers. Other tables are optional and take no part in admission, except
+//! that a font with `fvar` or `gvar` is refused.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,6 +20,10 @@ type Result<T> = std::result::Result<T, String>;
 
 #[path = "font_cff.rs"]
 mod cff;
+#[path = "font_cmap.rs"]
+mod cmap;
+#[path = "font_kern.rs"]
+mod kern;
 #[path = "font_woff2.rs"]
 mod woff2;
 #[cfg(test)]
@@ -96,38 +102,6 @@ struct Table {
 }
 
 #[derive(Debug)]
-enum Cmap {
-    Segments(Vec<Segment>),
-    // Validated format-12 records in the retained immutable sfnt bytes.
-    Groups(Table),
-}
-
-#[derive(Debug)]
-struct Segment {
-    start: u16,
-    end: u16,
-    delta: u16,
-    glyphs: Option<Vec<u16>>,
-}
-
-#[derive(Debug)]
-struct Group {
-    start: u32,
-    end: u32,
-    glyph: u32,
-}
-
-impl Group {
-    fn read(record: &[u8; 12]) -> Self {
-        Self {
-            start: u32::from_be_bytes([record[0], record[1], record[2], record[3]]),
-            end: u32::from_be_bytes([record[4], record[5], record[6], record[7]]),
-            glyph: u32::from_be_bytes([record[8], record[9], record[10], record[11]]),
-        }
-    }
-}
-
-#[derive(Debug)]
 enum Outlines {
     /// The glyf table and the offsets of the glyphs in it.
     TrueType(Table, Vec<u32>),
@@ -143,8 +117,8 @@ pub struct Font {
     ascent: i16,
     descent: i16,
     line_gap: i16,
-    cmap: Cmap,
-    kern: Vec<(u32, i32)>,
+    cmap: cmap::Cmap,
+    kern: kern::Kern,
     /// MATH, OS/2 and post in this order. Mathematical layout reads them.
     extra: [Option<Table>; 3],
 }
@@ -451,8 +425,24 @@ impl Font {
         let hmtx = get(b"hmtx")?;
         bytes(head, 0, 54)?;
         bytes(hhea, 0, 36)?;
-        if u32_at(head, 12)? != 0x5f0f3cf5 || i16_at(head, 52)? != 0 {
+        // Every font has these tables. A major version that is not known
+        // counts as an absent table, and a minor one only adds to it.
+        // https://learn.microsoft.com/en-us/typography/opentype/spec/otff#table-version-numbers
+        let major = |table: &[u8]| u16_at(table, 0);
+        if major(head)? != 1 || u32_at(head, 12)? != 0x5f0f3cf5 || i16_at(head, 52)? != 0 {
             return Err("Invalid TrueType head table.".into());
+        }
+        if major(hhea)? != 1 || i16_at(hhea, 32)? != 0 {
+            return Err("Invalid TrueType hhea table.".into());
+        }
+        // The short form of this table has the number of glyphs only.
+        if major(maxp)? > 1 || version != CFF && (major(maxp)? != 1 || maxp.len() < 32) {
+            return Err("Invalid TrueType maxp table.".into());
+        }
+        bytes(get(b"name")?, 0, 6)?;
+        bytes(get(b"OS/2")?, 0, 68)?;
+        if !(1..=3).contains(&major(bytes(get(b"post")?, 0, 32)?)?) {
+            return Err("Invalid TrueType post table.".into());
         }
         let units = u16_at(head, 18)?;
         if !(16..=16384).contains(&units) {
@@ -477,12 +467,9 @@ impl Font {
             let glyf = *tables.get(b"glyf").ok_or("Missing TrueType glyf table.")?;
             Outlines::TrueType(glyf, read_loca(loca, long, glyph_count, glyf.len)?)
         };
-        let cmap = read_cmap(get(b"cmap")?, tables[b"cmap"].start)?;
-        let kern = tables
-            .get(b"kern")
-            .map(|table| read_kern(&source[table.start..table.start + table.len]))
-            .transpose()?
-            .unwrap_or_default();
+        let cmap = cmap::read(get(b"cmap")?, tables[b"cmap"].start)?;
+        // Kerning is optional, and so is a table with damage in it.
+        let kern = get(b"kern").and_then(kern::read).unwrap_or_default();
         let mut ascent = i16_at(hhea, 4)?;
         let mut descent = i16_at(hhea, 6)?;
         let mut line_gap = i16_at(hhea, 8)?;
@@ -553,46 +540,21 @@ impl Font {
     }
 
     pub fn glyph_index(&self, character: char) -> u16 {
-        let code = character as u32;
-        let glyph = match &self.cmap {
-            Cmap::Groups(table) => {
-                // Parsing admitted this exact record range, checked every
-                // group, and retained the same immutable bytes in Font.
-                let (records, _) = self.bytes[table.start..table.start + table.len]
-                    .as_chunks::<12>();
-                let index = records.partition_point(|record| Group::read(record).end < code);
-                records
-                    .get(index)
-                    .map(Group::read)
-                    .filter(|group| group.start <= code)
-                    .map_or(0, |group| group.glyph + code - group.start)
-            }
-            Cmap::Segments(segments) if code <= 0xffff => {
-                let code = code as u16;
-                let index = segments.partition_point(|segment| segment.end < code);
-                segments
-                    .get(index)
-                    .filter(|segment| segment.start <= code)
-                    .map_or(0, |segment| {
-                        if let Some(glyphs) = &segment.glyphs {
-                            let glyph = glyphs[usize::from(code - segment.start)];
-                            if glyph == 0 {
-                                0
-                            } else {
-                                u32::from(glyph.wrapping_add(segment.delta))
-                            }
-                        } else {
-                            u32::from(code.wrapping_add(segment.delta))
-                        }
-                    })
-            }
-            _ => 0,
-        };
-        if glyph < self.advances.len() as u32 {
-            glyph as u16
-        } else {
-            0
-        }
+        self.existing(self.cmap.glyph(&self.bytes, character as u32)).unwrap_or(0)
+    }
+
+    /// The glyph for a character with a variation selector, if the font knows it.
+    pub(crate) fn variant(&self, character: char, selector: char) -> Option<u16> {
+        self.existing(self.cmap.variant(&self.bytes, character as u32, selector as u32)?).filter(|glyph| *glyph != 0)
+    }
+
+    /// The glyph for a character of a text, which a variation selector may follow.
+    pub(crate) fn glyph_before(&self, character: char, next: Option<char>) -> u16 {
+        next.and_then(|next| self.variant(character, next)).unwrap_or_else(|| self.glyph_index(character))
+    }
+
+    fn existing(&self, glyph: u32) -> Option<u16> {
+        u16::try_from(glyph).ok().filter(|glyph| usize::from(*glyph) < self.advances.len())
     }
 
     pub fn advance(&self, glyph: u16, size: f32) -> f32 {
@@ -609,11 +571,7 @@ impl Font {
     }
 
     pub fn kerning(&self, left: u16, right: u16, size: f32) -> f32 {
-        let key = (u32::from(left) << 16) | u32::from(right);
-        self.kern
-            .binary_search_by_key(&key, |pair| pair.0)
-            .ok()
-            .map_or(0.0, |index| self.kern[index].1 as f32 * self.scale(size))
+        self.kern.value(left, right) as f32 * self.scale(size)
     }
 
     fn scale(&self, size: f32) -> f32 {
@@ -699,8 +657,7 @@ impl Font {
         loop {
             let flags = cursor.u16()?;
             let component = cursor.u16()?;
-            if flags & 0xe000 != 0 || flags & 0x1800 == 0x1800 || (flags & 0x00c8).count_ones() > 1
-            {
+            if (flags & 0x00c8).count_ones() > 1 {
                 return Err("Invalid composite glyph flags.".into());
             }
             let xy = flags & 2 != 0;
@@ -747,7 +704,8 @@ impl Font {
                     .ok_or("Composite component anchor is out of range.")?;
                 (parent.x - anchor.x, parent.y - anchor.y)
             };
-            if xy && flags & 0x0800 != 0 {
+            // An offset with both of its flags, or none, is not scaled.
+            if xy && flags & 0x1800 == 0x0800 {
                 (dx, dy) = (a * dx + c * dy, b * dx + d * dy);
             }
             if result.points.len() + child.points.len() > MAX_POINTS
@@ -801,177 +759,6 @@ fn read_loca(loca: &[u8], format: i16, glyph_count: usize, size: usize) -> Resul
         offsets.push(offset);
     }
     Ok(offsets)
-}
-
-fn read_cmap(data: &[u8], source_start: usize) -> Result<Cmap> {
-    if u16_at(data, 0)? != 0 {
-        return Err("Invalid cmap version.".into());
-    }
-    let count = usize::from(u16_at(data, 2)?);
-    if count == 0 {
-        return Err("Invalid cmap encoding count.".into());
-    }
-    bytes(data, 4, count * 8)?;
-    // The u16 count and admitted eight-byte records bound this traversal.
-    // Retain the existing (format, platform, offset) preference without
-    // allocating and sorting a candidate for every encoding record.
-    let mut candidate = None;
-    for index in 0..count {
-        let at = 4 + index * 8;
-        let platform = u16_at(data, at)?;
-        let encoding = u16_at(data, at + 2)?;
-        let offset = u32_at(data, at + 4)? as usize;
-        if platform != 0 && !(platform == 3 && matches!(encoding, 1 | 10)) {
-            continue;
-        }
-        let format = u16_at(data, offset)?;
-        if format == 4 || format == 12 {
-            let current = (format, platform, offset);
-            if candidate.is_none_or(|previous| current > previous) {
-                candidate = Some(current);
-            }
-        }
-    }
-    let Some((format, _, offset)) = candidate else {
-        return Err("No supported Unicode cmap (format 4 or 12).".into());
-    };
-    if format == 12 {
-        let len = u32_at(data, offset + 4)? as usize;
-        let table = bytes(data, offset, len)?;
-        let count = u32_at(table, 12)? as usize;
-        if u16_at(table, 2)? != 0 {
-            return Err("Invalid cmap format 12 groups.".into());
-        }
-        let record_bytes = count.checked_mul(12).ok_or("Font offset overflow.")?;
-        let (records, _) = bytes(table, 16, record_bytes)?.as_chunks::<12>();
-        let mut previous_end = None;
-        for record in records {
-            let group = Group::read(record);
-            if group.start > group.end
-                || group.end > 0x10ffff
-                || group
-                    .glyph
-                    .checked_add(group.end - group.start)
-                    .is_none_or(|last| last > 0xffff)
-                || previous_end.is_some_and(|end| end >= group.start)
-            {
-                return Err("Invalid cmap format 12 range.".into());
-            }
-            previous_end = Some(group.end);
-        }
-        let start = source_start.checked_add(offset)
-            .and_then(|start| start.checked_add(16))
-            .ok_or("Font offset overflow.")?;
-        Ok(Cmap::Groups(Table { start, len: record_bytes }))
-    } else {
-        let len = usize::from(u16_at(data, offset + 2)?);
-        let table = bytes(data, offset, len)?;
-        let doubled = usize::from(u16_at(table, 6)?);
-        if doubled == 0 || doubled % 2 != 0 {
-            return Err("Invalid cmap segment count.".into());
-        }
-        let count = doubled / 2;
-        bytes(table, 0, 16 + count * 8)?;
-        if u16_at(table, 14 + count * 2)? != 0 {
-            return Err("Invalid cmap reserved padding.".into());
-        }
-        let mut segments: Vec<Segment> = Vec::with_capacity(count);
-        for index in 0..count {
-            let end = u16_at(table, 14 + index * 2)?;
-            let start = u16_at(table, 16 + count * 2 + index * 2)?;
-            let delta = u16_at(table, 16 + count * 4 + index * 2)?;
-            let range_at = 16 + count * 6 + index * 2;
-            let range = usize::from(u16_at(table, range_at)?);
-            if start > end
-                || range % 2 != 0
-                || segments.last().is_some_and(|last| last.end >= start)
-            {
-                return Err("Invalid cmap format 4 segment.".into());
-            }
-            let glyphs = if range == 0 {
-                None
-            } else {
-                let start_at = range_at + range;
-                let n = usize::from(end - start) + 1;
-                if start_at < 16 + count * 8 {
-                    return Err("cmap glyph array overlaps its header.".into());
-                }
-                bytes(table, start_at, n * 2)?;
-                Some(
-                    (0..n)
-                        .map(|i| u16_at(table, start_at + i * 2))
-                        .collect::<Result<Vec<_>>>()?,
-                )
-            };
-            segments.push(Segment {
-                start,
-                end,
-                delta,
-                glyphs,
-            });
-        }
-        if segments.last().is_none_or(|segment| segment.end != 0xffff) {
-            return Err("Missing cmap terminal segment.".into());
-        }
-        Ok(Cmap::Segments(segments))
-    }
-}
-
-fn read_kern(data: &[u8]) -> Result<Vec<(u32, i32)>> {
-    if u16_at(data, 0)? != 0 {
-        return Ok(Vec::new());
-    }
-    let count = usize::from(u16_at(data, 2)?);
-    // Each of these u16-counted subtables must advance through at least six
-    // admitted bytes. The separate aggregate-pair budget still bounds storage.
-    let mut at = 4;
-    let mut pairs = BTreeMap::<u32, i32>::new();
-    let mut total = 0;
-    for _ in 0..count {
-        let mut len = usize::from(u16_at(data, at + 2)?);
-        let flags = u16_at(data, at + 4)?;
-        if flags >> 8 == 0 {
-            let pairs = usize::from(u16_at(data, at + 6)?);
-            let expected = 14 + pairs * 6;
-            // Some static Open Sans releases contain more pairs than fit in the
-            // original 16-bit format-0 length field. Accept only that exact
-            // wraparound; the full computed range must still fit the kern table.
-            if expected > usize::from(u16::MAX) && expected & 0xffff == len {
-                len = expected;
-            }
-        }
-        if len < 6 {
-            return Err("Invalid kerning subtable length.".into());
-        }
-        let table = bytes(data, at, len)?;
-        if flags >> 8 == 0 && flags & 7 == 1 {
-            let count = usize::from(u16_at(table, 6)?);
-            total += count;
-            if total > 262_144 {
-                return Err("Kerning pairs exceed their limit.".into());
-            }
-            bytes(table, 14, count * 6)?;
-            let mut previous = None;
-            for index in 0..count {
-                let pos = 14 + index * 6;
-                let key = u32_at(table, pos)?;
-                if previous.is_some_and(|last| last >= key) {
-                    return Err("Unsorted kerning pairs.".into());
-                }
-                previous = Some(key);
-                let value = i32::from(i16_at(table, pos + 4)?);
-                if flags & 8 != 0 {
-                    pairs.insert(key, value);
-                } else {
-                    // Sorted keys occur at most once per subtable. Summing
-                    // u16::MAX signed-i16 values still fits the i32 accumulator.
-                    *pairs.entry(key).or_default() += value;
-                }
-            }
-        }
-        at += len;
-    }
-    Ok(pairs.into_iter().collect())
 }
 
 struct Cursor<'a> {

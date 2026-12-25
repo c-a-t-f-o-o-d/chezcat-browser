@@ -3,10 +3,10 @@
 //! scratch folder to export the TTF/WOFF test faces for a local @font-face demo.
 use super::*;
 
-fn put16(bytes: &mut [u8], at: usize, value: u16) {
+pub(super) fn put16(bytes: &mut [u8], at: usize, value: u16) {
     bytes[at..at + 2].copy_from_slice(&value.to_be_bytes());
 }
-fn put32(bytes: &mut [u8], at: usize, value: u32) {
+pub(super) fn put32(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
 }
 fn push16(bytes: &mut Vec<u8>, value: i16) {
@@ -260,6 +260,13 @@ fn tables_mapping(more: &[(u32, u32)]) -> BTreeMap<[u8; 4], Vec<u8>> {
         (*b"post", post),
         (*b"OS/2", os2),
     ])
+}
+
+/// The test font with sequences. A with U+FE00 looks like V.
+pub(crate) fn sequence_fixture(math: bool) -> Vec<u8> {
+    let mut all = tables();
+    if math { all.insert(*b"MATH", math_table()); }
+    cmap::tests::fixture_sequences(all)
 }
 
 pub(crate) fn positive_boundary_fixture() -> Vec<u8> {
@@ -685,7 +692,8 @@ fn cmap_metadata_record_capacity_preserves_format_platform_and_offset_preference
     // behavior; this does not add directory-order conformance requirements.
     for (later_format, first_platform, last_platform, higher_offset_first, expected) in [
         (4, 0, 3, false, 2),  // Format 12 precedes platform preference.
-        (12, 3, 0, false, 2), // Platform 3 precedes the later table offset.
+        (12, 3, 0, false, 3), // The Unicode platform precedes platform 3.
+        (12, 0, 3, false, 2),
         (12, 0, 0, true, 3),  // Equal format/platform prefer the higher offset.
     ] {
         let first_offset = 4 + 257 * 8;
@@ -711,21 +719,26 @@ fn cmap_metadata_record_capacity_keeps_directory_and_selected_tail_validation() 
     let directory_end = 4 + 257 * 8;
     let mut data = cmap_records(257, &cmap_a_mapping(12, 2));
     cmap_record(&mut data, 0, 0, 4, directory_end);
-    assert!(read_cmap(&data[..directory_end - 1], 0).unwrap_err().contains("Truncated font data"));
+    assert!(cmap::read(&data[..directory_end - 1], 0).unwrap_err().contains("Truncated font data"));
 
     let mut invalid_offset = data.clone();
     cmap_record(&mut invalid_offset, 256, 3, 10, data.len());
-    assert!(read_cmap(&invalid_offset, 0).unwrap_err().contains("Truncated font data"));
+    // A record that leads out of the table is passed over for the other one.
+    assert!(cmap::read(&invalid_offset, 0).is_ok());
+    cmap_record(&mut invalid_offset, 0, 1, 0, directory_end);
+    assert!(cmap::read(&invalid_offset, 0).unwrap_err().contains("Truncated font data"));
 
     let invalid_tail = data.len();
     let mut selected = cmap_a_mapping(12, 3);
     put16(&mut selected, 2, 1); // Reserved field in the selected format-12 table.
     data.extend_from_slice(&selected);
     cmap_record(&mut data, 256, 3, 10, invalid_tail);
-    assert!(read_cmap(&data, 0).unwrap_err().contains("Invalid cmap format 12 groups"));
+    assert!(cmap::read(&data, 0).is_ok());
+    cmap_record(&mut data, 0, 1, 0, directory_end);
+    assert!(cmap::read(&data, 0).unwrap_err().contains("Invalid cmap format 12 groups"));
 
     put16(&mut data, 2, 0);
-    assert!(read_cmap(&data, 0).is_err());
+    assert!(cmap::read(&data, 0).is_err());
 }
 
 fn cmap_with_many_groups(count: usize) -> Vec<u8> {
@@ -796,8 +809,8 @@ fn cmap_group_capacity_positive_selected_offset_and_owned_source_lifetime() {
     let bulk = cmap_with_many_groups(100_000);
     let mut cmap = cmap_records(2, &cmap_a_mapping(12, 3));
     let selected = cmap.len();
-    cmap_record(&mut cmap, 0, 0, 4, 20);
-    cmap_record(&mut cmap, 1, 3, 10, selected);
+    cmap_record(&mut cmap, 0, 3, 10, 20);
+    cmap_record(&mut cmap, 1, 0, 4, selected);
     cmap.extend_from_slice(&bulk[12..]);
     let ttf = font_with_cmap(cmap);
     let woff = woff_from_sfnt(&ttf);
@@ -931,7 +944,7 @@ fn kern_metadata_record_capacity_full_u16_count_keeps_i32_extremes() {
     let key = 0x0002_0003;
     for (value, expected) in [(i16::MIN, -2_147_450_880), (i16::MAX, 2_147_385_345)] {
         let data = repeated_kern_subtables(&kern_subtable(&[(key, value)], false), usize::from(u16::MAX));
-        assert_eq!(read_kern(&data).unwrap(), vec![(key, expected)]);
+        assert_eq!(kern::read(&data).unwrap().pairs(), vec![(key, expected)]);
     }
 }
 
@@ -941,35 +954,35 @@ fn kern_metadata_record_capacity_full_count_skips_unknown_formats_with_input_pro
     put16(&mut subtable, 2, 6);
     put16(&mut subtable, 4, 0x0100);
     let data = repeated_kern_subtables(&subtable, usize::from(u16::MAX));
-    assert!(read_kern(&data).unwrap().is_empty());
-    assert!(read_kern(&data[..data.len() - 1]).unwrap_err().contains("Truncated font data"));
+    assert!(kern::read(&data).unwrap().pairs().is_empty());
+    assert!(kern::read(&data[..data.len() - 1]).unwrap_err().contains("Truncated font data"));
 }
 
 #[test]
 fn kern_metadata_record_capacity_keeps_late_length_truncation_and_pair_order_checks() {
     let subtable = kern_subtable(&[(0x0002_0003, -1)], false);
     let data = repeated_kern_subtables(&subtable, 65);
-    assert!(read_kern(&data[..data.len() - 1]).unwrap_err().contains("Truncated font data"));
+    assert!(kern::read(&data[..data.len() - 1]).unwrap_err().contains("Truncated font data"));
     let mut invalid_length = data.clone();
     put16(&mut invalid_length, 4 + 64 * subtable.len() + 2, 0);
-    assert!(read_kern(&invalid_length).unwrap_err().contains("Invalid kerning subtable length"));
+    assert!(kern::read(&invalid_length).unwrap_err().contains("Invalid kerning subtable length"));
 
     let mut unsorted = data[..4 + 64 * subtable.len()].to_vec();
     unsorted.extend_from_slice(&kern_subtable(&[(0x0002_0003, -1), (0x0002_0002, -1)], false));
-    assert!(read_kern(&unsorted).unwrap_err().contains("Unsorted kerning pairs"));
+    assert!(kern::read(&unsorted).unwrap_err().contains("Unsorted kerning pairs"));
 }
 
 #[test]
 fn kern_metadata_record_capacity_retains_the_aggregate_pair_budget() {
     let pairs: Vec<_> = (0..1024).map(|key| (key, -1)).collect();
     let mut data = repeated_kern_subtables(&kern_subtable(&pairs, false), 256);
-    let found = read_kern(&data).unwrap();
+    let found = kern::read(&data).unwrap().pairs();
     assert_eq!(found.len(), 1024);
     assert_eq!(found.first(), Some(&(0, -256)));
     assert_eq!(found.last(), Some(&(1023, -256)));
     put16(&mut data, 2, 257);
     data.extend_from_slice(&kern_subtable(&[(0, -1)], false));
-    assert!(read_kern(&data).unwrap_err().contains("Kerning pairs exceed their limit"));
+    assert!(kern::read(&data).unwrap_err().contains("Kerning pairs exceed their limit"));
 }
 
 #[test]
@@ -985,12 +998,12 @@ fn legacy_large_kern_wrap_is_checked_against_the_actual_table() {
         put32(&mut data, 18 + index * 6, index as u32);
         put16(&mut data, 22 + index * 6, (-7i16) as u16);
     }
-    let pairs = read_kern(&data).unwrap();
+    let pairs = kern::read(&data).unwrap().pairs();
     assert_eq!(pairs.len(), count);
     assert_eq!(pairs.last(), Some(&((count - 1) as u32, -7)));
-    assert!(read_kern(&data[..data.len() - 1]).is_err());
+    assert!(kern::read(&data[..data.len() - 1]).is_err());
     put16(&mut data, 6, (len - 2) as u16);
-    assert!(read_kern(&data).is_err());
+    assert!(kern::read(&data).is_err());
 }
 
 #[test]
@@ -1016,6 +1029,76 @@ fn malformed_tables_and_composite_cycles_fail_without_panics() {
     glyph[16] = 9;
     glyph[17] = 255; // Repeat the first flag beyond this glyph's point count.
     assert!(Font::parse(&sfnt(bad)).unwrap().rasterize(2, 20.0).is_err());
+}
+
+#[test]
+fn every_required_table_must_be_there_in_a_known_version() {
+    let with = |tag: &[u8; 4], change: &dyn Fn(&mut Vec<u8>)| {
+        let mut all = tables();
+        change(all.get_mut(tag).unwrap());
+        Font::parse(&sfnt(all))
+    };
+    for tag in [b"head", b"hhea", b"hmtx", b"maxp", b"cmap", b"name", b"OS/2", b"post", b"loca", b"glyf"] {
+        let mut all = tables();
+        all.remove(tag);
+        assert!(Font::parse(&sfnt(all)).unwrap_err().contains("Missing TrueType"), "{tag:?}");
+        if tag != b"glyf" {
+            assert!(with(tag, &|table| table.truncate(4)).is_err(), "{tag:?}");
+        }
+    }
+    let mut all = tables();
+    all.remove(b"kern");
+    assert!(Font::parse(&sfnt(all)).is_ok());
+    // A later minor version keeps what is known, and a major one does not.
+    for (tag, minor, major) in [(b"head", 1, 2), (b"hhea", 9, 2), (b"maxp", 1, 2), (b"post", 1, 4)] {
+        assert!(with(tag, &|table| put16(table, 2, minor)).is_ok(), "{tag:?}");
+        assert!(with(tag, &|table| put16(table, 0, major)).is_err(), "{tag:?}");
+    }
+    for (tag, at, value) in [(b"head", 12, 0), (b"head", 18, 15), (b"head", 18, 16_385), (b"head", 50, 2), (b"head", 52, 1), (b"hhea", 32, 1),
+        (b"hhea", 34, 0), (b"hhea", 34, 9), (b"maxp", 0, 0), (b"maxp", 4, 0), (b"maxp", 4, 9)] {
+        assert!(with(tag, &|table| put16(table, at, value)).is_err(), "{tag:?} {at}");
+    }
+    // The first version of OS/2 ends before the typographic metrics.
+    let short = with(b"OS/2", &|table| table.truncate(68)).unwrap();
+    assert_eq!((short.metrics(10.0).ascent, short.os2(68)), (9.0, None));
+}
+
+#[test]
+fn damaged_kerning_leaves_the_font_in_use() {
+    for (at, value) in [(6, 5), (10, 9), (2, 2)] {
+        let mut all = tables();
+        put16(all.get_mut(b"kern").unwrap(), at, value);
+        let font = Font::parse(&sfnt(all)).unwrap();
+        assert_eq!((font.glyph_index('A'), font.kerning(2, 3, 20.0)), (2, 0.0), "at {at}");
+    }
+}
+
+#[test]
+fn unusual_composite_flags_keep_the_glyph() {
+    let base = Font::parse(&fixture_font()).unwrap().contours(6).unwrap();
+    // The flags of the first part, which has no scale, and then the reserved
+    // bits. Offsets with both or none of their flags are not scaled.
+    for more in [0x0800, 0x1000, 0x1800, 0xe000, 0x0010] {
+        let mut all = tables();
+        let offset = u32_at(&all[b"loca"], 6 * 4).unwrap() as usize;
+        let glyf = all.get_mut(b"glyf").unwrap();
+        let flags = u16_at(glyf, offset + 10).unwrap();
+        put16(glyf, offset + 10, flags | more);
+        assert_eq!(Font::parse(&sfnt(all)).unwrap().contours(6).unwrap(), base, "{more:x}");
+    }
+    // The second part at half its size, with an offset of 100 and 200.
+    let first = |more: u16| {
+        let mut all = tables();
+        let offset = u32_at(&all[b"loca"], 6 * 4).unwrap() as usize;
+        let glyf = all.get_mut(b"glyf").unwrap();
+        put16(glyf, offset + 10, 0x000b | more);
+        for (at, value) in [(12, 5), (14, 100), (16, 200), (18, 0x2000)] { put16(glyf, offset + at, value); }
+        Font::parse(&sfnt(all)).unwrap().contours(6).unwrap()[0][0]
+    };
+    for (more, place) in [(0, (0.22, 0.57)), (0x1000, (0.22, 0.57)), (0x1800, (0.22, 0.57)), (0x0800, (0.17, 0.47))] {
+        let point = first(more);
+        assert!((point.0 - place.0).abs() < 1e-6 && (point.1 - place.1).abs() < 1e-6, "{more:x}: {point:?}");
+    }
 }
 
 #[test]

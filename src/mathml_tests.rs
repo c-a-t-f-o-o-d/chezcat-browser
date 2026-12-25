@@ -48,6 +48,17 @@ fn mathml_rows_place_letters_on_one_baseline_with_operator_space() {
 }
 
 #[test]
+fn mathml_text_uses_the_glyphs_of_variation_sequences() {
+    let mut book = Book::empty();
+    book.add("Test".into(), 400, false, Arc::new(Font::parse_math(&crate::font::tests::sequence_fixture(true)).unwrap())).unwrap();
+    let doc = crate::html::parse("<!doctype html><style>math{font:100px Test}</style><math><mtext>A\u{fe00}A\u{fe01}V\u{fe0f}</mtext></math>");
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(std::sync::Arc::new).collect();
+    let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
+    let picture = layout(&doc, &styles, &book, 1.0, root, &HashMap::new());
+    assert_eq!(glyphs(&picture), [(3, 0.0, 0.0, 100.0), (2, 68.0, 0.0, 100.0), (3, 128.0, 0.0, 100.0)]);
+}
+
+#[test]
 fn mathml_fractions_use_the_axis_and_the_style_dependent_shifts() {
     let inline = picture("<mfrac><mn>1</mn><mn>AA</mn></mfrac>");
     // Scripts scale by 0.71 and the bar is centered on the axis.
