@@ -40,8 +40,11 @@ fn dir(doc: &Document, node: usize) -> Option<&'static str> {
 /// The direction that an HTML element gets from its markup.
 pub(super) fn attribute(doc: &Document, node: usize, tag: &str) -> Option<bool> {
     match dir(doc, node) {
+        Some("auto") if by_value(doc, node, tag) =>
+            Some(doc.attr(node, "value").and_then(|value| value.chars().find_map(crate::bidi::strong_direction)).unwrap_or(false)),
         Some("auto") => Some(automatic(doc, node)),
         Some(name) => Some(name == "rtl"),
+        None if tag == "input" && input_type(doc, node, &["tel"]) => Some(false),
         None => (tag == "bdi").then(|| automatic(doc, node)),
     }
 }
@@ -52,10 +55,30 @@ pub(super) fn scope(doc: &Document, node: usize, tag: &str) -> DirectionScope {
     match tag {
         "bdo" => DirectionScope::IsolateOverride,
         "textarea" | "pre" if dir == Some("auto") => DirectionScope::Plaintext,
+        "input" if dir == Some("auto") && input_type(doc, node, &["search", "tel", "url", "email"]) => DirectionScope::Plaintext,
         "bdi" | "output" => DirectionScope::Isolate,
         _ if dir.is_some() => DirectionScope::Isolate,
         _ => DirectionScope::Normal,
     }
+}
+
+fn input_type(doc: &Document, node: usize, types: &[&str]) -> bool {
+    doc.attr(node, "type").is_some_and(|own| types.iter().any(|name| own.eq_ignore_ascii_case(name)))
+}
+
+/// Whether `dir=auto` looks at the value of an input and not at its content.
+fn by_value(doc: &Document, node: usize, tag: &str) -> bool {
+    tag == "input" && !input_type(doc, node, &["date", "month", "week", "time", "datetime-local", "number", "range", "color",
+        "checkbox", "radio", "file", "image"])
+}
+
+/// The direction of the text in a form control. Without a result, the text
+/// decides, which the user can change.
+pub(crate) fn field_direction(doc: &Document, node: usize, style: &super::Style) -> Option<bool> {
+    let NodeKind::Element { tag, .. } = &doc.nodes[node].kind else { return Some(style.spacing_rtl) };
+    let decides = style.direction_scope == DirectionScope::Plaintext && matches!(tag.as_str(), "input" | "textarea" | "button")
+        || dir(doc, node) == Some("auto") && by_value(doc, node, tag);
+    (!decides).then_some(style.spacing_rtl)
 }
 
 /// The first letter with a direction decides, outside of parts that have a

@@ -265,7 +265,7 @@ impl Engine<'_> {
                         used.align,
                         used.white_space,
                         minimum_line_height,
-                    ),
+                    ).with_direction_of(&used),
                 );
                 self.styles[node] = used;
                 self.walk(node, link, depth + 2);

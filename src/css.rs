@@ -47,7 +47,7 @@ pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 mod text_values;
 #[path = "css_text_direction.rs"]
 mod text_direction;
-pub(crate) use text_direction::DirectionScope;
+pub(crate) use text_direction::{field_direction, DirectionScope};
 #[path="css_shorthand_names.rs"]
 mod shorthand_names;
 #[path="css_text_indent.rs"]
@@ -1741,6 +1741,11 @@ fn compute_cascade(
                     break;
                 }
             }
+        }
+        if style.spacing_rtl && node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "ul" | "ol" | "dd") {
+            // The room of the browser's own style sheet is at the start side.
+            style.padding.swap(1, 3);
+            style.margin.swap(1, 3);
         }
         let mut has_radius = false;
         let mut sheet_background_clip = Some(BackgroundClip::BorderBox);

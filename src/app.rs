@@ -2866,15 +2866,9 @@ impl App {
                     if control.kind == Kind::TextArea {
                         textarea::sync(rect, &mut control.value);
                     } else if let Some(font) = &rect.text_font {
-                        let shape = font.shape(&control.display_text());
+                        let line = font.line(&control.display_text(), rect.rtl);
                         let value = &mut control.value;
-                        value.offset = value.offset.min(value.cursor).min(value.chars.len());
-                        let available = (rect.width - 14).max(0);
-                        while value.offset < value.cursor
-                            && shape.x(value.cursor) - shape.x(value.offset) > available
-                        {
-                            value.offset += 1;
-                        }
+                        value.offset = line.scrolled(value.offset, value.cursor, (rect.width - 14).max(0));
                     } else {
                         control.value.ensure_visible(
                             ((rect.width - 12) / (GLYPH_ADVANCE * rect.scale)).max(1) as usize,
@@ -3715,8 +3709,13 @@ impl App {
                 }
                 0x08 if self.editor_editable() => self.editor().backspace(),
                 0x2e if self.editor_editable() => self.editor().delete(),
-                0x25 => self.editor().left(shift),
-                0x27 => self.editor().right(shift),
+                0x25 | 0x27 => {
+                    let rtl = match self.focus {
+                        Focus::Control(node) => self.page.controls.iter().find(|control| control.node == node).map_or(Some(false), |control| control.rtl),
+                        _ => Some(false),
+                    };
+                    crate::text_line::arrow(self.editor(), rtl, key == 0x27, shift);
+                }
                 0x24 => self.editor().move_to(0, shift),
                 0x23 => {
                     let n = self.editor().chars.len();
@@ -4644,8 +4643,8 @@ fn highlight_text(
 fn control_character_at(rect: &layout::ControlBox, control: &crate::forms::Control, x: i32) -> usize {
     let value = &control.value;
     if let Some(font) = &rect.text_font {
-        let shape = font.shape(&control.display_text());
-        shape.hit(x - rect.x - 6 + shape.x(value.offset))
+        let line = font.line(&control.display_text(), rect.rtl);
+        line.hit(x - rect.x - 6 - line.origin((rect.width - 12).max(0), value.offset))
     } else {
         value.offset + ((x - rect.x - 6).max(0) / (GLYPH_ADVANCE * rect.scale)) as usize
     }
@@ -4676,23 +4675,19 @@ fn draw_control_text(
     ))));
     if control.kind == Kind::Text {
         let value = &control.value;
-        let shape = font.shape(&control.display_text());
-        let origin = x + 6 - shape.x(value.offset);
+        let shape = font.line(&control.display_text(), rect.rtl);
+        let origin = x + 6 + shape.origin((width - 12).max(0), value.offset);
         let text_y = y + (height - shape.height()) / 2;
         if value.chars.is_empty() && !focused {
             let hint_text=textarea::single_line_hint(placeholder);
-            let hint = font.shape(&font.fit(&hint_text, (width - 12).max(0)));
-            hint.draw(canvas, x + 6, y + (height - hint.height()) / 2, 0x75818b);
+            let hint = font.line(&font.fit(&hint_text, (width - 12).max(0)), rect.rtl);
+            hint.draw(canvas, x + 6 + hint.origin((width - 12).max(0), 0), y + (height - hint.height()) / 2, 0x75818b);
         }
         let selected = value.range();
         if focused && !selected.is_empty() {
-            canvas.fill_rect(
-                origin + shape.x(selected.start),
-                y + 2,
-                shape.x(selected.end) - shape.x(selected.start),
-                height - 4,
-                0xb4d8fa,
-            );
+            for (left, width) in shape.ranges(selected.clone()) {
+                canvas.fill_rect(origin + left, y + 2, width, height - 4, 0xb4d8fa);
+            }
         }
         shape.draw(canvas, origin, text_y, color);
         if focused && !selected.is_empty() {
@@ -4701,8 +4696,7 @@ fn draw_control_text(
                 origin,
                 text_y,
                 0x203847,
-                selected.start,
-                selected.end,
+                selected,
             );
         }
         if focused {
@@ -4714,9 +4708,9 @@ fn draw_control_text(
             &control.caption,
             (width - if select { 32 } else { 12 }).max(0),
         );
-        let shape = font.shape(&caption);
+        let shape = font.line(&caption, rect.rtl);
         let text_x = if select {
-            x + 6
+            x + 6 + shape.origin((width - 12).max(0), 0)
         } else {
             x + (width - shape.width()) / 2
         };
@@ -4724,7 +4718,7 @@ fn draw_control_text(
         if select && width >= 18 {
             for row in 0..4 {
                 canvas.fill_rect(
-                    x + width - 16 + row,
+                    if shape.rtl { x + 9 + row } else { x + width - 16 + row },
                     y + height / 2 - 2 + row,
                     7 - 2 * row,
                     1,
@@ -5036,7 +5030,7 @@ fn field_text_at_offset_themed(
     if let Some(font) = canvas.ui_font_spec(2) {
         let offset = offset.min(editor.chars.len());
         let text: String = editor.chars.iter().skip(offset).collect();
-        let shape = font.shape(&text);
+        let shape = font.line(&text, Some(false));
         let clip = canvas.clip();
         let available = w - 16;
         canvas.set_clip(Some(crate::paint::ClipRect::new(x + 8, y + 2, available, h - 4).intersect(clip)));
@@ -5044,8 +5038,9 @@ fn field_text_at_offset_themed(
         let start = range.start.saturating_sub(offset).min(shape.len());
         let end = range.end.saturating_sub(offset).min(shape.len());
         if focused && start < end {
-            canvas.fill_rect(x + 8 + shape.x(start), y + 5,
-                shape.x(end) - shape.x(start), h - 10, palette.selected);
+            for (left, width) in shape.ranges(start..end) {
+                canvas.fill_rect(x + 8 + left, y + 5, width, h - 10, palette.selected);
+            }
         }
         shape.draw(canvas, x + 8, y + (h - shape.height()) / 2, palette.foreground);
         if focused && editor.cursor >= offset {
@@ -8742,6 +8737,10 @@ mod textarea_max_length_tests;
 #[cfg(test)]
 #[path="app_textarea_min_length_tests.rs"]
 mod textarea_min_length_tests;
+
+#[cfg(test)]
+#[path = "app_control_direction_tests.rs"]
+mod control_direction_tests;
 
 #[cfg(test)]
 #[path="app_textarea_wrap_tests.rs"]

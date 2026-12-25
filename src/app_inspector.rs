@@ -2460,13 +2460,14 @@ fn draw_editor(
         } else {
             let text: String = editor.chars.iter().skip(offset)
                 .map(|ch| if ch.is_control() { ' ' } else { *ch }).collect();
-            let shape = font.shape(&text);
+            let shape = font.line(&text, Some(false));
             let selected = editor.range();
             let start = selected.start.saturating_sub(offset).min(shape.len());
             let end = selected.end.saturating_sub(offset).min(shape.len());
             if start < end {
-                canvas.fill_rect(rect.x + prefix + shape.x(start), text_top - 2,
-                    shape.x(end) - shape.x(start), 7 * scale + 4, palette.selected);
+                for (left, width) in shape.ranges(start..end) {
+                    canvas.fill_rect(rect.x + prefix + left, text_top - 2, width, 7 * scale + 4, palette.selected);
+                }
             }
             shape.draw(canvas, rect.x + prefix, rect.y + (rect.h - shape.height()) / 2, palette.foreground);
             if focused && editor.cursor >= offset && available > 0 {

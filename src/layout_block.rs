@@ -22,7 +22,7 @@ struct OpenBlock {
     reference: Option<i32>,
     specified_height: Option<i32>,
     drawing: Drawing,
-    marker: Option<usize>,
+    marker: std::ops::Range<usize>,
     list: bool,
     atom_start: usize,
     first_box: usize,
@@ -175,7 +175,7 @@ impl Engine<'_> {
                 style.align,
                 style.white_space,
                 minimum_line_height,
-            ).with_indent(indent,style.text_indent.hanging,style.text_indent.each_line),
+            ).with_indent(indent,style.text_indent.hanging,style.text_indent.each_line).with_direction_of(style),
         );
         let list = matches!(tag.as_str(), "ul" | "ol");
         if list {
@@ -204,20 +204,11 @@ impl Engine<'_> {
                 1
             };
             let text = counter_style::marker(style.list_style, count);
-            text.and_then(|text| {
-                let marker_width = self.text_width(&text, style);
-                self.add_run(
-                    text,
-                    left - marker_width - (8.0 * self.zoom) as i32,
-                    top,
-                    style,
-                    None,
-                )
-            })
+            text.map(|text| self.marker_runs(text, [left, left + width.max(1)], top, style))
         } else {
             None
-        };
-        if marker.is_some() {
+        }.unwrap_or_default();
+        if !marker.is_empty() {
             self.separate(" ");
         }
         let atom_start = self.atoms.len();
@@ -282,10 +273,8 @@ impl Engine<'_> {
         let OpenBlock { top, vertical, reference, specified_height, drawing,
             marker, list, atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
-        if let Some(run) = marker {
-            if let Some(first) = self.atoms.get(atom_start) {
-                self.leaves.runs[run].y = first.y;
-            }
+        if let Some(first) = self.atoms.get(atom_start) {
+            for run in marker { self.leaves.runs[run].y = first.y; }
         }
         if list {
             self.lists.pop();

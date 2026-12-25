@@ -419,11 +419,11 @@ impl<'a> PopupSurface<'a> {
                     .iter()
                     .map(|row| match row {
                         SelectRow::Group { label, .. } => {
-                            font.measure(&label.chars().take(256).collect::<String>())
+                            font.line(&label.chars().take(256).collect::<String>(), rect.rtl).width()
                         }
                         SelectRow::Option(index) => {
                             let option = &state.options[*index];
-                            font.measure(&option.label.chars().take(256).collect::<String>())
+                            font.line(&option.label.chars().take(256).collect::<String>(), rect.rtl).width()
                                 + if option.group.is_some() {
                                     font.measure("  ")
                                 } else {
@@ -436,7 +436,8 @@ impl<'a> PopupSurface<'a> {
             });
         let width = (widest + 28).max(rect.width).min((self.width - 8).max(1));
         let height = visible as i32 * row_height + 2;
-        let x = rect.x.clamp(0, (self.width - width).max(0));
+        let x = if rect.rtl == Some(true) { rect.x + rect.width - width } else { rect.x };
+        let x = x.clamp(0, (self.width - width).max(0));
         let y = if upward {
             control_top - height
         } else {
@@ -458,12 +459,9 @@ impl<'a> PopupSurface<'a> {
             return;
         };
         let state = self.forms.controls[&popup.node].select.as_ref().unwrap();
-        let font = self
-            .page
-            .controls
-            .iter()
-            .find(|rect| rect.node == popup.node)
-            .and_then(|rect| rect.text_font.as_ref());
+        let control = self.page.controls.iter().find(|rect| rect.node == popup.node);
+        let rtl = control.is_some_and(|rect| rect.rtl == Some(true));
+        let font = control.and_then(|rect| rect.text_font.as_ref());
         canvas.set_clip(Some(crate::paint::ClipRect::new(
             0,
             self.top,
@@ -522,10 +520,11 @@ impl<'a> PopupSurface<'a> {
             if let Some(font) = font {
                 let indent = if grouped { font.measure("  ") } else { 0 };
                 let label = font.fit(label, (bounds.width - 20 - indent).max(0));
-                let shape = font.shape(&label);
+                let shape = font.line(&label, Some(rtl));
                 shape.draw(
                     canvas,
-                    bounds.x + 7 + indent,
+                    // The bar for the position is on the right side.
+                    if rtl { bounds.x + bounds.width - 13 - indent - shape.width() } else { bounds.x + 7 + indent },
                     y + (bounds.row_height - shape.height()) / 2,
                     if disabled { 0x89929a } else { 0x26364a },
                 );

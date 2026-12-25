@@ -381,14 +381,7 @@ impl Engine<'_> {
                 * self.text_width("0", style).max(1)
                 + 12
         } else {
-            self.text_width(
-                &forms::caption(self.doc, node, kind)
-                    .chars()
-                    .take(80)
-                    .collect::<String>(),
-                style,
-            )
-            .max(1)
+            self.caption_width(node, kind, style)
                 + if kind == Kind::Select { 36 } else { 20 }
         };
         Intrinsic {

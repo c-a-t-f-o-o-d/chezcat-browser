@@ -47,7 +47,7 @@ pub(crate) fn measure(text: &str, scale: i32, font: Option<&FontSpec>) -> i32 {
                         .saturating_mul(i64::from(GLYPH_ADVANCE) * i64::from(scale.max(0)))
                         .min(i64::from(i32::MAX)) as i32
                 },
-                |font| font.measure(&line),
+                |font| font.line(&line, Some(false)).width(),
             )
         })
         .max()
@@ -87,7 +87,8 @@ pub(crate) fn draw(
     let mut top = y;
     let line_height = font.line_height().max((GLYPH_HEIGHT + 2).saturating_mul(scale));
     for line in text.split('\n') {
-        let shape = font.shape(&line_text(line));
+        // Addresses keep their order when a name in them is from right to left.
+        let shape = font.line(&line_text(line), Some(false));
         // Existing control coordinates describe a seven-pixel scaled line box.
         // Keep their vertical center while allowing the selected face's ascent
         // and descent to determine actual ink placement.
@@ -105,23 +106,23 @@ pub(crate) fn ensure_visible(editor: &mut Editor, pixels: i32, font: Option<&Fon
         return;
     };
     let available = pixels.max(0);
-    let full = font.shape(&editor.text());
+    let full = font.line(&editor.text(), Some(false));
     let length = editor.chars.len();
     let cursor = editor.cursor.min(length);
     let end_start = (0..=length)
-        .find(|&index| full.width().saturating_sub(full.x(index)) <= available)
+        .find(|&index| full.width().saturating_sub(full.along(index)) <= available)
         .unwrap_or(length);
     editor.offset = editor.offset.min(end_start).min(cursor);
     while editor.offset < cursor {
         let visible: String = editor.chars[editor.offset..].iter().collect();
-        let shape = font.shape(&visible);
+        let shape = font.line(&visible, Some(false));
         let caret = cursor - editor.offset;
         let caret_x = shape.x(caret);
         if caret_x <= available {
             break;
         }
         let shift = (1..=caret)
-            .find(|&index| caret_x.saturating_sub(shape.x(index)) <= available)
+            .find(|&index| caret_x.saturating_sub(shape.along(index)) <= available)
             .unwrap_or(caret);
         editor.offset += shift;
         // Recheck the newly shaped substring. Rebasing fractional advances
@@ -133,7 +134,7 @@ pub(crate) fn hit(editor: &Editor, offset: usize, pixels: i32, font: Option<&Fon
     let offset = offset.min(editor.chars.len());
     let index = if let Some(font) = font {
         let text: String = editor.chars[offset..].iter().collect();
-        font.shape(&text).hit(pixels.max(0))
+        font.line(&text, Some(false)).hit(pixels.max(0))
     } else {
         (pixels.max(0) / (GLYPH_ADVANCE * 2)) as usize
     };

@@ -57,7 +57,7 @@ pub(crate) fn draw_native_button(
             (height - 4).max(0),
         ))));
         let caption = font.fit(&control.caption, (width - 12).max(0));
-        let shape = font.shape(&caption);
+        let shape = font.line(&caption, rect.rtl);
         shape.draw(canvas, x + (width - shape.width()) / 2, y + (height - shape.height()) / 2, color);
         canvas.set_clip(Some(clip));
         return;

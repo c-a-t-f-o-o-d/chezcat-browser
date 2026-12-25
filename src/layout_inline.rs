@@ -845,7 +845,11 @@ impl Engine<'_> {
             // other line endings pre-wrap whitespace hangs unconditionally.
             let hanging = if force { trailing.min((self.flow.x - self.flow.right).max(0)) } else { trailing };
             let spare = self.flow.right.saturating_sub(self.flow.x.saturating_sub(hanging)).max(0);
-            let shift = match self.flow.align {
+            let align = match self.flow.own_direction {
+                Some(end) => if end == (self.atoms[self.flow.atoms[0]].order.base == 1) { Align::Left } else { Align::Right },
+                None => self.flow.align,
+            };
+            let shift = match align {
                 Align::Left => 0,
                 Align::Center => spare / 2,
                 Align::Right => spare,

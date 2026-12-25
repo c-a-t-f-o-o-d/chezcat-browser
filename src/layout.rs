@@ -574,6 +574,9 @@ pub struct ControlBox {
     pub height: i32,
     pub scale: i32,
     pub text_font: Option<FontSpec>,
+    /// Whether the text begins on the right side. Without a value, the first
+    /// letter of each paragraph decides.
+    pub(crate) rtl: Option<bool>,
     pub color: u32,
     pub background: Option<u32>,
     /// One CSS image layer on native button/submit/reset controls. It paints
@@ -1486,6 +1489,9 @@ struct Flow {
     empty_inline_predecessor: Option<usize>,
     preserved_break_after: bool,
     align: Align,
+    /// For lines that find their own direction: whether they are aligned to
+    /// their end.
+    own_direction: Option<bool>,
     white_space: WhiteSpace,
 }
 
@@ -1533,8 +1539,13 @@ impl Flow {
             empty_inline_predecessor: None,
             preserved_break_after: false,
             align,
+            own_direction: None,
             white_space,
         }
+    }
+    fn with_direction_of(mut self, style: &Style) -> Self {
+        if style.direction_scope == css::DirectionScope::Plaintext { self.own_direction = style.align_end; }
+        self
     }
 }
 

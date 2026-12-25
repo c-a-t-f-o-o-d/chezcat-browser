@@ -2,6 +2,14 @@
 use super::*;
 
 impl Engine<'_> {
+    /// The room for the text of a button or a list of options.
+    pub(super) fn caption_width(&self, node: usize, kind: Kind, style: &Style) -> i32 {
+        let caption: String = forms::caption(self.doc, node, kind).chars().take(80).collect();
+        self.font_spec(style)
+            .map_or_else(|| self.text_width(&caption, style), |font| font.line(&caption, css::field_direction(self.doc, node, style)).width())
+            .max(1)
+    }
+
     pub(super) fn control(&mut self, node: usize, style: &Style, kind: Kind) {
         if self.leaves.controls.len() >= forms::MAX_CONTROLS {
             self.reached(LayoutLimit::Controls, self.current_node);
@@ -21,14 +29,7 @@ impl Engine<'_> {
             let cells=(if kind==Kind::TextArea{crate::decimal_number::html_positive_with_fallback(self.doc.attr(node,"cols").unwrap_or(""),20) as i32}else{self.doc.attr(node,"size").and_then(|s|s.parse::<i32>().ok()).filter(|n|*n>0).unwrap_or(20)}).clamp(1,200);
             cells * self.text_width("0", style).max(1) + 12
         } else {
-            self.text_width(
-                &forms::caption(self.doc, node, kind)
-                    .chars()
-                    .take(80)
-                    .collect::<String>(),
-                style,
-            )
-            .max(1)
+            self.caption_width(node, kind, style)
                 + if kind == Kind::Select { 36 } else { 20 }
         };
         let mut width = self
@@ -82,6 +83,7 @@ impl Engine<'_> {
             height,
             scale,
             text_font: self.font_spec(style),
+            rtl: css::field_direction(self.doc, node, style),
             color: style.color,
             background: style.background,
             background_image: if button_padding {
@@ -232,6 +234,7 @@ impl Engine<'_> {
             height,
             scale: self.scale(style),
             text_font: self.font_spec(style),
+            rtl: Some(style.spacing_rtl),
             color: style.color,
             background: style.background,
             background_image: None,
